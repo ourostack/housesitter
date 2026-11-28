@@ -1065,7 +1065,7 @@ test('safeMode leaves session files, scratch, loose work, worktrees, clones, lan
     agency: [{ path: '/l/a/x.log', size: GIB }, { path: '/l/a/open.log', size: GIB }], openFiles: ['/l/a/open.log'],
   });
   d.agencyLogs = () => [{ path: '/l/a/x.log', size: GIB }, { path: '/l/a/open.log', size: GIB }];
-  d.gzipLog = (f) => { log.gz.push(f); return GIB; };
+  d.gzipLog = (f) => { if (f === '/l/a/open.log') throw new Error('a process has it open'); log.gz.push(f); return GIB; };
   d.junk = () => ['/code/junk'];
   d.openFresh = (x) => x === '/l/a/open.log';
   d.laneBuildOutputs = () => [{ dir: '/lane/engine/target', runDir: '/lane', alive: false }];
@@ -1078,6 +1078,17 @@ test('safeMode leaves session files, scratch, loose work, worktrees, clones, lan
   assert.deepEqual(log.cache, []);
   assert.deepEqual(log.gz.filter((x) => x.startsWith('/')), ['/l/a/x.log'], 'a closed log is gzipped; an open one is not');
   assert.equal(log.thinned, undefined);
+});
+
+test('the Agency log stage takes the biggest logs first and ends at its own budget', async () => {
+  const { d, log } = fake({});
+  d.agencyLogs = () => [{ path: '/l/small.log', size: 1 }, { path: '/l/big.log', size: GIB }, { path: '/l/mid.log', size: 5 }];
+  d.gzipLog = (f) => { log.gz.push(f); return 1; };
+  await pass({ force: true, t: { safeMode: true } }, d);
+  assert.deepEqual(log.gz.filter((x) => x.startsWith('/l/')), ['/l/big.log', '/l/mid.log', '/l/small.log']);
+  const g = fake({}); g.d.agencyLogs = d.agencyLogs; g.d.gzipLog = (f) => { g.log.gz.push(f); return 1; };
+  await pass({ force: true, t: { safeMode: true, agencyLogBudget: -1 } }, g.d);
+  assert.deepEqual(g.log.gz.filter((x) => x.startsWith('/l/')), [], 'a spent budget leaves the rest for the next pass');
 });
 
 test('real agencyLogs/gzipLog: only closed *.log one level down are gzipped, byte for byte, mode and mtime kept, and nothing else is touched', () => {
@@ -1100,7 +1111,7 @@ test('real agencyLogs/gzipLog: only closed *.log one level down are gzipped, byt
 test('safeMode fails closed when no fresh lsof is available, and gzipLog never overwrites a .gz or a log that changed', () => {
   const { d, log } = fake({});
   d.agencyLogs = () => [{ path: '/l/a/x.log', size: GIB }];
-  d.gzipLog = (f) => { log.gz.push(f); return GIB; };
+  d.gzipLog = (f) => { if (!d.openFresh) throw new Error('no fresh scan'); log.gz.push(f); return GIB; };
   return pass({ force: true, t: { safeMode: true } }, d).then(() => {
     assert.deepEqual(log.gz, [], 'no openFresh: counted as open');
     const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-gz-'));
