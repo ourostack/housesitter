@@ -32,7 +32,7 @@
 //   Chromium browsers (see `leakedCloneQuiet`); the daily breakdown. Every pass records how long each phase took.
 // Each hour it records free space in a ledger; each day it measures where the bytes are and says which sources grew,
 // so the cause gets fixed and not only the symptom. A pass that finds nothing safe, or ends still under the floor, rests
-// an hour before it scans again (under 50 GiB free every pass runs).
+// an hour before it scans again (under 50 GiB free every pass runs, and so does one that finds free space fell by more than `dropBytes` since the rest began).
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -83,6 +83,7 @@ export const DP = {
   growRow: 1073741824, // a pass row names the roots whose growth since the last measurement is more than this
   gitRead: 60000, // every read-only git a pass spawns is killed after this; a git that did not answer is "unknown", and its worktree is kept
   gitRemove: 600000, // `git worktree remove` is given longer: it deletes a whole tree
+  agencyLogBudget: 5 * 60000, // the log stage (one fresh lsof per file, slow on a loaded Mac) ends after this, biggest logs first, so it cannot use the whole pass
   passDeadline: 20 * 60000, // a pass records what it finished and ends after this, so launchd can start the next one
 };
 
@@ -241,15 +242,19 @@ export async function pass(opts, deps, say = () => {}) {
     if (retained.ghCache) out(`${opts.dry_run ? 'would remove' : 'removed'} gh cache entries older than 24 h: ${gib(retained.ghCache)}`);
     // Closed Agency logs: gzipped in place (CRC-checked, mode and mtime kept), never deleted. Only *.log one level down, quiet for a day and not open.
     await timed('agency logs', async () => {
-      let files = 0;
-      for (const f of deps.agencyLogs?.(now - t.agencyLogQuiet) || []) {
+      let files = 0, skipped = 0;
+      const stageEnd = Date.now() + t.agencyLogBudget;
+      for (const f of (deps.agencyLogs?.(now - t.agencyLogQuiet) || []).sort((a, b) => b.size - a.size)) {
         if (late()) break;
-        if (isOpen(f.path)) continue;
+        if (Date.now() > stageEnd) { skipped++; continue; }
+        // gzipLog checks fresh itself; the extra scan is only for a dry run, which does not call it.
+        if (opts.dry_run && isOpen(f.path)) continue;
         let saved = f.size;
         if (!opts.dry_run) { try { saved = deps.gzipLog(f.path); } catch (e) { out(`could not compress log ${f.path}: ${e.message}`); continue; } }
         retained.agencyLogs += saved; files++;
       }
       if (files) out(`${opts.dry_run ? 'would compress' : 'compressed'} ${files} closed Agency log(s): ${gib(retained.agencyLogs)}`);
+      if (skipped) out(`Agency log stage ended after ${Math.round(t.agencyLogBudget / 60000)} min; ${skipped} log(s) wait for the next pass`);
     });
     retainedTotal = retained.archivedFiles + retained.ghCache + retained.agencyLogs;
     if (retainedTotal) out(`${opts.dry_run ? 'would reclaim' : 'reclaimed'} ${gib(retainedTotal)} of agent storage (archived files/ ${gib(retained.archivedFiles)}, gh cache ${gib(retained.ghCache)}, Agency logs ${gib(retained.agencyLogs)})`);
@@ -344,7 +349,7 @@ export async function pass(opts, deps, say = () => {}) {
     }
     return await record({ action: 'ok', free: before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes, keeps });
   }
-  if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0)) {
+  if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes)) {
     if (retentionDue) await retain();
     return await record({ action: 'resting', free: before.free });
   }
@@ -533,9 +538,11 @@ export async function pass(opts, deps, say = () => {}) {
   if (kept.length) st.caches = { ...st.caches, ...Object.fromEntries(kept.map((c) => [c, { ...st.caches?.[c], said: true }])) };
   // A pass that ends still under the floor rests too: the next one, ten minutes later, would scan the same disk (lsof,
   // du, find on a loaded Mac) to find the same nothing. Only when space is critically low does every pass run.
-  if (res.action === 'nothing-safe' || (after.free < floor && after.free >= t.urgent)) st.restUntil = now + t.rest; else delete st.restUntil;
+  if (res.action === 'nothing-safe' || (after.free < floor && after.free >= t.urgent)) { st.restUntil = now + t.rest; st.restFree = after.free; } else { delete st.restUntil; delete st.restFree; }
   const rec = await record(res);
-  deps.writeState({ ...st, ...(retainedTotal ? { retention: { at: iso(now), reclaimedBytes: retainedTotal, ...retained } } : {}), lastPass: { at: iso(now), ...rec } });
+  // record() may have stamped a breakdown and its peak; keep them rather than the copy read before it.
+  const fresh = deps.readState() || {};
+  deps.writeState({ ...st, ...(fresh.breakdown ? { breakdown: fresh.breakdown } : {}), ...(fresh.peakFree ? { peakFree: fresh.peakFree } : {}), ...(retainedTotal ? { retention: { at: iso(now), reclaimedBytes: retainedTotal, ...retained } } : {}), lastPass: { at: iso(now), ...rec } });
   return rec;
 }
 
