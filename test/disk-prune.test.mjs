@@ -463,6 +463,17 @@ test('a pass that ends still under the floor rests an hour, unless free space is
   assert.notEqual((await pass({}, h.d)).action, 'resting', 'a rest set when space was higher does not hold once it is critically low');
 });
 
+test('a rest ends when free space falls by more than dropBytes since it began', async () => {
+  const f = fake({ wts: { '/w/r/a': { ageMs: 2 * DAY } } });
+  await pass({}, f.d);
+  const rest = f.log.state.restFree;
+  assert.equal(typeof rest, 'number');
+  const small = fake({ freeGib: (rest - 2 * GIB) / GIB }); small.log.state = { restUntil: NOW + 3600000, restFree: rest };
+  assert.equal((await pass({}, small.d)).action, 'resting', 'a small fall keeps resting');
+  const big = fake({ freeGib: (rest - 5 * GIB) / GIB }); big.log.state = { restUntil: NOW + 3600000, restFree: rest };
+  assert.notEqual((await pass({}, big.d)).action, 'resting', 'a fall of more than dropBytes runs a pass');
+});
+
 test('a worktree an unarchived session still lists goes once its branch is merged or gone, but only if idle and not open', async () => {
   const wts = { '/w/done': { ageMs: 2 * DAY }, '/w/active': { ageMs: 2 * DAY }, '/w/fresh': { ageMs: 2 * 3600000 }, '/w/openone': { ageMs: 2 * DAY, open: true } };
   const f = fake({ wts, used: Object.keys(wts), done: ['/w/done', '/w/fresh', '/w/openone'] });

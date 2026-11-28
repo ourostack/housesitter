@@ -32,7 +32,7 @@
 //   Chromium browsers (see `leakedCloneQuiet`); the daily breakdown. Every pass records how long each phase took.
 // Each hour it records free space in a ledger; each day it measures where the bytes are and says which sources grew,
 // so the cause gets fixed and not only the symptom. A pass that finds nothing safe, or ends still under the floor, rests
-// an hour before it scans again (under 50 GiB free every pass runs).
+// an hour before it scans again (under 50 GiB free every pass runs, and so does one that finds free space fell by more than `dropBytes` since the rest began).
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -344,7 +344,7 @@ export async function pass(opts, deps, say = () => {}) {
     }
     return await record({ action: 'ok', free: before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes, keeps });
   }
-  if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0)) {
+  if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes)) {
     if (retentionDue) await retain();
     return await record({ action: 'resting', free: before.free });
   }
@@ -533,7 +533,7 @@ export async function pass(opts, deps, say = () => {}) {
   if (kept.length) st.caches = { ...st.caches, ...Object.fromEntries(kept.map((c) => [c, { ...st.caches?.[c], said: true }])) };
   // A pass that ends still under the floor rests too: the next one, ten minutes later, would scan the same disk (lsof,
   // du, find on a loaded Mac) to find the same nothing. Only when space is critically low does every pass run.
-  if (res.action === 'nothing-safe' || (after.free < floor && after.free >= t.urgent)) st.restUntil = now + t.rest; else delete st.restUntil;
+  if (res.action === 'nothing-safe' || (after.free < floor && after.free >= t.urgent)) { st.restUntil = now + t.rest; st.restFree = after.free; } else { delete st.restUntil; delete st.restFree; }
   const rec = await record(res);
   deps.writeState({ ...st, ...(retainedTotal ? { retention: { at: iso(now), reclaimedBytes: retainedTotal, ...retained } } : {}), lastPass: { at: iso(now), ...rec } });
   return rec;
