@@ -762,7 +762,7 @@ test('near the floor: a landed, clean worktree idle 2 h is kept when space is pl
     for (const w of [clean, dirty, busy, unlanded]) for (const f of fsx.readdirSync(w, { withFileTypes: true })) fsx.utimesSync(pathx.join(w, f.name), twoHours, twoHours);
     for (const w of [clean, dirty, busy, unlanded]) fsx.utimesSync(w, twoHours, twoHours);
     ageGitData(main, twoHours);
-    const real = realDiskDeps({ home: root, state: pathx.join(root, 'st'), extraProtected: [main] });
+    const real = realDiskDeps({ home: root, state: pathx.join(root, 'st'), extraProtected: [main], laneRoots: [] });
     const deps = {
       ...real, usage: () => ({ pct: 80, free: freeGib * GIB, size: 926 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {},
       sessionRows: async () => null, load: async () => {}, open: (x) => x === busy, appWorktrees: () => new Set(),
@@ -1178,4 +1178,51 @@ test('realOpenFresh counts a path it cannot stat (permission denied) as open', {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-perm-'));
   fs.writeFileSync(path.join(h, 'a.log'), 'x'); fs.chmodSync(h, 0o000);
   try { assert.equal(realOpenFresh(path.join(h, 'a.log')), true); } finally { fs.chmodSync(h, 0o755); fs.rmSync(h, { recursive: true }); }
+});
+
+test('lane scratch: an ignored .engine-binary of a stopped run goes, one holding a checkout or not ignored stays, and a pushed clean checkout is removed whole', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { laneBuildOutputsIn, realDiskDeps } = await import('../src/disk-prune.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-lanescratch-'));
+  const g = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  const origin = path.join(home, 'origin.git'); fs.mkdirSync(origin); g(origin, 'init', '-q', '--bare', '-b', 'main');
+  const clone = path.join(home, 'clone'); spawnSync('git', ['clone', '-q', origin, clone]);
+  fs.writeFileSync(path.join(clone, '.gitignore'), '.engine-binary/\n'); fs.writeFileSync(path.join(clone, 'a.txt'), 'a');
+  g(clone, 'add', '.'); g(clone, 'commit', '-qm', 'init'); g(clone, 'push', '-q', 'origin', 'HEAD:main');
+  const work = path.join(home, '.lane', 'work'); fs.mkdirSync(work, { recursive: true });
+  const wt = path.join(work, 'stopped'); g(clone, 'worktree', 'add', '-q', '-b', 'lane/x', wt); g(wt, 'push', '-q', 'origin', 'lane/x');
+  fs.mkdirSync(path.join(wt, '.engine-binary', 'v1'), { recursive: true }); fs.writeFileSync(path.join(wt, '.engine-binary', 'v1', 'bin'), 'x');
+  fs.mkdirSync(path.join(wt, '.tmp-notes')); fs.writeFileSync(path.join(wt, '.tmp-notes', 'n.txt'), 'untracked work');
+  fs.mkdirSync(path.join(wt, '.tmp-nested', 'inner'), { recursive: true }); fs.writeFileSync(path.join(wt, '.tmp-nested', 'inner', '.git'), 'gitdir: x');
+  const found = laneBuildOutputsIn(wt).map((p) => path.relative(wt, p)).sort();
+  assert.deepEqual(found, ['.engine-binary', '.tmp-notes']);
+  const real = realDiskDeps({ home, laneRoots: [work], keepIgnored: true });
+  assert.equal(real.ignored(path.join(wt, '.engine-binary')), true);
+  assert.equal(real.ignored(path.join(wt, '.tmp-notes')), false);
+  assert.match(real.pushedWhy(wt), /pushed to origin\/lane\/x/);
+  assert.deepEqual(real.laneCheckouts().map((x) => [path.relative(work, x.dir), x.alive]), [['stopped', false]]);
+  fs.rmSync(path.join(wt, '.tmp-notes'), { recursive: true });
+  fs.rmSync(path.join(wt, '.tmp-nested'), { recursive: true });
+  assert.equal(real.dirty(wt), true, 'ignored scratch that is not rebuildable output counts as unsaved until the build-output stage has removed it');
+  fs.rmSync(path.join(wt, '.engine-binary'), { recursive: true });
+  assert.equal(real.dirty(wt), false);
+  g(wt, 'commit', '-q', '--allow-empty', '-m', 'local only');
+  assert.equal(real.pushedWhy(wt), null);
+});
+
+test('idle session scratch: files/ with no checkout goes after 72 h, one with a checkout, a live lock or recent change stays', async () => {
+  const { realDiskDeps } = await import('../src/disk-prune.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-idle-'));
+  const ss = path.join(home, '.copilot', 'session-state'), old = new Date(Date.now() - 5 * 86400000);
+  const mk = (n, files) => {
+    const id = `00000000-0000-0000-0000-00000000000${n}`, dir = path.join(ss, id);
+    for (const f of files) { const p = path.join(dir, 'files', f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); }
+    return { id, dir };
+  };
+  const plain = mk(1, ['a.txt']), clone = mk(2, ['repo/.git/HEAD']), live = mk(3, ['a.txt']), fresh = mk(4, ['a.txt']);
+  fs.writeFileSync(path.join(live.dir, `inuse.${process.pid}.lock`), '');
+  for (const s of [plain, clone, live]) fs.utimesSync(s.dir, old, old);
+  const got = realDiskDeps({ home }).idleSessionScratch(Date.now() - 72 * 3600000).map((x) => x.id);
+  assert.deepEqual(got, [plain.id]);
+  void fresh;
 });
