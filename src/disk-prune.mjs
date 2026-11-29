@@ -69,6 +69,7 @@ export const DP = {
   idleSessionQuiet: 3 * 24 * 3600000, // a listed session's regenerable files go only after the whole session folder was untouched this long
   junkQuiet: 3 * 24 * 3600000, // loose non-git work under ~/code goes only after this long untouched
   cloneQuiet: 3 * 24 * 3600000, // a full clone is removed only after this long untouched
+  oldSessionQuiet: 14 * 86400000, // a whole session folder goes after this long untouched (no live pid, not running, no automation, no checkout in it)
   idleScratchQuiet: 72 * 3600000, // files/ of any session (listed or not) with no git checkout in it goes after this long untouched
   archivedQuiet: 72 * 3600000, // an archived session's files/ scratch goes only after its whole folder was untouched this long
   ghLookups: 25, // `gh pr list` calls one pass may spend asking whether a branch's PR merged
@@ -240,6 +241,17 @@ export async function pass(opts, deps, say = () => {}) {
         if (!(deps.quietFor(s.files, t.idleScratchQuiet) >= t.idleScratchQuiet)) { keep('idle session scratch', 'changed within 72 h'); continue; }
         const n = deps.size(s.files);
         if (!opts.dry_run) { try { deps.remove(s.files); } catch (e) { out(`could not remove files/ of idle session ${s.id.slice(0, 8)}: ${e.message}`); continue; } }
+        retained.archivedFiles += n;
+      }
+    });
+    await timed('old sessions', async () => {
+      if (!rows?.running || !rows.auto) return; // unknown means not safe
+      for (const s of deps.oldSessions?.(now - t.oldSessionQuiet) || []) {
+        if (late()) break;
+        if (rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app runs it or has an automation on it'); continue; }
+        if (isOpen(s.dir)) { keep('old session', 'a process has it open'); continue; }
+        const n = deps.size(s.dir);
+        if (!opts.dry_run) { try { deps.remove(s.dir); } catch (e) { out(`could not remove old session ${s.id.slice(0, 8)}: ${e.message}`); continue; } }
         retained.archivedFiles += n;
       }
     });
@@ -1037,6 +1049,24 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       }
       return out;
     },
+    // Whole session folders untouched since `cutoff`: the folder, its events, files/ and session.db all older, no live `inuse` pid, no checkout inside.
+    oldSessions: (cutoff) => {
+      const out = [];
+      let ids; try { ids = fs.readdirSync(sessions); } catch { return out; }
+      for (const id of ids) {
+        if (!/^[0-9a-f-]{36}$/.test(id)) continue;
+        const dir = path.join(sessions, id);
+        try {
+          if (fs.statSync(dir).mtimeMs > cutoff) continue;
+          const names = fs.readdirSync(dir);
+          if (names.some((f) => { const m = f.match(/^inuse\.(\d+)\.lock$/); if (!m) return false; try { process.kill(Number(m[1]), 0); return true; } catch (e) { return e.code === 'EPERM'; } })) continue;
+          if (names.some((f) => { try { return fs.statSync(path.join(dir, f)).mtimeMs > cutoff; } catch { return true; } })) continue;
+        } catch { continue; }
+        if (holdsCheckout(dir)) continue;
+        out.push({ id, dir });
+      }
+      return out;
+    },
     // An archived session's files/ folder, when it has one: the only part of it the retention rule removes.
     archivedScratch: (id) => {
       if (!/^[0-9a-f-]{36}$/.test(id)) return null;
@@ -1277,7 +1307,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     sessionRows: async () => {
       const r = await q('SELECT id, archived_at FROM sessions');
       if (!r) return null;
-      return { archived: r.filter((x) => x.archived_at).map((x) => x.id), live: new Set(r.filter((x) => !x.archived_at).map((x) => x.id)), known: new Set(r.map((x) => x.id)) };
+      const run = await q('SELECT id FROM sessions WHERE is_running = 1');
+      const au = await q('SELECT session_id, owner_session_id FROM session_automations');
+      return {
+        archived: r.filter((x) => x.archived_at).map((x) => x.id), live: new Set(r.filter((x) => !x.archived_at).map((x) => x.id)), known: new Set(r.map((x) => x.id)),
+        running: run ? new Set(run.map((x) => x.id)) : null, auto: au ? new Set(au.flatMap((x) => [x.session_id, x.owner_session_id].filter(Boolean))) : null,
+      };
     },
     tell: realTell({ state, home }),
     readState: () => readJson(path.join(state, 'disk-prune.json'), {}),
