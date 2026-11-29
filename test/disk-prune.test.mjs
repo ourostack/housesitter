@@ -1226,3 +1226,20 @@ test('idle session scratch: files/ with no checkout goes after 72 h, one with a 
   assert.deepEqual(got, [plain.id]);
   void fresh;
 });
+
+test('old sessions: a folder untouched for 14 days goes; a checkout, a live lock, a newer file or a recent folder stays', async () => {
+  const { realDiskDeps } = await import('../src/disk-prune.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-old-'));
+  const ss = path.join(home, '.copilot', 'session-state'), old = new Date(Date.now() - 20 * 86400000);
+  const mk = (n, files) => {
+    const id = `00000000-0000-0000-0000-00000000001${n}`, dir = path.join(ss, id);
+    for (const f of files) { const p = path.join(dir, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); fs.utimesSync(p, old, old); }
+    return { id, dir };
+  };
+  const plain = mk(1, ['events.jsonl.gz']), clone = mk(2, ['files/repo/.git/HEAD']), live = mk(3, ['events.jsonl']), busy = mk(4, ['events.jsonl']), fresh = mk(5, ['events.jsonl']);
+  fs.writeFileSync(path.join(live.dir, `inuse.${process.pid}.lock`), '');
+  fs.utimesSync(path.join(busy.dir, 'events.jsonl'), new Date(), new Date());
+  for (const s of [plain, clone, live, busy]) fs.utimesSync(s.dir, old, old);
+  void fresh;
+  assert.deepEqual(realDiskDeps({ home }).oldSessions(Date.now() - 14 * 86400000).map((x) => x.id), [plain.id]);
+});
