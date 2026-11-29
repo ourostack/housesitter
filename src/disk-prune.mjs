@@ -69,6 +69,7 @@ export const DP = {
   idleSessionQuiet: 3 * 24 * 3600000, // a listed session's regenerable files go only after the whole session folder was untouched this long
   junkQuiet: 3 * 24 * 3600000, // loose non-git work under ~/code goes only after this long untouched
   cloneQuiet: 3 * 24 * 3600000, // a full clone is removed only after this long untouched
+  idleScratchQuiet: 72 * 3600000, // files/ of any session (listed or not) with no git checkout in it goes after this long untouched
   archivedQuiet: 72 * 3600000, // an archived session's files/ scratch goes only after its whole folder was untouched this long
   ghLookups: 25, // `gh pr list` calls one pass may spend asking whether a branch's PR merged
   ghCacheMaxAge: 24 * 3600000, // an entry in gh's HTTP response cache older than this goes
@@ -232,6 +233,16 @@ export async function pass(opts, deps, say = () => {}) {
         retained.archivedFiles += n; out(`${opts.dry_run ? 'would remove' : 'removed'} files/ of archived session ${id.slice(0, 8)}: ${gib(n)}`);
       }
     });
+    await timed('idle session files/', async () => {
+      for (const s of deps.idleSessionScratch?.(now - t.idleScratchQuiet) || []) {
+        if (late()) break;
+        if (isOpen(s.dir) || isOpen(s.files)) { keep('idle session scratch', 'a process has it open'); continue; }
+        if (!(deps.quietFor(s.files, t.idleScratchQuiet) >= t.idleScratchQuiet)) { keep('idle session scratch', 'changed within 72 h'); continue; }
+        const n = deps.size(s.files);
+        if (!opts.dry_run) { try { deps.remove(s.files); } catch (e) { out(`could not remove files/ of idle session ${s.id.slice(0, 8)}: ${e.message}`); continue; } }
+        retained.archivedFiles += n;
+      }
+    });
     await timed('gh cache', async () => {
       // Off in safe mode: thousands of tiny entries cannot each get a fresh open check.
       for (const e of t.safeMode ? [] : deps.ghCacheOld?.(now - t.ghCacheMaxAge) || []) {
@@ -332,6 +343,7 @@ export async function pass(opts, deps, say = () => {}) {
       if (x.alive) { keep('lane build output', 'its run is live (copilot.pid)'); continue; }
       if (!openRun.has(x.runDir)) openRun.set(x.runDir, deps.open(x.runDir));
       if (openRun.get(x.runDir)) { keep('lane build output', 'a process has the run open'); continue; }
+      if (LANE_SCRATCH.test(path.basename(x.dir)) && !deps.ignored?.(x.dir)) { keep('lane build output', 'git does not ignore it'); continue; }
       const n = deps.size(x.dir);
       if (!opts.dry_run) { try { deps.remove(x.dir); } catch (e) { out(`could not remove lane build output ${x.dir}: ${e.message}`); continue; } }
       reclaimed.laneBuild.push({ dir: x.dir, bytes: n }); reclaimed.laneBytes += n;
@@ -340,12 +352,35 @@ export async function pass(opts, deps, say = () => {}) {
     if (reclaimed.laneBuild.length) out(`${opts.dry_run ? 'would reclaim' : 'reclaimed'} ${gib(reclaimed.laneBytes)} from ${reclaimed.laneBuild.length} lane build output folder(s)`);
   };
 
+  // A stopped lane's whole checkout: its run is over (no live copilot.pid), nothing has it open, nothing changed for a day, git shows
+  // nothing uncommitted, untracked or unsaved-ignored in it, and HEAD is already on a remote branch. Removed with `git worktree remove`
+  // (no --force), so the work stays on origin and a re-run of the lane checks it out again. Allowed in safe mode: every gate is verified fresh.
+  const reclaimLaneCheckouts = (quietMs = t.quiet) => {
+    for (const w of deps.laneCheckouts?.() || []) {
+      if (done()) break;
+      if (w.alive) { keep('lane checkouts', 'its run is live (copilot.pid)'); continue; }
+      if (isOpen(w.dir)) { keep('lane checkouts', 'a process has it open'); continue; }
+      if (!(deps.quietSince ? deps.quietSince(w.dir, quietMs) : now - deps.changedAt(w.dir) >= quietMs)) { keep('lane checkouts', 'something in it changed in the last 24 hours'); continue; }
+      const dirty = deps.dirty(w.dir);
+      if (deps.gitHung?.(w.dir)) { keep('lane checkouts', 'git did not answer'); continue; }
+      if (dirty) { keep('lane checkouts', 'it has uncommitted or untracked changes'); continue; }
+      const pushed = deps.pushedWhy?.(w.dir);
+      if (!pushed) { keep('lane checkouts', 'its HEAD is not on a remote branch'); continue; }
+      if (isOpen(w.dir)) { keep('lane checkouts', 'a process has it open'); continue; }
+      const n = deps.size(w.dir);
+      if (!opts.dry_run) deps.removalLog?.({ dir: w.dir, kind: 'lane checkout', bytes: n, why: pushed, at: iso(now) });
+      if (!opts.dry_run && !deps.removeLanded(w.dir)) { out(`could not remove lane checkout ${w.dir}`); continue; }
+      reclaimed.laneBuild.push({ dir: w.dir, bytes: n }); reclaimed.laneBytes += n;
+      out(`${opts.dry_run ? 'would remove' : 'removed'} lane checkout ${w.dir}: ${gib(n)} (${pushed})`);
+    }
+  };
+
   reclaimed.retention = retained;
   if (before.free >= floor && !opts.force) {
     if (retentionDue) await retain();
     // Within `margin` above the floor the next busy hour can cross it, and lane worktrees add about 1 GiB each: release landed ones after an hour.
     if (retentionDue && before.free < floor + margin) {
-      await timed('lane build output (near floor)', async () => { await deps.load?.(); reclaimLane(); });
+      await timed('lane build output (near floor)', async () => { await deps.load?.(); reclaimLane(); reclaimLaneCheckouts(t.nearQuiet); });
       await timed('landed worktrees (near floor)', async () => { reclaimLanded(t.nearQuiet, '1 hour'); });
     }
     return await record({ action: 'ok', free: before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes, keeps });
@@ -403,6 +438,7 @@ export async function pass(opts, deps, say = () => {}) {
 
   lap('loose work');
   reclaimLane();
+  await timed('lane checkouts', async () => reclaimLaneCheckouts());
 
   lap('lane build output');
   // Linked worktrees agents made with `git worktree add` whose work is already on origin's default branch (a squash merge
@@ -563,6 +599,21 @@ export function pidAlive(file) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+// Scratch a lane leaves in its checkout: engine binaries copied per experiment (`.engine-binary/*`, tens of GiB) and `.tmp-*` / `.lane-tmp-*`
+// folders. Only ever removed when git says the folder is ignored, so tracked or untracked work is never among them.
+export const LANE_SCRATCH = /^(\.engine-binary|\.tmp-(?!lane-).+|\.lane-tmp-.+)$/;
+
+// A scratch folder holding a git checkout of its own (a nested worktree or clone) is not scratch: it may hold commits, so it is
+// walked for build output instead and never removed whole.
+function holdsCheckout(dir, depth = 4) {
+  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+  for (const e of ents) {
+    if (e.name === '.git') return true;
+    if (depth > 1 && e.isDirectory() && !e.isSymbolicLink() && e.name !== 'node_modules' && holdsCheckout(path.join(dir, e.name), depth - 1)) return true;
+  }
+  return false;
+}
+
 // Rust build output inside a run's checkouts (including nested ones such as test/.tmp-lane-*-worktree): a `target` folder that is
 // `engine/target` or holds CACHEDIR.TAG. Never descends into `.git`, `node_modules`, symlinks or the folders it returns.
 export function laneBuildOutputsIn(runDir, maxDepth = 8) {
@@ -573,6 +624,7 @@ export function laneBuildOutputsIn(runDir, maxDepth = 8) {
       if (!e.isDirectory() || e.isSymbolicLink() || e.name === '.git' || e.name === 'node_modules') continue;
       const p = path.join(dir, e.name);
       if (e.name === 'target') { if (path.basename(dir) === 'engine' || fs.existsSync(path.join(p, 'CACHEDIR.TAG'))) found.push(p); continue; }
+      if (LANE_SCRATCH.test(e.name) && !holdsCheckout(p)) { found.push(p); continue; }
       if (depth < maxDepth) walk(p, depth + 1);
     }
   };
@@ -646,7 +698,7 @@ export function realOpenFresh(p) {
   if (r.error || r.status === null) return true;
   return !(r.status === 1 && !r.stdout.trim() && !String(r.stderr || '').trim());
 }
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, laneHome = path.join(home, '.lane'), laneRoots = ['/Volumes/LaneWork/work', path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   const shepherd = shepherdDeps({ copilotHome, ledger: path.join(state, 'disk-ledger.jsonl') });
   const wt = path.join(copilotHome, 'copilot-worktrees');
@@ -754,6 +806,27 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         }
       }
       return out;
+    },
+    ignored: (d) => git(path.dirname(d), ['check-ignore', '-q', path.basename(d)]).status === 0,
+    // Checkouts of the lane pool (linked worktrees, one per run) with whether the run is live.
+    laneCheckouts: () => {
+      const out = [];
+      for (const root of laneRoots) {
+        let runs; try { runs = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+        for (const r of runs) {
+          const dir = path.join(root, r.name);
+          if (!r.isDirectory()) continue;
+          try { if (!fs.statSync(path.join(dir, '.git')).isFile()) continue; } catch { continue; }
+          out.push({ dir, alive: pidAlive(path.join(laneHome, 'runs', r.name, 'copilot.pid')) });
+        }
+      }
+      return out;
+    },
+    // A remote-tracking branch that contains HEAD, or null (a detached HEAD on a remote commit counts the same).
+    pushedWhy: (d) => {
+      const r = git(d, ['branch', '-r', '--contains', 'HEAD', '--format=%(refname:short)']);
+      const b = r.status === 0 ? r.stdout.split('\n').map((x) => x.trim()).filter((x) => x && !x.endsWith('/HEAD'))[0] : null;
+      return b ? `pushed to ${b}` : null;
     },
     volumes: siblingsNow,
     // Without the app's database nothing is known to be unused, so nothing is removed.
@@ -946,6 +1019,23 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
           if (next !== had) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, next, { mode: 0o755 }); fs.chmodSync(f, 0o755); }
         } catch { /* one clone's trouble is not the others' */ }
       }
+    },
+    // files/ of sessions nobody has touched since `cutoff` (ms since the epoch) that hold no git checkout (a checkout may hold
+    // commits, so those wait for the stages that save them first) and whose run is over: an `inuse.<pid>.lock` naming a live process keeps one.
+    idleSessionScratch: (cutoff) => {
+      const out = [];
+      let ids; try { ids = fs.readdirSync(sessions); } catch { return out; }
+      for (const id of ids) {
+        if (!/^[0-9a-f-]{36}$/.test(id)) continue;
+        const dir = path.join(sessions, id), files = path.join(dir, 'files');
+        try {
+          if (fs.statSync(dir).mtimeMs > cutoff || !fs.statSync(files).isDirectory()) continue;
+          if (fs.readdirSync(dir).some((f) => { const m = f.match(/^inuse\.(\d+)\.lock$/); if (!m) return false; try { process.kill(Number(m[1]), 0); return true; } catch (e) { return e.code === 'EPERM'; } })) continue;
+        } catch { continue; }
+        if (holdsCheckout(files)) continue;
+        out.push({ id, dir, files });
+      }
+      return out;
     },
     // An archived session's files/ folder, when it has one: the only part of it the retention rule removes.
     archivedScratch: (id) => {
