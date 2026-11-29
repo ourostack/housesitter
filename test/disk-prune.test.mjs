@@ -1243,3 +1243,17 @@ test('old sessions: a folder untouched for 14 days goes; a checkout, a live lock
   void fresh;
   assert.deepEqual(realDiskDeps({ home }).oldSessions(Date.now() - 14 * 86400000).map((x) => x.id), [plain.id]);
 });
+
+test('symlinked roots: a path spelled through a symlink is protected and open the same as its real path', async () => {
+  const { realDiskDeps } = await import('../src/disk-prune.mjs');
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-link-')));
+  const real = path.join(home, 'code', 'copilot-worktrees.noindex', 'wt1'), link = path.join(home, 'code', 'copilot-worktrees');
+  fs.mkdirSync(real, { recursive: true });
+  fs.symlinkSync(path.join(home, 'code', 'copilot-worktrees.noindex'), link);
+  const deps = realDiskDeps({ home, extraProtected: [real] });
+  assert.ok(deps.protectedBy(path.join(link, 'wt1')));
+  assert.ok(deps.protectedDirect(path.join(link, 'wt1')));
+  const { realOpenFresh } = await import('../src/disk-prune.mjs');
+  const fd = fs.openSync(path.join(real, 'f'), 'w');
+  try { assert.equal(realOpenFresh(path.join(link, 'wt1')), true); } finally { fs.closeSync(fd); }
+});

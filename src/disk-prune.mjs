@@ -235,8 +235,9 @@ export async function pass(opts, deps, say = () => {}) {
       }
     });
     await timed('idle session files/', async () => {
-      for (const s of deps.idleSessionScratch?.(now - t.idleScratchQuiet) || []) {
+      for (const s of rows ? deps.idleSessionScratch?.(now - t.idleScratchQuiet) || [] : []) {
         if (late()) break;
+        if (rows.live.has(s.id)) { keep('idle session scratch', 'the app still lists it'); continue; }
         if (isOpen(s.dir) || isOpen(s.files)) { keep('idle session scratch', 'a process has it open'); continue; }
         if (!(deps.quietFor(s.files, t.idleScratchQuiet) >= t.idleScratchQuiet)) { keep('idle session scratch', 'changed within 72 h'); continue; }
         const n = deps.size(s.files);
@@ -245,10 +246,10 @@ export async function pass(opts, deps, say = () => {}) {
       }
     });
     await timed('old sessions', async () => {
-      if (!rows?.running || !rows.auto) return; // unknown means not safe
+      if (!rows?.running || !rows.auto || !rows.live) return; // unknown means not safe
       for (const s of deps.oldSessions?.(now - t.oldSessionQuiet) || []) {
         if (late()) break;
-        if (rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app runs it or has an automation on it'); continue; }
+        if (rows.live.has(s.id) || rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app still lists it'); continue; }
         if (isOpen(s.dir)) { keep('old session', 'a process has it open'); continue; }
         const n = deps.size(s.dir);
         if (!opts.dry_run) { try { deps.remove(s.dir); } catch (e) { out(`could not remove old session ${s.id.slice(0, 8)}: ${e.message}`); continue; } }
@@ -704,6 +705,7 @@ export function drainTargets(home) {
 
 // A fresh lsof for one path (a folder includes what is under it). Only "found nothing" (status 1, no output) means closed; any other result counts as open.
 export function realOpenFresh(p) {
+  try { p = fs.realpathSync(p); } catch { /* a missing path is judged below */ }
   let isDir;
   try { isDir = fs.statSync(p).isDirectory(); } catch (e) { return e.code !== 'ENOENT'; }
   const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout: 120000 });
@@ -712,6 +714,9 @@ export function realOpenFresh(p) {
 }
 export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
+  // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
+  const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const canonSet = (paths) => { const set = new Set(); for (const p of paths) { set.add(p); set.add(canon(p)); } return { has: (x) => set.has(x) || set.has(canon(x)), size: set.size }; };
   const shepherd = shepherdDeps({ copilotHome, ledger: path.join(state, 'disk-ledger.jsonl') });
   const wt = path.join(copilotHome, 'copilot-worktrees');
   const sessions = path.join(copilotHome, 'session-state');
@@ -781,7 +786,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         }
       }
     } catch { /* none */ }
-    protectedPaths = [...new Set(protectedPaths)];
+    protectedPaths = [...new Set(protectedPaths.flatMap((x) => [x, canon(x)]))];
   };
   // Mounted APFS volumes beside Data and VM in the same container, so a volume that grows is named in the breakdown.
   const siblingsNow = () => {
@@ -842,7 +847,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     volumes: siblingsNow,
     // Without the app's database nothing is known to be unused, so nothing is removed.
-    appWorktrees: () => appPaths || new Set(),
+    appWorktrees: () => appPaths || canonSet([]),
     liveSessions: () => liveIds || new Set(),
     worktrees: () => {
       if (!appPaths) return [];
@@ -919,14 +924,16 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // What launchd runs from, and the clone Housesitter itself runs from, with their own worktrees: never removed.
     protectedBy: (d) => {
       load_protected();
-      return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`)) || (gitCommon(d) ? protectedPaths.find((p) => gitCommon(d) === gitCommon(p)) : null) || null;
+      const rd = canon(d);
+      return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`) || rd === p || rd.startsWith(`${p}/`)) || (gitCommon(d) ? protectedPaths.find((p) => gitCommon(d) === gitCommon(p)) : null) || null;
     },
     // Narrower than protectedBy: only the folder launchd or Housesitter runs from, not every worktree of its repository.
-    protectedDirect: (d) => { load_protected(); return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`)) || null; },
+    protectedDirect: (d) => { load_protected(); const rd = canon(d); return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`) || rd === p || rd.startsWith(`${p}/`)) || null; },
     // Why a session using this worktree must keep its folder: running, an automation (or owner of one), or a drain target.
     sessionPin: (d) => {
       if (!idleKnown || !appRows) return 'session state unknown';
-      const sids = appRows.filter((r) => r.p === d).map((r) => r.sid);
+      const rd = canon(d);
+      const sids = appRows.filter((r) => r.p === d || canon(r.p) === rd).map((r) => r.sid);
       if (!sids.length || sids.some((x) => !x)) return 'no session known for it';
       for (const sid of sids) {
         if (runningIds.has(sid)) return 'session is running';
@@ -938,7 +945,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     archiveSessions: async (d) => {
       try {
         const rows = await snapshot(base);
-        for (const sid of appRows.filter((r) => r.p === d).map((r) => r.sid)) {
+        const rd = canon(d);
+        for (const sid of appRows.filter((r) => r.p === d || canon(r.p) === rd).map((r) => r.sid)) {
           const row = rows.find((x) => x.id === sid); if (!row) continue;
           const r = await archive(shepherd, row, { keepWorktree: true });
           if (!r.ok) return { ok: false, error: r.error || 'the app refused' };
@@ -970,7 +978,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         if (r.error || r.status === null) openList = null;
         else { openList = new Set(); for (const l of r.stdout.split('\n')) { if (!l.startsWith('n/')) continue; for (let f = l.slice(1); f.length > 1 && !openList.has(f); f = f.slice(0, f.lastIndexOf('/')) || '/') openList.add(f); } }
       }
-      return openList === null ? true : openList.has(p);
+      return openList === null ? true : openList.has(p) || openList.has(canon(p));
     },
     quietFor: (d, ms = DP.deadQuiet) => { const r = sh('/usr/bin/find', [d, '-mmin', `-${Math.ceil(ms / 60000)}`, '-print', '-quit'], { timeout: 300000 }); return r.error || r.stdout.trim() ? 0 : Infinity; },
     clonesIn: (dirs) => dirs.flatMap((d) => { const r = sh('/usr/bin/find', [d, '-maxdepth', '5', '-name', '.git', '-prune', '-print'], { timeout: 120000 }); return r.stdout.split('\n').filter(Boolean).map((g) => path.dirname(g)); }),
@@ -1332,7 +1340,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       idleKnown = Boolean(run && au);
       drainIds = drainTargets(home);
       try { idleIds = new Set((await snapshot(base)).filter((x) => x.state === 'idle').map((x) => x.id)); } catch { idleIds = null; }
-      appPaths = w ? new Set(w.map((r) => r.p)) : null;
+      appPaths = w ? canonSet(w.map((r) => r.p)) : null;
       liveIds = s ? new Set(s.map((r) => r.id)) : null;
     },
   };
