@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
-import { realDiskDeps, realOpenFresh, CACHES, DP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { gitActivity, realDiskDeps, realOpenFresh, CACHES, DP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -32,6 +32,7 @@ function fake(over = {}) {
     changedAt: (x) => NOW - (over.wts?.[x]?.ageMs ?? over.cloneAge?.[x] ?? 9 * DAY),
     git: (x) => ({ dirty: Boolean((over.wts?.[x] || over.gits?.[x] || {}).dirty), unpushed: Boolean((over.wts?.[x] || over.gits?.[x] || {}).unpushed) }),
     rescue: (x) => { log.rescued.push(x); return `/bundles/${x.split('/').pop()}`; },
+    removalLog: (r) => { (log.removals ||= []).push(r); },
     removeWorktree: (x) => { log.removed.push(x); free += 20 * GIB; },
     landedWorktrees: () => Object.keys(over.landed || {}).map((dir) => ({ dir })),
     dirty: (x) => Boolean(over.landed?.[x]?.dirty),
@@ -100,6 +101,33 @@ test('unsaved work is saved to a bundle before its worktree is removed', async (
   assert.deepEqual(log.rescued, ['/w/r/dirty']);
   assert.deepEqual(log.removed, ['/w/r/dirty', '/w/r/clean']);
   assert.match(log.told[0], /Unsaved work from 1 worktree\(s\) was saved under ~\/AgentBundles\/disk-rescue/);
+});
+
+// Linked worktrees keep their index, HEAD and reflog under the clone's .git/worktrees; age them with the files.
+const ageGitData = (clone, when) => {
+  const walk = (p) => { for (const e of fs.readdirSync(p, { withFileTypes: true })) { const f = path.join(p, e.name); if (e.isDirectory()) walk(f); fs.utimesSync(f, when, when); } };
+  try { walk(path.join(clone, '.git', 'worktrees')); } catch { /* none */ }
+};
+
+test('every worktree removal is logged with its bundle, and a landed one with how it landed', async () => {
+  const { d, log } = fake({ wts: { '/w/r/dirty': { ageMs: 2 * DAY, dirty: true } } });
+  await pass({}, d);
+  assert.deepEqual(log.removals.map((r) => [r.dir, r.kind, r.bundle]), [['/w/r/dirty', 'unused worktree', '/bundles/dirty']]);
+  const l = fake({ landed: { '/w/r/done': {} } });
+  await pass({}, l.d);
+  assert.deepEqual(l.log.removals.map((r) => [r.dir, r.kind, r.why]), [['/w/r/done', 'landed worktree', 'in origin/main']]);
+});
+
+test('gitActivity reads a linked worktree\'s index, HEAD and reflog times, and is 0 outside git', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ga-'));
+  const gd = path.join(root, 'main', '.git', 'worktrees', 'w'), wt = path.join(root, 'w');
+  fs.mkdirSync(path.join(gd, 'logs'), { recursive: true }); fs.mkdirSync(wt);
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${gd}\n`);
+  const t = new Date(Date.now() - 3600000);
+  for (const f of ['HEAD', 'index', 'logs/HEAD']) { fs.writeFileSync(path.join(gd, f), 'x'); fs.utimesSync(path.join(gd, f), t, t); }
+  const fresh = new Date(); fs.utimesSync(path.join(gd, 'logs/HEAD'), fresh, fresh);
+  assert.ok(Math.abs(gitActivity(wt) - fresh.getTime()) < 2000);
+  assert.equal(gitActivity(root), 0);
 });
 
 test('keepUnsaved keeps a dirty or unpushed worktree and writes no bundle, while a clean one still goes', async () => {
@@ -687,6 +715,7 @@ test('real landed worktrees: squash-merged goes; unpushed, dirty, recent, tandem
   fs.writeFileSync(path.join(dirty, 'untracked'), 'u');
   const old = (dir) => { const past = new Date(Date.now() - 3 * DAY); const walk = (p) => { for (const e of fs.readdirSync(p, { withFileTypes: true })) { if (e.name === '.git' && e.isDirectory()) continue; const f = path.join(p, e.name); if (e.isDirectory()) walk(f); fs.utimesSync(f, past, past); } fs.utimesSync(p, past, past); }; walk(dir); };
   for (const w of [squash, merged, unpushed, dirty, tandem, app]) old(w);
+  ageGitData(main, new Date(Date.now() - 3 * DAY));
   fs.writeFileSync(path.join(wts, 'recent', 'now'), 'n');
   const gh = path.join(root, 'gh'); fs.writeFileSync(gh, '#!/bin/sh\ncat "$(dirname "$0")/pr.json"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(root, 'pr.json'), JSON.stringify([{ number: 7, headRefOid: git(merged, 'rev-parse', 'HEAD').trim() }]));
@@ -732,6 +761,7 @@ test('near the floor: a landed, clean worktree idle 2 h is kept when space is pl
     const twoHours = new Date(Date.now() - 2 * 3600000);
     for (const w of [clean, dirty, busy, unlanded]) for (const f of fsx.readdirSync(w, { withFileTypes: true })) fsx.utimesSync(pathx.join(w, f.name), twoHours, twoHours);
     for (const w of [clean, dirty, busy, unlanded]) fsx.utimesSync(w, twoHours, twoHours);
+    ageGitData(main, twoHours);
     const real = realDiskDeps({ home: root, state: pathx.join(root, 'st'), extraProtected: [main] });
     const deps = {
       ...real, usage: () => ({ pct: 80, free: freeGib * GIB, size: 926 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {},
@@ -925,6 +955,7 @@ test('a git that never answers keeps its worktree ("git did not answer"), the pa
   for (const w of [hang, fine]) git(main, 'worktree', 'add', '-q', '-b', pathx.basename(w), w);
   const past = new Date(Date.now() - 3 * DAY);
   for (const w of [hang, fine]) { for (const f of fsx.readdirSync(w, { withFileTypes: true })) fsx.utimesSync(pathx.join(w, f.name), past, past); fsx.utimesSync(w, past, past); }
+  ageGitData(main, past);
   // A git that hangs on the one worktree, like one blocked on a dead fsmonitor daemon; every call is logged.
   const calls = pathx.join(root, 'calls.log'), wrapper = pathx.join(root, 'git');
   fsx.writeFileSync(wrapper, `#!/bin/sh\necho "$*" >> '${calls}'\ncase "$*" in *"/hang "*|*"/hang") exec sleep 30;; esac\nexec /usr/bin/git "$@"\n`, { mode: 0o755 });

@@ -312,6 +312,7 @@ export async function pass(opts, deps, say = () => {}) {
       }, quietLabel);
       if (why) { keep('landed worktrees', why); continue; }
       const n = step('size', () => deps.size(w.dir));
+      if (!opts.dry_run) deps.removalLog?.({ dir: w.dir, kind: 'landed worktree', bytes: n, why: landedBy, at: iso(now) });
       if (!opts.dry_run && !step('remove', () => deps.removeLanded(w.dir))) { out(`could not remove landed worktree ${w.dir}`); continue; }
       reclaimed.landed.push({ dir: w.dir, bytes: n, why: landedBy }); reclaimed.landedBytes += n;
       out(`${opts.dry_run ? 'would remove' : 'removed'} landed worktree ${w.dir}: ${gib(n)} (${landedBy})`);
@@ -487,6 +488,7 @@ export async function pass(opts, deps, say = () => {}) {
       if (b) { reclaimed.rescued.push(b); out(`saved ${dir}'s unsaved work to ${b}`); }
       // A session that still lists the folder is archived first (reversible), so none is left pointing at a missing folder.
       if (used.has(dir)) { const a = await deps.archiveSessions(dir); if (!a.ok) { out(`kept ${dir}: could not archive its session first (${a.error})`); continue; } }
+      deps.removalLog?.({ dir, kind: 'unused worktree', bytes: n, bundle: b, at: iso(now) });
       deps.removeWorktree(dir);
     }
     reclaimed.worktrees.push(dir); out(`removed worktree ${dir}: ${gib(n)}`);
@@ -595,6 +597,18 @@ export function siblingVolumes(apfs, mounted) {
 
 // A listed session is a candidate for losing regenerable files only when nothing runs it and no automation will wake it.
 export const mayThinSession = (id, { live, running, automated }) => live.has(id) && !running.has(id) && !automated.has(id);
+
+// The newest of a checkout's own git activity (index, HEAD, reflog), so a lane that is only committing, fetching or switching
+// branches reads as active; a linked worktree's git data sits behind its `.git` file.
+export function gitActivity(d) {
+  let dir = path.join(d, '.git');
+  try {
+    if (fs.statSync(dir).isFile()) { const m = fs.readFileSync(dir, 'utf8').match(/^gitdir:\s*(.+)$/m); if (!m) return 0; dir = path.resolve(d, m[1].trim()); }
+  } catch { return 0; }
+  let newest = 0;
+  for (const f of ['index', 'HEAD', 'logs/HEAD']) { try { newest = Math.max(newest, fs.statSync(path.join(dir, f)).mtimeMs); } catch { /* none */ } }
+  return newest;
+}
 
 // The common git directory of the repository holding d, read from the files git keeps (a `.git` directory, or a `.git` file
 // saying `gitdir:` plus the `commondir` file), so no process is started; null when d is in no repository.
@@ -1017,6 +1031,13 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         if (fs.statSync(f).size > 262144) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).slice(-500).join('\n') + '\n');
       } catch { /* a courtesy */ }
     },
+    // Every removal of a worktree is written down whatever --quiet says: in the state folder, and beside the repository's git data
+    // (housesitter-removed.log) where a lane that lost its working tree looks to learn why and where its unsaved work went.
+    removalLog: (r) => {
+      const line = `${JSON.stringify(r)}\n`;
+      try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'disk-prune-removals.jsonl'), line); } catch { /* a courtesy */ }
+      try { const c = gitCommonDir(r.dir); if (c) fs.appendFileSync(path.join(c, 'housesitter-removed.log'), line); } catch { /* a courtesy */ }
+    },
     ledger: (row) => { try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'disk-ledger.jsonl'), `${JSON.stringify(row)}\n`); } catch { /* a courtesy */ } },
     // Where the bytes are, daily: each root, and the biggest session folders, with growth since the last measurement.
     breakdown: (prev) => {
@@ -1051,7 +1072,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // True when nothing in d changed for `ms`: the entry's own mtime first (no process), then one find for a folder.
     quietSince: (d, ms) => {
       let st; try { st = fs.lstatSync(d); } catch { return false; }
-      if (Date.now() - st.mtimeMs < ms) return false;
+      if (Date.now() - Math.max(st.mtimeMs, gitActivity(d)) < ms) return false;
       if (!st.isDirectory()) return true;
       const r = sh('/usr/bin/find', [d, '-mmin', `-${Math.ceil(ms / 60000)}`, '-print', '-quit'], { timeout: 300000 });
       return !r.error && !r.stdout.trim();
@@ -1063,7 +1084,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       if (rec.error || rec.stdout.trim()) return Date.now();
       const c = Number(git(d, ['log', '-1', '--format=%ct']).stdout.trim());
       if (hung.has(d)) return Date.now();
-      try { return Math.max(fs.statSync(d).mtimeMs, (Number.isFinite(c) ? c : 0) * 1000); } catch { return Date.now(); }
+      try { return Math.max(fs.statSync(d).mtimeMs, gitActivity(d), (Number.isFinite(c) ? c : 0) * 1000); } catch { return Date.now(); }
     },
     git: (d) => {
       const dirty = git(d, ['status', '--porcelain']).stdout.trim() !== '' || ignoredData(d);
