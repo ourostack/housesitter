@@ -29,7 +29,9 @@
 //   reclaiming stages, never before them: the history of an archived session, compressed by Shepherd's compressHistory,
 //   which refuses a live or open one (a finished history loses nothing, so it waits for nothing); files/ of an archived
 //   session untouched for 72 h; gh cache entries older than 24 h (see `archivedQuiet`); the leaked code-sign clones of
-//   Chromium browsers (see `leakedCloneQuiet`); the daily breakdown. Every pass records how long each phase took.
+//   Chromium browsers (see `leakedCloneQuiet`); whole session folders untouched for 14 days, or for 72 h when the app
+//   never knew the session and it ran in a temp folder (headless runs; see `scratchSessionQuiet`); the daily breakdown.
+//   Every pass records how long each phase took.
 // Each hour it records free space in a ledger; each day it measures where the bytes are and says which sources grew,
 // so the cause gets fixed and not only the symptom. A pass that finds nothing safe, or ends still under the floor, rests
 // an hour before it scans again (under 50 GiB free every pass runs, and so does one that finds free space fell by more than `dropBytes` since the rest began).
@@ -70,6 +72,9 @@ export const DP = {
   junkQuiet: 3 * 24 * 3600000, // loose non-git work under ~/code goes only after this long untouched
   cloneQuiet: 3 * 24 * 3600000, // a full clone is removed only after this long untouched
   oldSessionQuiet: 14 * 86400000, // a whole session folder goes after this long untouched (no live pid, not running, no automation, no checkout in it)
+  scratchSessionQuiet: 72 * 3600000, // ...or after this long when the app never knew the session and its working folder was a temp folder (a headless run)
+  oldSessionBudget: 8 * 60000, // the old-session stage ends after this; the rest wait for the next pass
+  openSnapshotAge: 15000, // the old-session stage takes a fresh lsof of the whole machine when its last one is older than this
   idleScratchQuiet: 72 * 3600000, // files/ of any session (listed or not) with no git checkout in it goes after this long untouched
   archivedQuiet: 72 * 3600000, // an archived session's files/ scratch goes only after its whole folder was untouched this long
   ghLookups: 25, // `gh pr list` calls one pass may spend asking whether a branch's PR merged
@@ -101,6 +106,8 @@ export const marginOf = (t, size) => t.margin ?? (size ? Math.round(size * t.mar
 const REBUILDABLE = /(^|\/)(node_modules|target|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.parcel-cache|\.gradle|\.venv|venv|__pycache__|\.pytest_cache|\.mypy_cache|\.tox|\.cache|\.DS_Store|[^/]*\.pyc)$/;
 // Never reclaimed in safe mode, wherever it is met (worktree copies included).
 export const HELD = /(^|\/)(AgentBundles|vault|tandem-wt\.noindex|vm-extra\.img)(\/|$)/i;
+// A session whose working folder was one of these was a throwaway headless run.
+export const TEMP_CWD = /^(\/private)?\/(tmp|var\/folders)(\/|$)/;
 export const CACHES = ['.npm/_cacache', '.cache/gh', 'Library/Caches/ms-playwright', 'Library/Caches/pip', 'Library/Caches/go-build', 'Library/Caches/pnpm'];
 
 // Why a worktree may not be removed now, or null when it may. `w`: { dir, linked, usedByApp, open, changedAt, protectedBy }.
@@ -246,15 +253,28 @@ export async function pass(opts, deps, say = () => {}) {
       }
     });
     await timed('old sessions', async () => {
-      if (!rows?.running || !rows.auto || !rows.live) return; // unknown means not safe
-      for (const s of deps.oldSessions?.(now - t.oldSessionQuiet) || []) {
+      if (!rows?.running || !rows.auto || !rows.live || !rows.known) return; // unknown means not safe
+      const stageEnd = Date.now() + t.oldSessionBudget;
+      // One lsof of the whole machine, at most `openSnapshotAge` old at each removal, instead of one lsof per folder.
+      let snap = null, snapAt = 0;
+      const openNow = (s) => {
+        if (!deps.openSessionIds) return isOpen(s.dir);
+        if (!snap || Date.now() - snapAt > t.openSnapshotAge) { snap = deps.openSessionIds(); snapAt = Date.now(); }
+        return snap ? snap.has(s.id) : isOpen(s.dir);
+      };
+      let gone = 0, bytes = 0, waiting = 0;
+      for (const s of deps.oldSessions?.(now - Math.min(t.oldSessionQuiet, t.scratchSessionQuiet)) || []) {
         if (late()) break;
         if (rows.live.has(s.id) || rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app still lists it'); continue; }
-        if (isOpen(s.dir)) { keep('old session', 'a process has it open'); continue; }
+        if (now - (s.changedAt ?? 0) < t.oldSessionQuiet && (rows.known.has(s.id) || !TEMP_CWD.test(s.cwd || ''))) { keep('old session', 'changed within 14 days'); continue; }
+        if (Date.now() > stageEnd) { waiting++; continue; }
+        if (openNow(s)) { keep('old session', 'a process has it open'); continue; }
         const n = deps.size(s.dir);
         if (!opts.dry_run) { try { deps.remove(s.dir); } catch (e) { out(`could not remove old session ${s.id.slice(0, 8)}: ${e.message}`); continue; } }
-        retained.archivedFiles += n;
+        retained.archivedFiles += n; gone++; bytes += n;
       }
+      if (gone) out(`${opts.dry_run ? 'would remove' : 'removed'} ${gone} old session folder(s): ${gib(bytes)}`);
+      if (waiting) out(`old-session stage ended after ${Math.round(t.oldSessionBudget / 60000)} min; ${waiting} folder(s) wait for the next pass`);
     });
     await timed('gh cache', async () => {
       // Off in safe mode: thousands of tiny entries cannot each get a fresh open check.
@@ -1058,20 +1078,28 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return out;
     },
     // Whole session folders untouched since `cutoff`: the folder, its events, files/ and session.db all older, no live `inuse` pid, no checkout inside.
+    // Each comes with when it last changed and the working folder its workspace.yaml names.
     oldSessions: (cutoff) => {
       const out = [];
       let ids; try { ids = fs.readdirSync(sessions); } catch { return out; }
       for (const id of ids) {
         if (!/^[0-9a-f-]{36}$/.test(id)) continue;
         const dir = path.join(sessions, id);
+        // The folder's own mtime is not used: something sweeps every session folder now and then (an entry added and
+        // removed), which would keep every folder young. A session at work writes its events, so its entries are what count.
+        let changedAt = 0, cwd = '';
         try {
-          if (fs.statSync(dir).mtimeMs > cutoff) continue;
           const names = fs.readdirSync(dir);
+          if (!names.length) changedAt = fs.statSync(dir).mtimeMs;
+          if (changedAt > cutoff) continue;
           if (names.some((f) => { const m = f.match(/^inuse\.(\d+)\.lock$/); if (!m) return false; try { process.kill(Number(m[1]), 0); return true; } catch (e) { return e.code === 'EPERM'; } })) continue;
-          if (names.some((f) => { try { return fs.statSync(path.join(dir, f)).mtimeMs > cutoff; } catch { return true; } })) continue;
+          let newer = false;
+          for (const f of names) { let m; try { m = fs.statSync(path.join(dir, f)).mtimeMs; } catch { newer = true; break; } if (m > cutoff) { newer = true; break; } changedAt = Math.max(changedAt, m); }
+          if (newer) continue;
+          try { cwd = (fs.readFileSync(path.join(dir, 'workspace.yaml'), 'utf8').match(/^cwd:\s*["']?([^"'\n]*)/m)?.[1] || '').trim(); } catch { /* no working folder known */ }
         } catch { continue; }
         if (holdsCheckout(dir)) continue;
-        out.push({ id, dir });
+        out.push({ id, dir, changedAt, cwd });
       }
       return out;
     },
@@ -1125,6 +1153,14 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return Math.max(0, st.blocks * 512 - fs.statSync(gz).blocks * 512);
     },
     openFresh,
+    // Ids of the session folders a process has open now, from one lsof of the whole machine; null when lsof fails.
+    openSessionIds: () => {
+      const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 120000, maxBuffer: 256 * 1048576 });
+      if (r.error || r.status === null || !r.stdout) return null;
+      const roots = [...new Set([sessions, canon(sessions)])].map((x) => `n${x}/`), ids = new Set();
+      for (const line of r.stdout.split('\n')) for (const root of roots) if (line.startsWith(root)) ids.add(line.slice(root.length).split('/')[0]);
+      return ids;
+    },
     ghCacheOld: (cutoff) => {
       const root = path.join(home, '.cache', 'gh'), out = [];
       const walk = (d) => {

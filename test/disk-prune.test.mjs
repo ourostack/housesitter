@@ -636,6 +636,35 @@ test('retention: old gh cache entries go and fresh ones stay (the dep lists only
   assert.equal(r.reclaimedBytes, 2 * GIB);
 });
 
+test('old sessions: a temp-folder session the app never knew goes after 72 h; a known, listed, non-temp or open one waits for 14 days', async () => {
+  const s = (id, ageMs, cwd = '/private/tmp') => ({ id, dir: `/s/${id}`, changedAt: NOW - ageMs, cwd });
+  const { d, log } = fake({ freeGib: 600, archived: ['arch'], live: ['listed'], openFiles: ['/s/open'] });
+  const rows = await d.sessionRows();
+  d.sessionRows = async () => ({ ...rows, running: new Set(), auto: new Set(['auto']) });
+  d.oldSessions = () => [s('headless', 4 * DAY), s('tmpdir', 4 * DAY, '/var/folders/x/T/eval'), s('arch', 4 * DAY), s('listed', 20 * DAY), s('auto', 20 * DAY, '/tmp'),
+    s('code', 4 * DAY, '/Users/x/code/repo'), s('nocwd', 4 * DAY, ''), s('open', 4 * DAY), s('ancient', 15 * DAY, '/Users/x/code/repo')];
+  const r = await pass({}, d);
+  assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/ancient']);
+  assert.deepEqual(r.keeps['old session'], { 'the app still lists it': 2, 'changed within 14 days': 3, 'a process has it open': 1 });
+  log.cache.length = 0;
+  d.openSessionIds = () => new Set(['tmpdir']);
+  await pass({ force: true }, d);
+  assert.deepEqual(log.cache, ['/s/headless', '/s/open', '/s/ancient'], 'the lsof snapshot decides what is open');
+  log.cache.length = 0;
+  d.openSessionIds = () => null;
+  await pass({ force: true }, d);
+  assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/ancient'], 'a failed snapshot falls back to one check per folder');
+});
+
+test('real openSessionIds names a session folder a process has open', async () => {
+  const { realDiskDeps } = await import('../src/disk-prune.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-osi-'));
+  const id = '00000000-0000-0000-0000-000000000077', dir = path.join(home, '.copilot', 'session-state', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const fd = fs.openSync(path.join(dir, 'events.jsonl'), 'w');
+  try { assert.ok(realDiskDeps({ home }).openSessionIds().has(id)); } finally { fs.closeSync(fd); }
+});
+
 test('real ghCacheOld and archivedScratch read a synthetic home', async () => {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const { realDiskDeps } = await import('../src/disk-prune.mjs');
@@ -1227,7 +1256,7 @@ test('idle session scratch: files/ with no checkout goes after 72 h, one with a 
   void fresh;
 });
 
-test('old sessions: a folder untouched for 14 days goes; a checkout, a live lock, a newer file or a recent folder stays', async () => {
+test('old sessions: a folder whose entries are untouched for 14 days goes, even when the folder itself was swept; a checkout, a live lock, a newer file or a new entry stays', async () => {
   const { realDiskDeps } = await import('../src/disk-prune.mjs');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-old-'));
   const ss = path.join(home, '.copilot', 'session-state'), old = new Date(Date.now() - 20 * 86400000);
@@ -1239,9 +1268,14 @@ test('old sessions: a folder untouched for 14 days goes; a checkout, a live lock
   const plain = mk(1, ['events.jsonl.gz']), clone = mk(2, ['files/repo/.git/HEAD']), live = mk(3, ['events.jsonl']), busy = mk(4, ['events.jsonl']), fresh = mk(5, ['events.jsonl']);
   fs.writeFileSync(path.join(live.dir, `inuse.${process.pid}.lock`), '');
   fs.utimesSync(path.join(busy.dir, 'events.jsonl'), new Date(), new Date());
-  for (const s of [plain, clone, live, busy]) fs.utimesSync(s.dir, old, old);
-  void fresh;
-  assert.deepEqual(realDiskDeps({ home }).oldSessions(Date.now() - 14 * 86400000).map((x) => x.id), [plain.id]);
+  fs.mkdirSync(path.join(fresh.dir, 'files'));
+  for (const s of [clone, live, busy]) fs.utimesSync(s.dir, old, old);
+  fs.writeFileSync(path.join(plain.dir, 'workspace.yaml'), 'id: x\ncwd: /private/tmp/hp-1\nclient_name: github/cli\n');
+  fs.utimesSync(path.join(plain.dir, 'workspace.yaml'), old, old);
+  // plain's folder itself changed just now (a sweep added and removed an entry); only its entries count.
+  const got = realDiskDeps({ home }).oldSessions(Date.now() - 14 * 86400000);
+  assert.deepEqual(got.map((x) => [x.id, x.cwd, x.changedAt]), [[plain.id, '/private/tmp/hp-1', old.getTime()]]);
+  assert.deepEqual(got.map((x) => [x.id, x.cwd, x.changedAt]), [[plain.id, '/private/tmp/hp-1', old.getTime()]]);
 });
 
 test('symlinked roots: a path spelled through a symlink is protected and open the same as its real path', async () => {
