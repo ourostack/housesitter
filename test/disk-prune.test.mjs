@@ -325,6 +325,48 @@ test('scratch in /private/tmp goes only when quiet for a day, not open and not s
   assert.equal(r.reclaimed.scratch, 2 * GIB);
 });
 
+test('safe mode: /private/tmp scratch goes only when quiet for 6 h, saved and closed to a fresh lsof; the user temp folder is left alone', async () => {
+  const T = '/private/var/folders/x/y/T/old';
+  const scratchList = ['/private/tmp/old', '/private/tmp/recent', '/private/tmp/dirty', '/private/tmp/open', '/private/tmp/agent', T];
+  const f = fake({ scratchList, cloneAge: { '/private/tmp/recent': 5 * 3600000 }, protect: ['/private/tmp/agent'] });
+  f.d.scratchSaved = (x) => (x === '/private/tmp/dirty' ? 'a git checkout in it has commits that are not on a remote' : true);
+  f.d.openFresh = (x) => x === '/private/tmp/open';
+  const r = await pass({ force: true, t: { safeMode: true } }, f.d);
+  assert.deepEqual(f.log.cache, ['/private/tmp/old']);
+  assert.deepEqual(r.keeps.scratch, { 'changed within 6 h': 1, 'a git checkout in it has commits that are not on a remote': 1, 'a process has it open': 1, 'launchd or Housesitter runs from it': 1 });
+  delete f.d.scratchSaved; f.log.cache = [];
+  await pass({ force: true, t: { safeMode: true } }, f.d);
+  assert.ok(!f.log.cache.includes('/private/tmp/old'), 'no way to check its checkouts: kept');
+});
+
+test('scratchSaved: clean pushed checkouts pass; uncommitted, untracked, unpushed, another local branch or a stash keep the folder', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-ss-'));
+  const g = (d, ...a) => execFileSync('git', ['-C', d, ...a], { stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).toString();
+  try {
+    const origin = path.join(root, 'origin.git'); execFileSync('git', ['init', '-q', '--bare', origin]);
+    const mk = (name) => {
+      const dir = path.join(root, name, 'nested', 'repo'); fs.mkdirSync(dir, { recursive: true });
+      g(dir, 'init', '-q'); fs.writeFileSync(path.join(dir, 'a'), 'a'); fs.writeFileSync(path.join(dir, '.gitignore'), 'out\n');
+      g(dir, 'add', '.'); g(dir, 'commit', '-qm', 'a'); g(dir, 'remote', 'add', 'origin', origin); g(dir, 'push', '-q', 'origin', `HEAD:refs/heads/${name}`); g(dir, 'fetch', '-q');
+      return dir;
+    };
+    const d = realDiskDeps({ home: root, openFresh: () => false });
+    const clean = mk('clean'); fs.mkdirSync(path.join(clean, 'out')); fs.writeFileSync(path.join(clean, 'out', 'x'), 'x');
+    assert.equal(d.scratchSaved(path.join(root, 'clean')), true, 'ignored files do not count');
+    fs.mkdirSync(path.join(root, 'plain')); assert.equal(d.scratchSaved(path.join(root, 'plain')), true);
+    const dirty = mk('dirty'); fs.writeFileSync(path.join(dirty, 'a'), 'b');
+    assert.match(d.scratchSaved(path.join(root, 'dirty')), /uncommitted or untracked/);
+    const untr = mk('untr'); fs.writeFileSync(path.join(untr, 'new'), 'n');
+    assert.match(d.scratchSaved(path.join(root, 'untr')), /uncommitted or untracked/);
+    const ahead = mk('ahead'); fs.writeFileSync(path.join(ahead, 'a'), 'c'); g(ahead, 'commit', '-qam', 'c');
+    assert.match(d.scratchSaved(path.join(root, 'ahead')), /not on a remote/);
+    const br = mk('br'); g(br, 'switch', '-qc', 'side'); fs.writeFileSync(path.join(br, 'a'), 'd'); g(br, 'commit', '-qam', 'd'); g(br, 'switch', '-q', '-');
+    assert.match(d.scratchSaved(path.join(root, 'br')), /not on a remote/);
+    const st = mk('st'); fs.writeFileSync(path.join(st, 'a'), 'e'); g(st, 'stash', '-q');
+    assert.match(d.scratchSaved(path.join(root, 'st')), /stash/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('leaked browser code-sign clones go on every pass, even above the floor, unless a browser has one open or it is under an hour old', async () => {
   const leaked = ['/X/e.code_sign_clone/code_sign_clone.old', '/X/e.code_sign_clone/code_sign_clone.live', '/X/e.code_sign_clone/code_sign_clone.new'];
   const f = fake({ freeGib: 900, leaked, openFiles: [leaked[1]], cloneAge: { [leaked[2]]: 600000 } });
