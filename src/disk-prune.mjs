@@ -183,10 +183,11 @@ export async function pass(opts, deps, say = () => {}) {
   const getRows = async () => (rows === undefined ? (rows = (await deps.sessionRows?.()) || null) : rows);
   // Where the bytes are: daily, and at once (at most every `triggerEvery`) when free space fell by more than `dropBytes` since the
   // highest free space seen since the last breakdown (a slow decline counts, a recovery then a fall counts), so a drop names its owner. A cheap pass stays cheap: only the fall pays for the walk.
+  // A fall while the Data volume's used space grew by no more than `dropBytes` since that breakdown is swap, not files: it's skipped and the row says so.
   let bdInfo = null, bdRan = false, deadlineAt = null;
   const runBreakdown = (why, extra = {}) => timed(why === 'daily' ? 'breakdown' : 'breakdown (free space fell)', async () => {
     const b = deps.breakdown?.(st0.breakdown); if (!b) return;
-    stamp({ breakdown: { ...b, at: now, free: before.free }, peakFree: { at: now, free: before.free } }); bdRan = true;
+    stamp({ breakdown: { ...b, at: now, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
     bdInfo = { why, since: st0.breakdown?.at ? iso(st0.breakdown.at) : null, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
   });
   // The fall is measured from the highest free space seen since the last breakdown (the breakdown's own free space to begin with), so a
@@ -197,10 +198,13 @@ export async function pass(opts, deps, say = () => {}) {
   if (fallBase && before.free > fallBase.free) { fallBase = { at: now, free: before.free }; if (!opts.dry_run) stamp({ peakFree: fallBase }); }
   else if (lastBd && !sawPeak && !opts.dry_run) stamp({ peakFree: fallBase });
   const dropped = fallBase ? fallBase.free - before.free : typeof st0.lastFree === 'number' ? st0.lastFree - before.free : 0;
-  const needBreakdown = !opts.dry_run && dropped > t.dropBytes && !(now - (st0.breakdown?.at || 0) < t.triggerEvery);
-  if (!opts.dry_run) stamp({ lastFree: before.free });
   let dataUsed = null;
   try { dataUsed = deps.dataUsed?.() ?? null; } catch { /* a courtesy */ }
+  // A fall with no growth on the Data volume is swap (or another volume): no file to name, so it doesn't pay for the walk.
+  const dataGrew = typeof dataUsed === 'number' && typeof st0.breakdown?.dataUsed === 'number' ? dataUsed - st0.breakdown.dataUsed : null;
+  const fellOnly = dataGrew != null && dataGrew <= t.dropBytes;
+  const needBreakdown = !opts.dry_run && dropped > t.dropBytes && !fellOnly && !(now - (st0.breakdown?.at || 0) < t.triggerEvery);
+  if (!opts.dry_run) stamp({ lastFree: before.free });
   const retentionDue = Boolean(opts.force || opts.dry_run) || !(now - (st0.retentionAt || 0) < t.retainEvery);
   const record = async (res) => {
     if (needBreakdown && !bdRan) await runBreakdown('free space fell', { drop: dropped });
@@ -208,7 +212,7 @@ export async function pass(opts, deps, say = () => {}) {
     // What the pass removed and why it kept the rest, so the log alone answers "what went, and what stayed".
     const gt = deps.gitTimeouts?.() || [];
     const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes ? deps.usage().free : before.free), ms, phases,
-      reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {},
+      reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {},
       ...(gt.length ? { gitTimeouts: gt } : {}), ...(deadlineAt ? { deadline: { seconds: Math.round(t.passDeadline / 1000), after: deadlineAt } } : {}) };
     if (!opts.dry_run) { try { deps.passLog?.(row); } catch { /* a courtesy */ } }
     out(`pass took ${(ms / 1000).toFixed(1)} s (${res.action}${retentionDue ? ', with retention' : ', free-space check only'}${Object.keys(phases).length ? `: ${Object.entries(phases).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`).join(', ')}` : ''})`);
