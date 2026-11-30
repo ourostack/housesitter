@@ -86,7 +86,7 @@ export const DP = {
   ledgerEvery: 55 * 60000, // free space is recorded about hourly
   breakdownEvery: 24 * 3600000, // where the bytes are is measured daily
   dropBytes: 3 * 1073741824, // free space down by more than this since the previous pass measures where the bytes are at once
-  triggerEvery: 30 * 60000, // but a fall-triggered measurement runs at most this often (it walks ~/Library and home)
+  triggerEvery: 6 * 3600000, // but a fall-triggered measurement runs at most this often: it walks ~/Library and home for most of an hour, and on a busy machine free space falls by `dropBytes` nearly every hour
   growRow: 1073741824, // a pass row names the roots whose growth since the last measurement is more than this
   gitRead: 60000, // every read-only git a pass spawns is killed after this; a git that did not answer is "unknown", and its worktree is kept
   gitRemove: 600000, // `git worktree remove` is given longer: it deletes a whole tree
@@ -620,7 +620,10 @@ export async function pass(opts, deps, say = () => {}) {
 // ---------- the real world ----------
 
 const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...o });
-const nice = (cmd, args, o) => sh('/usr/bin/nice', ['-n', '10', cmd, ...args], o);
+// The breakdown's walks run at background priority (taskpolicy -b throttles disk as well as CPU) so they never compete with the sessions.
+const nice = (cmd, args, o) => (fs.existsSync('/usr/sbin/taskpolicy')
+  ? sh('/usr/sbin/taskpolicy', ['-b', '/usr/bin/nice', '-n', '10', cmd, ...args], o)
+  : sh('/usr/bin/nice', ['-n', '10', cmd, ...args], o));
 const sizeOf = (p) => { const r = sh('/usr/bin/du', ['-sk', p], { timeout: 300000 }); return (Number(String(r.stdout).split(/\s+/)[0]) || 0) * 1024; };
 
 // Run folders of the lane pool: each holds one run's checkouts, and `<laneHome>/runs/<run>/copilot.pid` names its live process.
@@ -1206,7 +1209,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Where the bytes are, daily: each root, and the biggest session folders, with growth since the last measurement.
     breakdown: (prev) => {
       const roots = { sessions, worktrees: wt, code: path.join(home, 'code'), caches: path.join(home, 'Library', 'Caches'), trash: path.join(home, '.Trash'), rescue: rescueRoot };
-      const duBytes = (p) => (Number(String(nice('/usr/bin/du', ['-sk', p], { timeout: 1800000 }).stdout).split(/\s+/)[0]) || 0) * 1024;
+      const duBytes = (p) => (Number(String(nice('/usr/bin/du', ['-sk', p], { timeout: 3600000 }).stdout).split(/\s+/)[0]) || 0) * 1024;
       // The rest of the disk, by top-level child, so a fall that is not agent storage still has a name: ~/Library/Metadata (Spotlight),
       // every other ~/Library child, the rest of ~/.copilot and of home. The folders macOS asks the user's leave to read are left out.
       const kids = (dir, skip) => { try { return fs.readdirSync(dir).filter((n) => !skip.includes(n)).map((n) => [path.join(dir, n), n]); } catch { return []; } };

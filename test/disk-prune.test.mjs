@@ -656,7 +656,7 @@ test('old sessions: a temp-folder session the app never knew goes after 72 h; a 
   assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/ancient'], 'a failed snapshot falls back to one check per folder');
 });
 
-test('real openSessionIds names a session folder a process has open', async () => {
+test('real openSessionIds names a session folder a process has open', { skip: !fs.existsSync('/usr/sbin/lsof') && 'needs /usr/sbin/lsof' }, async () => {
   const { realDiskDeps } = await import('../src/disk-prune.mjs');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-osi-'));
   const id = '00000000-0000-0000-0000-000000000077', dir = path.join(home, '.copilot', 'session-state', id);
@@ -908,7 +908,7 @@ test('session index: an unchanged folder is not walked again; a changed one is',
 });
 
 test('free space falling more than 3 GiB since the last pass measures where the bytes are at once, and the row names what grew', async () => {
-  const prev = { at: NOW - 3 * 3600000, roots: { code: 100 * GIB, swap: 1 * GIB } };
+  const prev = { at: NOW - 7 * 3600000, roots: { code: 100 * GIB, swap: 1 * GIB } };
   const bd = { top: [{ name: 'swap', size: 9 * GIB, grew: 8 * GIB }, { name: 'code', size: 100.5 * GIB, grew: 0.5 * GIB }, { name: 'caches', size: 5 * GIB, grew: -2 * GIB }] };
   const f = fake({ freeGib: 690, breakdown: bd }); let calls = 0; const inner = f.d.breakdown; f.d.breakdown = (p) => { calls++; assert.equal(p, prev); return inner(); };
   f.log.state = { lastFree: 700 * GIB, breakdown: prev, retentionAt: NOW };
@@ -920,12 +920,12 @@ test('free space falling more than 3 GiB since the last pass measures where the 
   assert.deepEqual(rows[0].breakdown.grew.map((x) => x.name), ['swap', 'caches'], 'only roots that moved by more than 1 GiB');
   assert.ok('breakdown (free space fell)' in rows[0].phases);
   assert.equal(f.log.state.lastFree, 690 * GIB);
-  // a small fall, or a fall measured less than 30 minutes ago, stays cheap
+  // a small fall, or a fall measured less than 6 hours ago, stays cheap
   const g = fake({ freeGib: 698, breakdown: bd }); g.d.breakdown = () => { throw new Error('should not measure'); };
   g.log.state = { lastFree: 700 * GIB, breakdown: prev, retentionAt: NOW }; g.d.passLog = (r) => rows.push(r);
   await pass({}, g.d);
   const h = fake({ freeGib: 690, breakdown: bd }); h.d.breakdown = () => { throw new Error('too soon'); };
-  h.log.state = { lastFree: 700 * GIB, breakdown: { ...prev, at: NOW - 600000 }, retentionAt: NOW };
+  h.log.state = { lastFree: 700 * GIB, breakdown: { ...prev, at: NOW - 5 * 3600000 }, retentionAt: NOW };
   await pass({}, h.d);
   assert.equal(rows[1].breakdown, undefined);
 });
@@ -933,7 +933,7 @@ test('free space falling more than 3 GiB since the last pass measures where the 
 test('a slow decline fires the breakdown once free space is 3 GiB below the last breakdown; a rise resets nothing; spacing holds', async () => {
   const MIN = 60000, bd = { top: [{ name: 'code', size: 100 * GIB, grew: 2 * GIB }] };
   const f = fake({ freeGib: 700, breakdown: bd }); let calls = 0; const inner = f.d.breakdown; f.d.breakdown = (p) => { calls++; return inner(p); };
-  f.log.state = { lastFree: 700 * GIB, breakdown: { at: NOW - 3 * 3600000, free: 700 * GIB, roots: {} }, retentionAt: NOW };
+  f.log.state = { lastFree: 700 * GIB, breakdown: { at: NOW - 7 * 3600000, free: 700 * GIB, roots: {} }, retentionAt: NOW };
   const rows = []; f.d.passLog = (r) => rows.push(r); f.d.dataUsed = () => 759 * GIB;
   const run = async (freeGib) => { f.d.usage = () => ({ pct: 50, free: freeGib * GIB, size: 1000 * GIB }); await pass({}, f.d); };
   for (const g of [699.4, 698.8, 698.2, 697.6]) { await run(g); assert.equal(calls, 0, `${g} GiB is within 3 GiB of the last breakdown`); }
@@ -946,7 +946,7 @@ test('a slow decline fires the breakdown once free space is 3 GiB below the last
   assert.equal(row.dataUsed, 759 * GIB);
   assert.equal(f.log.state.breakdown.free, 696.9 * GIB, 'the baseline moves to this breakdown');
   await run(693); assert.equal(calls, 1, 'a new 3 GiB fall counts from the new baseline');
-  // within 30 minutes of the last breakdown the spacing holds
+  // within 6 hours of the last breakdown the spacing holds
   const g = fake({ freeGib: 690, breakdown: bd }); g.d.breakdown = () => { throw new Error('too soon'); };
   g.log.state = { lastFree: 695 * GIB, breakdown: { at: NOW - 10 * MIN, free: 700 * GIB, roots: {} }, retentionAt: NOW };
   await pass({}, g.d);
@@ -955,7 +955,7 @@ test('a slow decline fires the breakdown once free space is 3 GiB below the last
 test('a fall after a recovery fires from the peak since the last breakdown; a rise alone never fires', async () => {
   const bd = { top: [{ name: 'code', size: 100 * GIB, grew: 2 * GIB }] };
   const f = fake({ freeGib: 156, breakdown: bd }); let calls = 0; const inner = f.d.breakdown; f.d.breakdown = (p) => { calls++; return inner(p); };
-  f.log.state = { lastFree: 156 * GIB, breakdown: { at: NOW - 3 * 3600000, free: 156 * GIB, roots: {} }, retentionAt: NOW };
+  f.log.state = { lastFree: 156 * GIB, breakdown: { at: NOW - 7 * 3600000, free: 156 * GIB, roots: {} }, retentionAt: NOW };
   const rows = []; f.d.passLog = (r) => rows.push(r);
   const run = async (freeGib) => { f.d.usage = () => ({ pct: 50, free: freeGib * GIB, size: 1000 * GIB }); await pass({}, f.d); };
   await run(187); assert.equal(calls, 0, 'a rise alone never fires');
@@ -1274,8 +1274,8 @@ test('old sessions: a folder whose entries are untouched for 14 days goes, even 
   fs.utimesSync(path.join(plain.dir, 'workspace.yaml'), old, old);
   // plain's folder itself changed just now (a sweep added and removed an entry); only its entries count.
   const got = realDiskDeps({ home }).oldSessions(Date.now() - 14 * 86400000);
-  assert.deepEqual(got.map((x) => [x.id, x.cwd, x.changedAt]), [[plain.id, '/private/tmp/hp-1', old.getTime()]]);
-  assert.deepEqual(got.map((x) => [x.id, x.cwd, x.changedAt]), [[plain.id, '/private/tmp/hp-1', old.getTime()]]);
+  assert.deepEqual(got.map((x) => [x.id, x.cwd, Math.round(x.changedAt)]), [[plain.id, '/private/tmp/hp-1', old.getTime()]]);
+  assert.deepEqual(got.map((x) => [x.id, x.cwd, Math.round(x.changedAt)]), [[plain.id, '/private/tmp/hp-1', old.getTime()]]);
 });
 
 test('symlinked roots: a path spelled through a symlink is protected and open the same as its real path', async () => {
