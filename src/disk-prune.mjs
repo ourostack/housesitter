@@ -59,6 +59,7 @@ export const DP = {
   marginFallback: 50 * 1073741824,
   scratchQuiet: 3 * 3600000, // temp scratch is churned all day, so a full day of quiet would never come
   safeScratchQuiet: 6 * 3600000, // in safe mode, /private/tmp scratch goes only after this long untouched (and closed, and saved)
+  openSnapshotFresh: 10000, // in safe mode, a scratch folder is removed only against a list of open files taken this recently
   // Chromium browsers (Edge, Chrome) clone their own app bundle (about 1 GiB) into $TMPDIR/../X/<bundle id>.code_sign_clone/
   // for a signature check at launch, and delete the clone when they exit. A browser that is killed (a headless launch ended
   // by SIGKILL, a crash) leaves it behind, and a day of headless launches leaves hundreds of GiB. A running browser keeps
@@ -482,6 +483,11 @@ export async function pass(opts, deps, say = () => {}) {
   // lsof), and with every git checkout in it clean and pushed; the per-user temp folder is left alone.
   if (t.safeMode) out('safe mode: loose work, session files, thinning, worktrees, clones and lane build output are left alone; /private/tmp scratch goes only when quiet for 6 h, closed and saved');
   const scratchDirs = deps.scratch?.() || [];
+  // One lsof per folder costs seconds on a loaded machine, so a pass used to run out of time a tenth of the way through
+  // /private/tmp. With `openSnapshot`, the folders that pass the cheap checks are checked against one list of every open
+  // file, taken again whenever it is more than `openSnapshotFresh` old, just before each removal.
+  const batchOpen = t.safeMode && deps.openSnapshot;
+  const closedCandidates = [];
   for (const dir of t.safeMode ? scratchDirs.filter((d) => d.startsWith('/private/tmp/')) : scratchDirs) {
     if (done()) break;
     if (deps.protectedBy?.(dir)) { keep('scratch', 'launchd or Housesitter runs from it'); continue; }
@@ -490,6 +496,7 @@ export async function pass(opts, deps, say = () => {}) {
       if (!quiet) { keep('scratch', 'changed within 6 h'); continue; }
       const saved = deps.scratchSaved ? deps.scratchSaved(dir) : 'its git checkouts could not be checked';
       if (saved !== true) { keep('scratch', saved); continue; }
+      if (batchOpen) { closedCandidates.push(dir); continue; }
       if (isOpen(dir)) { keep('scratch', 'a process has it open'); continue; }
     } else {
       if (deps.open(dir)) { keep('scratch', 'a process has it open'); continue; }
@@ -498,6 +505,16 @@ export async function pass(opts, deps, say = () => {}) {
     }
     const n = deps.size(dir);
     if (!n) continue;
+    if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove scratch ${dir}: ${e.message}`); continue; } }
+    reclaimed.scratch += n; out(`removed scratch ${dir}: ${gib(n)}`);
+  }
+  let openNow = null, openAt = 0;
+  for (const dir of closedCandidates) {
+    if (done()) break;
+    const n = deps.size(dir);
+    if (!n) continue;
+    if (!openNow || Date.now() - openAt > t.openSnapshotFresh) { openNow = deps.openSnapshot(); openAt = Date.now(); }
+    if (openNow(dir)) { keep('scratch', 'a process has it open'); continue; }
     if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove scratch ${dir}: ${e.message}`); continue; } }
     reclaimed.scratch += n; out(`removed scratch ${dir}: ${gib(n)}`);
   }
@@ -777,6 +794,17 @@ export function realOpenFresh(p) {
   const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout: 120000 });
   if (r.error || r.status === null) return true;
   return !(r.status === 1 && !r.stdout.trim() && !String(r.stderr || '').trim());
+}
+// One lsof of every open file, as a test for "is anything under p open?". A failed or empty listing counts everything as open.
+export function realOpenSnapshot() {
+  const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
+  if (r.error || r.status === null || !r.stdout) return () => true;
+  const names = r.stdout.split('\n').filter((l) => l.startsWith('n/')).map((l) => l.slice(1).replace(/ \(deleted\)$/, ''));
+  if (!names.length) return () => true;
+  return (p) => {
+    const roots = new Set([p]); try { roots.add(fs.realpathSync(p)); } catch { /* gone */ }
+    return names.some((n) => [...roots].some((x) => n === x || n.startsWith(`${x}/`)));
+  };
 }
 export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
@@ -1223,6 +1251,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return Math.max(0, st.blocks * 512 - fs.statSync(gz).blocks * 512);
     },
     openFresh,
+    openSnapshot: realOpenSnapshot,
     // Ids of the session folders a process has open now, from one lsof of the whole machine; null when lsof fails.
     openSessionIds: () => {
       const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 120000, maxBuffer: 256 * 1048576 });

@@ -3,11 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
-import { gitActivity, realDiskDeps, realOpenFresh, CACHES, DP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { gitActivity, realDiskDeps, realOpenFresh, realOpenSnapshot, CACHES, DP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -337,6 +337,37 @@ test('safe mode: /private/tmp scratch goes only when quiet for 6 h, saved and cl
   delete f.d.scratchSaved; f.log.cache = [];
   await pass({ force: true, t: { safeMode: true } }, f.d);
   assert.ok(!f.log.cache.includes('/private/tmp/old'), 'no way to check its checkouts: kept');
+});
+
+test('safe mode with openSnapshot: cheap checks first, then one open-file list, retaken when stale, before each removal', async () => {
+  const scratchList = ['/private/tmp/a', '/private/tmp/recent', '/private/tmp/open', '/private/tmp/b', '/private/tmp/c'];
+  const f = fake({ scratchList, cloneAge: { '/private/tmp/recent': 5 * 3600000 } });
+  f.d.scratchSaved = () => true;
+  f.d.openFresh = () => { throw new Error('no per-folder lsof when a snapshot is available'); };
+  let snaps = 0, clock = 0;
+  const realNow = Date.now;
+  f.d.size = () => { clock += 6000; return GIB; };
+  f.d.openSnapshot = () => { snaps++; return (x) => x === '/private/tmp/open'; };
+  Date.now = () => realNow() + clock;
+  try {
+    const r = await pass({ force: true, t: { safeMode: true } }, f.d);
+    assert.deepEqual(f.log.cache, ['/private/tmp/a', '/private/tmp/b', '/private/tmp/c']);
+    assert.deepEqual(r.keeps.scratch, { 'changed within 6 h': 1, 'a process has it open': 1 });
+    assert.equal(snaps, 2, 'retaken once it is more than 10 s old');
+  } finally { Date.now = realNow; }
+});
+
+test('realOpenSnapshot: a folder a process sits in is open, a sibling is not', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'snap-')));
+  const held = path.join(root, 'held'), free = path.join(root, 'free');
+  fs.mkdirSync(held); fs.mkdirSync(free);
+  const child = spawn('/bin/sleep', ['30'], { cwd: held, stdio: 'ignore' });
+  try {
+    await new Promise((res) => setTimeout(res, 300));
+    const open = realOpenSnapshot();
+    assert.equal(open(held), true);
+    assert.equal(open(free), false);
+  } finally { child.kill(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('scratchSaved: clean pushed checkouts pass; uncommitted, untracked, unpushed, another local branch or a stash keep the folder', () => {
