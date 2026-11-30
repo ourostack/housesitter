@@ -188,7 +188,7 @@ export async function pass(opts, deps, say = () => {}) {
   const runBreakdown = (why, extra = {}) => timed(why === 'daily' ? 'breakdown' : 'breakdown (free space fell)', async () => {
     const b = deps.breakdown?.(st0.breakdown); if (!b) return;
     stamp({ breakdown: { ...b, at: now, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
-    bdInfo = { why, since: st0.breakdown?.at ? iso(st0.breakdown.at) : null, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
+    bdInfo = { why, since: st0.breakdown?.at ? iso(st0.breakdown.at) : null, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
   });
   // The fall is measured from the highest free space seen since the last breakdown (the breakdown's own free space to begin with), so a
   // fall after a recovery counts; a state from before that was recorded falls back to the previous pass.
@@ -1310,6 +1310,18 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     breakdown: (prev) => {
       const roots = { sessions, worktrees: wt, code: path.join(home, 'code'), caches: path.join(home, 'Library', 'Caches'), trash: path.join(home, '.Trash'), rescue: rescueRoot };
       const duBytes = (p) => (Number(String(nice('/usr/bin/du', ['-sk', p], { timeout: 3600000 }).stdout).split(/\s+/)[0]) || 0) * 1024;
+      // ~/Library/Caches is summed child by child: under launchd one child's open() can block for as long as du is let run (a prompt
+      // nobody sees), which held whole passes for an hour. A child that doesn't answer is named; one that stalled last time gets a minute.
+      const stalled = [];
+      const cachesBytes = (dir) => {
+        let total = 0;
+        for (const n of (() => { try { return fs.readdirSync(dir); } catch { return []; } })()) {
+          const r = nice('/usr/bin/du', ['-sk', path.join(dir, n)], { timeout: (prev?.stalled || []).includes(`Caches/${n}`) ? 60000 : 600000 });
+          if (r.error || r.signal) stalled.push(`Caches/${n}`);
+          total += (Number(String(r.stdout).split(/\s+/)[0]) || 0) * 1024;
+        }
+        return total;
+      };
       // The rest of the disk, by top-level child, so a fall that is not agent storage still has a name: ~/Library/Metadata (Spotlight),
       // every other ~/Library child, the rest of ~/.copilot and of home. The folders macOS asks the user's leave to read are left out.
       const kids = (dir, skip) => { try { return fs.readdirSync(dir).filter((n) => !skip.includes(n)).map((n) => [path.join(dir, n), n]); } catch { return []; } };
@@ -1324,7 +1336,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         for (const id of ids) { try { ses[id] = index().size(id, path.join(sessions, id), duBytes); } catch { /* gone */ } }
         saveIndex(new Set(ids));
       } catch { /* none */ }
-      const sizes = {}; for (const [k, p] of Object.entries(roots)) sizes[k] = k === 'sessions' ? Object.values(ses).reduce((a, b) => a + b, 0) : fs.existsSync(p) ? duBytes(p) : 0;
+      const sizes = {}; for (const [k, p] of Object.entries(roots)) sizes[k] = k === 'sessions' ? Object.values(ses).reduce((a, b) => a + b, 0) : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duBytes(p);
       // Swap lives in its own APFS volume: what the kernel says is used, and what that volume has consumed.
       const m = /used = ([\d.]+)([MG])/.exec(String(sh('/usr/sbin/sysctl', ['-n', 'vm.swapusage']).stdout));
       if (m) sizes['swap used'] = Math.round(Number(m[1]) * (m[2] === 'G' ? GIB : 1048576));
@@ -1334,7 +1346,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const prevSes = prev?.sessionSizes || {};
       const list = [...Object.entries(sizes).map(([k, v]) => ({ name: k, size: v, grew: prev?.roots && k in prev.roots ? v - prev.roots[k] : 0 })), ...Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => ({ name: `session ${k.slice(0, 8)}`, size: v, grew: prev ? v - (prevSes[k] || 0) : 0 }))];
       const sessionSizes = Object.fromEntries(Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 50));
-      return { roots: sizes, sessionSizes, top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
+      return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
     // True when nothing in d changed for `ms`: the entry's own mtime first (no process), then one find for a folder.
     quietSince: (d, ms) => {

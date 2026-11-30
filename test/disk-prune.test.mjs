@@ -1023,6 +1023,16 @@ test('free space falling more than 3 GiB since the last pass measures where the 
   assert.equal(rows[1].breakdown, undefined);
 });
 
+test('a cache folder the breakdown could not size is named in the row and kept for the next breakdown', async () => {
+  const prev = { at: NOW - 7 * 3600000, roots: {} };
+  const f = fake({ freeGib: 690, breakdown: { top: [], stalled: ['Caches/x'] } });
+  f.log.state = { lastFree: 700 * GIB, breakdown: prev, retentionAt: NOW };
+  const rows = []; f.d.passLog = (r) => rows.push(r);
+  await pass({}, f.d);
+  assert.deepEqual(rows[0].breakdown.stalled, ['Caches/x']);
+  assert.deepEqual(f.log.state.breakdown.stalled, ['Caches/x'], 'the next breakdown gives it a short timeout');
+});
+
 test('a slow decline fires the breakdown once free space is 3 GiB below the last breakdown; a rise resets nothing; spacing holds', async () => {
   const MIN = 60000, bd = { top: [{ name: 'code', size: 100 * GIB, grew: 2 * GIB }] };
   const f = fake({ freeGib: 700, breakdown: bd }); let calls = 0; const inner = f.d.breakdown; f.d.breakdown = (p) => { calls++; return inner(p); };
