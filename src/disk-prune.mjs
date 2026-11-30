@@ -91,6 +91,8 @@ export const DP = {
   gitRead: 60000, // every read-only git a pass spawns is killed after this; a git that did not answer is "unknown", and its worktree is kept
   gitRemove: 600000, // `git worktree remove` is given longer: it deletes a whole tree
   agencyLogBudget: 5 * 60000, // the log stage (one fresh lsof per file, slow on a loaded Mac) ends after this, biggest logs first, so it cannot use the whole pass
+  buildOutputQuiet: 6 * 3600000, // a Rust `target` folder goes only after nothing in it changed for this long
+  buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
   passDeadline: 20 * 60000, // a pass records what it finished and ends after this, so launchd can start the next one
 };
 
@@ -218,12 +220,12 @@ export async function pass(opts, deps, say = () => {}) {
   }
   const keeps = {};
   const keep = (cat, why) => { const c = (keeps[cat] ||= {}); c[why] = (c[why] || 0) + 1; };
-  const reclaimed = { landed: [], landedBytes: 0, caches: 0, thin: 0, thinned: [], worktrees: [], clones: [], cloned: 0, scratch: 0, browserClones: 0, junk: [], junked: 0, laneBuild: [], laneBytes: 0, idle: [], idled: 0, sessions: 0, histories: 0, rescued: [] };
+  const reclaimed = { landed: [], landedBytes: 0, caches: 0, thin: 0, thinned: [], worktrees: [], clones: [], cloned: 0, scratch: 0, browserClones: 0, junk: [], junked: 0, laneBuild: [], laneBytes: 0, buildOutput: [], idle: [], idled: 0, sessions: 0, histories: 0, rescued: [] };
   // Retention for agent storage, at most hourly: it walks session folders. Only files/ of an archived session nobody has touched
   // for 72 hours: events.jsonl(.gz), session.db, images/ and checkpoints stay, so the app can still restore the session.
   // In safe mode a consumer is looked for again, with a fresh lsof, right before each mutation; an lsof that fails counts as open.
   const isOpen = (p) => (t.safeMode ? (deps.openFresh ? deps.openFresh(p) : true) : deps.open(p));
-  const retained = { archivedFiles: 0, ghCache: 0, agencyLogs: 0 };
+  const retained = { archivedFiles: 0, ghCache: 0, agencyLogs: 0, buildOutput: 0 };
   let retainedTotal = 0;
   const retain = async () => {
     if (!opts.dry_run && !t.safeMode) await timed('lean hooks', async () => { try { deps.ensureLeanHooks?.(); } catch { /* a courtesy; the pass goes on */ } });
@@ -324,6 +326,35 @@ export async function pass(opts, deps, say = () => {}) {
         leaked.push(dir); reclaimed.browserClones += n;
       }
       if (leaked.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${leaked.length} leaked browser code-sign clone(s): ${gib(reclaimed.browserClones)}`);
+    });
+
+    // Rust build output anywhere agents keep checkouts (app worktrees, ~/code, the lane pool, temp folders): every checkout builds its
+    // own `target` cold, several GiB each, so finished work keeps tens of GiB. Safe mode included: cargo marks the folder a cache
+    // (CACHEDIR.TAG), git ignores it, and it goes only when nothing in it changed for `buildOutputQuiet`, no process has its checkout
+    // open (a session's working folder included) and no cargo or rustc names the checkout. Only `target` goes; the next build makes it again.
+    await timed('idle build output', async () => {
+      const outputs = deps.buildOutputs?.() || [];
+      if (!outputs.length) return;
+      const cmds = deps.buildCommands?.();
+      if (!cmds) { keep('idle build output', 'ps did not answer'); return; }
+      const stageEnd = Date.now() + t.buildOutputBudget;
+      let waiting = 0;
+      for (const x of outputs) {
+        if (late()) break;
+        if (/(^|\/)(AgentBundles|vault)(\/|$)/i.test(x.dir)) { keep('idle build output', 'it is under AgentBundles or a vault'); continue; }
+        if (cmds.some((c) => c.includes(`${x.checkout}/`) || c.endsWith(x.checkout))) { keep('idle build output', 'a build is running in its checkout'); continue; }
+        if (Date.now() > stageEnd) { waiting++; continue; }
+        if (!(deps.quietSince ? deps.quietSince(x.dir, t.buildOutputQuiet) : deps.quietFor(x.dir, t.buildOutputQuiet) >= t.buildOutputQuiet)) { keep('idle build output', 'built within 6 h'); continue; }
+        if (!deps.ignored?.(x.dir)) { keep('idle build output', 'git does not ignore it'); continue; }
+        if (isOpen(x.checkout)) { keep('idle build output', 'a process has its checkout open'); continue; }
+        const n = deps.size(x.dir);
+        if (!opts.dry_run) { try { deps.remove(x.dir); } catch (e) { out(`could not remove build output ${x.dir}: ${e.message}`); continue; } }
+        retained.buildOutput += n; reclaimed.buildOutput.push({ dir: x.dir, bytes: n });
+        out(`${opts.dry_run ? 'would remove' : 'removed'} idle build output ${x.dir}: ${gib(n)}`);
+      }
+      if (reclaimed.buildOutput.length) out(`${opts.dry_run ? 'would reclaim' : 'reclaimed'} ${gib(retained.buildOutput)} from ${reclaimed.buildOutput.length} idle Rust build output folder(s)`);
+      if (waiting) out(`build output stage ended after ${Math.round(t.buildOutputBudget / 60000)} min; ${waiting} folder(s) wait for the next pass`);
+      retainedTotal += retained.buildOutput;
     });
 
     // Where the bytes are, daily; last, so the slowest measurement never delays a reclaim.
@@ -846,6 +877,30 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         }
       }
       return out;
+    },
+    // Rust build output anywhere agents keep checkouts: a `target` folder holding cargo's CACHEDIR.TAG beside a Cargo.toml,
+    // with the checkout it sits in (the nearest folder above it with a `.git`).
+    buildOutputs: () => {
+      const roots = [path.join(copilotHome, 'copilot-worktrees'), path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, '/private/tmp'];
+      const seen = new Set(), out = [];
+      for (const root of roots) {
+        if (!fs.existsSync(root)) continue;
+        const r = sh('/usr/bin/find', [root, '-maxdepth', '7', '(', '-name', 'node_modules', '-o', '-name', '.git', '-o', '-name', 'session-state', ')', '-prune', '-o', '-name', 'target', '-type', 'd', '-prune', '-print'], { timeout: 300000 });
+        for (const dir of String(r.stdout).split('\n').filter(Boolean)) {
+          const real = canon(dir);
+          if (seen.has(real) || !fs.existsSync(path.join(dir, 'CACHEDIR.TAG')) || !fs.existsSync(path.join(path.dirname(dir), 'Cargo.toml'))) continue;
+          let checkout = path.dirname(dir); while (checkout !== '/' && !fs.existsSync(path.join(checkout, '.git'))) checkout = path.dirname(checkout);
+          if (checkout === '/') continue;
+          seen.add(real); out.push({ dir, checkout });
+        }
+      }
+      return out;
+    },
+    // Command lines of the cargo and rustc processes running now; null when ps fails.
+    buildCommands: () => {
+      const r = sh('/bin/ps', ['-axww', '-o', 'command='], { timeout: 60000 });
+      if (r.error || r.status !== 0) return null;
+      return String(r.stdout).split('\n').filter((l) => /(^|\/)(cargo|rustc)( |$)/.test(l.split(' ')[0]) || /\/(cargo|rustc) /.test(l));
     },
     ignored: (d) => git(path.dirname(d), ['check-ignore', '-q', path.basename(d)]).status === 0,
     // Checkouts of the lane pool (linked worktrees, one per run) with whether the run is live.

@@ -337,6 +337,26 @@ test('leaked browser code-sign clones go on every pass, even above the floor, un
   assert.deepEqual(dry.log.cache, []);
 });
 
+test('idle Rust build output goes, safe mode included, only when quiet 6 h, ignored, not open and not being built', async () => {
+  const o = (n) => ({ dir: `/h/code/${n}/engine/target`, checkout: `/h/code/${n}` });
+  const outs = [o('idle'), o('recent'), o('open'), o('building'), o('tracked'), o('AgentBundles/x')];
+  const f = fake({ freeGib: 900, quiet: { [o('recent').dir]: 0 }, openFiles: [o('open').checkout] });
+  Object.assign(f.d, {
+    buildOutputs: () => outs,
+    buildCommands: () => [`/r/bin/cargo build --manifest-path ${o('building').checkout}/engine/Cargo.toml`],
+    ignored: (d) => d !== o('tracked').dir,
+    openFresh: (p) => (f.d.open(p)),
+  });
+  const r = await pass({ t: { safeMode: true } }, f.d);
+  assert.deepEqual(f.log.cache, [o('idle').dir]);
+  assert.deepEqual(r.reclaimed.buildOutput, [{ dir: o('idle').dir, bytes: 2 * GIB }]);
+  assert.equal(r.reclaimedBytes, 2 * GIB);
+  const noPs = fake({ freeGib: 900 });
+  Object.assign(noPs.d, { buildOutputs: () => [o('idle')], buildCommands: () => null, ignored: () => true });
+  await pass({}, noPs.d);
+  assert.deepEqual(noPs.log.cache, [], 'without a process list nothing goes');
+});
+
 test('loose work under ~/code goes only when quiet for three days, not open, not in use and not launchd\'s', async () => {
   const junk = ['/h/code/old', '/h/code/busy', '/h/code/open', '/h/code/agent'];
   const f = fake({ cloneAge: { '/h/code/busy': 2 * DAY }, openFiles: ['/h/code/open'], protect: ['/h/code/agent'] });
@@ -753,7 +773,7 @@ test('real landed worktrees: squash-merged goes; unpushed, dirty, recent, tandem
   const deps = {
     ...real, usage: () => ({ pct: 90, free: 10 * GIB, size: 926 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {},
     sessionRows: async () => null, load: async () => {}, open: () => false, appWorktrees: () => new Set(),
-    caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], ensureLeanHooks: () => {},
+    caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], buildOutputs: () => [], ensureLeanHooks: () => {},
     ghCacheOld: () => [], size: () => 0,
   };
   const r = await pass({ force: true }, deps, (l) => log.push(l));
@@ -795,7 +815,7 @@ test('near the floor: a landed, clean worktree idle 2 h is kept when space is pl
     const deps = {
       ...real, usage: () => ({ pct: 80, free: freeGib * GIB, size: 926 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {},
       sessionRows: async () => null, load: async () => {}, open: (x) => x === busy, appWorktrees: () => new Set(),
-      caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], ensureLeanHooks: () => {},
+      caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], buildOutputs: () => [], ensureLeanHooks: () => {},
       ghCacheOld: () => [], size: () => GIB,
     };
     const r = await pass({}, deps);
@@ -993,7 +1013,7 @@ test('a git that never answers keeps its worktree ("git did not answer"), the pa
   const deps = {
     ...real, usage: () => ({ pct: 90, free: 10 * GIB, size: 926 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {}, passLog: (r) => rows.push(r),
     sessionRows: async () => null, open: () => false, appWorktrees: () => new Set(),
-    caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], ensureLeanHooks: () => {},
+    caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], buildOutputs: () => [], ensureLeanHooks: () => {},
     ghCacheOld: () => [], size: () => 0,
   };
   const t0 = Date.now();
