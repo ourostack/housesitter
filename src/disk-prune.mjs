@@ -58,6 +58,7 @@ export const DP = {
   floorFallback: 500 * 1073741824, // used only when the volume's size is unknown
   marginFallback: 50 * 1073741824,
   scratchQuiet: 3 * 3600000, // temp scratch is churned all day, so a full day of quiet would never come
+  safeScratchQuiet: 6 * 3600000, // in safe mode, /private/tmp scratch goes only after this long untouched (and closed, and saved)
   // Chromium browsers (Edge, Chrome) clone their own app bundle (about 1 GiB) into $TMPDIR/../X/<bundle id>.code_sign_clone/
   // for a signature check at launch, and delete the clone when they exit. A browser that is killed (a headless launch ended
   // by SIGKILL, a crash) leaves it behind, and a day of headless launches leaves hundreds of GiB. A running browser keeps
@@ -477,13 +478,24 @@ export async function pass(opts, deps, say = () => {}) {
 
   lap('caches');
   // Scratch is cheap to judge and often the biggest yield, so it goes before the slow per-worktree stages.
-  if (t.safeMode) out('safe mode: scratch, loose work, session files, thinning, worktrees, clones and lane build output are left alone');
-  for (const dir of t.safeMode ? [] : deps.scratch?.() || []) {
+  // Safe mode still takes /private/tmp scratch, but only after 6 h of quiet, with no process holding anything in it (a fresh
+  // lsof), and with every git checkout in it clean and pushed; the per-user temp folder is left alone.
+  if (t.safeMode) out('safe mode: loose work, session files, thinning, worktrees, clones and lane build output are left alone; /private/tmp scratch goes only when quiet for 6 h, closed and saved');
+  const scratchDirs = deps.scratch?.() || [];
+  for (const dir of t.safeMode ? scratchDirs.filter((d) => d.startsWith('/private/tmp/')) : scratchDirs) {
     if (done()) break;
     if (deps.protectedBy?.(dir)) { keep('scratch', 'launchd or Housesitter runs from it'); continue; }
-    if (deps.open(dir)) { keep('scratch', 'a process has it open'); continue; }
-    const quiet = deps.quietSince ? deps.quietSince(dir, t.scratchQuiet) : now - deps.changedAt(dir) >= t.scratchQuiet;
-    if (!quiet) { keep('scratch', 'changed within 3 h'); continue; }
+    if (t.safeMode) {
+      const quiet = deps.quietSince ? deps.quietSince(dir, t.safeScratchQuiet) : now - deps.changedAt(dir) >= t.safeScratchQuiet;
+      if (!quiet) { keep('scratch', 'changed within 6 h'); continue; }
+      const saved = deps.scratchSaved ? deps.scratchSaved(dir) : 'its git checkouts could not be checked';
+      if (saved !== true) { keep('scratch', saved); continue; }
+      if (isOpen(dir)) { keep('scratch', 'a process has it open'); continue; }
+    } else {
+      if (deps.open(dir)) { keep('scratch', 'a process has it open'); continue; }
+      const quiet = deps.quietSince ? deps.quietSince(dir, t.scratchQuiet) : now - deps.changedAt(dir) >= t.scratchQuiet;
+      if (!quiet) { keep('scratch', 'changed within 3 h'); continue; }
+    }
     const n = deps.size(dir);
     if (!n) continue;
     if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove scratch ${dir}: ${e.message}`); continue; } }
@@ -1345,6 +1357,28 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         }
       }
       return out;
+    },
+    // True when every git checkout inside a scratch folder is clean (nothing uncommitted, nothing untracked that is not ignored) and
+    // pushed (HEAD on a remote; for a repository of its own, also every local branch, and no stash); otherwise why it is kept.
+    scratchSaved: (d) => {
+      const r = sh('/usr/bin/find', [d, '-name', 'node_modules', '-prune', '-o', '-name', '.git', '-prune', '-print'], { timeout: 300000 });
+      if (r.error || r.status !== 0) return 'its git checkouts could not be listed';
+      for (const g of r.stdout.split('\n').filter(Boolean)) {
+        const c = path.dirname(g);
+        let own; try { own = fs.lstatSync(g).isDirectory(); } catch { return 'a git checkout in it could not be read'; }
+        const st = git(c, ['status', '--porcelain']);
+        if (st.status !== 0 || hung.has(c)) return 'a git checkout in it could not be read';
+        if (st.stdout.trim()) return 'a git checkout in it has uncommitted or untracked changes';
+        const lg = git(c, ['log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes']);
+        if (lg.status !== 0 || hung.has(c)) return 'a git checkout in it could not be read';
+        if (lg.stdout.trim()) return 'a git checkout in it has commits that are not on a remote';
+        if (own) {
+          const sl = git(c, ['stash', 'list']);
+          if (sl.status !== 0 || hung.has(c)) return 'a git checkout in it could not be read';
+          if (sl.stdout.trim()) return 'a git checkout in it has a stash';
+        }
+      }
+      return true;
     },
     dirty: (d) => { const r = git(d, ['status', '--porcelain']); return r.status !== 0 || r.stdout.trim() !== '' || ignoredData(d); },
     // True when a git on this worktree timed out this pass: what it said is unknown, so the worktree is kept.
