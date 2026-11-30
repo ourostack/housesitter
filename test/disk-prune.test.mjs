@@ -1045,6 +1045,21 @@ test('a slow decline fires the breakdown once free space is 3 GiB below the last
   await pass({}, g.d);
 });
 
+test('a fall while the Data volume did not grow is swap: no breakdown, and the row says why', async () => {
+  const bd = { top: [] };
+  const f = fake({ freeGib: 680, breakdown: bd }); f.d.breakdown = () => { throw new Error('swap is not files'); };
+  f.log.state = { lastFree: 700 * GIB, breakdown: { at: NOW - 7 * 3600000, free: 700 * GIB, dataUsed: 600 * GIB, roots: {} }, retentionAt: NOW };
+  const rows = []; f.d.passLog = (r) => rows.push(r); f.d.dataUsed = () => 602 * GIB;
+  await pass({}, f.d);
+  assert.equal(rows[0].breakdown, undefined);
+  assert.deepEqual(rows[0].breakdownSkipped, { drop: 20 * GIB, dataGrew: 2 * GIB });
+  // the same fall with files behind it measures, and the new baseline keeps the Data volume's used space
+  let calls = 0; f.d.breakdown = () => { calls++; return bd; }; f.d.dataUsed = () => 620 * GIB;
+  await pass({}, f.d);
+  assert.equal(calls, 1);
+  assert.equal(f.log.state.breakdown.dataUsed, 620 * GIB);
+});
+
 test('a fall after a recovery fires from the peak since the last breakdown; a rise alone never fires', async () => {
   const bd = { top: [{ name: 'code', size: 100 * GIB, grew: 2 * GIB }] };
   const f = fake({ freeGib: 156, breakdown: bd }); let calls = 0; const inner = f.d.breakdown; f.d.breakdown = (p) => { calls++; return inner(p); };
