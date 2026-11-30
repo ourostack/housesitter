@@ -357,7 +357,7 @@ test('safe mode with openSnapshot: cheap checks first, then one open-file list, 
   } finally { Date.now = realNow; }
 });
 
-test('realOpenSnapshot: a folder a process sits in is open, a sibling is not', async () => {
+test('realOpenSnapshot: a folder a process sits in is open, a sibling is not', { skip: !fs.existsSync('/usr/sbin/lsof') && 'needs /usr/sbin/lsof' }, async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'snap-')));
   const held = path.join(root, 'held'), free = path.join(root, 'free');
   fs.mkdirSync(held); fs.mkdirSync(free);
