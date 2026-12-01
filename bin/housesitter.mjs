@@ -27,6 +27,7 @@ import * as Disk from '../src/disk-prune.mjs';
 import * as Load from '../src/load-shed.mjs';
 import * as Mem from '../src/memory-pressure.mjs';
 import * as Reap from '../src/orphan-reap.mjs';
+import * as Idle from '../src/idle-runtimes.mjs';
 import * as Bloat from '../src/app-bloat.mjs';
 import * as OsUp from '../src/os-update.mjs';
 import * as Rec from '../src/recovery.mjs';
@@ -300,6 +301,8 @@ async function restartCopilot() {
     const r = await Load.pass(opts, Load.realLoadDeps({ state: stateDir, cfgLoad: () => loadConfig() }), (l) => { if (!json && !opt.quiet) console.log(l); });
     const reap = await Reap.pass(opts, Reap.realReapDeps({ state: stateDir, cfgLoad: () => loadConfig() }), (l) => { if (!json && !opt.quiet) console.log(l); });
     r.orphans = reap.reaped;
+    const idle = await Idle.pass(opts, Idle.realIdleDeps({ state: stateDir, cfgLoad: () => loadConfig(), copilotHome: opt['copilot-home'] || undefined }), (l) => { if (!json && !opt.quiet) console.log(l); });
+    r.idle_runtimes = idle.stopped;
     if (!opts.dry_run) { try { Mem.sample({ state: stateDir }); } catch { /* a missed sample is not a failed pass */ } }
     const cdeps = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore });
     const bloat = await Bloat.pass(opts, Bloat.realBloatDeps({
