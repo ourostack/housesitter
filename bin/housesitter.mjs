@@ -211,7 +211,7 @@ async function holdCmd() {
   return 0;
 }
 
-// What `admit` and each load-shed pass measure: swap, mid-turn sessions, load. A reading that fails is null and never holds.
+// What `admit` and each load-shed pass measure: memory pressure, the swapout counter, swap, mid-turn sessions, load. A reading that fails is null and never holds.
 function admitDeps(state, copilotHome) {
   const busy = async () => {
     try { const d = Copilot.realDeps({ copilotHome }); return (await Copilot.snapshot(d, undefined, Copilot.skipOf({}, d))).filter((x) => x.state === 'busy').length; } catch { return null; }
@@ -221,7 +221,15 @@ function admitDeps(state, copilotHome) {
     read: () => Admit.readState(state),
     cfg: () => loadConfig(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    measure: async () => ({ swapPct: Bloat.parseSwap(spawnSync('/usr/sbin/sysctl', ['vm.swapusage'], { encoding: 'utf8', timeout: 10000 }).stdout), busy: await busy(), load1: os.loadavg()[0], cores: os.cpus().length }),
+    measure: async () => {
+      const out = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 10000 }).stdout;
+      return {
+        pressure: Admit.parsePressure(out('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'])),
+        swapouts: Admit.parseSwapouts(out('/usr/bin/vm_stat', [])),
+        swapPct: Bloat.parseSwap(out('/usr/sbin/sysctl', ['vm.swapusage'])),
+        busy: await busy(), load1: os.loadavg()[0], cores: os.cpus().length,
+      };
+    },
   };
 }
 
@@ -330,7 +338,7 @@ async function restartCopilot() {
     r.app_bloat = bloat;
     try {
       const ad = admitDeps(stateDir, opt['copilot-home'] || undefined);
-      r.admission = Admit.record({ now: Date.now(), m: await ad.measure(), s: Admit.settings(loadConfig()) });
+      r.admission = Admit.record({ now: Date.now(), m: await ad.measure(), s: Admit.settings(loadConfig()), prev: Admit.readState(stateDir) });
       if (!opts.dry_run) Admit.write(stateDir, r.admission);
     } catch { /* a missed admission reading leaves the last one to go stale; admit then measures live */ }
     if (json) emit(r); else if (!opt.quiet && opts.dry_run) say(`load shed: ${r.action} (load ${r.load1} on ${r.cores} cores, limit ${r.limit}; ${r.reniced.length} would be reniced)`);
