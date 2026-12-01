@@ -9,15 +9,21 @@
 // flight, an unsent composer draft, a background shell or agent, or a schedule about to fire. Before a restart the sessions,
 // worktrees (branch and `git status`) and schedules are recorded as `before` in app-bloat.json; the first pass after the app is
 // back compares them as `verified` (the evidence that a restart loses nothing). Each decision is logged and kept in app-bloat.json.
+// Under swap pressure (swap over swap_pct full and the web view over the limit) sessions mid-turn no longer hold it: on a busy
+// Mac some session always is, and the Mac thrashes in swap instead. The restart flow asks each working session to reach a safe
+// point and sends each one a resume after relaunch, and `verified` checks every one took it and schedules are armed again.
+// That path runs at most once per pressure_gap_hours, still holds while a session listed in between_runs (ids or id prefixes of
+// sessions whose runs must never be cut, such as a coordinator's scheduled pass) is mid-turn, and holds for every guard except
+// a working session's own tool calls and background lanes, which its safe point covers.
 // Config (top level of config.json):
-//   "app_bloat": { "enabled": true, "limit_gb": 6, "idle_minutes": 30, "min_gap_hours": 18 }
+//   "app_bloat": { "enabled": true, "limit_gb": 6, "idle_minutes": 30, "min_gap_hours": 18, "swap_pct": 90, "pressure_gap_hours": 24, "between_runs": [] }
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { iso, readJson, writeJson } from './recovery.mjs';
 import { compareStates, holds as guardHolds, realGuardDeps, renderHolds } from './restart-guards.mjs';
 
-export const AB = { limitGb: 6, idleMinutes: 30, minGapHours: 18 };
+export const AB = { limitGb: 6, idleMinutes: 30, minGapHours: 18, swapPct: 90, pressureGapHours: 24 };
 
 export function settings(cfg = {}) {
   const c = cfg.app_bloat || {};
@@ -27,11 +33,15 @@ export function settings(cfg = {}) {
     limitMb: num(c.limit_gb, AB.limitGb) * 1024,
     idleMs: num(c.idle_minutes, AB.idleMinutes) * 60_000,
     gapMs: num(c.min_gap_hours, AB.minGapHours) * 3_600_000,
+    swapPct: num(c.swap_pct, AB.swapPct),
+    pressureGapMs: num(c.pressure_gap_hours, AB.pressureGapHours) * 3_600_000,
+    betweenRuns: Array.isArray(c.between_runs) ? c.between_runs.map(String).filter(Boolean) : [],
   };
 }
 
 // Pure. `m`: { webMb (the app's WebContent footprint, null when unknown), idleMs (null when unknown), busy (sessions mid-turn,
-// null when unknown), lastRestartAt (ms or null), restarting (a restart is running), now }. Returns { restart, why }.
+// null when unknown), lastRestartAt (ms or null), restarting (a restart is running), now, swapPct (percent of swap used, null
+// when unknown), pinnedBusy (sessions mid-turn that are listed in between_runs, null when unknown) }. Returns { restart, why, pressure }.
 // Anything unknown holds the restart: it is never done on a guess.
 export function decide(m, s) {
   if (!s.enabled) return { restart: false, why: 'disabled' };
@@ -42,7 +52,14 @@ export function decide(m, s) {
   if (m.idleMs == null) return { restart: false, why: 'keyboard idle time is unknown' };
   if (m.idleMs < s.idleMs) return { restart: false, why: `someone was at the keyboard ${Math.round(m.idleMs / 60_000)} min ago (needs ${Math.round(s.idleMs / 60_000)})` };
   if (m.busy == null) return { restart: false, why: 'which sessions are mid-turn is unknown' };
-  if (m.busy > 0) return { restart: false, why: `${m.busy} session(s) are mid-turn` };
+  if (m.busy > 0) {
+    const held = `${m.busy} session(s) are mid-turn`;
+    if (m.swapPct == null || m.swapPct < s.swapPct) return { restart: false, why: m.swapPct == null ? held : `${held}; swap ${Math.round(m.swapPct)}% is under ${s.swapPct}%` };
+    if (m.lastRestartAt != null && m.now - m.lastRestartAt < s.pressureGapMs) return { restart: false, why: `${held}; under swap pressure, but restarted ${Math.round((m.now - m.lastRestartAt) / 3_600_000)} h ago (once in ${Math.round(s.pressureGapMs / 3_600_000)} h)` };
+    if (m.pinnedBusy == null) return { restart: false, why: `${held}; which of them are mid-run is unknown` };
+    if (m.pinnedBusy > 0) return { restart: false, why: `${held}; ${m.pinnedBusy} of them must be restarted between runs and are mid-run` };
+    return { restart: true, pressure: true, why: `swap ${Math.round(m.swapPct)}% full and web view ${Math.round(m.webMb)} MB over ${Math.round(s.limitMb)} MB, idle ${Math.round(m.idleMs / 60_000)} min; ${m.busy} session(s) mid-turn will be brought to a safe point and resumed` };
+  }
   return { restart: true, why: `web view ${Math.round(m.webMb)} MB is over ${Math.round(s.limitMb)} MB, idle ${Math.round(m.idleMs / 60_000)} min, no session mid-turn` };
 }
 
@@ -59,6 +76,11 @@ export function parseFootprint(out) {
 
 // ps lines: pid, then the command. Returns the pids of WebKit WebContent processes.
 export const webContentPids = (psOut) => String(psOut).split('\n').flatMap((l) => { const m = /^\s*(\d+)\s+.*com\.apple\.WebKit\.WebContent\s*$/.exec(l); return m ? [Number(m[1])] : []; });
+
+export function parseSwap(out) {
+  const m = /total = ([\d.]+)M\s+used = ([\d.]+)M/.exec(out || '');
+  return m && Number(m[1]) > 0 ? (Number(m[2]) / Number(m[1])) * 100 : null;
+}
 
 export function parseIdle(ioregOut) {
   const m = /"HIDIdleTime"\s*=\s*(\d+)/.exec(ioregOut || '');
@@ -86,6 +108,7 @@ export function realBloatDeps({ state, cfgLoad, copilot, busy, detach, app, resu
       return sizes.some((x) => x == null) ? { mb: null, pids: mine } : { mb: sizes.reduce((a, b) => a + b, 0), pids: mine };
     },
     idleMs: () => parseIdle(run('/usr/sbin/ioreg', ['-c', 'IOHIDSystem', '-d', '4']).stdout),
+    swapPct: () => parseSwap(run('/usr/sbin/sysctl', ['vm.swapusage']).stdout),
     busy,
     restarting: () => Boolean(copilot?.runInProgress?.(copilot.stateDir?.())),
     detach,
@@ -127,15 +150,19 @@ export async function pass(opts, deps, say = () => {}) {
   let d = cheap;
   let held = [];
   if (cheap.restart) {
-    m = { ...m, idleMs: deps.idleMs(), restarting: Boolean(deps.restarting?.()) };
-    try { m.busy = await deps.busy(); } catch { m.busy = null; }
+    m = { ...m, idleMs: deps.idleMs(), restarting: Boolean(deps.restarting?.()), swapPct: deps.swapPct ? deps.swapPct() : null, pinnedBusy: null };
+    // `busy` answers a count, or the ids of the sessions mid-turn (needed for the swap-pressure path).
+    let busyIds = null;
+    try { const b = await deps.busy(); busyIds = Array.isArray(b) ? b : null; m.busy = Array.isArray(b) ? b.length : b; } catch { m.busy = null; }
+    if (busyIds) m.pinnedBusy = busyIds.filter((id) => s.betweenRuns.some((p) => String(id).startsWith(p))).length;
     d = decide(m, s);
     if (d.restart && deps.guards) {
       try { held = await deps.guards(); } catch (e) { held = [{ guard: 'unreadable', session: null, why: `the guards could not be read (${String(e.message || e).slice(0, 80)})` }]; }
+      if (d.pressure) held = held.filter((h) => !((h.guard === 'mid-tool' || h.guard === 'background') && busyIds.includes(h.session)));
       if (held.length) d = { restart: false, why: `held by a guard: ${renderHolds(held)}` };
     }
   }
-  const out = { at, action: d.restart ? (opts.dry_run ? 'would-restart' : 'restarted') : 'held', why: d.why, web_mb: web.mb == null ? null : Math.round(web.mb), web_pids: web.pids, idle_min: m.idleMs == null ? null : Math.round(m.idleMs / 60_000), busy: m.busy, guards: held.length ? held : undefined };
+  const out = { at, action: d.restart ? (opts.dry_run ? 'would-restart' : 'restarted') : 'held', why: d.why, web_mb: web.mb == null ? null : Math.round(web.mb), web_pids: web.pids, idle_min: m.idleMs == null ? null : Math.round(m.idleMs / 60_000), busy: m.busy, swap_pct: m.swapPct == null ? undefined : Math.round(m.swapPct), pressure: d.pressure || undefined, guards: held.length ? held : undefined };
   if (d.restart && !opts.dry_run) {
     let before = null;
     try { before = await deps.snapshot?.(); } catch { before = null; }
