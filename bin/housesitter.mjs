@@ -227,7 +227,7 @@ function admitDeps(state, copilotHome) {
         pressure: Admit.parsePressure(out('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'])),
         swapouts: Admit.parseSwapouts(out('/usr/bin/vm_stat', [])),
         swapPct: Bloat.parseSwap(out('/usr/sbin/sysctl', ['vm.swapusage'])),
-        busy: await busy(), load1: os.loadavg()[0], cores: os.cpus().length,
+        busy: await busy(), load1: os.loadavg()[0], load5: os.loadavg()[1], cores: os.cpus().length,
       };
     },
   };

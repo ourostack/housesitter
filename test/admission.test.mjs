@@ -9,8 +9,11 @@ test('admission holds on live memory pressure or busy at the cap, not on how ful
   assert.deepEqual(A.decide({ pressure: 2, busy: 3 }, s).why, ['memory pressure level 2 (hold at 2)']);
   assert.deepEqual(A.decide({ pressure: 1, swapoutPerS: 250, busy: 3 }, s).why, ['swapping out 250 pages/s (hold over 100)']);
   assert.equal(A.decide({ pressure: 1, swapoutPerS: 100, busy: 3 }, s).hold, false);
-  assert.deepEqual(A.decide({ pressure: 1, busy: 14 }, s).why, ['14 sessions busy (cap 14)']);
-  assert.equal(A.decide({ pressure: 4, busy: 20 }, s).why.length, 2);
+  assert.equal(A.decide({ pressure: 1, busy: 25, load5: 20, cores: 18 }, s).hold, false);
+  assert.deepEqual(A.decide({ pressure: 1, busy: 3, load5: 37, cores: 18 }, s).why, ['5-minute load 37.0 over 36']);
+  assert.equal(A.decide({ pressure: 1, busy: 3, load5: 36, cores: 18 }, s).hold, false);
+  assert.equal(A.decide({ pressure: 4, load5: 50, cores: 18 }, s).why.length, 2);
+  assert.deepEqual(A.decide({ pressure: 1, busy: 14 }, A.settings({ admission: { max_busy: 14 } })).why, ['14 sessions busy (cap 14)']);
   const swapCap = A.settings({ admission: { swap_pct: 90 } });
   assert.equal(A.decide({ swapPct: 93, pressure: 1, busy: 1 }, swapCap).hold, true);
 });
@@ -35,7 +38,7 @@ test('admission: unknown readings never hold; config can disable, uncap busy or 
   assert.equal(A.decide({ pressure: null, swapoutPerS: null, swapPct: null, busy: null, load1: null }, s).hold, false);
   assert.equal(A.decide({ pressure: 4, busy: 30 }, A.settings({ admission: { enabled: false } })).hold, false);
   assert.equal(A.decide({ pressure: 4, swapoutPerS: 999 }, A.settings({ admission: { pressure_level: null, swapout_per_s: null } })).hold, false);
-  assert.equal(A.decide({ swapPct: 10, busy: 30 }, A.settings({ admission: { max_busy: null } })).hold, false);
+  assert.equal(A.decide({ load5: 90, cores: 18 }, A.settings({ admission: { load5_per_core: null } })).hold, false);
   const l = A.settings({ admission: { load_per_core: 4 } });
   assert.equal(A.decide({ swapPct: 10, busy: 1, load1: 73, cores: 18 }, l).hold, true);
   assert.equal(A.decide({ swapPct: 10, busy: 1, load1: 72, cores: 18 }, l).hold, false);
@@ -53,10 +56,10 @@ test('admit uses a fresh pass record, measures live when it is stale, and waits 
   const live = await A.answer(deps(stale, () => ({ swapPct: 20, busy: 2, load1: 10, cores: 18 })));
   assert.deepEqual([live.source, live.hold], ['live', false]);
 
-  let busy = 16;
-  const w = await A.admit(deps(null, () => ({ swapPct: 50, busy: busy-- })), 5 * 60_000, 30_000);
+  let load5 = 39;
+  const w = await A.admit(deps(null, () => ({ pressure: 1, busy: 25, load5: load5--, cores: 18 })), 5 * 60_000, 30_000);
   assert.equal(w.hold, false);
-  assert.equal(w.busy, 13);
+  assert.equal(w.load5, 36);
   const gaveUp = await A.admit(deps(null, () => ({ pressure: 4, busy: 1 })), 60_000, 30_000);
   assert.equal(gaveUp.hold, true);
 });
