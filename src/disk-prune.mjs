@@ -96,6 +96,8 @@ export const DP = {
   buildOutputQuiet: 6 * 3600000, // a Rust `target` folder goes only after nothing in it changed for this long
   buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
   passDeadline: 20 * 60000, // a pass records what it finished and ends after this, so launchd can start the next one
+  breakdownBudget: 15 * 60000, // the breakdown's du walk stops after this; the roots it didn't reach are named, not counted as empty
+  hangAfter: 60 * 60000, // a pass still running after this is stuck on a call that never returns: hangGuard records it and ends the process
 };
 
 const GIB = 1073741824;
@@ -166,6 +168,18 @@ export function whyKeepSession(s, t = DP) {
 const top = (b) => (b?.top || []).slice(0, 3).map((x) => `${x.name} ${gib(x.size)}${x.grew > 0 ? ` (+${gib(x.grew)} in a day)` : ''}`).join('; ');
 
 // One pass. deps are real (realDiskDeps) or fakes.
+// The deadline is checked between items, so a call that never returns (an app or git call that hangs) holds the pass, and
+// launchd starts no other while it runs. After `ms` this records a `hung` row naming the phase it was in, then ends the process.
+export function hangGuard({ ms = DP.hangAfter, progress = {}, passLog, exit, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now }) {
+  const started = now();
+  const h = setTimer(() => {
+    try { passLog?.({ at: new Date(started).toISOString(), action: 'hung', ms: now() - started, phase: progress.phase ?? 'start', phases: progress.phases ?? {} }); } catch { /* a courtesy */ }
+    exit(3);
+  }, ms);
+  h?.unref?.();
+  return () => clearTimer(h);
+}
+
 export async function pass(opts, deps, say = () => {}) {
   const t = { ...DP, ...(opts.t || {}) };
   const now = deps.now();
@@ -177,7 +191,8 @@ export async function pass(opts, deps, say = () => {}) {
   const started = Date.now();
   const phases = {};
   let last = Date.now();
-  const timed = async (name, fn) => { const t0 = Date.now(); try { return await fn(); } finally { phases[name] = (phases[name] || 0) + (Date.now() - t0); last = Date.now(); } };
+  if (opts.progress) opts.progress.phases = phases;
+  const timed = async (name, fn) => { if (opts.progress) opts.progress.phase = name; const t0 = Date.now(); try { return await fn(); } finally { phases[name] = (phases[name] || 0) + (Date.now() - t0); last = Date.now(); } };
   const lap = (name) => { const n = Date.now(); phases[name] = (phases[name] || 0) + (n - last); last = n; };
   let rows;
   const getRows = async () => (rows === undefined ? (rows = (await deps.sessionRows?.()) || null) : rows);
@@ -186,9 +201,9 @@ export async function pass(opts, deps, say = () => {}) {
   // A fall while the Data volume's used space grew by no more than `dropBytes` since that breakdown is swap, not files: it's skipped and the row says so.
   let bdInfo = null, bdRan = false, deadlineAt = null;
   const runBreakdown = (why, extra = {}) => timed(why === 'daily' ? 'breakdown' : 'breakdown (free space fell)', async () => {
-    const b = deps.breakdown?.(st0.breakdown); if (!b) return;
+    const b = deps.breakdown?.(st0.breakdown, t.breakdownBudget); if (!b) return;
     stamp({ breakdown: { ...b, at: now, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
-    bdInfo = { why, since: st0.breakdown?.at ? iso(st0.breakdown.at) : null, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
+    bdInfo = { why, since: st0.breakdown?.at ? iso(st0.breakdown.at) : null, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), ...(b.unmeasured?.length ? { unmeasured: b.unmeasured } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
   });
   // The fall is measured from the highest free space seen since the last breakdown (the breakdown's own free space to begin with), so a
   // fall after a recovery counts; a state from before that was recorded falls back to the previous pass.
@@ -1307,18 +1322,22 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     ledger: (row) => { try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'disk-ledger.jsonl'), `${JSON.stringify(row)}\n`); } catch { /* a courtesy */ } },
     // Where the bytes are, daily: each root, and the biggest session folders, with growth since the last measurement.
-    breakdown: (prev) => {
+    breakdown: (prev, budget = Infinity) => {
       const roots = { sessions, worktrees: wt, code: path.join(home, 'code'), caches: path.join(home, 'Library', 'Caches'), trash: path.join(home, '.Trash'), rescue: rescueRoot };
-      const duBytes = (p) => (Number(String(nice('/usr/bin/du', ['-sk', p], { timeout: 3600000 }).stdout).split(/\s+/)[0]) || 0) * 1024;
+      // The walk has a budget: on a loaded Mac one du of ~/code took over an hour and held the pass. A root it didn't finish is
+      // named in `unmeasured` and left out, so it isn't read as a root that emptied.
+      const until = Date.now() + budget, left = (cap) => Math.min(cap, until - Date.now());
+      const duOrNull = (p, cap) => { const ms = left(cap); if (ms < 1000) return null; const r = nice('/usr/bin/du', ['-sk', p], { timeout: ms }); if (r.error || r.signal) return null; const k = Number(String(r.stdout).split(/\s+/)[0]); return Number.isFinite(k) ? k * 1024 : null; };
+      const duBytes = (p) => duOrNull(p, 3600000) ?? 0;
       // ~/Library/Caches is summed child by child: under launchd one child's open() can block for as long as du is let run (a prompt
       // nobody sees), which held whole passes for an hour. A child that doesn't answer is named; one that stalled last time gets a minute.
       const stalled = [];
       const cachesBytes = (dir) => {
         let total = 0;
         for (const n of (() => { try { return fs.readdirSync(dir); } catch { return []; } })()) {
-          const r = nice('/usr/bin/du', ['-sk', path.join(dir, n)], { timeout: (prev?.stalled || []).includes(`Caches/${n}`) ? 60000 : 600000 });
-          if (r.error || r.signal) stalled.push(`Caches/${n}`);
-          total += (Number(String(r.stdout).split(/\s+/)[0]) || 0) * 1024;
+          const b = duOrNull(path.join(dir, n), (prev?.stalled || []).includes(`Caches/${n}`) ? 60000 : 600000);
+          if (b == null) { stalled.push(`Caches/${n}`); continue; }
+          total += b;
         }
         return total;
       };
@@ -1336,7 +1355,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         for (const id of ids) { try { ses[id] = index().size(id, path.join(sessions, id), duBytes); } catch { /* gone */ } }
         saveIndex(new Set(ids));
       } catch { /* none */ }
-      const sizes = {}; for (const [k, p] of Object.entries(roots)) sizes[k] = k === 'sessions' ? Object.values(ses).reduce((a, b) => a + b, 0) : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duBytes(p);
+      const sizes = {}, unmeasured = [];
+      for (const [k, p] of Object.entries(roots)) {
+        const v = k === 'sessions' ? Object.values(ses).reduce((a, b) => a + b, 0) : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duOrNull(p, 3600000);
+        if (v == null) unmeasured.push(k); else sizes[k] = v;
+      }
       // Swap lives in its own APFS volume: what the kernel says is used, and what that volume has consumed.
       const m = /used = ([\d.]+)([MG])/.exec(String(sh('/usr/sbin/sysctl', ['-n', 'vm.swapusage']).stdout));
       if (m) sizes['swap used'] = Math.round(Number(m[1]) * (m[2] === 'G' ? GIB : 1048576));
@@ -1346,7 +1369,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const prevSes = prev?.sessionSizes || {};
       const list = [...Object.entries(sizes).map(([k, v]) => ({ name: k, size: v, grew: prev?.roots && k in prev.roots ? v - prev.roots[k] : 0 })), ...Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => ({ name: `session ${k.slice(0, 8)}`, size: v, grew: prev ? v - (prevSes[k] || 0) : 0 }))];
       const sessionSizes = Object.fromEntries(Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 50));
-      return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
+      return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
     // True when nothing in d changed for `ms`: the entry's own mtime first (no process), then one find for a folder.
     quietSince: (d, ms) => {

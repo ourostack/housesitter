@@ -322,7 +322,10 @@ async function restartCopilot() {
     const floorGib = opt['floor-gib'] ?? hostDisk.floor_gib;
     const floor = floorGib == null ? undefined : Number(floorGib) * 1073741824;
     const t = { ...(floor == null ? {} : { floor }), ...(hostDisk.keep_unsaved ? { keepUnsaved: true } : {}), ...(hostDisk.safe_mode ? { safeMode: true } : {}) };
-    const r = await Disk.pass({ ...opts, force: !!opt.now, t }, Disk.realDiskDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, keepIgnored: !!hostDisk.keep_unsaved }), (l) => { if (!json && !opt.quiet) console.log(l); });
+    const dd = Disk.realDiskDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, keepIgnored: !!hostDisk.keep_unsaved }), progress = {};
+    const unguard = opts.dry_run ? () => {} : Disk.hangGuard({ progress, passLog: dd.passLog, exit: (c) => { console.error(`housesitter: disk-prune pass stuck in "${progress.phase ?? 'start'}"; recorded and ended`); process.exit(c); } });
+    let r;
+    try { r = await Disk.pass({ ...opts, progress, force: !!opt.now, t }, dd, (l) => { if (!json && !opt.quiet) console.log(l); }); } finally { unguard(); }
     if (json) emit(r); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
     return 0;
   }

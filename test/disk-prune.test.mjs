@@ -1409,3 +1409,33 @@ test('symlinked roots: a path spelled through a symlink is protected and open th
   const fd = fs.openSync(path.join(real, 'f'), 'w');
   try { assert.equal(realOpenFresh(path.join(link, 'wt1')), true); } finally { fs.closeSync(fd); }
 });
+
+test('hang guard: a pass stuck past hangAfter records a hung row naming its phase and ends; one that finishes clears it', async () => {
+  const { hangGuard } = await import('../src/disk-prune.mjs');
+  let fire, cleared = false, code = null, t = 0;
+  const rows = [], progress = {};
+  const stop = hangGuard({ ms: 1000, progress, passLog: (r) => rows.push(r), exit: (c) => { code = c; }, setTimer: (fn) => { fire = fn; return 1; }, clearTimer: () => { cleared = true; }, now: () => t });
+  progress.phase = 'session rows'; progress.phases = { caches: 5 };
+  t = 2000; fire();
+  assert.equal(code, 3);
+  assert.deepEqual(rows, [{ at: new Date(0).toISOString(), action: 'hung', ms: 2000, phase: 'session rows', phases: { caches: 5 } }]);
+  stop(); assert.ok(cleared);
+  // pass() reports the phase it is in through opts.progress
+  const p = {};
+  await pass({ progress: p }, fake().d);
+  assert.ok(p.phase);
+  assert.equal(typeof p.phases, 'object');
+});
+
+test('breakdown budget: roots the walk did not reach are named unmeasured, not counted as empty', () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-bd-')));
+  fs.mkdirSync(path.join(home, 'code', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'code', 'x', 'f'), 'x'.repeat(8192));
+  const deps = realDiskDeps({ home, state: path.join(home, 'state') });
+  const spent = deps.breakdown(undefined, 0);
+  assert.ok(spent.unmeasured.includes('code'));
+  assert.equal('code' in spent.roots, false);
+  const full = deps.breakdown(undefined);
+  assert.ok(full.roots.code > 0);
+  assert.equal(full.unmeasured, undefined);
+});
