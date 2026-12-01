@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, settings, parseFootprint, parseIdle, webContentPids, pass } from '../src/app-bloat.mjs';
+import { decide, settings, parseFootprint, parseIdle, parseSwap, webContentPids, pass } from '../src/app-bloat.mjs';
 
 const s = settings({});
 const base = { webMb: 11000, idleMs: 40 * 60000, busy: 0, lastRestartAt: null, restarting: false, now: 1e12 };
@@ -35,4 +35,52 @@ test('dry run starts nothing', async () => {
   const { calls, d } = mk();
   assert.equal((await pass({ dry_run: true }, d)).action, 'would-restart');
   assert.equal(calls.length, 0);
+});
+
+// Swap pressure: sessions mid-turn stop holding the restart only while swap is nearly full, once in 24 h, outside listed runs.
+const hot = { ...base, busy: 19, swapPct: 95, pinnedBusy: 0 };
+test('swap pressure: mid-turn sessions hold below the swap limit, not above it', () => {
+  assert.match(decide({ ...hot, swapPct: 80 }, s).why, /mid-turn; swap 80% is under 90%/);
+  assert.equal(decide({ ...hot, swapPct: null }, s).restart, false);
+  const d = decide(hot, s);
+  assert.equal(d.restart, true);
+  assert.equal(d.pressure, true);
+  assert.equal(decide({ ...hot, webMb: 5000 }, s).restart, false);
+});
+test('swap pressure: at most once in 24 h', () => {
+  assert.match(decide({ ...hot, lastRestartAt: hot.now - 20 * 3600000 }, s).why, /once in 24 h/);
+  assert.equal(decide({ ...hot, lastRestartAt: hot.now - 25 * 3600000 }, s).restart, true);
+});
+test('swap pressure: a session listed in between_runs holds it while mid-run', () => {
+  assert.match(decide({ ...hot, pinnedBusy: 1 }, s).why, /between runs and are mid-run/);
+  assert.equal(decide({ ...hot, pinnedBusy: null }, s).restart, false);
+  assert.deepEqual(settings({ app_bloat: { between_runs: ['79a6'] } }).betweenRuns, ['79a6']);
+});
+test('parseSwap', () => {
+  assert.equal(Math.round(parseSwap('vm.swapusage: total = 15360.00M  used = 14006.88M  free = 1353.12M  (encrypted)')), 91);
+  assert.equal(parseSwap(''), null);
+});
+test('pass under swap pressure: working sessions\' tool calls do not hold, other guards and listed runs do', async () => {
+  const g = [{ guard: 'mid-tool', session: 'a', why: 'a mid-tool' }, { guard: 'background', session: 'b', why: 'b shell' }];
+  const p = { swapPct: () => 95, busy: async () => ['a', 'b'] };
+  let r = mk({ ...p, guards: async () => g });
+  assert.equal((await pass({}, r.d)).action, 'restarted');
+  r = mk({ ...p, guards: async () => [...g, { guard: 'awaiting', session: 'c', why: 'c waits on an answer' }] });
+  assert.match((await pass({}, r.d)).why, /awaiting/);
+  r = mk({ ...p, guards: async () => g, cfg: () => ({ app_bloat: { between_runs: ['a'] } }) });
+  assert.match((await pass({}, r.d)).why, /between runs/);
+  assert.equal(r.calls.length, 0);
+});
+test('after a restart: a session that did not take its resume, or a schedule not re-armed, is reported', async () => {
+  const before = { sessions: [{ id: 'a' }, { id: 'b' }], trees: {}, automations: [{ id: 'x', paused: false, next_run_at: '2001-09-09T02:00:00Z' }] };
+  const prior = { action: 'restarted', lastRestartAt: 1e12 - 600000, before };
+  const st = () => prior;
+  let r = mk({ readState: st, snapshot: async () => before, resumeRecord: () => ({ at: new Date(1e12).toISOString(), results: [{ id: 'a', outcome: 'resumed' }, { id: 'b', outcome: 'no turn after the resume' }] }) });
+  let lines = [];
+  await pass({ dry_run: true }, r.d, (l) => lines.push(l));
+  assert.match(lines.join('\n'), /NOT ALL BACK.*1 not resumed/);
+  r = mk({ readState: st, snapshot: async () => ({ ...before, automations: [{ id: 'x', paused: true, next_run_at: null }] }), resumeRecord: () => ({ at: new Date(1e12).toISOString(), results: [{ id: 'a', outcome: 'resumed' }, { id: 'b', outcome: 'resumed' }] }) });
+  lines = [];
+  await pass({ dry_run: true }, r.d, (l) => lines.push(l));
+  assert.match(lines.join('\n'), /NOT ALL BACK/);
 });

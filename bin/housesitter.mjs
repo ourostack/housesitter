@@ -307,7 +307,7 @@ async function restartCopilot() {
     const cdeps = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore });
     const bloat = await Bloat.pass(opts, Bloat.realBloatDeps({
       state: stateDir, cfgLoad: () => loadConfig(), copilot: { runInProgress: Copilot.runInProgress, stateDir: () => stateDir },
-      busy: async () => (await Copilot.snapshot(cdeps, undefined, Copilot.skipOf({}, cdeps))).filter((x) => x.state === 'busy').length,
+      busy: async () => (await Copilot.snapshot(cdeps, undefined, Copilot.skipOf({}, cdeps))).filter((x) => x.state === 'busy').map((x) => x.id),
       app: cdeps,
       resumeRecord: () => Rec.readJson(path.join(cdeps.shepherdState, 'resume-last.json'), null),
       detach: (why) => Copilot.detach({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), args: ['restart-copilot', '--resume', '--why', why], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() } }),
