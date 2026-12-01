@@ -25,6 +25,7 @@ import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
 import * as Load from '../src/load-shed.mjs';
+import * as Admit from '../src/admission.mjs';
 import * as Mem from '../src/memory-pressure.mjs';
 import * as Reap from '../src/orphan-reap.mjs';
 import * as Idle from '../src/idle-runtimes.mjs';
@@ -210,6 +211,20 @@ async function holdCmd() {
   return 0;
 }
 
+// What `admit` and each load-shed pass measure: swap, mid-turn sessions, load. A reading that fails is null and never holds.
+function admitDeps(state, copilotHome) {
+  const busy = async () => {
+    try { const d = Copilot.realDeps({ copilotHome }); return (await Copilot.snapshot(d, undefined, Copilot.skipOf({}, d))).filter((x) => x.state === 'busy').length; } catch { return null; }
+  };
+  return {
+    now: () => Date.now(),
+    read: () => Admit.readState(state),
+    cfg: () => loadConfig(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    measure: async () => ({ swapPct: Bloat.parseSwap(spawnSync('/usr/sbin/sysctl', ['vm.swapusage'], { encoding: 'utf8', timeout: 10000 }).stdout), busy: await busy(), load1: os.loadavg()[0], cores: os.cpus().length }),
+  };
+}
+
 async function steerCmd() {
   const deps = Steer.realSteerDeps();
   const bin = Deploy.liveBin(fileURLToPath(import.meta.url));
@@ -313,6 +328,11 @@ async function restartCopilot() {
       detach: (why) => Copilot.detach({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), args: ['restart-copilot', '--resume', '--why', why], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() } }),
     }), (l) => { if (!json && !opt.quiet) console.log(l); });
     r.app_bloat = bloat;
+    try {
+      const ad = admitDeps(stateDir, opt['copilot-home'] || undefined);
+      r.admission = Admit.record({ now: Date.now(), m: await ad.measure(), s: Admit.settings(loadConfig()) });
+      if (!opts.dry_run) Admit.write(stateDir, r.admission);
+    } catch { /* a missed admission reading leaves the last one to go stale; admit then measures live */ }
     if (json) emit(r); else if (!opt.quiet && opts.dry_run) say(`load shed: ${r.action} (load ${r.load1} on ${r.cores} cores, limit ${r.limit}; ${r.reniced.length} would be reniced)`);
     return 0;
   }
@@ -579,6 +599,12 @@ async function main() {
   if (cmd === 'peer' && ['flush', 'watch'].includes(name)) requireMac(rest[0]);
   if (cmd === 'peer') return peerCmd();
   if (cmd === 'restart-copilot') return restartCopilot();
+  if (cmd === 'admit') {
+    const state = Copilot.stateDir();
+    const a = await Admit.admit(admitDeps(state), Math.max(0, Number(opt.wait) || 0) * 1000);
+    if (json) emit(a); else console.log(Admit.render(a));
+    return a.hold ? Admit.AD.holdExit : 0;
+  }
   if (cmd === 'steer') return steerCmd();
   if (cmd === 'hold') return holdCmd();
   // The returning Mac is the `peer` in laptop-arrival.json; it has no KVM, so config.json need not list it.

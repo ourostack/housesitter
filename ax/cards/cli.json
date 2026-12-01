@@ -335,6 +335,13 @@
       ]
     },
     {
+      "id": "cli:admit", "group": "sitter-control", "effect": "read",
+      "when": "Before a coordinator or lane placer starts a new agent session, subagent or heavy run on this Mac: exit 0 admits, 75 holds while swap is nearly full or too many sessions are busy.",
+      "errors": [
+        { "code": "unknown-flag", "means": "admit was given a flag no Housesitter command reads.", "fix": "Drop the flag; --wait <seconds>, --json and --plain are the ones admit reads." }
+      ]
+    },
+    {
       "id": "cli:laptop-arrival", "group": "reach-the-owner", "effect": "write",
       "when": "When a Mac that was away is back, to bring it up to date and tell the agent once; --install checks every minute.",
       "errors": [

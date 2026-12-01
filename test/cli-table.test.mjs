@@ -151,6 +151,7 @@ const VERBS = [
   [`deploy shepherd --ref v0.3.1 --clone /tmp/c ${WHY.join(' ')}`, 'deploy', { name: 'shepherd', ref: 'v0.3.1', clone: '/tmp/c' }],
   ['hold --quiet', 'hold', { quiet: true }],
   ['steer --list', 'steer', { list: true }],
+  ['admit --wait 600', 'admit', { wait: '600' }],
   ['laptop-arrival laptop --config /tmp/l.json --quiet', 'laptop-arrival', { mac: 'laptop', config: '/tmp/l.json', quiet: true }],
   ['fleet --stale-min 15 --disk-floor-gb 20 --always-on mini,studio', 'fleet', { 'stale-min': '15', 'disk-floor-gb': '20', 'always-on': 'mini,studio' }],
   [`fleet run laptop runner --wait 60 ${WHY.join(' ')}`, 'fleet run', { host: 'laptop', step: 'runner', wait: '60' }],
