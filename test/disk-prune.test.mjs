@@ -228,6 +228,17 @@ test('what it reclaimed is said once; when nothing is safe it says so at most on
   assert.match(n.log.told[0], /nothing safe/);
 });
 
+test('a pass that reclaims a little but stays under the floor is said at most once a day', async () => {
+  const f = fake({ wts: { '/w/r/a': { ageMs: 2 * DAY }, '/w/r/b': { ageMs: 2 * DAY } } });
+  await pass({}, f.d);
+  f.d.now = () => NOW + 2 * 3600000;
+  await pass({ force: true }, f.d);
+  assert.equal(f.log.told.length, 1);
+  f.d.now = () => NOW + DAY + 2 * 3600000;
+  await pass({ force: true }, f.d);
+  assert.equal(f.log.told.length, 2);
+});
+
 // 2026-11-16: pruning Library/Caches/github-copilot-sdk deleted the Copilot app's own CLI, which it unpacks only at
 // launch, so no session could start or reopen until the app restarted. Only caches that rebuild on demand are pruned.
 test('the Copilot app\'s runtime is never pruned as a cache', () => {
