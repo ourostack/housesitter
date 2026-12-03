@@ -7,13 +7,16 @@
 // A runtime is sent SIGTERM (the runtime itself; its agency wrapper ignores TERM and exits with it) only when every session it
 // hosts passes all of these:
 //   it is in the app's database, local, and not marked running;
-//   its history has not changed for over idle_hours (12 by default);
+//   its history has not changed for over idle_hours (12 by default), or for over pressure_idle_hours (2 by default) while the
+//   kernel's memory pressure level is at least pressure_level (2, warn), so a Mac short of memory gets its idle runtimes back;
 //   its history ends between turns: no ask_user, plan-approval, permission or elicitation request left open, no tool call in
 //   flight, no background shell or agent it waits on;
 //   it has no session automation, paused or not (one it runs or one it owns).
 // A runtime with no known session, the runtime above this process, and anything unreadable are left alone (never a guess).
 // Config (top level of config.json):
-//   "idle_runtimes": { "enabled": true, "idle_hours": 12, "per_pass": 10, "every_minutes": 10 }
+//   "idle_runtimes": { "enabled": true, "idle_hours": 12, "pressure_idle_hours": 2, "pressure_level": 2, "per_pass": 10,
+//                      "every_minutes": 10 }
+// "pressure_idle_hours": null keeps idle_hours under pressure too.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,8 +24,9 @@ import { spawnSync } from 'node:child_process';
 import { readTail } from '@ouro.bot/shepherd';
 import { iso, readJson, writeJson } from './recovery.mjs';
 import { backgroundOf, openRequests } from './restart-guards.mjs';
+import { parsePressure } from './admission.mjs';
 
-export const IR = { idleHours: 12, perPass: 10, everyMinutes: 10 };
+export const IR = { idleHours: 12, pressureIdleHours: 2, pressureLevel: 2, perPass: 10, everyMinutes: 10 };
 const SESSION_ENV = /\bCOPILOT_AGENT_SESSION_ID=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/;
 const RUNTIME = (cmd) => /(^|\/)copilot-runtime$/.test(cmd.split(' ')[0]) && /\s--server\b/.test(cmd);
 const short = (id) => String(id).slice(0, 8);
@@ -33,6 +37,8 @@ export function settings(cfg = {}) {
   return {
     enabled: c.enabled !== false,
     idleMs: num(c.idle_hours, IR.idleHours) * 3_600_000,
+    pressureIdleMs: c.pressure_idle_hours === null ? null : num(c.pressure_idle_hours, IR.pressureIdleHours) * 3_600_000,
+    pressureLevel: num(c.pressure_level, IR.pressureLevel),
     perPass: Math.floor(num(c.per_pass, IR.perPass)),
     everyMs: num(c.every_minutes, IR.everyMinutes) * 60_000,
   };
@@ -118,6 +124,7 @@ export function realIdleDeps({ state, cfgLoad, copilotHome = path.join(os.homedi
   return {
     now: () => Date.now(),
     self: () => process.pid,
+    pressure: () => { const r = run('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level']); return r.status === 0 ? parsePressure(r.stdout) : null; },
     ps: () => { const r = run('/bin/ps', ['eww', '-axo', 'pid=,ppid=,rss=,command=']); return r.status === 0 ? r.stdout : null; },
     sessions: () => sqlJson(db, 'SELECT id, archived_at IS NOT NULL AS archived, is_running AS running, execution_location AS loc FROM sessions'),
     automations: () => sqlJson(db, 'SELECT session_id, owner_session_id FROM session_automations'),
@@ -139,12 +146,16 @@ export function realIdleDeps({ state, cfgLoad, copilotHome = path.join(os.homedi
 
 // One pass. Returns { at, action, stopped: [...], kept }; a dry run changes nothing and ignores the interval.
 export async function pass(opts, deps, say = () => {}) {
-  const s = settings(deps.cfg());
+  const base = settings(deps.cfg());
   const now = deps.now();
   const at = iso(now);
-  if (!s.enabled) return { at, action: 'disabled', stopped: [] };
+  if (!base.enabled) return { at, action: 'disabled', stopped: [] };
   const last = deps.readState();
-  if (!opts.dry_run && last?.at && now - Date.parse(last.at) < s.everyMs) return { at, action: 'not-due', stopped: [] };
+  if (!opts.dry_run && last?.at && now - Date.parse(last.at) < base.everyMs) return { at, action: 'not-due', stopped: [] };
+  // Under live memory pressure the shorter idle time applies; an unreadable level keeps the normal one.
+  const pressure = deps.pressure ? deps.pressure() : null;
+  const pressed = base.pressureIdleMs != null && pressure != null && pressure >= base.pressureLevel && base.pressureIdleMs < base.idleMs;
+  const s = pressed ? { ...base, idleMs: base.pressureIdleMs } : base;
   const text = deps.ps();
   const rows = deps.sessions();
   const autos = deps.automations();
@@ -173,7 +184,7 @@ export async function pass(opts, deps, say = () => {}) {
     stopped.push(row);
     say(`${at} idle-runtimes: stopped ${what}; the app loads it again on the next message`);
   }
-  const out = { at, action: stopped.length ? 'stopped' : 'ok', runtimes: runtimes.length, kept: p.keep.length, stopped };
+  const out = { at, action: stopped.length ? 'stopped' : 'ok', pressure, idle_hours: s.idleMs / 3_600_000, runtimes: runtimes.length, kept: p.keep.length, stopped };
   if (!opts.dry_run) deps.writeState(out);
   return out;
 }

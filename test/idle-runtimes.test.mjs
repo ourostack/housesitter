@@ -19,9 +19,10 @@ const tree = (pid, ids, rssKb = 300 * 1024) => [
 const ev = (type, data = {}) => JSON.stringify({ type, data, timestamp: '2026-11-30T10:00:00Z' });
 const between = [ev('session.start'), ev('assistant.turn_start'), ev('assistant.turn_end')];
 
-function deps({ ps, rows, autos = [], hist = {}, killed = [], state = null }) {
+function deps({ ps, rows, autos = [], hist = {}, killed = [], state = null, pressure = 1 }) {
   return {
     now: () => NOW,
+    pressure: () => pressure,
     self: () => 4242,
     ps: () => ps,
     sessions: () => rows,
@@ -114,4 +115,25 @@ test('an unreadable process list or database stops nothing', async () => {
   assert.equal((await pass({}, deps({ ps: null, rows: [row(A)], killed }))).action, 'unreadable');
   assert.equal((await pass({}, deps({ ps: tree(100, [A]), rows: null, killed }))).action, 'unreadable');
   assert.deepEqual(killed, []);
+});
+
+test('under memory pressure a runtime idle over 2 h goes; without pressure, unreadable pressure or the setting off it stays', async () => {
+  const idle3h = { [A]: { mtime: NOW - 3 * H, lines: between } };
+  const idle1h = { [A]: { mtime: NOW - 1 * H, lines: between } };
+  const run = async (o, cfg) => {
+    const killed = [];
+    const d = deps({ ps: tree(100, [A]), rows: [row(A)], killed, ...o });
+    if (cfg) d.cfg = () => cfg;
+    const r = await pass({}, d);
+    return { killed, r };
+  };
+  const pressed = await run({ hist: idle3h, pressure: 2 });
+  assert.deepEqual(pressed.killed, [100]);
+  assert.equal(pressed.r.idle_hours, 2);
+  assert.deepEqual((await run({ hist: idle1h, pressure: 4 })).killed, [], 'active within 2 h');
+  assert.deepEqual((await run({ hist: idle3h, pressure: 1 })).killed, [], 'normal pressure');
+  assert.deepEqual((await run({ hist: idle3h, pressure: null })).killed, [], 'pressure unreadable');
+  assert.deepEqual((await run({ hist: idle3h, pressure: 2 }, { idle_runtimes: { pressure_idle_hours: null } })).killed, [], 'setting off');
+  const waiting = { [A]: { mtime: NOW - 3 * H, lines: [...between, ev('tool.execution_start', { toolCallId: 't1', toolName: 'ask_user' })] } };
+  assert.deepEqual((await run({ hist: waiting, pressure: 2 })).killed, [], 'the other checks still hold');
 });
