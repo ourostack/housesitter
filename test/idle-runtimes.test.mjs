@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRuntimes, plan, settings, pass } from '../src/idle-runtimes.mjs';
+import { parseRuntimes, plan, settings, pass, planHosts } from '../src/idle-runtimes.mjs';
 
 const H = 3_600_000;
 const NOW = Date.parse('2026-12-01T08:00:00Z');
@@ -136,4 +136,22 @@ test('under memory pressure a runtime idle over 2 h goes; without pressure, unre
   assert.deepEqual((await run({ hist: idle3h, pressure: 2 }, { idle_runtimes: { pressure_idle_hours: null } })).killed, [], 'setting off');
   const waiting = { [A]: { mtime: NOW - 3 * H, lines: [...between, ev('tool.execution_start', { toolCallId: 't1', toolName: 'ask_user' })] } };
   assert.deepEqual((await run({ hist: waiting, pressure: 2 })).killed, [], 'the other checks still hold');
+});
+
+test('extension hosts of archived sessions older than an hour are ended on a shared runtime; live, unknown and young ones stay', async () => {
+  const host = (pid, id) => `${pid} 100 40000 /x/copilot extension_bootstrap.mjs COPILOT_AGENT_SESSION_ID=${id} PATH=/usr/bin`;
+  const ps = [tree(100, [A, B]), host(501, B), host(502, B), host(503, A), host(504, C), host(505, B)].join('\n');
+  const ages = new Map([[501, 5 * H], [502, 90 * 60_000], [503, 50 * H], [504, 50 * H], [505, 10 * 60_000]]);
+  assert.equal(parseRuntimes(ps).hosts.length, 5);
+  const killedHosts = [];
+  const d = deps({ ps, rows: [row(A), row(B, { archived: 1 })], hist: { [A]: { mtime: NOW - H, lines: between } } });
+  d.ages = () => ages;
+  d.killHost = (pid) => { killedHosts.push(pid); return true; };
+  const dry = await pass({ dry_run: true }, d);
+  assert.equal(dry.hosts_ended, 2);
+  assert.deepEqual(killedHosts, []);
+  const out = await pass({}, d);
+  assert.deepEqual(killedHosts.sort(), [501, 502]);
+  assert.equal(out.hosts_ended, 2);
+  assert.deepEqual(planHosts({ hosts: [], ageOf: () => 1, rowOf: () => null, s }), []);
 });
