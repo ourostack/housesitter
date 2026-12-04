@@ -34,6 +34,10 @@ export const IR = { idleHours: 12, pressureIdleHours: 2, pressureLevel: 2, perPa
 const SESSION_ENV = /\bCOPILOT_AGENT_SESSION_ID=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/;
 const RUNTIME = (cmd) => /(^|\/)copilot-runtime$/.test(cmd.split(' ')[0]) && /\s--server\b/.test(cmd);
 const EXT_HOST = /(^|\/|\s)extension_bootstrap\.mjs(\s|$)/;
+// An extension host's COPILOT_AGENT_SESSION_ID is an undashed id that names no session; its own session is the last
+// SESSION_ID in its environment (an earlier one is inherited from whatever launched the runtime).
+const HOST_SESSION_ENV = /(?:^|\s)SESSION_ID=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?=\s|$)/g;
+const hostSessionOf = (cmd) => [...cmd.matchAll(HOST_SESSION_ENV)].pop()?.[1] || SESSION_ENV.exec(cmd)?.[1];
 const short = (id) => String(id).slice(0, 8);
 
 export function settings(cfg = {}) {
@@ -67,7 +71,10 @@ export function parseRuntimes(text) {
     if (RUNTIME(m[4])) rts.set(pid, { pid, rssMb: Math.round(Number(m[3]) / 1024), sessions: new Set() });
     const id = SESSION_ENV.exec(m[4])?.[1];
     if (id) tagged.push({ pid, id });
-    if (id && EXT_HOST.test(m[4].split(/\s[A-Z_]+=/)[0])) hostProcs.push({ pid, id, rssMb: Math.round(Number(m[3]) / 1024) });
+    if (EXT_HOST.test(m[4].split(/\s[A-Z_]+=/)[0])) {
+      const hid = hostSessionOf(m[4]);
+      if (hid) hostProcs.push({ pid, id: hid, rssMb: Math.round(Number(m[3]) / 1024) });
+    }
   }
   for (const k of tagged) {
     let at = k.pid;
