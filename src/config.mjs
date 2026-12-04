@@ -22,6 +22,8 @@
 //
 // Top level, beside "macs": "disk_prune": { "floor_gib": 310, "keep_unsaved": true, "safe_mode": true }, this host's disk-prune floor and whether a worktree with
 // unsaved work (and "safe_mode": only regenerable caches, compressed histories and logs, and verified landed worktrees; ignored files such as .env or notes included) is kept instead of saved under ~/AgentBundles (other hosts keep the defaults); and "launchd_disabled": ["<label>", …], the launchd jobs `housesitter hold` keeps off.
+// "disk_prune": { "hygiene": { "enabled": true, "quiet_hours": 2, "session_idle_hours": 6, "gh_lookups": 10, "worktrees_per_pass": 100, "branches_per_pass": 500,
+// "archives_per_pass": 20, "flag_only": false, "budget_minutes": 5 } } tunes the worktree-hygiene stage every disk-prune pass runs (safe mode included); see worktree-hygiene.mjs.
 //
 // Secret references (never the secret itself): keychain:<service>[/<account>] (macOS Keychain), env:<NAME>,
 // file:<path>. A secret is read when it's needed and passed on in a request body or on stdin, never in argv.

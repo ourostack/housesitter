@@ -24,6 +24,7 @@ import { describeStatus, kvmHost, sitterClient, sshKeyPath, sshRunner } from '..
 import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
+import { hygieneSettings } from '../src/worktree-hygiene.mjs';
 import * as Load from '../src/load-shed.mjs';
 import * as Admit from '../src/admission.mjs';
 import * as Mem from '../src/memory-pressure.mjs';
@@ -349,8 +350,9 @@ async function restartCopilot() {
     const hostDisk = loadConfig().disk_prune || {};
     const floorGib = opt['floor-gib'] ?? hostDisk.floor_gib;
     const floor = floorGib == null ? undefined : Number(floorGib) * 1073741824;
-    const t = { ...(floor == null ? {} : { floor }), ...(hostDisk.keep_unsaved ? { keepUnsaved: true } : {}), ...(hostDisk.safe_mode ? { safeMode: true } : {}) };
+    const t = { ...(floor == null ? {} : { floor }), ...(hostDisk.keep_unsaved ? { keepUnsaved: true } : {}), ...(hostDisk.safe_mode ? { safeMode: true } : {}), hygiene: hygieneSettings(hostDisk.hygiene) };
     const dd = Disk.realDiskDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, keepIgnored: !!hostDisk.keep_unsaved }), progress = {};
+    dd.hygiene = dd.hygieneDeps();
     const unguard = opts.dry_run ? () => {} : Disk.hangGuard({ progress, passLog: dd.passLog, exit: (c) => { console.error(`housesitter: disk-prune pass stuck in "${progress.phase ?? 'start'}"; recorded and ended`); process.exit(c); } });
     let r;
     try { r = await Disk.pass({ ...opts, progress, force: !!opt.now, t }, dd, (l) => { if (!json && !opt.quiet) console.log(l); }); } finally { unguard(); }

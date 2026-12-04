@@ -24,7 +24,9 @@
 //   6. full clones agents left under ~/code or in a session's files/ that hold nothing Git does not: clean, no stash, no
 //      second worktree, every branch on a remote, nothing open, untouched for 3 days (a clone is one `git clone` away)
 //   7. the history of a session the app no longer lists, compressed, never deleted
-//   The free-space check is the whole of an ordinary pass (about a second). The slow retention below walks the session
+//   Every pass, whatever the free space and in safe mode too, the worktree-hygiene stage (worktree-hygiene.mjs) archives finished
+//   idle sessions, removes finished worktrees and deletes merged local branches, each only once proven saved and finished.
+//   Apart from it, the free-space check is the whole of an ordinary pass (about a second). The slow retention below walks the session
 //   folders, so it runs at most once an hour (`retainEvery`), above the floor too, and under the floor it runs after the
 //   reclaiming stages, never before them: the history of an archived session, compressed by Shepherd's compressHistory,
 //   which refuses a live or open one (a finished history loses nothing, so it waits for nothing); files/ of an archived
@@ -46,6 +48,7 @@ import { realDeps, snapshot, stateDir } from './copilot-app.mjs';
 import { iso, readJson, realTell, writeJson } from './recovery.mjs';
 import { withBlock } from './lean-hook.mjs';
 import { sessionIndex } from './session-index.mjs';
+import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -199,7 +202,7 @@ export async function pass(opts, deps, say = () => {}) {
   // Where the bytes are: daily, and at once (at most every `triggerEvery`) when free space fell by more than `dropBytes` since the
   // highest free space seen since the last breakdown (a slow decline counts, a recovery then a fall counts), so a drop names its owner. A cheap pass stays cheap: only the fall pays for the walk.
   // A fall while the Data volume's used space grew by no more than `dropBytes` since that breakdown is swap, not files: it's skipped and the row says so.
-  let bdInfo = null, bdRan = false, deadlineAt = null;
+  let bdInfo = null, bdRan = false, deadlineAt = null, hyg = null;
   const runBreakdown = (why, extra = {}) => timed(why === 'daily' ? 'breakdown' : 'breakdown (free space fell)', async () => {
     const b = deps.breakdown?.(st0.breakdown, t.breakdownBudget); if (!b) return;
     stamp({ breakdown: { ...b, at: now, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
@@ -228,12 +231,13 @@ export async function pass(opts, deps, say = () => {}) {
     const gt = deps.gitTimeouts?.() || [];
     const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes ? deps.usage().free : before.free), ms, phases,
       reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {},
+      ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
       ...(gt.length ? { gitTimeouts: gt } : {}), ...(deadlineAt ? { deadline: { seconds: Math.round(t.passDeadline / 1000), after: deadlineAt } } : {}) };
     if (!opts.dry_run) { try { deps.passLog?.(row); } catch { /* a courtesy */ } }
     out(`pass took ${(ms / 1000).toFixed(1)} s (${res.action}${retentionDue ? ', with retention' : ', free-space check only'}${Object.keys(phases).length ? `: ${Object.entries(phases).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`).join(', ')}` : ''})`);
     if (gt.length) out(`git did not answer within its timeout: ${gt.map((x) => `${x.cmd} (${x.seconds} s)`).join('; ')}`);
     if (deadlineAt) out(`pass deadline of ${Math.round(t.passDeadline / 60000)} min reached after ${deadlineAt}; what it finished is recorded, the rest waits for the next pass`);
-    return { ...res, ms, phases };
+    return { ...res, ms, phases, ...(row.hygiene ? { hygiene: row.hygiene } : {}) };
   };
 
   if (!opts.dry_run) {
@@ -461,6 +465,14 @@ export async function pass(opts, deps, say = () => {}) {
   };
 
   reclaimed.retention = retained;
+  // Worktree hygiene, every pass whatever the free space and in safe mode too: each step is proven recoverable first.
+  const hs = t.hygiene || hygieneSettings();
+  if (hs.enabled && deps.hygiene) {
+    await timed('hygiene', async () => {
+      try { hyg = await hygiene(hs, deps.hygiene, { now, dry: Boolean(opts.dry_run), out, late }); }
+      catch (e) { out(`hygiene stage failed: ${e.message}`); }
+    });
+  }
   if (before.free >= floor && !opts.force) {
     if (retentionDue) await retain();
     // Within `margin` above the floor the next busy hour can cross it, and lane worktrees add about 1 GiB each: release landed ones after an hour.
@@ -857,6 +869,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const git = (d, args, o) => runGit(d, ['-C', d], args, o);
   const gitAt = (common, args, o) => runGit(common, ['--git-dir', common], args, o);
   const ghBin = ghPath || [path.join(home, '.local', 'bin', 'gh'), '/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find((p) => fs.existsSync(p)) || 'gh';
+  let hygieneDeps = null;
   let drainIds = new Set(), idleKnown = false, runningIds = new Set(), autoIds = new Set(), appPaths = null, liveIds = null, openList, appRows = null, idleIds = null;
   const LEAN = '.github/scripts/lean-worktree.sh';
   // Linked worktrees agents make inside a session's files/ (a worktree's .git is a file).
@@ -1537,6 +1550,25 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       try { idleIds = new Set((await snapshot(base)).filter((x) => x.state === 'idle').map((x) => x.id)); } catch { idleIds = null; }
       appPaths = w ? canonSet(w.map((r) => r.p)) : null;
       liveIds = s ? new Set(s.map((r) => r.id)) : null;
+    },
+    // The worktree-hygiene stage's deps (worktree-hygiene.mjs), sharing this pass's git, lsof snapshot and fetches. The CLI sets
+    // them as `hygiene`; a pass without `hygiene` skips the stage.
+    hygieneDeps() {
+      if (hygieneDeps) return hygieneDeps;
+      let appRowsNow = null;
+      const archiveSession = async (id) => {
+        try {
+          appRowsNow ||= await snapshot(base);
+          const row = appRowsNow.find((r) => r.id === id);
+          if (!row) return { ok: false, error: 'the app does not list it' };
+          const r = await archive(shepherd, row, { keepWorktree: true });
+          return r.ok ? { ok: true } : { ok: false, error: r.error || 'the app refused' };
+        } catch (e) { return { ok: false, error: e.message }; }
+      };
+      return (hygieneDeps = realHygieneDeps({
+        home, copilotHome, state, git, gitAt, hung, gitCommon, fetched, ghBin, canon, q, removeMs, archiveSession, drains: () => drainTargets(home), size: sizeOf,
+        open: (p) => this.open(p), quietSince: (d, ms) => this.quietSince(d, ms), dirty: (d) => this.dirty(d), protectedDirect: (d) => this.protectedDirect(d), removalLog: (r) => this.removalLog(r),
+      }));
     },
   };
 }
