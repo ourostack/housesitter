@@ -155,3 +155,9 @@ test('extension hosts of archived sessions older than an hour are ended on a sha
   assert.equal(out.hosts_ended, 2);
   assert.deepEqual(planHosts({ hosts: [], ageOf: () => 1, rowOf: () => null, s }), []);
 });
+
+test('an extension host is matched to the last SESSION_ID in its environment, not its undashed agent id', () => {
+  const ps = `501 100 40000 /x/copilot extension_bootstrap.mjs SESSION_ID=${C} COPILOT_AGENT_SESSION_ID=489a2e0466014bf5585babda3c420dc0 PATH=/usr/bin SESSION_ID=${B}`;
+  assert.deepEqual(parseRuntimes(ps).hosts.map((h) => h.id), [B]);
+  assert.deepEqual(parseRuntimes('502 100 40000 /x/copilot extension_bootstrap.mjs COPILOT_AGENT_SESSION_ID=489a2e0466014bf5585babda3c420dc0').hosts, []);
+});
