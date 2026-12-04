@@ -13,9 +13,12 @@
 //   flight, no background shell or agent it waits on;
 //   it has no session automation, paused or not (one it runs or one it owns).
 // A runtime with no known session, the runtime above this process, and anything unreadable are left alone (never a guess).
+// The same pass also ends the extension hosts (`extension_bootstrap.mjs`) that a long-lived shared runtime keeps after their
+// session was archived: the app never reaps them (217 of them, 7 GB, load 313 on 18 cores on 2026-12-04). A host goes only when
+// its session is archived in the app's database and the host has run over host_min_hours (1); a live or unknown session keeps its own.
 // Config (top level of config.json):
 //   "idle_runtimes": { "enabled": true, "idle_hours": 12, "pressure_idle_hours": 2, "pressure_level": 2, "per_pass": 10,
-//                      "every_minutes": 10 }
+//                      "every_minutes": 10, "host_min_hours": 1, "hosts_per_pass": 100 }
 // "pressure_idle_hours": null keeps idle_hours under pressure too.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,10 +28,12 @@ import { readTail } from '@ouro.bot/shepherd';
 import { iso, readJson, writeJson } from './recovery.mjs';
 import { backgroundOf, openRequests } from './restart-guards.mjs';
 import { parsePressure } from './admission.mjs';
+import { parseEtime } from './orphan-reap.mjs';
 
-export const IR = { idleHours: 12, pressureIdleHours: 2, pressureLevel: 2, perPass: 10, everyMinutes: 10 };
+export const IR = { idleHours: 12, pressureIdleHours: 2, pressureLevel: 2, perPass: 10, everyMinutes: 10, hostMinHours: 1, hostsPerPass: 100 };
 const SESSION_ENV = /\bCOPILOT_AGENT_SESSION_ID=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/;
 const RUNTIME = (cmd) => /(^|\/)copilot-runtime$/.test(cmd.split(' ')[0]) && /\s--server\b/.test(cmd);
+const EXT_HOST = /(^|\/|\s)extension_bootstrap\.mjs(\s|$)/;
 const short = (id) => String(id).slice(0, 8);
 
 export function settings(cfg = {}) {
@@ -41,6 +46,8 @@ export function settings(cfg = {}) {
     pressureLevel: num(c.pressure_level, IR.pressureLevel),
     perPass: Math.floor(num(c.per_pass, IR.perPass)),
     everyMs: num(c.every_minutes, IR.everyMinutes) * 60_000,
+    hostMinMs: num(c.host_min_hours, IR.hostMinHours) * 3_600_000,
+    hostsPerPass: Math.floor(num(c.hosts_per_pass, IR.hostsPerPass)),
   };
 }
 
@@ -51,6 +58,7 @@ export function parseRuntimes(text) {
   const rts = new Map();
   const parent = new Map();
   const tagged = [];
+  const hostProcs = [];
   for (const line of String(text).split('\n')) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     if (!m) continue;
@@ -59,6 +67,7 @@ export function parseRuntimes(text) {
     if (RUNTIME(m[4])) rts.set(pid, { pid, rssMb: Math.round(Number(m[3]) / 1024), sessions: new Set() });
     const id = SESSION_ENV.exec(m[4])?.[1];
     if (id) tagged.push({ pid, id });
+    if (id && EXT_HOST.test(m[4].split(/\s[A-Z_]+=/)[0])) hostProcs.push({ pid, id, rssMb: Math.round(Number(m[3]) / 1024) });
   }
   for (const k of tagged) {
     let at = k.pid;
@@ -67,7 +76,7 @@ export function parseRuntimes(text) {
       at = parent.get(at);
     }
   }
-  return { runtimes: [...rts.values()].map((r) => ({ ...r, sessions: [...r.sessions] })), parent };
+  return { runtimes: [...rts.values()].map((r) => ({ ...r, sessions: [...r.sessions] })), parent, hosts: hostProcs };
 }
 
 // Why a session keeps its runtime, or null when it may go. `info`: { row: { archived, running, remote } | null,
@@ -111,6 +120,15 @@ export function plan({ runtimes, infoOf, now, s, protectedPids = new Set() }) {
   return { stop: stop.slice(0, s.perPass), keep };
 }
 
+// Pure. `hosts` from parseRuntimes; `ageOf(pid)`: ms or null; `rowOf(id)`: the session's database row or null.
+// Returns the extension hosts of archived sessions that have run over s.hostMinMs, the largest first, capped at hostsPerPass.
+export function planHosts({ hosts, ageOf, rowOf, s, protectedPids = new Set() }) {
+  return hosts
+    .filter((h) => !protectedPids.has(h.pid) && rowOf(h.id)?.archived && (ageOf(h.pid) ?? 0) > s.hostMinMs)
+    .sort((a, b) => b.rssMb - a.rssMb)
+    .slice(0, s.hostsPerPass);
+}
+
 const run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 28, timeout: 30000 });
 const SQLITE = '/usr/bin/sqlite3';
 const sqlJson = (db, q) => {
@@ -131,6 +149,17 @@ export function realIdleDeps({ state, cfgLoad, copilotHome = path.join(os.homedi
     history: (id) => {
       const f = path.join(copilotHome, 'session-state', id, 'events.jsonl');
       try { const mtime = fs.statSync(f).mtimeMs; return { mtime, lines: readTail(f) }; } catch { return null; }
+    },
+    ages: () => {
+      const r = run('/bin/ps', ['-axo', 'pid=,etime=']);
+      const m = new Map();
+      for (const l of String(r.stdout || '').split('\n')) { const x = /^\s*(\d+)\s+(\S+)/.exec(l); const a = x && parseEtime(x[2]); if (a != null) m.set(Number(x[1]), a); }
+      return m;
+    },
+    killHost: (pid) => {
+      const c = run('/bin/ps', ['-ww', '-o', 'command=', '-p', String(pid)]);
+      if (!EXT_HOST.test(String(c.stdout || '').trim())) return false;
+      try { process.kill(pid, 'SIGTERM'); return true; } catch { return false; }
     },
     // Only a process that is still a copilot-runtime is sent the signal.
     kill: (pid) => {
@@ -164,7 +193,7 @@ export async function pass(opts, deps, say = () => {}) {
     if (!opts.dry_run) deps.writeState(out);
     return out;
   }
-  const { runtimes, parent } = parseRuntimes(text);
+  const { runtimes, parent, hosts } = parseRuntimes(text);
   const protectedPids = new Set();
   for (let p = deps.self(); p > 1 && !protectedPids.has(p); p = parent.get(p)) protectedPids.add(p);
   const byId = new Map(rows.map((r) => [r.id, { archived: Boolean(r.archived), running: Boolean(r.running), remote: Boolean(r.loc && r.loc !== 'local') }]));
@@ -184,7 +213,16 @@ export async function pass(opts, deps, say = () => {}) {
     stopped.push(row);
     say(`${at} idle-runtimes: stopped ${what}; the app loads it again on the next message`);
   }
-  const out = { at, action: stopped.length ? 'stopped' : 'ok', pressure, idle_hours: s.idleMs / 3_600_000, runtimes: runtimes.length, kept: p.keep.length, stopped };
+  const ages = deps.ages ? deps.ages() : new Map();
+  const doomed = planHosts({ hosts, ageOf: (pid) => ages.get(pid) ?? null, rowOf: (id) => byId.get(id), s, protectedPids });
+  let hostsEnded = 0;
+  let hostMb = 0;
+  for (const h of doomed) {
+    if (opts.dry_run) { hostsEnded++; hostMb += h.rssMb; continue; }
+    if (deps.killHost(h.pid)) { hostsEnded++; hostMb += h.rssMb; }
+  }
+  if (hostsEnded) say(`${at} idle-runtimes: ${opts.dry_run ? 'would end' : 'ended'} ${hostsEnded} extension host(s) of archived sessions, ${hostMb} MB`);
+  const out = { at, action: stopped.length || (hostsEnded && !opts.dry_run) ? 'stopped' : 'ok', pressure, idle_hours: s.idleMs / 3_600_000, runtimes: runtimes.length, kept: p.keep.length, stopped, hosts_ended: hostsEnded, hosts_mb: hostMb };
   if (!opts.dry_run) deps.writeState(out);
   return out;
 }
