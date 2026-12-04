@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, settings, parseFootprint, parseIdle, parseSwap, webContentPids, pass } from '../src/app-bloat.mjs';
+import { decide, settings, parseFootprint, parseFootprints, parseIdle, parseSwap, runtimePids, webContentPids, pass } from '../src/app-bloat.mjs';
 
 const s = settings({});
 const base = { webMb: 11000, idleMs: 40 * 60000, busy: 0, lastRestartAt: null, restarting: false, now: 1e12 };
@@ -83,4 +83,30 @@ test('after a restart: a session that did not take its resume, or a schedule not
   lines = [];
   await pass({ dry_run: true }, r.d, (l) => lines.push(l));
   assert.match(lines.join('\n'), /NOT ALL BACK/);
+});
+
+// The app's Copilot runtime heap: the same restart, after a longer keyboard idle.
+test('runtime over its limit restarts only after the longer idle', () => {
+  const r = { ...base, webMb: 3000, runtimeMb: 30 * 1024 };
+  assert.match(decide({ ...r, idleMs: 40 * 60000 }, s).why, /keyboard .*needs 60/);
+  const d = decide({ ...r, idleMs: 61 * 60000 }, s);
+  assert.equal(d.restart, true);
+  assert.match(d.why, /runtime 30720 MB/);
+  assert.equal(decide({ ...r, runtimeMb: 8000, idleMs: 61 * 60000 }, s).restart, false);
+  assert.equal(decide({ ...r, runtimeMb: null, idleMs: 61 * 60000 }, s).restart, false);
+  assert.match(decide({ ...r, idleMs: 61 * 60000, busy: 1 }, s).why, /mid-turn/);
+  assert.equal(settings({ app_bloat: { runtime_limit_gb: 20 } }).runtimeLimitMb, 20480);
+});
+test('runtime parsers', () => {
+  assert.deepEqual(runtimePids('  7 /a/cli/1.0/copilot-runtime --x\n  8 /a/copilot-runtime-helper\n  9 /b/copilot-runtime\n'), [7, 9]);
+  const f = parseFootprints('copilot-runtime [3471]: 64-bit    Footprint: 30 GB (16384 bytes per page)\ncopilot-runtime [12]: 64-bit    Footprint: 123 MB (16384 bytes per page)\n');
+  assert.equal(f.get(3471), 30720);
+  assert.equal(f.get(12), 123);
+});
+test('pass restarts for a big runtime and says so', async () => {
+  const { calls, d } = mk({ webMb: () => ({ mb: 3000, pids: [5] }), runtimeMb: () => ({ mb: 30720, pid: 42 }), idleMs: () => 4e6 });
+  const out = await pass({}, d);
+  assert.equal(out.action, 'restarted');
+  assert.equal(out.runtime_pid, 42);
+  assert.match(calls[0], /Copilot runtime is 30720 MB/);
 });
