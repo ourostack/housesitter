@@ -1,0 +1,438 @@
+// Worktree hygiene: the stage of every disk-prune pass (launchd, every ten minutes) that keeps the count of worktrees,
+// merged branches and finished sessions flat, whatever the free space and in safe mode too, since every step is proven
+// recoverable before it is taken and an unknown answer keeps the item. In this order:
+//   1. finished sessions: an app session idle for `sessionIdleMs`, not running, with no automation, no unarchived session it
+//      coordinates, not a drain target, nothing awaited or in flight in its history, whose checkout is clean, saved and
+//      finished (below), is archived through the app (reversible, worktree kept), so the idle-runtime reaper can stop its
+//      runtime. A chat with no checkout is never taken. `flagOnly` lists them instead.
+//   2. finished worktrees: a linked worktree of any primary clone (~/code/*, the desk, the CIT workspace), wherever it lives,
+//      that is not locked, held (AgentBundles, a vault), a Housesitter release, a keeper or prewarm, in the app's reusable
+//      pool, run from by launchd, or used by an unarchived app session; quiet for `quietMs`; open in no process (and no
+//      process's cwd, checked fresh right before removal); clean; saved (no commit on no remote, or its PR's head is HEAD);
+//      and finished (its work is on the default branch, or its branch's PR is merged or closed at or after HEAD, or it is a
+//      detached checkout of commits a remote has). Removed with `git worktree remove`, never --force.
+//   3. merged branches: a local branch no worktree has checked out and no unarchived session names, unmoved for `quietMs`,
+//      whose tip is on the default branch or whose merged or closed PR ends at its tip. Deleted with a compare-and-delete
+//      `git update-ref -d`. An open PR keeps a worktree, a branch or a session, always.
+// Every removal is logged with what restores it (the branch and SHA).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { readTail } from '@ouro.bot/shepherd';
+import { backgroundOf, openRequests } from './restart-guards.mjs';
+
+const H = 3600000;
+export const HYGIENE = {
+  enabled: true,
+  quietMs: 2 * H, // a worktree or branch changed within this is kept
+  sessionIdleMs: 6 * H, // a session active within this is kept
+  ghLookups: 10, // `gh pr list` calls (one per repository) a pass may spend; the answers are cached for `prCacheMs`
+  prCacheMs: 30 * 60000,
+  worktreesPerPass: 100,
+  branchesPerPass: 500,
+  archivesPerPass: 20,
+  flagOnly: false, // list the sessions it would archive, archive none
+  budgetMs: 5 * 60000, // the stage ends after this; the rest waits for the next pass
+};
+
+// `disk_prune.hygiene` in the host config: { enabled, quiet_hours, session_idle_hours, gh_lookups, worktrees_per_pass,
+// branches_per_pass, archives_per_pass, flag_only, budget_minutes }. Anything missing or not a positive number keeps its default.
+export function hygieneSettings(cfg = {}) {
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
+  return {
+    ...HYGIENE,
+    enabled: c.enabled !== false,
+    quietMs: num(c.quiet_hours, HYGIENE.quietMs / H) * H,
+    sessionIdleMs: num(c.session_idle_hours, HYGIENE.sessionIdleMs / H) * H,
+    ghLookups: num(c.gh_lookups, HYGIENE.ghLookups),
+    worktreesPerPass: num(c.worktrees_per_pass, HYGIENE.worktreesPerPass),
+    branchesPerPass: num(c.branches_per_pass, HYGIENE.branchesPerPass),
+    archivesPerPass: num(c.archives_per_pass, HYGIENE.archivesPerPass),
+    flagOnly: c.flag_only === true,
+    budgetMs: num(c.budget_minutes, HYGIENE.budgetMs / 60000) * 60000,
+  };
+}
+
+const HELD_PATH = /(^|\/)(AgentBundles|vault|vm-extra\.img)(\/|$)/i;
+export const RESERVED_NAME = /^(keeper-|copilot-prewarm-)/;
+const hours = (ms) => `${Math.round((ms / H) * 10) / 10} h`;
+const val = (x) => (typeof x === 'function' ? x() : x);
+
+// What a repository's PRs say about one tip. `prs`: [{ number, state, headRefName, headRefOid }] or null when gh did not
+// answer; `isAncestor(a, b)`: true when a is in b's history. { known, open: '#N' | null, done: why | null, savedBy: why | null }.
+// `done`: a merged or closed PR whose head is the tip or comes after it. `savedBy`: GitHub keeps that PR's head (refs/pull/N/head),
+// so the tip is on GitHub even when no branch has it.
+export function prFacts(prs, branch, sha, isAncestor = () => false) {
+  if (!Array.isArray(prs)) return { known: false, open: null, done: null, savedBy: null };
+  const mine = prs.filter((p) => (branch && p.headRefName === branch) || (sha && p.headRefOid === sha));
+  const open = mine.find((p) => p.state === 'OPEN');
+  const ended = mine.filter((p) => p.state === 'MERGED' || p.state === 'CLOSED');
+  const at = ended.find((p) => p.headRefOid === sha);
+  const after = at || ended.find((p) => p.headRefOid && isAncestor(sha, p.headRefOid));
+  const say = (p, where) => `PR #${p.number} ${p.state.toLowerCase()} ${where}`;
+  return { known: true, open: open ? `#${open.number}` : null, done: after ? say(after, at ? 'at its tip' : 'after its tip') : null, savedBy: after ? say(after, at ? 'at its tip' : 'after its tip') : null };
+}
+
+// Why a checkout's tip may not be let go, or null when it may. `c`: { hung, dirty, unpushed, landedBy, detached, pr: prFacts }.
+// Shared by the worktree and session rules.
+export function whyKeepTip(c) {
+  if (!c || c.hung) return 'git did not answer';
+  if (c.dirty) return 'it has uncommitted, untracked or unsaved ignored files';
+  if (c.pr?.open) return 'its branch has an open PR';
+  if (c.unpushed && !c.pr?.savedBy) return 'it has commits no remote has';
+  if (!(c.landedBy || c.pr?.done || (c.detached && !c.unpushed))) return c.pr?.known ? 'its work has not landed and no merged or closed PR ends at its tip' : 'its work has not landed and its PRs could not be read';
+  return null;
+}
+
+// Why a linked worktree is kept, or null when it may go. `w`: { dir, main, bare, locked, pool, protectedBy, usedBy, open,
+// quiet, tip }; `open`, `quiet` and `tip` may be functions, asked in this order only while the cheaper rules pass.
+export function whyKeepWorktree(w, t = HYGIENE) {
+  if (w.main) return 'it is the main checkout';
+  if (w.bare) return 'it is bare';
+  if (w.locked) return 'it is locked';
+  if (HELD_PATH.test(w.dir)) return 'it is under AgentBundles or a vault';
+  if (w.dir.includes('/housesitter/releases/')) return 'it is a Housesitter release';
+  if (RESERVED_NAME.test(path.basename(w.dir))) return 'it is a keeper or prewarm worktree';
+  if (w.pool == null) return "the app's worktree pool could not be read";
+  if (w.pool) return "it is in the app's reusable worktree pool";
+  if (w.protectedBy) return 'launchd or Housesitter runs from it';
+  if (w.usedBy == null) return "the app's sessions could not be read";
+  if (w.usedBy) return 'an unarchived app session uses it';
+  if (val(w.open)) return 'a process has it open';
+  if (!val(w.quiet)) return `something in it changed in the last ${hours(t.quietMs)}`;
+  return whyKeepTip(val(w.tip));
+}
+
+// Why a local branch is kept, or null when it may be deleted. `b`: { name, isDefault, checkedOut, named, quiet, merged, pr }.
+export function whyKeepBranch(b, t = HYGIENE) {
+  if (b.isDefault) return 'it is the default branch';
+  if (b.checkedOut) return 'a worktree has it checked out';
+  if (b.named == null) return "the app's sessions could not be read";
+  if (b.named) return 'an unarchived app session names it';
+  if (!val(b.quiet)) return `it moved in the last ${hours(t.quietMs)}`;
+  const pr = val(b.pr);
+  if (pr?.open) return 'it has an open PR';
+  if (!(val(b.merged) || (pr?.done && pr.done.endsWith('at its tip')))) return 'it is not on the default branch and no merged or closed PR ends at its tip';
+  return null;
+}
+
+// Why an app session is kept, or null when it may be archived. `s`: { id, remote, running, automation, coordinates, drain,
+// idleAt, waits, tools, background, dir, exists, appPr, tips }; `tips` may be a function returning [facts for whyKeepTip].
+export function whyKeepSession(s, now, t = HYGIENE) {
+  if (s.remote) return 'it runs in the cloud';
+  if (s.running) return 'it is running';
+  if (s.automation == null || s.coordinates == null) return "the app's automations or links could not be read";
+  if (s.automation) return 'it has an automation';
+  if (s.coordinates) return 'it coordinates other sessions';
+  if (s.drain) return 'it is a drain target';
+  if (!(s.idleAt > 0)) return 'its history could not be read';
+  if (now - s.idleAt < t.sessionIdleMs) return `it was active in the last ${hours(t.sessionIdleMs)}`;
+  if (s.waits?.length) return 'it waits on an answer';
+  if (s.tools?.length) return 'it has a tool call in flight';
+  if (s.background?.length) return 'it waits on background work';
+  if (!s.dir) return 'it has no checkout (a chat)';
+  if (s.appPr === 'open') return 'the app says its PR is open';
+  if (!s.exists) return 'its checkout is missing';
+  const tips = val(s.tips);
+  if (!tips?.length) return 'nothing says its work finished';
+  for (const c of tips) { const why = whyKeepTip(c); if (why) return why; }
+  return null;
+}
+
+// The stage. `deps`: realHygieneDeps or fakes. `ctx`: { now, dry, keep(cat, why), out(line), late() }.
+export async function hygiene(t, deps, ctx) {
+  const { now, dry } = ctx;
+  const started = Date.now();
+  const over = () => Date.now() - started > t.budgetMs || Boolean(ctx.late?.());
+  const res = { sessions: [], flagged: [], worktrees: [], branches: [], bytes: 0, waiting: 0, keeps: {} };
+  const keep = (cat, why) => { const c = (res.keeps[cat] ||= {}); c[why] = (c[why] || 0) + 1; ctx.keep?.(cat, why); };
+  const verb = (did, would) => (dry ? would : did);
+  const archived = new Set();
+
+  // 1. Sessions.
+  const sessions = await deps.sessions(t);
+  if (!sessions) keep('hygiene sessions', "the app's sessions could not be read");
+  // Sessions get half the budget, so the worktrees and branches get the rest.
+  const sessionsOver = () => over() || Date.now() - started > t.budgetMs / 2;
+  for (const s of sessions || []) {
+    if (sessionsOver()) { res.waiting++; continue; }
+    const why = whyKeepSession(s, now, t);
+    if (why) { keep('hygiene sessions', why); continue; }
+    if (t.flagOnly) { res.flagged.push({ id: s.id, dir: s.dir }); continue; }
+    if (res.sessions.length >= t.archivesPerPass) { keep('hygiene sessions', 'the per-pass archive cap was reached'); continue; }
+    if (!dry) {
+      const a = await deps.archive(s.id);
+      if (!a?.ok) { keep('hygiene sessions', 'the app did not archive it'); ctx.out?.(`kept session ${s.id.slice(0, 8)}: could not archive it (${a?.error || 'no answer'})`); continue; }
+      deps.log?.({ dir: s.dir, kind: 'finished session archived', session: s.id, at: new Date(now).toISOString(), restore: 'unarchive it in the app' });
+    }
+    archived.add(s.id);
+    res.sessions.push({ id: s.id, dir: s.dir });
+  }
+  if (res.flagged.length) ctx.out?.(`hygiene: ${res.flagged.length} finished session(s) would be archived (flag_only): ${res.flagged.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
+  if (res.sessions.length) ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} finished session(s): ${res.sessions.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
+
+  // 2. Worktrees, then 3. branches, one repository at a time.
+  const pool = deps.pool();
+  const users = deps.appUsers(); // Map dir -> [session ids] of unarchived workspaces, or null
+  const usedBy = (dir) => {
+    if (!users) return null;
+    const ids = deps.usersOf(users, dir);
+    return ids.some((id) => !archived.has(id));
+  };
+  const named = deps.appBranches(); // Set of branch names unarchived workspaces name, or null
+  // Each pass starts at a different repository, so a budget that runs out still reaches every one within a few passes.
+  const all = deps.repos(), from = all.length ? Math.floor(now / 600000) % all.length : 0;
+  for (const repo of [...all.slice(from), ...all.slice(0, from)]) {
+    if (over()) { res.waiting++; continue; }
+    deps.fetch(repo);
+    const prs = () => deps.prs(repo, t);
+    const list = deps.worktrees(repo);
+    if (!list) { keep('hygiene worktrees', 'git did not list its worktrees'); continue; }
+    for (const w of list) {
+      if (w.main) continue;
+      if (over()) { res.waiting++; continue; }
+      if (res.worktrees.length >= t.worktreesPerPass) { keep('hygiene worktrees', 'the per-pass removal cap was reached'); continue; }
+      let tip = null;
+      const why = whyKeepWorktree({
+        ...w, pool: pool == null ? null : deps.inPool(pool, w.dir), protectedBy: deps.protectedBy(w.dir), usedBy: usedBy(w.dir),
+        open: () => deps.open(w.dir), quiet: () => deps.quiet(w.dir, t.quietMs),
+        tip: () => (tip = deps.tip(repo, { dir: w.dir, sha: w.head, branch: w.branch, detached: w.detached, prs })),
+      }, t);
+      if (why) { keep('hygiene worktrees', why); continue; }
+      if (deps.cwdHeld(w.dir)) { keep('hygiene worktrees', 'a process has it as its working directory'); continue; }
+      const bytes = deps.size(w.dir);
+      const how = tip.landedBy || tip.pr?.done || 'a detached checkout of commits a remote has';
+      const entry = { dir: w.dir, branch: w.branch, sha: w.head, bytes, why: how };
+      if (!dry) {
+        deps.log?.({ ...entry, kind: 'finished worktree', at: new Date(now).toISOString(), restore: `git worktree add ${w.dir} ${w.branch || w.head}` });
+        if (!deps.remove(repo, w.dir)) { keep('hygiene worktrees', 'git worktree remove refused'); ctx.out?.(`could not remove finished worktree ${w.dir}`); continue; }
+      }
+      res.worktrees.push(entry); res.bytes += bytes;
+      ctx.out?.(`hygiene: ${verb('removed', 'would remove')} finished worktree ${w.dir} (${w.branch || 'detached'} at ${String(w.head).slice(0, 12)}; ${how})`);
+    }
+
+    const after = dry ? list.filter((w) => !res.worktrees.some((x) => x.dir === w.dir)) : deps.worktrees(repo);
+    if (!after) continue;
+    const out = new Set(after.map((w) => w.branch).filter(Boolean));
+    const def = deps.defaultBranch(repo);
+    if (!def) { keep('hygiene branches', "origin's default branch is unknown"); continue; }
+    const merged = deps.merged(repo, def.ref);
+    for (const b of deps.branches(repo) || []) {
+      if (over()) { res.waiting++; break; }
+      if (res.branches.length >= t.branchesPerPass) { keep('hygiene branches', 'the per-pass deletion cap was reached'); break; }
+      let pr = null;
+      const why = whyKeepBranch({
+        name: b.name, isDefault: b.name === def.name, checkedOut: out.has(b.name), named: named == null ? null : named.has(b.name),
+        quiet: () => now - b.movedAt >= t.quietMs, merged: () => Boolean(merged?.has(b.name)),
+        pr: () => (pr = prFacts(prs(), b.name, b.sha, (a, c) => deps.isAncestor(repo, a, c))),
+      }, t);
+      if (why) { keep('hygiene branches', why); continue; }
+      const how = merged?.has(b.name) ? `on ${def.short}` : pr?.done;
+      if (!dry) {
+        if (!deps.deleteBranch(repo, b.name, b.sha)) { keep('hygiene branches', 'git did not delete it'); continue; }
+        deps.log?.({ dir: repo, kind: 'merged branch', branch: b.name, sha: b.sha, why: how, at: new Date(now).toISOString(), restore: `git branch ${b.name} ${b.sha}` });
+      }
+      res.branches.push({ repo, branch: b.name, sha: b.sha, why: how });
+    }
+  }
+  const n = (cat) => Object.values(res.keeps[cat] || {}).reduce((a, b) => a + b, 0);
+  ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} session(s)${res.flagged.length ? ` (${res.flagged.length} flagged)` : ''}, ${verb('removed', 'would remove')} ${res.worktrees.length} worktree(s) (${(res.bytes / 1073741824).toFixed(1)} GiB) and ${verb('deleted', 'would delete')} ${res.branches.length} merged branch(es); kept ${n('hygiene sessions')} session(s), ${n('hygiene worktrees')} worktree(s), ${n('hygiene branches')} branch(es)${res.waiting ? `; ${res.waiting} wait for the next pass` : ''}`);
+  return res;
+}
+
+const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...o });
+
+// Real deps, built inside realDiskDeps from its helpers: `git(d, args, o)`, `gitAt(common, args, o)` and `hung` (a git that
+// timed out), `gitCommon(d)`, `fetched` (repositories fetched this pass), `ghBin`, `canon`, `q(sql)`, `open(p)` (the pass's
+// lsof snapshot), `quietSince(d, ms)`, `dirty(d)`, `protectedDirect(d)`, `size(d)`, `removalLog(r)`, `archiveSession(id)`, `drains()`.
+export function realHygieneDeps(x) {
+  const { home, copilotHome, state, git, gitAt, hung, gitCommon, fetched, ghBin, canon, q, open, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, removeMs } = x;
+  const ok = (r) => r.status === 0;
+  let ghCalls = 0;
+  const prCache = new Map();
+  const cacheFile = path.join(state, 'hygiene-prs.json');
+  let disk = null;
+  const readCache = () => { if (disk) return disk; try { disk = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch { disk = {}; } return disk; };
+  const defaults = new Map();
+  const defaultBranch = (repo) => {
+    if (defaults.has(repo)) return defaults.get(repo);
+    let ref = git(repo, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']).stdout.trim();
+    if (!ref) ref = ['refs/remotes/origin/main', 'refs/remotes/origin/master'].find((c) => ok(git(repo, ['rev-parse', '--verify', '--quiet', c])));
+    const d = ref && !hung.has(repo) ? { ref, short: ref.replace(/^refs\/remotes\//, ''), name: ref.replace(/^refs\/remotes\/origin\//, '') } : null;
+    defaults.set(repo, d);
+    return d;
+  };
+  const isAncestor = (repo, a, b) => git(repo, ['merge-base', '--is-ancestor', a, b]).status === 0;
+  // How a commit's work landed on the default branch, or null: it is in the default branch, or every path it changed since
+  // they parted has the default branch's content (a squash merge).
+  const landed = (repo, sha) => {
+    const d = defaultBranch(repo); if (!d) return null;
+    if (isAncestor(repo, sha, d.ref)) return `in ${d.short}`;
+    const mb = git(repo, ['merge-base', d.ref, sha]).stdout.trim();
+    if (!mb) return null;
+    const mine = git(repo, ['diff', '--name-only', '-z', '--no-renames', mb, sha]).stdout.split('\0').filter(Boolean);
+    if (!mine.length) return null;
+    const diff = git(repo, ['diff', '--name-only', '-z', '--no-renames', d.ref, sha]);
+    if (!ok(diff)) return null;
+    const differ = new Set(diff.stdout.split('\0'));
+    return mine.some((p) => differ.has(p)) ? null : `every changed path matches ${d.short}`;
+  };
+  const parseWorktrees = (text) => String(text).split('\n\n').filter((b) => b.trim()).map((b, i) => {
+    const f = (k) => (b.match(new RegExp(`^${k}(?: (.*))?$`, 'm')) || null);
+    const dir = f('worktree')?.[1];
+    const br = f('branch')?.[1];
+    return { dir, main: i === 0, head: f('HEAD')?.[1] || null, branch: br ? br.replace(/^refs\/heads\//, '') : null, detached: Boolean(f('detached')), bare: Boolean(f('bare')), locked: Boolean(f('locked')), prunable: Boolean(f('prunable')) };
+  }).filter((w) => w.dir);
+  const sqlSet = async (sql, col) => { const r = await q(sql); return r ? new Set(r.map((x) => x[col]).filter(Boolean)) : null; };
+  let usersRows = null, branchNames = null, poolSet, settings = HYGIENE;
+
+  const api = {
+    // Primary clones: ~/code/*, the desk and the CIT workspace with a .git folder, one per repository.
+    repos: () => {
+      const cands = [path.join(home, 'personal-desk'), path.join(home, 'CIT-workspace')];
+      try { for (const n of fs.readdirSync(path.join(home, 'code')).sort()) cands.push(path.join(home, 'code', n)); } catch { /* none */ }
+      const seen = new Set(), out = [];
+      for (const c of cands) {
+        try { if (!fs.statSync(path.join(c, '.git')).isDirectory()) continue; } catch { continue; }
+        const common = gitCommon(c); if (!common || seen.has(common)) continue;
+        seen.add(common); out.push(c);
+      }
+      return out;
+    },
+    // Once per repository per pass: every proof reads origin's refs.
+    fetch: (repo) => { const c = gitCommon(repo); if (!c || fetched.has(c)) return; fetched.add(c); git(repo, ['fetch', '--prune', '--quiet', 'origin'], { timeout: 90000 }); },
+    // One `gh pr list` per repository, run in it so gh picks the repository's host and account; cached in the state folder.
+    // null when gh did not answer: then only git's own proofs count.
+    prs: (repo, t = HYGIENE) => {
+      if (prCache.has(repo)) return prCache.get(repo);
+      const c = readCache()[repo];
+      if (c && Date.now() - c.at < t.prCacheMs) { prCache.set(repo, c.prs); return c.prs; }
+      if (ghCalls >= t.ghLookups) return null;
+      ghCalls++;
+      const r = sh(ghBin, ['pr', 'list', '--state', 'all', '--limit', '1000', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 60000 });
+      let prs = null;
+      try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
+      prCache.set(repo, prs);
+      try { const all = readCache(); all[repo] = { at: Date.now(), prs }; fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(all)); } catch { /* a courtesy */ }
+      return prs;
+    },
+    worktrees: (repo) => { const r = git(repo, ['worktree', 'list', '--porcelain']); return ok(r) && !hung.has(repo) ? parseWorktrees(r.stdout).filter((w) => w.main || fs.existsSync(w.dir)) : null; },
+    pool: () => poolSet,
+    inPool: (pool, dir) => pool.has(dir) || pool.has(canon(dir)),
+    appUsers: () => usersRows,
+    usersOf: (rows, dir) => { const rd = canon(dir); return rows.filter((r) => r.p === dir || canon(r.p) === rd || r.p.startsWith(`${dir}/`)).map((r) => r.sid || 'unknown'); },
+    appBranches: () => branchNames,
+    protectedBy: (d) => protectedDirect(d),
+    open,
+    quiet: (d, ms) => quietSince(d, ms),
+    // The tip a worktree or branch holds, and what proves it saved and finished.
+    tip: (repo, { dir, sha, branch, detached, prs }) => {
+      const where = dir || repo;
+      const isDirty = dir ? dirty(dir) : false;
+      if (!sha) return { hung: true };
+      const un = git(where, ['rev-list', '-n', '1', sha, '--not', '--remotes']);
+      const facts = { hung: hung.has(where) || !ok(un), dirty: isDirty, unpushed: Boolean(un.stdout.trim()), detached: Boolean(detached), landedBy: null, pr: null };
+      if (facts.hung || facts.dirty) return facts;
+      facts.landedBy = landed(repo, sha);
+      facts.pr = prFacts(typeof prs === 'function' ? prs() : prs, branch, sha, (a, b) => isAncestor(repo, a, b));
+      facts.hung = hung.has(where) || hung.has(repo);
+      return facts;
+    },
+    // A fresh list of every process's working directory: a match at or under dir keeps it. An unreadable list keeps it too.
+    cwdHeld: (dir) => {
+      const r = sh('/usr/sbin/lsof', ['-nP', '-w', '-d', 'cwd', '-Fn'], { timeout: 60000 });
+      if (r.error || r.status === null || !r.stdout) return true;
+      const roots = [dir, canon(dir)];
+      return r.stdout.split('\n').some((l) => l.startsWith('n/') && roots.some((x) => l.slice(1) === x || l.slice(1).startsWith(`${x}/`)));
+    },
+    size,
+    // `git worktree remove` without --force: git refuses a worktree with changes or a lock.
+    remove: (repo, dir) => { const c = gitCommon(repo); if (!c) return false; gitAt(c, ['worktree', 'remove', dir], { timeout: removeMs }); return !fs.existsSync(dir); },
+    defaultBranch,
+    merged: (repo, ref) => { const r = git(repo, ['for-each-ref', `--merged=${ref}`, '--format=%(refname:short)', 'refs/heads']); return ok(r) ? new Set(r.stdout.split('\n').filter(Boolean)) : null; },
+    // Local branches with their tip and when they last moved (the reflog's mtime, else the tip's commit time).
+    branches: (repo) => {
+      const r = git(repo, ['for-each-ref', '--format=%(refname:short)%09%(objectname)%09%(committerdate:unix)', 'refs/heads']);
+      if (!ok(r)) return null;
+      const c = gitCommon(repo);
+      return r.stdout.split('\n').filter(Boolean).map((l) => {
+        const [name, sha, ct] = l.split('\t');
+        let movedAt = Number(ct) * 1000 || Date.now();
+        try { movedAt = fs.statSync(path.join(c, 'logs', 'refs', 'heads', name)).mtimeMs; } catch { /* no reflog */ }
+        return { name, sha, movedAt };
+      });
+    },
+    isAncestor,
+    // Compare-and-delete: only if the branch still points at the proven SHA.
+    deleteBranch: (repo, name, sha) => ok(git(repo, ['update-ref', '-d', `refs/heads/${name}`, sha])),
+    archive: (id) => archiveSession(id),
+    log: (r) => removalLog(r),
+    // The app's sessions with a checkout, unarchived, with what each rule needs. null when the database cannot be read.
+    sessions: async (t = HYGIENE) => {
+      settings = t;
+      const rows = await q(`SELECT s.id AS id, s.is_running AS running, s.execution_location AS loc, s.updated_at AS updated, k.workspace_type AS wtype, k.branch AS branch, k.created_pr_state AS pr, w.path AS dir
+        FROM workspaces k JOIN sessions s ON s.id = k.session_id LEFT JOIN worktrees w ON w.id = k.worktree_id WHERE k.archived_at IS NULL AND s.archived_at IS NULL`);
+      const users = await q('SELECT w.path AS p, k.session_id AS sid FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
+      usersRows = users ? users.filter((r) => r.p) : null;
+      const names = await q('SELECT branch FROM workspaces WHERE archived_at IS NULL');
+      branchNames = names ? new Set(names.map((r) => r.branch).filter(Boolean)) : null;
+      const pool = await q('SELECT path FROM reusable_worktree_pool');
+      poolSet = pool ? new Set(pool.flatMap((r) => [r.path, canon(r.path)])) : null;
+      if (!rows) return null;
+      const autos = await sqlSet('SELECT session_id AS id FROM session_automations UNION SELECT owner_session_id FROM session_automations', 'id');
+      // A session coordinates others while a session it created or parents is unarchived.
+      const coord = await sqlSet(`SELECT k.creator_session_id AS id FROM workspaces k WHERE k.archived_at IS NULL
+        UNION SELECT l.creator_session_id FROM workspace_parent_links l JOIN workspaces k ON k.id = l.child_workspace_id WHERE k.archived_at IS NULL
+        UNION SELECT c.coordinating_creator_session_id FROM chat_parent_links c JOIN sessions s ON s.id = c.session_id WHERE s.archived_at IS NULL
+        UNION SELECT c.parent_session_id FROM chat_parent_links c JOIN sessions s ON s.id = c.session_id WHERE s.archived_at IS NULL`, 'id');
+      const drain = drains();
+      return rows.map((r) => {
+        const file = path.join(copilotHome, 'session-state', r.id, 'events.jsonl');
+        let hist = null;
+        const history = () => { if (hist) return hist; try { const mtime = fs.statSync(file).mtimeMs; const lines = readTail(file); hist = { mtime, open: openRequests(lines), background: backgroundOf(lines) }; } catch { hist = {}; } return hist; };
+        const local = !r.loc || r.loc === 'local';
+        const s = {
+          id: r.id, remote: !local, running: Boolean(r.running), automation: autos ? autos.has(r.id) : null, coordinates: coord ? coord.has(r.id) : null, drain: drain.has(r.id),
+          dir: r.dir || null, exists: Boolean(r.dir && fs.existsSync(r.dir)), appPr: String(r.pr || '').toLowerCase() || null,
+        };
+        // Read lazily: the cheap rules settle most sessions first.
+        Object.defineProperty(s, 'idleAt', { enumerable: true, get: () => Math.max(history().mtime || 0, ...(history().mtime ? [Date.parse(r.updated) || 0] : [])) });
+        for (const k of ['waits', 'tools']) Object.defineProperty(s, k, { enumerable: true, get: () => history().open?.[k] || [] });
+        Object.defineProperty(s, 'background', { enumerable: true, get: () => history().background || [] });
+        s.tips = () => sessionTips(r);
+        return s;
+      });
+    },
+  };
+  return api;
+
+  // What a session's checkout holds: the HEAD of its worktree, and its branch's tip when that differs. A branch session (in
+  // the primary clone) is judged by its branch, and by the primary's state only while the primary has it checked out.
+  function sessionTips(r) {
+    const repo = gitCommon(r.dir) ? r.dir : null;
+    if (!repo) return [];
+    const top = git(repo, ['rev-parse', '--show-toplevel']).stdout.trim() || repo;
+    const head = git(top, ['rev-parse', 'HEAD']).stdout.trim();
+    const cur = git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim() || null;
+    const main = git(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim();
+    const primary = main ? path.dirname(main) : top;
+    const prs = () => (fs.existsSync(path.join(primary, '.git')) ? api.prs(primary, settings) : null);
+    api.fetch(primary);
+    const tips = [];
+    if (r.wtype !== 'branch' || cur === r.branch) tips.push(api.tip(primary, { dir: top, sha: head, branch: cur, detached: !cur, prs }));
+    if (r.branch && r.branch !== cur) {
+      const b = git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${r.branch}`]).stdout.trim();
+      if (b) tips.push(api.tip(primary, { sha: b, branch: r.branch, prs }));
+      else if (r.wtype === 'branch') {
+        // Its branch is gone locally: nothing local to lose, so a merged or closed PR for it is the proof.
+        const list = prs();
+        const f = prFacts(list, r.branch, null);
+        const ended = !f.open && Array.isArray(list) ? list.find((p) => p.headRefName === r.branch && p.state !== 'OPEN') : null;
+        tips.push({ hung: false, dirty: false, unpushed: false, detached: false, landedBy: null, pr: { ...f, done: ended ? `PR #${ended.number} ${ended.state.toLowerCase()} and the branch is gone` : null } });
+      }
+    }
+    return tips;
+  }
+}
