@@ -68,6 +68,12 @@ export const DP = {
   // by SIGKILL, a crash) leaves it behind, and a day of headless launches leaves hundreds of GiB. A running browser keeps
   // its clone open, so one nothing has open that is also this quiet is a leak, and it goes on every pass, above the floor too.
   leakedCloneQuiet: 3600000,
+  // macOS's on-device intelligence pipelines (Embedding, Keyphrase and the like) queue what apps donate to Spotlight (Outlook mail
+  // above all) as hard-linked journals under ~/Library/Metadata/CoreSpotlight/DocumentProcessing/PipelineStorage/*/Journals, and
+  // on a busy Mac they are never drained: about 2 GiB a day, 50 GiB in a month. They share no files with the Spotlight index, so
+  // search keeps working without them. A journal nothing has written for this long, and that no process has open, goes every
+  // retention pass, safe mode included, and each one is listed in the pass log.
+  spotlightJournalAge: 3 * 24 * 3600000,
   quiet: 24 * 3600000, // a worktree or history changed within this is never touched
   nearQuiet: 3600000, // within `margin` above the floor, a landed worktree needs only this much quiet (every other gate holds)
   deadQuiet: 2 * 24 * 3600000, // the heavy parts of an unlisted session go only after this long untouched
@@ -230,7 +236,7 @@ export async function pass(opts, deps, say = () => {}) {
     // What the pass removed and why it kept the rest, so the log alone answers "what went, and what stayed".
     const gt = deps.gitTimeouts?.() || [];
     const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes ? deps.usage().free : before.free), ms, phases,
-      reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {},
+      reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {}, ...(spotlight.length ? { spotlightJournals: spotlight } : {}),
       ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
       ...(gt.length ? { gitTimeouts: gt } : {}), ...(deadlineAt ? { deadline: { seconds: Math.round(t.passDeadline / 1000), after: deadlineAt } } : {}) };
     if (!opts.dry_run) { try { deps.passLog?.(row); } catch { /* a courtesy */ } }
@@ -250,7 +256,8 @@ export async function pass(opts, deps, say = () => {}) {
   // for 72 hours: events.jsonl(.gz), session.db, images/ and checkpoints stay, so the app can still restore the session.
   // In safe mode a consumer is looked for again, with a fresh lsof, right before each mutation; an lsof that fails counts as open.
   const isOpen = (p) => (t.safeMode ? (deps.openFresh ? deps.openFresh(p) : true) : deps.open(p));
-  const retained = { archivedFiles: 0, ghCache: 0, agencyLogs: 0, buildOutput: 0 };
+  const retained = { archivedFiles: 0, ghCache: 0, agencyLogs: 0, buildOutput: 0, spotlight: 0 };
+  const spotlight = [];
   let retainedTotal = 0;
   const retain = async () => {
     if (!opts.dry_run && !t.safeMode) await timed('lean hooks', async () => { try { deps.ensureLeanHooks?.(); } catch { /* a courtesy; the pass goes on */ } });
@@ -351,6 +358,27 @@ export async function pass(opts, deps, say = () => {}) {
         leaked.push(dir); reclaimed.browserClones += n;
       }
       if (leaked.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${leaked.length} leaked browser code-sign clone(s): ${gib(reclaimed.browserClones)}`);
+    });
+
+    await timed('spotlight journals', async () => {
+      const old = (deps.spotlightJournals?.() || []).filter((j) => {
+        if (now - j.mtime < t.spotlightJournalAge) { keep('spotlight journals', 'written within 3 days'); return false; }
+        return true;
+      });
+      if (!old.length) return;
+      // One list of open files for the stage: a journal is a single file, and one lsof per file would take minutes.
+      const openNow = deps.openSnapshot ? deps.openSnapshot() : isOpen;
+      const freed = new Set();
+      for (const j of old) {
+        if (late()) break;
+        if (openNow(j.path)) { keep('spotlight journals', 'a process has it open'); continue; }
+        if (!opts.dry_run) { try { deps.remove(j.path); } catch (e) { out(`could not remove Spotlight journal ${j.path}: ${e.message}`); continue; } }
+        spotlight.push({ path: j.path, bytes: j.size });
+        // Hard links: the bytes come back once, when the last name of the file goes.
+        if (!freed.has(j.ino ?? j.path)) { freed.add(j.ino ?? j.path); retained.spotlight += j.size; }
+      }
+      if (spotlight.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${spotlight.length} Spotlight journal file(s) older than 3 days: ${gib(retained.spotlight)}`);
+      retainedTotal += retained.spotlight;
     });
 
     // Rust build output anywhere agents keep checkouts (app worktrees, ~/code, the lane pool, temp folders): every checkout builds its
@@ -1027,6 +1055,23 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
           for (const c of fs.readdirSync(path.join(x, b))) if (c.startsWith('code_sign_clone.')) out.push(path.join(x, b, c));
         }
       } catch { /* none */ }
+      return out;
+    },
+    // The on-device intelligence journals (see `spotlightJournalAge`): every *.journal and *.toc under each pipeline's Journals folder.
+    spotlightJournals: () => {
+      const root = path.join(home, 'Library', 'Metadata', 'CoreSpotlight', 'DocumentProcessing', 'PipelineStorage');
+      const out = [];
+      const walk = (d, depth) => {
+        let es; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of es) {
+          const p = path.join(d, e.name);
+          if (e.isDirectory()) { if (depth < 6) walk(p, depth + 1); continue; }
+          if (!e.isFile() || !/\.(journal|toc)$/.test(e.name)) continue;
+          try { const st = fs.lstatSync(p); out.push({ path: p, mtime: st.mtimeMs, size: st.size, ino: st.ino }); } catch { /* gone */ }
+        }
+      };
+      let pipes; try { pipes = fs.readdirSync(root); } catch { return out; }
+      for (const x of pipes) walk(path.join(root, x, 'Journals'), 0);
       return out;
     },
     // Entries I own in /private/tmp and in the per-user temp folder (/private/var/folders/*/*/T): agents' scratch. Apple's

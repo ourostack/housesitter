@@ -421,6 +421,26 @@ test('leaked browser code-sign clones go on every pass, even above the floor, un
   assert.deepEqual(dry.log.cache, []);
 });
 
+test('Spotlight journals older than 3 days go every pass, safe mode included, each one logged, hard links counted once', async () => {
+  const P = '/L/PipelineStorage';
+  const j = (name, ageDays, ino, size = GIB) => ({ path: `${P}/${name}`, mtime: NOW - ageDays * DAY, size, ino });
+  const list = [j('Embedding/Journals/a/1.journal', 5, 7), j('Keyphrase/Journals/a/1.journal', 5, 7), j('Embedding/Journals/a/2.toc', 4, 8, 1024), j('Embedding/Journals/a/3.journal', 1, 9), j('Embedding/Journals/a/4.journal', 9, 10)];
+  for (const safe of [false, true]) {
+    const f = fake({ freeGib: 900, openFiles: [list[4].path] });
+    f.d.spotlightJournals = () => list;
+    f.d.openFresh = f.d.open;
+    const rows = []; f.d.passLog = (r) => rows.push(r);
+    const r = await pass({ t: { safeMode: safe } }, f.d);
+    assert.equal(r.action, 'ok');
+    assert.deepEqual(f.log.cache, list.slice(0, 3).map((x) => x.path), 'new and open journals stay');
+    assert.deepEqual(rows[0].spotlightJournals, list.slice(0, 3).map((x) => ({ path: x.path, bytes: x.size })));
+    assert.equal(r.reclaimedBytes, GIB + 1024, 'two names of one file count once');
+  }
+  const dry = fake({ freeGib: 900 }); dry.d.spotlightJournals = () => list;
+  await pass({ dry_run: true }, dry.d);
+  assert.deepEqual(dry.log.cache, []);
+});
+
 test('idle Rust build output goes, safe mode included, only when quiet 6 h, ignored, not open and not being built', async () => {
   const o = (n) => ({ dir: `/h/code/${n}/engine/target`, checkout: `/h/code/${n}` });
   const outs = [o('idle'), o('recent'), o('open'), o('building'), o('tracked'), o('AgentBundles/x')];
