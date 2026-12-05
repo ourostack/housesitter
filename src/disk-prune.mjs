@@ -350,7 +350,10 @@ export async function pass(opts, deps, say = () => {}) {
 
     // Before browser clones: this stage is cheap, and browser clones can use up the whole pass deadline under load.
     await timed('spotlight journals', async () => {
-      const old = (deps.spotlightJournals?.() || []).filter((j) => {
+      const all = deps.spotlightJournals?.() || [];
+      // Without Full Disk Access (TCC), a launchd job cannot read ~/Library/Metadata and the list comes back empty: say so in the row.
+      if (all.denied) { keep('spotlight journals', `cannot read PipelineStorage (${all.denied}); node needs Full Disk Access`); out(`cannot read the Spotlight journals (${all.denied}): give node Full Disk Access`); }
+      const old = all.filter((j) => {
         if (now - j.mtime < t.spotlightJournalAge) { keep('spotlight journals', 'written within 3 days'); return false; }
         return true;
       });
@@ -1072,7 +1075,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
           try { const st = fs.lstatSync(p); out.push({ path: p, mtime: st.mtimeMs, size: st.size, ino: st.ino }); } catch { /* gone */ }
         }
       };
-      let pipes; try { pipes = fs.readdirSync(root); } catch { return out; }
+      let pipes; try { pipes = fs.readdirSync(root); } catch (e) { if (e.code === 'EPERM' || e.code === 'EACCES') out.denied = e.code; return out; }
       for (const x of pipes) walk(path.join(root, x, 'Journals'), 0);
       return out;
     },
