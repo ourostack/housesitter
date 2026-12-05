@@ -517,7 +517,7 @@ export async function pass(opts, deps, say = () => {}) {
   }
   if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes)) {
     if (retentionDue) await retain();
-    return await record({ action: 'resting', free: before.free });
+    return await record({ action: 'resting', free: before.free, keeps });
   }
 
   await timed('load app state', async () => deps.load?.());

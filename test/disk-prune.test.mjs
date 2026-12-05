@@ -449,6 +449,15 @@ test('a pass that cannot read the Spotlight journals says so in its row instead 
   assert.deepEqual(rows[0].keeps['spotlight journals'], { 'cannot read PipelineStorage (EPERM); node needs Full Disk Access': 1 });
 });
 
+test('a resting pass that runs retention still records what retention kept', async () => {
+  const f = fake({ freeGib: 60 });
+  const rows = []; f.d.passLog = (r) => rows.push(r);
+  assert.equal((await pass({}, f.d)).action, 'nothing-safe');
+  f.d.spotlightJournals = () => Object.assign([], { denied: 'EPERM' });
+  assert.equal((await pass({ t: { retainEvery: 0 } }, f.d)).action, 'resting');
+  assert.deepEqual(rows.at(-1).keeps['spotlight journals'], { 'cannot read PipelineStorage (EPERM); node needs Full Disk Access': 1 });
+});
+
 test('slow browser clones cannot starve Spotlight journals: journals go first, and the clone stage stops at the deadline', async () => {
   const f = fake({ freeGib: 900, leaked: Array.from({ length: 40 }, (_, i) => `/X/b.code_sign_clone/code_sign_clone.${i}`) });
   const old = { path: '/L/PipelineStorage/Embedding/Journals/a/1.journal', mtime: NOW - 5 * DAY, size: GIB, ino: 1 };
