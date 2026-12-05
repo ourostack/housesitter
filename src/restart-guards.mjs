@@ -9,7 +9,7 @@
 //   background   an async shell or background agent a session owns and is still waiting on
 //   automation   a schedule that is due now or about to be: it would fire into a closed app
 // Anything a guard cannot read holds the restart (never a guess). After a restart, snapshotState() before and after must match
-// (compareStates): same sessions, same worktrees (branch and `git status`), schedules re-armed.
+// (compareStates): same sessions, same worktrees (branch and `git status`), schedules re-armed and any that fell due have run.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +19,8 @@ import { loopState } from '@ouro.bot/shepherd';
 
 export const FRESH_MS = 24 * 3600000;
 export const DUE_LEAD_MS = 3 * 60000;
+// A schedule due before the app came back has this long after `after.at` to have run before it counts as missed.
+export const MISSED_GRACE_MS = 2 * 60000;
 const AWAIT = /ask_user|user_input|exit_plan|plan_approval|elicitation|permission|ask_question/i;
 const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
 const short = (id) => String(id).slice(0, 8);
@@ -148,6 +150,7 @@ export function compareStates(before, after) {
     if (!n) problems.push({ what: 'schedule-missing', session: null, why: `schedule ${short(a.id)} is gone` });
     else if (!a.paused && !n.paused && !n.next_run_at) problems.push({ what: 'schedule-unarmed', session: null, why: `schedule ${short(a.id)} has no next run` });
     else if (!a.paused && n.paused) problems.push({ what: 'schedule-paused', session: null, why: `schedule ${short(a.id)} was paused by the restart` });
+    else if (!a.paused && a.next_run_at && n.next_run_at === a.next_run_at && Date.parse(a.next_run_at) < Date.parse(after.at) - MISSED_GRACE_MS) problems.push({ what: 'schedule-missed', session: null, why: `schedule ${short(a.id)} was due at ${a.next_run_at} and has not run` });
   }
   return { ok: problems.length === 0, sessions: (before.sessions || []).length, problems };
 }

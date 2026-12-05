@@ -65,6 +65,10 @@ test('pass under swap pressure: working sessions\' tool calls do not hold, other
   const p = { swapPct: () => 95, busy: async () => ['a', 'b'] };
   let r = mk({ ...p, guards: async () => g });
   assert.equal((await pass({}, r.d)).action, 'restarted');
+  r = mk({ ...p, guards: async () => [...g, { guard: 'automation', session: 'd', why: 'a schedule for d is due' }] });
+  assert.equal((await pass({}, r.d)).action, 'restarted');
+  r = mk({ guards: async () => [{ guard: 'automation', session: 'd', why: 'a schedule for d is due' }] });
+  assert.match((await pass({}, r.d)).why, /schedule for d/);
   r = mk({ ...p, guards: async () => [...g, { guard: 'awaiting', session: 'c', why: 'c waits on an answer' }] });
   assert.match((await pass({}, r.d)).why, /awaiting/);
   r = mk({ ...p, guards: async () => g, cfg: () => ({ app_bloat: { between_runs: ['a'] } }) });

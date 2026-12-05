@@ -100,6 +100,14 @@ test('after a restart a missing session, a lost branch or an unarmed schedule is
   assert.equal(compareStates(before, before).ok, true);
 });
 
+test('after a restart a schedule that fell due and did not run is reported; one that ran or is not yet due is not', () => {
+  const at = '2026-12-05T01:00:00Z';
+  const au = (id, next) => ({ id, paused: false, next_run_at: next });
+  const before = { sessions: [], trees: {}, automations: [au('ran', '2026-12-05T00:50:00Z'), au('stuck', '2026-12-05T00:50:00Z'), au('later', '2026-12-05T01:30:00Z'), au('just', '2026-12-05T00:59:30Z')] };
+  const after = { at, sessions: [], trees: {}, automations: [au('ran', '2026-12-05T01:20:00Z'), au('stuck', '2026-12-05T00:50:00Z'), au('later', '2026-12-05T01:30:00Z'), au('just', '2026-12-05T00:59:30Z')] };
+  assert.deepEqual(compareStates(before, after).problems.map((p) => `${p.what} ${p.why.split(' ')[1]}`), ['schedule-missed stuck']);
+});
+
 const mk = (o = {}) => {
   let st = null; let now = 1e12; const calls = [];
   return { calls, tick: (ms) => { now += ms; }, d: { now: () => now, cfg: () => ({}), webMb: () => ({ mb: 11000, pids: [5] }), idleMs: () => 3e6, busy: async () => 0, restarting: () => false, guards: async () => [], snapshot: async () => ({ sessions: [{ id: SID, title: 't', mode: null }], trees: {}, automations: [] }),
