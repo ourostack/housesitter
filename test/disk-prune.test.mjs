@@ -441,6 +441,14 @@ test('Spotlight journals older than 3 days go every pass, safe mode included, ea
   assert.deepEqual(dry.log.cache, []);
 });
 
+test('a pass that cannot read the Spotlight journals says so in its row instead of finding none', async () => {
+  const f = fake({ freeGib: 900 });
+  f.d.spotlightJournals = () => Object.assign([], { denied: 'EPERM' });
+  const rows = []; f.d.passLog = (r) => rows.push(r);
+  await pass({}, f.d);
+  assert.deepEqual(rows[0].keeps['spotlight journals'], { 'cannot read PipelineStorage (EPERM); node needs Full Disk Access': 1 });
+});
+
 test('slow browser clones cannot starve Spotlight journals: journals go first, and the clone stage stops at the deadline', async () => {
   const f = fake({ freeGib: 900, leaked: Array.from({ length: 40 }, (_, i) => `/X/b.code_sign_clone/code_sign_clone.${i}`) });
   const old = { path: '/L/PipelineStorage/Embedding/Journals/a/1.journal', mtime: NOW - 5 * DAY, size: GIB, ino: 1 };
