@@ -348,18 +348,7 @@ export async function pass(opts, deps, say = () => {}) {
       }
     });
 
-    await timed('browser clones', async () => {
-      const leaked = [];
-      for (const dir of deps.leakedClones?.() || []) {
-        if (now - (deps.mtimeOf?.(dir) ?? deps.changedAt(dir)) < t.leakedCloneQuiet) { keep('browser clones', 'changed within 1 h'); continue; }
-        if (isOpen(dir)) { keep('browser clones', 'a browser has it open'); continue; }
-        const n = deps.size(dir);
-        if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove browser clone ${dir}: ${e.message}`); continue; } }
-        leaked.push(dir); reclaimed.browserClones += n;
-      }
-      if (leaked.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${leaked.length} leaked browser code-sign clone(s): ${gib(reclaimed.browserClones)}`);
-    });
-
+    // Before browser clones: this stage is cheap, and browser clones can use up the whole pass deadline under load.
     await timed('spotlight journals', async () => {
       const old = (deps.spotlightJournals?.() || []).filter((j) => {
         if (now - j.mtime < t.spotlightJournalAge) { keep('spotlight journals', 'written within 3 days'); return false; }
@@ -379,6 +368,19 @@ export async function pass(opts, deps, say = () => {}) {
       }
       if (spotlight.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${spotlight.length} Spotlight journal file(s) older than 3 days: ${gib(retained.spotlight)}`);
       retainedTotal += retained.spotlight;
+    });
+
+    await timed('browser clones', async () => {
+      const leaked = [];
+      for (const dir of deps.leakedClones?.() || []) {
+        if (late()) break;
+        if (now - (deps.mtimeOf?.(dir) ?? deps.changedAt(dir)) < t.leakedCloneQuiet) { keep('browser clones', 'changed within 1 h'); continue; }
+        if (isOpen(dir)) { keep('browser clones', 'a browser has it open'); continue; }
+        const n = deps.size(dir);
+        if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove browser clone ${dir}: ${e.message}`); continue; } }
+        leaked.push(dir); reclaimed.browserClones += n;
+      }
+      if (leaked.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${leaked.length} leaked browser code-sign clone(s): ${gib(reclaimed.browserClones)}`);
     });
 
     // Rust build output anywhere agents keep checkouts (app worktrees, ~/code, the lane pool, temp folders): every checkout builds its

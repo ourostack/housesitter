@@ -441,6 +441,19 @@ test('Spotlight journals older than 3 days go every pass, safe mode included, ea
   assert.deepEqual(dry.log.cache, []);
 });
 
+test('slow browser clones cannot starve Spotlight journals: journals go first, and the clone stage stops at the deadline', async () => {
+  const f = fake({ freeGib: 900, leaked: Array.from({ length: 40 }, (_, i) => `/X/b.code_sign_clone/code_sign_clone.${i}`) });
+  const old = { path: '/L/PipelineStorage/Embedding/Journals/a/1.journal', mtime: NOW - 5 * DAY, size: GIB, ino: 1 };
+  f.d.spotlightJournals = () => [old];
+  const checked = [];
+  f.d.open = (x) => { checked.push(x); const end = Date.now() + 25; while (Date.now() < end); return false; };
+  const rows = []; f.d.passLog = (r) => rows.push(r);
+  await pass({ t: { passDeadline: 150 } }, f.d);
+  assert.deepEqual(rows[0].spotlightJournals, [{ path: old.path, bytes: GIB }]);
+  assert.ok(checked.length < 40, `clone stage stopped early: ${checked.length}`);
+  assert.ok(rows[0].deadline, 'the pass records that it hit the deadline');
+});
+
 test('idle Rust build output goes, safe mode included, only when quiet 6 h, ignored, not open and not being built', async () => {
   const o = (n) => ({ dir: `/h/code/${n}/engine/target`, checkout: `/h/code/${n}` });
   const outs = [o('idle'), o('recent'), o('open'), o('building'), o('tracked'), o('AgentBundles/x')];
