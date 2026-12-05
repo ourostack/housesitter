@@ -14,7 +14,9 @@
 // point and sends each one a resume after relaunch, and `verified` checks every one took it and schedules are armed again.
 // That path runs at most once per pressure_gap_hours, still holds while a session listed in between_runs (ids or id prefixes of
 // sessions whose runs must never be cut, such as a coordinator's scheduled pass) is mid-turn, and holds for every guard except
-// a working session's own tool calls and background lanes, which its safe point covers.
+// a working session's own tool calls and background lanes, which its safe point covers, and schedules about to fire: with dozens
+// of half-hourly schedules one is always within minutes of due, and the app runs an overdue schedule as soon as it is back
+// (`verified` reports any that did not run).
 // The same restart also starts when the app's largest Copilot runtime (the process that hosts sessions and their MCP servers)
 // has grown past runtime_limit_gb: its heap grows without bound too (30 GB after three days), and the restart is what brings
 // back MCP servers a session has lost. That trigger waits for a longer keyboard idle (runtime_idle_minutes), so it runs when
@@ -201,7 +203,7 @@ export async function pass(opts, deps, say = () => {}) {
     d = decide(m, s);
     if (d.restart && deps.guards) {
       try { held = await deps.guards(); } catch (e) { held = [{ guard: 'unreadable', session: null, why: `the guards could not be read (${String(e.message || e).slice(0, 80)})` }]; }
-      if (d.pressure) held = held.filter((h) => !((h.guard === 'mid-tool' || h.guard === 'background') && busyIds.includes(h.session)));
+      if (d.pressure) held = held.filter((h) => h.guard !== 'automation' && !((h.guard === 'mid-tool' || h.guard === 'background') && busyIds.includes(h.session)));
       if (held.length) d = { restart: false, why: `held by a guard: ${renderHolds(held)}` };
     }
   }
