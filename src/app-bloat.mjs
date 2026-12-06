@@ -6,8 +6,8 @@
 // idle for the minimum time (HIDIdleTime); no session is mid-turn (Shepherd's view); no restart already ran in the last
 // min_gap_hours (so at most once a night); and no other restart is running. And nothing is held only in the app's memory:
 // restart-guards.mjs holds the restart while a session has a queued message, an unanswered ask or plan wait, a tool call in
-// flight, an unsent composer draft, a background shell or agent, or a schedule about to fire. Before a restart the sessions,
-// worktrees (branch and `git status`) and schedules are recorded as `before` in app-bloat.json; the first pass after the app is
+// flight, a background shell or agent, or a schedule about to fire. Unsent composer drafts don't hold it: they are on disk and
+// come back. Before a restart the sessions, worktrees (branch and `git status`), schedules and drafts' text are recorded as `before` in app-bloat.json; the first pass after the app is
 // back compares them as `verified` (the evidence that a restart loses nothing). Each decision is logged and kept in app-bloat.json.
 // Under swap pressure (swap over swap_pct full and the web view over the limit) sessions mid-turn no longer hold it: on a busy
 // Mac some session always is, and the Mac thrashes in swap instead. The restart flow asks each working session to reach a safe

@@ -5,7 +5,9 @@
 //                localStorage; a fresh one means a message is still waiting to be delivered)
 //   awaiting     an ask_user, plan-approval, permission or elicitation request nobody has answered
 //   mid-tool     a tool call that started and never finished, which the running flag can miss
-//   draft        an unsent composer draft (the web view's localStorage)
+//   (drafts)     unsent composer drafts do not hold: the guards read them from the web view's localStorage on disk, which the
+//                app reloads on launch, so a draft they can see survives the restart. Each one's text is recorded in `before`
+//                and the check after the restart reports any that did not come back (draft-lost), with its text kept there.
 //   background   an async shell or background agent a session owns and is still waiting on
 //   automation   a schedule that is due now or about to be: it would fire into a closed app
 // Anything a guard cannot read holds the restart (never a guess). After a restart, snapshotState() before and after must match
@@ -98,6 +100,14 @@ export function tabDrafts(rows) {
   return out;
 }
 
+// Every unsent draft in the web view's localStorage rows, as { key, session, text } (text is the attachment count when only files).
+export function draftsOf(rows) {
+  if (rows == null) return null;
+  return [...rows.filter((x) => /draft/i.test(x.key)), ...tabDrafts(rows)]
+    .map((d) => ({ key: d.key, session: idIn(d.key), text: draftText(d.value) }))
+    .filter((d) => d.text);
+}
+
 const idIn = (k) => (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(k) || [null])[0];
 
 // Pure. `inv`: { sessions: [{ id, title, hist: { open: {waits, tools}, background: [..] } | null }], queued: [{ key, value }] | null,
@@ -117,7 +127,6 @@ export function holds(inv) {
   if (inv.queued == null) add('unreadable', null, 'the app\'s queued messages could not be read');
   else for (const q of inv.queued) { const n = liveQueued(q.value, inv.now); if (n) add('queue', idIn(q.key), `${n} queued message(s) for ${short(idIn(q.key) || q.key)} are not delivered yet`); }
   if (inv.drafts == null) add('unreadable', null, 'the app\'s composer drafts could not be read');
-  else for (const dr of inv.drafts) if (draftText(dr.value)) add('draft', idIn(dr.key), `an unsent composer draft (${dr.key.replace(/[0-9a-f-]{36}/g, (x) => short(x))})`);
   if (inv.automations == null) add('unreadable', null, 'the app\'s schedules could not be read');
   else for (const a of inv.automations) {
     const t = Date.parse(a.next_run_at || '');
@@ -129,7 +138,8 @@ export function holds(inv) {
 export const renderHolds = (hs) => `${hs.length} thing(s) would be lost or missed: ${hs.slice(0, 4).map((h) => `${h.guard}: ${h.why}`).join('; ')}${hs.length > 4 ? `; and ${hs.length - 4} more` : ''}`;
 
 // What must be the same before and after: sessions, each worktree's branch and uncommitted files, schedules armed.
-// `st`: { sessions: [{ id, title, mode }], trees: { [id]: { path, branch, status } }, automations: [{ id, paused, next_run_at }] }.
+// `st`: { sessions: [{ id, title, mode }], trees: { [id]: { path, branch, status } }, automations: [{ id, paused, next_run_at }],
+// drafts: [{ key, session, text }] | null }. A draft that is back with other text was edited after the restart, which is fine.
 export function compareStates(before, after) {
   const problems = [];
   const have = new Map((after.sessions || []).map((s) => [s.id, s]));
@@ -151,6 +161,13 @@ export function compareStates(before, after) {
     else if (!a.paused && !n.paused && !n.next_run_at) problems.push({ what: 'schedule-unarmed', session: null, why: `schedule ${short(a.id)} has no next run` });
     else if (!a.paused && n.paused) problems.push({ what: 'schedule-paused', session: null, why: `schedule ${short(a.id)} was paused by the restart` });
     else if (!a.paused && a.next_run_at && n.next_run_at === a.next_run_at && Date.parse(a.next_run_at) < Date.parse(after.at) - MISSED_GRACE_MS) problems.push({ what: 'schedule-missed', session: null, why: `schedule ${short(a.id)} was due at ${a.next_run_at} and has not run` });
+  }
+  if (Array.isArray(before.drafts) && before.drafts.length) {
+    if (!Array.isArray(after.drafts)) problems.push({ what: 'drafts-unreadable', session: null, why: `${before.drafts.length} draft(s) could not be checked: the app's localStorage could not be read` });
+    else {
+      const back = new Set(after.drafts.map((d) => d.key));
+      for (const d of before.drafts) if (!back.has(d.key)) problems.push({ what: 'draft-lost', session: d.session, why: `the draft in ${d.session ? short(d.session) : d.key} did not come back (its text is kept in before.drafts)` });
+    }
   }
   return { ok: problems.length === 0, sessions: (before.sessions || []).length, problems };
 }
@@ -207,7 +224,7 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
     } catch { /* null holds */ }
     const ls = localStorage();
     if (queued && ls) queued = [...queued, ...ls.filter((x) => /^session-queued-restart-recovery:/.test(x.key))];
-    return { sessions, queued: ls ? queued : null, drafts: ls ? [...ls.filter((x) => /draft/i.test(x.key)), ...tabDrafts(ls)] : null, automations, now: t };
+    return { sessions, queued: ls ? queued : null, drafts: draftsOf(ls), automations, now: t };
   };
   const state = async () => {
     const trees = {};
@@ -218,7 +235,9 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
       if (g) trees[r.id] = g;
     }
     const automations = (await app.sql('SELECT id, next_run_at, paused_at IS NOT NULL AS paused FROM session_automations')).map((a) => ({ ...a, paused: Boolean(a.paused) }));
-    return { at: new Date(now()).toISOString(), sessions, trees, automations };
+    let drafts = null;
+    try { drafts = draftsOf(localStorage()); } catch { drafts = null; }
+    return { at: new Date(now()).toISOString(), sessions, trees, automations, drafts };
   };
   return { inventory, state };
 }
