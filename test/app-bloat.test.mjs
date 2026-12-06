@@ -114,3 +114,51 @@ test('pass restarts for a big runtime and says so', async () => {
   assert.equal(out.runtime_pid, 42);
   assert.match(calls[0], /Copilot runtime is 30720 MB/);
 });
+
+// An app that stops answering wakes under swap pressure restarts whatever its sizes, as a swap-pressure restart.
+const stuck = { ...base, webMb: 3000, runtimeMb: 4000, swapPct: 95, unanswered: 2, busy: 0, pinnedBusy: 0 };
+test('unanswered wakes: two in the window with swap over 90% restart a small app', () => {
+  const d = decide(stuck, s);
+  assert.equal(d.restart, true);
+  assert.equal(d.stuck, true);
+  assert.equal(d.pressure, true);
+  assert.match(d.why, /did not answer 2 wake\(s\) in 30 min/);
+  assert.equal(decide({ ...stuck, busy: 5 }, s).restart, true);
+});
+test('unanswered wakes: one wake, swap under the limit or unknown, or no record holds', () => {
+  for (const o of [{ unanswered: 1 }, { swapPct: 80 }, { swapPct: null }, { unanswered: null }]) assert.equal(decide({ ...stuck, ...o }, s).restart, false);
+});
+test('unanswered wakes: at most once in 24 h', () => {
+  assert.match(decide({ ...stuck, lastRestartAt: stuck.now - 20 * 3600000 }, s).why, /once in 24 h/);
+  assert.match(decide({ ...stuck, busy: 3, lastRestartAt: stuck.now - 20 * 3600000 }, s).why, /once in 24 h/);
+  assert.equal(decide({ ...stuck, lastRestartAt: stuck.now - 25 * 3600000 }, s).restart, true);
+});
+test('unanswered wakes: the keyboard, a listed run and unknown busy hold', () => {
+  assert.match(decide({ ...stuck, idleMs: 10 * 60000 }, s).why, /keyboard/);
+  assert.match(decide({ ...stuck, busy: 2, pinnedBusy: 1 }, s).why, /between runs/);
+  assert.equal(decide({ ...stuck, busy: null }, s).restart, false);
+});
+test('unanswered wakes: config', () => {
+  const c = settings({ app_bloat: { unanswered_wakes: 3, unanswered_minutes: 15 } });
+  assert.equal(c.unansweredMin, 3);
+  assert.equal(c.unansweredWindowMs, 15 * 60000);
+  assert.equal(decide(stuck, c).restart, false);
+});
+test('pass: an unanswering app restarts with SIGTERM; guards still hold it', async () => {
+  const p = { webMb: () => ({ mb: 3000, pids: [5] }), swapPct: () => 95, unanswered: (w) => (w === 30 * 60000 ? 3 : 0) };
+  let calls = [];
+  let r = mk({ ...p, detach: async (w, more) => { calls.push([w, more]); return { ok: true, log: 'l' }; } });
+  const out = await pass({}, r.d);
+  assert.equal(out.action, 'restarted');
+  assert.equal(out.unanswered, 3);
+  assert.match(calls[0][0], /did not answer 3 wakes with swap 95% full/);
+  assert.deepEqual(calls[0][1], ['--sigterm']);
+  r = mk({ ...p, guards: async () => [{ guard: 'awaiting', session: 'c', why: 'c waits on an answer' }] });
+  assert.match((await pass({}, r.d)).why, /awaiting/);
+  r = mk({ ...p, unanswered: () => { throw new Error('no state'); } });
+  assert.equal((await pass({}, r.d)).action, 'held');
+  calls = [];
+  r = mk({ detach: async (w, more) => { calls.push(more); return { ok: true, log: 'l' }; } });
+  assert.equal((await pass({}, r.d)).action, 'restarted');
+  assert.deepEqual(calls[0], []);
+});

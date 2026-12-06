@@ -336,7 +336,8 @@ async function restartCopilot() {
       busy: async () => (await Copilot.snapshot(cdeps, undefined, Copilot.skipOf({}, cdeps))).filter((x) => x.state === 'busy').map((x) => x.id),
       app: cdeps,
       resumeRecord: () => Rec.readJson(path.join(cdeps.shepherdState, 'resume-last.json'), null),
-      detach: (why) => Copilot.detach({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), args: ['restart-copilot', '--resume', '--why', why], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() } }),
+      unanswered: (windowMs) => Copilot.unansweredWakes(Copilot.readWakeStates(cdeps.shepherdState), Date.now(), windowMs),
+      detach: (why, more = []) => Copilot.detach({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), args: ['restart-copilot', '--resume', ...more, '--why', why], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() } }),
     }), (l) => { if (!json && !opt.quiet) console.log(l); });
     r.app_bloat = bloat;
     try {
