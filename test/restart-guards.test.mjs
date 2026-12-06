@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { openRequests, backgroundOf, liveQueued, draftText, tabDrafts, staleQueued, holds, compareStates, gitState, FRESH_MS } from '../src/restart-guards.mjs';
+import { openRequests, backgroundOf, liveQueued, draftText, tabDrafts, draftsOf, staleQueued, holds, compareStates, gitState, FRESH_MS } from '../src/restart-guards.mjs';
 import { pass } from '../src/app-bloat.mjs';
 
 const ev = (type, data = {}, extra = {}) => JSON.stringify({ type, data, timestamp: '2026-11-18T10:00:00Z', id: Math.random().toString(36), ...extra });
@@ -55,11 +55,24 @@ test('a queued message holds while it is fresh; an old durable one does not hold
   assert.equal(liveQueued(JSON.stringify({ messages: [] }), NOW), 0);
 });
 
-test('an unsent composer draft holds; an empty one does not', () => {
+test('an unsent composer draft read from disk does not hold: it survives the restart', () => {
   const d = (text) => ({ key: `session-composer-draft:${SID}`, value: JSON.stringify({ state: { promptText: text }, version: 1 }) });
   assert.equal(draftText(d('  ').value), '');
-  assert.deepEqual(only({ drafts: [d('half a thought')] }), ['draft']);
-  assert.deepEqual(only({ drafts: [d('')] }), []);
+  assert.deepEqual(only({ drafts: draftsOf([d('half a thought')]) }), []);
+  assert.deepEqual(draftsOf([d('half a thought'), d('')]), [{ key: `session-composer-draft:${SID}`, session: SID, text: 'half a thought' }]);
+  assert.equal(draftsOf(null), null, 'an unreadable store stays unreadable');
+});
+
+test('a draft recorded before the restart that is not back after is reported, with its text kept', () => {
+  const st = (drafts) => ({ at: new Date(NOW).toISOString(), sessions: [], trees: {}, automations: [], drafts });
+  const a = { key: `workspace-tabs draft ${SID}`, session: SID, text: 'half a thought' };
+  const b = { key: 'home-composer-draft:main', session: null, text: 'another' };
+  assert.equal(compareStates(st([a, b]), st([{ ...a, text: 'half a thought, edited' }, b])).ok, true, 'back, edited since');
+  const lost = compareStates(st([a, b]), st([b])).problems;
+  assert.deepEqual(lost.map((p) => [p.what, p.session]), [['draft-lost', SID]]);
+  assert.match(lost[0].why, /before\.drafts/);
+  assert.deepEqual(compareStates(st([a]), st(null)).problems.map((p) => p.what), ['drafts-unreadable']);
+  assert.equal(compareStates(st(null), st(null)).ok, true, 'a snapshot without drafts compares as before');
 });
 
 test('a schedule due now or within minutes holds; a paused or distant one does not', () => {
@@ -171,8 +184,7 @@ test('per-session drafts inside workspace-tabs are drafts; empty ones are not', 
   } }, version: 5 }) };
   const d = tabDrafts([tabs, { key: 'other', value: '{}' }]);
   assert.deepEqual(d.map((x) => x.key.slice(-36, -28)), ['aaaaaaaa', 'cccccccc']);
-  const h = holds({ sessions: [], queued: [], drafts: d, automations: [], now: 0 });
-  assert.deepEqual(h.map((x) => [x.guard, x.session?.slice(0, 8)]), [['draft', 'aaaaaaaa'], ['draft', 'cccccccc']], 'the restart holds for them');
+  assert.deepEqual(draftsOf([tabs]).map((x) => [x.session.slice(0, 8), x.text]), [['aaaaaaaa', 'otherwise, half a thought'], ['cccccccc', '1 attachment(s)']], 'each is recorded for the check after');
 });
 
 test('a queued message still undelivered a day after it was typed is stale; a fresh one is not', () => {
