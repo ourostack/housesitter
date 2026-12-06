@@ -32,7 +32,7 @@ import { Refusal } from './hands.mjs';
 import { which } from './peer-watch.mjs';
 
 // The app's sessions (the socket, the database, the histories) and the resume (its messages, its checks, its record) are Shepherd's; these are re-exported for the callers here.
-export { MAX_HISTORY_BYTES, appReady, lastReply, pickTargets, resumeText, sendTo, snapshot, tookTurnSince } from '@ouro.bot/shepherd';
+export { MAX_HISTORY_BYTES, appReady, lastReply, pickTargets, readWakeStates, resumeText, sendTo, snapshot, tookTurnSince, unansweredWakes } from '@ouro.bot/shepherd';
 
 export const DEFAULT_APP = 'GitHub Copilot';
 export const T = { settle: 600000, settleMax: 10800000, recheckMin: 120000, recheckMax: 1200000, beat: 60000, sendTries: 5, sendPause: 60000, quit: 60000, dialog: 4000, person: 600000, up: 120000, verify: 180000, ...RESUME_T };
