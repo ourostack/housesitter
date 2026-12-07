@@ -113,3 +113,31 @@ test('sitter client: SSH first, the outbox when SSH times out, and a readable st
   assert.match(calls[0], /sitter\.py do unlock '\{\}'/);
   assert.match(describeStatus('studio', { state: 'healthy', at: Date.now(), obs: { video: true }, can: { unlock: true } }), /studio is healthy/);
 });
+
+// Every --json path writes exactly one JSON line on stdout, so callers can JSON.parse(stdout) whatever happened.
+test('restart-copilot --json: launchctl failure and a busy restart each emit one JSON object', () => {
+  const home = fs.mkdtempSync(path.join(scratch, 'home-'));
+  const fake = path.join(scratch, 'fake-launchctl.sh');
+  fs.writeFileSync(fake, '#!/bin/sh\necho "Bootstrap failed: 5: Input/output error" >&2\nexit 5\n', { mode: 0o755 });
+  const env = { HOME: home, HOUSESITTER_LAUNCHCTL: fake };
+
+  const failed = cli(['restart-copilot', '--detach', '--json', '--why', 'regression test'], env);
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout.trim().split('\n').length, 1);
+  const f = JSON.parse(failed.stdout);
+  assert.equal(f.ok, false);
+  assert.equal(f.code, 'action-failed');
+  assert.match(f.message, /launchctl would not load it: .*Input\/output error/);
+
+  const dir = path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot');
+  fs.mkdirSync(dir, { recursive: true });
+  const now = new Date().toISOString();
+  fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ state: 'running', step: 'quitting', started: now, updated: now }));
+  const busy = cli(['restart-copilot', '--detach', '--json', '--why', 'regression test'], env);
+  assert.equal(busy.status, 2);
+  assert.equal(busy.stdout.trim().split('\n').length, 1);
+  const b = JSON.parse(busy.stdout);
+  assert.equal(b.ok, false);
+  assert.equal(b.code, 'action-unavailable');
+  assert.match(b.message, /already running/);
+});
