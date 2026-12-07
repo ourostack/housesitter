@@ -195,3 +195,10 @@ test('a queued message still undelivered a day after it was typed is stale; a fr
   ] }) }, { key: 'session-queued-restart-recovery-steering-cancellations', value: '{}' }];
   assert.deepEqual(staleQueued(rows, now), [{ session: '34c6f98e-cbf9-44e5-ae9a-d0c524a64f08', id: 'm1', createdAt: '2026-11-12T21:31:55.895Z', text: 'was not me!!!' }]);
 });
+
+test('a session archived before the restart, and its schedule, are expected (#902)', () => {
+  const before = { sessions: [{ id: 'aaaaaaaa1', mode: 'x' }, { id: 'bbbbbbbb2', mode: 'x' }], trees: { aaaaaaaa1: { path: '/w', branch: 'm', status: '' } }, automations: [{ id: 'auto1', session_id: 'aaaaaaaa1', next_run_at: null, paused: false }], drafts: [] };
+  const after = { at: new Date().toISOString(), sessions: [{ id: 'bbbbbbbb2', mode: 'x' }], trees: {}, automations: [], drafts: [], archived: ['aaaaaaaa1'] };
+  assert.equal(compareStates(before, after).ok, true);
+  assert.equal(compareStates(before, { ...after, archived: [] }).ok, false, 'without the archive it is still a problem');
+});

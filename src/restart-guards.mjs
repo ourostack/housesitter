@@ -143,13 +143,17 @@ export const renderHolds = (hs) => `${hs.length} thing(s) would be lost or misse
 export function compareStates(before, after) {
   const problems = [];
   const have = new Map((after.sessions || []).map((s) => [s.id, s]));
+  // A session archived since the snapshot, and the schedules it owned, left on purpose: not a restart problem.
+  const archived = new Set(after.archived || []);
   for (const s of before.sessions || []) {
     const a = have.get(s.id);
+    if (!a && archived.has(s.id)) continue;
     if (!a) { problems.push({ what: 'session-missing', session: s.id, why: `${short(s.id)} "${s.title || ''}" did not come back` }); continue; }
     if (s.mode !== a.mode) problems.push({ what: 'mode-changed', session: s.id, why: `${short(s.id)} mode ${s.mode} -> ${a.mode}` });
   }
   for (const [id, b] of Object.entries(before.trees || {})) {
     const a = after.trees?.[id];
+    if (archived.has(id)) continue;
     if (!a) problems.push({ what: 'worktree-missing', session: id, why: `${short(id)}: worktree ${b.path} is gone` });
     else if (a.branch !== b.branch) problems.push({ what: 'branch-changed', session: id, why: `${short(id)}: branch ${b.branch} -> ${a.branch}` });
     else if (a.status !== b.status) problems.push({ what: 'files-changed', session: id, why: `${short(id)}: uncommitted files changed in ${b.path}` });
@@ -157,6 +161,7 @@ export function compareStates(before, after) {
   const auto = new Map((after.automations || []).map((a) => [a.id, a]));
   for (const a of before.automations || []) {
     const n = auto.get(a.id);
+    if (!n && archived.has(a.session_id)) continue;
     if (!n) problems.push({ what: 'schedule-missing', session: null, why: `schedule ${short(a.id)} is gone` });
     else if (!a.paused && !n.paused && !n.next_run_at) problems.push({ what: 'schedule-unarmed', session: null, why: `schedule ${short(a.id)} has no next run` });
     else if (!a.paused && n.paused) problems.push({ what: 'schedule-paused', session: null, why: `schedule ${short(a.id)} was paused by the restart` });
@@ -234,10 +239,12 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
       const g = r.path ? git(r.path) : null;
       if (g) trees[r.id] = g;
     }
-    const automations = (await app.sql('SELECT id, next_run_at, paused_at IS NOT NULL AS paused FROM session_automations')).map((a) => ({ ...a, paused: Boolean(a.paused) }));
+    const automations = (await app.sql('SELECT id, session_id, next_run_at, paused_at IS NOT NULL AS paused FROM session_automations')).map((a) => ({ ...a, paused: Boolean(a.paused) }));
     let drafts = null;
     try { drafts = draftsOf(localStorage()); } catch { drafts = null; }
-    return { at: new Date(now()).toISOString(), sessions, trees, automations, drafts };
+    let archived = [];
+    try { archived = (await app.sql('SELECT id FROM sessions WHERE archived_at IS NOT NULL')).map((r) => r.id); } catch { /* none known */ }
+    return { at: new Date(now()).toISOString(), sessions, trees, automations, drafts, archived };
   };
   return { inventory, state };
 }

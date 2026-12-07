@@ -133,6 +133,7 @@ export function realBloatDeps({ state, cfgLoad, copilot, busy, detach, app, resu
   return {
     guards: g ? async () => guardHolds(await g.inventory()) : undefined,
     snapshot: g?.state,
+    quitState: () => readJson(path.join(state, 'restart-quit-state.json'), null),
     resumeRecord,
     unanswered,
     now: () => Date.now(),
@@ -179,7 +180,9 @@ export function realBloatDeps({ state, cfgLoad, copilot, busy, detach, app, resu
 // After a restart: compare what was recorded before it with what is there now, and with Shepherd's record of the resumes.
 async function verify(prior, deps, now) {
   const after = await deps.snapshot();
-  const cmp = compareStates(prior.before, after);
+  const atQuit = deps.quitState?.();
+  const base = atQuit && Date.parse(atQuit.at) >= (prior.lastRestartAt || 0) ? atQuit : prior.before;
+  const cmp = compareStates(base, after);
   const rec = deps.resumeRecord?.() || null;
   const fresh = rec && Date.parse(rec.at) >= (prior.lastRestartAt || 0);
   const notResumed = fresh ? (rec.results || []).filter((r) => !/^(resumed|already continued|gone)/.test(r.outcome)).map((r) => ({ id: r.id, outcome: r.outcome })) : [];
