@@ -477,6 +477,8 @@ async function restartSteps(opts, deps, log) {
 
   // 2. Quit, then wait for every process of the app.
   if (opts.run) opts.run.quitting = true;
+  // The state to verify against is the one right before the quit, not the one from when the restart was scheduled.
+  try { await deps.atQuit?.(); } catch { /* verify falls back to the schedule-time snapshot */ }
   const psAtQuit = await deps.ps();
   const familyPids = family(psAtQuit, mainBefore.pid, dir);
   const cmdAt = new Map(psAtQuit.map((x) => [x.pid, x.command]));

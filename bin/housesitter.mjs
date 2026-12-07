@@ -32,6 +32,7 @@ import * as Reap from '../src/orphan-reap.mjs';
 import * as Idle from '../src/idle-runtimes.mjs';
 import * as Reins from '../src/reins-restart.mjs';
 import * as Bloat from '../src/app-bloat.mjs';
+import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
@@ -409,6 +410,7 @@ async function restartCopilot() {
   const deps = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir });
   deps.status = (o) => { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(path.join(stateDir, 'status.json'), JSON.stringify(o)); };
   deps.tell = Rec.realTell({ state: stateDir });
+  if (!opt.app) deps.atQuit = async () => { fs.writeFileSync(path.join(stateDir, 'restart-quit-state.json'), JSON.stringify(await RestartGuards.realGuardDeps({ app: deps }).state())); };
   // After the real app is back, make sure Agency Hub still tracks its sessions (a rehearsal on another app leaves Hub alone).
   if (!opt.app) deps.steering = async () => {
     const r = await Steer.pass({ repair: true, sessions: false, immediate: true }, Steer.realSteerDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir }));
