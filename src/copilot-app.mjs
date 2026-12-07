@@ -640,7 +640,7 @@ export function render(r) {
 }
 
 // Start the real restart as a launchd job that owns it, so it survives the app (and the session that asked) quitting.
-export function detach({ node, bin, args, env, home = os.homedir(), launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid() }) {
+export function detach({ node, bin, args, env, home = os.homedir(), launchctl = (a) => run(process.env.HOUSESITTER_LAUNCHCTL || '/bin/launchctl', a), uid = process.getuid() }) {
   const d = stateDir(home);
   fs.mkdirSync(d, { recursive: true });
   const log = path.join(d, `run-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);

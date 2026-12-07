@@ -72,7 +72,8 @@ let opt = {};
 let json = false;
 let cmd, name, rest;
 const say = (t) => { if (!json) console.log(t); };
-const emit = (o) => console.log(JSON.stringify(o));
+let emitted = false;
+const emit = (o) => { emitted = true; console.log(JSON.stringify(o)); };
 
 async function hands(mac) {
   return open(mac.name, { deps: { mac, sitter: sitterClient(mac) } });
@@ -171,7 +172,7 @@ async function appleAccount() {
   if (opt['uninstall-agent']) { const r = Apple.uninstallAgent(); say(`removed ${r.plist}`); return 0; }
   if (opt['install-agent']) {
     const r = await Apple.installAgent({ node: Watch.stableNode(process.execPath), bin, mac: name, env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, dry: !!opt['dry-run'] });
-    if (json) emit(r); else say(r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.ok ? `installed ${r.plist} and loaded it (${Apple.LABEL}); it looks at Setup Assistant while it runs. Log: ${r.log}` : `✗ launchctl would not load it: ${r.error}`);
+    if (json) { if (!(!r.ok && !r.dry_run)) emit(r); } else say(r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.ok ? `installed ${r.plist} and loaded it (${Apple.LABEL}); it looks at Setup Assistant while it runs. Log: ${r.log}` : `✗ launchctl would not load it: ${r.error}`);
     if (!r.ok && !r.dry_run) throw new Refusal('action-failed', `launchctl would not load the apple-account agent: ${r.error}`);
     return 0;
   }
@@ -202,12 +203,12 @@ async function holdCmd() {
   const failed = rows.some((r) => r.error);
   const text = labels === null ? Hold.NO_LIST : Hold.acted(rows).length ? Hold.renderHold(rows) : Hold.ALL_OFF(rows.length);
   if (dry) {
-    if (json) emit({ ok: !failed, dry_run: true, nothing_done: true, rows, message: `${text}\n${Hold.PREVIEW}` });
+    if (json) emit({ ok: !failed, ...(failed ? { code: 'action-failed', message: 'launchctl would not turn some jobs off: see the rows' } : {}), dry_run: true, nothing_done: true, rows, message: `${text}\n${Hold.PREVIEW}` });
     else console.log(`${text}\n${Hold.PREVIEW}`);
     if (failed) throw new Refusal('action-failed', 'launchctl would not turn some jobs off: see the rows above');
     return 0;
   }
-  if (json) emit({ ok: !failed, rows });
+  if (json) emit({ ok: !failed, ...(failed ? { code: 'action-failed', message: 'launchctl would not turn some jobs off: see the rows' } : {}), rows });
   else if (Hold.acted(rows).length) say(text);
   else if (labels !== null && !quiet) say(text);
   if (failed) throw new Refusal('action-failed', 'launchctl would not turn some jobs off: see the rows above');
@@ -242,7 +243,7 @@ async function steerCmd() {
   if (!!opt.install || !!opt.uninstall) {
     const a = Rec.AGENTS.steer;
     const r = opt.uninstall ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [Watch.stableNode(process.execPath), bin, ...a.args], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, every: a.every, logName: a.logName, dry: !!opt['dry-run'] });
-    if (json) emit(r); else say(opt.uninstall ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it` : r.ok ? `installed ${r.plist} and loaded it (${a.label})` : `✗ launchctl would not load it: ${r.error}`);
+    if (json) { if (!(!r.ok && !r.dry_run && !opt.uninstall)) emit(r); } else say(opt.uninstall ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it` : r.ok ? `installed ${r.plist} and loaded it (${a.label})` : `✗ launchctl would not load it: ${r.error}`);
     if (!r.ok && !r.dry_run && !opt.uninstall) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
     return 0;
   }
@@ -263,7 +264,7 @@ async function laptopArrival() {
   if (!!opt.install || !!opt.uninstall) {
     const args = ['laptop-arrival', '--config', file, '--quiet'];
     const r = opt.uninstall ? await Rec.uninstallAgent({ label: Arrival.LABEL }) : await Rec.installAgent({ label: Arrival.LABEL, program: [Watch.stableNode(process.execPath), bin, ...args], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, every: Arrival.EVERY_SEC, logName: 'housesitter-laptop-arrival.launchd.log', dry: !!opt['dry-run'] });
-    if (json) emit(r); else say(opt.uninstall ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it` : r.ok ? `installed ${r.plist} and loaded it (${Arrival.LABEL}); every minute it checks whether the laptop is back, with no model turns` : `✗ launchctl would not load it: ${r.error}`);
+    if (json) { if (!(!r.ok && !r.dry_run && !opt.uninstall)) emit(r); } else say(opt.uninstall ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it` : r.ok ? `installed ${r.plist} and loaded it (${Arrival.LABEL}); every minute it checks whether the laptop is back, with no model turns` : `✗ launchctl would not load it: ${r.error}`);
     if (!r.ok && !r.dry_run && !opt.uninstall) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
     return 0;
   }
@@ -304,7 +305,7 @@ async function restartCopilot() {
     const busy = Copilot.runInProgress(stateDir);
     if (!busy) { if (json) emit({ ok: true, cancelled: false, why: 'no restart is running' }); else say('no restart is running; nothing to call off'); return 0; }
     const r = await Copilot.cancelRun({ stateDir });
-    if (json) emit(r); else say(r.ok ? `called off: ${r.state.step}${r.state.told_to_carry_on ? `; ${r.state.told_to_carry_on.length} asked sessions told to carry on` : ''}` : `✗ ${r.why}`);
+    if (json) { if (r.ok) emit(r); } else say(r.ok ? `called off: ${r.state.step}${r.state.told_to_carry_on ? `; ${r.state.told_to_carry_on.length} asked sessions told to carry on` : ''}` : `✗ ${r.why}`);
     if (!r.ok) throw new Refusal('action-failed', r.why);
     return 0;
   }
@@ -381,7 +382,7 @@ async function restartCopilot() {
     const r = !!opt['uninstall-plugin-updates']
       ? await Plugins.uninstallPluginAgent({})
       : await Plugins.installPluginAgent({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, dry: !!opt['dry-run'] });
-    if (json) emit(r); else say(opt['uninstall-plugin-updates'] ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.ok ? `installed ${r.plist} and loaded it (${Plugins.PLUGIN_LABEL}); every ${Plugins.EVERY_SEC / 60} min it restarts the app, with its sessions saved and resumed, when a plugin it loaded has a newer release. Decisions: ${path.join(stateDir, 'plugin-updates.log')}` : `✗ launchctl would not load it: ${r.error}`);
+    if (json) { if (!(!r.ok && !r.dry_run)) emit(r); } else say(opt['uninstall-plugin-updates'] ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.ok ? `installed ${r.plist} and loaded it (${Plugins.PLUGIN_LABEL}); every ${Plugins.EVERY_SEC / 60} min it restarts the app, with its sessions saved and resumed, when a plugin it loaded has a newer release. Decisions: ${path.join(stateDir, 'plugin-updates.log')}` : `✗ launchctl would not load it: ${r.error}`);
     if (!r.ok && !r.dry_run) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
     return 0;
   }
@@ -395,7 +396,7 @@ async function restartCopilot() {
     const d = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir });
     const before = async () => { const g = await Copilot.appGeneration(opts, d).catch(() => ({})); if (g.key) d.generation.set(g.key, 'install-keeper'); };
     const r = await Copilot.installKeeper({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, dry: !!opt['dry-run'], before });
-    if (json) emit(r); else say(r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.ok ? `installed ${r.plist} and loaded it (${Copilot.KEEPER_LABEL}); it resumes sessions after every app start from now on (the app that is up now is not resumed). Log: ${r.log}` : `✗ launchctl would not load it: ${r.error}`);
+    if (json) { if (!(!r.ok && !r.dry_run)) emit(r); } else say(r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.ok ? `installed ${r.plist} and loaded it (${Copilot.KEEPER_LABEL}); it resumes sessions after every app start from now on (the app that is up now is not resumed). Log: ${r.log}` : `✗ launchctl would not load it: ${r.error}`);
     if (!r.ok && !r.dry_run) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
     return 0;
   }
@@ -436,7 +437,7 @@ async function restartCopilot() {
     const keep = Object.entries(opt).flatMap(([k, v]) => (['detach', 'hackamore', 'json'].includes(k) || v === false || v == null ? [] : v === true ? [`--${k}`] : [v].flat().flatMap((x) => [`--${k}`, String(x)])));
     const hk = deps.hackamore ? ['--hackamore', JSON.stringify(deps.hackamore)] : [];
     const r = await Copilot.detach({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), args: ['restart-copilot', ...keep, ...hk], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() } });
-    if (json) emit(r); else say(r.ok ? `started as a launchd job (${Copilot.LABEL}); it does not depend on this session. Log: ${r.log}\nRead the result with: housesitter restart-copilot --status` : `✗ launchctl would not start it: ${r.error}`);
+    if (json) { if (!(!r.ok && !r.dry_run)) emit(r); } else say(r.ok ? `started as a launchd job (${Copilot.LABEL}); it does not depend on this session. Log: ${r.log}\nRead the result with: housesitter restart-copilot --status` : `✗ launchctl would not start it: ${r.error}`);
     if (!r.ok && !r.dry_run) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
     return 0;
   }
@@ -971,7 +972,7 @@ async function plugCmd(mac) {
 
 main().then((code) => process.exit(code ?? 0)).catch((e) => {
   const code = typeof e.code === 'string' && /^[a-z]+(-[a-z]+)*$/.test(e.code) ? e.code : 'action-failed';
-  if (json) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}) });
+  if (json && !emitted) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}) });
   else console.error(`housesitter: ${e.message}${e.available ? `\n  available: ${e.available.join(', ')}` : ''}`);
   process.exit(code === 'action-unavailable' || code === 'input-invalid' ? 2 : 1);
 });
