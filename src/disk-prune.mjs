@@ -31,8 +31,10 @@
 //   reclaiming stages, never before them: the history of an archived session, compressed by Shepherd's compressHistory,
 //   which refuses a live or open one (a finished history loses nothing, so it waits for nothing); files/ of an archived
 //   session untouched for 72 h; gh cache entries older than 24 h (see `archivedQuiet`); the leaked code-sign clones of
-//   Chromium browsers (see `leakedCloneQuiet`); whole session folders untouched for 14 days, or for 72 h when the app
-//   never knew the session and it ran in a temp folder (headless runs; see `scratchSessionQuiet`); the daily breakdown.
+//   Chromium browsers (see `leakedCloneQuiet`); whole session folders untouched for 14 days (known/archived), or for
+//   `unlistedSessionQuiet` (48 h by default, `disk_prune.unlisted_session_quiet_hours`) when the app never knew the session;
+//   idle Rust build outputs including standalone Cargo target directories under ~/code and dead-PID `.seeding-`/`.gone-`
+//   leftovers under ~/.cache/tandem-engine-target; the daily breakdown.
 //   Every pass records how long each phase took.
 // Each hour it records free space in a ledger; each day it measures where the bytes are and says which sources grew,
 // so the cause gets fixed and not only the symptom. A pass that finds nothing safe, or ends still under the floor, rests
@@ -83,6 +85,7 @@ export const DP = {
   junkQuiet: 3 * 24 * 3600000, // loose non-git work under ~/code goes only after this long untouched
   cloneQuiet: 3 * 24 * 3600000, // a full clone is removed only after this long untouched
   oldSessionQuiet: 14 * 86400000, // a whole session folder goes after this long untouched (no live pid, not running, no automation, no checkout in it)
+  unlistedSessionQuiet: 48 * 3600000, // ...or after this long when the app never knew the session (no live pid, no open files, no checkout, no AgentBundles/protected files)
   scratchSessionQuiet: 72 * 3600000, // ...or after this long when the app never knew the session and its working folder was a temp folder (a headless run)
   oldSessionBudget: 8 * 60000, // the old-session stage ends after this; the rest wait for the next pass
   openSnapshotAge: 15000, // the old-session stage takes a fresh lsof of the whole machine when its last one is older than this
@@ -103,7 +106,9 @@ export const DP = {
   gitRemove: 600000, // `git worktree remove` is given longer: it deletes a whole tree
   agencyLogBudget: 5 * 60000, // the log stage (one fresh lsof per file, slow on a loaded Mac) ends after this, biggest logs first, so it cannot use the whole pass
   buildOutputQuiet: 6 * 3600000, // a Rust `target` folder goes only after nothing in it changed for this long
+  safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
   buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
+  pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   passDeadline: 20 * 60000, // a pass records what it finished and ends after this, so launchd can start the next one
   breakdownBudget: 15 * 60000, // the breakdown's du walk stops after this; the roots it didn't reach are named, not counted as empty
   hangAfter: 60 * 60000, // a pass still running after this is stuck on a call that never returns: hangGuard records it and ends the process
@@ -112,6 +117,22 @@ export const DP = {
 const GIB = 1073741824;
 export const gib = (b) => `${(b / GIB).toFixed(1)} GiB`;
 
+// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, hygiene }.
+export function diskPruneSettings(cfg = {}) {
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  const pos = (v) => (Number(v) > 0 ? Number(v) : null);
+  const floorGib = pos(c.floor_gib);
+  const unlistedHours = pos(c.unlisted_session_quiet_hours);
+  return {
+    ...(floorGib != null ? { floor: floorGib * GIB } : {}),
+    ...(c.keep_unsaved ? { keepUnsaved: true } : {}),
+    ...(c.safe_mode ? { safeMode: true } : {}),
+    ...(unlistedHours != null ? { unlistedSessionQuiet: unlistedHours * 3600000 } : {}),
+    ...(c.prune_worktree_pools ? { pruneWorktreePools: true } : {}),
+    hygiene: hygieneSettings(c.hygiene),
+  };
+}
+
 // Caches that cost every lane minutes of download to rebuild: kept unless free space is urgent.
 export const COSTLY_CACHES = ['Library/Caches/ms-playwright'];
 export const floorOf = (t, size) => t.floor ?? (size ? Math.round(size * t.floorPct) : t.floorFallback);
@@ -119,11 +140,14 @@ export const marginOf = (t, size) => t.margin ?? (size ? Math.round(size * t.mar
 
 // Ignored entries a build puts back (any depth): never counted as unsaved work.
 const REBUILDABLE = /(^|\/)(node_modules|target|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.parcel-cache|\.gradle|\.venv|venv|__pycache__|\.pytest_cache|\.mypy_cache|\.tox|\.cache|\.DS_Store|[^/]*\.pyc)$/;
+// Never reclaimed anywhere, in any mode.
+export const PROTECTED_PATH = /(^|\/)(AgentBundles|vault|vm-extra\.img)(\/|$)/i;
 // Never reclaimed in safe mode, wherever it is met (worktree copies included).
 export const HELD = /(^|\/)(AgentBundles|vault|tandem-wt\.noindex|vm-extra\.img)(\/|$)/i;
 // A session whose working folder was one of these was a throwaway headless run.
 export const TEMP_CWD = /^(\/private)?\/(tmp|var\/folders)(\/|$)/;
 export const CACHES = ['.npm/_cacache', '.cache/gh', 'Library/Caches/ms-playwright', 'Library/Caches/pip', 'Library/Caches/go-build', 'Library/Caches/pnpm'];
+const POOL_RESERVED = /^(keeper-|copilot-prewarm-)/;
 
 // Why a worktree may not be removed now, or null when it may. `w`: { dir, linked, usedByApp, open, changedAt, protectedBy }.
 export function whyKeep(w, now, t = DP) {
@@ -135,11 +159,21 @@ export function whyKeep(w, now, t = DP) {
   return null;
 }
 
-// Why a linked worktree of a repository may not be removed as landed, or null when it may. `w`: { dir, protectedBy, usedByApp,
+// Why a linked worktree of a repository may not be removed as landed, or null when it may. `w`: { dir, inPool, protectedBy, usedByApp,
 // open, quiet, dirty, landed }; the last three are asked in this order only while the earlier ones pass, since each costs more.
-// The caller never lists a primary clone, ~/code/tandem-wt.noindex anything under ~/.copilot/copilot-worktrees, or a release folder `housesitter deploy` owns (see `isOffLimits`).
-export const isOffLimits = (dir, copilotWorktrees) => dir.split('/').includes('tandem-wt.noindex') || dir.includes('/housesitter/releases/') || dir === copilotWorktrees || dir.startsWith(`${copilotWorktrees}/`);
+// By default `isOffLimits` skips tandem-wt.noindex and ~/.copilot/copilot-worktrees unless opted in via `includePools: true`, and
+// always holds AgentBundles, vaults, vm-extra.img, housesitter releases, keeper-* / copilot-prewarm-*, and the pool roots themselves.
+export const isOffLimits = (dir, copilotWorktrees, { includePools = false } = {}) => {
+  if (PROTECTED_PATH.test(dir) || dir.includes('/housesitter/releases/')) return true;
+  const base = path.basename(dir);
+  if (POOL_RESERVED.test(base)) return true;
+  if ((copilotWorktrees && dir === copilotWorktrees) || base === 'tandem-wt.noindex') return true;
+  if (!includePools && (dir.split('/').includes('tandem-wt.noindex') || (copilotWorktrees && dir.startsWith(`${copilotWorktrees}/`)))) return true;
+  return false;
+};
 export function landedWorktreeKeep(w, quietLabel = '24 hours') {
+  if (w.inPool === null) return "the app's worktree pool could not be read";
+  if (w.inPool) return "it is in the app's reusable worktree pool";
   if (w.protectedBy) return 'launchd or Housesitter runs from it';
   if (w.usedByApp()) return 'an unarchived app session uses it';
   if (w.open()) return 'a running process has it open';
@@ -296,11 +330,15 @@ export async function pass(opts, deps, say = () => {}) {
         if (!snap || Date.now() - snapAt > t.openSnapshotAge) { snap = deps.openSessionIds(); snapAt = Date.now(); }
         return snap ? snap.has(s.id) : isOpen(s.dir);
       };
+      const minQuiet = Math.min(t.oldSessionQuiet, t.scratchSessionQuiet, t.unlistedSessionQuiet);
       let gone = 0, bytes = 0, waiting = 0;
-      for (const s of deps.oldSessions?.(now - Math.min(t.oldSessionQuiet, t.scratchSessionQuiet)) || []) {
+      for (const s of deps.oldSessions?.(now - minQuiet) || []) {
         if (late()) break;
         if (rows.live.has(s.id) || rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app still lists it'); continue; }
-        if (now - (s.changedAt ?? 0) < t.oldSessionQuiet && (rows.known.has(s.id) || !TEMP_CWD.test(s.cwd || ''))) { keep('old session', 'changed within 14 days'); continue; }
+        if (s.held || PROTECTED_PATH.test(s.dir) || (deps.protectedDirect || deps.protectedBy)?.(s.dir)) { keep('old session', 'it is protected'); continue; }
+        const known = rows.known.has(s.id);
+        const need = known ? t.oldSessionQuiet : (TEMP_CWD.test(s.cwd || '') ? Math.min(t.unlistedSessionQuiet, t.scratchSessionQuiet) : t.unlistedSessionQuiet);
+        if (now - (s.changedAt ?? 0) < need) { keep('old session', known ? 'changed within 14 days' : `changed within ${Math.round(need / 3600000)} h`); continue; }
         if (Date.now() > stageEnd) { waiting++; continue; }
         if (openNow(s)) { keep('old session', 'a process has it open'); continue; }
         const n = deps.size(s.dir);
@@ -386,29 +424,47 @@ export async function pass(opts, deps, say = () => {}) {
       if (leaked.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${leaked.length} leaked browser code-sign clone(s): ${gib(reclaimed.browserClones)}`);
     });
 
-    // Rust build output anywhere agents keep checkouts (app worktrees, ~/code, the lane pool, temp folders): every checkout builds its
-    // own `target` cold, several GiB each, so finished work keeps tens of GiB. Safe mode included: cargo marks the folder a cache
-    // (CACHEDIR.TAG), git ignores it, and it goes only when nothing in it changed for `buildOutputQuiet`, no process has its checkout
-    // open (a session's working folder included) and no cargo or rustc names the checkout. Only `target` goes; the next build makes it again.
+    // Rust build output anywhere agents keep checkouts (app worktrees, ~/code, the lane pool, temp folders), plus standalone
+    // non-git Cargo target directories under ~/code (marked with CACHEDIR.TAG) and orphaned dead-PID `.seeding-` / `.gone-`
+    // leftovers under ~/.cache/tandem-engine-target. Safe mode included: every entry is regenerable build output, checked for
+    // open files, active builds, protected paths and quiet time before removal.
     await timed('idle build output', async () => {
-      const outputs = deps.buildOutputs?.() || [];
-      if (!outputs.length) return;
-      const cmds = deps.buildCommands?.();
-      if (!cmds) { keep('idle build output', 'ps did not answer'); return; }
       const stageEnd = Date.now() + t.buildOutputBudget;
       let waiting = 0;
-      for (const x of outputs) {
+      for (const x of deps.tandemCacheTemps?.() || []) {
         if (late()) break;
-        if (/(^|\/)(AgentBundles|vault)(\/|$)/i.test(x.dir)) { keep('idle build output', 'it is under AgentBundles or a vault'); continue; }
-        if (cmds.some((c) => c.includes(`${x.checkout}/`) || c.endsWith(x.checkout))) { keep('idle build output', 'a build is running in its checkout'); continue; }
+        if (PROTECTED_PATH.test(x.dir)) { keep('idle build output', 'it is under AgentBundles or a vault'); continue; }
+        if ((deps.protectedDirect || deps.protectedBy)?.(x.dir)) { keep('idle build output', 'launchd or Housesitter runs from it'); continue; }
+        if (x.alive) { keep('idle build output', 'its seeder process is still alive'); continue; }
         if (Date.now() > stageEnd) { waiting++; continue; }
-        if (!(deps.quietSince ? deps.quietSince(x.dir, t.buildOutputQuiet) : deps.quietFor(x.dir, t.buildOutputQuiet) >= t.buildOutputQuiet)) { keep('idle build output', 'built within 6 h'); continue; }
-        if (!deps.ignored?.(x.dir)) { keep('idle build output', 'git does not ignore it'); continue; }
-        if (isOpen(x.checkout)) { keep('idle build output', 'a process has its checkout open'); continue; }
+        if (isOpen(x.dir)) { keep('idle build output', 'a process has it open'); continue; }
         const n = deps.size(x.dir);
-        if (!opts.dry_run) { try { deps.remove(x.dir); } catch (e) { out(`could not remove build output ${x.dir}: ${e.message}`); continue; } }
+        if (!opts.dry_run) { try { deps.remove(x.dir); } catch (e) { out(`could not remove stale tandem cache temp ${x.dir}: ${e.message}`); continue; } }
         retained.buildOutput += n; reclaimed.buildOutput.push({ dir: x.dir, bytes: n });
-        out(`${opts.dry_run ? 'would remove' : 'removed'} idle build output ${x.dir}: ${gib(n)}`);
+        out(`${opts.dry_run ? 'would remove' : 'removed'} stale tandem cache temp ${x.dir} (pid ${x.pid} gone): ${gib(n)}`);
+      }
+      const outputs = deps.buildOutputs?.() || [];
+      if (outputs.length) {
+        const cmds = deps.buildCommands?.();
+        if (!cmds) { keep('idle build output', 'ps did not answer'); }
+        else {
+          for (const x of outputs) {
+            if (late()) break;
+            if (PROTECTED_PATH.test(x.dir)) { keep('idle build output', 'it is under AgentBundles or a vault'); continue; }
+            if ((deps.protectedDirect || deps.protectedBy)?.(x.dir)) { keep('idle build output', 'launchd or Housesitter runs from it'); continue; }
+            const scope = x.standalone ? x.dir : x.checkout;
+            if (cmds.some((c) => c.includes(`${scope}/`) || c.endsWith(scope) || c.includes(`${scope} `))) { keep('idle build output', x.standalone ? 'a build is running in it' : 'a build is running in its checkout'); continue; }
+            if (Date.now() > stageEnd) { waiting++; continue; }
+            const quietMs = x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
+            if (!(deps.quietSince ? deps.quietSince(x.dir, quietMs) : deps.quietFor(x.dir, quietMs) >= quietMs)) { keep('idle build output', `built within ${Math.round(quietMs / 3600000)} h`); continue; }
+            if (!x.standalone && !deps.ignored?.(x.dir)) { keep('idle build output', 'git does not ignore it'); continue; }
+            if (isOpen(scope)) { keep('idle build output', x.standalone ? 'a process has it open' : 'a process has its checkout open'); continue; }
+            const n = deps.size(x.dir);
+            if (!opts.dry_run) { try { deps.remove(x.dir); } catch (e) { out(`could not remove build output ${x.dir}: ${e.message}`); continue; } }
+            retained.buildOutput += n; reclaimed.buildOutput.push({ dir: x.dir, bytes: n });
+            out(`${opts.dry_run ? 'would remove' : 'removed'} idle build output ${x.dir}: ${gib(n)}`);
+          }
+        }
       }
       if (reclaimed.buildOutput.length) out(`${opts.dry_run ? 'would reclaim' : 'reclaimed'} ${gib(retained.buildOutput)} from ${reclaimed.buildOutput.length} idle Rust build output folder(s)`);
       if (waiting) out(`build output stage ended after ${Math.round(t.buildOutputBudget / 60000)} min; ${waiting} folder(s) wait for the next pass`);
@@ -430,15 +486,17 @@ export async function pass(opts, deps, say = () => {}) {
     // Off in safe mode: landedWhy() fetches into the shared git metadata of a primary checkout and cannot prove every local commit is on a remote.
     if (t.safeMode) return;
     const used = deps.appWorktrees();
+    if (used?.known === false) { keep('landed worktrees', "the app's sessions could not be read"); return; }
     reclaimed.landed = []; reclaimed.landedBytes = 0;
     // Where the loop's time goes, by step, so a slow pass says which check was slow (these add to the phase that holds the loop).
     const steps = {};
     const step = (name, fn) => { const t0 = Date.now(); try { return fn(); } finally { steps[name] = (steps[name] || 0) + (Date.now() - t0); } };
-    for (const w of deps.landedWorktrees?.() || []) {
+    for (const w of deps.landedWorktrees?.({ pruneWorktreePools: Boolean(t.pruneWorktreePools) }) || []) {
       if (done()) break;
-      if (t.safeMode && HELD.test(w.dir)) { keep('landed worktrees', 'it is under AgentBundles, a vault or a held path'); continue; }
+      if (PROTECTED_PATH.test(w.dir)) { keep('landed worktrees', 'it is under AgentBundles, a vault or a held path'); continue; }
       let landedBy = null;
       const why = landedWorktreeKeep({
+        inPool: deps.inReusablePool?.(w.dir),
         protectedBy: (deps.protectedDirect || deps.protectedBy)?.(w.dir), usedByApp: () => used.has(w.dir), open: () => step('open', () => deps.open(w.dir)),
         quiet: () => step('quiet', () => (deps.quietSince ? deps.quietSince(w.dir, quietMs) : now - deps.changedAt(w.dir) >= quietMs)),
         dirty: () => step('dirty', () => deps.dirty(w.dir)), hung: () => Boolean(deps.gitHung?.(w.dir)), landed: () => step('landed', () => { landedBy = deps.landedWhy(w.dir); return Boolean(landedBy); }),
@@ -751,11 +809,33 @@ const sizeOf = (p) => { const r = sh('/usr/bin/du', ['-sk', p], { timeout: 30000
 
 // Run folders of the lane pool: each holds one run's checkouts, and `<laneHome>/runs/<run>/copilot.pid` names its live process.
 // A pid file that is missing or names a dead process is a stopped run; one that cannot be read as a pid counts as live.
+export function pidNumAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; }
+}
+
 export function pidAlive(file) {
   let txt; try { txt = fs.readFileSync(file, 'utf8'); } catch { return false; }
   const pid = Number.parseInt(txt.trim(), 10);
   if (!(pid > 0)) return true;
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+  return pidNumAlive(pid);
+}
+
+// Temporary directories left in ~/.cache/tandem-engine-target when a seeding or removal process is killed mid-flight:
+// e.g. `wt-20da8c6a3b.seeding-12345-1`, `wt-20da8c6a3b.gone-12345`, `.seeding-12345-1`, `.gone-12345-1`.
+export const TANDEM_TMP_TARGET = /^(?:[^/]+)?\.(?:seeding|gone)-(\d+)(?:-.*)?$/;
+
+export function tandemCacheTempsIn(cacheDir, isAlive = pidNumAlive) {
+  const out = [];
+  let ents; try { ents = fs.readdirSync(cacheDir, { withFileTypes: true }); } catch { return out; }
+  for (const e of ents) {
+    if (!e.isDirectory() || e.isSymbolicLink()) continue;
+    const m = TANDEM_TMP_TARGET.exec(e.name);
+    if (!m) continue;
+    const pid = Number.parseInt(m[1], 10);
+    out.push({ dir: path.join(cacheDir, e.name), pid, alive: isAlive(pid) });
+  }
+  return out;
 }
 
 // Scratch a lane leaves in its checkout: engine binaries copied per experiment (`.engine-binary/*`, tens of GiB) and `.tmp-*` / `.lane-tmp-*`
@@ -771,6 +851,31 @@ function holdsCheckout(dir, depth = 4) {
     if (depth > 1 && e.isDirectory() && !e.isSymbolicLink() && e.name !== 'node_modules' && holdsCheckout(path.join(dir, e.name), depth - 1)) return true;
   }
   return false;
+}
+
+function holdsProtected(dir, depth = 4) {
+  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+  for (const e of ents) {
+    if (/^(AgentBundles|vault|vm-extra\.img)$/i.test(e.name)) return true;
+    if (depth > 1 && e.isDirectory() && !e.isSymbolicLink() && e.name !== 'node_modules' && holdsProtected(path.join(dir, e.name), depth - 1)) return true;
+  }
+  return false;
+}
+
+// Standalone non-git Cargo target directories directly under ~/code (e.g. ~/code/tandem-*-target):
+// holds Cargo's CACHEDIR.TAG, has no Cargo.toml at root and no .git checkout inside, and is not a symlink or held path.
+export function standaloneCargoTargetsIn(codeDir) {
+  const out = [];
+  let ents; try { ents = fs.readdirSync(codeDir, { withFileTypes: true }); } catch { return out; }
+  for (const e of ents) {
+    if (!e.isDirectory() || e.isSymbolicLink()) continue;
+    const dir = path.join(codeDir, e.name);
+    if (HELD.test(dir)) continue;
+    if (!fs.existsSync(path.join(dir, 'CACHEDIR.TAG'))) continue;
+    if (fs.existsSync(path.join(dir, 'Cargo.toml')) || holdsCheckout(dir)) continue;
+    out.push({ dir, checkout: null, standalone: true });
+  }
+  return out;
 }
 
 // Rust build output inside a run's checkouts (including nested ones such as test/.tmp-lane-*-worktree): a `target` folder that is
@@ -903,6 +1008,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const gitAt = (common, args, o) => runGit(common, ['--git-dir', common], args, o);
   const ghBin = ghPath || [path.join(home, '.local', 'bin', 'gh'), '/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find((p) => fs.existsSync(p)) || 'gh';
   let hygieneDeps = null;
+  let loaded = false, poolPaths = null;
   let drainIds = new Set(), idleKnown = false, runningIds = new Set(), autoIds = new Set(), appPaths = null, liveIds = null, openList, appRows = null, idleIds = null;
   const LEAN = '.github/scripts/lean-worktree.sh';
   // Linked worktrees agents make inside a session's files/ (a worktree's .git is a file).
@@ -983,7 +1089,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return out;
     },
     // Rust build output anywhere agents keep checkouts: a `target` folder holding cargo's CACHEDIR.TAG beside a Cargo.toml,
-    // with the checkout it sits in (the nearest folder above it with a `.git`).
+    // with the checkout it sits in (the nearest folder above it with a `.git`), plus standalone Cargo target dirs directly under ~/code.
     buildOutputs: () => {
       const roots = [path.join(copilotHome, 'copilot-worktrees'), path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, '/private/tmp'];
       const seen = new Set(), out = [];
@@ -998,8 +1104,14 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
           seen.add(real); out.push({ dir, checkout });
         }
       }
+      for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) {
+        const real = canon(s.dir);
+        if (seen.has(real)) continue;
+        seen.add(real); out.push(s);
+      }
       return out;
     },
+    tandemCacheTemps: () => tandemCacheTempsIn(path.join(home, '.cache', 'tandem-engine-target')),
     // Command lines of the cargo and rustc processes running now; null when ps fails.
     buildCommands: () => {
       const r = sh('/bin/ps', ['-axww', '-o', 'command='], { timeout: 60000 });
@@ -1029,7 +1141,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     volumes: siblingsNow,
     // Without the app's database nothing is known to be unused, so nothing is removed.
-    appWorktrees: () => appPaths || canonSet([]),
+    appWorktrees: () => (appPaths ? { ...appPaths, known: true } : { ...canonSet([]), known: !loaded }),
     liveSessions: () => liveIds || new Set(),
     worktrees: () => {
       if (!appPaths) return [];
@@ -1271,13 +1383,13 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
           const names = fs.readdirSync(dir);
           if (!names.length) changedAt = fs.statSync(dir).mtimeMs;
           if (changedAt > cutoff) continue;
-          if (names.some((f) => { const m = f.match(/^inuse\.(\d+)\.lock$/); if (!m) return false; try { process.kill(Number(m[1]), 0); return true; } catch (e) { return e.code === 'EPERM'; } })) continue;
+          if (names.some((f) => { const m = f.match(/^inuse\.(\d+)\.lock$/); return Boolean(m && pidNumAlive(Number(m[1]))); })) continue;
           let newer = false;
           for (const f of names) { let m; try { m = fs.statSync(path.join(dir, f)).mtimeMs; } catch { newer = true; break; } if (m > cutoff) { newer = true; break; } changedAt = Math.max(changedAt, m); }
           if (newer) continue;
           try { cwd = (fs.readFileSync(path.join(dir, 'workspace.yaml'), 'utf8').match(/^cwd:\s*["']?([^"'\n]*)/m)?.[1] || '').trim(); } catch { /* no working folder known */ }
         } catch { continue; }
-        if (holdsCheckout(dir)) continue;
+        if (holdsCheckout(dir) || holdsProtected(dir)) continue;
         out.push({ id, dir, changedAt, cwd });
       }
       return out;
@@ -1468,11 +1580,14 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       if (hung.has(d)) throw new Error('git did not answer');
       return dir;
     },
-    // Linked worktrees of every repository agents work in (~/code/*, the desk, the CIT workspace), never the primary clone,
-    // Tandem's live keepers or the app's own folder.
-    landedWorktrees: () => {
+    // Linked worktrees of every repository agents work in (~/code/*, ~/.copilot/repos/*, the desk, the CIT workspace),
+    // never the primary clone, locked worktrees, Tandem's keepers, prewarms, releases, or (unless opted in via
+    // `pruneWorktreePools`) tandem-wt.noindex and ~/.copilot/copilot-worktrees.
+    landedWorktrees: ({ pruneWorktreePools = false } = {}) => {
       const cands = [path.join(home, 'personal-desk'), path.join(home, 'CIT-workspace')];
-      try { for (const n of fs.readdirSync(path.join(home, 'code'))) cands.push(path.join(home, 'code', n)); } catch { /* none */ }
+      for (const dir of [path.join(home, 'code'), path.join(copilotHome, 'repos')]) {
+        try { for (const n of fs.readdirSync(dir)) cands.push(path.join(dir, n)); } catch { /* none */ }
+      }
       const seen = new Set(), out = [];
       for (const c of cands) {
         try { if (!fs.statSync(path.join(c, '.git')).isDirectory()) continue; } catch { continue; }
@@ -1482,7 +1597,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         const blocks = String(r.stdout).split('\n\n').filter(Boolean);
         for (const b of blocks.slice(1)) {
           const m = b.match(/^worktree (.+)$/m);
-          if (!m || /^bare$/m.test(b) || isOffLimits(m[1], wt) || !fs.existsSync(m[1])) continue;
+          if (!m || /^bare$/m.test(b) || /^locked(?:\s|$)/m.test(b) || isOffLimits(m[1], wt, { includePools: Boolean(pruneWorktreePools) }) || !fs.existsSync(m[1])) continue;
           out.push({ dir: m[1], repo: c });
         }
       }
@@ -1539,8 +1654,14 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       if (!branch || ghLookups >= DP.ghLookups) return null;
       ghLookups += 1;
       const head = g('rev-parse', 'HEAD').stdout.trim();
-      const r = sh(ghBin, ['pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number,headRefOid', '--limit', '10'], { cwd: d, timeout: 30000 });
-      try { const pr = JSON.parse(r.stdout).find((x) => x.headRefOid === head); return pr ? `PR #${pr.number} merged` : null; } catch { return null; }
+      const r = sh(ghBin, ['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,state,headRefOid', '--limit', '10'], { cwd: d, timeout: 30000 });
+      if (r.status !== 0) return null;
+      try {
+        const prs = JSON.parse(r.stdout);
+        if (!Array.isArray(prs) || prs.some((x) => x.state === 'OPEN')) return null;
+        const pr = prs.find((x) => (!x.state || x.state === 'MERGED') && (x.headRefOid === head || (x.headRefOid && g('merge-base', '--is-ancestor', head, x.headRefOid).status === 0)));
+        return pr ? `PR #${pr.number} merged` : null;
+      } catch { return null; }
     },
     // `git worktree remove` without --force: git itself refuses a worktree with changes or a lock.
     removeLanded: (d) => {
@@ -1584,9 +1705,16 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     readState: () => readJson(path.join(state, 'disk-prune.json'), {}),
     writeState: (o) => writeJson(path.join(state, 'disk-prune.json'), o),
     // Reads the app's database once per pass; the pass calls this first.
+    inReusablePool: (d) => {
+      const underWt = d.startsWith(`${wt}/`) || canon(d).startsWith(`${canon(wt)}/`);
+      if (!underWt || !loaded) return false;
+      return poolPaths == null ? null : poolPaths.has(d);
+    },
     load: async () => {
+      loaded = true;
       openList = undefined; protectedPaths = null; ghLookups = 0; fetched.clear(); commons.clear(); hung.clear(); gitTimeouts.length = 0;
       const w = await q('SELECT w.path AS p FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
+      const pool = await q('SELECT path FROM reusable_worktree_pool');
       const s = await q('SELECT id FROM sessions WHERE archived_at IS NULL');
       const wr = await q('SELECT w.path AS p, k.session_id AS sid FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL AND k.session_id IS NOT NULL');
       appRows = wr || null;
@@ -1599,6 +1727,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       drainIds = drainTargets(home);
       try { idleIds = new Set((await snapshot(base)).filter((x) => x.state === 'idle').map((x) => x.id)); } catch { idleIds = null; }
       appPaths = w ? canonSet(w.map((r) => r.p)) : null;
+      poolPaths = pool ? canonSet(pool.map((r) => r.path).filter(Boolean)) : null;
       liveIds = s ? new Set(s.map((r) => r.id)) : null;
     },
     // The worktree-hygiene stage's deps (worktree-hygiene.mjs), sharing this pass's git, lsof snapshot and fetches. The CLI sets
