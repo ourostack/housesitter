@@ -613,9 +613,9 @@ def ingress_readback(t, mode, run=subprocess.run, ports=INGRESS_PORTS, track=Tru
     options = [ingress_expected(t, mode, k, ports) for k in ((True, False) if track is None else (track,))]
     if have in options:
         return None
-    want = options[-1] if track is None else options[0]
+    want = options[0] if track is None and any(w in have for w in options[0] if w not in options[-1]) else options[-1]
     missing = [w[len("-A %s " % CHAIN):] for w in want if w not in have]
-    extra = [h[len("-A %s " % CHAIN):] for h in have if h not in want and not (track is None and "conntrack" in h)]
+    extra = [h[len("-A %s " % CHAIN):] for h in have if h not in want]
     why = "; ".join(x for x in ("missing: %s" % ", ".join(missing) if missing else "", "rules we didn't write: %s" % ", ".join(extra) if extra else "") if x)
     return "%s %s doesn't read back as written (%s)" % (t, CHAIN, why[:240] or ("a rule twice" if len(have) != len(want) else "in another order"))
 

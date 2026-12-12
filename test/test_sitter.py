@@ -1645,6 +1645,40 @@ class Safety(unittest.TestCase):
         t.chains["iptables"]["INPUT"].append(["-j", W.CHAIN])
         self.assertIn("2 times", W.ingress_drift("lan", run=t))
 
+    def test_recheck_reports_reordered_and_duplicate_rules_accurately_with_conntrack(self):
+        # On a kernel with connection tracking, the 5-minute recheck (track=None) must distinguish a reordered chain
+        # from a duplicate rule instead of counting the conntrack rule as an extra line.
+        for conntrack in (True, False):
+            t = FakeTables(conntrack=conntrack)
+            W.apply_ingress("lan", run=t)
+            c = t.chains["iptables"][W.CHAIN]
+            c[0], c[1] = c[1], c[0]
+            reordered = W.ingress_readback("iptables", "lan", run=t, track=None)
+            self.assertIn("in another order", reordered)
+            self.assertNotIn("a rule twice", reordered)
+            self.assertIn("in another order", W.ingress_drift("lan", run=t))
+
+        t = FakeTables(conntrack=True)
+        W.apply_ingress("lan", run=t)
+        c = t.chains["iptables"][W.CHAIN]
+        c.append(list(c[-1]))
+        self.assertIn("a rule twice", W.ingress_readback("iptables", "lan", run=t, track=None))
+
+        t = FakeTables(conntrack=True)
+        W.apply_ingress("lan", run=t)
+        c = t.chains["iptables"][W.CHAIN]
+        ct = next(r for r in c if "conntrack" in r)
+        c.append(list(ct))
+        self.assertIn("a rule twice", W.ingress_readback("iptables", "lan", run=t, track=None))
+
+        t = FakeTables(conntrack=True)
+        W.apply_ingress("lan", run=t)
+        c = t.chains["iptables"][W.CHAIN]
+        c[c.index(next(r for r in c if "conntrack" in r))] = ["-m", "conntrack", "--ctstate", "NEW", "-j", "RETURN"]
+        forged = W.ingress_readback("iptables", "lan", run=t, track=None)
+        self.assertIn("rules we didn't write", forged)
+        self.assertIn("--ctstate NEW", forged)
+
     def test_the_sitter_rechecks_puts_back_and_tells_you_once_when_it_cant(self):
         told, kept, logs = [], [], []
         cfg = {"name": "mini"}
