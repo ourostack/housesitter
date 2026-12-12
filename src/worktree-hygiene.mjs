@@ -23,11 +23,13 @@ import { readTail } from '@ouro.bot/shepherd';
 import { backgroundOf, openRequests } from './restart-guards.mjs';
 
 const H = 3600000;
+export const PR_LIST_LIMIT = 1000;
 export const HYGIENE = {
   enabled: true,
   quietMs: 2 * H, // a worktree or branch changed within this is kept
   sessionIdleMs: 6 * H, // a session active within this is kept
   ghLookups: 10, // `gh pr list` calls (one per repository) a pass may spend; the answers are cached for `prCacheMs`
+  branchGhLookups: 25, // targeted `gh pr list --head <branch>` calls a pass may spend when a repo's PR list hit PR_LIST_LIMIT
   prCacheMs: 30 * 60000,
   worktreesPerPass: 100,
   branchesPerPass: 500,
@@ -36,8 +38,8 @@ export const HYGIENE = {
   budgetMs: 5 * 60000, // the stage ends after this; the rest waits for the next pass
 };
 
-// `disk_prune.hygiene` in the host config: { enabled, quiet_hours, session_idle_hours, gh_lookups, worktrees_per_pass,
-// branches_per_pass, archives_per_pass, flag_only, budget_minutes }. Anything missing or not a positive number keeps its default.
+// `disk_prune.hygiene` in the host config: { enabled, quiet_hours, session_idle_hours, gh_lookups, branch_gh_lookups,
+// worktrees_per_pass, branches_per_pass, archives_per_pass, flag_only, budget_minutes }. Anything missing or not a positive number keeps its default.
 export function hygieneSettings(cfg = {}) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
@@ -47,6 +49,7 @@ export function hygieneSettings(cfg = {}) {
     quietMs: num(c.quiet_hours, HYGIENE.quietMs / H) * H,
     sessionIdleMs: num(c.session_idle_hours, HYGIENE.sessionIdleMs / H) * H,
     ghLookups: num(c.gh_lookups, HYGIENE.ghLookups),
+    branchGhLookups: num(c.branch_gh_lookups, HYGIENE.branchGhLookups),
     worktreesPerPass: num(c.worktrees_per_pass, HYGIENE.worktreesPerPass),
     branchesPerPass: num(c.branches_per_pass, HYGIENE.branchesPerPass),
     archivesPerPass: num(c.archives_per_pass, HYGIENE.archivesPerPass),
@@ -248,10 +251,10 @@ const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBu
 // timed out), `gitCommon(d)`, `fetched` (repositories fetched this pass), `ghBin`, `canon`, `q(sql)`, `open(p)` (the pass's
 // lsof snapshot), `quietSince(d, ms)`, `dirty(d)`, `protectedDirect(d)`, `size(d)`, `removalLog(r)`, `archiveSession(id)`, `drains()`.
 export function realHygieneDeps(x) {
-  const { home, copilotHome, state, git, gitAt, hung, gitCommon, fetched, ghBin, canon, q, open, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, removeMs } = x;
+  const { home, copilotHome, state, git, gitAt, hung, gitCommon, fetched, ghBin, canon, q, open, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, removeMs, prListLimit = PR_LIST_LIMIT } = x;
   const ok = (r) => r.status === 0;
-  let ghCalls = 0;
-  const prCache = new Map();
+  let ghCalls = 0, branchGhCalls = 0;
+  const prCache = new Map(), branchPrCache = new Map();
   const cacheFile = path.join(state, 'hygiene-prs.json');
   let disk = null;
   const readCache = () => { if (disk) return disk; try { disk = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch { disk = {}; } return disk; };
@@ -288,11 +291,33 @@ export function realHygieneDeps(x) {
   const sqlSet = async (sql, col) => { const r = await q(sql); return r ? new Set(r.map((x) => x[col]).filter(Boolean)) : null; };
   let usersRows = null, branchNames = null, poolSet, settings = HYGIENE;
 
+  const branchPrs = (repo, branch, t = HYGIENE) => {
+    const key = `${repo}\0${branch}`;
+    if (branchPrCache.has(key)) return branchPrCache.get(key);
+    const c = readCache()[repo]?.branches?.[branch];
+    if (c && Date.now() - c.at < t.prCacheMs) { branchPrCache.set(key, c.prs); return c.prs; }
+    if (branchGhCalls >= t.branchGhLookups) return null;
+    branchGhCalls++;
+    const r = sh(ghBin, ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '10', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 30000 });
+    let prs = null;
+    try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
+    branchPrCache.set(key, prs);
+    try {
+      const all = readCache();
+      all[repo] = { ...(all[repo] || {}), branches: { ...(all[repo]?.branches || {}), [branch]: { at: Date.now(), prs } } };
+      fs.mkdirSync(state, { recursive: true });
+      fs.writeFileSync(cacheFile, JSON.stringify(all));
+    } catch { /* a courtesy */ }
+    return prs;
+  };
+
   const api = {
-    // Primary clones: ~/code/*, the desk and the CIT workspace with a .git folder, one per repository.
+    // Primary clones: ~/code/*, ~/.copilot/repos/*, the desk and the CIT workspace with a .git folder, one per repository.
     repos: () => {
       const cands = [path.join(home, 'personal-desk'), path.join(home, 'CIT-workspace')];
-      try { for (const n of fs.readdirSync(path.join(home, 'code')).sort()) cands.push(path.join(home, 'code', n)); } catch { /* none */ }
+      for (const dir of [path.join(home, 'code'), path.join(copilotHome, 'repos')]) {
+        try { for (const n of fs.readdirSync(dir).sort()) cands.push(path.join(dir, n)); } catch { /* none */ }
+      }
       const seen = new Set(), out = [];
       for (const c of cands) {
         try { if (!fs.statSync(path.join(c, '.git')).isDirectory()) continue; } catch { continue; }
@@ -311,13 +336,14 @@ export function realHygieneDeps(x) {
       if (c && Date.now() - c.at < t.prCacheMs) { prCache.set(repo, c.prs); return c.prs; }
       if (ghCalls >= t.ghLookups) return null;
       ghCalls++;
-      const r = sh(ghBin, ['pr', 'list', '--state', 'all', '--limit', '1000', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 60000 });
+      const r = sh(ghBin, ['pr', 'list', '--state', 'all', '--limit', String(prListLimit), '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 60000 });
       let prs = null;
       try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
       prCache.set(repo, prs);
       try { const all = readCache(); all[repo] = { at: Date.now(), prs }; fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(all)); } catch { /* a courtesy */ }
       return prs;
     },
+    branchPrs,
     worktrees: (repo) => { const r = git(repo, ['worktree', 'list', '--porcelain']); return ok(r) && !hung.has(repo) ? parseWorktrees(r.stdout).filter((w) => w.main || fs.existsSync(w.dir)) : null; },
     pool: () => poolSet,
     inPool: (pool, dir) => pool.has(dir) || pool.has(canon(dir)),
@@ -336,7 +362,13 @@ export function realHygieneDeps(x) {
       const facts = { hung: hung.has(where) || !ok(un), dirty: isDirty, unpushed: Boolean(un.stdout.trim()), detached: Boolean(detached), landedBy: null, pr: null };
       if (facts.hung || facts.dirty) return facts;
       facts.landedBy = landed(repo, sha);
-      facts.pr = prFacts(typeof prs === 'function' ? prs() : prs, branch, sha, (a, b) => isAncestor(repo, a, b));
+      const list = typeof prs === 'function' ? prs() : prs;
+      let pr = prFacts(list, branch, sha, (a, b) => isAncestor(repo, a, b));
+      if (branch && Array.isArray(list) && list.length >= prListLimit && !pr.open && !pr.done) {
+        const extra = branchPrs(repo, branch, settings);
+        if (extra) pr = prFacts(extra, branch, sha, (a, b) => isAncestor(repo, a, b));
+      }
+      facts.pr = pr;
       facts.hung = hung.has(where) || hung.has(repo);
       return facts;
     },

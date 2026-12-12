@@ -86,9 +86,9 @@ test('whyKeepSession: running, automated, coordinating, recent, waiting, chat-on
 
 test('hygieneSettings: defaults, host overrides, and nonsense keeps the default', () => {
   assert.deepEqual(hygieneSettings(), HYGIENE);
-  const s = hygieneSettings({ enabled: false, quiet_hours: 4, session_idle_hours: 12, gh_lookups: 3, branches_per_pass: 50, flag_only: true, budget_minutes: 'x' });
+  const s = hygieneSettings({ enabled: false, quiet_hours: 4, session_idle_hours: 12, gh_lookups: 3, branch_gh_lookups: 9, branches_per_pass: 50, flag_only: true, budget_minutes: 'x' });
   assert.equal(s.enabled, false); assert.equal(s.quietMs, 4 * H); assert.equal(s.sessionIdleMs, 12 * H);
-  assert.equal(s.ghLookups, 3); assert.equal(s.branchesPerPass, 50); assert.equal(s.flagOnly, true); assert.equal(s.budgetMs, HYGIENE.budgetMs);
+  assert.equal(s.ghLookups, 3); assert.equal(s.branchGhLookups, 9); assert.equal(s.branchesPerPass, 50); assert.equal(s.flagOnly, true); assert.equal(s.budgetMs, HYGIENE.budgetMs);
 });
 
 // A fake repository and app for the stage itself.
@@ -232,5 +232,73 @@ test('realHygieneDeps: git proofs on a real repository', () => {
     assert.equal(x.deleteBranch(repo, 'merged', m.sha), true);
     assert.ok(x.remove(repo, wts[1].dir));
     assert.ok(!fs.existsSync(wts[1].dir));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('realHygieneDeps: falls back to per-branch gh lookup when repo PR list hits prListLimit (squash-merged PRs whose remote branch was deleted), and discovers ~/.copilot/repos/*', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-trunc-')));
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+  try {
+    const origin = path.join(root, 'origin.git'), repo = path.join(root, 'code', 'tandem'), copilotRepo = path.join(root, '.copilot', 'repos', 'app-repo');
+    g(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    g(root, 'clone', '-q', origin, repo);
+    fs.writeFileSync(path.join(repo, 'shared.rs'), 'v0\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'init'); g(repo, 'push', '-q', 'origin', 'main');
+    g(repo, 'remote', 'set-head', 'origin', 'main');
+    fs.mkdirSync(path.dirname(copilotRepo), { recursive: true });
+    g(root, 'init', '-q', copilotRepo);
+
+    const pool = path.join(root, 'code', 'tandem-wt.noindex');
+    fs.mkdirSync(pool, { recursive: true });
+    const wtSquash = path.join(pool, 'agent-squash'), wtOpen = path.join(pool, 'agent-open'), wtDirty = path.join(pool, 'agent-dirty');
+    g(repo, 'worktree', 'add', '-q', wtSquash, '-b', 'old-squash');
+    fs.writeFileSync(path.join(wtSquash, 'shared.rs'), 'squash-change\n'); g(wtSquash, 'add', '.'); g(wtSquash, 'commit', '-qm', 'squash');
+    const squashSha = g(wtSquash, 'rev-parse', 'HEAD');
+
+    g(repo, 'worktree', 'add', '-q', wtOpen, '-b', 'old-open');
+    fs.writeFileSync(path.join(wtOpen, 'shared.rs'), 'open-change\n'); g(wtOpen, 'add', '.'); g(wtOpen, 'commit', '-qm', 'open');
+    const openSha = g(wtOpen, 'rev-parse', 'HEAD');
+
+    g(repo, 'worktree', 'add', '-q', wtDirty, '-b', 'old-dirty');
+    fs.writeFileSync(path.join(wtDirty, 'shared.rs'), 'dirty-change\n'); g(wtDirty, 'add', '.'); g(wtDirty, 'commit', '-qm', 'dirty');
+    fs.writeFileSync(path.join(wtDirty, 'untracked.txt'), 'wip');
+
+    // Main later changes shared.rs and remote branch for old-squash is gone (not pushed to origin): only GitHub MERGED PR proves it saved & finished.
+    fs.writeFileSync(path.join(repo, 'shared.rs'), 'later-main\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'later'); g(repo, 'push', '-q', 'origin', 'main');
+
+    const ghData = {
+      all: [
+        { number: 9999, state: 'MERGED', headRefName: 'recent-1', headRefOid: A },
+        { number: 9998, state: 'MERGED', headRefName: 'recent-2', headRefOid: B },
+      ],
+      byBranch: {
+        'old-squash': [{ number: 1200, state: 'MERGED', headRefName: 'old-squash', headRefOid: squashSha }],
+        'old-open': [{ number: 1201, state: 'OPEN', headRefName: 'old-open', headRefOid: openSha }],
+      },
+    };
+    const callsLog = path.join(root, 'gh-calls.log');
+    fs.writeFileSync(path.join(root, 'gh.json'), JSON.stringify(ghData));
+    const gh = path.join(root, 'gh');
+    fs.writeFileSync(gh, `#!/bin/sh\necho "$*" >> "${callsLog}"\nbranch=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "--head" ]; then branch="$2"; shift 2; else shift; fi; done\nnode -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(JSON.stringify(process.argv[2] ? (d.byBranch[process.argv[2]]||[]) : d.all));' "${path.join(root, 'gh.json')}" "$branch"\n`, { mode: 0o755 });
+
+    const git = (d, args, o = {}) => { try { return { status: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...o }) }; } catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; } };
+    const gitAt = (c, args) => git(path.dirname(c), args);
+    const gitCommon = (d) => { const r = git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return r.status === 0 ? r.stdout.trim() : null; };
+    const x = realHygieneDeps({
+      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, gitAt, hung: new Set(), gitCommon, fetched: new Set(), ghBin: gh, prListLimit: 2,
+      canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q: async () => null, open: () => false, quietSince: () => true,
+      dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(), removeMs: 30000,
+    });
+    assert.deepEqual(x.repos().sort(), [copilotRepo, repo].sort(), 'discovers both ~/code/* and ~/.copilot/repos/*');
+
+    const tipOf = (dir, branch, sha) => x.tip(repo, { dir, sha, branch, detached: false, prs: () => x.prs(repo) });
+    assert.equal(whyKeepTip(tipOf(wtSquash, 'old-squash', squashSha)), null, 'truncated squash-merged PR is resolved by targeted --head fallback');
+    assert.match(whyKeepTip(tipOf(wtOpen, 'old-open', openSha)), /open PR/, 'open PR from targeted fallback stays kept');
+    assert.match(whyKeepTip(tipOf(wtDirty, 'old-dirty', g(wtDirty, 'rev-parse', 'HEAD'))), /uncommitted/, 'dirty worktree stays kept without calling gh');
+
+    // Second lookup for old-squash hits cache (no extra gh subprocess).
+    const beforeCalls = fs.readFileSync(callsLog, 'utf8').trim().split('\n').length;
+    assert.equal(whyKeepTip(tipOf(wtSquash, 'old-squash', squashSha)), null);
+    const afterCalls = fs.readFileSync(callsLog, 'utf8').trim().split('\n').length;
+    assert.equal(afterCalls, beforeCalls, 'branch PR fallback is cached');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

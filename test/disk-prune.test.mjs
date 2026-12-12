@@ -3,11 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
-import { gitActivity, realDiskDeps, realOpenFresh, realOpenSnapshot, CACHES, DP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -790,24 +790,159 @@ test('retention: old gh cache entries go and fresh ones stay (the dep lists only
   assert.equal(r.reclaimedBytes, 2 * GIB);
 });
 
-test('old sessions: a temp-folder session the app never knew goes after 72 h; a known, listed, non-temp or open one waits for 14 days', async () => {
+test('old sessions: an unlisted dead session goes after unlistedSessionQuiet (48 h); known/archived waits 14 days; listed, open, protected or recent stay', async () => {
   const s = (id, ageMs, cwd = '/private/tmp') => ({ id, dir: `/s/${id}`, changedAt: NOW - ageMs, cwd });
-  const { d, log } = fake({ freeGib: 600, archived: ['arch'], live: ['listed'], openFiles: ['/s/open'] });
+  const { d, log } = fake({ freeGib: 600, archived: ['arch'], live: ['listed'], openFiles: ['/s/open'], protect: ['/s/prot'] });
   const rows = await d.sessionRows();
   d.sessionRows = async () => ({ ...rows, running: new Set(), auto: new Set(['auto']) });
   d.oldSessions = () => [s('headless', 4 * DAY), s('tmpdir', 4 * DAY, '/var/folders/x/T/eval'), s('arch', 4 * DAY), s('listed', 20 * DAY), s('auto', 20 * DAY, '/tmp'),
-    s('code', 4 * DAY, '/Users/x/code/repo'), s('nocwd', 4 * DAY, ''), s('open', 4 * DAY), s('ancient', 15 * DAY, '/Users/x/code/repo')];
+    s('code', 4 * DAY, '/Users/x/code/repo'), s('nocwd', 3 * DAY, ''), s('fresh', DAY, '/Users/x/code/repo'), s('open', 4 * DAY), s('prot', 4 * DAY),
+    s('ancient', 15 * DAY, '/Users/x/code/repo')];
   const r = await pass({}, d);
-  assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/ancient']);
-  assert.deepEqual(r.keeps['old session'], { 'the app still lists it': 2, 'changed within 14 days': 3, 'a process has it open': 1 });
+  assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/code', '/s/nocwd', '/s/ancient']);
+  assert.deepEqual(r.keeps['old session'], { 'the app still lists it': 2, 'changed within 14 days': 1, 'changed within 48 h': 1, 'a process has it open': 1, 'it is protected': 1 });
   log.cache.length = 0;
   d.openSessionIds = () => new Set(['tmpdir']);
   await pass({ force: true }, d);
-  assert.deepEqual(log.cache, ['/s/headless', '/s/open', '/s/ancient'], 'the lsof snapshot decides what is open');
+  assert.deepEqual(log.cache, ['/s/headless', '/s/code', '/s/nocwd', '/s/open', '/s/ancient'], 'the lsof snapshot decides what is open');
   log.cache.length = 0;
   d.openSessionIds = () => null;
   await pass({ force: true }, d);
-  assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/ancient'], 'a failed snapshot falls back to one check per folder');
+  assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/code', '/s/nocwd', '/s/ancient'], 'a failed snapshot falls back to one check per folder');
+  // Raising unlistedSessionQuiet past 72 h keeps non-temp unlisted sessions longer while temp-cwd headless runs still go at 72 h.
+  log.cache.length = 0;
+  delete d.openSessionIds;
+  await pass({ force: true, t: { unlistedSessionQuiet: 7 * DAY } }, d);
+  assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/ancient']);
+});
+
+test('diskPruneSettings: defaults, host overrides, and non-positive values keep defaults', () => {
+  assert.deepEqual(diskPruneSettings(), { hygiene: diskPruneSettings().hygiene });
+  const s = diskPruneSettings({ floor_gib: 310, keep_unsaved: true, safe_mode: true, unlisted_session_quiet_hours: 36, prune_worktree_pools: true, hygiene: { branch_gh_lookups: 12 } });
+  assert.equal(s.floor, 310 * GIB);
+  assert.equal(s.keepUnsaved, true);
+  assert.equal(s.safeMode, true);
+  assert.equal(s.unlistedSessionQuiet, 36 * 3600000);
+  assert.equal(s.pruneWorktreePools, true);
+  assert.equal(s.hygiene.branchGhLookups, 12);
+  const bad = diskPruneSettings({ floor_gib: 0, unlisted_session_quiet_hours: -5 });
+  assert.equal('floor' in bad, false);
+  assert.equal('unlistedSessionQuiet' in bad, false);
+});
+
+test('real oldSessions: excludes folders holding a git checkout, AgentBundles/vault, live inuse lock, or entries newer than cutoff', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-unlisted-'));
+  try {
+    const ss = path.join(root, '.copilot', 'session-state');
+    const old = new Date(Date.now() - 3 * DAY);
+    const fresh = new Date(Date.now() - 12 * 3600000);
+    const mk = (n, files, at = old) => {
+      const id = `00000000-0000-0000-0000-00000000002${n}`, dir = path.join(ss, id);
+      for (const f of files) { const p = path.join(dir, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); fs.utimesSync(p, at, at); }
+      fs.utimesSync(dir, at, at);
+      return id;
+    };
+    const deadPid = spawnSync('true').pid;
+    const reclaimable = mk(1, ['events.jsonl', `inuse.${deadPid}.lock`]);
+    const withGit = mk(2, ['files/repo/.git/HEAD']);
+    const withBundle = mk(3, ['files/AgentBundles/save.bundle']);
+    const withVault = mk(4, ['files/vault/note.md']);
+    const withLivePid = mk(5, ['events.jsonl', `inuse.${process.pid}.lock`]);
+    const tooYoung = mk(6, ['events.jsonl'], fresh);
+    const got = realDiskDeps({ home: root }).oldSessions(Date.now() - DP.unlistedSessionQuiet).map((x) => x.id);
+    assert.deepEqual(got, [reclaimable]);
+    void [withGit, withBundle, withVault, withLivePid, tooYoung];
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('standalone Cargo targets under ~/code: reclaimed with CACHEDIR.TAG and no .git (24 h in safe mode, 6 h otherwise); .git, no tag, open, launchd or recent stay', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-cargo-')));
+  try {
+    const code = path.join(root, 'code');
+    const mk = (name, files, ageMs) => {
+      const dir = path.join(code, name);
+      for (const f of files) { const p = path.join(dir, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); }
+      const t = new Date(Date.now() - ageMs);
+      const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); fs.utimesSync(p, t, t); } fs.utimesSync(d, t, t); };
+      walk(dir);
+      return dir;
+    };
+    const oldTarget = mk('foo-target', ['CACHEDIR.TAG', 'debug/app'], 30 * 3600000);
+    const midTarget = mk('mid-target', ['CACHEDIR.TAG', 'debug/app'], 12 * 3600000);
+    const freshTarget = mk('fresh-target', ['CACHEDIR.TAG', 'debug/app'], 2 * 3600000);
+    const openTarget = mk('open-target', ['CACHEDIR.TAG', 'debug/app'], 30 * 3600000);
+    const launchdTarget = mk('launchd-target', ['CACHEDIR.TAG', 'debug/app'], 30 * 3600000);
+    const buildingTarget = mk('building-target', ['CACHEDIR.TAG', 'debug/app'], 30 * 3600000);
+    const gitTarget = mk('withgit-target', ['CACHEDIR.TAG', '.git/HEAD'], 30 * 3600000);
+    const nestedGit = mk('nestedgit-target', ['CACHEDIR.TAG', 'sub/.git'], 30 * 3600000);
+    const noTag = mk('notag-target', ['debug/app'], 30 * 3600000);
+    const crateDir = mk('crate-target', ['CACHEDIR.TAG', 'Cargo.toml'], 30 * 3600000);
+
+    const discovered = standaloneCargoTargetsIn(code).map((x) => path.basename(x.dir)).sort();
+    assert.deepEqual(discovered, ['building-target', 'foo-target', 'fresh-target', 'launchd-target', 'mid-target', 'open-target']);
+    void [gitTarget, nestedGit, noTag, crateDir];
+
+    const real = realDiskDeps({ home: root, state: path.join(root, 'st'), extraProtected: [launchdTarget], openFresh: (p) => p === openTarget, laneRoots: [] });
+    const removed = [];
+    const deps = {
+      ...real, usage: () => ({ pct: 50, free: 600 * GIB, size: 1000 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {},
+      sessionRows: async () => null, load: async () => {}, open: (p) => p === openTarget,
+      buildCommands: () => [`/usr/bin/cargo build --target-dir ${buildingTarget}`],
+      caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], spotlightJournals: () => [], ensureLeanHooks: () => {}, ghCacheOld: () => [], agencyLogs: () => [],
+      size: () => GIB, remove: (p) => { removed.push(p); fs.rmSync(p, { recursive: true, force: true }); },
+    };
+    const rSafe = await pass({ t: { safeMode: true } }, deps);
+    assert.deepEqual(removed, [oldTarget], 'safe mode requires 24 h quiet and reclaims only old closed unprotected standalone target');
+    assert.equal(rSafe.reclaimedBytes, GIB);
+    assert.ok(fs.existsSync(midTarget) && fs.existsSync(freshTarget) && fs.existsSync(openTarget) && fs.existsSync(launchdTarget) && fs.existsSync(buildingTarget) && fs.existsSync(gitTarget) && fs.existsSync(noTag));
+
+    // In non-safe mode, the 6 h buildOutputQuiet reclaims midTarget (12 h old) while freshTarget (2 h) stays.
+    removed.length = 0;
+    await pass({ force: true, t: { safeMode: false } }, deps);
+    assert.deepEqual(removed, [midTarget]);
+    assert.ok(fs.existsSync(freshTarget));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('dead-PID .seeding- and .gone- temp dirs under ~/.cache/tandem-engine-target are reclaimed even in safe mode; live-PID, open and normal wt-* stay', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-seed-')));
+  try {
+    const cache = path.join(root, '.cache', 'tandem-engine-target');
+    const deadPid = spawnSync('true').pid;
+    const names = [
+      `.seeding-${deadPid}-1`,
+      `.gone-${deadPid}-2`,
+      `wt-abcdef1234.seeding-${deadPid}-3`,
+      `wt-abcdef1234.gone-${deadPid}`,
+      `.seeding-${deadPid}-open`,
+      `.seeding-${process.pid}-live`,
+      `wt-abcdef1234.seeding-${process.pid}-live`,
+      'wt-abcdef1234',
+    ];
+    for (const n of names) fs.mkdirSync(path.join(cache, n), { recursive: true });
+    const openDir = path.join(cache, `.seeding-${deadPid}-open`);
+
+    const found = tandemCacheTempsIn(cache);
+    assert.equal(found.some((x) => path.basename(x.dir) === 'wt-abcdef1234'), false);
+    assert.equal(found.find((x) => path.basename(x.dir) === `.seeding-${deadPid}-1`).alive, false);
+    assert.equal(found.find((x) => path.basename(x.dir) === `.seeding-${process.pid}-live`).alive, true);
+
+    const real = realDiskDeps({ home: root, state: path.join(root, 'st'), openFresh: (p) => p === openDir, laneRoots: [] });
+    const removed = [];
+    const deps = {
+      ...real, usage: () => ({ pct: 50, free: 600 * GIB, size: 1000 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {},
+      sessionRows: async () => null, load: async () => {}, open: (p) => p === openDir, buildOutputs: () => [],
+      caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], spotlightJournals: () => [], ensureLeanHooks: () => {}, ghCacheOld: () => [], agencyLogs: () => [],
+      size: () => GIB, remove: (p) => { removed.push(path.basename(p)); fs.rmSync(p, { recursive: true, force: true }); },
+    };
+    const r = await pass({ t: { safeMode: true } }, deps);
+    assert.deepEqual(removed.sort(), [`.gone-${deadPid}-2`, `.seeding-${deadPid}-1`, `wt-abcdef1234.gone-${deadPid}`, `wt-abcdef1234.seeding-${deadPid}-3`]);
+    assert.equal(r.reclaimedBytes, 4 * GIB);
+    assert.ok(fs.existsSync(openDir), 'open dead-PID dir stays');
+    assert.ok(fs.existsSync(path.join(cache, `.seeding-${process.pid}-live`)), 'live-PID dir stays');
+    assert.ok(fs.existsSync(path.join(cache, `wt-abcdef1234.seeding-${process.pid}-live`)), 'live-PID wt-*.seeding dir stays');
+    assert.ok(fs.existsSync(path.join(cache, 'wt-abcdef1234')), 'normal wt-* target stays');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('real openSessionIds names a session folder a process has open', { skip: !fs.existsSync('/usr/sbin/lsof') && 'needs /usr/sbin/lsof' }, async () => {
@@ -856,16 +991,92 @@ test('landed worktrees: removed only when clean, quiet, idle, unused and landed;
   assert.match(log.told.join('\n'), /1 landed worktree\(s\) \(2\.0 GiB\)/);
 });
 
-test('landed worktrees: a dry run removes nothing; Tandem\'s keepers and the app\'s folder are off limits', async () => {
+test('landed worktrees: a dry run removes nothing; Tandem\'s keepers and the app\'s folder are off limits unless opted in', async () => {
   const { d, log } = fake({ freeGib: 60, landed: { '/c/a': { why: 'in origin/main' } } });
   const r = await pass({ dry_run: true }, d);
   assert.deepEqual(log.landed || [], []);
   assert.equal(r.reclaimed.landedBytes, 2 * GIB);
-  const { isOffLimits } = await import('../src/disk-prune.mjs');
   assert.ok(isOffLimits('/h/code/tandem-wt.noindex/x', '/h/.copilot/copilot-worktrees'));
   assert.ok(isOffLimits('/h/.copilot/copilot-worktrees/r/n', '/h/.copilot/copilot-worktrees'));
   assert.ok(isOffLimits('/h/Library/Application Support/housesitter/releases/shepherd/abc', '/h/.copilot/copilot-worktrees'));
   assert.ok(!isOffLimits('/h/code/CIT-pages-worktrees/x', '/h/.copilot/copilot-worktrees'));
+  // Opting into worktree pools allows normal worktrees inside them while still guarding keepers, prewarms, roots, AgentBundles, vaults and releases.
+  assert.ok(!isOffLimits('/h/code/tandem-wt.noindex/agent-1', '/h/.copilot/copilot-worktrees', { includePools: true }));
+  assert.ok(!isOffLimits('/h/.copilot/copilot-worktrees/r/agent-1', '/h/.copilot/copilot-worktrees', { includePools: true }));
+  assert.ok(isOffLimits('/h/code/tandem-wt.noindex/keeper-1', '/h/.copilot/copilot-worktrees', { includePools: true }));
+  assert.ok(isOffLimits('/h/.copilot/copilot-worktrees/r/copilot-prewarm-1', '/h/.copilot/copilot-worktrees', { includePools: true }));
+  assert.ok(isOffLimits('/h/.copilot/copilot-worktrees', '/h/.copilot/copilot-worktrees', { includePools: true }));
+  assert.ok(isOffLimits('/h/code/tandem-wt.noindex', '/h/.copilot/copilot-worktrees', { includePools: true }));
+  assert.ok(isOffLimits('/h/AgentBundles/wt', '/h/.copilot/copilot-worktrees', { includePools: true }));
+  assert.ok(isOffLimits('/h/Library/Application Support/housesitter/releases/shepherd/abc', '/h/.copilot/copilot-worktrees', { includePools: true }));
+});
+
+test('real landed worktrees with pruneWorktreePools: squash-merged PR worktrees in tandem-wt and copilot-worktrees go; dirty, active-app, keeper, prewarm, reusable-pool and open-PR stay', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-pool-')));
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-C', cwd, ...a], { encoding: 'utf8' });
+  try {
+    const origin = path.join(root, 'origin.git'), main = path.join(root, 'code', 'repo');
+    fs.mkdirSync(path.join(root, 'code'));
+    git(root, 'init', '-q', '--bare', '-b', 'main', origin); git(root, 'clone', '-q', origin, main);
+    fs.writeFileSync(path.join(main, 'shared.txt'), 'v0\n'); git(main, 'add', '.'); git(main, 'commit', '-qm', 'init'); git(main, 'push', '-q', 'origin', 'main');
+    git(main, 'remote', 'set-head', 'origin', 'main');
+    const mkWt = (dir, br, content) => {
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      git(main, 'worktree', 'add', '-q', '-b', br, dir);
+      fs.writeFileSync(path.join(dir, 'shared.txt'), content);
+      git(dir, 'add', 'shared.txt'); git(dir, 'commit', '-qm', br);
+      return dir;
+    };
+    const wtPool = path.join(root, 'code', 'tandem-wt.noindex');
+    const appPool = path.join(root, '.copilot', 'copilot-worktrees', 'repo');
+    const tandemMerged = mkWt(path.join(wtPool, 'agent-squash'), 'br-tandem-merged', 'squash-1\n');
+    const appMerged = mkWt(path.join(appPool, 'agent-app-squash'), 'br-app-merged', 'squash-2\n');
+    const dirtyWt = mkWt(path.join(wtPool, 'agent-dirty'), 'br-dirty', 'squash-3\n');
+    const activeWt = mkWt(path.join(appPool, 'agent-active'), 'br-active', 'squash-4\n');
+    const openPrWt = mkWt(path.join(wtPool, 'agent-openpr'), 'br-openpr', 'open-pr\n');
+    const closedPrWt = mkWt(path.join(wtPool, 'agent-closedpr'), 'br-closedpr', 'closed-pr\n');
+    const keeperWt = mkWt(path.join(wtPool, 'keeper-1'), 'br-keeper', 'squash-5\n');
+    const prewarmWt = mkWt(path.join(appPool, 'copilot-prewarm-1'), 'br-prewarm', 'squash-6\n');
+    const reusableWt = mkWt(path.join(appPool, 'reusable-1'), 'br-reusable', 'squash-7\n');
+
+    // Main later modifies shared.txt, so neither ancestry nor file-diff matches origin/main: only MERGED PR state proves squash-merge.
+    fs.writeFileSync(path.join(main, 'shared.txt'), 'later-on-main\n');
+    git(main, 'add', 'shared.txt'); git(main, 'commit', '-qm', 'later commit on main'); git(main, 'push', '-q', 'origin', 'main');
+    fs.writeFileSync(path.join(dirtyWt, 'wip.txt'), 'dirty');
+
+    const past = new Date(Date.now() - 3 * DAY);
+    const age = (dir) => { const walk = (p) => { for (const e of fs.readdirSync(p, { withFileTypes: true })) { if (e.name === '.git' && e.isDirectory()) continue; const f = path.join(p, e.name); if (e.isDirectory()) walk(f); fs.utimesSync(f, past, past); } fs.utimesSync(p, past, past); }; walk(dir); };
+    for (const w of [tandemMerged, appMerged, dirtyWt, activeWt, openPrWt, closedPrWt, keeperWt, prewarmWt, reusableWt]) age(w);
+    ageGitData(main, past);
+
+    const prsByBranch = {
+      'br-tandem-merged': [{ number: 101, state: 'MERGED', headRefOid: git(tandemMerged, 'rev-parse', 'HEAD').trim() }],
+      'br-app-merged': [{ number: 102, state: 'MERGED', headRefOid: git(appMerged, 'rev-parse', 'HEAD').trim() }],
+      'br-dirty': [{ number: 103, state: 'MERGED', headRefOid: git(dirtyWt, 'rev-parse', 'HEAD').trim() }],
+      'br-active': [{ number: 104, state: 'MERGED', headRefOid: git(activeWt, 'rev-parse', 'HEAD').trim() }],
+      'br-openpr': [{ number: 105, state: 'OPEN', headRefOid: git(openPrWt, 'rev-parse', 'HEAD').trim() }, { number: 100, state: 'MERGED', headRefOid: git(openPrWt, 'rev-parse', 'HEAD').trim() }],
+      'br-closedpr': [{ number: 106, state: 'CLOSED', headRefOid: git(closedPrWt, 'rev-parse', 'HEAD').trim() }],
+      'br-keeper': [{ number: 107, state: 'MERGED', headRefOid: git(keeperWt, 'rev-parse', 'HEAD').trim() }],
+      'br-prewarm': [{ number: 108, state: 'MERGED', headRefOid: git(prewarmWt, 'rev-parse', 'HEAD').trim() }],
+      'br-reusable': [{ number: 109, state: 'MERGED', headRefOid: git(reusableWt, 'rev-parse', 'HEAD').trim() }],
+    };
+    fs.writeFileSync(path.join(root, 'prs.json'), JSON.stringify(prsByBranch));
+    const gh = path.join(root, 'gh');
+    fs.writeFileSync(gh, `#!/bin/sh\nbranch=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "--head" ]; then branch="$2"; shift 2; else shift; fi; done\nnode -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(JSON.stringify(d[process.argv[2]]||[]));' "${path.join(root, 'prs.json')}" "$branch"\n`, { mode: 0o755 });
+
+    const real = realDiskDeps({ home: root, state: path.join(root, 'st'), ghPath: gh, extraProtected: [main], laneRoots: [] });
+    const deps = {
+      ...real, usage: () => ({ pct: 90, free: 10 * GIB, size: 926 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {},
+      sessionRows: async () => null, load: async () => {}, open: () => false,
+      appWorktrees: () => new Set([activeWt]),
+      inReusablePool: (d) => d === reusableWt,
+      caches: () => [], scratch: () => [], junk: () => [], clones: () => [], worktrees: () => [], histories: () => [], leakedClones: () => [], buildOutputs: () => [], tandemCacheTemps: () => [], spotlightJournals: () => [], ensureLeanHooks: () => {}, ghCacheOld: () => [], agencyLogs: () => [], size: () => 0,
+    };
+    const r = await pass({ force: true, t: { pruneWorktreePools: true } }, deps);
+    assert.deepEqual(r.reclaimed.landed.map((x) => x.dir).sort(), [appMerged, tandemMerged].sort());
+    assert.ok(!fs.existsSync(tandemMerged) && !fs.existsSync(appMerged));
+    for (const keepWt of [dirtyWt, activeWt, openPrWt, closedPrWt, keeperWt, prewarmWt, reusableWt]) assert.ok(fs.existsSync(keepWt), `${keepWt} must stay`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('real landed worktrees: squash-merged goes; unpushed, dirty, recent, tandem-wt and copilot-worktrees stay', async () => {
