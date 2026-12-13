@@ -6,6 +6,7 @@ Wants=kvmd.service
 
 [Service]
 Type=simple
+Environment=HOUSESITTER_START_SOURCE=systemd
 ExecStart=/usr/bin/python3 /etc/kvmd/user/housesitter/sitter.py run
 Restart=always
 RestartSec=10
