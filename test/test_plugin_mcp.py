@@ -243,6 +243,227 @@ class McpTest(PluginCase):
         for t in TOOLS:
             self.assertIn(t, skill)
 
+    def set_fleet_record(self, rec):
+        mac = os.environ["HOUSESITTER_MAC"]
+        self.gh.gists[FLEET]["%s.json" % mac] = json.dumps(rec)
+
+    def write_idle_script(self, output, exit_code=0):
+        path = os.path.join(self.dir, "idle_probe.py")
+        with open(path, "w") as f:
+            f.write("import sys\nsys.stdout.write(%r)\nsys.exit(%d)\n" % (output, exit_code))
+        return "%s %s" % (sys.executable, path)
+
+    def test_action_journal_records_across_processes_is_secret_safe_and_bounded(self):
+        # Record actions across separate MCP server processes, including a throwaway secret in sitter_type.
+        secret_text = "throwaway-pass-987654321"
+        got, rep = self.call("sitter_click", {"x": 120, "y": 240, "w": 1280, "h": 720, "note": "opened Terminal window"})
+        self.assertFalse(rep["isError"])
+        self.assertEqual(got["result"]["args"], {"x": 120, "y": 240, "w": 1280, "h": 720})
+        self.assertNotIn("note", self.sitter_calls()[-1]["args"])
+
+        got, _ = self.call("sitter_type", {"text": secret_text, "note": "started kit loop in Terminal"})
+        self.assertEqual(got["result"]["args"], {"text": secret_text})
+        self.call("sitter_type_secret", {"name": "mac", "prompt": "sudo Password: in Terminal", "enter": True, "seen": "f1.1.x.y"})
+        self.call("sitter_key", {"combo": "cmd+space", "note": "opened Spotlight"})
+        self.call("sitter_scroll", {"dx": 0, "dy": -3, "x": 100, "y": 200})
+        self.call("sitter_unlock", {"note": "unlocked for setup"})
+        self.call("sitter_want_desktop", {"minutes": 10})
+        self.call("sitter_power_on", {})
+        self.call("sitter_power_cycle", {})
+        self.call("sitter_setup_mode", {"on": True, "mac": "laptop-b", "hours": 4, "note": "laptop cables attached"})
+
+        # A refused action is recorded with ok: False and its code.
+        os.environ["FAKE_SITTER_REFUSE"] = "type"
+        refused, _ = self.call("sitter_type", {"text": "blocked-secret-value", "note": "attempted command"})
+        self.assertFalse(refused["ok"])
+        os.environ.pop("FAKE_SITTER_REFUSE")
+
+        # Invalid note fails with input-invalid before invoking the sitter and records nothing.
+        before_calls = len(self.sitter_calls())
+        bad, bad_rep = self.call("sitter_click", {"x": 10, "y": 10, "note": 123})
+        self.assertTrue(bad_rep["isError"])
+        self.assertEqual(bad["code"], "input-invalid")
+        self.assertEqual(len(self.sitter_calls()), before_calls)
+
+        jpath = os.path.join(self.state, "action-journal.jsonl")
+        raw = slurp(jpath)
+        self.assertNotIn(secret_text, raw)
+        self.assertNotIn("blocked-secret-value", raw)
+        self.assertEqual(os.stat(jpath).st_mode & 0o777, 0o600)
+
+        # Fresh server process reads recent_actions in both sitter_status (up to 20) and sitter_look (up to 10).
+        st, _ = self.call("sitter_status")
+        self.assertEqual(len(st["recent_actions"]), 11)
+        self.assertNotIn(secret_text, json.dumps(st))
+        type_entry = [e for e in st["recent_actions"] if e["tool"] == "sitter_type" and e["ok"]][0]
+        self.assertEqual(type_entry["summary"], "typed %d chars" % len(secret_text))
+        self.assertEqual(type_entry["note"], "started kit loop in Terminal")
+        self.assertGreaterEqual(type_entry["age_sec"], 0)
+        secret_entry = [e for e in st["recent_actions"] if e["tool"] == "sitter_type_secret"][0]
+        self.assertEqual(secret_entry["summary"], "typed secret mac (sudo Password: in Terminal)")
+        refused_entry = st["recent_actions"][-1]
+        self.assertEqual((refused_entry["tool"], refused_entry["ok"], refused_entry["code"]), ("sitter_type", False, "action-unavailable"))
+
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(len(lk["recent_actions"]), 10)
+        self.assertEqual(lk["recent_actions"][-1]["tool"], "sitter_type")
+
+        # Bounded rotation keeps at most 100 entries, retaining the newest.
+        now = time.time()
+        with open(jpath, "w") as f:
+            for i in range(105):
+                f.write(json.dumps({"at": iso(now - 200 + i), "ts": now - 200 + i, "started_ts": now - 200 + i,
+                                    "tool": "sitter_key", "ok": True, "summary": "key return", "note": "step-%d" % i}) + "\n")
+        self.call("sitter_key", {"combo": "return", "note": "step-105"})
+        lines = [json.loads(ln) for ln in slurp(jpath).splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 100)
+        self.assertEqual(lines[0]["note"], "step-6")
+        self.assertEqual(lines[-1]["note"], "step-105")
+
+        # Concurrent tool calls inside one server session never lose or corrupt journal entries.
+        os.remove(jpath)
+        batch = [{"jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
+                  "params": {"name": "sitter_key", "arguments": {"combo": "return", "note": "concurrent-%d" % i}}}
+                 for i in range(12)]
+        replies = self.rpc(*batch)
+        self.assertEqual(len(replies), 12)
+        notes = {json.loads(ln)["note"] for ln in slurp(jpath).splitlines() if ln.strip()}
+        self.assertEqual(notes, {"concurrent-%d" % i for i in range(12)})
+
+    def test_presence_distinguishes_idle_agent_only_person_active_and_unknown(self):
+        # 1. Missing screen.idle_sec on unlocked screen -> unknown (default fixture has locked=False only).
+        st, _ = self.call("sitter_status")
+        self.assertEqual(st["presence"]["state"], "unknown")
+        self.assertEqual(st["presence"]["source"], "fleet-heartbeat")
+        self.assertIsNone(st["presence"]["hid_idle_sec"])
+        self.assertFalse(st["presence"]["screen_locked"])
+
+        # 2. Idle via HIDIdleTime >= 300 s (even when screen dict is over 300 bytes JSON).
+        self.set_fleet_record({
+            "machine": os.environ["HOUSESITTER_MAC"],
+            "at": iso(time.time() - 30),
+            "screen": {"locked": False, "idle_sec": 900, "extra": "x" * 350},
+        })
+        st, _ = self.call("sitter_status")
+        self.assertEqual(st["presence"]["state"], "idle")
+        self.assertEqual(st["presence"]["hid_idle_sec"], 900)
+        self.assertFalse(st["presence"]["screen_locked"])
+
+        # 3. Idle via locked screen (even with low idle_sec).
+        self.set_fleet_record({
+            "machine": os.environ["HOUSESITTER_MAC"],
+            "at": iso(time.time() - 20),
+            "screen": {"locked": True, "idle_sec": 5},
+        })
+        st, _ = self.call("sitter_status")
+        self.assertEqual(st["presence"]["state"], "idle")
+        self.assertTrue(st["presence"]["screen_locked"])
+
+        # 4. Recent HID input with no KVM actions -> person-active (both sitter_status and sitter_look).
+        self.set_fleet_record({
+            "machine": os.environ["HOUSESITTER_MAC"],
+            "at": iso(time.time() - 15),
+            "screen": {"locked": False, "idle_sec": 12},
+        })
+        st, _ = self.call("sitter_status")
+        self.assertEqual(st["presence"]["state"], "person-active")
+        self.assertEqual(st["presence"]["hid_idle_sec"], 12)
+        self.assertIsNone(st["presence"]["last_kvm_action_at"])
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(lk["presence"]["state"], "person-active")
+
+        # 5. Recent HID input matching our own KVM action -> agent-only.
+        self.call("sitter_type", {"text": "echo hi", "note": "started kit loop in Terminal"})
+        self.set_fleet_record({
+            "machine": os.environ["HOUSESITTER_MAC"],
+            "at": iso(time.time()),
+            "screen": {"locked": False, "idle_sec": 1},
+        })
+        st, _ = self.call("sitter_status")
+        self.assertEqual(st["presence"]["state"], "agent-only")
+        self.assertIn("started kit loop in Terminal", st["presence"]["reason"])
+        self.assertIsNotNone(st["presence"]["last_kvm_action_at"])
+        self.assertLessEqual(st["presence"]["seconds_since_kvm_action"], 10)
+
+        # 6. Recent HID input matching an earlier KVM action even after a newer KVM action -> still agent-only.
+        jpath = os.path.join(self.state, "action-journal.jsonl")
+        now = time.time()
+        with open(jpath, "w") as f:
+            f.write(json.dumps({"at": iso(now - 60), "ts": now - 60, "started_ts": now - 61, "tool": "sitter_click", "ok": True, "summary": "click left (10,20)", "note": "opened System Settings"}) + "\n")
+            f.write(json.dumps({"at": iso(now - 5), "ts": now - 5, "started_ts": now - 6, "tool": "sitter_key", "ok": True, "summary": "key return"}) + "\n")
+        self.set_fleet_record({
+            "machine": os.environ["HOUSESITTER_MAC"],
+            "at": iso(now - 55),
+            "screen": {"locked": False, "idle_sec": 5},
+        })
+        st, _ = self.call("sitter_status")
+        self.assertEqual(st["presence"]["state"], "agent-only")
+        self.assertIn("opened System Settings", st["presence"]["reason"])
+
+        # 7. Recent HID input AFTER an old KVM action (and failed recent action doesn't mask it) -> person-active.
+        with open(jpath, "w") as f:
+            f.write(json.dumps({"at": iso(now - 600), "ts": now - 600, "started_ts": now - 601, "tool": "sitter_click", "ok": True, "summary": "click left (10,20)"}) + "\n")
+            f.write(json.dumps({"at": iso(now - 5), "ts": now - 5, "started_ts": now - 6, "tool": "sitter_type", "ok": False, "code": "action-unavailable", "summary": "typed 3 chars"}) + "\n")
+        self.set_fleet_record({
+            "machine": os.environ["HOUSESITTER_MAC"],
+            "at": iso(now - 3),
+            "screen": {"locked": False, "idle_sec": 2},
+        })
+        st, _ = self.call("sitter_status")
+        self.assertEqual(st["presence"]["state"], "person-active")
+
+        # 8. Simulated stale heartbeat -> unknown.
+        sim, _ = self.call("sitter_status", {"simulate": "stale-heartbeat"})
+        self.assertEqual(sim["presence"]["state"], "unknown")
+        self.assertIn("stale", sim["presence"]["reason"])
+
+    def test_presence_is_unknown_during_setup_mode_for_another_mac_and_supports_hid_probe(self):
+        self.set_fleet_record({
+            "machine": os.environ["HOUSESITTER_MAC"],
+            "at": iso(time.time() - 10),
+            "screen": {"locked": False, "idle_sec": 5},
+        })
+        os.environ["FAKE_SITTER_SETUP_MAC"] = "laptop-b"
+        st, _ = self.call("sitter_status")
+        self.assertEqual(st["presence"]["state"], "unknown")
+        self.assertEqual(st["presence"]["target_mac"], "laptop-b")
+        self.assertIn("laptop-b", st["presence"]["reason"])
+
+        # sitter_look skips the fleet gist when setup mode is active for a different Mac.
+        before_reqs = len(self.gh.requests)
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(lk["presence"]["state"], "unknown")
+        self.assertEqual(len(self.gh.requests), before_reqs)
+
+        # Direct HOUSESITTER_IDLE_CMD parsing of macOS ioreg output works even during setup mode.
+        os.environ["HOUSESITTER_IDLE_CMD"] = self.write_idle_script('    |   "HIDIdleTime" = 600000000000\n')
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(lk["presence"]["state"], "idle")
+        self.assertEqual(lk["presence"]["source"], "hid-probe")
+        self.assertEqual(lk["presence"]["hid_idle_sec"], 600)
+        self.assertEqual(lk["presence"]["measured_age_sec"], 0)
+
+        # Low HIDIdleTime without a matching KVM action -> person-active; right after a KVM click -> agent-only.
+        os.environ["HOUSESITTER_IDLE_CMD"] = self.write_idle_script('    |   "HIDIdleTime" = 1000000000\n')
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(lk["presence"]["state"], "person-active")
+        self.call("sitter_click", {"x": 50, "y": 50, "note": "clicked Continue"})
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(lk["presence"]["state"], "agent-only")
+        self.assertIn("clicked Continue", lk["presence"]["reason"])
+
+        # JSON probe with locked=True and idle_sec=0 -> idle; failing probe during setup mode -> unknown with error.
+        os.environ["HOUSESITTER_IDLE_CMD"] = self.write_idle_script(json.dumps({"idle_sec": 0, "locked": True}))
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(lk["presence"]["state"], "idle")
+        self.assertTrue(lk["presence"]["screen_locked"])
+        self.assertEqual(lk["presence"]["hid_idle_sec"], 0)
+
+        os.environ["HOUSESITTER_IDLE_CMD"] = self.write_idle_script("probe error\n", exit_code=1)
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(lk["presence"]["state"], "unknown")
+        self.assertIn("HOUSESITTER_IDLE_CMD exited 1", lk["presence"]["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

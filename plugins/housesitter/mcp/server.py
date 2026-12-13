@@ -2,15 +2,19 @@
 """Housesitter's MCP server: the sitter's eyes and hands, the peer link with Ouroboros, and the KVM's own health,
 as MCP tools over stdio (JSON-RPC 2.0, one message a line). Python 3 standard library only.
 
-It keeps no state of its own and runs nothing in the background: the harness may start several copies at once (the
-daemon, each sense, each worker). Background watching is watch.py, its own process.
+It keeps no state of its own in memory and runs nothing in the background: the harness may start several copies at once
+(the daemon, each sense, each worker). Cross-turn state lives in $HOUSESITTER_STATE_DIR (action-journal.jsonl,
+mini-heartbeat.json, peer state). Background watching is watch.py, its own process.
 
 Env: HOUSESITTER_SITTER_CMD (default "python3 /etc/kvmd/user/housesitter/sitter.py"), HOUSESITTER_HOME (the sitter's
-files), HOUSESITTER_STATE_DIR, HOUSESITTER_FLEET_GIST, HOUSESITTER_MAC, HOUSESITTER_DISK, and peer.py's.
+files), HOUSESITTER_STATE_DIR, HOUSESITTER_FLEET_GIST, HOUSESITTER_MAC, HOUSESITTER_IDLE_CMD (optional direct HID idle
+probe, such as `ioreg -c IOHIDSystem -d 4`), HOUSESITTER_DISK, and peer.py's.
 """
 import base64
 import json
+import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -27,6 +31,20 @@ LONG_OPS = ("type", "type_secret", "notify", "unlock", "want_desktop", "power_cy
 SCREENS_KEPT = 50
 MINI_STALE_MIN = 15
 TIMEOUT_META = "ouro.bot/timeoutMs"
+JOURNAL_FILE = "action-journal.jsonl"
+JOURNAL_LOCK_FILE = "action-journal.lock"
+JOURNAL_MAX = 100
+STATUS_RECENT_ACTIONS = 20
+LOOK_RECENT_ACTIONS = 10
+NOTE_MAX = 200
+PERSON_IDLE_SEC = 300
+KVM_ACTION_MARGIN_SEC = 10
+HEARTBEAT_CACHE_FILE = "mini-heartbeat.json"
+HID_INPUT_TOOLS = frozenset(("sitter_click", "sitter_type", "sitter_type_secret", "sitter_key", "sitter_scroll", "sitter_unlock", "sitter_want_desktop"))
+HID_IDLE_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\d+)')
+JOURNAL_THREAD_LOCK = threading.Lock()
+CACHE_THREAD_LOCK = threading.Lock()
+clock = time.time
 
 
 def env(name, default):
@@ -34,7 +52,7 @@ def env(name, default):
 
 
 def now_iso():
-    return peer.iso(time.time())
+    return peer.iso(clock())
 
 
 # ---------- the sitter ----------
@@ -112,17 +130,58 @@ def screenshot(width=None, label="screenshot"):
 
 # ---------- the mini's own heartbeat ----------
 
+def screen_from_record(rec):
+    """Extract host screen lock and HID idle seconds from a fleet heartbeat record, regardless of summary truncation."""
+    if not isinstance(rec, dict):
+        return None
+    s = rec.get("screen")
+    if not isinstance(s, dict):
+        return None
+    out = {}
+    if isinstance(s.get("locked"), bool):
+        out["locked"] = s["locked"]
+    idle = s.get("idle_sec")
+    if isinstance(idle, (int, float)) and not isinstance(idle, bool) and math.isfinite(idle) and idle >= 0:
+        out["idle_sec"] = round(float(idle), 1) if isinstance(idle, float) and not idle.is_integer() else int(idle)
+    return out or None
+
+
+def configured_mac():
+    return env("HOUSESITTER_MAC", "aris-mac-mini")
+
+
 def mini_heartbeat(now=None):
     """The watched Mac's fleet heartbeat (<mac>.json in the fleet gist): when it was written, how old, what it says."""
-    now = time.time() if now is None else now
-    gist, mac = env("HOUSESITTER_FLEET_GIST", "ded3f1d37c2a756becc3333b0e4276b4"), env("HOUSESITTER_MAC", "aris-mac-mini")
+    now = clock() if now is None else now
+    gist, mac = env("HOUSESITTER_FLEET_GIST", "ded3f1d37c2a756becc3333b0e4276b4"), configured_mac()
     out = {"gist": gist, "file": "%s.json" % mac}
+    cache_path = os.path.join(peer.state_dir(), HEARTBEAT_CACHE_FILE)
+    cached = peer.read_json(cache_path, None)
+    use_cache = (isinstance(cached, dict) and cached.get("gist") == gist and cached.get("mac") == mac
+                 and isinstance(cached.get("etag"), str) and isinstance(cached.get("rec"), dict))
     try:
-        g = peer.get_gist(gist)[2] or {}
-        f = (g.get("files") or {}).get(out["file"])
-        if not f:
-            return dict(out, error="no %s in the fleet gist" % out["file"], stale=True)
-        rec = json.loads(peer.file_content(f) or "")
+        status, etag, g = peer.get_gist(gist, etag=cached["etag"] if use_cache else None)
+        if status == 304 and use_cache:
+            rec = cached["rec"]
+        else:
+            f = ((g or {}).get("files") or {}).get(out["file"])
+            if not f:
+                try:
+                    os.remove(cache_path)
+                except OSError:
+                    pass
+                return dict(out, error="no %s in the fleet gist" % out["file"], stale=True)
+            rec = json.loads(peer.file_content(f) or "")
+            if etag and isinstance(rec, dict):
+                try:
+                    with CACHE_THREAD_LOCK:
+                        tmp = "%s.%d.%d.tmp" % (cache_path, os.getpid(), threading.get_ident())
+                        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                        with os.fdopen(fd, "w") as fh:
+                            json.dump({"gist": gist, "mac": mac, "etag": etag, "rec": rec}, fh)
+                        os.replace(tmp, cache_path)
+                except OSError:
+                    pass
     except (RuntimeError, ValueError) as e:
         return dict(out, error=str(e)[:300], stale=None)
     return dict(out, **beat_fields(rec, now))
@@ -131,8 +190,293 @@ def mini_heartbeat(now=None):
 def beat_fields(rec, now):
     at = peer.parse_iso(rec.get("at")) if isinstance(rec, dict) else None
     age = None if at is None else round((now - at) / 60.0, 1)
+    age_sec = None if at is None else max(0, int(round(now - at)))
     summary = {k: v for k, v in rec.items() if not isinstance(v, (dict, list)) or len(json.dumps(v)) <= 300} if isinstance(rec, dict) else rec
-    return {"at": rec.get("at") if isinstance(rec, dict) else None, "age_min": age, "stale": age is None or age > MINI_STALE_MIN, "summary": summary}
+    screen = screen_from_record(rec)
+    if screen and isinstance(summary, dict) and "screen" not in summary:
+        summary["screen"] = screen
+    out = {"at": rec.get("at") if isinstance(rec, dict) else None, "age_min": age, "age_sec": age_sec, "stale": age is None or age > MINI_STALE_MIN, "summary": summary}
+    if screen:
+        out["screen"] = screen
+    return out
+
+
+# ---------- on-screen action journal and host HID presence ----------
+
+def journal_path():
+    return os.path.join(peer.state_dir(), JOURNAL_FILE)
+
+
+def clean_note(a):
+    note = a.get("note")
+    if note is None:
+        return None
+    if not isinstance(note, str):
+        raise ValueError("note: must be a string")
+    text = " ".join(note.split())
+    return text[:NOTE_MAX] if text else None
+
+
+def read_journal_raw():
+    out = []
+    try:
+        with open(journal_path()) as f:
+            for ln in f:
+                try:
+                    e = json.loads(ln)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and isinstance(e.get("ts"), (int, float)) and isinstance(e.get("tool"), str):
+                    out.append(e)
+    except OSError:
+        pass
+    return out
+
+
+def record_action(tool, summary, ok, started_ts, ended_ts, note=None, code=None):
+    """Append one secret-safe entry to $HOUSESITTER_STATE_DIR/action-journal.jsonl, keeping the newest JOURNAL_MAX."""
+    entry = {
+        "at": peer.iso(ended_ts),
+        "ts": round(float(ended_ts), 3),
+        "started_ts": round(float(started_ts), 3),
+        "tool": tool,
+        "ok": bool(ok),
+        "summary": summary,
+    }
+    if note:
+        entry["note"] = note
+    if not ok and code:
+        entry["code"] = code
+    try:
+        path = journal_path()
+        with JOURNAL_THREAD_LOCK:
+            with peer.locked(JOURNAL_LOCK_FILE):
+                entries = read_journal_raw()
+                entries.append(entry)
+                entries = entries[-JOURNAL_MAX:]
+                tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write("".join(json.dumps(e) + "\n" for e in entries))
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def recent_actions(now, limit=STATUS_RECENT_ACTIONS, entries=None):
+    raw = read_journal_raw() if entries is None else entries
+    out = []
+    for e in raw[-limit:] if limit > 0 else []:
+        item = {
+            "at": e.get("at") or peer.iso(e["ts"]),
+            "age_sec": max(0, int(round(now - e["ts"]))),
+            "tool": e["tool"],
+            "ok": bool(e.get("ok")),
+            "summary": e.get("summary") or e["tool"],
+        }
+        if e.get("note"):
+            item["note"] = e["note"]
+        if not item["ok"] and e.get("code"):
+            item["code"] = e["code"]
+        out.append(item)
+    return out
+
+
+def action_summary(tool, a):
+    """Non-secret one-line summary of an acting tool call; sitter_type records only character count, never typed text."""
+    if tool == "sitter_click":
+        btn = a.get("button") or "left"
+        return "click %s (%s,%s)%s" % (btn, a.get("x"), a.get("y"), " double" if a.get("double") else "")
+    if tool == "sitter_type":
+        text = a.get("text")
+        return "typed %d chars" % (len(text) if isinstance(text, str) else 0)
+    if tool == "sitter_type_secret":
+        prompt = " ".join(str(a.get("prompt") or "").split())[:160]
+        return "typed secret %s%s" % (a.get("name") or "?", (" (%s)" % prompt) if prompt else "")
+    if tool == "sitter_key":
+        return "key %s" % (a.get("combo") or "?")
+    if tool == "sitter_scroll":
+        pos = " at (%s,%s)" % (a["x"], a["y"]) if a.get("x") is not None and a.get("y") is not None else ""
+        return "scroll (%s,%s)%s" % (a.get("dx"), a.get("dy"), pos)
+    if tool == "sitter_want_desktop":
+        return "want_desktop %s min" % a["minutes"] if a.get("minutes") is not None else "want_desktop"
+    if tool == "sitter_setup_mode":
+        if a.get("on") is True:
+            hrs = (" %s h" % a["hours"]) if a.get("hours") is not None else ""
+            return "setup_mode on (%s%s)" % (a.get("mac") or "?", hrs)
+        return "setup_mode off"
+    return tool[len("sitter_"):] if tool.startswith("sitter_") else tool
+
+
+def parse_hid_probe(text):
+    """Parse HID idle seconds (and optional screen lock bool) from `ioreg -c IOHIDSystem` or JSON/numeric output."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    raw = text.strip()
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict):
+        val = obj.get("idle_sec") if obj.get("idle_sec") is not None else obj.get("hid_idle_sec")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val >= 0:
+            locked = obj.get("locked") if isinstance(obj.get("locked"), bool) else None
+            return {"idle_sec": float(val), "locked": locked}
+    m = HID_IDLE_RE.search(raw)
+    if m:
+        return {"idle_sec": int(m.group(1)) / 1e9, "locked": None}
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    if math.isfinite(val) and val >= 0:
+        return {"idle_sec": val, "locked": None}
+    return None
+
+
+def probe_hid_idle():
+    """Optional direct host HID idle probe via HOUSESITTER_IDLE_CMD (unset by default)."""
+    cmd_str = os.environ.get("HOUSESITTER_IDLE_CMD") or ""
+    if not cmd_str.strip():
+        return None, None
+    try:
+        r = subprocess.run(shlex.split(cmd_str), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, "HOUSESITTER_IDLE_CMD failed: %s" % str(e)[:160]
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        return None, "HOUSESITTER_IDLE_CMD exited %d%s" % (r.returncode, (": " + err[-1][:120]) if err else "")
+    parsed = parse_hid_probe(r.stdout.decode("utf-8", "replace"))
+    if parsed is None:
+        return None, "HOUSESITTER_IDLE_CMD output had no HIDIdleTime or idle_sec"
+    return parsed, None
+
+
+def last_kvm_hid_action(entries):
+    for e in reversed(entries):
+        if e.get("ok") is True and e.get("tool") in HID_INPUT_TOOLS:
+            return e
+    return None
+
+
+def matching_kvm_action(entries, hid_ts):
+    """Newest successful KVM HID action whose [started_ts, ts] window covers hid_ts within KVM_ACTION_MARGIN_SEC."""
+    for e in reversed(entries):
+        if e.get("ok") is not True or e.get("tool") not in HID_INPUT_TOOLS:
+            continue
+        end = e["ts"]
+        start = e.get("started_ts", end)
+        if start - KVM_ACTION_MARGIN_SEC <= hid_ts <= end + KVM_ACTION_MARGIN_SEC:
+            return e
+    return None
+
+
+def setup_mac_of(sitter_res):
+    sres = sitter_res.get("result") if isinstance(sitter_res, dict) else None
+    setup = sres.get("setup") if isinstance(sres, dict) else None
+    return setup.get("mac") if isinstance(setup, dict) and setup.get("mac") else None
+
+
+def compute_presence(now, sitter_res, mini, entries, probe=None, probe_error=None):
+    """Derive host presence (idle, agent-only, person-active, unknown) from Mac HID idle time and the action journal."""
+    mac = configured_mac()
+    setup_mac = setup_mac_of(sitter_res)
+    last_kvm = last_kvm_hid_action(entries)
+    base = {
+        "state": "unknown",
+        "source": None,
+        "hid_idle_sec": None,
+        "measured_age_sec": None,
+        "screen_locked": None,
+        "last_kvm_action_at": last_kvm["at"] if last_kvm else None,
+        "seconds_since_kvm_action": max(0, int(round(now - last_kvm["ts"]))) if last_kvm else None,
+        "person_idle_threshold_sec": PERSON_IDLE_SEC,
+    }
+    if setup_mac:
+        base["target_mac"] = setup_mac
+
+    source = None
+    idle_sec = None
+    locked = None
+    measured_at = None
+    measured_age_sec = None
+
+    if probe is not None:
+        source = "hid-probe"
+        idle_sec = float(probe["idle_sec"])
+        locked = probe.get("locked")
+        measured_at = now
+        measured_age_sec = 0
+    else:
+        if setup_mac and setup_mac != mac:
+            reason = "setup mode is on for %s; %s's fleet heartbeat belongs to another Mac, so HID idle time is unavailable" % (setup_mac, mac)
+            if probe_error:
+                reason = "%s (%s)" % (reason, probe_error)
+            return dict(base, reason=reason)
+        if not isinstance(mini, dict) or mini.get("error"):
+            why = mini.get("error") if isinstance(mini, dict) and mini.get("error") else "no fleet heartbeat available"
+            if probe_error:
+                why = "%s; %s" % (probe_error, why)
+            return dict(base, reason="HID idle time is unavailable (%s)" % why)
+        if mini.get("stale"):
+            age_min = mini.get("age_min")
+            why = "fleet heartbeat is stale (%s min old)" % age_min if age_min is not None else "fleet heartbeat is stale"
+            if probe_error:
+                why = "%s; %s" % (probe_error, why)
+            return dict(base, reason="HID idle time is unavailable: %s" % why)
+        beat_at = peer.parse_iso(mini.get("at"))
+        if beat_at is None:
+            return dict(base, reason="HID idle time is unavailable: fleet heartbeat has no usable timestamp")
+        scr = mini.get("screen") if isinstance(mini.get("screen"), dict) else screen_from_record(mini.get("summary"))
+        locked = scr.get("locked") if isinstance(scr, dict) and isinstance(scr.get("locked"), bool) else None
+        raw_idle = scr.get("idle_sec") if isinstance(scr, dict) else None
+        if isinstance(raw_idle, (int, float)) and not isinstance(raw_idle, bool) and math.isfinite(raw_idle) and raw_idle >= 0:
+            idle_sec = float(raw_idle)
+        source = "fleet-heartbeat"
+        measured_at = beat_at
+        measured_age_sec = max(0, int(round(now - beat_at)))
+
+    hid_idle_out = None if idle_sec is None else int(round(idle_sec))
+    base.update({
+        "source": source,
+        "hid_idle_sec": hid_idle_out,
+        "measured_age_sec": measured_age_sec,
+        "screen_locked": locked,
+    })
+
+    age_note = "live" if measured_age_sec == 0 else "measured %d s ago" % measured_age_sec
+    if locked is True:
+        idle_note = ", HID idle %d s" % hid_idle_out if hid_idle_out is not None else ""
+        return dict(base, state="idle", reason="screen is locked (%s%s)" % (age_note, idle_note))
+
+    if idle_sec is None:
+        reason = "fleet heartbeat (%s) has no screen.idle_sec (HIDIdleTime)" % age_note
+        if probe_error:
+            reason = "%s (%s)" % (reason, probe_error)
+        return dict(base, state="unknown", reason=reason)
+
+    if idle_sec >= PERSON_IDLE_SEC:
+        return dict(base, state="idle", reason="HID idle was %d s (%s, threshold %d s)" % (hid_idle_out, age_note, PERSON_IDLE_SEC))
+
+    hid_event_ts = measured_at - idle_sec
+    matched = matching_kvm_action(entries, hid_event_ts)
+    if matched is not None:
+        label = matched.get("note") or matched.get("summary") or matched["tool"]
+        return dict(
+            base,
+            state="agent-only",
+            reason="HID idle was %d s (%s), matching KVM action %s (%s) at %s" % (hid_idle_out, age_note, matched["tool"], label, matched["at"]),
+        )
+
+    if last_kvm is not None:
+        reason = "HID idle was %d s (%s), outside any recent KVM action (last KVM action was %d s ago at %s)" % (
+            hid_idle_out, age_note, base["seconds_since_kvm_action"], last_kvm["at"]
+        )
+    else:
+        reason = "HID idle was %d s (%s) with no KVM actions recorded" % (hid_idle_out, age_note)
+    return dict(base, state="person-active", reason=reason)
 
 
 # ---------- the KVM itself ----------
@@ -196,32 +540,34 @@ def schema(props=None, required=None):
 
 
 NUM = {"type": "number"}
+NOTE = {"type": "string", "maxLength": NOTE_MAX, "description": "Optional short non-secret label for the action journal naming the window, app or command this opens or drives."}
 TOOLS = [
-    ("sitter_status", "The sitter's status (state, what the screen reads as, its budgets, last incident) and the Mac's own fleet heartbeat from the fleet gist: when it was written, its age, whether it's stale (over 15 min), what it says. simulate \"stale-heartbeat\" is for drills: the same answer with the Mac's heartbeat marked stale and simulated: true; it changes nothing anywhere.",
+    ("sitter_status", "The sitter's status (state, what the screen reads as, its budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, its age, whether it's stale over 15 min, what it says), host HID presence (idle, agent-only, person-active or unknown, comparing Mac HID idle time against this agent's recent KVM input), and recent_actions from the action journal. simulate \"stale-heartbeat\" is for drills: the same answer with the Mac's heartbeat marked stale and simulated: true; it changes nothing anywhere.",
      schema({"simulate": {"type": "string", "enum": ["stale-heartbeat"]}}), 60000, True),
-    ("sitter_look", "A fresh look at the Mac's screen through the KVM: what the sitter makes of it (desktop, lock screen, FileVault, black), then the full picture as it is. The picture is attached as an image and saved as a JPEG; its path is in the answer.",
+    ("sitter_look", "A fresh look at the Mac's screen through the KVM: what the sitter makes of it (desktop, lock screen, FileVault, black), the full picture as it is, host HID presence, and recent_actions from the action journal. The picture is attached as an image and saved as a JPEG; its path is in the answer.",
      schema({"width": NUM}), 70000, True),
     ("sitter_screenshot", "The Mac's screen through the KVM, the full picture as it is (default 1280 px wide). Attached as an image and saved as a JPEG; its path is in the answer. Click coordinates are in this picture's pixels with w and h set to its size.",
      schema({"width": NUM}), 40000, True),
     ("sitter_unlock", "Ask the sitter to unlock the Mac: FileVault or the lock screen, typing its own sealed copy of the password at a field it can see. Its reply comes back as it is, refusals included.",
-     schema(), 130000, False),
+     schema({"note": NOTE}), 130000, False),
     ("sitter_want_desktop", "Ask the sitter for the desktop for some minutes (default 10): it unlocks now, and again if the Mac locks meanwhile.",
-     schema({"minutes": NUM}), 130000, False),
-    ("sitter_power_cycle", "Ask the sitter to power-cycle the Mac through its smart plug (it keeps its own checks).", schema(), 130000, False),
-    ("sitter_power_on", "Ask the sitter to power the Mac on (it keeps its own checks).", schema(), 130000, False),
+     schema({"minutes": NUM, "note": NOTE}), 130000, False),
+    ("sitter_power_cycle", "Ask the sitter to power-cycle the Mac through its smart plug (it keeps its own checks).", schema({"note": NOTE}), 130000, False),
+    ("sitter_power_on", "Ask the sitter to power the Mac on (it keeps its own checks).", schema({"note": NOTE}), 130000, False),
     ("sitter_click", "Click on the Mac's screen. x, y are in the pixels of a picture w by h (default 1920x1080: pass the screenshot's own size). button left, right or middle; double for a double click.",
-     schema({"x": NUM, "y": NUM, "w": NUM, "h": NUM, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}}, ["x", "y"]), 40000, False),
-    ("sitter_type", "Type text on the Mac through the KVM's keyboard (up to 2000 characters). Not for a password: sitter_type_secret types those.", schema({"text": {"type": "string"}}, ["text"]), 130000, False),
+     schema({"x": NUM, "y": NUM, "w": NUM, "h": NUM, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}, "note": NOTE}, ["x", "y"]), 40000, False),
+    ("sitter_type", "Type text on the Mac through the KVM's keyboard (up to 2000 characters). Not for a password: sitter_type_secret types those. The action journal records character count and optional note, without storing the typed text.",
+     schema({"text": {"type": "string"}, "note": NOTE}, ["text"]), 130000, False),
     ("sitter_type_secret", "Have the sitter type its own sealed copy of a named secret (like setup-password, apple-account or mac) into the Mac now, then Return if enter is true. Use it whenever a password prompt for a secret the sitter holds (sitter_status lists their names under secrets) is on the screen and focused; the secret is not shown to you. prompt is one line saying which prompt you see and where; it goes in the sitter's audit log. seen is the frame id (result.frame) of the sitter_screenshot or sitter_look in which you saw the password field focused (a caret in it, a highlighted field, the prompt's words): the sitter types only if a fresh picture still matches it and it is under 30 s old. region (optional): a box around the prompt in that screenshot's pixels (left, top, right, bottom, and width, height: the screenshot's size), at least about an eighth of the screen's width by a quarter of its height; then only the picture inside it must match, so an animated wallpaper around a lock-screen dialog doesn't stop it. 20 an hour; it refuses the KVM's own credentials; the Mac's password at FileVault or a lock screen is sitter_unlock's.",
      schema({"name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "prompt": {"type": "string", "maxLength": 200}, "enter": {"type": "boolean"}, "seen": {"type": "string"},
-             "region": {"type": "object", "properties": {k: NUM for k in ("left", "top", "right", "bottom", "width", "height")}, "required": ["left", "top", "right", "bottom", "width", "height"]}}, ["name", "prompt", "seen"]), 130000, False),
+             "region": {"type": "object", "properties": {k: NUM for k in ("left", "top", "right", "bottom", "width", "height")}, "required": ["left", "top", "right", "bottom", "width", "height"]}, "note": NOTE}, ["name", "prompt", "seen"]), 130000, False),
     ("sitter_setup_mode", "Setup mode, for setting up another Mac on the KVM's cables: on (with mac, a label for the Mac being set up, and hours, default 6, at most 24) or off. While on, the sitter acts on nothing by itself (no unlock, power or hang action, no typing at any taught lesson), refuses unlock and power requests, and my clicks, keys, typing and sitter_type_secret work on any screen (Setup Assistant, a login window, FileVault); Escape still only on a desktop. It turns itself off at its expiry; sitter_status shows it.",
-     schema({"on": {"type": "boolean"}, "mac": {"type": "string"}, "hours": NUM}, ["on"]), 40000, False),
+     schema({"on": {"type": "boolean"}, "mac": {"type": "string"}, "hours": NUM, "note": NOTE}, ["on"]), 40000, False),
     ("sitter_notify", "Tell the owner now, straight to their phone through the sitter's own notify (ntfy push, its email, or a webhook), without the peer link: for what only a person can do right now (a passkey or QR code, an MFA number to match, Okta Verify, a click on the Mac itself). text is one line, at most 300 characters: the ask, and the number to match if there is one. screenshot true attaches a small picture of the screen as the KVM sees it (use it for a QR code or a number). Not for a password or any secret: the sitter refuses text that holds one it keeps. 12 an hour.",
      schema({"text": {"type": "string", "maxLength": 300}, "screenshot": {"type": "boolean"}}, ["text"]), 130000, False),
-    ("sitter_key", "Press a key or combination on the Mac, like \"cmd+space\", \"return\" or \"ctrl+alt+delete\".", schema({"combo": {"type": "string"}}, ["combo"]), 40000, False),
+    ("sitter_key", "Press a key or combination on the Mac, like \"cmd+space\", \"return\" or \"ctrl+alt+delete\".", schema({"combo": {"type": "string"}, "note": NOTE}, ["combo"]), 40000, False),
     ("sitter_scroll", "Scroll on the Mac: dx, dy wheel steps (negative dy is up), optionally at x, y first (same pixels as sitter_click).",
-     schema({"dx": NUM, "dy": NUM, "x": NUM, "y": NUM, "w": NUM, "h": NUM}, ["dx", "dy"]), 40000, False),
+     schema({"dx": NUM, "dy": NUM, "x": NUM, "y": NUM, "w": NUM, "h": NUM, "note": NOTE}, ["dx", "dy"]), 40000, False),
     ("peer_send", "Send Ouroboros (the agent on the Mac) a message: free text, anything you want to say or ask. re is the id of the message you're answering. It goes out at once (status sent); only GitHub's rate limit can make it wait (status queued, with retry_at), and then it goes when GitHub allows.",
      schema({"text": {"type": "string"}, "to": {"type": "string"}, "re": {"type": "string"},
              "now": {"type": "boolean", "description": "no longer needed: every message goes at once"}}, ["text"]), 45000, False),
@@ -247,45 +593,79 @@ def pick(a, keys):
     return {k: a[k] for k in keys if a.get(k) is not None}
 
 
+def acted(tool, a, fn):
+    note = clean_note(a)
+    started = clock()
+    rep = fn()
+    ended = clock()
+    ok = isinstance(rep, dict) and bool(rep.get("ok"))
+    code = rep.get("code") if isinstance(rep, dict) and not ok else None
+    record_action(tool, action_summary(tool, a), ok, started, ended, note=note, code=code)
+    return rep
+
+
 def call(name, a):
     """Run one tool: (answer object, extra content items)."""
     if name == "sitter_status":
         if a.get("simulate") not in (None, "stale-heartbeat"):
             raise ValueError("simulate: only \"stale-heartbeat\"")
-        out = {"at": now_iso(), "sitter": sitter("status"), "mini": mini_heartbeat()}
+        now = clock()
+        sres = sitter("status")
+        mini = mini_heartbeat(now)
+        out = {"at": peer.iso(now), "sitter": sres, "mini": mini}
         if a.get("simulate"):
             out["mini"]["stale"] = True
             out["mini"]["age_min"] = max(out["mini"].get("age_min") or 0, MINI_STALE_MIN + 1)
+            out["mini"]["age_sec"] = max(out["mini"].get("age_sec") or 0, (MINI_STALE_MIN + 1) * 60)
             out["simulated"] = True
+            probe, probe_error = None, None
+        else:
+            probe, probe_error = probe_hid_idle()
+        entries = read_journal_raw()
+        out["presence"] = compute_presence(now, sres, out["mini"], entries, probe=probe, probe_error=probe_error)
+        out["recent_actions"] = recent_actions(now, STATUS_RECENT_ACTIONS, entries)
         return out, []
     if name == "sitter_look":
         look = sitter("look")
         shot, img = screenshot(a.get("width"), "look")
-        return {"label": "look", "at": now_iso(), "look": look, "screenshot": shot}, [img] if img else []
+        now = clock()
+        entries = read_journal_raw()
+        probe, probe_error = probe_hid_idle()
+        setup_mac = setup_mac_of(look)
+        mac = configured_mac()
+        mini = None if (probe is not None or (setup_mac and setup_mac != mac)) else mini_heartbeat(now)
+        return {
+            "label": "look",
+            "at": peer.iso(now),
+            "look": look,
+            "screenshot": shot,
+            "presence": compute_presence(now, look, mini, entries, probe=probe, probe_error=probe_error),
+            "recent_actions": recent_actions(now, LOOK_RECENT_ACTIONS, entries),
+        }, [img] if img else []
     if name == "sitter_screenshot":
         shot, img = screenshot(a.get("width"))
         return dict({"label": "screenshot", "at": now_iso()}, **shot), [img] if img else []
     if name == "sitter_want_desktop":
-        return sitter("want_desktop", dict(pick(a, ["minutes"]), by="housesitter")), []
+        return acted(name, a, lambda: sitter("want_desktop", dict(pick(a, ["minutes"]), by="housesitter"))), []
     if name in ("sitter_unlock", "sitter_power_cycle", "sitter_power_on"):
-        return sitter(name[len("sitter_"):]), []
+        return acted(name, a, lambda: sitter(name[len("sitter_"):])), []
     if name == "sitter_click":
         args = pick(a, ["x", "y", "w", "h", "button"])
         if a.get("double"):
             args["double"] = True
-        return sitter("click", args), []
+        return acted(name, a, lambda: sitter("click", args)), []
     if name == "sitter_type":
-        return sitter("type", pick(a, ["text"])), []
+        return acted(name, a, lambda: sitter("type", pick(a, ["text"]))), []
     if name == "sitter_type_secret":
-        return sitter("type_secret", dict(pick(a, ["name", "prompt", "enter", "seen", "region"]), by="housesitter")), []
+        return acted(name, a, lambda: sitter("type_secret", dict(pick(a, ["name", "prompt", "enter", "seen", "region"]), by="housesitter"))), []
     if name == "sitter_setup_mode":
-        return sitter_setup_mode(a), []
+        return acted(name, a, lambda: sitter_setup_mode(a)), []
     if name == "sitter_notify":
         return sitter("notify", dict(pick(a, ["text", "screenshot"]), by="housesitter")), []
     if name == "sitter_key":
-        return sitter("key", pick(a, ["combo"])), []
+        return acted(name, a, lambda: sitter("key", pick(a, ["combo"]))), []
     if name == "sitter_scroll":
-        return sitter("scroll", pick(a, ["dx", "dy", "x", "y", "w", "h"])), []
+        return acted(name, a, lambda: sitter("scroll", pick(a, ["dx", "dy", "x", "y", "w", "h"]))), []
     if name == "peer_send":
         return peer.send(a.get("text"), to=a.get("to") or "ouroboros", re_id=a.get("re"), now=a.get("now") is True), []
     if name == "peer_bring_back_ouroboros":

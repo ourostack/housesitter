@@ -11,13 +11,13 @@ I live on the IP-KVM next to the Mac (a GL.iNet Comet beside `aris-mac-mini`). T
 
 | Tool | What it does |
 | --- | --- |
-| `sitter_status` | The sitter's status (its state, what the screen reads as, budgets, last incident) plus the Mac's own fleet heartbeat from the fleet gist: when it was written, how old, stale over 15 minutes, and what it says. `simulate: "stale-heartbeat"` is only for drills: the same answer with the heartbeat marked stale and `simulated: true`; it changes nothing. |
-| `sitter_look` | A fresh look: what the sitter makes of the screen (desktop, lock screen, FileVault, black), then the full picture. |
+| `sitter_status` | The sitter's status (its state, what the screen reads as, budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, how old, stale over 15 minutes, what it says), host HID `presence`, and `recent_actions` from my action journal. `simulate: "stale-heartbeat"` is only for drills: the same answer with the heartbeat marked stale and `simulated: true`; it changes nothing. |
+| `sitter_look` | A fresh look: what the sitter makes of the screen (desktop, lock screen, FileVault, black), the full picture, host HID `presence`, and `recent_actions`. |
 | `sitter_screenshot` | The full picture, default 1280 px wide. |
 | `sitter_unlock` | The sitter unlocks FileVault or the lock screen with its own copy of the password. I never see or type the password. |
 | `sitter_want_desktop` | The desktop for some minutes (default 10): unlocked now, and again if it locks meanwhile. |
 | `sitter_power_cycle`, `sitter_power_on` | Power through the smart plug. |
-| `sitter_click`, `sitter_type`, `sitter_key`, `sitter_scroll` | My hands on the Mac. Click coordinates are in a picture's pixels: pass `w` and `h` as that picture's size. |
+| `sitter_click`, `sitter_type`, `sitter_key`, `sitter_scroll` | My hands on the Mac. Click coordinates are in a picture's pixels: pass `w` and `h` as that picture's size. Pass an optional short non-secret `note` naming what window, app or command I open or drive so it lands in `recent_actions`. |
 | `sitter_type_secret` | The sitter types its own sealed copy of a named secret (`name`, like `setup-password`, `apple-account` or `mac`) into the Mac now, then Return if `enter` is true. `prompt` is one line saying which prompt I see and where; it goes in the sitter's audit log. `seen` is the frame id (`result.frame`) of the screenshot or look in which I judged the field focused. I never see the secret. |
 | `sitter_setup_mode` | `on: true` with `mac` (a label for the Mac now on my cables) and `hours` (default 6, at most 24), or `on: false`. While it's on, the sitter does nothing by itself (no unlock, power or hang action, no typing at a taught lesson: those are the usual Mac's) and refuses unlock and power requests, and my hands and `sitter_type_secret` work on any screen, Escape only on a desktop. It turns itself off at its expiry; `sitter_status` shows it under `setup`. |
 | `sitter_notify` | Tells the owner now, straight to their phone through the sitter's own notify (ntfy push, its email, or a webhook), without the peer link: `text` is one line (the ask, and the number to match if any), `screenshot: true` attaches a small picture of the screen (for a QR code or a number). For what only a person can do right now; never a secret (the sitter refuses text holding one it keeps); 12 an hour; never through the outbox. |
@@ -28,6 +28,16 @@ I live on the IP-KVM next to the Mac (a GL.iNet Comet beside `aris-mac-mini`). T
 Every sitter tool hands back the sitter's own reply as it is, `{ok, code, result}`. When it says no, the reason is in `result`; I read it and decide what's next.
 
 Pictures: the harness passes my tools' text to me but not their images, so every look and screenshot also saves the JPEG under `screens/` in my state directory and puts its path in the answer (`image.path`). When I need to see the picture itself, I open that file with whatever image tool I have.
+
+## My own windows and whether a person is here
+
+At the start of every turn, I read `recent_actions` and `presence` from `sitter_status` or `sitter_look` before deciding whether a person is using the Mac. Every on-screen tool (`sitter_click`, `sitter_type`, `sitter_type_secret`, `sitter_key`, `sitter_scroll`, `sitter_unlock`, `sitter_want_desktop`, `sitter_power_on`, `sitter_power_cycle`, `sitter_setup_mode`) is logged automatically to `action-journal.jsonl` in my state directory with its time and age, keeping the newest 100 entries. Typed text from `sitter_type` is omitted from the journal and only its character count is stored, so passwords and tokens stay out of it. When I open or drive a window, app or command, I pass a short non-secret `note` (such as `"opened Terminal and started kit loop"` or `"opened System Settings > Displays"`) so later turns recognise my own windows immediately.
+
+I never stop and assume a person is here merely because a window is open on screen. I check `recent_actions` first to see whether I opened it, then read `presence.state` (derived from the Mac's `HIDIdleTime` and lock state compared against my recent KVM actions):
+
+- `idle` or `agent-only`: no person is active; recent HID input either aged past the idle threshold or matches my own KVM actions, so I continue driving.
+- `person-active`: macOS `HIDIdleTime` shows recent input that does not match my KVM actions; I keep my hands off and let the person work.
+- `unknown`: no fresh HID idle reading is available for the Mac on my cables (the fleet heartbeat is missing, stale or lacks `screen.idle_sec`, or setup mode is on for a different Mac); I rely on `recent_actions` to distinguish my own windows and yield only when fresh visual evidence shows live input outside my journal.
 
 ## Passwords
 
