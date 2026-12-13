@@ -132,7 +132,7 @@
     },
     {
       "id": "cli:fleet", "group": "fleet", "effect": "read",
-      "when": "To compare all Macs at once: last report, staleness and free disk, healthy or not per row.",
+      "when": "To compare all Macs at once: last report, staleness, free disk, swap and Copilot health, healthy or not per row.",
       "errors": [
         { "code": "action-failed", "means": "The fleet gist couldn't be read: gh isn't signed in, HOUSESITTER_FLEET_GIST is wrong, or the --from file is unreadable.", "fix": "Check gh auth status and the gist id, or read a saved copy with --from <gist.json>." }
       ]
