@@ -27,9 +27,15 @@ if op == "screenshot":
     print(json.dumps({"ok": True, "result": {"bytes": len(JPEG), "file": "mini.screen.jpg.b64", "real": [2560, 1440]},
                       "files": {"mini.screen.jpg.b64": base64.b64encode(JPEG).decode("ascii")}}))
 elif op == "status":
-    print(json.dumps({"ok": True, "result": {"v": 1, "state": "healthy", "obs": {"screen": "desktop"}, "interval_sec": 60}}))
+    res = {"v": 1, "state": "healthy", "obs": {"screen": "desktop"}, "interval_sec": 60}
+    if os.environ.get("FAKE_SITTER_SETUP_MAC"):
+        res["setup"] = {"mac": os.environ["FAKE_SITTER_SETUP_MAC"], "since": 1, "until": 9999999999999}
+    print(json.dumps({"ok": True, "result": res}))
 elif op == "look":
-    print(json.dumps({"ok": True, "result": {"state": "healthy", "obs": {"screen": "desktop"}}}))
+    res = {"state": "healthy", "obs": {"screen": "desktop"}}
+    if os.environ.get("FAKE_SITTER_SETUP_MAC"):
+        res["setup"] = {"mac": os.environ["FAKE_SITTER_SETUP_MAC"], "since": 1, "until": 9999999999999}
+    print(json.dumps({"ok": True, "result": res}))
 else:
     print("a log line before the reply")
     print(json.dumps({"ok": True, "result": {"op": op, "args": args}}))

@@ -5,7 +5,7 @@
   "doors": [
     {
       "id": "mcp:sitter_status", "group": "mac-screen", "effect": "read",
-      "when": "First thing in a check-in: the sitter's state, budgets, setup mode and secret names, and whether the Mac itself reports in.",
+      "when": "First thing in a check-in: the sitter's state, budgets, setup mode, secret names, recent on-screen actions, host HID presence and whether the Mac itself reports in.",
       "errors": [
         { "code": "action-failed", "means": "The answer's sitter field says action-failed: the sitter didn't answer within 30 s, couldn't run, or exited without a JSON reply.", "fix": "Check kvm_health for the sitter's heartbeat and the KVM's memory, then call sitter_status again." },
         { "code": "input-invalid", "means": "simulate was given as something other than \"stale-heartbeat\".", "fix": "Leave simulate out, or pass \"stale-heartbeat\" for a drill." }
@@ -13,7 +13,7 @@
     },
     {
       "id": "mcp:sitter_look", "group": "mac-screen", "effect": "read",
-      "when": "Before driving or unlocking: tells which kind of screen is up right now, with a frame id for later hands.",
+      "when": "Before driving or unlocking: tells which kind of screen is up right now, with a frame id, recent on-screen actions and host HID presence.",
       "errors": [
         { "code": "action-failed", "means": "The sitter's look or its picture failed: no answer in time, kvmd gave no frame, or the reply wasn't JSON.", "fix": "Call kvm_health to see whether the sitter is alive, then look again; sitter_screenshot alone may still work." },
         { "code": "input-invalid", "means": "width isn't a number of pixels.", "fix": "Pass width as a number, such as 1280, or leave it out." }
@@ -31,6 +31,7 @@
       "id": "mcp:sitter_unlock", "group": "mac-power", "effect": "write",
       "when": "A look shows FileVault or a lock screen and work needs the desktop once, with no standing request.",
       "errors": [
+        { "code": "input-invalid", "means": "note was given as something other than a string.", "fix": "Pass note as a short string, or leave it out." },
         { "code": "action-unavailable", "means": "Setup mode is on: the KVM is on another Mac's cables, so the sitter unlocks nothing.", "fix": "Finish the setup and turn setup mode off with sitter_setup_mode, or wait for it to expire." },
         { "code": "action-failed", "means": "The sitter tried and the desktop didn't come back, or it refused by its own budget or checks; result says which.", "fix": "Read result, take a sitter_look to see the screen now, and ask the owner with sitter_notify if it still won't unlock." }
       ]
@@ -39,6 +40,7 @@
       "id": "mcp:sitter_want_desktop", "group": "mac-power", "effect": "write",
       "when": "Before a stretch of UI work lasting minutes, so a Mac that locks midway gets unlocked again by the sitter.",
       "errors": [
+        { "code": "input-invalid", "means": "note was given as something other than a string.", "fix": "Pass note as a short string, or leave it out." },
         { "code": "action-unavailable", "means": "unlock_lock_screen is off in this sitter's config, or setup mode is on, so agents can't ask for the desktop.", "fix": "Ask the owner to set unlock_lock_screen to on_request, or turn setup mode off; sitter_unlock still works for FileVault." },
         { "code": "action-failed", "means": "The request stands, but this first unlock try didn't bring the desktop back; result.unlock says why.", "fix": "Take a sitter_look, then retry later or ask the owner with sitter_notify." }
       ]
@@ -47,6 +49,7 @@
       "id": "mcp:sitter_power_cycle", "group": "mac-power", "effect": "write", "destructive": true,
       "when": "Last resort for a frozen Mac whose clock stopped and network went quiet; unsaved work on it is lost.",
       "errors": [
+        { "code": "input-invalid", "means": "note was given as something other than a string.", "fix": "Pass note as a short string, or leave it out." },
         { "code": "action-unavailable", "means": "No smart plug is configured on this sitter, or setup mode is on, so it cuts no power.", "fix": "Ask the owner to adopt a plug (housesitter plug <mac> adopt), or turn setup mode off." },
         { "code": "action-failed", "means": "The sitter refused by its own checks (its power budget, the Mac looking alive) or the plug didn't answer; result says which.", "fix": "Read result; if the Mac answers after all, leave it, else tell the owner with sitter_notify." }
       ]
@@ -55,6 +58,7 @@
       "id": "mcp:sitter_power_on", "group": "mac-power", "effect": "write",
       "when": "The Mac is dark and should be running, such as after a power cut, with its plug or button presser set up.",
       "errors": [
+        { "code": "input-invalid", "means": "note was given as something other than a string.", "fix": "Pass note as a short string, or leave it out." },
         { "code": "action-unavailable", "means": "No plug or fingerbot is configured on this sitter, or setup mode is on, so it powers nothing.", "fix": "Ask the owner to set up a plug or fingerbot, or turn setup mode off." },
         { "code": "action-failed", "means": "The sitter refused by its own checks or the power device didn't answer; result says which.", "fix": "Read result, wait a minute and take a sitter_look; tell the owner with sitter_notify if it stays dark." }
       ]
