@@ -657,7 +657,7 @@ async function main() {
   if (cmd === 'forget') {
     if (!opt.yes) throw new Refusal('input-invalid', `This wipes the Mac's password, the KVM's admin password and the outbox token from ${name}'s KVM and stops the sitter. Run again with --yes.`);
     const sh = sitterSsh(mac);
-    const r = await sh(`python3 /etc/kvmd/user/housesitter/sitter.py forget && (systemctl disable --now housesitter 2>/dev/null || /etc/init.d/S99housesitter stop; true)`);
+    const r = await sh(`python3 /etc/kvmd/user/housesitter/sitter.py forget && (systemctl disable --now housesitter 2>/dev/null || { python3 /etc/kvmd/user/housesitter/sitter.py cron-heal remove >/dev/null 2>&1; /etc/init.d/S99housesitter stop; }; true)`);
     if (r.status !== 0) throw new Refusal('action-failed', sshWhy(r, 'forget'));
     say(`forgot: ${String(r.stdout).trim()}; the sitter is stopped. Your Keychain items are untouched (security delete-generic-password -s housesitter …).`);
     return 0;

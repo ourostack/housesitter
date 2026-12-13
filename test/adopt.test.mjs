@@ -197,3 +197,51 @@ test('peer signatures match the shared vectors', async () => {
   for (const c of v.cases) assert.equal(signMac(v.key, c.msg), c.mac, c.name);
   assert.throws(() => signMac(v.key, { ...v.cases[0].msg, from: 'a\nb' }), /newline/);
 });
+
+test('BusyBox adopt installs cron self-heal beside S99housesitter, preserves unrelated crontab lines, and is idempotent (#47)', async () => {
+  const existing = [
+    '* * * * * /userdata/ouro/bin/boot-start.sh',
+    '7 * * * * /userdata/ouro/bin/publish-agent-status.py',
+  ];
+  const { f, results } = await adoptWith((g) => { g.s.crontab = [...existing]; });
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
+  const sitter = results.find((r) => r.id === 'sitter');
+  assert.match(sitter.detail, /BusyBox init script and cron self-heal/);
+  assert.ok(f.s.ssh.some((c) => c.includes('sitter.py cron-heal install')));
+  assert.ok(f.s.ssh.some((c) => c.includes('HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart')));
+  assert.equal(f.s.crontab.length, 3);
+  assert.deepEqual(f.s.crontab.slice(0, 2), existing);
+  assert.match(f.s.crontab[2], /S99housesitter status.*HOUSESITTER_START_SOURCE=cron \/etc\/init\.d\/S99housesitter start.*# housesitter-boot-heal/);
+
+  // Re-adopting the same KVM does not duplicate the cron line or disturb other entries.
+  const again = await adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, user_names: ['Ada'] }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' });
+  assert.ok(again.every((r) => r.ok));
+  assert.equal(f.s.crontab.length, 3);
+  assert.equal(f.s.crontab.filter((l) => l.includes('# housesitter-boot-heal')).length, 1);
+  assert.deepEqual(f.s.crontab.slice(0, 2), existing);
+});
+
+test('systemd adopt does not install BusyBox cron self-heal; missing or failing crontab on BusyBox warns without crashing (#47)', async () => {
+  const sys = await adoptWith((g) => { g.s.init = 'systemd'; });
+  assert.ok(sys.results.every((r) => r.ok));
+  assert.match(sys.results.find((r) => r.id === 'sitter').detail, /^systemd unit/);
+  assert.ok(!sys.f.s.ssh.some((c) => c.includes('cron-heal')), 'systemd KVMs skip BusyBox cron-heal');
+  assert.deepEqual(sys.f.s.crontab, []);
+
+  const noCron = await adoptWith((g) => { g.s.cronAvailable = false; });
+  assert.ok(noCron.results.every((r) => r.ok), 'missing crontab is non-fatal');
+  assert.match(noCron.results.find((r) => r.id === 'sitter').detail, /no crontab on this KVM: cron self-heal skipped/);
+
+  const badCron = await adoptWith((g) => { g.s.cronFail = 'crontab write failed: read-only'; });
+  assert.ok(badCron.results.every((r) => r.ok), 'failing crontab warns rather than aborting adopt');
+  assert.match(badCron.results.find((r) => r.id === 'sitter').detail, /cron self-heal NOT installed: crontab write failed: read-only/);
+
+  // Dry run on an already-inited KVM mentions BusyBox cron self-heal without sending SSH commands.
+  const dry = fakeDeps({ apiClosed: false });
+  dry.world.st.inited = true;
+  dry.world.st.adminPassword = 'pw';
+  dry.deps.secrets.set('keychain:housesitter/studio-kvm-admin', 'pw');
+  const dryRes = await adopt({ name: 'studio', mac: { name: 'studio', kvm: {} }, refs: defaultRefs('studio'), dryRun: true, notify: 'ntfy', say: () => {}, deps: dry.deps });
+  assert.match(dryRes.find((r) => r.id === 'sitter').detail, /BusyBox init with cron self-heal/);
+  assert.equal(dry.s.ssh.length, 0);
+});

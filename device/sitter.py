@@ -553,6 +553,195 @@ def streamer_forever(run=subprocess.run, etc=None):
     return "stays up (forever: true, set and read back; kvmd restarted)"
 
 
+# On GL.iNet Comet firmware (BusyBox init), rcS can skip added /etc/init.d/S99* scripts after a reboot (#47).
+# `housesitter adopt` installs an every-minute root crontab self-heal beside S99housesitter; the sitter records its
+# first daemon start per KVM boot_id in /run (tmpfs, cleared on reboot) so `housesitter doctor` reports honestly
+# whether the sitter started at the last boot.
+BOOT_START_WINDOW_SEC = 180
+BOOT_RUN_FILE = "/run/housesitter-boot.json"
+CRON_TAG = "# housesitter-boot-heal"
+CRON_LINE = "* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/S99housesitter status >/dev/null 2>&1 || HOUSESITTER_START_SOURCE=cron /etc/init.d/S99housesitter start; } %s" % CRON_TAG
+_NO_CRONTAB = ("no crontab", "no such file", "can't open")
+
+
+def init_system(exists=os.path.exists):
+    if exists("/run/systemd/system"):
+        return "systemd"
+    if exists("/etc/init.d/S99housesitter") or is_gl(exists):
+        return "busybox"
+    return None
+
+
+def _read_crontab(run=subprocess.run):
+    """Return (available, text_or_none, error_or_none) for root's crontab."""
+    try:
+        r = run(["crontab", "-l"], capture_output=True, text=True, timeout=15)
+    except FileNotFoundError:
+        return False, None, "no crontab command on this KVM"
+    except (OSError, subprocess.SubprocessError) as e:
+        return True, None, str(e)[:160]
+    if r.returncode == 0:
+        return True, r.stdout or "", None
+    err = ((r.stderr or "") + " " + (r.stdout or "")).strip()
+    if any(m in err.lower() for m in _NO_CRONTAB):
+        return True, "", None
+    return True, None, err[:160] or ("crontab -l exited %d" % r.returncode)
+
+
+def _is_cron_heal_line(line):
+    s = line.strip()
+    return bool(s) and not s.startswith("#") and CRON_TAG in s
+
+
+def cron_heal_installed(run=subprocess.run):
+    avail, text, _ = _read_crontab(run=run)
+    if not avail:
+        return False
+    if text is None:
+        return None
+    return any(_is_cron_heal_line(l) for l in text.splitlines())
+
+
+def cron_heal_install(run=subprocess.run):
+    """Install an idempotent every-minute root crontab entry that starts S99housesitter when down.
+    Preserves all unrelated lines, replaces any earlier managed entry, and reads back to confirm."""
+    avail, existing, err = _read_crontab(run=run)
+    if not avail:
+        return {"installed": False, "available": False, "changed": False, "detail": err}
+    if existing is None:
+        return {"installed": False, "available": True, "changed": False, "detail": "could not read crontab: %s" % err}
+    old_lines = existing.splitlines()
+    if sum(1 for l in old_lines if _is_cron_heal_line(l)) == 1 and CRON_LINE in old_lines:
+        return {"installed": True, "available": True, "changed": False, "detail": "cron self-heal already installed (read back)"}
+    kept = [l for l in old_lines if not _is_cron_heal_line(l)]
+    body = "\n".join(kept + [CRON_LINE]) + "\n"
+    try:
+        w = run(["crontab", "-"], input=body, capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"installed": False, "available": True, "changed": False, "detail": "crontab write failed: %s" % str(e)[:160]}
+    if w.returncode != 0:
+        msg = ((w.stderr or "") + " " + (w.stdout or "")).strip()[:160]
+        return {"installed": False, "available": True, "changed": False, "detail": "crontab write failed: %s" % (msg or "exit %d" % w.returncode)}
+    _, after, rerr = _read_crontab(run=run)
+    if after is None or CRON_LINE not in after.splitlines():
+        return {"installed": False, "available": True, "changed": False, "detail": "cron self-heal did not read back from crontab%s" % (": " + rerr if rerr else "")}
+    return {"installed": True, "available": True, "changed": True, "detail": "cron self-heal installed (read back)"}
+
+
+def cron_heal_remove(run=subprocess.run):
+    """Remove only housesitter's managed boot-heal entry from root's crontab, preserving all other lines."""
+    avail, existing, err = _read_crontab(run=run)
+    if not avail:
+        return {"removed": False, "available": False, "changed": False, "detail": err}
+    if existing is None:
+        return {"removed": False, "available": True, "changed": False, "detail": "could not read crontab: %s" % err}
+    old_lines = existing.splitlines()
+    kept = [l for l in old_lines if not _is_cron_heal_line(l)]
+    if len(kept) == len(old_lines):
+        return {"removed": True, "available": True, "changed": False, "detail": "no cron self-heal entry was present"}
+    try:
+        if kept:
+            w = run(["crontab", "-"], input="\n".join(kept) + "\n", capture_output=True, text=True, timeout=15)
+        else:
+            w = run(["crontab", "-r"], capture_output=True, text=True, timeout=15)
+            if w.returncode != 0:
+                w = run(["crontab", "-"], input="", capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"removed": False, "available": True, "changed": False, "detail": "crontab update failed: %s" % str(e)[:160]}
+    if w.returncode != 0:
+        msg = ((w.stderr or "") + " " + (w.stdout or "")).strip()[:160]
+        return {"removed": False, "available": True, "changed": False, "detail": "crontab update failed: %s" % (msg or "exit %d" % w.returncode)}
+    return {"removed": True, "available": True, "changed": True, "detail": "cron self-heal removed"}
+
+
+def _start_source(env=None):
+    env = os.environ if env is None else env
+    src = (env.get("HOUSESITTER_START_SOURCE") or "").strip().lower()
+    if src in ("init", "cron", "systemd", "adopt", "manual"):
+        return src
+    if env.get("INVOCATION_ID"):
+        return "systemd"
+    return None
+
+
+def _read_boot_record(boot_id, run_file=None):
+    rf = BOOT_RUN_FILE if run_file is None else run_file
+    for p in (rf, os.path.join(HOME, "boot-start.json")):
+        if not p:
+            continue
+        try:
+            with open(p) as f:
+                rec = json.load(f)
+            if isinstance(rec, dict) and rec.get("boot_id") == boot_id:
+                return rec
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _write_json_atomic(path, value):
+    tmp = "%s.new.%d" % (path, os.getpid())
+    try:
+        with open(tmp, "w") as f:
+            json.dump(value, f)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def record_boot_start(now=None, boot_id=None, uptime_s=None, via=None, env=None, run_file=None):
+    """Record the sitter's first daemon start of this KVM boot, once per boot_id.
+    Writes to /run (tmpfs, cleared on every reboot) with HOME/boot-start.json as fallback, so later restarts during
+    the same boot (adopt, upgrades, crash restarts) never overwrite how the sitter came up after boot."""
+    bid = kvm_boot_id() if boot_id is None else boot_id
+    up = kvm_uptime_s() if uptime_s is None else uptime_s
+    if not bid or up is None:
+        return None
+    rf = BOOT_RUN_FILE if run_file is None else run_file
+    existing = _read_boot_record(bid, run_file=rf)
+    if existing:
+        return existing
+    now = now if now is not None else int(time.time() * 1000)
+    src = _start_source(env) if via is None else via
+    rec = {"boot_id": bid, "uptime_sec": round(float(up), 1), "at": now, "via": src}
+    for p in (rf, os.path.join(HOME, "boot-start.json")):
+        if not p:
+            continue
+        try:
+            _write_json_atomic(p, rec)
+            return rec
+        except OSError:
+            continue
+    return rec
+
+
+def boot_status(boot_id=None, uptime_s=None, init=None, run_file=None, exists=os.path.exists, run=subprocess.run, window=BOOT_START_WINDOW_SEC):
+    """Report whether the sitter started at the KVM's last boot, and whether BusyBox cron self-heal is installed."""
+    bid = kvm_boot_id() if boot_id is None else boot_id
+    up = kvm_uptime_s() if uptime_s is None else uptime_s
+    if not bid or up is None:
+        return None
+    sys_init = init_system(exists=exists) if init is None else init
+    rf = BOOT_RUN_FILE if run_file is None else run_file
+    rec = _read_boot_record(bid, run_file=rf)
+    up_r = round(float(up), 1)
+    out = {"init": sys_init, "uptime_sec": up_r}
+    if rec:
+        start_up = rec.get("uptime_sec")
+        via = rec.get("via")
+        at_boot = False if via == "adopt" else (start_up is not None and start_up <= window)
+        out.update(started=True, at_boot=at_boot, start_uptime_sec=start_up, at=rec.get("at"), via=via)
+    else:
+        out.update(started=False, at_boot=(None if up_r <= window else False))
+    if sys_init == "busybox":
+        out["cron_heal"] = cron_heal_installed(run=run)
+    return out
+
+
 INGRESS_PORTS = (22, 80, 443)  # 80 only redirects to 443, but it is still nginx answering whoever asks
 CHAIN = "HOUSESITTER_IN"
 INGRESS_RECHECK_SEC = 300
@@ -3392,7 +3581,11 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
     st.setdefault("ledger", [])
     a = cmd.get("args") or {}
     if op == "status":
-        return {"ok": True, "result": dict(load("status.json", {}) or {}, setup=setup_mode(now, log))}
+        res = dict(load("status.json", {}) or {}, setup=setup_mode(now, log))
+        bs = boot_status()
+        if bs is not None:
+            res["boot"] = bs
+        return {"ok": True, "result": res}
     if op == "watch_check":
         return watch_check(a, st, now, via)
     if op == "type_secret":
@@ -3821,6 +4014,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
         acts = [e.get("kind") for e in st.get("ledger") or [] if e.get("at", 0) >= open_incident.get("started", now) and e.get("kind") not in ("notify", "ping")]
         st["last_incident"] = {"started": open_incident.get("started"), "ended": now, "actions": acts[-6:],
                                "told_you": open_incident.get("notified_at") is not None}
+    bs = boot_status()
     status = {"v": 1, "sitter": VERSION, "at": now, "name": cfg.get("name"), "state": mem["state"], "since": mem.get("since"), "obs": obs,
               "actions": done, "can": caps, "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": {n: has_secret(n) for n in secret_names()},
               "interval_sec": cfg.get("interval_sec", 60), "budgets": budgets(st, now, dict(DEFAULTS, **cfg.get("rules", {})), dict(BOOT, **cfg.get("boot", {}))),
@@ -3829,6 +4023,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
               "lock_policy": lock_policy(cfg), "ingress": {k: v for k, v in (load("ingress.json", {}) or {}).items() if k != "next"} or None, "desktop_wanted": desktop_wanted(now), "lessons": lesson_counts(), "streamer_forever": streamer_forever_set() and not os.path.exists(os.path.join(HOME, "streamer-restart.pending")), "setup": setup,
               "streamer_restarts_hour": note_streamer(st, now, ustreamer_pids()),
               "probes": {"health": bool((cfg.get("health") or {}).get("port") or (cfg.get("health") or {}).get("url")), "watched_by": bool((cfg.get("watched_by") or {}).get("url")) or bool((cfg.get("heartbeat") or {}).get("url"))},
+              **({"boot": bs} if bs is not None else {}),
               **{k: v for k, v in seen.items() if v}}
     o = cfg.get("outbox") or {}
     if gh and o.get("gist"):
@@ -3936,6 +4131,18 @@ def main(argv):
     if argv[:1] == ["forget"]:
         print(json.dumps(forget()))
         return 0
+    if argv[:1] == ["cron-heal"] and argv[1:2] in (["install"], ["check"], ["remove"]):
+        if argv[1] == "install":
+            r = cron_heal_install()
+            print(json.dumps(r))
+            return 0 if (r["installed"] or not r["available"]) else 1
+        if argv[1] == "remove":
+            r = cron_heal_remove()
+            print(json.dumps(r))
+            return 0 if (r["removed"] or not r["available"]) else 1
+        installed = cron_heal_installed()
+        print(json.dumps({"installed": installed}))
+        return 0 if installed else 1
     if argv[:1] == ["peer-trust"] and argv[1:2] in (["add"], ["show"]):
         # Root only (an operator over SSH, or adopt). `add` reads {"kid", "key", "mac", "standing_auth"} from stdin.
         if argv[1] == "show":
@@ -4138,7 +4345,9 @@ def main(argv):
             rep["files"] = files
         print(json.dumps(rep))
         return 0 if rep.get("ok") else (2 if rep.get("code") in ("action-unavailable", "input-invalid") else 1)
-    log("start: sitter %s watching %s every %ss; unlock %s; outbox %s" % (VERSION, cfg.get("name"), cfg.get("interval_sec", 60), "ready" if has_secret("mac") else "NOT provisioned", "on" if gh else "off"))
+    bs = record_boot_start()
+    boot_note = "; boot +%ds%s" % (int(bs["uptime_sec"]), " via %s" % bs["via"] if bs.get("via") else "") if bs else ""
+    log("start: sitter %s watching %s every %ss; unlock %s; outbox %s%s" % (VERSION, cfg.get("name"), cfg.get("interval_sec", 60), "ready" if has_secret("mac") else "NOT provisioned", "on" if gh else "off", boot_note))
     interval, poll = cfg.get("interval_sec", 60), o.get("poll_sec", 2)
     boot_every = dict(BOOT, **cfg.get("boot", {}))["tick_sec"]
     ing = {}

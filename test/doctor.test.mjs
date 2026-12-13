@@ -206,3 +206,60 @@ test('doctor: counts kvmd\'s streamer restarts when the sitter can see them', ()
   assert.match(plain(buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status({ streamer_restarts_hour: 7 }) }, now: NOW })), /kvmd's streamer restarted 7 times in the last hour/);
   assert.doesNotMatch(plain(buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status({ streamer_restarts_hour: null }) }, now: NOW })), /streamer restarted|no restarts/);
 });
+
+test('doctor: reports whether the sitter started at the last boot and whether BusyBox cron self-heal is installed (#47)', () => {
+  const mac = { notify: { kind: 'ntfy' }, heartbeat: { url: 'x' }, kvm: { tls_sha256: 'AA' } };
+  const check = (boot) => {
+    const m = buildDoctor({ name: 'mini', mac, kvm: KVM, sit: { via: 'ssh kvm', status: status(boot === undefined ? {} : { boot }) }, now: NOW });
+    return { m, out: plain(m) };
+  };
+
+  // Started promptly via init, cron self-heal, or systemd: green, nothing to do.
+  const viaInit = check({ init: 'busybox', started: true, at_boot: true, start_uptime_sec: 18, via: 'init', cron_heal: true });
+  assert.match(viaInit.out, /● sitter started at the last boot \(18 s after boot, via init\)/);
+  assert.equal(viaInit.m.todo.length, 0);
+
+  const viaCron = check({ init: 'busybox', started: true, at_boot: true, start_uptime_sec: 74, via: 'cron', cron_heal: true });
+  assert.match(viaCron.out, /● sitter started at the last boot \(74 s after boot, via cron self-heal\)/);
+  assert.equal(viaCron.m.todo.length, 0);
+
+  const viaSystemd = check({ init: 'systemd', started: true, at_boot: true, start_uptime_sec: 14, via: 'systemd' });
+  assert.match(viaSystemd.out, /● sitter started at the last boot \(14 s after boot, via systemd\)/);
+  assert.equal(viaSystemd.m.todo.length, 0);
+
+  // Started at boot via init, but BusyBox cron self-heal is missing: warn + adopt todo.
+  const noHeal = check({ init: 'busybox', started: true, at_boot: true, start_uptime_sec: 20, via: 'init', cron_heal: false });
+  assert.match(noHeal.out, /● sitter started at the last boot \(20 s after boot, via init\)/);
+  assert.match(noHeal.out, /! no cron self-heal for the sitter at boot/);
+  assert.ok(noHeal.m.todo.some((t) => t.cmd === 'housesitter adopt mini'));
+
+  // Late/manual start after boot without cron self-heal: warn + adopt todo.
+  const lateNoHeal = check({ init: 'busybox', started: true, at_boot: false, start_uptime_sec: 480, via: null, cron_heal: false });
+  assert.match(lateNoHeal.out, /! sitter did NOT start at the last boot \(first started 8 min after boot\)/);
+  assert.match(lateNoHeal.out, /! no cron self-heal for the sitter at boot/);
+  assert.ok(lateNoHeal.m.todo.some((t) => t.cmd === 'housesitter adopt mini'));
+
+  // Late/manual start when cron self-heal IS already installed: warns honestly, no bogus adopt todo.
+  const lateWithHeal = check({ init: 'busybox', started: true, at_boot: false, start_uptime_sec: 480, via: null, cron_heal: true });
+  assert.match(lateWithHeal.out, /! sitter did NOT start at the last boot \(first started 8 min after boot; cron self-heal is installed\)/);
+  assert.equal(lateWithHeal.m.todo.length, 0);
+
+  // Still not started 8 min after boot: bad + adopt todo when cron_heal is missing.
+  const neverStarted = check({ init: 'busybox', started: false, at_boot: false, uptime_sec: 480, cron_heal: false });
+  assert.match(neverStarted.out, /✗ sitter did NOT start at the last boot \(KVM up 8 min\)/);
+  assert.ok(neverStarted.m.todo.some((t) => t.cmd === 'housesitter adopt mini'));
+
+  // Freshly booted (within boot window) or freshly adopted before first reboot: neutral pending, no todo.
+  const booting = check({ init: 'busybox', started: false, at_boot: null, uptime_sec: 30, cron_heal: true });
+  assert.match(booting.out, /○ sitter has not started yet \(KVM booted 30 s ago\)/);
+  assert.equal(booting.m.todo.length, 0);
+
+  const adopted = check({ init: 'busybox', started: true, at_boot: false, start_uptime_sec: 172800, via: 'adopt', cron_heal: true });
+  assert.match(adopted.out, /○ sitter boot start not proven yet \(started by adopt, 2 days after boot; cron self-heal is installed\)/);
+  assert.equal(adopted.m.todo.length, 0);
+
+  // Older sitter without `boot` field: says nothing and adds no warnings or todos.
+  const older = check(undefined);
+  assert.doesNotMatch(older.out, /last boot|cron self-heal|boot start/);
+  assert.equal(older.m.todo.length, 0);
+});

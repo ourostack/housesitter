@@ -91,6 +91,32 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     kItems.push({ dot: 'warn', text: 'kvmd\'s streamer stops between looks: each picture restarts the encoder, which ran out of memory on the Comet (2026-11-19)' });
     todo.push({ cmd: `housesitter adopt ${name}`, why: 'sets kvmd\'s streamer to stay up (forever: true) and reads it back' });
   }
+  const bt = st?.boot;
+  if (bt && typeof bt === 'object') {
+    const via = bt.via === 'cron' ? ', via cron self-heal' : bt.via === 'init' ? ', via init' : bt.via === 'systemd' ? ', via systemd' : '';
+    if (bt.started && bt.at_boot === true) {
+      const after = typeof bt.start_uptime_sec === 'number' ? ` (${age(bt.start_uptime_sec * 1000)} after boot${via})` : via ? ` (${via.slice(2)})` : '';
+      kItems.push({ dot: 'ok', text: `sitter started at the last boot${after}` });
+    } else if (bt.started && bt.at_boot === false) {
+      const after = typeof bt.start_uptime_sec === 'number' ? age(bt.start_uptime_sec * 1000) : null;
+      const heal = bt.init === 'busybox' && bt.cron_heal === true ? '; cron self-heal is installed' : '';
+      if (bt.via === 'adopt') {
+        kItems.push({ dot: 'off', text: `sitter boot start not proven yet (started by adopt${after ? `, ${after} after boot` : ''}${heal})` });
+      } else {
+        kItems.push({ dot: 'warn', text: `sitter did NOT start at the last boot${after ? ` (first started ${after} after boot${heal})` : heal ? ` (${heal.slice(2)})` : ''}` });
+      }
+    } else if (bt.started === false && bt.at_boot === false) {
+      const up = typeof bt.uptime_sec === 'number' ? ` (KVM up ${age(bt.uptime_sec * 1000)})` : '';
+      kItems.push({ dot: 'bad', text: `sitter did NOT start at the last boot${up}` });
+    } else if (bt.started === false) {
+      const up = typeof bt.uptime_sec === 'number' ? ` (KVM booted ${age(bt.uptime_sec * 1000)} ago)` : '';
+      kItems.push({ dot: 'off', text: `sitter has not started yet${up}` });
+    }
+    if (bt.init === 'busybox' && bt.cron_heal === false) {
+      kItems.push({ dot: 'warn', text: 'no cron self-heal for the sitter at boot (rcS on GL.iNet Comet firmware can skip S99housesitter)' });
+      todo.push({ cmd: `housesitter adopt ${name}`, why: 'installs the every-minute cron self-heal next to S99housesitter' });
+    }
+  }
   sec.push({ label: 'THE KVM', items: kItems });
 
   const adm = adminSection(name, mac, admin);

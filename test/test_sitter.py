@@ -2826,3 +2826,253 @@ class TypeSecretRegion(unittest.TestCase):
         self.wallpaper_moves([i for i in range(144) if W.central_cell(i)][:6])
         r, _ = self.ask()
         self.assertNotIn("edges", r["result"])
+
+
+class FakeCrontab:
+    """In-memory BusyBox/Vixie crontab runner for testing cron_heal_* without touching the host's crontab."""
+
+    def __init__(self, initial=None, missing_err="crontab: can't open 'root': No such file or directory\n", fail_write=False, fail_read=None, drop_on_readback=False):
+        self.text = initial  # None means no crontab exists yet
+        self.missing_err = missing_err
+        self.fail_write = fail_write
+        self.fail_read = fail_read
+        self.drop_on_readback = drop_on_readback
+        self.calls = []
+
+    def __call__(self, argv, input=None, capture_output=True, text=True, timeout=15):
+        self.calls.append((list(argv), input))
+        if argv == ["crontab", "-l"]:
+            if self.fail_read:
+                return types.SimpleNamespace(returncode=1, stdout="", stderr=self.fail_read)
+            if self.text is None:
+                return types.SimpleNamespace(returncode=1, stdout="", stderr=self.missing_err)
+            return types.SimpleNamespace(returncode=0, stdout=self.text, stderr="")
+        if argv == ["crontab", "-"]:
+            if self.fail_write:
+                return types.SimpleNamespace(returncode=1, stdout="", stderr="crontab: read-only filesystem\n")
+            self.text = "" if self.drop_on_readback else (input or "")
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        if argv == ["crontab", "-r"]:
+            self.text = None
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(argv)
+
+
+class BootStartAndCronHeal(unittest.TestCase):
+    """BusyBox cron self-heal beside S99housesitter and honest boot-start reporting (#47)."""
+
+    def setUp(self):
+        self.dir = scratch()
+        W.HOME = self.dir
+        self._run_file = W.BOOT_RUN_FILE
+        W.BOOT_RUN_FILE = os.path.join(self.dir, "run-boot.json")
+
+    def tearDown(self):
+        W.BOOT_RUN_FILE = self._run_file
+
+    def test_cron_heal_install_from_empty_crontab_and_idempotency(self):
+        for err in ("crontab: can't open 'root': No such file or directory\n", "no crontab for root\n"):
+            ct = FakeCrontab(initial=None, missing_err=err)
+            self.assertFalse(W.cron_heal_installed(run=ct))
+            r1 = W.cron_heal_install(run=ct)
+            self.assertTrue(r1["installed"] and r1["available"] and r1["changed"], r1)
+            self.assertEqual(ct.text, W.CRON_LINE + "\n")
+            self.assertTrue(W.cron_heal_installed(run=ct))
+            writes_before = sum(1 for argv, _ in ct.calls if argv == ["crontab", "-"])
+            r2 = W.cron_heal_install(run=ct)
+            self.assertTrue(r2["installed"] and not r2["changed"], r2)
+            self.assertEqual(sum(1 for argv, _ in ct.calls if argv == ["crontab", "-"]), writes_before, "idempotent: no unnecessary rewrite")
+
+    def test_cron_heal_preserves_unrelated_lines_replaces_old_managed_and_removes_cleanly(self):
+        other = [
+            "# keep this comment",
+            "* * * * * /userdata/ouro/bin/boot-start.sh",
+            "7 * * * * /userdata/ouro/bin/publish-agent-status.py",
+        ]
+        old_managed = [
+            "* * * * * /etc/init.d/S99housesitter start # housesitter-boot-heal",
+            "* * * * * /etc/init.d/S99housesitter start # housesitter-boot-heal",
+        ]
+        ct = FakeCrontab(initial="\n".join(other + old_managed) + "\n")
+        r = W.cron_heal_install(run=ct)
+        self.assertTrue(r["installed"] and r["changed"], r)
+        lines = ct.text.splitlines()
+        self.assertEqual(lines, other + [W.CRON_LINE])
+
+        # Removing removes ONLY housesitter's line, leaving all unrelated entries intact.
+        rem = W.cron_heal_remove(run=ct)
+        self.assertTrue(rem["removed"] and rem["changed"], rem)
+        self.assertEqual(ct.text.splitlines(), other)
+        self.assertFalse(W.cron_heal_installed(run=ct))
+        rem2 = W.cron_heal_remove(run=ct)
+        self.assertTrue(rem2["removed"] and not rem2["changed"])
+
+        # Removing when our line was the only entry clears the crontab cleanly.
+        only = FakeCrontab(initial=W.CRON_LINE + "\n")
+        rem3 = W.cron_heal_remove(run=only)
+        self.assertTrue(rem3["removed"] and rem3["changed"])
+        self.assertIsNone(only.text)
+
+    def test_cron_heal_handles_missing_binary_read_errors_and_readback_failures(self):
+        def missing(argv, **k):
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+        r = W.cron_heal_install(run=missing)
+        self.assertFalse(r["installed"])
+        self.assertFalse(r["available"])
+        self.assertFalse(W.cron_heal_installed(run=missing))
+
+        # Unexpected crontab -l error never overwrites an unreadable crontab.
+        unreadable = FakeCrontab(initial="* * * * * /keep/me\n", fail_read="crontab: permission denied\n")
+        r2 = W.cron_heal_install(run=unreadable)
+        self.assertFalse(r2["installed"])
+        self.assertTrue(r2["available"])
+        self.assertEqual(unreadable.text, "* * * * * /keep/me\n")
+        self.assertIsNone(W.cron_heal_installed(run=unreadable))
+
+        # Write failure and failed readback are reported honestly.
+        self.assertFalse(W.cron_heal_install(run=FakeCrontab(fail_write=True))["installed"])
+        rb = W.cron_heal_install(run=FakeCrontab(drop_on_readback=True))
+        self.assertFalse(rb["installed"])
+        self.assertIn("did not read back", rb["detail"])
+
+    def test_record_boot_start_persists_across_restarts_and_resets_after_reboot(self):
+        ct = FakeCrontab(initial=W.CRON_LINE + "\n")
+        # First start after boot-1 via cron at uptime 72.4 s.
+        rec = W.record_boot_start(now=1000, boot_id="boot-1", uptime_s=72.4, env={"HOUSESITTER_START_SOURCE": "cron"})
+        self.assertEqual(rec, {"boot_id": "boot-1", "uptime_sec": 72.4, "at": 1000, "via": "cron"})
+        self.assertTrue(os.path.exists(W.BOOT_RUN_FILE))
+
+        # Later restart (adopt on day 3) within the same boot preserves the first start.
+        rec2 = W.record_boot_start(now=900000, boot_id="boot-1", uptime_s=259200.0, env={"HOUSESITTER_START_SOURCE": "adopt"})
+        self.assertEqual(rec2, rec)
+        st = W.boot_status(boot_id="boot-1", uptime_s=259260.0, init="busybox", run=ct)
+        self.assertEqual(st, {"init": "busybox", "uptime_sec": 259260.0, "started": True, "at_boot": True, "start_uptime_sec": 72.4, "at": 1000, "via": "cron", "cron_heal": True})
+
+        # Simulated reboot: /run tmpfs cleared and new boot_id.
+        os.remove(W.BOOT_RUN_FILE)
+        early = W.boot_status(boot_id="boot-2", uptime_s=30.0, init="busybox", run=ct)
+        self.assertEqual(early["started"], False)
+        self.assertIsNone(early["at_boot"])
+
+        late = W.boot_status(boot_id="boot-2", uptime_s=480.0, init="busybox", run=FakeCrontab(initial=None))
+        self.assertEqual(late["started"], False)
+        self.assertEqual(late["at_boot"], False)
+        self.assertEqual(late["cron_heal"], False)
+
+        # Manual start 8 minutes after boot-2 records at_boot=False.
+        W.record_boot_start(now=2000, boot_id="boot-2", uptime_s=480.0, env={})
+        after_manual = W.boot_status(boot_id="boot-2", uptime_s=500.0, init="busybox", run=ct)
+        self.assertEqual(after_manual["started"], True)
+        self.assertEqual(after_manual["at_boot"], False)
+        self.assertIsNone(after_manual["via"])
+
+        # Adopt start on a fresh boot is never reported as at_boot=True even at low uptime.
+        os.remove(W.BOOT_RUN_FILE)
+        W.record_boot_start(now=3000, boot_id="boot-3", uptime_s=45.0, env={"HOUSESITTER_START_SOURCE": "adopt"})
+        self.assertEqual(W.boot_status(boot_id="boot-3", uptime_s=50.0, init="busybox", run=ct)["at_boot"], False)
+
+        # Systemd detection via INVOCATION_ID and fallback to HOME/boot-start.json when /run is unwritable.
+        unwritable = os.path.join(self.dir, "missing-dir", "run-boot.json")
+        W.record_boot_start(now=4000, boot_id="boot-4", uptime_s=15.0, env={"INVOCATION_ID": "abc"}, run_file=unwritable)
+        sys_st = W.boot_status(boot_id="boot-4", uptime_s=60.0, init="systemd", run_file=unwritable)
+        self.assertEqual(sys_st["via"], "systemd")
+        self.assertTrue(sys_st["at_boot"])
+        self.assertNotIn("cron_heal", sys_st)
+        # Fallback file ignores a previous boot_id after reboot.
+        self.assertEqual(W.boot_status(boot_id="boot-5", uptime_s=400.0, init="systemd", run_file=unwritable)["started"], False)
+
+    def test_handle_status_refreshes_boot_status_live_over_stale_pre_reboot_status(self):
+        # status.json on disk still says pre-reboot healthy/at_boot=True; live boot_status sees new boot with no start.
+        W.save("status.json", {"at": 1000, "state": "healthy", "boot": {"started": True, "at_boot": True}})
+        orig = W.boot_status
+        W.boot_status = lambda **k: {"init": "busybox", "uptime_sec": 480.0, "started": False, "at_boot": False, "cron_heal": False}
+        try:
+            rep = W.handle({"op": "status"}, {"name": "mini"}, FakeKvmd(), None, lambda m: None, 500000, {})
+        finally:
+            W.boot_status = orig
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["result"]["boot"]["started"], False)
+        self.assertEqual(rep["result"]["boot"]["at_boot"], False)
+        self.assertEqual(rep["result"]["boot"]["cron_heal"], False)
+
+    def test_s99housesitter_syntax_idempotent_concurrent_start_and_start_source(self):
+        script = os.path.join(ROOT, "device", "S99housesitter")
+        chk = subprocess.run(["sh", "-n", script], capture_output=True, text=True)
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+
+        # Run S99housesitter against a fake setsid + fake sitter.py in scratch space.
+        fake_bin = os.path.join(self.dir, "bin")
+        os.makedirs(fake_bin)
+        setsid = os.path.join(fake_bin, "setsid")
+        with open(setsid, "w") as f:
+            f.write('#!/bin/sh\nexec python3 -c "import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])" "$@"\n')
+        os.chmod(setsid, 0o755)
+        starts_log = os.path.join(self.dir, "starts.log")
+        with open(os.path.join(self.dir, "sitter.py"), "w") as f:
+            f.write(
+                "import os, signal, sys, time\n"
+                "signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n"
+                "with open(%r, 'a') as h:\n"
+                "    h.write(f'{os.getpid()}:{os.environ.get(\"HOUSESITTER_START_SOURCE\", \"\")}\\n')\n"
+                "time.sleep(30)\n" % starts_log
+            )
+        pidf = os.path.join(self.dir, "housesitter.pid")
+        lock = os.path.join(self.dir, "housesitter.lock")
+        env = dict(os.environ, PATH=fake_bin + ":" + os.environ.get("PATH", ""),
+                   HOUSESITTER_DIR=self.dir, HOUSESITTER_PIDF=pidf, HOUSESITTER_LOCK=lock)
+        try:
+            self.assertEqual(subprocess.run(["sh", script, "status"], env=env, capture_output=True).returncode, 3)
+            # Two concurrent cron starts must spawn only one supervisor / sitter process.
+            cron_env = dict(env, HOUSESITTER_START_SOURCE="cron")
+            p1 = subprocess.Popen(["sh", script, "start"], env=cron_env)
+            p2 = subprocess.Popen(["sh", script, "start"], env=cron_env)
+            self.assertEqual(p1.wait(timeout=10), 0)
+            self.assertEqual(p2.wait(timeout=10), 0)
+            self.assertEqual(subprocess.run(["sh", script, "status"], env=env, capture_output=True).returncode, 0)
+            # Wait briefly for the spawned python3 sitter.py to write its start line.
+            for _ in range(30):
+                if os.path.exists(starts_log) and open(starts_log).read().strip():
+                    break
+                time.sleep(0.1)
+            lines = open(starts_log).read().strip().splitlines()
+            self.assertEqual(len(lines), 1, "concurrent start spawned more than one sitter: %r" % (lines,))
+            self.assertTrue(lines[0].endswith(":cron"), lines)
+            # Second idempotent start does not spawn another.
+            self.assertEqual(subprocess.run(["sh", script, "start"], env=cron_env, capture_output=True).returncode, 0)
+            time.sleep(0.2)
+            self.assertEqual(len(open(starts_log).read().strip().splitlines()), 1)
+            # Restart replaces the sitter cleanly under lock and forwards adopt start source.
+            adopt_env = dict(env, HOUSESITTER_START_SOURCE="adopt")
+            self.assertEqual(subprocess.run(["sh", script, "restart"], env=adopt_env, capture_output=True).returncode, 0)
+            for _ in range(30):
+                if len(open(starts_log).read().strip().splitlines()) >= 2:
+                    break
+                time.sleep(0.1)
+            lines = open(starts_log).read().strip().splitlines()
+            self.assertEqual(len(lines), 2, lines)
+            self.assertTrue(lines[1].endswith(":adopt"), lines)
+            # Stop cleanly ends it.
+            self.assertEqual(subprocess.run(["sh", script, "stop"], env=env, capture_output=True).returncode, 0)
+            self.assertEqual(subprocess.run(["sh", script, "status"], env=env, capture_output=True).returncode, 3)
+            self.assertFalse(os.path.exists(lock))
+        finally:
+            subprocess.run(["sh", script, "stop"], env=env, capture_output=True)
+
+    def test_cron_heal_cli_subcommand_exit_codes(self):
+        orig = (W.cron_heal_install, W.cron_heal_installed, W.cron_heal_remove)
+        try:
+            W.cron_heal_install = lambda: {"installed": True, "available": True, "changed": True, "detail": "ok"}
+            self.assertEqual(W.main(["cron-heal", "install"]), 0)
+            W.cron_heal_install = lambda: {"installed": False, "available": False, "changed": False, "detail": "no crontab"}
+            self.assertEqual(W.main(["cron-heal", "install"]), 0)
+            W.cron_heal_install = lambda: {"installed": False, "available": True, "changed": False, "detail": "write failed"}
+            self.assertEqual(W.main(["cron-heal", "install"]), 1)
+            W.cron_heal_installed = lambda: True
+            self.assertEqual(W.main(["cron-heal", "check"]), 0)
+            W.cron_heal_installed = lambda: False
+            self.assertEqual(W.main(["cron-heal", "check"]), 1)
+            W.cron_heal_remove = lambda: {"removed": True, "available": True, "changed": True, "detail": "removed"}
+            self.assertEqual(W.main(["cron-heal", "remove"]), 0)
+        finally:
+            W.cron_heal_install, W.cron_heal_installed, W.cron_heal_remove = orig
+

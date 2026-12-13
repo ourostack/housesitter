@@ -28,7 +28,9 @@ const GL_OUIS = ['94:83:c4', 'e4:95:6e'];
 // has in authorized_keys (seen on a real unit, 2026-11-08).
 export const KEYGEN = ['-t', 'ecdsa', '-b', '256', '-N', ''];
 const SYSTEMD = 'test -d /run/systemd/system';
-const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else /etc/init.d/S99housesitter restart; fi`;
+const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
+const CRON_TAG = '# housesitter-boot-heal';
+const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/S99housesitter status >/dev/null 2>&1 || HOUSESITTER_START_SOURCE=cron /etc/init.d/S99housesitter start; } ${CRON_TAG}`;
 
 export const defaultRefs = (name) => ({ admin: `keychain:housesitter/${name}-kvm-admin`, mac: `keychain:housesitter/${name}-mac-password`, outbox: `keychain:housesitter/${name}-outbox-token`, ntfy: `keychain:housesitter/${name}-ntfy-token` });
 
@@ -260,7 +262,7 @@ export function steps() {
     {
       id: 'sitter', title: 'Install the sitter on the KVM',
       async run(x) {
-        if (x.dryRun) return { ok: true, detail: 'would install sitter.py and its service (systemd or BusyBox init, whichever the KVM runs)' };
+        if (x.dryRun) return { ok: true, detail: 'would install sitter.py and its service (systemd, or BusyBox init with cron self-heal, whichever the KVM runs)' };
         if (!x.sshReady) {
           const r = await x.deps.addKey(x);
           if (!r.ok) return { ok: false, stop: true, detail: r.detail };
@@ -285,11 +287,20 @@ export function steps() {
         const s = await storeSecret(x, 'kvmd', x.deps.secrets.get(x.refs.admin));
         if (!s.ok) return { ok: false, stop: true, detail: `admin password: ${s.detail}` };
         const init = String((await x.deps.ssh(`if ${SYSTEMD}; then echo systemd; else echo busybox; fi`)).stdout).trim();
+        let cronNote = '';
         if (init === 'systemd') {
           await x.deps.ssh('cat > /etc/systemd/system/housesitter.service', x.deps.readDevice('housesitter.service'));
           r = await x.deps.ssh('systemctl daemon-reload && systemctl enable housesitter');
         } else {
           r = await x.deps.ssh('cat > /etc/init.d/S99housesitter && chmod 755 /etc/init.d/S99housesitter', x.deps.readDevice('S99housesitter'));
+          if (r.status === 0) {
+            const c = await x.deps.ssh(`python3 ${DIR}/sitter.py cron-heal install`);
+            let cj = {};
+            try { cj = JSON.parse(String(c.stdout).trim().split('\n').at(-1)); } catch { /* handled below */ }
+            if (cj.installed) cronNote = ' and cron self-heal';
+            else if (cj.available === false) cronNote = ' (no crontab on this KVM: cron self-heal skipped)';
+            else cronNote = ` (cron self-heal NOT installed: ${cj.detail || String(c.stderr || c.stdout).trim().slice(0, 120) || 'unknown error'})`;
+          }
         }
         if (r.status !== 0) return { ok: false, stop: true, detail: `service install failed: ${String(r.stderr || r.stdout).slice(0, 200)}` };
         // The clock reader for a KVM with an NPU (the Comet's RV1126B): the sitter uses it when /dev/rknpu is there.
@@ -301,7 +312,7 @@ export function steps() {
           const m = await x.deps.ssh(`[ -e /dev/rknpu ] && [ -e /usr/lib/librknnrt.so ] && mkdir -p ${DIR}/npu && python3 -c "import sys,base64; open('${DIR}/${f}','wb').write(base64.b64decode(sys.stdin.read()))" && echo npu`, model);
           if (String(m.stdout).includes('npu')) npu = '; reads the Mac\'s clock on the KVM\'s NPU';
         }
-        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : 'BusyBox init script'}${npu}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${x.mac.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${x.mac.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
+        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${x.mac.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${x.mac.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
       },
     },
     {
@@ -452,7 +463,7 @@ export async function adopt(x) {
 export function fakeDeps({ apiClosed = true, comet = true } = {}) {
   const w = fakeWorld({ apiClosed, inited: false, ...(comet ? { resolution: [2560, 1440], ocr: false } : {}) });
   const vault = { 'keychain:housesitter/studio-mac-password': 'correct horse' };
-  const s = { ssh: [], files: {}, secretsOnKvm: {}, rootKeys: [], init: 'busybox', saved: {}, firstRun: 0 };
+  const s = { ssh: [], files: {}, secretsOnKvm: {}, rootKeys: [], init: 'busybox', crontab: [], cronAvailable: true, saved: {}, firstRun: 0 };
   return {
     world: w, s,
     deps: {
@@ -490,6 +501,15 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
           return { status: 0, stdout: `${JSON.stringify({ mac: Boolean(s.secretsOnKvm.mac), kvmd: Boolean(s.secretsOnKvm.kvmd), outbox: Boolean(s.secretsOnKvm.outbox) })}\n${JSON.stringify({ state: 'healthy', can: { unlock: false, plug: Boolean(cfg.power), notify: Boolean(cfg.notify?.url) } })}\n`, stderr: '' };
         }
         if (cmd.includes('sitter.py fingerprint')) return { status: 0, stdout: `${JSON.stringify({ path: '/etc/kvmd/nginx/ssl/server.crt', sha256: w.pin })}\n`, stderr: '' };
+        if (cmd.includes('sitter.py cron-heal install')) {
+          if (s.cronAvailable === false) return { status: 0, stdout: `${JSON.stringify({ installed: false, available: false, changed: false, detail: 'no crontab command on this KVM' })}\n`, stderr: '' };
+          if (s.cronFail) return { status: 1, stdout: `${JSON.stringify({ installed: false, available: true, changed: false, detail: s.cronFail })}\n`, stderr: '' };
+          const isManaged = (l) => { const t = String(l).trim(); return Boolean(t) && !t.startsWith('#') && t.includes(CRON_TAG); };
+          const managedCount = s.crontab.filter(isManaged).length;
+          if (managedCount === 1 && s.crontab.includes(CRON_LINE)) return { status: 0, stdout: `${JSON.stringify({ installed: true, available: true, changed: false, detail: 'cron self-heal already installed (read back)' })}\n`, stderr: '' };
+          s.crontab = [...s.crontab.filter((l) => !isManaged(l)), CRON_LINE];
+          return { status: 0, stdout: `${JSON.stringify({ installed: true, available: true, changed: true, detail: 'cron self-heal installed (read back)' })}\n`, stderr: '' };
+        }
         if (cmd.includes('sitter.py harden')) {
           const away = JSON.parse(Object.entries(s.files).find(([f]) => f.endsWith('/config.json'))?.[1] || '{}').location === 'away';
           if (s.hardenFails) return { status: 1, stdout: '', stderr: "harden: GL.iNet's cloud binding did not read back as disabled" };
