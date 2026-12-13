@@ -4,7 +4,7 @@
     {
       "id": "ourostack-ouro-ui-ax",
       "repository": "ourostack/ouro-ui",
-      "commit": "697d17a6b5e9d6eeffa76a8111509fbdf466c262",
+      "commit": "2753ce7152bcdb2497c741296e854e12dd4cd2aa",
       "license": "MIT",
       "files": [
         {
@@ -165,7 +165,7 @@
         {
           "sourcePath": "scripts/ouro-census/baseline.mts",
           "generatedPath": "ax/scripts/ouro-census/baseline.mts",
-          "sha256": "ad81b6fed50bde188a249ad8e4e32a0307cf2e1c1933331d8e935646e66921cf"
+          "sha256": "2537fdc114d0f12705e08374951bb5b41d50b17399d95bb286339b21fcd64571"
         },
         {
           "sourcePath": "scripts/ouro-census/cards.mts",
@@ -190,7 +190,7 @@
         {
           "sourcePath": "scripts/ouro-census/dist-manifest.json",
           "generatedPath": "ax/scripts/ouro-census/dist-manifest.json",
-          "sha256": "35393269344fa14d8f37dfc761488221aa892c25f2fe3a81ac962da2aaef1f19"
+          "sha256": "756fd9309124b453a4e0d3c32b8613c0fb0efbddb09fa6b843cc3f948a3fa667"
         },
         {
           "sourcePath": "scripts/ouro-census/guard.mjs",
@@ -245,7 +245,7 @@
         {
           "sourcePath": "scripts/ouro-census/walkers/tool-schemas.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/tool-schemas.mts",
-          "sha256": "4ad7b6234ca8893775bd8f8cdee6ebf242ffbbf80833f29c862e0b66b9af0e52"
+          "sha256": "b8ce498c36ab97812db925325e415bf0d6a7360b05f59fe91824660559d95a2a"
         },
         {
           "sourcePath": "scripts/ouro-census/walkers/ts-argv.mts",
