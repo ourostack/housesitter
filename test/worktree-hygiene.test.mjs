@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
-import { HYGIENE, hygiene, hygieneSettings, prFacts, realHygieneDeps, whyKeepBranch, whyKeepSession, whyKeepTip, whyKeepWorktree } from '../src/worktree-hygiene.mjs';
+import { HYGIENE, hygiene, hygieneSettings, prFacts, readTailGz, realHygieneDeps, whyKeepBranch, whyKeepSession, whyKeepTip, whyKeepWorktree } from '../src/worktree-hygiene.mjs';
 import { pass } from '../src/disk-prune.mjs';
 
 const H = 3600000, GIB = 1073741824;
@@ -302,3 +303,76 @@ test('realHygieneDeps: falls back to per-branch gh lookup when repo PR list hits
     assert.equal(afterCalls, beforeCalls, 'branch PR fallback is cached');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('readTailGz: returns complete tail lines from gzipped JSONL and rejects corrupt gzip', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-gz-'));
+  try {
+    const f = path.join(root, 'events.jsonl.gz');
+    const lines = Array.from({ length: 200 }, (_, i) => JSON.stringify({ type: 'assistant.message', i, pad: 'x'.repeat(200) }));
+    fs.writeFileSync(f, zlib.gzipSync(`${lines.join('\n')}\n`));
+    const tail = await readTailGz(f, 2048);
+    assert.ok(tail.length > 0 && tail.length < 200, 'trimmed to tail window');
+    for (const l of tail) if (l) assert.doesNotThrow(() => JSON.parse(l), 'every returned line is complete JSON');
+    assert.equal(JSON.parse(tail.filter(Boolean).at(-1)).i, 199);
+
+    const bad = path.join(root, 'bad.jsonl.gz');
+    fs.writeFileSync(bad, 'not-gzip');
+    await assert.rejects(() => readTailGz(bad));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) and falls back to updated_at only when session-state/<id> is absent', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-sess-')));
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+  try {
+    const origin = path.join(root, 'origin.git'), repo = path.join(root, 'code', 'r');
+    g(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    g(root, 'clone', '-q', origin, repo);
+    fs.writeFileSync(path.join(repo, 'a'), '1'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'a'); g(repo, 'push', '-q', 'origin', 'main');
+    g(repo, 'remote', 'set-head', 'origin', 'main');
+    const mkWt = (name) => { const d = path.join(root, `wt-${name}`); g(repo, 'worktree', 'add', '-q', d, '-b', name); return d; };
+    const wts = { clean: mkWt('gz-clean'), wait: mkWt('gz-wait'), bad: mkWt('gz-bad'), nodir: mkWt('no-dir'), empty: mkWt('empty-dir') };
+    const copilotHome = path.join(root, '.copilot');
+    const oldDate = new Date(NOW - 10 * H);
+    const putGz = (id, content) => {
+      const dir = path.join(copilotHome, 'session-state', id);
+      fs.mkdirSync(dir, { recursive: true });
+      const f = path.join(dir, 'events.jsonl.gz');
+      fs.writeFileSync(f, content);
+      fs.utimesSync(f, oldDate, oldDate);
+    };
+    putGz('gz-clean', zlib.gzipSync(`${JSON.stringify({ type: 'session.start' })}\n${JSON.stringify({ type: 'session.idle' })}\n`));
+    putGz('gz-wait', zlib.gzipSync(`${JSON.stringify({ type: 'session.start' })}\n${JSON.stringify({ type: 'user_input.requested', data: { requestId: 'r1' } })}\n`));
+    putGz('gz-bad', Buffer.from('corrupt-bytes'));
+    fs.mkdirSync(path.join(copilotHome, 'session-state', 'empty-dir'), { recursive: true });
+    // no-dir intentionally has no session-state/no-dir folder at all
+
+    const oldIso = oldDate.toISOString();
+    const sessionRows = Object.entries(wts).map(([k, dir]) => ({
+      id: k === 'clean' ? 'gz-clean' : k === 'wait' ? 'gz-wait' : k === 'bad' ? 'gz-bad' : k === 'nodir' ? 'no-dir' : 'empty-dir',
+      running: 0, loc: 'local', updated: oldIso, wtype: 'worktree', branch: path.basename(dir).replace(/^wt-/, ''), pr: null, dir,
+    }));
+    const q = async (sql) => {
+      if (sql.includes('LEFT JOIN worktrees')) return sessionRows;
+      if (sql.includes('FROM worktrees w JOIN workspaces')) return sessionRows.map((r) => ({ p: r.dir, sid: r.id }));
+      if (sql.includes('SELECT branch FROM workspaces')) return sessionRows.map((r) => ({ branch: r.branch }));
+      return [];
+    };
+    const git = (d, args, o = {}) => { try { return { status: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...o }) }; } catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; } };
+    const gitAt = (c, args) => git(path.dirname(c), args);
+    const gitCommon = (d) => { const r = git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return r.status === 0 ? r.stdout.trim() : null; };
+    const x = realHygieneDeps({
+      home: root, copilotHome, state: path.join(root, 'state'), git, gitAt, hung: new Set(), gitCommon, fetched: new Set(), ghBin: '/nonexistent/gh',
+      canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q, open: () => false, quietSince: () => true,
+      dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(), removeMs: 30000,
+    });
+    const sessions = await x.sessions(HYGIENE, NOW);
+    const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
+    assert.equal(whyKeepSession(byId['gz-clean'], NOW), null, 'clean compressed history is archiveable');
+    assert.match(whyKeepSession(byId['gz-wait'], NOW), /answer/, 'unanswered ask_user inside compressed history keeps session');
+    assert.match(whyKeepSession(byId['gz-bad'], NOW), /history could not be read/, 'corrupt compressed history fails closed');
+    assert.equal(whyKeepSession(byId['no-dir'], NOW), null, 'absent session-state/<id> dir falls back to updated_at');
+    assert.match(whyKeepSession(byId['empty-dir'], NOW), /history could not be read/, 'existing session-state/<id> dir missing events file still fails closed');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+

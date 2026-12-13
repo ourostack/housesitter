@@ -109,6 +109,9 @@ export const DP = {
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
   buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
+  pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
+  safeUserTempQuiet: 24 * 3600000, // in safe mode with pruneUserTemp, $TMPDIR scratch waits a full day untouched
+  scratchBudget: 3 * 60000, // the scratch stage ends after this; the rest wait for the next pass
   passDeadline: 20 * 60000, // a pass records what it finished and ends after this, so launchd can start the next one
   breakdownBudget: 15 * 60000, // the breakdown's du walk stops after this; the roots it didn't reach are named, not counted as empty
   hangAfter: 60 * 60000, // a pass still running after this is stuck on a call that never returns: hangGuard records it and ends the process
@@ -117,7 +120,7 @@ export const DP = {
 const GIB = 1073741824;
 export const gib = (b) => `${(b / GIB).toFixed(1)} GiB`;
 
-// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, hygiene }.
+// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, hygiene }.
 export function diskPruneSettings(cfg = {}) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   const pos = (v) => (Number(v) > 0 ? Number(v) : null);
@@ -129,6 +132,7 @@ export function diskPruneSettings(cfg = {}) {
     ...(c.safe_mode ? { safeMode: true } : {}),
     ...(unlistedHours != null ? { unlistedSessionQuiet: unlistedHours * 3600000 } : {}),
     ...(c.prune_worktree_pools ? { pruneWorktreePools: true } : {}),
+    ...(c.prune_user_temp ? { pruneUserTemp: true } : {}),
     hygiene: hygieneSettings(c.hygiene),
   };
 }
@@ -138,8 +142,10 @@ export const COSTLY_CACHES = ['Library/Caches/ms-playwright'];
 export const floorOf = (t, size) => t.floor ?? (size ? Math.round(size * t.floorPct) : t.floorFallback);
 export const marginOf = (t, size) => t.margin ?? (size ? Math.round(size * t.marginPct) : t.marginFallback);
 
-// Ignored entries a build puts back (any depth): never counted as unsaved work.
-const REBUILDABLE = /(^|\/)(node_modules|target|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.parcel-cache|\.gradle|\.venv|venv|__pycache__|\.pytest_cache|\.mypy_cache|\.tox|\.cache|\.DS_Store|[^/]*\.pyc)$/;
+// Ignored entries a build or OS puts back (any depth): never counted as unsaved work.
+const REBUILDABLE = /(^|\/)(node_modules|target|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.parcel-cache|\.gradle|\.venv|venv|__pycache__|\.pytest_cache|\.mypy_cache|\.tox|\.cache|\.nyc_output|\.vitest|\.DS_Store|\.metadata_never_index|[^/]*\.pyc|[^/]*\.tsbuildinfo)$/;
+// Entries in the per-user temp folder ($TMPDIR) owned by macOS, system/SSO extensions or language runtimes: never pruned as agent scratch in safe mode.
+export const USER_TEMP_SKIP = /^(com\.apple\.|org\.webkit\.|com\.github\.|com\.microsoft\.(?!edgemac\.)|TemporaryItems$|MediaCache$|AudioComponentRegistrar$|node-compile-cache$)|\.ssoextension$/;
 // Never reclaimed anywhere, in any mode.
 export const PROTECTED_PATH = /(^|\/)(AgentBundles|vault|vm-extra\.img)(\/|$)/i;
 // Never reclaimed in safe mode, wherever it is met (worktree copies included).
@@ -413,10 +419,18 @@ export async function pass(opts, deps, say = () => {}) {
 
     await timed('browser clones', async () => {
       const leaked = [];
+      let cloneOpen = null, cloneOpenAt = 0;
       for (const dir of deps.leakedClones?.() || []) {
         if (late()) break;
         if (now - (deps.mtimeOf?.(dir) ?? deps.changedAt(dir)) < t.leakedCloneQuiet) { keep('browser clones', 'changed within 1 h'); continue; }
-        if (isOpen(dir)) { keep('browser clones', 'a browser has it open'); continue; }
+        let open;
+        if (deps.cloneOpenSnapshot) {
+          if (!cloneOpen || Date.now() - cloneOpenAt > t.openSnapshotFresh) { cloneOpen = deps.cloneOpenSnapshot(); cloneOpenAt = Date.now(); }
+          open = cloneOpen(dir);
+        } else {
+          open = isOpen(dir);
+        }
+        if (open) { keep('browser clones', 'a browser has it open'); continue; }
         const n = deps.size(dir);
         if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove browser clone ${dir}: ${e.message}`); continue; } }
         leaked.push(dir); reclaimed.browserClones += n;
@@ -601,21 +615,34 @@ export async function pass(opts, deps, say = () => {}) {
 
   lap('caches');
   // Scratch is cheap to judge and often the biggest yield, so it goes before the slow per-worktree stages.
-  // Safe mode still takes /private/tmp scratch, but only after 6 h of quiet, with no process holding anything in it (a fresh
-  // lsof), and with every git checkout in it clean and pushed; the per-user temp folder is left alone.
-  if (t.safeMode) out('safe mode: loose work, session files, thinning, worktrees, clones and lane build output are left alone; /private/tmp scratch goes only when quiet for 6 h, closed and saved');
+  // Safe mode still takes /private/tmp scratch (6 h quiet), and when `pruneUserTemp` is enabled also per-user temp ($TMPDIR,
+  // 24 h quiet, excluding macOS/runtime system entries), each checked closed against a fresh open-file list and with every git
+  // checkout clean and pushed.
+  if (t.safeMode) out(`safe mode: loose work, session files, thinning, worktrees, clones and lane build output are left alone; /private/tmp${t.pruneUserTemp ? ' (6 h) and $TMPDIR (24 h)' : ''} scratch goes only when quiet${t.pruneUserTemp ? '' : ' for 6 h'}, closed and saved`);
   const scratchDirs = deps.scratch?.() || [];
   // One lsof per folder costs seconds on a loaded machine, so a pass used to run out of time a tenth of the way through
   // /private/tmp. With `openSnapshot`, the folders that pass the cheap checks are checked against one list of every open
   // file, taken again whenever it is more than `openSnapshotFresh` old, just before each removal.
   const batchOpen = t.safeMode && deps.openSnapshot;
   const closedCandidates = [];
-  for (const dir of t.safeMode ? scratchDirs.filter((d) => d.startsWith('/private/tmp/')) : scratchDirs) {
+  const scratchEnd = Date.now() + t.scratchBudget;
+  // When batching open-file checks, give candidate discovery half the budget so removal always gets the other half.
+  const scanEnd = batchOpen ? Date.now() + Math.floor(t.scratchBudget / 2) : scratchEnd;
+  const scratchList = t.safeMode
+    ? (t.pruneUserTemp
+      ? scratchDirs.filter((d) => !PROTECTED_PATH.test(d) && (d.startsWith('/private/tmp/') || !USER_TEMP_SKIP.test(path.basename(d))))
+      : scratchDirs.filter((d) => d.startsWith('/private/tmp/')))
+    : scratchDirs;
+  let scratchWaiting = 0;
+  for (let i = 0; i < scratchList.length; i++) {
+    const dir = scratchList[i];
     if (done()) break;
+    if (Date.now() > scanEnd) { scratchWaiting += scratchList.length - i; break; }
     if (deps.protectedBy?.(dir)) { keep('scratch', 'launchd or Housesitter runs from it'); continue; }
     if (t.safeMode) {
-      const quiet = deps.quietSince ? deps.quietSince(dir, t.safeScratchQuiet) : now - deps.changedAt(dir) >= t.safeScratchQuiet;
-      if (!quiet) { keep('scratch', 'changed within 6 h'); continue; }
+      const quietMs = dir.startsWith('/private/tmp/') ? t.safeScratchQuiet : t.safeUserTempQuiet;
+      const quiet = deps.quietSince ? deps.quietSince(dir, quietMs) : now - deps.changedAt(dir) >= quietMs;
+      if (!quiet) { keep('scratch', `changed within ${Math.round(quietMs / 3600000)} h`); continue; }
       const saved = deps.scratchSaved ? deps.scratchSaved(dir) : 'its git checkouts could not be checked';
       if (saved !== true) { keep('scratch', saved); continue; }
       if (batchOpen) { closedCandidates.push(dir); continue; }
@@ -628,18 +655,21 @@ export async function pass(opts, deps, say = () => {}) {
     const n = deps.size(dir);
     if (!n) continue;
     if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove scratch ${dir}: ${e.message}`); continue; } }
-    reclaimed.scratch += n; out(`removed scratch ${dir}: ${gib(n)}`);
+    reclaimed.scratch += n; out(`${opts.dry_run ? 'would remove' : 'removed'} scratch ${dir}: ${gib(n)}`);
   }
   let openNow = null, openAt = 0;
-  for (const dir of closedCandidates) {
+  for (let i = 0; i < closedCandidates.length; i++) {
+    const dir = closedCandidates[i];
     if (done()) break;
+    if (Date.now() > scratchEnd) { scratchWaiting += closedCandidates.length - i; break; }
     const n = deps.size(dir);
     if (!n) continue;
     if (!openNow || Date.now() - openAt > t.openSnapshotFresh) { openNow = deps.openSnapshot(); openAt = Date.now(); }
     if (openNow(dir)) { keep('scratch', 'a process has it open'); continue; }
     if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove scratch ${dir}: ${e.message}`); continue; } }
-    reclaimed.scratch += n; out(`removed scratch ${dir}: ${gib(n)}`);
+    reclaimed.scratch += n; out(`${opts.dry_run ? 'would remove' : 'removed'} scratch ${dir}: ${gib(n)}`);
   }
+  if (scratchWaiting) out(`scratch stage ended after ${Math.round(t.scratchBudget / 60000)} min; ${scratchWaiting} entry(ies) wait for the next pass`);
 
   lap('scratch');
   for (const dir of t.safeMode ? [] : deps.junk?.() || []) {
@@ -805,7 +835,25 @@ const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBu
 const nice = (cmd, args, o) => (fs.existsSync('/usr/sbin/taskpolicy')
   ? sh('/usr/sbin/taskpolicy', ['-b', '/usr/bin/nice', '-n', '10', cmd, ...args], o)
   : sh('/usr/bin/nice', ['-n', '10', cmd, ...args], o));
-const sizeOf = (p) => { const r = sh('/usr/bin/du', ['-sk', p], { timeout: 300000 }); return (Number(String(r.stdout).split(/\s+/)[0]) || 0) * 1024; };
+const sizeOf = (p) => {
+  const seen = new Set();
+  let total = 0;
+  const stack = [p];
+  while (stack.length) {
+    const cur = stack.pop();
+    let st; try { st = fs.lstatSync(cur); } catch { continue; }
+    if (st.nlink > 1 && !st.isDirectory()) {
+      const key = `${st.dev}:${st.ino}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    total += (st.blocks || 0) * 512;
+    if (!st.isDirectory()) continue;
+    let ents; try { ents = fs.readdirSync(cur); } catch { continue; }
+    for (const n of ents) stack.push(path.join(cur, n));
+  }
+  return total;
+};
 
 // Run folders of the lane pool: each holds one run's checkouts, and `<laneHome>/runs/<run>/copilot.pid` names its live process.
 // A pid file that is missing or names a dead process is a stopped run; one that cannot be read as a pid counts as live.
@@ -964,14 +1012,20 @@ export function realOpenFresh(p) {
   return !(r.status === 1 && !r.stdout.trim() && !String(r.stderr || '').trim());
 }
 // One lsof of every open file, as a test for "is anything under p open?". A failed or empty listing counts everything as open.
-export function realOpenSnapshot() {
+// With `ignoreHardLinks: true` (for Chromium code-sign clones, which hard-link the browser's main executable to /Applications),
+// an open regular file whose inode has nlink > 1 is ignored because removing one hard link leaves the running app's link intact,
+// while any clone-unique file (frameworks, helpers, plists, lockfiles, directories: nlink == 1) still keeps the clone.
+export function realOpenSnapshot({ ignoreHardLinks = false } = {}) {
   const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
   if (r.error || r.status === null || !r.stdout) return () => true;
   const names = r.stdout.split('\n').filter((l) => l.startsWith('n/')).map((l) => l.slice(1).replace(/ \(deleted\)$/, ''));
   if (!names.length) return () => true;
+  const isSharedHardLink = (p) => {
+    try { const st = fs.lstatSync(p); return st.isFile() && st.nlink > 1; } catch { return false; }
+  };
   return (p) => {
     const roots = new Set([p]); try { roots.add(fs.realpathSync(p)); } catch { /* gone */ }
-    return names.some((n) => [...roots].some((x) => n === x || n.startsWith(`${x}/`)));
+    return names.some((n) => [...roots].some((x) => n === x || n.startsWith(`${x}/`)) && !(ignoreHardLinks && isSharedHardLink(n)));
   };
 }
 export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
@@ -1192,14 +1246,34 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return out;
     },
     // Entries I own in /private/tmp and in the per-user temp folder (/private/var/folders/*/*/T): agents' scratch. Apple's
-    // own com.apple.* entries are not ours.
+    // own com.apple.* entries are not ours. /private/tmp comes first; $TMPDIR entries are ordered heaviest-looking and oldest
+    // first (using the lstat we already took) so large multi-entry folders reclaim before tiny dirs when a pass hits scratchBudget.
     scratch: () => {
       const me = process.getuid?.(), out = [];
-      const roots = ['/private/tmp'];
+      try {
+        for (const n of fs.readdirSync('/private/tmp')) {
+          if (/^com\.apple\./.test(n)) continue;
+          const p = path.join('/private/tmp', n);
+          let st; try { st = fs.lstatSync(p); } catch { continue; }
+          if (st.uid === me && !st.isSymbolicLink()) out.push(p);
+        }
+      } catch { /* none */ }
       const u = sh('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR']).stdout.trim();
-      if (u) roots.push(fs.realpathSync(u));
-      for (const root of roots) {
-        try { for (const n of fs.readdirSync(root)) { if (/^com\.apple\./.test(n)) continue; const p = path.join(root, n); const st = fs.lstatSync(p); if (st.uid === me && !st.isSymbolicLink()) out.push(p); } } catch { /* none */ }
+      if (u) {
+        const root = fs.realpathSync(u);
+        const userEntries = [];
+        try {
+          for (const n of fs.readdirSync(root)) {
+            if (/^com\.apple\./.test(n)) continue;
+            const p = path.join(root, n);
+            let st; try { st = fs.lstatSync(p); } catch { continue; }
+            if (st.uid !== me || st.isSymbolicLink()) continue;
+            const weight = st.isDirectory() ? Math.max(0, (st.nlink || 2) - 2) * 1048576 : (st.blocks || 0) * 512;
+            userEntries.push({ p, weight, mtime: st.mtimeMs });
+          }
+        } catch { /* none */ }
+        userEntries.sort((a, b) => b.weight - a.weight || a.mtime - b.mtime);
+        for (const e of userEntries) out.push(e.p);
       }
       return out;
     },
@@ -1445,6 +1519,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     openFresh,
     openSnapshot: realOpenSnapshot,
+    cloneOpenSnapshot: () => realOpenSnapshot({ ignoreHardLinks: true }),
     // Ids of the session folders a process has open now, from one lsof of the whole machine; null when lsof fails.
     openSessionIds: () => {
       const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 120000, maxBuffer: 256 * 1048576 });
@@ -1545,13 +1620,24 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const sessionSizes = Object.fromEntries(Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 50));
       return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
-    // True when nothing in d changed for `ms`: the entry's own mtime first (no process), then one find for a folder.
+    // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.
     quietSince: (d, ms) => {
+      const cutoff = Date.now() - ms;
       let st; try { st = fs.lstatSync(d); } catch { return false; }
-      if (Date.now() - Math.max(st.mtimeMs, gitActivity(d)) < ms) return false;
+      if (Math.max(st.mtimeMs, gitActivity(d)) >= cutoff) return false;
       if (!st.isDirectory()) return true;
-      const r = sh('/usr/bin/find', [d, '-mmin', `-${Math.ceil(ms / 60000)}`, '-print', '-quit'], { timeout: 300000 });
-      return !r.error && !r.stdout.trim();
+      const stack = [d];
+      while (stack.length) {
+        const cur = stack.pop();
+        let ents; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return false; }
+        for (const e of ents) {
+          const p = path.join(cur, e.name);
+          let est; try { est = fs.lstatSync(p); } catch { return false; }
+          if (est.mtimeMs >= cutoff) return false;
+          if (est.isDirectory()) stack.push(p);
+        }
+      }
+      return true;
     },
     // The folder's own modification time: a clone is created whole and never touched, so its age is its folder's.
     mtimeOf: (d) => { try { return fs.statSync(d).mtimeMs; } catch { return Date.now(); } },
@@ -1606,9 +1692,21 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // True when every git checkout inside a scratch folder is clean (nothing uncommitted, nothing untracked that is not ignored) and
     // pushed (HEAD on a remote; for a repository of its own, also every local branch, and no stash); otherwise why it is kept.
     scratchSaved: (d) => {
-      const r = sh('/usr/bin/find', [d, '-name', 'node_modules', '-prune', '-o', '-name', '.git', '-prune', '-print'], { timeout: 300000 });
-      if (r.error || r.status !== 0) return 'its git checkouts could not be listed';
-      for (const g of r.stdout.split('\n').filter(Boolean)) {
+      let rootSt; try { rootSt = fs.lstatSync(d); } catch { return 'its git checkouts could not be listed'; }
+      if (!rootSt.isDirectory()) return true;
+      const gits = [];
+      const stack = [d];
+      while (stack.length) {
+        const cur = stack.pop();
+        let ents; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return 'its git checkouts could not be listed'; }
+        for (const e of ents) {
+          if (e.name === 'node_modules') continue;
+          const p = path.join(cur, e.name);
+          if (e.name === '.git') { gits.push(p); continue; }
+          if (e.isDirectory() && !e.isSymbolicLink()) stack.push(p);
+        }
+      }
+      for (const g of gits) {
         const c = path.dirname(g);
         let own; try { own = fs.lstatSync(g).isDirectory(); } catch { return 'a git checkout in it could not be read'; }
         const st = git(c, ['status', '--porcelain']);
