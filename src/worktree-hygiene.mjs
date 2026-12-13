@@ -18,9 +18,36 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { readTail } from '@ouro.bot/shepherd';
 import { backgroundOf, openRequests } from './restart-guards.mjs';
+
+// Stream-decompresses a gzipped JSONL history, keeping only a rolling tail window so large histories stay bounded in memory.
+export async function readTailGz(file, bytes = 262144) {
+  return await new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0, dropped = false;
+    const src = fs.createReadStream(file);
+    const gz = zlib.createGunzip();
+    const fail = (err) => { src.destroy(); gz.destroy(); reject(err); };
+    src.on('error', fail);
+    gz.on('error', fail);
+    gz.on('data', (chunk) => {
+      chunks.push(chunk);
+      total += chunk.length;
+      while (chunks.length > 1 && total - chunks[0].length >= bytes) { total -= chunks.shift().length; dropped = true; }
+    });
+    gz.on('end', () => {
+      let buf = Buffer.concat(chunks, total);
+      const trimmed = dropped || buf.length > bytes;
+      if (trimmed) buf = buf.subarray(buf.length - bytes);
+      const lines = buf.toString('utf8').split('\n');
+      resolve(trimmed ? lines.slice(1) : lines);
+    });
+    src.pipe(gz);
+  });
+}
 
 const H = 3600000;
 export const PR_LIST_LIMIT = 1000;
@@ -155,7 +182,7 @@ export async function hygiene(t, deps, ctx) {
   const archived = new Set();
 
   // 1. Sessions.
-  const sessions = await deps.sessions(t);
+  const sessions = await deps.sessions(t, now);
   if (!sessions) keep('hygiene sessions', "the app's sessions could not be read");
   // Sessions get half the budget, so the worktrees and branches get the rest.
   const sessionsOver = () => over() || Date.now() - started > t.budgetMs / 2;
@@ -402,7 +429,7 @@ export function realHygieneDeps(x) {
     archive: (id) => archiveSession(id),
     log: (r) => removalLog(r),
     // The app's sessions with a checkout, unarchived, with what each rule needs. null when the database cannot be read.
-    sessions: async (t = HYGIENE) => {
+    sessions: async (t = HYGIENE, now = Date.now()) => {
       settings = t;
       const rows = await q(`SELECT s.id AS id, s.is_running AS running, s.execution_location AS loc, s.updated_at AS updated, k.workspace_type AS wtype, k.branch AS branch, k.created_pr_state AS pr, w.path AS dir
         FROM workspaces k JOIN sessions s ON s.id = k.session_id LEFT JOIN worktrees w ON w.id = k.worktree_id WHERE k.archived_at IS NULL AND s.archived_at IS NULL`);
@@ -420,22 +447,65 @@ export function realHygieneDeps(x) {
         UNION SELECT c.coordinating_creator_session_id FROM chat_parent_links c JOIN sessions s ON s.id = c.session_id WHERE s.archived_at IS NULL
         UNION SELECT c.parent_session_id FROM chat_parent_links c JOIN sessions s ON s.id = c.session_id WHERE s.archived_at IS NULL`, 'id');
       const drain = drains();
-      return rows.map((r) => {
-        const file = path.join(copilotHome, 'session-state', r.id, 'events.jsonl');
-        let hist = null;
-        const history = () => { if (hist) return hist; try { const mtime = fs.statSync(file).mtimeMs; const lines = readTail(file); hist = { mtime, open: openRequests(lines), background: backgroundOf(lines) }; } catch { hist = {}; } return hist; };
+      const out = [];
+      for (const r of rows) {
+        const sdir = path.join(copilotHome, 'session-state', r.id);
+        const file = path.join(sdir, 'events.jsonl');
+        const gzFile = `${file}.gz`;
         const local = !r.loc || r.loc === 'local';
         const s = {
           id: r.id, remote: !local, running: Boolean(r.running), automation: autos ? autos.has(r.id) : null, coordinates: coord ? coord.has(r.id) : null, drain: drain.has(r.id),
           dir: r.dir || null, exists: Boolean(r.dir && fs.existsSync(r.dir)), appPr: String(r.pr || '').toLowerCase() || null,
+        };
+        let hist = null;
+        // Preload compressed history only for local idle checkout candidates so chats, active sessions and huge branches stay cheap.
+        if (!s.remote && !s.running && s.automation === false && s.coordinates === false && !s.drain && s.dir && s.exists && s.appPr !== 'open') {
+          let hasPlain = false;
+          try { fs.statSync(file); hasPlain = true; } catch { /* check gz */ }
+          if (!hasPlain) {
+            let gzStat = null;
+            try { gzStat = fs.statSync(gzFile); } catch { /* none */ }
+            if (gzStat) {
+              const updatedMs = Date.parse(r.updated) || 0;
+              if (now - Math.max(gzStat.mtimeMs, updatedMs) < t.sessionIdleMs) {
+                hist = { mtime: gzStat.mtimeMs, open: {}, background: [] };
+              } else {
+                try {
+                  const lines = await readTailGz(gzFile);
+                  hist = { mtime: gzStat.mtimeMs, open: openRequests(lines), background: backgroundOf(lines) };
+                } catch { hist = {}; }
+              }
+            }
+          }
+        }
+        const history = () => {
+          if (hist) return hist;
+          try {
+            const mtime = fs.statSync(file).mtimeMs;
+            const lines = readTail(file);
+            hist = { mtime, open: openRequests(lines), background: backgroundOf(lines) };
+            return hist;
+          } catch (e) {
+            if (e?.code !== 'ENOENT') { hist = {}; return hist; }
+          }
+          // When the session-state folder is absent (ENOENT), no local history holds pending prompts or tool calls; fall back to updated_at.
+          try {
+            fs.statSync(sdir);
+            hist = {};
+          } catch (e) {
+            const updatedMs = Date.parse(r.updated) || 0;
+            hist = e?.code === 'ENOENT' && updatedMs > 0 ? { mtime: updatedMs, open: {}, background: [] } : {};
+          }
+          return hist;
         };
         // Read lazily: the cheap rules settle most sessions first.
         Object.defineProperty(s, 'idleAt', { enumerable: true, get: () => Math.max(history().mtime || 0, ...(history().mtime ? [Date.parse(r.updated) || 0] : [])) });
         for (const k of ['waits', 'tools']) Object.defineProperty(s, k, { enumerable: true, get: () => history().open?.[k] || [] });
         Object.defineProperty(s, 'background', { enumerable: true, get: () => history().background || [] });
         s.tips = () => sessionTips(r);
-        return s;
-      });
+        out.push(s);
+      }
+      return out;
     },
   };
   return api;

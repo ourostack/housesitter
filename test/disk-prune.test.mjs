@@ -7,7 +7,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
-import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -1711,3 +1711,95 @@ test('breakdown budget: roots the walk did not reach are named unmeasured, not c
   assert.ok(full.roots.code > 0);
   assert.equal(full.unmeasured, undefined);
 });
+
+test('keepIgnored ignores OS and build markers (.metadata_never_index, *.tsbuildinfo, .nyc_output, .vitest) while keeping unsaved files', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-ign-markers-'));
+  const sh = (...a) => execFileSync('/usr/bin/git', a, { cwd: root, stdio: 'pipe' });
+  try {
+    sh('init', '-q');
+    fs.writeFileSync(path.join(root, '.gitignore'), '.metadata_never_index\n*.tsbuildinfo\n.nyc_output/\n.vitest/\n.env\nnotes.txt\n');
+    sh('add', '.');
+    sh('-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'init');
+    fs.writeFileSync(path.join(root, '.metadata_never_index'), '');
+    fs.mkdirSync(path.join(root, 'site', 'web'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'site', 'web', 'tsconfig.app.tsbuildinfo'), '{}');
+    fs.mkdirSync(path.join(root, '.nyc_output')); fs.writeFileSync(path.join(root, '.nyc_output', 'x.json'), '{}');
+    fs.mkdirSync(path.join(root, '.vitest')); fs.writeFileSync(path.join(root, '.vitest', 'cache'), '1');
+    const deps = realDiskDeps({ home: root, keepIgnored: true });
+    assert.equal(deps.dirty(root), false, 'rebuildable OS/build markers do not count as unsaved work');
+    fs.writeFileSync(path.join(root, 'notes.txt'), 'keep me');
+    assert.equal(deps.dirty(root), true, 'other ignored files still count as unsaved work');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('realOpenSnapshot({ ignoreHardLinks: true }): ignores shared hard-linked binaries while keeping unique open files', { skip: !fs.existsSync('/usr/sbin/lsof') && 'needs /usr/sbin/lsof' }, async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-hl-')));
+  const app = path.join(root, 'app'), cloneHl = path.join(root, 'clone-hl'), cloneUnique = path.join(root, 'clone-unique');
+  fs.mkdirSync(app); fs.mkdirSync(cloneHl); fs.mkdirSync(cloneUnique);
+  const origBin = path.join(app, 'browser');
+  const linkBin = path.join(cloneHl, 'browser');
+  const uniqFile = path.join(cloneUnique, 'framework');
+  fs.writeFileSync(linkBin, 'bin');
+  fs.linkSync(linkBin, origBin);
+  fs.writeFileSync(uniqFile, 'fw');
+  const child = spawn(process.execPath, ['-e', 'const fs=require("fs"); const fds=[fs.openSync(process.argv[1],"r"), fs.openSync(process.argv[2],"r")]; console.log("READY"); setTimeout(()=>{ for (const fd of fds) fs.closeSync(fd); }, 30000);', linkBin, uniqFile], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error('child timeout')), 5000);
+      child.stdout.once('data', () => { clearTimeout(t); res(); });
+    });
+    const strict = realOpenSnapshot();
+    const clones = realOpenSnapshot({ ignoreHardLinks: true });
+    assert.equal(strict(cloneHl) || strict(app), true, 'strict snapshot sees the open hard-linked inode under one of its links');
+    assert.equal(clones(cloneHl), false, 'ignoreHardLinks skips nlink > 1 shared binary');
+    assert.equal(clones(app), false, 'ignoreHardLinks skips every nlink > 1 link of that shared binary');
+    assert.equal(clones(cloneUnique), true, 'ignoreHardLinks still keeps clone with nlink == 1 open file');
+  } finally { child.kill(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('browser clones with cloneOpenSnapshot: uses batched snapshot refreshed when stale instead of per-folder openFresh', async () => {
+  const leaked = ['/X/e.code_sign_clone/code_sign_clone.a', '/X/e.code_sign_clone/code_sign_clone.open', '/X/e.code_sign_clone/code_sign_clone.b', '/X/e.code_sign_clone/code_sign_clone.c', '/X/e.code_sign_clone/code_sign_clone.new'];
+  const f = fake({ freeGib: 900, leaked, cloneAge: { [leaked[4]]: 600000 } });
+  f.d.openFresh = () => { throw new Error('must not call per-folder openFresh when cloneOpenSnapshot is present'); };
+  let snaps = 0, clock = 0;
+  const realNow = Date.now;
+  f.d.size = () => { clock += 6000; return GIB; };
+  f.d.cloneOpenSnapshot = () => { snaps++; return (x) => x === leaked[1]; };
+  Date.now = () => realNow() + clock;
+  try {
+    const r = await pass({ t: { safeMode: true } }, f.d);
+    assert.deepEqual(f.log.cache, [leaked[0], leaked[2], leaked[3]]);
+    assert.deepEqual(r.keeps['browser clones'], { 'a browser has it open': 1, 'changed within 1 h': 1 });
+    assert.equal(snaps, 2, 'snapshot refreshed once past openSnapshotFresh');
+  } finally { Date.now = realNow; }
+});
+
+test('safe mode with pruneUserTemp: reclaims quiet (24 h), closed, saved $TMPDIR scratch while keeping system, protected, recent and unsaved entries; respects scratchBudget', async () => {
+  assert.equal(diskPruneSettings({ prune_user_temp: true }).pruneUserTemp, true);
+  assert.equal(diskPruneSettings({}).pruneUserTemp, undefined);
+  assert.ok(USER_TEMP_SKIP.test('TemporaryItems') && USER_TEMP_SKIP.test('MediaCache') && USER_TEMP_SKIP.test('node-compile-cache') && USER_TEMP_SKIP.test('com.microsoft.CompanyPortalMac.ssoextension') && USER_TEMP_SKIP.test('com.github.githubapp') && USER_TEMP_SKIP.test('org.webkit.WebKit') && !USER_TEMP_SKIP.test('brand-Bfx0aO') && !USER_TEMP_SKIP.test('com.microsoft.edgemac.R64vwQ'));
+  const T = (n) => `/private/var/folders/x/y/T/${n}`;
+  const scratchList = ['/private/tmp/old', T('brand-old'), T('brand-12h'), T('TemporaryItems'), T('MediaCache'), T('node-compile-cache'), T('AgentBundles'), T('open-dir'), T('unsaved-git')];
+  const f = fake({ scratchList, cloneAge: { '/private/tmp/old': 7 * 3600000, [T('brand-old')]: 26 * 3600000, [T('brand-12h')]: 12 * 3600000 } });
+  f.d.scratchSaved = (x) => (x === T('unsaved-git') ? 'a git checkout in it has commits that are not on a remote' : true);
+  f.d.openSnapshot = () => (x) => x === T('open-dir');
+  const r = await pass({ force: true, t: { safeMode: true, pruneUserTemp: true } }, f.d);
+  assert.deepEqual(f.log.cache, ['/private/tmp/old', T('brand-old')]);
+  assert.deepEqual(r.keeps.scratch, { 'changed within 24 h': 1, 'a git checkout in it has commits that are not on a remote': 1, 'a process has it open': 1 });
+
+  // scratchBudget bounds the stage cleanly.
+  const b = fake({ scratchList: [T('brand-1'), T('brand-2')], cloneAge: { [T('brand-1')]: 30 * 3600000, [T('brand-2')]: 30 * 3600000 } });
+  b.d.scratchSaved = () => true;
+  b.d.openSnapshot = () => () => false;
+  await pass({ force: true, t: { safeMode: true, pruneUserTemp: true, scratchBudget: -1 } }, b.d);
+  assert.deepEqual(b.log.cache, [], 'spent scratchBudget stops before removing');
+
+  // scratchSaved handles regular files directly (e.g. copilot-tool-output-*.txt).
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-file-ss-'));
+  try {
+    const plainFile = path.join(root, 'copilot-tool-output.txt');
+    fs.writeFileSync(plainFile, 'hello');
+    assert.equal(realDiskDeps({ home: root }).scratchSaved(plainFile), true);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
