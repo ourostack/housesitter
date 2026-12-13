@@ -5,8 +5,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const PEER_OPS = ['root-key', 'seal-secret'];
+export const PEER_OPS = ['root-key', 'seal-secret', 'signin'];
 export const DEFAULT_STANDING_OPS = PEER_OPS;
+
+export function parseOps(raw) {
+  if (raw === undefined || raw === null) return [...DEFAULT_STANDING_OPS];
+  const parts = (Array.isArray(raw) ? raw : String(raw).split(',')).map((s) => String(s).trim());
+  const ops = [...new Set(parts)];
+  if (!ops.length || ops.some((o) => !PEER_OPS.includes(o))) {
+    throw Object.assign(new Error(`peer authorize: --ops is a comma-separated list of ${PEER_OPS.join(', ')}`), { code: 'input-invalid' });
+  }
+  return ops;
+}
+
+export const formatOps = (ops) => (ops.length <= 2 ? ops.join(' and ') : `${ops.slice(0, -1).join(', ')} and ${ops.at(-1)}`);
 
 export function canonical(msg) {
   for (const k of ['id', 'at', 'from', 'to', 'op', 're']) if (String(msg[k] ?? '').includes('\n')) throw new Error(`a newline in ${k}`);

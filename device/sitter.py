@@ -1500,7 +1500,7 @@ def has_secret(name):
 # authorization in peer-trust.json. A message signed by such a key, asking for an op the owner authorized, is the
 # owner's own ask: no one has to confirm it at a console. The signature is HMAC-SHA256 over peer_canonical(), the same
 # bytes src/peer-sign.mjs signs (spec/peer-sign-cases.json holds the vectors both read).
-PEER_OPS = ("root-key", "seal-secret")
+PEER_OPS = ("root-key", "seal-secret", "signin")
 PEER_MAX_AGE_SEC = 24 * 3600
 
 

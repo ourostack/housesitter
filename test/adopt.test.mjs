@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadKey, signMac } from '../src/peer-sign.mjs';
+import { DEFAULT_STANDING_OPS, loadKey, signMac } from '../src/peer-sign.mjs';
 import { adopt, defaultRefs, fakeDeps, newPassword, parseIfconfig } from '../src/adopt.mjs';
 
 const run = async (opts = {}, extra = {}, flags = { notify: 'ntfy' }) => {
@@ -179,17 +179,22 @@ test('--email without a token says how to get one; two addresses or a webhook ar
 test('adopt seals this Mac\'s peer key on the KVM with your standing authorization beside it, and the key never rides in argv', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-peerkey-'));
   const configFile = path.join(dir, 'config.json');
-  fs.writeFileSync(configFile, JSON.stringify({ peer: { standing_auth: { by: 'Ari', on: '2026-11-20', ops: ['root-key', 'seal-secret'], quote: 'kvm has standing auth' } } }));
+  fs.writeFileSync(configFile, JSON.stringify({ peer: { standing_auth: { by: 'Owner', on: '2026-11-20', ops: DEFAULT_STANDING_OPS, quote: 'kvm has standing auth' } } }));
   const f = fakeDeps({ apiClosed: false });
   const x = { name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, user_names: ['Ada'] }, refs: defaultRefs('studio'), address: null, dryRun: false, outbox: false, say: () => {}, deps: f.deps, notify: 'ntfy', configFile };
   const results = await adopt(x);
   const r = results.find((e) => e.id === 'peer-key');
   assert.ok(r?.ok, JSON.stringify(r));
-  assert.match(r.detail, /root-key and seal-secret are authorized|root-key and seal-secret/);
+  assert.match(r.detail, /root-key, seal-secret and signin are authorized/);
   const k = loadKey(dir);
   assert.equal(fs.statSync(path.join(dir, 'peer-key.json')).mode & 0o777, 0o600);
   for (const c of f.s.ssh) assert.ok(!c.includes(k.key), 'the key is on stdin, never in a command line');
   assert.ok(f.s.ssh.some((c) => c.endsWith('sitter.py peer-trust add')));
+  // Older two-op standing authorizations continue to format and push cleanly.
+  fs.writeFileSync(configFile, JSON.stringify({ peer: { standing_auth: { by: 'Owner', on: '2026-11-20', ops: ['root-key', 'seal-secret'], quote: 'legacy auth' } } }));
+  const legacy = (await adopt(x)).find((e) => e.id === 'peer-key');
+  assert.ok(legacy?.ok, JSON.stringify(legacy));
+  assert.match(legacy.detail, /root-key and seal-secret are authorized/);
 });
 
 test('peer signatures match the shared vectors', async () => {

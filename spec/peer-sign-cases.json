@@ -25,6 +25,18 @@
         "text": "install this key:\necdsa-sha2-nistp256 AAAA... ari@laptop"
       },
       "mac": "d10f7f69cd68b1542e9b0e5fe4f0a99e7c1d9e36328ffe3d8f2958118ebaf13b"
+    },
+    {
+      "name": "an unattended sign-in ask with multi-line details",
+      "msg": {
+        "id": "e5f6a7b8",
+        "at": "2026-11-20T17:02:00Z",
+        "from": "shepherd@host",
+        "to": "housesitter",
+        "op": "signin",
+        "text": "what: Microsoft single sign-on in browser\nwhy: unattended calendar job paused after silent SSO expired\nresume: shepherd signin done 7a1c2b3d && job-resume"
+      },
+      "mac": "bb6ae90b47bed5f93c2a05e1f146533e90db39154f537609b9800a071b7f1b9c"
     }
   ]
 }

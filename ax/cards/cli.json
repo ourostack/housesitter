@@ -206,16 +206,16 @@
       "when": "To ask Housesitter, the agent on the KVM, something or tell it something, through the secret gist, at once.",
       "errors": [
         { "code": "needs-why", "means": "peer send puts a message where Housesitter on the KVM reads it, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would do." },
-        { "code": "input-invalid", "means": "The message was empty, --op isn't root-key or seal-secret, or --op was given with no signing key on this Mac.", "fix": "Give the message text; pick one of the two ops; run housesitter adopt (or peer authorize) to make the key." },
+        { "code": "input-invalid", "means": "The message was empty, --op isn't root-key, seal-secret or signin, or --op was given with no signing key on this Mac.", "fix": "Give the message text; pick root-key, seal-secret or signin; run housesitter adopt (or peer authorize) to make the key." },
         { "code": "action-failed", "means": "GitHub refused or didn't answer when sending the message (gh not signed in, no token that may write gists, or the gist is gone); the message carries its answer.", "fix": "Check gh auth status, then run it again; queued messages stay on disk." }
       ]
     },
     {
       "id": "cli:peer authorize", "group": "peer-link", "effect": "write",
-      "when": "Once per controller Mac, to record the owner's standing word that signed peer requests may install a root key and expect a sealed secret, and put the Mac's key on the KVM.",
+      "when": "Once per controller Mac, to grant Housesitter standing approval for signed root-key, seal-secret and signin requests and seal the Mac's key on the KVM.",
       "errors": [
         { "code": "needs-why", "means": "peer authorize records standing authorization the KVM will act on, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would do." },
-        { "code": "input-invalid", "means": "No Mac was named, or the config has no Mac by that name; the message lists the known ones.", "fix": "Name one of the Macs in the config." },
+        { "code": "input-invalid", "means": "No Mac was named, the config has no Mac by that name, or --ops listed an unknown op.", "fix": "Name a Mac in the config, and pick --ops from root-key, seal-secret, signin or leave --ops out for all." },
         { "code": "action-failed", "means": "The authorization is recorded in the config, but the KVM didn't take the signing key over SSH; the message carries its answer.", "fix": "Check the KVM is reachable with housesitter doctor <mac>, then run peer authorize again." }
       ]
     },

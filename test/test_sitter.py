@@ -252,7 +252,7 @@ class PeerTrust(unittest.TestCase):
         self.dir = scratch()
         W.HOME = self.dir
         self.now = 1795194000  # 2026-11-20T17:00:00Z
-        self.auth = {"by": "Ari", "on": "2026-11-20", "ops": ["root-key", "seal-secret"], "quote": "kvm has standing auth"}
+        self.auth = {"by": "Owner", "on": "2026-11-20", "ops": ["root-key", "seal-secret", "signin"], "quote": "kvm has standing auth"}
         self._dk = W.device_key
         W.device_key = lambda *a, **k: (b"k" * 32, "given")
         self.addCleanup(setattr, W, "device_key", self._dk)
@@ -271,10 +271,31 @@ class PeerTrust(unittest.TestCase):
         W.peer_trust_add("mac-mini", PEER_CASES["key"], "mini", self.auth)
         m = self.signed({"id": "a1", "at": "2026-11-20T17:00:00Z", "from": "copilot-0e4b7d7c@mini", "to": "housesitter", "op": "root-key", "text": "ecdsa-sha2-nistp256 AAAA"})
         r = W.peer_verify(m, self.now)
-        self.assertEqual((r["verified"], r["authorized"], r["kid"], r["by"], r["op"]), (True, True, "mac-mini", "Ari", "root-key"))
+        self.assertEqual((r["verified"], r["authorized"], r["kid"], r["by"], r["op"]), (True, True, "mac-mini", "Owner", "root-key"))
+        signin = self.signed({"id": "s1", "at": "2026-11-20T17:00:00Z", "from": "shepherd@host", "to": "housesitter", "op": "signin", "text": "what: SSO\nwhy: job paused\nresume: job-resume"})
+        sr = W.peer_verify(signin, self.now)
+        self.assertEqual((sr["verified"], sr["authorized"], sr["kid"], sr["by"], sr["op"]), (True, True, "mac-mini", "Owner", "signin"))
         self.assertEqual(os.stat(os.path.join(self.dir, "peer-trust.json")).st_mode & 0o777, 0o600)
         with open(os.path.join(self.dir, "peer-trust.json")) as f:
             self.assertNotIn(PEER_CASES["key"], f.read())
+
+    def test_signin_fails_closed_when_standing_auth_omits_it_or_sig_is_invalid(self):
+        legacy_auth = {"by": "Owner", "on": "2026-11-20", "ops": ["root-key", "seal-secret"], "quote": "legacy two-op auth"}
+        W.peer_trust_add("mac-mini", PEER_CASES["key"], "mini", legacy_auth)
+        base = {"id": "s2", "at": "2026-11-20T17:00:00Z", "from": "shepherd@host", "to": "housesitter", "op": "signin", "text": "what: SSO\nwhy: paused\nresume: unpause"}
+        r = W.peer_verify(self.signed(base), self.now)
+        self.assertEqual((r["verified"], r["authorized"], r["op"], r["reason"]), (True, False, "signin", "the owner has not authorized signin"))
+        W.peer_trust_add("mac-mini", PEER_CASES["key"], "mini", {"by": "Owner", "on": "2026-11-20", "ops": ["signin"], "quote": "signin only"})
+        ok = W.peer_verify(self.signed(base), self.now)
+        self.assertEqual((ok["verified"], ok["authorized"], ok["op"], ok["by"]), (True, True, "signin", "Owner"))
+        self.assertEqual(W.peer_verify(base, self.now)["reason"], "unsigned")
+        tampered = self.signed(base)
+        tampered["text"] = "what: other"
+        self.assertEqual(W.peer_verify(tampered, self.now)["reason"], "bad signature")
+        unknown = self.signed(base)
+        unknown["sig"]["kid"] = "mac-other"
+        self.assertEqual(W.peer_verify(unknown, self.now)["reason"], "unknown key")
+        self.assertEqual(W.peer_verify(self.signed(base), self.now + 2 * 86400)["reason"], "stale")
 
     def test_everything_else_is_not_authorized(self):
         base = {"id": "a1", "at": "2026-11-20T17:00:00Z", "from": "x@mini", "to": "housesitter", "op": "root-key", "text": "install"}
