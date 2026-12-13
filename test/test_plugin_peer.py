@@ -181,6 +181,56 @@ class PeerTest(PluginCase):
         with self.assertRaises(RuntimeError):
             peer.inbox()
 
+    def test_inbox_verifies_signed_signin_op_through_real_sitter(self):
+        import hashlib
+        import hmac
+        sitter_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "device"))
+        wrapper = os.path.join(self.dir, "sitter_wrapper.py")
+        with open(wrapper, "w") as f:
+            f.write(
+                "import sys\n"
+                "sys.path.insert(0, %r)\n"
+                "import sitter\n"
+                "sitter.device_key = lambda *a, **k: (b'k' * 32, 'given')\n"
+                "sys.exit(sitter.main(sys.argv[1:]))\n" % sitter_dir
+            )
+        key_hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        os.environ["HOUSESITTER_HOME"] = os.path.join(self.dir, "sitter-home")
+        os.environ["HOUSESITTER_SITTER_CMD"] = "%s %s" % (sys.executable, wrapper)
+        add_payload = json.dumps({
+            "kid": "mac-host",
+            "key": key_hex,
+            "mac": "host",
+            "standing_auth": {"by": "Owner", "on": "2026-11-20", "ops": ["root-key", "seal-secret", "signin"], "quote": "standing auth"},
+        })
+        added = subprocess.run([sys.executable, wrapper, "peer-trust", "add"], input=add_payload, text=True, capture_output=True, env=os.environ)
+        self.assertEqual(added.returncode, 0, added.stderr)
+        now_iso = peer.iso(time.time())
+        msg = {"v": 1, "id": "ab12cd34", "at": now_iso, "from": "shepherd@host", "to": "housesitter", "op": "signin", "text": "what: SSO\nwhy: job paused\nresume: job-resume"}
+        canon = "\n".join(["housesitter-peer-v1", msg["id"], msg["at"], msg["from"], msg["to"], msg["op"], "", msg["text"]])
+        msg["sig"] = {"kid": "mac-host", "mac": hmac.new(bytes.fromhex(key_hex), canon.encode("utf-8"), hashlib.sha256).hexdigest()}
+        self.put_message(IN, "%s-ab12cd34.json" % peer.stamp(time.time()), msg)
+        got = peer.inbox()
+        self.assertEqual(len(got["messages"]), 1)
+        t = got["messages"][0]["trust"]
+        self.assertEqual((t["verified"], t["authorized"], t["op"], t["by"]), (True, True, "signin", "Owner"))
+        # Fail closed when standing_auth omits signin.
+        legacy_payload = json.dumps({
+            "kid": "mac-host",
+            "key": key_hex,
+            "mac": "host",
+            "standing_auth": {"by": "Owner", "on": "2026-11-20", "ops": ["root-key", "seal-secret"], "quote": "legacy"},
+        })
+        updated = subprocess.run([sys.executable, wrapper, "peer-trust", "add"], input=legacy_payload, text=True, capture_output=True, env=os.environ)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        msg2 = dict(msg, id="ef56ab78")
+        canon2 = "\n".join(["housesitter-peer-v1", msg2["id"], msg2["at"], msg2["from"], msg2["to"], msg2["op"], "", msg2["text"]])
+        msg2["sig"] = {"kid": "mac-host", "mac": hmac.new(bytes.fromhex(key_hex), canon2.encode("utf-8"), hashlib.sha256).hexdigest()}
+        self.put_message(IN, "%s-ef56ab78.json" % peer.stamp(time.time() + 1), msg2)
+        got2 = peer.inbox()
+        t2 = got2["messages"][0]["trust"]
+        self.assertEqual((t2["verified"], t2["authorized"], t2["op"], t2["reason"]), (True, False, "signin", "the owner has not authorized signin"))
+
     def test_cli(self):
         run = lambda *a: subprocess.run([sys.executable, os.path.join(PLUGIN, "peer.py")] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=os.environ)
         s = run("send", "hello", "there", "--re", "r1")

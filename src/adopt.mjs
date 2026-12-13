@@ -356,7 +356,7 @@ export function steps() {
         if (x.dryRun) return { ok: true, detail: 'would seal a signing key for this Mac on the sitter, with your standing authorization (peer.standing_auth) beside it' };
         const r = await pushPeerTrust(x);
         if (!r.ok) return r;
-        return { ok: true, detail: r.ops.length ? `key ${r.kid} sealed; signed requests for ${r.ops.join(' and ')} are authorized by your standing word, no console confirmation` : `key ${r.kid} sealed; no standing authorization recorded yet (housesitter peer authorize), so privileged asks still wait for you` };
+        return { ok: true, detail: r.ops.length ? `key ${r.kid} sealed; signed requests for ${PS.formatOps(r.ops)} are authorized by your standing word, no console confirmation` : `key ${r.kid} sealed; no standing authorization recorded yet (housesitter peer authorize), so privileged asks still wait for you` };
       },
     },
     {

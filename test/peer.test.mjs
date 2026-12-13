@@ -320,19 +320,41 @@ test('peer send signs as who sent it: --as, a Copilot session, else Ouroboros', 
   await gh.close();
 });
 
-test('housesitter peer send signs when a key exists, and refuses an unknown --op', async () => {
+test('housesitter peer send signs when a key exists, accepts signin, and refuses an unknown or empty --op', async () => {
   const { gists, gh, dir, env } = await setup();
-  const { ensureKey, signMac } = await import('../src/peer-sign.mjs');
+  const { ensureKey, signMac, parseOps, formatOps, DEFAULT_STANDING_OPS } = await import('../src/peer-sign.mjs');
   const e = { ...env, HOUSESITTER_CONFIG: path.join(dir, 'config.json') };
-  const nokey = await cli(['peer', 'send', 'x', '--op', 'root-key', '--why', 'the person asked'], e);
+  const nokey = await cli(['peer', 'send', 'x', '--op', 'signin', '--why', 'the person asked'], e);
   assert.notEqual(nokey.status, 0, '--op without a key is refused');
-  const k = ensureKey(dir, 'mac-mini');
+  const k = ensureKey(dir, 'mac-host');
   const r = JSON.parse((await cli(['peer', 'send', 'install this key', '--op', 'root-key', '--json', '--now', '--why', 'the person asked'], e)).stdout);
   const m = JSON.parse(gists[O_TO_H][r.file]);
   assert.equal(m.op, 'root-key');
-  assert.deepEqual(m.sig, { kid: 'mac-mini', mac: signMac(k.key, m) });
+  assert.deepEqual(m.sig, { kid: 'mac-host', mac: signMac(k.key, m) });
+  const signinText = 'what: SSO in browser\nwhy: unattended job paused\nresume: shepherd signin done 11223344';
+  const sr = JSON.parse((await cli(['peer', 'send', signinText, '--op', 'signin', '--json', '--now', '--why', 'the person asked'], e)).stdout);
+  const sm = JSON.parse(gists[O_TO_H][sr.file]);
+  assert.equal(sm.op, 'signin');
+  assert.equal(sm.text, signinText);
+  assert.deepEqual(sm.sig, { kid: 'mac-host', mac: signMac(k.key, sm) });
   const bad = await cli(['peer', 'send', 'x', '--op', 'format-disk', '--why', 'the person asked'], e);
-  assert.notEqual(bad.status, 0);
+  assert.equal(bad.status, 2);
+  const emptyOp = await cli(['peer', 'send', 'x', '--op', '', '--why', 'the person asked'], e);
+  assert.equal(emptyOp.status, 2);
+  assert.deepEqual(parseOps(undefined), ['root-key', 'seal-secret', 'signin']);
+  assert.deepEqual(DEFAULT_STANDING_OPS, ['root-key', 'seal-secret', 'signin']);
+  assert.deepEqual(parseOps('signin'), ['signin']);
+  assert.deepEqual(parseOps('root-key, signin, root-key'), ['root-key', 'signin']);
+  assert.equal(formatOps(['signin']), 'signin');
+  assert.equal(formatOps(['root-key', 'seal-secret']), 'root-key and seal-secret');
+  assert.equal(formatOps(['root-key', 'seal-secret', 'signin']), 'root-key, seal-secret and signin');
+  for (const invalid of ['', ',', 'signin,', 'format-disk', 'root-key,format-disk']) {
+    assert.throws(() => parseOps(invalid), (err) => err.code === 'input-invalid', `rejects ${JSON.stringify(invalid)}`);
+  }
+  const badAuth = await cli(['peer', 'authorize', 'studio', '--ops', 'format-disk', '--why', 'the person asked'], e);
+  assert.equal(badAuth.status, 2);
+  assert.match(badAuth.stderr, /--ops/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).peer, undefined, 'invalid --ops leaves config untouched');
   await gh.close();
 });
 

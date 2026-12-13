@@ -830,21 +830,22 @@ async function peerCmd() {
     // Your standing word, in the config; the KVM reads it from peer-trust.json, put there over root SSH like any secret.
     const cfg = loadConfig();
     const macName = rest[0];
-    need(macName, 'housesitter peer authorize <mac> [--by <you>] [--quote "<your words>"]');
+    need(macName, 'housesitter peer authorize <mac> [--by <you>] [--ops root-key,seal-secret,signin] [--quote "<your words>"]');
     const mac = macConfig(macName); // an unknown Mac refuses here, before anything is recorded or sent
-    const sa = { by: opt.by || 'Ari', on: new Date().toISOString().slice(0, 10), ops: PeerSign.PEER_OPS, quote: opt.quote || 'standing authorization for signed peer requests' };
+    const ops = PeerSign.parseOps(opt.ops);
+    const sa = { by: opt.by || 'Ari', on: new Date().toISOString().slice(0, 10), ops, quote: opt.quote || 'standing authorization for signed peer requests' };
     saveConfig({ ...cfg, peer: { ...(cfg.peer || {}), standing_auth: sa } });
     const x = { name: macName, mac, configFile: configPath(), deps: realDeps(macName, { secrets: secretStore(), saveMac: (fn) => updateMac(macName, fn) }) };
     const r = await pushPeerTrust(x);
     if (!r.ok) throw new Refusal('action-failed', `recorded in the config, but the KVM did not take it: ${r.detail}. Run housesitter peer authorize ${macName} again once the KVM is reachable`);
-    json ? emit({ ok: true, standing_auth: sa, ...r }) : say(`recorded: ${sa.by} authorizes signed requests for ${sa.ops.join(' and ')}; key ${r.kid} is on the KVM`);
+    json ? emit({ ok: true, standing_auth: sa, ...r }) : say(`recorded: ${sa.by} authorizes signed requests for ${PeerSign.formatOps(sa.ops)}; key ${r.kid} is on the KVM`);
     return 0;
   }
   const waiting = (r) => (r.rate_limited ? `GitHub asked us to wait; it goes out after ${r.retry_at}`
     : r.error ? `it goes out at the next flush (${r.error})` : 'it goes out at the next flush');
   if (name === 'send') {
     const text = rest.join(' ');
-    need(text, 'housesitter peer send <text> [--re <id>] [--as <sender>] [--op root-key|seal-secret] [--now]');
+    need(text, 'housesitter peer send <text> [--re <id>] [--as <sender>] [--op root-key|seal-secret|signin] [--now]');
     const r = await p.send(text, { re: opt.re, op: opt.op, to: opt.to || 'housesitter', now: !!opt.now });
     json ? emit(r) : say(r.status === 'sent'
       ? `sent ${r.id} to ${r.to}${r.pruned?.length ? ` (cleared ${r.pruned.length} over a day old)` : ''}`

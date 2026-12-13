@@ -18,7 +18,7 @@
 //       "tailscale": { "tag": "tag:kvm", "hostname": "kvm-studio", "authkey": "keychain:housesitter/tailnet-kvm" },
 //       "controllers": ["aris-mac-mini", "laptop"] } } }          // the Macs that each hold the KVM's admin password and a root key; doctor warns under two
 //
-//   "peer": { "user": "…", "standing_auth": { "by": "Ari", "on": "2026-11-20", "ops": ["root-key", "seal-secret"], "quote": "…" } }  // housesitter peer authorize
+//   "peer": { "user": "…", "standing_auth": { "by": "Ari", "on": "2026-11-20", "ops": ["root-key", "seal-secret", "signin"], "quote": "…" } }  // housesitter peer authorize
 //
 // Top level, beside "macs": "disk_prune": { "floor_gib": 310, "keep_unsaved": true, "safe_mode": true, "unlisted_session_quiet_hours": 48, "prune_worktree_pools": false }, this host's disk-prune floor and whether a worktree with
 // unsaved work (and "safe_mode": only regenerable caches, compressed histories and logs, and verified landed worktrees; ignored files such as .env or notes included) is kept instead of saved under ~/AgentBundles (other hosts keep the defaults); and "launchd_disabled": ["<label>", …], the launchd jobs `housesitter hold` keeps off.

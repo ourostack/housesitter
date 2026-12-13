@@ -207,8 +207,10 @@ export function peer({ dir, token, user, ghToken = ghCliToken, env = process.env
       const ts = clock();
       text = drillText(text, drillLabel(dir, ts));
       const id = crypto.randomBytes(4).toString('hex');
-      if (op && !PEER_OPS.includes(op)) throw invalid(`peer send: --op is one of ${PEER_OPS.join(', ')}`);
-      if (op && !signer) throw invalid('peer send: --op needs this Mac\'s signing key; run housesitter adopt (or peer authorize) first');
+      if (op != null) {
+        if (!PEER_OPS.includes(op)) throw invalid(`peer send: --op is one of ${PEER_OPS.join(', ')}`);
+        if (!signer) throw invalid('peer send: --op needs this Mac\'s signing key; run housesitter adopt (or peer authorize) first');
+      }
       const msg = { v: 1, id, at: iso(ts), from, to, ...(op ? { op } : {}), text, ...(re ? { re } : {}) };
       if (signer) msg.sig = signSig(signer, msg);
       const file = `${stamp(ts)}-${id}.json`;
