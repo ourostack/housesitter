@@ -17,6 +17,9 @@
 // a working session's own tool calls and background lanes, which its safe point covers, and schedules about to fire: with dozens
 // of half-hourly schedules one is always within minutes of due, and the app runs an overdue schedule as soon as it is back
 // (`verified` reports any that did not run).
+// A restart run that stopped before it quit anything (the app was not running, or no working session took the safe-point
+// message) is not a restart: it does not count toward min_gap_hours or pressure_gap_hours. It is tried again once
+// retry_after_fail_minutes have passed, up to retry_tries times in min_gap_hours, so a busy night still gets its restart.
 // The same restart also starts when the app's largest Copilot runtime (the process that hosts sessions and their MCP servers)
 // has grown past runtime_limit_gb: its heap grows without bound too (30 GB after three days), and the restart is what brings
 // back MCP servers a session has lost. That trigger waits for a longer keyboard idle (runtime_idle_minutes), so it runs when
@@ -28,14 +31,15 @@
 // session the app cannot reach cannot answer the safe-point message, so the restart does not wait on it.
 // Config (top level of config.json):
 //   "app_bloat": { "enabled": true, "limit_gb": 6, "idle_minutes": 30, "min_gap_hours": 18, "swap_pct": 90, "pressure_gap_hours": 24,
-//                  "runtime_limit_gb": 16, "runtime_idle_minutes": 60, "unanswered_wakes": 2, "unanswered_minutes": 30, "between_runs": [] }
+//                  "runtime_limit_gb": 16, "runtime_idle_minutes": 60, "unanswered_wakes": 2, "unanswered_minutes": 30, "between_runs": [],
+//                  "retry_after_fail_minutes": 60, "retry_tries": 3 }
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { iso, readJson, writeJson } from './recovery.mjs';
 import { compareStates, holds as guardHolds, realGuardDeps, renderHolds } from './restart-guards.mjs';
 
-export const AB = { limitGb: 6, idleMinutes: 30, minGapHours: 18, swapPct: 90, pressureGapHours: 24, runtimeLimitGb: 16, runtimeIdleMinutes: 60, unansweredWakes: 2, unansweredMinutes: 30 };
+export const AB = { limitGb: 6, idleMinutes: 30, minGapHours: 18, swapPct: 90, pressureGapHours: 24, runtimeLimitGb: 16, runtimeIdleMinutes: 60, unansweredWakes: 2, unansweredMinutes: 30, retryAfterFailMinutes: 60, retryTries: 3 };
 
 export function settings(cfg = {}) {
   const c = cfg.app_bloat || {};
@@ -51,6 +55,8 @@ export function settings(cfg = {}) {
     runtimeIdleMs: num(c.runtime_idle_minutes, AB.runtimeIdleMinutes) * 60_000,
     unansweredMin: num(c.unanswered_wakes, AB.unansweredWakes),
     unansweredWindowMs: num(c.unanswered_minutes, AB.unansweredMinutes) * 60_000,
+    retryMs: num(c.retry_after_fail_minutes, AB.retryAfterFailMinutes) * 60_000,
+    retryTries: num(c.retry_tries, AB.retryTries),
     betweenRuns: Array.isArray(c.between_runs) ? c.between_runs.map(String).filter(Boolean) : [],
   };
 }
@@ -59,7 +65,8 @@ export function settings(cfg = {}) {
 // null when unknown), lastRestartAt (ms or null), restarting (a restart is running), now, swapPct (percent of swap used, null
 // when unknown), pinnedBusy (sessions mid-turn that are listed in between_runs, null when unknown), runtimeMb (the app's largest
 // Copilot runtime footprint, null or absent when unknown), unanswered (wakes the app did not answer in time in the window, null or
-// absent when unknown) }. Returns { restart, why, pressure, stuck }.
+// absent when unknown), failedAt (ms when the last run stopped before it quit anything, null or absent when none), failedTries
+// (how many runs in a row stopped so) }. Returns { restart, why, pressure, stuck }.
 // Anything unknown holds the restart: it is never done on a guess.
 export function decide(m, s) {
   if (!s.enabled) return { restart: false, why: 'disabled' };
@@ -77,6 +84,8 @@ export function decide(m, s) {
   const over = webOver || runtimeOver ? `${big} over ${limit} MB` : unanswered;
   const tag = stuck ? { stuck: true } : {};
   if (m.restarting) return { restart: false, why: 'a restart is already running' };
+  if (m.failedAt != null && m.now - m.failedAt < s.gapMs && (m.failedTries || 0) >= s.retryTries) return { restart: false, why: `${m.failedTries} restart tries stopped before quitting the app; once a night at most` };
+  if (m.failedAt != null && m.now - m.failedAt < s.retryMs) return { restart: false, why: `the last restart stopped before quitting the app ${Math.round((m.now - m.failedAt) / 60_000)} min ago; tries again after ${Math.round(s.retryMs / 60_000)} min` };
   if (m.lastRestartAt != null && m.now - m.lastRestartAt < s.gapMs) return { restart: false, why: `restarted ${Math.round((m.now - m.lastRestartAt) / 3_600_000)} h ago; once a night at most` };
   if (m.idleMs == null) return { restart: false, why: 'keyboard idle time is unknown' };
   if (m.idleMs < idleNeed) return { restart: false, why: `someone was at the keyboard ${Math.round(m.idleMs / 60_000)} min ago (needs ${Math.round(idleNeed / 60_000)})` };
@@ -173,6 +182,7 @@ export function realBloatDeps({ state, cfgLoad, copilot, busy, detach, app, resu
     restarting: () => Boolean(copilot?.runInProgress?.(copilot.stateDir?.())),
     detach,
     readState: () => readJson(path.join(state, 'app-bloat.json'), null),
+    restartStatus: () => readJson(path.join(state, 'status.json'), null),
     writeState: (o) => writeJson(path.join(state, 'app-bloat.json'), o),
   };
 }
@@ -197,6 +207,16 @@ export async function pass(opts, deps, say = () => {}) {
   const web = deps.webMb();
   const rt = web.mb != null && web.mb >= s.limitMb ? { mb: null, pid: null } : (deps.runtimeMb ? deps.runtimeMb() : { mb: null, pid: null });
   let prior = deps.readState();
+  // The run it started stopped before it quit anything: the app was not restarted, so that run is not counted as one.
+  const st = deps.restartStatus?.() || null;
+  const startedAt = Date.parse(st?.started);
+  if (prior?.lastRestartAt != null && st?.state === 'failed' && ['before', 'settle'].includes(st.failed?.stage) && startedAt >= prior.lastRestartAt - 60_000 && prior.failedRun !== st.started) {
+    const failedAt = Date.parse(st.updated) || deps.now();
+    const tries = prior.failedAt != null && failedAt - prior.failedAt < s.gapMs ? (prior.failedTries || 0) + 1 : 1;
+    prior = { ...prior, lastRestartAt: prior.previousRestartAt ?? null, before: undefined, verified: undefined, failedAt, failedTries: tries, failedRun: st.started, failedWhy: `${st.failed.stage}: ${String(st.failed.why || '').slice(0, 200)}` };
+    if (!opts.dry_run) deps.writeState(prior);
+    say(`${at} app-bloat: the restart stopped at ${st.failed.stage} before quitting the app; not counted as a restart (try ${tries} of ${s.retryTries})`);
+  }
   // The first calm pass after a restart: did every session, worktree and schedule come back as it was?
   if (prior?.before && !prior.verified && prior.lastRestartAt != null && deps.snapshot && !deps.restarting?.() && deps.now() - prior.lastRestartAt > 5 * 60000) {
     try {
@@ -206,14 +226,15 @@ export async function pass(opts, deps, say = () => {}) {
       say(`${at} app-bloat: after the restart ${v.ok ? `all ${v.sessions_after} session(s) are back with their worktrees and schedules` : `NOT ALL BACK: ${v.problems.slice(0, 3).map((p) => p.why).join('; ') || ''}${v.not_resumed.length ? ` ${v.not_resumed.length} not resumed` : ''}`}`);
     } catch { /* tried again next pass */ }
   }
-  const keep = { lastRestartAt: prior?.lastRestartAt ?? null, before: prior?.before, verified: prior?.verified };
+  const keep = { lastRestartAt: prior?.lastRestartAt ?? null, before: prior?.before, verified: prior?.verified, previousRestartAt: prior?.previousRestartAt, failedAt: prior?.failedAt, failedTries: prior?.failedTries, failedRun: prior?.failedRun, failedWhy: prior?.failedWhy };
+  const failed = { failedAt: keep.failedAt ?? null, failedTries: keep.failedTries || 0 };
   // Wakes the app did not answer: a file read. Swap is read up front only when there are enough of them to matter.
   let unanswered = null;
   try { unanswered = deps.unanswered ? deps.unanswered(s.unansweredWindowMs) : null; } catch { unanswered = null; }
   const swapNow = unanswered != null && unanswered >= s.unansweredMin && deps.swapPct ? deps.swapPct() : null;
   // The expensive reads wait until the cheap test passes: a Mac under the limit pays for one ps and one footprint.
-  const cheap = decide({ webMb: web.mb, runtimeMb: rt.mb, unanswered, swapPct: swapNow, idleMs: 1e12, busy: 0, lastRestartAt: keep.lastRestartAt, restarting: false, now: deps.now() }, s);
-  let m = { webMb: web.mb, runtimeMb: rt.mb, unanswered, idleMs: null, busy: null, lastRestartAt: keep.lastRestartAt, restarting: false, now: deps.now() };
+  const cheap = decide({ webMb: web.mb, runtimeMb: rt.mb, unanswered, swapPct: swapNow, idleMs: 1e12, busy: 0, lastRestartAt: keep.lastRestartAt, restarting: false, now: deps.now(), ...failed }, s);
+  let m = { webMb: web.mb, runtimeMb: rt.mb, unanswered, idleMs: null, busy: null, lastRestartAt: keep.lastRestartAt, restarting: false, now: deps.now(), ...failed };
   let d = cheap;
   let held = [];
   if (cheap.restart) {
@@ -236,7 +257,7 @@ export async function pass(opts, deps, say = () => {}) {
     const reason = web.mb != null && web.mb >= s.limitMb ? `the app's web view is ${out.web_mb} MB` : rt.mb != null && rt.mb >= s.runtimeLimitMb ? `the app's Copilot runtime is ${out.runtime_mb} MB` : `the app did not answer ${unanswered} wakes with swap ${out.swap_pct}% full`;
     // An app that is not taking messages cannot pass the safe-point ask on to its sessions: quit it with SIGTERM rather than wait.
     const r = await deps.detach(reason, d.stuck ? ['--sigterm'] : []);
-    if (!r.ok) { out.action = 'failed'; out.why = `launchd would not start the restart: ${r.error}`; } else { out.log = r.log; deps.writeState({ ...out, lastRestartAt: deps.now(), before: before || undefined, verified: undefined }); }
+    if (!r.ok) { out.action = 'failed'; out.why = `launchd would not start the restart: ${r.error}`; } else { out.log = r.log; deps.writeState({ ...out, lastRestartAt: deps.now(), previousRestartAt: keep.lastRestartAt, failedAt: keep.failedAt, failedTries: keep.failedTries, failedRun: keep.failedRun, before: before || undefined, verified: undefined }); }
   }
   if (d.restart || prior?.action !== out.action || prior?.why !== out.why) say(`${at} app-bloat: ${out.action}: ${out.why}`);
   if (!opts.dry_run && !d.restart && (prior?.action !== 'held' || prior?.why !== out.why)) deps.writeState({ ...out, ...keep });

@@ -162,3 +162,36 @@ test('pass: an unanswering app restarts with SIGTERM; guards still hold it', asy
   assert.equal((await pass({}, r.d)).action, 'restarted');
   assert.deepEqual(calls[0], []);
 });
+
+test('a run that stopped before quitting is not a restart: tried again after the retry gap, a few times a night', async () => {
+  let now = 1e12;
+  let status = null;
+  const r = mk({ now: () => now, restartStatus: () => status });
+  assert.equal((await pass({}, r.d)).action, 'restarted');
+  status = { started: new Date(now + 1000).toISOString(), updated: new Date(now + 400000).toISOString(), state: 'failed', failed: { stage: 'settle', why: 'none took the message' } };
+  now += 30 * 60000;
+  const lines = [];
+  const held = await pass({}, r.d, (l) => lines.push(l));
+  assert.equal(held.action, 'held');
+  assert.match(held.why, /stopped before quitting the app \d+ min ago/);
+  assert.match(lines.join('\n'), /not counted as a restart \(try 1 of 3\)/);
+  now += 60 * 60000;
+  assert.equal((await pass({}, r.d)).action, 'restarted');
+  assert.equal(r.calls.length, 2);
+  for (let i = 2; i <= 3; i += 1) {
+    status = { ...status, started: new Date(now + 1000).toISOString(), updated: new Date(now + 2000).toISOString() };
+    now += 65 * 60000;
+    const out = await pass({}, r.d);
+    if (i < 3) assert.equal(out.action, 'restarted'); else assert.match(out.why, /3 restart tries stopped before quitting/);
+  }
+});
+
+test('a run that failed after the quit still counts as the night\'s restart', async () => {
+  let now = 1e12;
+  let status = null;
+  const r = mk({ now: () => now, restartStatus: () => status });
+  await pass({}, r.d);
+  status = { started: new Date(now + 1000).toISOString(), updated: new Date(now + 2000).toISOString(), state: 'failed', failed: { stage: 'relaunch', why: 'x' } };
+  now += 2 * 3600000;
+  assert.match((await pass({}, r.d)).why, /once a night/);
+});
