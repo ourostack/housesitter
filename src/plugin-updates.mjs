@@ -4,12 +4,12 @@
 // The app keeps a skill's text in memory for the life of its process, so a plugin's skills
 // stay as they were at the app's start until the app restarts. The app's plugin cache (~/.local/agency/plugins/cache) holds the
 // newer release; the running roots (~/.local/agency/plugins/sessions/agency-plugin-<id>.p<pid>/root-N/<plugin>) show
-// what each session process loaded. When the cache is newer, this runs the proven `restart-copilot --resume --detach`,
-// which does the coordination: it asks every working session to reach a safe point and say so, waits, restarts, and
-// resumes each one with the reason.
+// what each session process loaded. When the cache is newer and the app is idle, this runs the proven
+// `restart-copilot --resume --detach`.
 //
-// It never waits for sessions to be idle (there is always one working), but it holds:
+// It holds:
 //   - while a person is using the Mac (hackamore's gate: someone used it in the last 90 s, a call, a locked screen),
+//   - while any Copilot session is working (or session state cannot be read), waiting for a natural idle window,
 //   - for 6 hours after a restart it started,
 //   - while a restart is already running,
 //   - for a release it already restarted for (the app still loaded the old one: restarting again would not help).
@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { appGeneration, family, plan, readState, realDeps, runInProgress, stateDir } from './copilot-app.mjs';
+import { appGeneration, family, plan, readState, realDeps, runInProgress, skipOf, snapshot, stateDir } from './copilot-app.mjs';
 
 export const PLUGIN_LABEL = 'bot.ouro.housesitter.plugin-update-restart';
 export const COOLDOWN_MS = 6 * 3600000;
@@ -211,7 +211,7 @@ const changedText = (updates) => updates.map((u) => `${u.name}: ${u.changed.slic
 export const reasonFor = (updates) => `a plugin update (${updates.map((u) => `${u.name} ${u.from} → ${u.to}`).join(', ')})`;
 
 // The whole decision from what is true now: { action: 'restart' | 'hold', code, why }.
-export function decide({ appRunning, updates, runtimeOnly = [], state = {}, now, runInProgress: busy = false, person, cooldownMs = COOLDOWN_MS }) {
+export function decide({ appRunning, updates, runtimeOnly = [], state = {}, now, runInProgress: busy = false, person, sessionsBusy, cooldownMs = COOLDOWN_MS }) {
   if (!appRunning) return { action: 'hold', code: 'app-not-running', why: 'the Copilot app is not running' };
   if (!updates.length && runtimeOnly.length) return { action: 'hold', code: 'runtime-only', why: `${reasonFor(runtimeOnly)}: the newer release changes nothing a process fixes at its start (no skill, hook, agent or MCP session file), so a restart would add nothing` };
   if (!updates.length) return { action: 'hold', code: 'current', why: 'every loaded plugin is at the newest release in the plugin cache' };
@@ -222,6 +222,8 @@ export function decide({ appRunning, updates, runtimeOnly = [], state = {}, now,
   const since = state.restarted_at ? now - Date.parse(state.restarted_at) : Infinity;
   if (since < cooldownMs) return { action: 'hold', code: 'cooldown', why: `${label}: the last restart was ${Math.round(since / 60000)} min ago; at most one in ${Math.round(cooldownMs / 3600000)} h` };
   if (!person?.open) return { action: 'hold', code: 'person-active', why: `${label}: ${person?.why || 'cannot tell whether someone is using the Mac'}` };
+  if (typeof sessionsBusy !== 'number' || !Number.isFinite(sessionsBusy) || sessionsBusy < 0) return { action: 'hold', code: 'sessions-busy', why: `${label}: cannot tell whether any session is working` };
+  if (sessionsBusy > 0) return { action: 'hold', code: 'sessions-busy', why: `${label}: ${sessionsBusy} session(s) are working; waiting until the app is idle` };
   return { action: 'restart', code: 'update', why: label };
 }
 
@@ -248,8 +250,8 @@ export function gateAnswer(r) {
   return { open, why: String(j.why || j.msg || (open ? 'open' : 'closed')).replace(/^(OPEN|CLOSED): /, '') };
 }
 
-export function realPluginDeps({ home = os.homedir(), copilotHome, hackamore, state = stateDir(home), bin, node = process.execPath } = {}) {
-  const base = realDeps({ copilotHome, hackamore, state });
+export function realPluginDeps({ home = os.homedir(), copilotHome, hackamore, state = stateDir(home), config, bin, node = process.execPath } = {}) {
+  const base = realDeps({ copilotHome, home, hackamore, state, ...(config ? { config } : {}) });
   const file = path.join(state, 'plugin-updates.json');
   const logFile = path.join(state, 'plugin-updates.log');
   return {
@@ -261,6 +263,10 @@ export function realPluginDeps({ home = os.homedir(), copilotHome, hackamore, st
       if (!base.hackamore) return { open: false, why: 'hackamore is not installed, so it cannot tell whether someone is using the Mac' };
       const r = await base.hk(['gate', 'check', '--json']);
       return gateAnswer(r);
+    },
+    busySessions: async (opts = {}) => {
+      if (opts.stand_in) return 0;
+      try { return (await snapshot(base, undefined, skipOf(opts, base))).filter((s) => s.state === 'busy').length; } catch { return null; }
     },
     readState: () => jsonIn(file, {}),
     writeState: (o) => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(file, JSON.stringify(o, null, 2)); },
@@ -310,19 +316,23 @@ export async function pass(opts, deps, say = () => {}) {
   const changes = deps.changes ?? await changesFor(newest, loaded);
   const { updates, runtime_only: runtimeOnly } = findUpdates(loaded, newest, { watched: opts.watched, changes });
   const state = reconcile(deps.readState?.() || {}, deps, now, out, !opts.dry_run);
-  // The gate is only read when it could matter.
-  const person = g.main && updates.length ? await deps.person() : null;
-  const d = decide({ appRunning: Boolean(g.main), updates, runtimeOnly, state, now, runInProgress: g.main ? deps.runInProgress() : false, person, cooldownMs: opts.cooldown_ms ?? COOLDOWN_MS });
+  const running = g.main ? deps.runInProgress() : false;
+  const cooldownMs = opts.cooldown_ms ?? COOLDOWN_MS;
+  // The gate and session snapshot are only read when they could matter.
+  const pre = decide({ appRunning: Boolean(g.main), updates, runtimeOnly, state, now, runInProgress: running, person: { open: true }, sessionsBusy: 0, cooldownMs });
+  const person = pre.action === 'restart' ? await deps.person() : null;
+  const sessionsBusy = person?.open && typeof deps.busySessions === 'function' ? await deps.busySessions(opts).catch(() => null) : null;
+  const d = decide({ appRunning: Boolean(g.main), updates, runtimeOnly, state, now, runInProgress: running, person, sessionsBusy, cooldownMs });
   // Which version of each plugin the app's processes run now, for callers that need a floor (the laptop's arrival check).
-  const running = [...new Map(loaded.map((l) => [`${l.name}@${l.version}`, { name: l.name, version: l.version }])).values()];
-  const res = { decision: d, updates, runtime_only: runtimeOnly, loaded: running, loaded_processes: new Set(loaded.map((l) => l.pid)).size, restarted: false };
+  const loadedVersions = [...new Map(loaded.map((l) => [`${l.name}@${l.version}`, { name: l.name, version: l.version }])).values()];
+  const res = { decision: d, updates, runtime_only: runtimeOnly, loaded: loadedVersions, loaded_processes: new Set(loaded.map((l) => l.pid)).size, ...(sessionsBusy != null ? { sessions_busy: sessionsBusy } : {}), restarted: false };
   if (d.action === 'hold') { out(`hold (${d.code}): ${d.why}`); return res; }
   const reason = reasonFor(updates);
   if (opts.dry_run) {
     res.would_run = `housesitter restart-copilot --resume --detach --why "${reason}" --person-wait ${PERSON_WAIT_SEC}`;
     const p = await deps.plan?.(opts).catch(() => null);
     if (p) res.sessions = p.sessions;
-    out(`would restart: ${reason}; changed: ${changedText(updates)}${p ? `; it would ask ${p.sessions.busy} working session(s) to reach a safe point and resume them, and leave ${p.sessions.idle} idle one(s) alone` : ''}`);
+    out(`would restart: ${reason}; changed: ${changedText(updates)}${p ? `; ${p.sessions.busy} working session(s), ${p.sessions.idle} idle` : ''}`);
     return res;
   }
   // Recorded before the job starts: a failure to start must not become a restart loop.

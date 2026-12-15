@@ -1,11 +1,16 @@
 // housesitter restart-copilot --plugin-updates: a fake sessions folder, a fake plugin cache and a pretend Mac decide
 // when the app restarts for a plugin update. Nothing here needs the real app.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changedFixed, cmpVersion, decide, findUpdates, installPluginAgent, loadedPlugins, newestReleases, pass, pluginPlist, PLUGIN_LABEL, reasonFor } from '../src/plugin-updates.mjs';
+import { changedFixed, cmpVersion, decide, findUpdates, installPluginAgent, loadedPlugins, newestReleases, pass, pluginPlist, PLUGIN_LABEL, realPluginDeps, reasonFor } from '../src/plugin-updates.mjs';
+import { DONE, MID_TURN, haveSqlite, makeHome } from './fake_app.mjs';
+
+const SCRATCH = path.join(import.meta.dirname, '.scratch');
+const created = [];
+after(() => { for (const d of created) fs.rmSync(d, { recursive: true, force: true }); });
 
 const DESK_RULE_STUB = path.join(import.meta.dirname, 'fixtures', 'desk-plugin-update.stub.mjs');
 const HELPER = { 'hooks/lib/current-release.cjs': 'x', 'hooks/copilot-skill-current.cjs': 'x' };
@@ -69,16 +74,16 @@ const procs = [
   { pid: 900, ppid: 1, command: 'agency copilot' },
 ];
 
-function mac(ag, { person = { open: true, why: 'open' }, running = true, state = {}, busy = false, lastRun = {}, now = Date.parse('2026-11-15T16:00:00Z') } = {}) {
-  const m = { started: [], saved: [], logs: [], state, now };
+function mac(ag, { person = { open: true, why: 'open' }, running = true, state = {}, busy = false, sessionsBusy = 0, lastRun = {}, now = Date.parse('2026-11-15T16:00:00Z') } = {}) {
+  const m = { started: [], saved: [], logs: [], state, now, sessionsBusy };
   m.deps = {
     now: () => m.now, sleep: async () => {}, appDir: () => BUNDLE, ps: async () => (running ? procs : []), appExe: async () => 'fake', startedAt: async () => 5,
     sessionsDir: ag.sessionsDir, cacheDir: ag.cacheDir,
-    person: async () => person, runInProgress: () => busy, lastRun: () => lastRun,
+    person: async () => person, busySessions: async () => m.sessionsBusy, runInProgress: () => busy, lastRun: () => lastRun,
     readState: () => m.state, writeState: (o) => { m.state = o; m.saved.push(o); },
     startRestart: async (reason) => { m.started.push(reason); return { ok: true }; },
     log: (l) => m.logs.push(l),
-    plan: async () => ({ sessions: { total: 5, busy: 3, idle: 2 } }),
+    plan: async () => ({ sessions: { total: 5, busy: m.sessionsBusy ?? 0, idle: Math.max(0, 5 - (m.sessionsBusy ?? 0)) } }),
   };
   return m;
 }
@@ -123,14 +128,23 @@ test('findUpdates: the oldest loaded copy is the from, a newer copy is no update
   assert.equal(reasonFor(u), 'a plugin update (desk 3.2.154 → 3.2.167)');
 });
 
-test('decide: restarts for an update with nobody at the Mac, and holds for each reason, in order', () => {
+test('decide: restarts for an update when nobody is at the Mac and no session is working, and holds for each reason, in order', () => {
   const up = [{ name: 'desk', from: '1', to: '2' }];
-  const base = { appRunning: true, updates: up, state: {}, now: Date.parse('2026-11-15T16:00:00Z'), person: { open: true } };
+  const base = { appRunning: true, updates: up, state: {}, now: Date.parse('2026-11-15T16:00:00Z'), person: { open: true }, sessionsBusy: 0 };
   assert.equal(decide(base).action, 'restart');
   assert.equal(decide({ ...base, appRunning: false }).code, 'app-not-running');
   assert.equal(decide({ ...base, updates: [] }).code, 'current');
-  assert.equal(decide({ ...base, person: { open: false, why: 'someone used this Mac 3 s ago' } }).code, 'person-active');
+  assert.equal(decide({ ...base, person: { open: false, why: 'someone used this Mac 3 s ago' }, sessionsBusy: 4 }).code, 'person-active');
   assert.equal(decide({ ...base, person: null }).code, 'person-active', 'an unreadable gate is a person');
+  const working = decide({ ...base, sessionsBusy: 14 });
+  assert.equal(working.action, 'hold');
+  assert.equal(working.code, 'sessions-busy');
+  assert.match(working.why, /14 session\(s\) are working; waiting until the app is idle/);
+  for (const bad of [null, undefined, Number.NaN, -1]) {
+    const r = decide({ ...base, sessionsBusy: bad });
+    assert.equal(r.code, 'sessions-busy', `unreadable sessionsBusy (${String(bad)}) holds`);
+    assert.match(r.why, /cannot tell whether any session is working/);
+  }
   assert.equal(decide({ ...base, runInProgress: true }).code, 'restart-running');
   assert.equal(decide({ ...base, state: { restarted_at: '2026-11-15T10:30:00Z' } }).code, 'cooldown');
   assert.equal(decide({ ...base, state: { restarted_at: '2026-11-15T09:59:00Z' } }).action, 'restart', 'over 6 hours ago');
@@ -138,28 +152,50 @@ test('decide: restarts for an update with nobody at the Mac, and holds for each 
   assert.equal(decide({ ...base, state: { attempted: { desk: '1.9' } } }).action, 'restart', 'a newer release than the one tried');
 });
 
-test('pass: working sessions do not hold it, and the restart runs with the reason', async () => {
+test('pass: holds while sessions are working or unreadable, and restarts once the app is idle', async () => {
   const ag = fakePluginCache({ 101: { desk: '3.2.154' }, 102: { desk: '3.2.167' }, 900: { desk: '1.0.0' } }, [{ spec: spec('desk', 'release'), name: 'desk', version: '3.2.167' }]);
-  const m = mac(ag);
-  const said = [];
-  const r = await pass({ app: 'Fake Copilot' }, m.deps, (l) => said.push(l));
+  const m = mac(ag, { sessionsBusy: 3 });
+  const held = await pass({ app: 'Fake Copilot' }, m.deps);
+  assert.equal(held.decision.action, 'hold');
+  assert.equal(held.decision.code, 'sessions-busy');
+  assert.equal(held.restarted, false);
+  assert.equal(held.sessions_busy, 3);
+  assert.deepEqual([m.started, m.saved], [[], []], 'working sessions hold without recording a restart');
+  assert.match(m.logs[0], /hold \(sessions-busy\): a plugin update \(desk 3\.2\.154 → 3\.2\.167\): 3 session\(s\) are working; waiting until the app is idle/);
+  // An error reading session state also holds rather than guessing.
+  const broken = mac(ag);
+  broken.deps.busySessions = async () => { throw new Error('sqlite busy'); };
+  const unk = await pass({ app: 'Fake Copilot' }, broken.deps);
+  assert.equal(unk.decision.code, 'sessions-busy');
+  assert.deepEqual(broken.started, []);
+  assert.match(broken.logs[0], /cannot tell whether any session is working/);
+  // Once all sessions are idle, the restart proceeds.
+  m.sessionsBusy = 0;
+  const r = await pass({ app: 'Fake Copilot' }, m.deps);
   assert.equal(r.restarted, true);
   assert.deepEqual(m.started, ['a plugin update (desk 3.2.154 → 3.2.167)']);
   assert.equal(r.loaded_processes, 2, 'the terminal CLI (pid 900) is not the app and is not counted');
-  assert.match(m.logs[0], /^2026-11-15T16:00:00Z plugin-updates: restart started: a plugin update \(desk 3\.2\.154 → 3\.2\.167\); changed: desk: skills\/s\/SKILL\.md$/);
+  assert.match(m.logs[1], /^2026-11-15T16:00:00Z plugin-updates: restart started: a plugin update \(desk 3\.2\.154 → 3\.2\.167\); changed: desk: skills\/s\/SKILL\.md$/);
   assert.equal(m.state.restarted_at, '2026-11-15T16:00:00.000Z');
   assert.deepEqual(m.state.pending, { desk: '3.2.167' });
 });
 
-test('pass: holds and logs while a person is using the Mac, for six hours after a restart, and when nothing is behind', async () => {
+test('pass: holds and logs while a person is using the Mac, for six hours after a restart, and when nothing is behind, without scanning sessions unnecessarily', async () => {
   const ag = fakePluginCache({ 101: { desk: '3.2.154' } }, [{ spec: spec('desk', 'release'), name: 'desk', version: '3.2.167' }]);
+  let sessionChecks = 0;
   const a = mac(ag, { person: { open: false, why: 'someone used this Mac 1 s ago (need 90 s idle)' } });
+  a.deps.busySessions = async () => { sessionChecks++; return 0; };
   await pass({ app: 'Fake Copilot' }, a.deps);
   assert.deepEqual(a.started, []);
+  assert.equal(sessionChecks, 0, 'sessions are not scanned while a person is at the Mac');
   assert.match(a.logs[0], /hold \(person-active\): a plugin update \(desk 3\.2\.154 → 3\.2\.167\): someone used this Mac 1 s ago/);
+  let gateChecks = 0;
   const b = mac(ag, { state: { restarted_at: '2026-11-15T12:00:00Z' } });
+  b.deps.person = async () => { gateChecks++; return { open: true }; };
+  b.deps.busySessions = async () => { sessionChecks++; return 0; };
   await pass({ app: 'Fake Copilot' }, b.deps);
   assert.deepEqual(b.started, []);
+  assert.deepEqual([gateChecks, sessionChecks], [0, 0], 'neither gate nor sessions are checked during cooldown');
   assert.match(b.logs[0], /hold \(cooldown\).*last restart was 240 min ago; at most one in 6 h/);
   const current = fakePluginCache({ 101: { desk: '3.2.167' } }, [{ spec: spec('desk', 'release'), name: 'desk', version: '3.2.167' }]);
   const c = mac(current);
@@ -184,14 +220,19 @@ test('pass: a restart that finished stops further restarts for that release; one
   assert.match(failed.logs[0], /did not finish \(failed: failed at quit\)/);
 });
 
-test('pass --dry-run: says what it would do, how many working sessions it would ask, and changes and logs nothing', async () => {
+test('pass --dry-run: holds when sessions are busy, previews the restart when idle, and changes and logs nothing', async () => {
   const ag = fakePluginCache({ 101: { desk: '3.2.154' } }, [{ spec: spec('desk', 'release'), name: 'desk', version: '3.2.167' }]);
-  const m = mac(ag, { state: { restarted_at: '2026-11-14T00:00:00Z', pending: { desk: '3.2.167' } }, lastRun: { state: 'failed', started: '2026-11-14T00:00:00.000Z' } });
+  const busy = mac(ag, { sessionsBusy: 2 });
+  const rBusy = await pass({ app: 'Fake Copilot', dry_run: true }, busy.deps);
+  assert.equal(rBusy.decision.code, 'sessions-busy');
+  assert.equal(rBusy.would_run, undefined);
+  assert.deepEqual([busy.started, busy.logs, busy.saved], [[], [], []]);
+  const m = mac(ag, { sessionsBusy: 0, state: { restarted_at: '2026-11-14T00:00:00Z', pending: { desk: '3.2.167' } }, lastRun: { state: 'failed', started: '2026-11-14T00:00:00.000Z' } });
   const before = JSON.stringify(m.state);
   const r = await pass({ app: 'Fake Copilot', dry_run: true }, m.deps);
   assert.equal(r.decision.action, 'restart');
   assert.match(r.would_run, /^housesitter restart-copilot --resume --detach --why "a plugin update \(desk 3\.2\.154 → 3\.2\.167\)" --person-wait 300$/);
-  assert.deepEqual(r.sessions, { total: 5, busy: 3, idle: 2 });
+  assert.deepEqual(r.sessions, { total: 5, busy: 0, idle: 5 });
   assert.deepEqual([m.started, m.logs, m.saved], [[], [], []]);
   assert.equal(JSON.stringify(m.state), before);
 });
@@ -275,4 +316,28 @@ test('the gate answer reads hackamore\'s open/why and the older ok/msg, and refu
   closed({ json: { open: true }, code: 1 });
   closed({ json: { open: true }, code: 0, timedOut: true });
   closed({ json: { ok: 1 }, code: 0 });
+});
+
+test('realPluginDeps().busySessions reads live busy sessions from Shepherd snapshot, honours skip list, and returns null when unreadable', { skip: !haveSqlite() }, async () => {
+  fs.mkdirSync(SCRATCH, { recursive: true });
+  const root = fs.mkdtempSync(path.join(SCRATCH, 'pu-busy-'));
+  created.push(root);
+  const copilotHome = path.join(root, 'copilot');
+  const config = path.join(root, 'restart-copilot.json');
+  const A = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const B = 'bbbbbbbb-0000-4000-8000-000000000002';
+  const C = 'cccccccc-0000-4000-8000-000000000003';
+  makeHome(copilotHome, [
+    { id: A, title: 'active a', mode: 'autopilot', running: true, events: MID_TURN },
+    { id: B, title: 'idle b', events: DONE },
+    { id: C, title: 'active c', mode: 'interactive', running: true, events: MID_TURN },
+  ]);
+  const d = realPluginDeps({ home: root, copilotHome, state: path.join(root, 'state'), config });
+  assert.equal(await d.busySessions({}), 2);
+  assert.equal(await d.busySessions({ skip: [A.slice(0, 8)] }), 1);
+  assert.equal(await d.busySessions({ stand_in: true }), 0);
+  fs.writeFileSync(config, JSON.stringify({ skip: [A.slice(0, 8), C.slice(0, 8)] }));
+  assert.equal(await d.busySessions({}), 0, 'skip config is applied when counting busy sessions');
+  const missing = realPluginDeps({ home: root, copilotHome: path.join(root, 'no-db'), state: path.join(root, 'state'), config });
+  assert.equal(await missing.busySessions({}), null, 'a missing database returns null so the pass holds');
 });

@@ -94,7 +94,7 @@ housesitter restart-copilot --install-keeper [--dry-run]   write and load the la
                                          that runs --resume-only --watch --open-at-login at login and keeps it running
 housesitter restart-copilot --plugin-updates [--dry-run]   one pass: when a plugin the app loaded is older than the
                                          newest release in the app's plugin cache and that release changes a skill, hook, agent or Desk's MCP tool list, run
-                                         restart-copilot --resume --detach for it, unless someone is using the Mac, a restart ran in the last
+                                         restart-copilot --resume --detach for it, unless someone is using the Mac, any session is working, a restart ran in the last
                                          6 h (--cooldown-hours) or is running; logs the decision
 housesitter restart-copilot --install-plugin-updates [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.plugin-update-restart)
                                          that runs --plugin-updates every 5 minutes; --uninstall-plugin-updates removes it
