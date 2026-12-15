@@ -30,6 +30,7 @@ test('lastReply, recheckAfter and settleVerdict: ready, defer (with its lanes), 
   const v = (o) => settleVerdict({ state: 'busy', lines: [], mtime: t0, askedAt: t0, firstAskedAt: t0, now: t0, settle: 90000, settleMax: 600000, ...o }).outcome;
   assert.equal(v({ state: 'idle' }), 'idle');
   assert.equal(v({ lines: [msg('READY-TO-RESTART', t0 + 1)] }), 'ready');
+  assert.equal(v({ state: 'busy', lines: [ev('assistant.message', { content: 'Checkpointed.\nREADY-TO-RESTART', toolRequests: [{ toolCallId: 'tc1', name: 'bash' }] }, t0 + 1)] }), 'ready', 'a session that emits READY-TO-RESTART mid-turn and keeps working is ready without going idle');
   assert.equal(v({ now: t0 + 89000 }), null, 'still inside the quiet window');
   assert.equal(v({ now: t0 + 91000 }), 'stalled');
   assert.equal(v({ now: t0 + 300000, mtime: t0 + 250000 }), null, 'a step 50 s ago: it is making progress, so it keeps its time');
@@ -62,14 +63,19 @@ test('quitItem finds the Quit entry in a hackamore ls reply', () => {
   assert.equal(quitItem({ actions: [] }), null);
 });
 
-test('messages say when, why and what to do', () => {
+test('messages say when, why and what to do without telling active sessions to stop and wait idle', () => {
   const at = new Date(2026, 10, 14, 13, 5).getTime();
   const m = settleText({ by: at, stallSec: 600, why: 'a plugin update (desk 3.2.154 → 3.2.167)' });
-  assert.match(m, /restarts for a plugin update \(desk 3\.2\.154 → 3\.2\.167\), as soon as every working session is ready and no later than about 13:05\. Reach a safe point/);
-  assert.match(m, /a line that is exactly READY-TO-RESTART\./);
-  assert.match(m, /answer instead with a line of its own, DEFER: <n> lanes running, about <m> min, and the restart waits for you and asks again when your estimate is up\./);
+  assert.match(m, /restarts for a plugin update \(desk 3\.2\.154 → 3\.2\.167\), as soon as every working session is ready and no later than about 13:05\./);
+  assert.match(m, /Keep working normally; do not stop, drop background watches, or sit idle waiting for other sessions\./);
+  assert.match(m, /a line of its own that is exactly READY-TO-RESTART in a message and keep going/);
+  assert.match(m, /put instead a line of its own, DEFER: <n> lanes running, about <m> min, and keep working; the restart waits for you and asks again when your estimate is up\./);
   assert.match(m, /goes 10 minutes without a step is not waited for/);
-  assert.match(recheckText({ by: at, why: null }), /^Recheck for the restart: are you at a safe point yet\?.*READY-TO-RESTART, or DEFER.*about 13:05/);
+  assert.doesNotMatch(m, /start nothing long/i);
+  assert.doesNotMatch(m, /end your turn with/i);
+  const rc = recheckText({ by: at, why: null });
+  assert.match(rc, /^Recheck for the restart: have you saved a checkpoint yet\?.*READY-TO-RESTART or DEFER.*keep working normally.*do not sit idle waiting.*about 13:05/);
+  assert.doesNotMatch(rc, /start nothing long|end your turn/i);
 });
 
 // A pretend Mac around a pretend app.
@@ -187,6 +193,37 @@ test('restart: a session that defers is asked again at its estimate and waited f
   assert.ok(w.app.received.filter((m) => m.id === C && /Recheck for the restart/.test(m.prompt)).length >= 2, 'C is asked again at each estimate');
   assert.match(w.app.received.find((m) => m.id === C && /restarted at/.test(m.prompt)).prompt, /You had said 4 lanes were still running \(about 1 min from done\): the restart went ahead without waiting longer/);
   assert.doesNotMatch(w.app.received.find((m) => m.id === A && /restarted at/.test(m.prompt)).prompt, /You had said/);
+});
+
+test('restart: a session that checkpoints and keeps working stays active while another defers, and both resume after the restart', { skip }, async () => {
+  let cRechecks = 0;
+  let aStepsWhileWaiting = 0;
+  const timers = [];
+  const w = await world({ sessions: sessions(), appOpts: { react: (id, prompt, append) => {
+    if (/Heads up/.test(prompt) && id === A) {
+      // A saves a checkpoint, emits READY-TO-RESTART in a mid-turn message with toolRequests, and keeps working.
+      append('assistant.message', { content: 'Checkpointed and pushed.\nREADY-TO-RESTART', toolRequests: [{ toolCallId: 'tc-a1', name: 'bash' }] });
+      for (let i = 1; i <= 3; i++) timers.push(setTimeout(() => { aStepsWhileWaiting++; append('tool.execution_complete', { toolCallId: `tc-a${i}` }); }, i * 80));
+    }
+    if (/Heads up/.test(prompt) && id === C) {
+      append('assistant.message', { content: 'Lanes mid-run.\nDEFER: 2 lanes running, about 1 min', toolRequests: [{ toolCallId: 'tc-c1', name: 'bash' }] });
+    }
+    if (/Recheck for the restart/.test(prompt) && id === C) {
+      cRechecks++;
+      if (cRechecks >= 2) append('assistant.message', { content: 'Checkpoint pushed.\nREADY-TO-RESTART', toolRequests: [{ toolCallId: 'tc-c2', name: 'bash' }] });
+    }
+  } } });
+  w.opts.t = { ...w.opts.t, settle: 300, settleMax: 5000, recheckMin: 120, recheckMax: 120 };
+  const r = await restart(w.opts, w.deps);
+  for (const id of timers) clearTimeout(id);
+  await w.done();
+  assert.equal(r.ok, true, JSON.stringify(r.failed || r.resume));
+  assert.deepEqual(r.said_ready.sort(), [A, C], 'both sessions reached ready while continuing to work');
+  assert.deepEqual(r.settled.sort(), [A, C]);
+  assert.deepEqual(r.interrupted_at_quit, []);
+  assert.ok(aStepsWhileWaiting >= 2, 'A kept executing work while C deferred');
+  assert.equal(w.app.received.filter((m) => m.id === A && /Recheck/.test(m.prompt)).length, 0, 'A is not re-asked once ready');
+  assert.deepEqual(r.resume.map((x) => [x.id, x.outcome]).sort(), [[A, 'resumed'], [C, 'resumed']]);
 });
 
 test('restart: a session something already continued is not messaged twice, and one the app drops is reported', { skip }, async () => {

@@ -2,12 +2,13 @@
 // outside the app, so the job survives the app quitting (run it with --detach and launchd owns it).
 //
 //   1. Before: read every session's state (the app's database for mode, its own history for whether the agent loop is
-//      working), then ask each working session to reach a safe point: commit and push or save what is not yet in git or
-//      its notes, and answer: READY-TO-RESTART, or DEFER: <n> lanes running, about <m> min. The restart waits until
-//      every session is ready (or its turn ended), asking a deferring session again when its estimate is up, for at most
-//      --settle-max seconds (3 h); a session that has not deferred is cut off after --settle seconds without a step in its
-//      history. What is still working at the quit is recorded as interrupted, and its resume message says which lanes it
-//      had said were running.
+//      working), then ask each working session to save a checkpoint (commit and push, or save notes) and keep working
+//      normally, answering on a line of its own: READY-TO-RESTART, or DEFER: <n> lanes running, about <m> min. Sessions
+//      are never told to stop working or sit idle waiting on other sessions. The restart waits until every session is
+//      ready (or its turn ended), asking a deferring session again when its estimate is up, for at most --settle-max
+//      seconds (3 h); a session that has not deferred is cut off after --settle seconds without a step in its history.
+//      What is still working at the quit is recorded as interrupted, and its resume message says which lanes it had said
+//      were running.
 //   2. Quit: through the app's own Quit menu item with hackamore (which refuses while a person is using the Mac), or
 //      SIGTERM to the exact pid with --sigterm, or when hackamore sees no Quit menu item (the app's UI is frozen). Wait until every process of the app has exited.
 //   3. Relaunch: open -a, then wait until the app answers on its local socket.
@@ -95,8 +96,8 @@ export function readSkipConfig(file = configPath(), warn = () => {}) {
 // Every id to leave out: --skip and the shared file, read at each call so an edit counts without a reload.
 export const skipOf = (opts, deps) => [...new Set([...(opts.skip || []), ...(deps.skipList?.() || [])])];
 
-export const settleText = ({ by, stallSec, why, what = 'the GitHub Copilot app restarts' }) => `Heads up: ${what}${why ? ` for ${why}` : ''}, as soon as every working session is ready and no later than about ${hhmm(by)}. Reach a safe point now: commit and push, or save to your task notes, anything not yet in git or your session, and start nothing long. When you are there, say so: end your turn with a line that is exactly ${READY}. If stopping your background lanes (subagents, shell jobs) now would lose work you cannot redo from pushed state, answer instead with a line of its own, ${DEFER}: <n> lanes running, about <m> min, and the restart waits for you and asks again when your estimate is up. A session that has not deferred and goes ${stallSec < 120 ? `${stallSec} seconds` : `${Math.round(stallSec / 60)} minutes`} without a step is not waited for. You will be sent a message to resume once the app is back.`;
-export const recheckText = ({ by, why }) => `Recheck for the restart${why ? ` for ${why}` : ''}: are you at a safe point yet? Answer with a line of its own: ${READY}, or ${DEFER}: <n> lanes running, about <m> min again. The restart goes ahead at about ${hhmm(by)} whatever the answers.`;
+export const settleText = ({ by, stallSec, why, what = 'the GitHub Copilot app restarts' }) => `Heads up: ${what}${why ? ` for ${why}` : ''}, as soon as every working session is ready and no later than about ${hhmm(by)}. Keep working normally; do not stop, drop background watches, or sit idle waiting for other sessions. Save a checkpoint soon (commit and push, or save to your task notes, anything not yet in git or your session), then put a line of its own that is exactly ${READY} in a message and keep going, committing and pushing incrementally until the restart happens. If stopping your background lanes (subagents, shell jobs) right now would lose work you cannot redo from pushed state, put instead a line of its own, ${DEFER}: <n> lanes running, about <m> min, and keep working; the restart waits for you and asks again when your estimate is up. A session that has not deferred and goes ${stallSec < 120 ? `${stallSec} seconds` : `${Math.round(stallSec / 60)} minutes`} without a step is not waited for. You will be sent a message to resume once the app is back.`;
+export const recheckText = ({ by, why }) => `Recheck for the restart${why ? ` for ${why}` : ''}: have you saved a checkpoint yet? Put a line of its own, ${READY} or ${DEFER}: <n> lanes running, about <m> min again, and keep working normally until the restart happens; do not sit idle waiting. The restart goes ahead at about ${hhmm(by)} whatever the answers.`;
 export const cancelText = ({ why }) => `The restart${why ? ` for ${why}` : ''} was called off: the app did not quit and is still running, so nothing was stopped. Carry on with what you were doing; there is nothing to resume.`;
 
 // The job was stopped from outside (SIGTERM, SIGINT, `restart-copilot --cancel`). Before the quit nothing was touched, so the
@@ -362,7 +363,7 @@ export async function plan(opts, deps) {
     relaunch: `open -a "${app}"`,
     resume_enabled: Boolean(opts.resume),
     steps: [
-      `ask ${busy.length} working session(s) to reach a safe point (ready, or defer with the lanes they have running); wait until all are ready, up to ${Math.round(((opts.t?.settleMax) ?? T.settleMax) / 60000)} min`,
+      `ask ${busy.length} working session(s) to save a checkpoint and keep working (ready, or defer with the lanes they have running); wait until all are ready, up to ${Math.round(((opts.t?.settleMax) ?? T.settleMax) / 60000)} min`,
       quit.method === 'menu' ? `quit with hackamore: do menu "${quit.item}"` : quit.method === 'sigterm' ? `quit with SIGTERM to pid ${quit.pid}${quit.fallback ? ` (${quit.fallback})` : ''}` : `cannot quit: ${quit.why}`,
       `wait until all ${main ? family(procs, main.pid, dir).length : 0} process(es) of ${app} have exited`,
       `relaunch: open -a "${app}", wait for its socket`,
