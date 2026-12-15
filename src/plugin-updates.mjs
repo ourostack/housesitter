@@ -233,6 +233,21 @@ const run = (file, argv, { timeoutMs = 60000 } = {}) => new Promise((res) => {
 
 const jsonIn = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 
+// hackamore's `gate check --json` answers { open, why }; an older one answered { ok, msg }. Open only when the command
+// finished cleanly and gave one unambiguous boolean; an error, a timeout, a malformed or a contradictory answer is closed.
+export function gateAnswer(r) {
+  const j = r.json || {};
+  const shut = (why) => ({ open: false, why: `hackamore gate check gave no usable answer (${why})` });
+  if (r.timedOut || r.code !== 0) return shut(r.text || (r.timedOut ? 'timed out' : `exit ${r.code}`));
+  const has = (k) => Object.prototype.hasOwnProperty.call(j, k);
+  const flags = ['open', 'ok'].filter(has);
+  if (!flags.length) return shut(r.text || 'no open flag');
+  if (flags.some((k) => typeof j[k] !== 'boolean')) return shut('the open flag is not true or false');
+  if (flags.length === 2 && j.open !== j.ok) return shut('open and ok disagree');
+  const open = j[flags[0]];
+  return { open, why: String(j.why || j.msg || (open ? 'open' : 'closed')).replace(/^(OPEN|CLOSED): /, '') };
+}
+
 export function realPluginDeps({ home = os.homedir(), copilotHome, hackamore, state = stateDir(home), bin, node = process.execPath } = {}) {
   const base = realDeps({ copilotHome, hackamore, state });
   const file = path.join(state, 'plugin-updates.json');
@@ -245,8 +260,7 @@ export function realPluginDeps({ home = os.homedir(), copilotHome, hackamore, st
     person: async () => {
       if (!base.hackamore) return { open: false, why: 'hackamore is not installed, so it cannot tell whether someone is using the Mac' };
       const r = await base.hk(['gate', 'check', '--json']);
-      if (!r.json || typeof r.json.ok !== 'boolean') return { open: false, why: `hackamore gate check gave no answer (${r.text || `exit ${r.code}`})` };
-      return { open: r.json.ok, why: String(r.json.msg || (r.json.ok ? 'open' : 'closed')).replace(/^(OPEN|CLOSED): /, '') };
+      return gateAnswer(r);
     },
     readState: () => jsonIn(file, {}),
     writeState: (o) => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(file, JSON.stringify(o, null, 2)); },

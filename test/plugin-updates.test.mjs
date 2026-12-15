@@ -261,3 +261,18 @@ test("no Desk module, or a module that throws or does not load, falls back to ch
   const runtime = { 'mcp/src/new.js': 'runtime' };
   assert.deepEqual(await verdict(deskCase({ next: runtime, module: throws })), { restart: false, code: 'runtime-only' }, 'the fallback still ignores Desk runtime');
 });
+
+test('the gate answer reads hackamore\'s open/why and the older ok/msg, and refuses anything else', async () => {
+  const { gateAnswer } = await import('../src/plugin-updates.mjs');
+  assert.deepEqual(gateAnswer({ json: { open: true, why: 'unlocked, idle 870 s' }, code: 0 }), { open: true, why: 'unlocked, idle 870 s' });
+  assert.equal(gateAnswer({ json: { open: false, why: 'someone used this Mac 3 s ago' }, code: 0 }).open, false);
+  assert.deepEqual(gateAnswer({ json: { ok: true, msg: 'OPEN: idle' }, code: 0 }), { open: true, why: 'idle' });
+  assert.equal(gateAnswer({ json: { summary: 'x' }, code: 0 }).open, false);
+  assert.equal(gateAnswer({ json: null, code: 1, text: 'boom' }).open, false);
+  const closed = (r) => assert.equal(gateAnswer(r).open, false);
+  closed({ json: { open: true, ok: false }, code: 0 });
+  closed({ json: { open: 'yes', ok: true }, code: 0 });
+  closed({ json: { open: true }, code: 1 });
+  closed({ json: { open: true }, code: 0, timedOut: true });
+  closed({ json: { ok: 1 }, code: 0 });
+});
