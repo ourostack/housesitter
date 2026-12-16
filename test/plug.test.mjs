@@ -75,9 +75,9 @@ test('plug: prove cuts once, sees the boot and the desktop, and catches a KVM on
 });
 
 test('reins: want_desktop is offered only where the config allows lock screens', () => {
-  const off = R.actionsFor({ kvm: null, sitter: { state: 'filevault', lock_policy: false, obs: { screen: 'login' }, can: {} } }).map((a) => a.name);
-  const on = R.actionsFor({ kvm: null, sitter: { state: 'filevault', lock_policy: 'on_request', obs: { screen: 'login' }, can: {} } }).map((a) => a.name);
-  const desk = R.actionsFor({ kvm: null, sitter: { state: 'healthy', lock_policy: 'on_request', obs: { screen: 'desktop' }, can: {} } }).map((a) => a.name);
+  const off = R.actionsFor({ kvm: null, sitter: { state: 'filevault', at: Date.now(), lock_policy: false, obs: { screen: 'login' }, can: {} } }).map((a) => a.name);
+  const on = R.actionsFor({ kvm: null, sitter: { state: 'filevault', at: Date.now(), lock_policy: 'on_request', obs: { screen: 'login' }, can: {} } }).map((a) => a.name);
+  const desk = R.actionsFor({ kvm: null, sitter: { state: 'healthy', at: Date.now(), lock_policy: 'on_request', obs: { screen: 'desktop' }, can: {} } }).map((a) => a.name);
   assert.ok(!off.includes('want_desktop'));
   assert.ok(on.includes('want_desktop'));
   assert.ok(!desk.includes('want_desktop'));

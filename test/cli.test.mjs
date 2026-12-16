@@ -71,10 +71,10 @@ test('lock teaching refuses unmarked widgets before contacting a KVM', () => {
 });
 test('Reins: only what is possible now; inputs validated with a JSON path', async () => {
   const kvm = { video: { online: true }, hid: { keyboard_online: true } };
-  const healthy = R.screen('studio', { kvm, sitter: { state: 'healthy', can: { unlock: true, plug: true } } });
+  const healthy = R.screen('studio', { kvm, sitter: { state: 'healthy', at: Date.now(), can: { unlock: true, plug: true } } });
   const names = healthy.actions.map((a) => a.name);
   assert.ok(names.includes('left_click') && names.includes('power_cycle') && !names.includes('unlock'));
-  const fv = R.screen('studio', { kvm, sitter: { state: 'filevault', can: { unlock: true } } });
+  const fv = R.screen('studio', { kvm, sitter: { state: 'filevault', at: Date.now(), can: { unlock: true } } });
   assert.ok(fv.actions.some((a) => a.name === 'unlock'));
   await assert.rejects(R.run('studio', 'unlock', {}, { scr: healthy }), (e) => e.code === 'action-unavailable' && e.available.includes('screenshot'));
   await assert.rejects(R.run('studio', 'left_click', { coordinate: [1] }, { scr: healthy }), (e) => e.code === 'input-invalid' && e.path === '$.coordinate');
