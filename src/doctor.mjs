@@ -219,7 +219,11 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
       const ticking = c?.where === 'lock' ? st.obs.lock_clock_ticking : st.obs.clock_ticking;
       scr.push(['clock', `${ticking === false ? 'NOT moving' : ticking ? 'moving' : 'not read yet'}${read}`]);
     }
-    scr.push(['looked', `${age(ago)} ago${late ? ' (LATE: is the sitter running?)' : ''}`]);
+    // Over the outbox the sitter publishes a steady copy only every beat_min (10 by default): an old look that arrived on that
+    // schedule is not a missed look, but it is still not a current one.
+    const beatMs = ((mac.outbox?.beat_min || 10) + 1) * 60000;
+    const onSchedule = late && String(sit?.via || '').startsWith('outbox') && ago <= beatMs;
+    scr.push(['looked', `${age(ago)} ago${onSchedule ? ' (the outbox copy came on schedule; not a current look)' : late ? ' (LATE: is the sitter running?)' : ''}`]);
     if (!late) scr.push(['next look', every - ago > 1000 ? `in ${age(every - ago)}` : 'due now']);
     const probeless = st.probes && !st.probes.health && !st.probes.watched_by && !st.probes.heartbeat;
     const beat = st.obs?.heartbeat_age_min;

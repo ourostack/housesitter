@@ -56,3 +56,22 @@ test('ls: a missing or invalid time is unknown, never current, and an absent liv
   assert.equal(noKvm.state.sitter.fresh, true);
   assert.deepEqual(noKvm.actions.map((a) => a.name), ['want_desktop']);
 });
+
+test('ls: an outbox copy that came on time is delivered on time but never a current look; direct, truly late and missing differ', () => {
+  const now = 1_000_000_000;
+  const rec = (ago) => ({ state: 'filevault', can: { unlock: true }, interval_sec: 60, at: now - ago * 1000 });
+  const names = (s) => s.actions.map((a) => a.name);
+  const nineOutbox = R.screen('studio', { kvm: null, sitter: rec(540), via: { sitter: 'outbox (GitHub)' }, now });
+  assert.deepEqual([nineOutbox.state.sitter.fresh, nineOutbox.state.sitter.delivery, nineOutbox.state.sitter.age_sec], [false, 'outbox-on-time', 540]);
+  assert.equal(names(nineOutbox).includes('unlock'), false, 'a longer publication interval never authorizes an old look');
+  const nineDirect = R.screen('studio', { kvm: null, sitter: rec(540), via: { sitter: 'ssh kvm' }, now });
+  assert.deepEqual([nineDirect.state.sitter.fresh, nineDirect.state.sitter.delivery], [false, 'direct']);
+  const lateOutbox = R.screen('studio', { kvm: null, sitter: rec(13 * 60), via: { sitter: 'outbox (GitHub)' }, now });
+  assert.deepEqual([lateOutbox.state.sitter.fresh, lateOutbox.state.sitter.delivery], [false, 'outbox-late']);
+  const lateCustom = R.screen('studio', { kvm: null, sitter: rec(13 * 60), via: { sitter: 'outbox (GitHub)' }, now, beatMin: 15 });
+  assert.equal(lateCustom.state.sitter.delivery, 'outbox-on-time');
+  const missing = R.screen('studio', { kvm: null, sitter: { state: 'healthy' }, via: { sitter: 'outbox (GitHub)' }, now });
+  assert.deepEqual([missing.state.sitter.fresh, missing.state.sitter.delivery], [null, null]);
+  const current = R.screen('studio', { kvm: null, sitter: rec(30), via: { sitter: 'outbox (GitHub)' }, now });
+  assert.equal(names(current).includes('unlock'), true);
+});

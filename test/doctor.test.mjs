@@ -45,6 +45,11 @@ test('doctor: honest timers and unreachable parts', () => {
   assert.match(late, /LATE: is the sitter running\?/);
   assert.doesNotMatch(late, /next look/);
   assert.match(late, /not reached: no KVM endpoint answered/);
+  const viaOutbox = (ago, mac = {}) => plain(buildDoctor({ name: 'mini', mac, kvm: { error: 'no KVM endpoint answered' }, sit: { via: 'outbox (GitHub)', status: status({ at: NOW - ago }) }, now: NOW }));
+  assert.match(viaOutbox(540000), /came on schedule; not a current look/);
+  assert.doesNotMatch(viaOutbox(540000), /LATE: is the sitter running/);
+  assert.match(viaOutbox(13 * 60000), /LATE: is the sitter running\?/);
+  assert.match(viaOutbox(13 * 60000, { outbox: { beat_min: 15 } }), /came on schedule/);
   const none = plain(buildDoctor({ name: 'mini', kvm: KVM, sit: { errors: ['ssh: no route'] }, now: NOW }));
   assert.match(none, /no word from its sitter \(ssh: no route\)/);
   assert.match(none, /no picture yet/);

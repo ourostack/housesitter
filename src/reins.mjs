@@ -17,11 +17,13 @@ const point = { type: 'array', items: { type: 'integer', minimum: 0 }, minItems:
 // How old the sitter's last look is, and whether that is late by the same rule `doctor` uses (2.5 looks). A record that
 // carries no usable time is unknown (fresh: null), never current. Actions that need the sitter or the KVM are offered
 // only on a current record and a KVM that answered.
-export function freshness(sitter, now = Date.now()) {
-  if (!sitter || !Number.isFinite(sitter.at) || sitter.at <= 0) return { fresh: null, age_sec: null };
-  const every = Math.max(sitter.interval_sec || 60, (sitter.beat_min || 0) * 60);
+export function freshness(sitter, now = Date.now(), { via = null, beatMin = 10 } = {}) {
+  if (!sitter || !Number.isFinite(sitter.at) || sitter.at <= 0) return { fresh: null, age_sec: null, delivery: null };
   const age = Math.max(0, now - sitter.at);
-  return { fresh: age <= every * 2500, age_sec: Math.round(age / 1000) };
+  // `fresh` is the age of the observation itself, on the direct limit; a slower outbox beat never makes an old look current.
+  // `delivery` says only whether the copy arrived when the route promises (one beat plus a look), or the route is late too.
+  const delivery = String(via || '').startsWith('outbox') ? (age <= (beatMin + 1) * 60000 ? 'outbox-on-time' : 'outbox-late') : via ? 'direct' : null;
+  return { fresh: age <= (sitter.interval_sec || 60) * 2500, age_sec: Math.round(age / 1000), delivery };
 }
 
 export function actionsFor({ kvm, sitter, now }) {
@@ -44,13 +46,13 @@ export function actionsFor({ kvm, sitter, now }) {
 
 // The screen as the Reins protocol's section 1 describes it: focus, path, state, context and the actions accepted now,
 // each {name, title, input?, from}. The one node is the focus, so context is empty.
-export function screen(name, { kvm, sitter, via, now = Date.now() }) {
+export function screen(name, { kvm, sitter, via, now = Date.now(), beatMin }) {
   const title = (n) => { const s = n.replace(/_/g, ' '); return s[0].toUpperCase() + s.slice(1); };
   const actions = actionsFor({ kvm, sitter, now }).map((a) => {
     const takesInput = Object.keys(a.input.properties || {}).length > 0;
     return { name: a.name, title: title(a.name), ...(takesInput ? { input: a.input } : {}), from: name, summary: a.summary };
   });
-  return { focus: name, path: [name], state: { kvm, sitter: sitter ? { state: sitter.state, since: sitter.since, at: sitter.at, ...freshness(sitter, now), can: sitter.can, obs: sitter.obs } : null, via }, context: {}, actions };
+  return { focus: name, path: [name], state: { kvm, sitter: sitter ? { state: sitter.state, since: sitter.since, at: sitter.at, ...freshness(sitter, now, { via: via?.sitter, beatMin }), can: sitter.can, obs: sitter.obs } : null, via }, context: {}, actions };
 }
 
 // Run one action against a driver (pixels) or the sitter (unlock, power). Returns { ok, result } or throws Refusal.
