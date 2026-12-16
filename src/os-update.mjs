@@ -200,10 +200,12 @@ export async function pass(opts, deps, say = () => {}) {
   // The safe point: the proven settle step of restart-copilot, with the app left running.
   const why = `a macOS update (${update.version || update.title}) that macOS installs by itself`;
   let asked = [];
+  let safeAt = null;
   const hold = async ({ before, asked: a }) => {
     asked = a || [];
     deps.owed?.set(before.filter((s) => s.state === 'busy').map((s) => s.id), `the reboot for ${why}`);
-    save({ reboot: { at: iso(deps.now()), label: update.label, planned: true, trigger: d.code }, verified: null, safe: { key: d.key, label: update.label, at: iso(deps.now()), outcome: 'holding' } });
+    safeAt = iso(deps.now());
+    save({ reboot: { at: safeAt, label: update.label, planned: true, trigger: d.code }, verified: null, safe: { key: d.key, label: update.label, at: safeAt, outcome: 'holding' } });
     deps.expectReboot?.(`the ${why} reboot`);
     if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Restart the Mac now for ${why}; the app and every job come back and the sessions resume by themselves. If you do not restart it within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
     out(`safe point reached (${d.code}); holding until ${hhmm(d.until)} for the Mac to restart`);
@@ -217,7 +219,7 @@ export async function pass(opts, deps, say = () => {}) {
     // The Mac is still up: stand down. Nothing stays armed or owed, and the sessions that stopped for the safe point carry on.
     const told = await Promise.all(asked.map((x) => sendTo(deps, x.id, cancelText({ why }), 30000)));
     deps.owed?.clear?.();
-    st.reboot = null; st.safe = { ...(st.safe || {}), key: d.key, label: update.label, at: st.safe?.at || iso(now), outcome: 'stood-down' };
+    st.reboot = null; st.safe = { key: d.key, label: update.label, at: safeAt || iso(deps.now()), outcome: 'stood-down' };
     save({ reboot: null, safe: st.safe });
     out(`the Mac did not restart; stood down and told ${told.filter((r) => r.ok).length} of ${asked.length} session(s) to carry on`);
   }
