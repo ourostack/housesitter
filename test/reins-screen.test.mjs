@@ -7,7 +7,7 @@ import * as R from '../src/reins.mjs';
 const kvm = { video: { online: true }, hid: { keyboard_online: true } };
 
 test('ls: the screen has the protocol fields, and each action names its title and the node that offers it', () => {
-  const scr = R.screen('studio', { kvm, sitter: { state: 'filevault', can: { unlock: true } } });
+  const scr = R.screen('studio', { kvm, sitter: { state: 'filevault', at: Date.now(), can: { unlock: true } } });
   assert.equal(scr.focus, 'studio');
   assert.deepEqual(scr.path, ['studio']);
   assert.deepEqual(scr.context, {});
@@ -22,7 +22,7 @@ test('ls: the screen has the protocol fields, and each action names its title an
 });
 
 test('ls: an action that takes no input has no input schema, and do refuses input it does not take', async () => {
-  const scr = R.screen('studio', { kvm, sitter: { state: 'filevault', can: { unlock: true } } });
+  const scr = R.screen('studio', { kvm, sitter: { state: 'filevault', at: Date.now(), can: { unlock: true } } });
   const unlock = scr.actions.find((a) => a.name === 'unlock');
   assert.equal(unlock.title, 'Unlock');
   assert.equal('input' in unlock, false);
@@ -40,4 +40,19 @@ test('ls: a sitter record that has gone late is marked not fresh, and offers no 
   assert.equal(late.state.sitter.fresh, false);
   assert.equal(late.state.sitter.age_sec, 540);
   for (const n of ['unlock', 'want_desktop', 'power_cycle', 'power_on']) assert.equal(late.actions.some((a) => a.name === n), false, n);
+});
+
+test('ls: a missing or invalid time is unknown, never current, and an absent live KVM offers no picture or input', () => {
+  const now = 1_000_000_000;
+  const rec = { state: 'filevault', can: { unlock: true, plug: true }, lock_policy: true, obs: { screen: 'login' } };
+  const sitterOnly = ['unlock', 'want_desktop', 'power_cycle', 'power_on'];
+  for (const at of [undefined, null, 'soon', NaN, 0, -5]) {
+    const scr = R.screen('studio', { kvm, sitter: { ...rec, at }, now });
+    assert.equal(scr.state.sitter.fresh, null, String(at));
+    assert.equal(scr.state.sitter.age_sec, null, String(at));
+    for (const n of sitterOnly) assert.equal(scr.actions.some((a) => a.name === n), false, `${n} with at=${at}`);
+  }
+  const noKvm = R.screen('studio', { kvm: null, sitter: { ...rec, at: now - 1000, can: { unlock: false } }, now });
+  assert.equal(noKvm.state.sitter.fresh, true);
+  assert.deepEqual(noKvm.actions.map((a) => a.name), ['want_desktop']);
 });
