@@ -14,8 +14,18 @@ export { validate };
 const obj = (props = {}, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
 const point = { type: 'array', items: { type: 'integer', minimum: 0 }, minItems: 2, maxItems: 2 };
 
-export function actionsFor({ kvm, sitter }) {
+// How old the sitter's last look is, and whether that is late by the same rule `doctor` uses (2.5 looks). A record that
+// carries no time is not judged. A late record still shows what it last said, but it is not a current answer.
+export function freshness(sitter, now = Date.now()) {
+  if (!sitter || typeof sitter.at !== 'number') return { fresh: null, age_sec: null };
+  const every = Math.max(sitter.interval_sec || 60, (sitter.beat_min || 0) * 60);
+  const age = Math.max(0, now - sitter.at);
+  return { fresh: age <= every * 2500, age_sec: Math.round(age / 1000) };
+}
+
+export function actionsFor({ kvm, sitter, now }) {
   const a = [];
+  const late = freshness(sitter, now).fresh === false;
   const add = (name, input, summary) => a.push({ name, input, summary });
   if (kvm?.video?.online !== false) add('screenshot', obj({ max_width: { type: 'integer', minimum: 320, maximum: 1920 } }), "the KVM's picture of the screen (JPEG); later coordinates are in its pixels");
   if (kvm?.hid?.keyboard_online !== false) {
@@ -25,21 +35,21 @@ export function actionsFor({ kvm, sitter }) {
     add('scroll', obj({ coordinate: point, scroll_direction: { enum: ['up', 'down', 'left', 'right'] }, scroll_amount: { type: 'integer', minimum: 1, maximum: 20 } }, ['scroll_direction']), 'scroll, optionally at a point');
   }
   const st = sitter?.state;
-  if (sitter && (st === 'filevault' || st === 'degraded') && sitter.can?.unlock) add('unlock', obj(), 'ask the sitter to type its sealed copy of the password, only if its own fresh look reads the prompt');
-  if (sitter && sitter.lock_policy && sitter.obs?.screen !== 'desktop') add('want_desktop', obj({ minutes: { type: 'integer', minimum: 1, maximum: 60 } }), 'ask the sitter to unlock the lock screen so you can drive the UI (it tries now, and keeps the request for some minutes)');
-  if (sitter?.can?.plug) { add('power_cycle', obj(), 'smart plug off, then on by itself (one per 30 min, three a day)'); add('power_on', obj(), 'smart plug on'); }
+  if (sitter && !late && (st === 'filevault' || st === 'degraded') && sitter.can?.unlock) add('unlock', obj(), 'ask the sitter to type its sealed copy of the password, only if its own fresh look reads the prompt');
+  if (sitter && !late && sitter.lock_policy && sitter.obs?.screen !== 'desktop') add('want_desktop', obj({ minutes: { type: 'integer', minimum: 1, maximum: 60 } }), 'ask the sitter to unlock the lock screen so you can drive the UI (it tries now, and keeps the request for some minutes)');
+  if (sitter?.can?.plug && !late) { add('power_cycle', obj(), 'smart plug off, then on by itself (one per 30 min, three a day)'); add('power_on', obj(), 'smart plug on'); }
   return a;
 }
 
 // The screen as the Reins protocol's section 1 describes it: focus, path, state, context and the actions accepted now,
 // each {name, title, input?, from}. The one node is the focus, so context is empty.
-export function screen(name, { kvm, sitter, via }) {
+export function screen(name, { kvm, sitter, via, now = Date.now() }) {
   const title = (n) => { const s = n.replace(/_/g, ' '); return s[0].toUpperCase() + s.slice(1); };
-  const actions = actionsFor({ kvm, sitter }).map((a) => {
+  const actions = actionsFor({ kvm, sitter, now }).map((a) => {
     const takesInput = Object.keys(a.input.properties || {}).length > 0;
     return { name: a.name, title: title(a.name), ...(takesInput ? { input: a.input } : {}), from: name, summary: a.summary };
   });
-  return { focus: name, path: [name], state: { kvm, sitter: sitter ? { state: sitter.state, since: sitter.since, at: sitter.at, can: sitter.can, obs: sitter.obs } : null, via }, context: {}, actions };
+  return { focus: name, path: [name], state: { kvm, sitter: sitter ? { state: sitter.state, since: sitter.since, at: sitter.at, ...freshness(sitter, now), can: sitter.can, obs: sitter.obs } : null, via }, context: {}, actions };
 }
 
 // Run one action against a driver (pixels) or the sitter (unlock, power). Returns { ok, result } or throws Refusal.
