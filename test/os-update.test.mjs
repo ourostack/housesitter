@@ -232,3 +232,23 @@ test('after a planned reboot it checks that our jobs came back, and tells only a
   assert.deepEqual(ok.told, [], 'when everything came back it says nothing');
   await w.done(); await ok.done();
 });
+
+test('two successive nights: each stand-down keeps that night\'s safe-point time, never the previous night\'s', { skip }, async () => {
+  const w = await world({ hour: 3 });
+  let clock = new Date(2026, 11, 15, 3, 0, 0).getTime();
+  w.deps.now = () => clock;
+  w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
+  const opts = { ...w.opts, os: { minHold: 100, maxHold: 300 } };
+  await pass(opts, w.deps);
+  const first = w.deps.readState().safe;
+  assert.equal(first.outcome, 'stood-down');
+  assert.ok(Date.parse(first.at) >= new Date(2026, 11, 15, 3, 0, 0).getTime() && Date.parse(first.at) < new Date(2026, 11, 16).getTime());
+  clock = new Date(2026, 11, 16, 3, 0, 0).getTime();
+  await pass(opts, w.deps);
+  const second = w.deps.readState().safe;
+  assert.match(second.key, /:2026-12-16$/);
+  assert.equal(second.outcome, 'stood-down');
+  assert.ok(Date.parse(second.at) >= new Date(2026, 11, 16, 3, 0, 0).getTime(), 'the second night carries its own safe-point time');
+  assert.notEqual(second.at, first.at);
+  await w.done();
+});
