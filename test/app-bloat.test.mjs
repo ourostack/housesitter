@@ -28,8 +28,17 @@ const mk = (o = {}) => { const calls = []; let st = null; return { calls, d: { n
 test('pass restarts once and records it', async () => {
   const { calls, d } = mk();
   assert.equal((await pass({}, d)).action, 'restarted');
+  assert.equal(d.readState().lastRestartAt, null, 'starting the job reserves a slot but does not prove a relaunch');
   assert.equal((await pass({}, d)).action, 'held');
   assert.equal(calls.length, 1);
+});
+
+test('a later refusal cannot undo an already verified manual restart', async () => {
+  const r = mk({ restartStatus: () => ({ state: 'failed', started: new Date(1e12).toISOString(), failed: { stage: 'before' } }) });
+  r.d.writeState({ lastRestartAt: 1e12 - 600000, verified: { ok: true } });
+  await pass({}, r.d);
+  assert.equal(r.d.readState().lastRestartAt, 1e12 - 600000);
+  assert.equal(r.d.readState().verified.ok, true);
 });
 test('dry run starts nothing', async () => {
   const { calls, d } = mk();

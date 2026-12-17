@@ -86,6 +86,7 @@ export function decide(m, s) {
   if (m.restarting) return { restart: false, why: 'a restart is already running' };
   if (m.failedAt != null && m.now - m.failedAt < s.gapMs && (m.failedTries || 0) >= s.retryTries) return { restart: false, why: `${m.failedTries} restart tries stopped before quitting the app; once a night at most` };
   if (m.failedAt != null && m.now - m.failedAt < s.retryMs) return { restart: false, why: `the last restart stopped before quitting the app ${Math.round((m.now - m.failedAt) / 60_000)} min ago; tries again after ${Math.round(s.retryMs / 60_000)} min` };
+  if (m.pendingAt != null && m.now - m.pendingAt < s.gapMs) return { restart: false, why: 'a restart job was started but no relaunch was confirmed; once a night at most' };
   if (m.lastRestartAt != null && m.now - m.lastRestartAt < s.gapMs) return { restart: false, why: `restarted ${Math.round((m.now - m.lastRestartAt) / 3_600_000)} h ago; once a night at most` };
   if (m.idleMs == null) return { restart: false, why: 'keyboard idle time is unknown' };
   if (m.idleMs < idleNeed) return { restart: false, why: `someone was at the keyboard ${Math.round(m.idleMs / 60_000)} min ago (needs ${Math.round(idleNeed / 60_000)})` };
@@ -187,16 +188,41 @@ export function realBloatDeps({ state, cfgLoad, copilot, busy, detach, app, resu
   };
 }
 
+function comparison(base, after, rec, now) {
+  const cmp = compareStates(base, after);
+  const notResumed = (rec?.results || []).filter((r) => !/^(resumed|already continued|handed off|gone)/.test(r.outcome)).map((r) => ({ id: r.id, outcome: r.outcome }));
+  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, not_resumed: notResumed, resume_checked: Boolean(rec), resumed: rec ? (rec.resumed || []).length : null };
+}
+
+// A manual restart has no scheduling pass. Use this run's Shepherd results even when no turn succeeded:
+// Shepherd deliberately leaves resume-last.json untouched in that case.
+export async function recordRestart(deps, started, report) {
+  const file = path.join(deps.restartDir, 'app-bloat.json');
+  const atQuit = readJson(path.join(deps.restartDir, 'restart-quit-state.json'));
+  const before = atQuit?.started === started ? atQuit : null;
+  const results = report.resume;
+  const rec = results && { results, resumed: results.filter((r) => ['resumed', 'already continued', 'handed off'].includes(r.outcome)) };
+  let verified;
+  try {
+    if (!before) throw new Error('no snapshot at the quit');
+    verified = comparison(before, await deps.restartSnapshot(), rec, deps.now());
+  } catch (e) {
+    verified = { at: iso(deps.now()), ok: false, problems: [{ why: `could not compare restart snapshots: ${e.message}` }] };
+  }
+  const prior = readJson(file, {});
+  const lastRestartAt = Date.parse(report.restarted_at);
+  if (!(prior.lastRestartAt > lastRestartAt)) writeJson(file, { ...prior, pendingAt: undefined, pendingBefore: undefined, lastRestartAt, before, verified });
+  return verified;
+}
+
 // After a restart: compare what was recorded before it with what is there now, and with Shepherd's record of the resumes.
 async function verify(prior, deps, now) {
   const after = await deps.snapshot();
   const atQuit = deps.quitState?.();
   const base = atQuit && Date.parse(atQuit.at) >= (prior.lastRestartAt || 0) ? atQuit : prior.before;
-  const cmp = compareStates(base, after);
   const rec = deps.resumeRecord?.() || null;
   const fresh = rec && Date.parse(rec.at) >= (prior.lastRestartAt || 0);
-  const notResumed = fresh ? (rec.results || []).filter((r) => !/^(resumed|already continued|gone)/.test(r.outcome)).map((r) => ({ id: r.id, outcome: r.outcome })) : [];
-  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, not_resumed: notResumed, resume_checked: Boolean(fresh), resumed: fresh ? (rec.resumed || []).length : null };
+  return comparison(base, after, fresh ? rec : null, now);
 }
 
 // One pass. Returns { at, action: 'restarted'|'held'|'would-restart'|'disabled', why, ... }; a dry run starts nothing and writes nothing.
@@ -210,10 +236,14 @@ export async function pass(opts, deps, say = () => {}) {
   // The run it started stopped before it quit anything: the app was not restarted, so that run is not counted as one.
   const st = deps.restartStatus?.() || null;
   const startedAt = Date.parse(st?.started);
-  if (prior?.lastRestartAt != null && st?.state === 'failed' && ['before', 'settle'].includes(st.failed?.stage) && startedAt >= prior.lastRestartAt - 60_000 && prior.failedRun !== st.started) {
+  const pending = prior?.pendingAt != null && startedAt >= prior.pendingAt - 60_000 && startedAt <= prior.pendingAt + 60_000;
+  if (pending && st.restarted_at && Date.parse(st.restarted_at) >= startedAt) {
+    prior = { ...prior, lastRestartAt: Date.parse(st.restarted_at), before: prior.pendingBefore, pendingAt: undefined, pendingBefore: undefined, verified: undefined };
+    if (!opts.dry_run) deps.writeState(prior);
+  } else if (pending && st.state === 'failed' && (['before', 'settle'].includes(st.failed?.stage) || (st.failed?.stage === 'stopped' && !st.intent) || st.quit_sent === false) && prior.failedRun !== st.started) {
     const failedAt = Date.parse(st.updated) || deps.now();
     const tries = prior.failedAt != null && failedAt - prior.failedAt < s.gapMs ? (prior.failedTries || 0) + 1 : 1;
-    prior = { ...prior, lastRestartAt: prior.previousRestartAt ?? null, before: undefined, verified: undefined, failedAt, failedTries: tries, failedRun: st.started, failedWhy: `${st.failed.stage}: ${String(st.failed.why || '').slice(0, 200)}` };
+    prior = { ...prior, pendingAt: undefined, pendingBefore: undefined, failedAt, failedTries: tries, failedRun: st.started, failedWhy: `${st.failed.stage}: ${String(st.failed.why || '').slice(0, 200)}` };
     if (!opts.dry_run) deps.writeState(prior);
     say(`${at} app-bloat: the restart stopped at ${st.failed.stage} before quitting the app; not counted as a restart (try ${tries} of ${s.retryTries})`);
   }
@@ -226,8 +256,8 @@ export async function pass(opts, deps, say = () => {}) {
       say(`${at} app-bloat: after the restart ${v.ok ? `all ${v.sessions_after} session(s) are back with their worktrees and schedules` : `NOT ALL BACK: ${v.problems.slice(0, 3).map((p) => p.why).join('; ') || ''}${v.not_resumed.length ? ` ${v.not_resumed.length} not resumed` : ''}`}`);
     } catch { /* tried again next pass */ }
   }
-  const keep = { lastRestartAt: prior?.lastRestartAt ?? null, before: prior?.before, verified: prior?.verified, previousRestartAt: prior?.previousRestartAt, failedAt: prior?.failedAt, failedTries: prior?.failedTries, failedRun: prior?.failedRun, failedWhy: prior?.failedWhy };
-  const failed = { failedAt: keep.failedAt ?? null, failedTries: keep.failedTries || 0 };
+  const keep = { lastRestartAt: prior?.lastRestartAt ?? null, before: prior?.before, verified: prior?.verified, pendingAt: prior?.pendingAt, pendingBefore: prior?.pendingBefore, failedAt: prior?.failedAt, failedTries: prior?.failedTries, failedRun: prior?.failedRun, failedWhy: prior?.failedWhy };
+  const failed = { pendingAt: keep.pendingAt, failedAt: keep.failedAt ?? null, failedTries: keep.failedTries || 0 };
   // Wakes the app did not answer: a file read. Swap is read up front only when there are enough of them to matter.
   let unanswered = null;
   try { unanswered = deps.unanswered ? deps.unanswered(s.unansweredWindowMs) : null; } catch { unanswered = null; }
@@ -257,10 +287,10 @@ export async function pass(opts, deps, say = () => {}) {
     const reason = web.mb != null && web.mb >= s.limitMb ? `the app's web view is ${out.web_mb} MB` : rt.mb != null && rt.mb >= s.runtimeLimitMb ? `the app's Copilot runtime is ${out.runtime_mb} MB` : `the app did not answer ${unanswered} wakes with swap ${out.swap_pct}% full`;
     // An app that is not taking messages cannot pass the safe-point ask on to its sessions: quit it with SIGTERM rather than wait.
     const r = await deps.detach(reason, d.stuck ? ['--sigterm'] : []);
-    if (!r.ok) { out.action = 'failed'; out.why = `launchd would not start the restart: ${r.error}`; } else { out.log = r.log; deps.writeState({ ...out, lastRestartAt: deps.now(), previousRestartAt: keep.lastRestartAt, failedAt: keep.failedAt, failedTries: keep.failedTries, failedRun: keep.failedRun, before: before || undefined, verified: undefined }); }
+    if (!r.ok) { out.action = 'failed'; out.why = `launchd would not start the restart: ${r.error}`; } else { out.log = r.log; deps.writeState({ ...out, ...keep, pendingAt: deps.now(), pendingBefore: before || undefined }); }
   }
   if (d.restart || prior?.action !== out.action || prior?.why !== out.why) say(`${at} app-bloat: ${out.action}: ${out.why}`);
-  if (!opts.dry_run && !d.restart && (prior?.action !== 'held' || prior?.why !== out.why)) deps.writeState({ ...out, ...keep });
+  if (!opts.dry_run && !d.restart && (prior?.action !== 'held' || prior?.why !== out.why) && deps.readState()?.lastRestartAt === prior?.lastRestartAt) deps.writeState({ ...out, ...keep });
   return out;
 }
 

@@ -31,6 +31,8 @@ import { fileURLToPath } from 'node:url';
 import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as shepherdDeps, lastReply, pickTargets, resume, resumeText, retireConfig, retireFile, sendTo, snapshot, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
 import { Refusal } from './hands.mjs';
 import { which } from './peer-watch.mjs';
+import { recordRestart } from './app-bloat.mjs';
+import { readJson, writeJson } from './recovery.mjs';
 
 // The app's sessions (the socket, the database, the histories) and the resume (its messages, its checks, its record) are Shepherd's; these are re-exported for the callers here.
 export { MAX_HISTORY_BYTES, appReady, lastReply, pickTargets, readWakeStates, resumeText, sendTo, snapshot, tookTurnSince, unansweredWakes } from '@ouro.bot/shepherd';
@@ -45,6 +47,7 @@ export const LABEL = 'bot.ouro.housesitter.restart-copilot';
 export const configPath = (home = os.homedir()) => process.env.HOUSESITTER_RESTART_CONFIG || path.join(home, '.config', 'housesitter', 'restart-copilot.json');
 
 const sleepReal = (ms) => new Promise((r) => setTimeout(r, ms));
+const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const hhmm = (ms) => new Date(ms).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
 const short = (id) => String(id).slice(0, 8);
 
@@ -68,15 +71,20 @@ export function findMain(procs, bundleDir, exe = null) {
   return inside.sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; })[0] || null;
 }
 
-// Every process that must be gone before a relaunch: the app, what it started, and anything run from its bundle.
-export function family(procs, mainPid, bundleDir) {
-  const out = new Set();
-  if (mainPid) out.add(mainPid);
+function descendants(procs, root) {
+  const out = new Set(root ? [root] : []);
   for (let grew = true; grew;) {
     grew = false;
     for (const p of procs) if (!out.has(p.pid) && out.has(p.ppid)) { out.add(p.pid); grew = true; }
   }
-  for (const p of procs) if (p.command.includes(`${bundleDir}/Contents/`)) out.add(p.pid);
+  return out;
+}
+
+// The restart can itself be under an app runtime. Neither it nor its helpers belong in the quit set.
+export function family(procs, mainPid, bundleDir, selfPid) {
+  const out = descendants(procs, mainPid);
+  for (const p of procs) if (p.command.startsWith(`${bundleDir}/Contents/`)) out.add(p.pid);
+  for (const pid of descendants(procs, selfPid)) out.delete(pid);
   return [...out].sort((a, b) => a - b);
 }
 
@@ -118,6 +126,7 @@ export async function stopped({ sig, run, opts = {}, deps, log = () => {} }) {
   }
   const o = {
     started: run?.started || at, updated: at, state: 'failed', step: `stopped by ${sig}`,
+    ...(run?.intent ? { intent: run.intent } : {}),
     ...(asked.length ? { asked } : {}),
     ...(beforeQuit && asked.length ? { told_to_carry_on: (told || []).filter((r) => r.ok).map((r) => r.id) } : {}),
     failed: { stage: 'stopped', why: beforeQuit ? `the job received ${sig} before it quit the app: the app was not touched${asked.length ? `, and the ${asked.length} sessions it asked were told to carry on` : ''}` : `the job received ${sig} after it sent the quit; the app may be half restarted: read the run log` },
@@ -214,6 +223,14 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
   const app = shepherdDeps({ copilotHome });
   return {
     home: copilotHome,
+    selfPid: process.pid,
+    restartDir: state,
+    lastWrite: (o) => writeJson(path.join(state, 'last.json'), o),
+    status: (o) => {
+      const file = path.join(state, 'status.json');
+      writeJson(`${file}.${process.pid}`, o);
+      fs.renameSync(`${file}.${process.pid}`, file);
+    },
     // Shepherd's record of a resume (the health watch reads it): its own state folder, under this home.
     shepherdState: shepherdStateDir(home),
     hackamore: cmd,
@@ -234,8 +251,8 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
       let json = null; try { json = JSON.parse(r.stdout); } catch { /* not JSON */ }
       return { code: r.code, json, timedOut: r.timedOut, text: (r.stderr || r.stdout).trim().slice(0, 300) };
     },
-    kill: (pid, sig) => { try { process.kill(pid, sig); return true; } catch { return false; } },
-    alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } },
+    kill: (pid, sig) => { if (!(pid > 1) || pid === process.pid) return false; try { process.kill(pid, sig); return true; } catch { return false; } },
+    alive: pidAlive,
     scratch: {
       list: () => { const root = path.join(home, '.local', 'agency', 'plugins', 'sessions'); try { return fs.readdirSync(root).map((n) => ({ dir: path.join(root, n), name: n })); } catch { return []; } },
       remove: (dir) => fs.rmSync(dir, { recursive: true, force: true }),
@@ -263,7 +280,7 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
       set: (ids, why) => { fs.mkdirSync(state, { recursive: true }); if (ids.length) fs.writeFileSync(path.join(state, 'owed-resume.json'), JSON.stringify({ ids, why, at: new Date().toISOString() })); },
       clear: () => { try { fs.rmSync(path.join(state, 'owed-resume.json'), { force: true }); } catch { /* none */ } },
     },
-    restartState: () => { try { return JSON.parse(fs.readFileSync(path.join(state, 'status.json'), 'utf8')); } catch { return null; } },
+    restartState: () => readJson(path.join(state, 'status.json')),
     // Every pass is recorded. Shepherd keeps the resume record (resume-last.json) when a resume sent anything, so a later "already resumed" pass never replaces it.
     heldBack: (list) => { try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'held-back.log'), list.map((x) => `${JSON.stringify({ at: new Date().toISOString(), ...x })}\n`).join('')); } catch { /* a courtesy */ } },
     autoHandoff: () => { try { return retireConfig(retireFile(process.env, home)).autoHandoff; } catch { return false; } },
@@ -301,13 +318,14 @@ async function readDialog(deps, app) {
   if (ls.code !== 0 || !ls.json) return { buttons: [], summary: `hackamore ls failed: ${ls.text || `exit ${ls.code}`}` };
   const els = ls.json.state?.elements || [];
   const quit = els.filter((e) => e.role === 'button' && QUIT_BUTTON.test(String(e.label || '').trim()));
-  const alerts = (ls.json.state?.alerts || []).map((a) => `${a.owner || 'alert'}${a.text ? `: ${a.text}` : ''}`);
+  const alerts = (ls.json.state?.alerts || []).map((a) => a.owner || 'unknown');
   return { quit, alerts, buttons: els.filter((e) => e.role === 'button').length, summary: alerts.length ? `system alert: ${alerts.join('; ')}` : quit.length ? `Quit button: "${quit[0].label}"` : 'no confirmation dialog, no Quit button, no system alert on screen' };
 }
 
 // Press the Quit button of a confirmation the app put up after the Quit menu item (each label once).
 async function answerQuitDialog(deps, app, answered, why) {
   const d = await readDialog(deps, app);
+  if (d.alerts?.length) return { pressed: null };
   const b = (d.quit || []).find((e) => !answered.includes(e.label));
   if (!b) return { pressed: null };
   answered.push(b.label);
@@ -372,26 +390,76 @@ export async function plan(opts, deps) {
   };
 }
 
+// Status is a progress report, not a lock: two launchd jobs can read it before either has written a step.
+export function claimRestart(deps, name = 'restart') {
+  if (!deps.restartDir) return () => {};
+  fs.mkdirSync(deps.restartDir, { recursive: true });
+  const file = path.join(deps.restartDir, `${name}.lock`);
+  for (;;) {
+    try {
+      fs.symlinkSync(String(process.pid), file);
+      return () => fs.unlinkSync(file);
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    }
+    try {
+      const owner = Number(fs.readlinkSync(file));
+      if (!owner || owner === process.pid || deps.alive(owner)) return null;
+      fs.unlinkSync(file);
+    } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  }
+}
+
+// Only an accepted quit can be handed over. A refusal, a completed run and a pre-quit stop carry no intent.
+export function pendingRestart(deps, app) {
+  const s = deps.restartState?.(), p = s?.intent;
+  if (!p || !p.started || p.started !== s.started || p.app !== app || !p.from || !Array.isArray(p.before)) return null;
+  const age = deps.now() - p.at;
+  if (!(age >= 0 && age < 15 * 60000)) return null;
+  return (s.state === 'failed' && s.failed?.stage === 'stopped') ||
+    (s.state === 'running' && deps.now() - Date.parse(s.updated) > 600000) ? p : null;
+}
+
 // Runs the sequence and keeps status.json current (state running|done|failed, the step, when), which the Mac's peer
 // watch reads: a job that dies mid-way leaves "running" with an old time, and that is how someone learns of it.
 // `run` is filled in as the job goes (who it asked, whether it has sent the quit) so that a job stopped from outside can say
 // what it left behind and tell the sessions it asked to carry on.
 export async function restart(opts, deps, log = () => {}, run = {}) {
-  const started = new Date(deps.now()).toISOString();
+  const release = claimRestart(deps);
+  if (!release) {
+    if (opts.takeover) return { retry: true };
+    throw new Refusal('action-unavailable', 'a restart or resume is already running; read it with housesitter restart-copilot --status');
+  }
+  try {
+    if (opts.takeover && pendingRestart(deps, opts.app)?.started !== opts.takeover.started) return { retry: true };
+    return await runRestart(opts, deps, log, run);
+  } finally { release(); }
+}
+
+async function runRestart(opts, deps, log, run) {
+  const started = opts.takeover?.started || new Date(deps.now()).toISOString();
   run.started = started;
-  const write = (o) => { try { deps.status?.({ started, updated: new Date(deps.now()).toISOString(), ...(run.asked?.length ? { asked: run.asked } : {}), ...o }); } catch { /* the status file is a courtesy */ } };
+  const write = (o) => { try { deps.status?.({ started, updated: new Date(deps.now()).toISOString(), ...(run.asked?.length ? { asked: run.asked } : {}), ...(o.state === 'running' && run.intent ? { intent: run.intent } : {}), ...o }); } catch { /* the status file is a courtesy */ } };
   run.write = write;
   const r = await restartSteps({ ...opts, run }, deps, (m) => { log(m); write({ state: 'running', step: m.split(' {')[0] }); });
-  if (r.restarted_at) {
+  if (r.restarted_at && !r.failed) {
     // The app can restart itself right after a relaunch (an update): mark the process that is up now too.
     try {
       const dir = deps.appDir(r.app), m = findMain(await deps.ps(), dir, await deps.appExe?.(dir));
       if (m) deps.generation?.set(`${m.pid}:${(await deps.startedAt(m.pid)) || ''}`, 'restart-copilot');
     } catch { /* the marker only stops a second resumer */ }
+    if (deps.restartSnapshot && !opts.stand_in) {
+      try {
+        const v = await recordRestart(deps, started, r);
+        if (!v.ok && v.problems.length) r.failed = { stage: 'verify', why: v.problems[0].why };
+      } catch (e) { r.failed = { stage: 'verify', why: `could not record restart verification: ${e.message}` }; }
+      if (r.failed) { r.ok = false; log(`FAILED at verify: ${r.failed.why}`); }
+    }
   }
   const not = r.not_resumed || (r.resume || []).filter((x) => !isDone(x.outcome)).map((x) => x.id);
   const archived = (r.resume || []).filter((x) => isGone(x.outcome)).map((x) => x.id);
-  write({ state: r.ok ? 'done' : 'failed', step: r.failed ? `failed at ${r.failed.stage}` : 'finished', ...(r.failed ? { failed: r.failed } : {}), ...(not.length ? { not_resumed: not } : {}), ...(archived.length ? { archived } : {}) });
+  write({ state: r.ok ? 'done' : 'failed', step: r.failed ? `failed at ${r.failed.stage}` : 'finished', quit_sent: Boolean(run.quitting),
+    ...(r.restarted_at && r.failed?.stage !== 'relaunch' ? { restarted_at: r.restarted_at } : {}), ...(r.failed ? { failed: r.failed } : {}), ...(not.length ? { not_resumed: not } : {}), ...(archived.length ? { archived } : {}) });
   return r;
 }
 
@@ -402,6 +470,22 @@ async function restartSteps(opts, deps, log) {
   const step = (name, extra = {}) => { report.steps.push({ step: name, at: new Date(deps.now()).toISOString(), ...extra }); log(`${name}${Object.keys(extra).length ? ` ${JSON.stringify(extra)}` : ''}`); };
   const fail = (stage, why) => { report.failed = { stage, why }; step(`FAILED at ${stage}`, { why }); return report; };
 
+  if (opts.takeover) {
+    const intent = opts.takeover;
+    opts.run.intent = intent;
+    opts.run.quitting = true;
+    report.kind = 'planned-restart';
+    report.started_at = intent.started;
+    report.before = intent.before;
+    step('finishing the planned restart');
+    const args = { opts: { ...opts, ...intent.options }, deps, log, report, step, fail, t, app, before: intent.before, lanes: new Map(intent.lanes) };
+    if (opts.current) {
+      report.restarted_at = new Date(opts.current.startedAt).toISOString();
+      return finishResumes({ ...args, startedAt: opts.current.startedAt });
+    }
+    return relaunch({ ...args, dir: deps.appDir(app), mainBefore: { pid: intent.pid } });
+  }
+
   const p = await plan(opts, deps);
   const dir = p.bundle;
   // safe_point: stop after the sessions are at a safe point and hand them to the caller, with the app left running.
@@ -409,6 +493,7 @@ async function restartSteps(opts, deps, log) {
   if (p.running && p.quit.method === 'unavailable' && !opts.safe_point) return fail('before', p.quit.why);
   const procs0 = p.running ? await deps.ps() : [];
   const mainBefore = findMain(procs0, dir, await deps.appExe?.(dir)) || { pid: null };
+  const oldStart = mainBefore.pid ? await deps.startedAt(mainBefore.pid) : null;
   const before = opts.stand_in || !p.running ? [] : await snapshot(deps, undefined, skipOf(opts, deps));
   report.before = before.map(({ id, title, mode, state, why, interrupted }) => ({ id, title, mode, state, why, interrupted }));
   step('snapshot', { sessions: before.length, busy: before.filter((s) => s.state === 'busy').length, pid: mainBefore.pid });
@@ -479,23 +564,37 @@ async function restartSteps(opts, deps, log) {
   }
 
   // 2. Quit, then wait for every process of the app.
-  if (opts.run) opts.run.quitting = true;
   // The state to verify against is the one right before the quit, not the one from when the restart was scheduled.
-  try { await deps.atQuit?.(); } catch { /* verify falls back to the schedule-time snapshot */ }
+  if (deps.restartSnapshot) {
+    try { writeJson(path.join(deps.restartDir, 'restart-quit-state.json'), { ...await deps.restartSnapshot(), started: opts.run.started }); } catch { /* reported at verification */ }
+  }
   const psAtQuit = await deps.ps();
-  const familyPids = family(psAtQuit, mainBefore.pid, dir);
+  if (!mainBefore.pid || mainBefore.pid === deps.selfPid || !psAtQuit.some((x) => x.pid === mainBefore.pid && x.command === mainBefore.command) ||
+      (oldStart && oldStart !== await deps.startedAt(mainBefore.pid))) return fail('quit', 'the app changed while sessions settled; nothing was quit');
+  const familyPids = family(psAtQuit, mainBefore.pid, dir, deps.selfPid);
   const cmdAt = new Map(psAtQuit.map((x) => [x.pid, x.command]));
   let q;
-  if (p.quit.method === 'sigterm') { deps.kill(mainBefore.pid, 'SIGTERM'); q = { ok: true, method: 'sigterm', pid: mainBefore.pid, ...(p.quit.fallback ? { fallback: p.quit.fallback } : {}) }; } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why });
+  if (p.quit.method === 'sigterm') {
+    q = deps.kill(mainBefore.pid, 'SIGTERM') === false ? { ok: false, why: 'could not send SIGTERM to the app' } : { ok: true, method: 'sigterm', pid: mainBefore.pid, ...(p.quit.fallback ? { fallback: p.quit.fallback } : {}) };
+  } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why });
   if (!q.ok) {
     // The app is untouched: tell the sessions that were asked to stop that nothing happened.
     const cancel = await Promise.all(asked.map((x) => sendTo(deps, x.id, cancelText({ why: opts.why }), 30000)));
     step('restart called off: told the sessions to carry on', { told: cancel.filter((r) => r.ok).length, of: asked.length });
     return fail('quit', q.why);
   }
+  opts.run.quitting = true;
+  if (oldStart && !opts.stand_in && !opts.while_down) {
+    opts.run.intent = {
+      started: opts.run.started, at: deps.now(), app, pid: mainBefore.pid, from: `${mainBefore.pid}:${oldStart}`,
+      before: before.map(({ id, state, interrupted, stale, why }) => ({ id, state, interrupted, stale, why })), lanes: [...lanes],
+      options: { resume: Boolean(opts.resume), why: opts.why, skip: skipOf(opts, deps), also: opts.also || [] },
+    };
+  }
   step('quit sent', { method: q.method, ...(q.item ? { item: q.item } : {}), ...(q.fallback ? { why: q.fallback } : {}) });
   // A pid counts only while it still runs the command it ran at the quit: pids get reused.
-  const ownsPid = (x) => (new Set(familyPids).has(x.pid) && x.command === cmdAt.get(x.pid)) || x.command.includes(`${dir}/Contents/`);
+  const pids = new Set(familyPids);
+  const ownsPid = (x) => pids.has(x.pid) && x.command === cmdAt.get(x.pid);
   const alive = async () => (await deps.ps()).filter(ownsPid).map((x) => x.pid);
   let left = await alive();
   const quitSentAt = deps.now();
@@ -512,8 +611,10 @@ async function restartSteps(opts, deps, log) {
     // to exit; so this is the usual path when it is busy, not a surprise. Ask the app itself to stop first so it can
     // close its sessions, then what its own stop leaves.
     const seen = await readDialog(deps, app);
+    left = await alive();
     const mainLeft = mainBefore && left.includes(mainBefore.pid);
-    step(`the app did not quit within ${Math.round((deps.now() - quitSentAt) / 1000)} s of the Quit item${mainLeft ? ` (its own process ${mainBefore.pid} is still running)` : ''}; stopping it with SIGTERM to exact pids`, { alive: left.length, dialog: seen.summary });
+    const alert = seen.alerts?.length ? `; a system alert is open (${seen.alerts.join(', ')})` : '';
+    step(`the app did not quit within ${Math.round((deps.now() - quitSentAt) / 1000)} s of the Quit item${mainLeft ? ` (its own process ${mainBefore.pid} is still running)` : ''}${alert}; stopping it with SIGTERM to exact pids`, { alive: left.length, dialog: seen.summary });
     if (mainLeft) {
       deps.kill(mainBefore.pid, 'SIGTERM');
       for (const end = deps.now() + Math.min(t.quit, 15000); left.includes(mainBefore.pid) && deps.now() < end;) { await deps.sleep(1000); left = await alive(); }
@@ -548,6 +649,10 @@ async function restartSteps(opts, deps, log) {
     if (a.ok) { report.ok = true; report.handed_over = a.what || true; return report; }
   }
 
+  return relaunch({ opts, deps, log, report, step, fail, t, app, dir, mainBefore, before, lanes });
+}
+
+async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, mainBefore, before, lanes }) {
   // 3. Relaunch, and do not stop until the app's socket answers and a window is open: retried, and a person is told only
   // when it still will not come back.
   const tries = Math.max(1, t.relaunchTries || 3);
@@ -561,7 +666,7 @@ async function restartSteps(opts, deps, log) {
       if (!main) { lastWhy = `${app} did not start within ${Math.round(t.up / 1000)} s`; step(`relaunch try ${n} of ${tries}: ${lastWhy}`); continue; }
     }
     startedAt = (await deps.startedAt(main.pid)) || deps.now();
-    deps.generation?.set(`${main.pid}:${startedAt}`, 'restart-copilot');
+    if (opts.run.intent) opts.run.intent.to = `${main.pid}:${startedAt}`;
     report.restarted_at = new Date(deps.now()).toISOString();
     step('relaunched', { pid: main.pid, from: mainBefore.pid, try: n });
     if (opts.stand_in) { report.ok = true; return report; }
@@ -598,13 +703,16 @@ async function restartSteps(opts, deps, log) {
     report.steering = sr;
     step(sr.ok ? 'Agency Hub still tracks every session (the laptop can see and drive them)' : `Agency Hub's route is not intact: ${sr.why}`);
   }
-  if (!opts.resume) { report.ok = true; return report; }
+  return finishResumes({ opts, deps, log, report, step, t, before, lanes, startedAt });
+}
 
+async function finishResumes({ opts, deps, log, report, step, t, before, lanes, startedAt }) {
+  if (!opts.resume) { report.ok = true; return report; }
   // 4. Resume and verify.
   const res = await resumeAfter({ before, opts, startedAt, restartedAt: deps.now(), t, lanes }, deps, log);
   report.resume = res;
-  deps.owed?.clear?.();
   report.ok = res.every((r) => isDone(r.outcome));
+  if (report.ok) deps.owed?.clear?.();
   step(report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
   return report;
 }
@@ -645,13 +753,23 @@ export function render(r) {
 }
 
 // Start the real restart as a launchd job that owns it, so it survives the app (and the session that asked) quitting.
-export function detach({ node, bin, args, env, home = os.homedir(), launchctl = (a) => run(process.env.HOUSESITTER_LAUNCHCTL || '/bin/launchctl', a), uid = process.getuid() }) {
+export async function detach({ node, bin, args, env, home = os.homedir(), launchctl = (a) => run(process.env.HOUSESITTER_LAUNCHCTL || '/bin/launchctl', a), uid = process.getuid() }) {
   const d = stateDir(home);
-  fs.mkdirSync(d, { recursive: true });
-  const log = path.join(d, `run-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
-  const file = path.join(d, 'job.plist');
-  fs.writeFileSync(file, plist({ node, bin, args, env, log }));
-  return launchctl(['bootout', `gui/${uid}/${LABEL}`]).then(() => launchctl(['bootstrap', `gui/${uid}`, file])).then((r) => ({ ok: r.code === 0, log, plist: file, error: r.stderr.trim() }));
+  const release = claimRestart({ restartDir: d, alive: pidAlive }, 'detach');
+  const busy = { ok: false, error: 'a restart is already running; read it with housesitter restart-copilot --status' };
+  if (!release) return busy;
+  try {
+    const label = `gui/${uid}/${LABEL}`;
+    const job = await launchctl(['print', label]);
+    // bootout sends SIGTERM. Only replace a job launchd confirms has exited.
+    if (runInProgress(d) || (job.code === 0 && !/^\s*state = not running\s*$/m.test(job.stdout))) return busy;
+    if (job.code === 0) await launchctl(['bootout', label]);
+    const log = path.join(d, `run-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
+    const file = path.join(d, 'job.plist');
+    fs.writeFileSync(file, plist({ node, bin, args, env, log }));
+    const r = await launchctl(['bootstrap', `gui/${uid}`, file]);
+    return { ok: r.code === 0, log, plist: file, error: r.stderr.trim() };
+  } finally { release(); }
 }
 
 // ---------- resume only (a crash, an update, a login, a reboot) ----------
@@ -674,6 +792,13 @@ const restartRunning = (deps, now) => { const s = deps.restartState?.(); return 
 // Resume what the app's last stop left unfinished: every session whose own history says it was working, that nothing
 // has continued since this app process started. Restarts nothing. Idempotent per app process.
 export async function resumeOnly(opts, deps, log = () => {}) {
+  if (opts.dry_run) return resumeCurrent(opts, deps, log);
+  const release = claimRestart(deps);
+  if (!release) return { ok: true, skipped: 'a restart is running', resume: [], retry: true };
+  try { return await resumeCurrent(opts, deps, log); } finally { release(); }
+}
+
+async function resumeCurrent(opts, deps, log) {
   const t = { ...T, ...Object.fromEntries(Object.entries(opts.t || {})) };
   const g = await appGeneration(opts, deps);
   if (!g.main) { log(`${opts.app || DEFAULT_APP} is not running: nothing to resume`); return { ok: true, skipped: 'app not running', resume: [] }; }
@@ -684,6 +809,13 @@ export async function resumeOnly(opts, deps, log = () => {}) {
   if (!ready) return { ok: false, key: g.key, failed: { stage: 'relaunch', why: `the app is running (pid ${g.main.pid}) but its socket did not answer within ${Math.round(t.up / 1000)} s` }, resume: [] };
   // The restart job may have claimed this process while we waited.
   if (!opts.dry_run && deps.generation?.get() === g.key) { log(`app process ${g.key}: resumed by the restart job`); return { ok: true, skipped: 'already resumed', key: g.key, resume: [] }; }
+  const app = opts.app || DEFAULT_APP;
+  const takeover = pendingRestart(deps, app);
+  if (!opts.dry_run && takeover?.to === g.key) {
+    const r = await runRestart({ ...opts, app, takeover, current: g }, deps, log, {});
+    deps.lastWrite?.(r);
+    return { ...r, key: g.key };
+  }
   if (!opts.dry_run && restartRunning(deps, deps.now())) return { ok: true, skipped: 'a restart is running', key: g.key, resume: [], retry: true };
   const startedAt = g.startedAt || deps.now();
   const skip = skipOf(opts, deps);
@@ -713,7 +845,7 @@ export async function resumeOnly(opts, deps, log = () => {}) {
 export async function watch(opts, deps, log = () => {}, { every = 5000, stop = () => false } = {}) {
   let last = null;
   // The first pass after a login opens a closed app, so its sessions come back after a reboot (once per login: an app the person quit later stays quit).
-  if (opts.open_at_login && deps.loginClaim?.() && !(await appGeneration(opts, deps)).main) {
+  if (opts.open_at_login && deps.loginClaim?.() && !restartRunning(deps, deps.now()) && !(await appGeneration(opts, deps)).main) {
     const o = await deps.open(opts.app || DEFAULT_APP, { background: true });
     log(o.code === 0 ? `${opts.app || DEFAULT_APP} was closed at login: opened it in the background` : `${opts.app || DEFAULT_APP} was closed at login and would not open: ${o.stderr.trim().slice(0, 200)}`);
   }

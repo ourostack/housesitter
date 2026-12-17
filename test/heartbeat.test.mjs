@@ -8,6 +8,7 @@ import path from 'node:path';
 import { classifyGap, jobErrors, crashSummary, failureText, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
 import { realHeartbeatDeps } from '../src/heartbeat.mjs';
 import { readIncidents, recordIncident } from '../src/recovery.mjs';
+import { restart, resumeOnly, stopped } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
@@ -109,17 +110,22 @@ test('recoveryMessage: once, after the fact, with the count and the evidence; a 
 });
 
 // A pretend Mac around a pretend app. window: 'ok' | 'timeout' | 'slow' (times out only on the short probe).
-async function world({ sessions, hung = false, window = 'ok', stubborn = true } = {}) {
+async function world({ sessions, hung = false, window = 'ok', stubborn = true, drop = [] } = {}) {
   const home = fs.mkdtempSync(path.join(SCRATCH, 'hb-'));
   const root = fs.mkdtempSync(path.join(SCRATCH, 'root-'));
   makeHome(home, sessions);
-  const app = await startApp(home, { hung });
+  const app = await startApp(home, { hung, drop });
   const w = { home, root, app, window, kills: [], opens: 0, told: [], crashes: [], procs: [{ pid: 100, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }, { pid: 101, ppid: 100, command: 'runtime --server' }], startedAt: Date.now() - 600000, facts: {}, resumed: null };
   const state = path.join(root, 'state');
   const d = realHeartbeatDeps({ home: root, copilotHome: home, state });
   Object.assign(d, {
     hackamore: ['hackamore'],
     appDir: () => BUNDLE,
+    appExe: async () => 'fake',
+    selfPid: 999,
+    loginStartedAt: async () => null,
+    staleQueued: () => [],
+    windowOpen: async () => true,
     ps: async () => w.procs,
     startedAt: async () => w.startedAt,
     sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
@@ -309,6 +315,136 @@ test('a second freeze in an hour is recovered again and the message names the pa
   await w.beat(40000);
   assert.equal(w.told.length, 2, 'held, and told only once');
   await w.done();
+});
+
+// Stop the fake runner just after the fallback took the app down. No signal leaves this test.
+async function interrupted(t, { drop = [] } = {}) {
+  const w = await world({ sessions: sessions(), drop });
+  t.after(w.done);
+  await w.beat();
+  const run = {};
+  const opts = { ...w.opts, resume: true, skip: [C], also: [B], why: 'an update', t: { ...w.opts.t, quit: 10 } };
+  w.deps.restartSnapshot = async () => ({ at: new Date().toISOString(), sessions: [{ id: A }] });
+  w.deps.hk = async () => ({ code: 0, json: { actions: [{ name: 'menu', input: { properties: { item: { enum: ['App > Quit Fake'] } } } }] } });
+  w.deps.kill = (pid, sig) => {
+    assert.deepEqual([pid, sig], [100, 'SIGTERM']);
+    w.procs = [];
+    throw new Error('runner stopped');
+  };
+  await assert.rejects(restart(opts, w.deps, () => {}, run), /runner stopped/);
+  await stopped({ sig: 'SIGTERM', run, opts, deps: w.deps });
+  assert.equal(w.deps.restartState().state, 'failed');
+  // The new snapshot alone would lose A and pick C. The accepted quit owes A and the explicit B.
+  makeHome(w.home, sessions().map((s) => s.id === A ? { ...s, running: false, events: DONE } : s));
+  return w;
+}
+
+test('heartbeat finishes the matching planned quit once, using the original resume set and verification', { skip }, async (t) => {
+  const w = await interrupted(t);
+  const [one, two] = await Promise.all([w.beat(0), w.beat(0)]);
+  const r = [one, two].find((x) => x.action === 'planned-restart');
+  assert.ok(r, JSON.stringify([one.action, two.action]));
+  assert.equal(r.ok, true);
+  assert.equal(w.opens, 1);
+  assert.equal((await resumeOnly(w.opts, w.deps)).skipped, 'already resumed');
+  assert.deepEqual(w.app.received.filter((m) => /restarted at/.test(m.prompt)).map((m) => m.id).sort(), [A, B]);
+  assert.deepEqual(readIncidents(w.deps.state).map((i) => i.kind), ['planned-restart']);
+  assert.match(w.told.join(' '), /planned restart/i);
+  assert.doesNotMatch(w.told.join(' '), /crash|froze/i);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(w.deps.state, 'last.json'))).kind, 'planned-restart');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.deps.shepherdState, 'resume-last.json'))).resumed.sort(), [A, B]);
+  const bloat = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'app-bloat.json')));
+  assert.equal(bloat.lastRestartAt, Date.parse(r.restarted_at));
+  assert.equal(bloat.verified.ok, true);
+});
+
+test('a planned takeover reports an unverified turn even if Shepherd wrote no new success record', { skip }, async (t) => {
+  const w = await interrupted(t, { drop: [A, B] });
+  const r = await w.beat(0);
+  assert.equal(r.action, 'planned-restart');
+  assert.equal(r.ok, false);
+  assert.equal(readIncidents(w.deps.state)[0].ok, false);
+  const bloat = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'app-bloat.json')));
+  assert.equal(bloat.lastRestartAt, Date.parse(r.restarted_at));
+  assert.equal(bloat.verified.ok, false);
+  assert.deepEqual(bloat.verified.not_resumed.map((s) => s.id).sort(), [A, B]);
+});
+
+test('an interrupted runner that already opened the replacement leaves just the planned resumes to finish', { skip }, async (t) => {
+  const w = await interrupted(t);
+  await w.deps.open();
+  const st = w.deps.restartState();
+  st.intent.to = `200:${w.startedAt}`;
+  w.deps.status(st);
+  const [keeper, heartbeat] = await Promise.all([resumeOnly(w.opts, w.deps), w.beat(0)]);
+  assert.ok(keeper.ok || heartbeat.ok);
+  assert.equal(w.opens, 1);
+  assert.deepEqual(w.app.received.filter((m) => /restarted at/.test(m.prompt)).map((m) => m.id).sort(), [A, B]);
+  assert.equal(w.deps.restartState().intent, undefined);
+  assert.equal((await w.beat()).action, 'ok');
+});
+
+test('a takeover that cannot open the app does not claim a generation or replace earlier verification', { skip }, async (t) => {
+  const w = await interrupted(t);
+  const file = path.join(w.deps.state, 'app-bloat.json');
+  const prior = { lastRestartAt: 1, verified: { ok: true } };
+  fs.writeFileSync(file, JSON.stringify(prior));
+  w.deps.open = async () => ({ code: 1, stderr: 'refused' });
+  const r = await w.beat(0);
+  assert.equal(r.failed.stage, 'relaunch');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), prior);
+  assert.equal(w.deps.generation.get(), null);
+  assert.equal(readIncidents(w.deps.state)[0].ok, false);
+});
+
+test('a missing session fails planned verification even when all requested turns arrived', { skip }, async (t) => {
+  const w = await interrupted(t);
+  w.deps.restartSnapshot = async () => ({ sessions: [] });
+  const r = await w.beat(0);
+  assert.equal(r.ok, false);
+  assert.equal(r.failed.stage, 'verify');
+  assert.equal(readIncidents(w.deps.state)[0].ok, false);
+  assert.match(w.told.join(' '), /planned restart.*--status/i);
+  const bloat = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'app-bloat.json')));
+  assert.equal(bloat.verified.ok, false);
+  assert.equal(bloat.verified.problems[0].what, 'session-missing');
+});
+
+test('a stopped runner that never got the app to exit leaves no intent for a later crash', { skip }, async (t) => {
+  const w = await interrupted(t);
+  w.procs = [{ pid: 100, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }];
+  w.deps.busyCount = async () => 1;
+  const st = w.deps.restartState();
+  w.deps.status({ ...st, updated: new Date(Date.now() - 90000).toISOString() });
+  assert.equal((await w.beat()).action, 'ok');
+  w.procs = [];
+  assert.equal((await w.beat(310000)).action, 'crash');
+});
+
+test('a concurrent heartbeat cannot start a second recovery if a real crash interrupts a plan', { skip }, async (t) => {
+  const w = await interrupted(t);
+  w.crashes.push({ at: Date.now(), file: 'fake.ips', summary: { signal: 'SIGABRT', frames: [] } });
+  await Promise.all([w.beat(0), w.beat(0)]);
+  assert.equal(w.opens, 1);
+  assert.deepEqual(readIncidents(w.deps.state).map((i) => i.kind), ['crash']);
+});
+
+test('a stale plan, another generation or a real crash report cannot turn a crash into a planned restart', { skip }, async (t) => {
+  for (const reason of ['old', 'other', 'report']) {
+    const w = await interrupted(t);
+    if (reason === 'old') {
+      const st = w.deps.restartState();
+      w.deps.status({ ...st, intent: { ...st.intent, at: Date.now() - 3600000 } });
+    }
+    if (reason === 'other') {
+      const st = w.deps.readState();
+      st.app.key = `100:${w.startedAt - 1000}`;
+      w.deps.writeState(st);
+    }
+    if (reason === 'report') w.crashes.push({ at: Date.now(), file: 'fake.ips', summary: { signal: 'SIGABRT', frames: [] } });
+    assert.equal((await w.beat(310000)).action, 'crash', reason);
+    assert.deepEqual(w.app.received.filter((m) => /restarted at/.test(m.prompt)).map((m) => m.id), [C]);
+  }
 });
 
 test('a fake crash: a crash report and no app means relaunch and resume; no report and nothing working means it stays closed', { skip }, async () => {

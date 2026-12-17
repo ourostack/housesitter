@@ -124,7 +124,8 @@ test('after a restart a schedule that fell due and did not run is reported; one 
 const mk = (o = {}) => {
   let st = null; let now = 1e12; const calls = [];
   return { calls, tick: (ms) => { now += ms; }, d: { now: () => now, cfg: () => ({}), webMb: () => ({ mb: 11000, pids: [5] }), idleMs: () => 3e6, busy: async () => 0, restarting: () => false, guards: async () => [], snapshot: async () => ({ sessions: [{ id: SID, title: 't', mode: null }], trees: {}, automations: [] }),
-    detach: async (w) => { calls.push(w); return { ok: true, log: 'l' }; }, readState: () => st, writeState: (x) => { st = x; }, ...o } };
+    detach: async (w) => { calls.push(w); return { ok: true, log: 'l' }; }, readState: () => st, writeState: (x) => { st = x; },
+    restartStatus: () => calls.length ? { started: new Date(1e12).toISOString(), state: 'done', restarted_at: new Date(1e12 + 30000).toISOString() } : null, ...o } };
 };
 
 test('a guard holds the rule even when everything else says restart, and the reason is recorded', async () => {
@@ -146,7 +147,7 @@ test('a restart records what was there, and the next calm pass verifies it', asy
   const { calls, tick, d } = mk();
   assert.equal((await pass({}, d)).action, 'restarted');
   assert.equal(calls.length, 1);
-  assert.equal(d.readState().before.sessions.length, 1);
+  assert.equal(d.readState().pendingBefore.sessions.length, 1);
   tick(60_000);
   await pass({}, d);
   assert.equal(d.readState().verified, undefined, 'not before the app has had time to resume');
