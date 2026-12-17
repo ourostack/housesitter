@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
+import { claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 // The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
@@ -547,6 +547,39 @@ test('detach cannot boot out a live restart even before it writes status', async
   const r = await detach({ home, node: 'node', bin: 'housesitter', args: [], launchctl });
   assert.equal(r.ok, false);
   assert.deepEqual(calls, ['print']);
+});
+
+test('a second stale-lock reaper cannot remove the new owner', () => {
+  const restartDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-claim-'));
+  const claim = (selfPid, alive = () => true) => claimRestart({ restartDir, selfPid, alive });
+  const stale = claim(35001);
+  let next;
+  const late = claim(35002, (owner) => {
+    if (owner !== 35001) return true;
+    next = claim(35003, () => false);
+    return false;
+  });
+  assert.equal(typeof next, 'function');
+  assert.equal(late, null);
+  stale();
+  assert.equal(claim(35004), null);
+  next();
+  assert.equal(typeof claim(35004), 'function');
+});
+
+test('an external stop cancels a refused menu retry before it can quit', { skip }, async (t) => {
+  const w = await world({ sessions: [sessions()[1]], person: 1 });
+  t.after(w.done);
+  const run = {}, hk = w.deps.hk;
+  w.deps.hk = async (args) => {
+    const r = await hk(args);
+    if (r.json?.code === 'person-active') await stopped({ sig: 'SIGTERM', run, deps: w.deps });
+    return r;
+  };
+  await restart(w.opts, w.deps, () => {}, run);
+  assert.equal(w.hk.filter((s) => s === 'do menu').length, 1);
+  assert.equal(w.opens, 0);
+  assert.equal(w.deps.restartState().failed.stage, 'stopped');
 });
 
 test('restart: a quit confirmation with a Quit button is answered through hackamore', { skip }, async () => {

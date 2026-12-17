@@ -8,7 +8,7 @@ import path from 'node:path';
 import { classifyGap, jobErrors, crashSummary, failureText, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
 import { realHeartbeatDeps } from '../src/heartbeat.mjs';
 import { readIncidents, recordIncident } from '../src/recovery.mjs';
-import { restart, resumeOnly, stopped } from '../src/copilot-app.mjs';
+import { restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
@@ -381,7 +381,44 @@ test('an interrupted runner that already opened the replacement leaves just the 
   assert.equal(w.opens, 1);
   assert.deepEqual(w.app.received.filter((m) => /restarted at/.test(m.prompt)).map((m) => m.id).sort(), [A, B]);
   assert.equal(w.deps.restartState().intent, undefined);
+  assert.deepEqual(readIncidents(w.deps.state).map((x) => x.kind), ['planned-restart']);
   assert.equal((await w.beat()).action, 'ok');
+});
+
+test('login cannot race the planned relaunch; a held history is not a verified turn', { skip }, async (t) => {
+  const w = await interrupted(t);
+  w.deps.loginClaim = () => true;
+  await watch({ ...w.opts, open_at_login: true }, w.deps, () => {}, { stop: () => true });
+  assert.equal(w.opens, 0);
+  const size = w.deps.historySize;
+  w.deps.historySize = (id) => id === A ? 600 * 1024 * 1024 : size(id);
+  w.deps.autoHandoff = () => false;
+  const r = await w.beat(0);
+  assert.equal(r.ok, false);
+  assert.deepEqual(readIncidents(w.deps.state)[0].not_resumed, [A]);
+  assert.deepEqual(w.app.received.filter((m) => /restarted at/.test(m.prompt)).map((m) => m.id), [B]);
+});
+
+test('an interrupted replacement without a window still needs the heartbeat to finish it', { skip }, async (t) => {
+  const w = await interrupted(t);
+  await w.deps.open();
+  const st = w.deps.restartState();
+  st.intent.to = `200:${w.startedAt}`;
+  w.deps.status(st);
+  w.deps.windowOpen = async () => false;
+  assert.equal((await resumeOnly(w.opts, w.deps)).retry, true);
+  assert.equal(w.deps.generation.get(), null);
+  assert.ok(w.deps.restartState().intent);
+});
+
+test('partial crash recovery leaves only the failed turn owed', { skip }, async (t) => {
+  const w = await world({ sessions: sessions(), drop: [A] });
+  t.after(w.done);
+  await w.beat();
+  w.procs = [];
+  const r = await w.beat(310000);
+  assert.equal(r.ok, false);
+  assert.deepEqual(w.deps.owed.get(), [A]);
 });
 
 test('a takeover that cannot open the app does not claim a generation or replace earlier verification', { skip }, async (t) => {

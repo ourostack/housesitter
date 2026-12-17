@@ -377,9 +377,6 @@ export async function pass(opts, deps, say = () => {}) {
       }
       const r = await restart({ ...opts, app, takeover: intent }, deps, out);
       if (r.retry) return { action: 'hold', code: 'restart-running' };
-      const not = (r.resume || []).filter((s) => !isDone(s.outcome)).map((s) => s.id);
-      deps.lastWrite?.(r);
-      recordIncident(deps.state, { kind: r.kind, at: iso(now), ok: r.ok, failed: r.failed, resumed: sessionsText(r.resume || []).ok, not_resumed: not });
       if (r.failed?.stage === 'verify') await deps.tell(`The planned restart of the Copilot app failed verification: ${r.failed.why}. Read the report with housesitter restart-copilot --status.`);
       else if (!r.failed) await deps.tell(`I finished the planned restart of the Copilot app${r.resume ? `: ${sessionsText(r.resume).text}` : ''}.${r.ok ? '' : ' Read the report with housesitter restart-copilot --status.'}`);
       save({ app: null, bad: null });
@@ -598,6 +595,7 @@ async function recoverOnce({ kind, failures = [], crash = null, since, g, app, o
   step(report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
   deps.generation?.set(`${main2.pid}:${startedAt}`, 'recovery');
   if (report.ok) deps.owed?.clear();
+  else deps.owed?.set(res.filter((r) => !isDone(r.outcome)).map((r) => r.id), `unfinished recovery of ${label(kind)}`);
   deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: report.ok ? 'done' : 'failed', step: 'finished', ...(report.ok ? {} : { not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) }) });
   deps.lastWrite?.(report);
 

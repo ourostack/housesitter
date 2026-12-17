@@ -40,6 +40,18 @@ test('a later refusal cannot undo an already verified manual restart', async () 
   assert.equal(r.d.readState().lastRestartAt, 1e12 - 600000);
   assert.equal(r.d.readState().verified.ok, true);
 });
+
+test('the calm pass rechecks schedules after their grace without losing this restart’s failed turns', async () => {
+  const now = 1e12;
+  const before = { sessions: [], automations: [{ id: 'a', next_run_at: new Date(now - 400000).toISOString() }] };
+  const { d } = mk({ snapshot: async () => ({ ...before, at: new Date(now).toISOString() }) });
+  d.writeState({ before, lastRestartAt: now - 350000, verified: { ok: false, problems: [], not_resumed: [{ id: 'b' }], recheckSchedules: true } });
+  await pass({}, d);
+  const v = d.readState().verified;
+  assert.equal(v.problems[0].what, 'schedule-missed');
+  assert.deepEqual(v.not_resumed, [{ id: 'b' }]);
+  assert.equal(v.ok, false);
+});
 test('dry run starts nothing', async () => {
   const { calls, d } = mk();
   assert.equal((await pass({ dry_run: true }, d)).action, 'would-restart');

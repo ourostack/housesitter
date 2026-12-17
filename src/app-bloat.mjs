@@ -7,8 +7,8 @@
 // min_gap_hours (so at most once a night); and no other restart is running. And nothing is held only in the app's memory:
 // restart-guards.mjs holds the restart while a session has a queued message, an unanswered ask or plan wait, a tool call in
 // flight, a background shell or agent, or a schedule about to fire. Unsent composer drafts don't hold it: they are on disk and
-// come back. Before a restart the sessions, worktrees (branch and `git status`), schedules and drafts' text are recorded as `before` in app-bloat.json; the first pass after the app is
-// back compares them as `verified` (the evidence that a restart loses nothing). Each decision is logged and kept in app-bloat.json.
+// come back. The restart job compares sessions, worktrees, schedules and drafts with its quit snapshot. A calm pass
+// rechecks schedules after their grace period. Each decision is logged and kept in app-bloat.json.
 // Under swap pressure (swap over swap_pct full and the web view over the limit) sessions mid-turn no longer hold it: on a busy
 // Mac some session always is, and the Mac thrashes in swap instead. The restart flow asks each working session to reach a safe
 // point and sends each one a resume after relaunch, and `verified` checks every one took it and schedules are armed again.
@@ -206,6 +206,7 @@ export async function recordRestart(deps, started, report) {
   try {
     if (!before) throw new Error('no snapshot at the quit');
     verified = comparison(before, await deps.restartSnapshot(), rec, deps.now());
+    if (before.automations?.length) verified.recheckSchedules = true;
   } catch (e) {
     verified = { at: iso(deps.now()), ok: false, problems: [{ why: `could not compare restart snapshots: ${e.message}` }] };
   }
@@ -218,6 +219,12 @@ export async function recordRestart(deps, started, report) {
 // After a restart: compare what was recorded before it with what is there now, and with Shepherd's record of the resumes.
 async function verify(prior, deps, now) {
   const after = await deps.snapshot();
+  if (prior.verified?.recheckSchedules) {
+    const v = prior.verified;
+    const schedules = compareStates({ automations: prior.before.automations }, after);
+    const problems = [...v.problems.filter((p) => !p.what.startsWith('schedule-')), ...schedules.problems];
+    return { ...v, at: iso(now), ok: !problems.length && !v.not_resumed.length, problems, recheckSchedules: undefined };
+  }
   const atQuit = deps.quitState?.();
   const base = atQuit && Date.parse(atQuit.at) >= (prior.lastRestartAt || 0) ? atQuit : prior.before;
   const rec = deps.resumeRecord?.() || null;
@@ -248,7 +255,7 @@ export async function pass(opts, deps, say = () => {}) {
     say(`${at} app-bloat: the restart stopped at ${st.failed.stage} before quitting the app; not counted as a restart (try ${tries} of ${s.retryTries})`);
   }
   // The first calm pass after a restart: did every session, worktree and schedule come back as it was?
-  if (prior?.before && !prior.verified && prior.lastRestartAt != null && deps.snapshot && !deps.restarting?.() && deps.now() - prior.lastRestartAt > 5 * 60000) {
+  if (prior?.before && (!prior.verified || prior.verified.recheckSchedules) && prior.lastRestartAt != null && deps.snapshot && !deps.restarting?.() && deps.now() - prior.lastRestartAt > 5 * 60000) {
     try {
       const v = await verify(prior, deps, deps.now());
       prior = { ...prior, verified: v };
