@@ -160,7 +160,11 @@ export function renderRecovery(r) {
   if (r.beat_at) L.push(`heartbeat: last run ${r.beat_age_s} s ago${r.beat_age_s > 180 ? ' (STALE: the job may not be running)' : ''}${r.bad ? `; the app is failing its probe since ${r.bad.since} (${r.bad.failures.join(', ')})` : '; the app answers'}`);
   else L.push('heartbeat: not running yet (restart-copilot --install-recovery)');
   L.push('health watch: Shepherd\'s; `shepherd watch --status` shows the resumed sessions it follows');
-  for (const i of r.incidents) L.push(`  ${i.at} ${i.kind}${i.cause ? ` (${i.cause})` : ''}${i.ok === false ? ' FAILED' : ''}${i.evidence ? `: ${i.evidence}` : ''}`);
+  for (const i of r.incidents) {
+    const reason = i.failed?.why ? `: ${i.failed.why}` : '';
+    const missing = i.not_resumed?.length ? `; not resumed: ${i.not_resumed.map(short).join(', ')}` : '';
+    L.push(`  ${i.at} ${i.kind}${i.cause ? ` (${i.cause})` : ''}${i.ok === false ? ' FAILED' : ''}${reason}${missing}${i.evidence ? `: ${i.evidence}` : ''}`);
+  }
   return L.join('\n');
 }
 

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { classifyGap, jobErrors, crashSummary, failureText, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
 import { realHeartbeatDeps } from '../src/heartbeat.mjs';
-import { readIncidents, readRecovery, recordIncident } from '../src/recovery.mjs';
+import { readIncidents, readRecovery, recordIncident, renderRecovery } from '../src/recovery.mjs';
 import { readState, renderState, restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
@@ -380,6 +380,9 @@ test('a planned takeover reports an unverified turn even if Shepherd wrote no ne
   assert.deepEqual(status.not_resumed.sort(), [A, B]);
   assert.match(renderState(status), /another schedule did not run/);
   assert.equal(readRecovery(w.deps.state).incidents[0].failed.stage, 'verify');
+  const incident = renderRecovery(readRecovery(w.deps.state));
+  assert.match(incident, /planned-restart FAILED.*another schedule did not run/);
+  assert.match(incident, /not resumed: aaaaaaaa, bbbbbbbb/);
 });
 
 test('an interrupted runner that already opened the replacement leaves just the planned resumes to finish', { skip }, async (t) => {
