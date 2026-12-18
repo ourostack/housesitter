@@ -403,15 +403,15 @@ async function restartCopilot() {
   if (opt['resume-only']) {
     const out = (m) => console.log(`${new Date().toISOString()} copilot-resume: ${m}`);
     const deps0 = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, warn: out });
+    if (app === Copilot.DEFAULT_APP) deps0.restartSnapshot = RestartGuards.realGuardDeps({ app: deps0 }).state;
     if (opt.watch) { await Copilot.watch(opts, deps0, out); return 0; }
     const r = await Copilot.resumeOnly(opts, deps0, json ? () => {} : out);
     if (json) emit(r); else if (r.dry_run) say(`DRY RUN: would resume ${r.resume.length}: ${r.resume.map((x) => `${x.id.slice(0, 8)} ${x.title || ''}`.trim()).join('; ') || 'none'}`);
     return r.ok ? 0 : 1;
   }
   const deps = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir });
-  deps.status = (o) => { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(path.join(stateDir, 'status.json'), JSON.stringify(o)); };
   deps.tell = Rec.realTell({ state: stateDir });
-  if (!opt.app) deps.atQuit = async () => { fs.writeFileSync(path.join(stateDir, 'restart-quit-state.json'), JSON.stringify(await RestartGuards.realGuardDeps({ app: deps }).state())); };
+  if (app === Copilot.DEFAULT_APP) deps.restartSnapshot = RestartGuards.realGuardDeps({ app: deps }).state;
   // After the real app is back, make sure Agency Hub still tracks its sessions (a rehearsal on another app leaves Hub alone).
   if (!opt.app) deps.steering = async () => {
     const r = await Steer.pass({ repair: true, sessions: false, immediate: true }, Steer.realSteerDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir }));
@@ -448,7 +448,7 @@ async function restartCopilot() {
   const stop = (sig) => () => { Copilot.stopped({ sig, run, opts, deps, log }).finally(() => process.exit(1)); };
   for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, stop(sig));
   const report = await Copilot.restart(opts, deps, log, run);
-  fs.writeFileSync(path.join(stateDir, 'last.json'), JSON.stringify(report, null, 2));
+  deps.lastWrite(report);
   if (json) emit(report);
   return report.ok ? 0 : 1;
 }

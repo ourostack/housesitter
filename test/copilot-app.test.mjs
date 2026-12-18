@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { clearDeadScratch, configPath, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
+import { claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 // The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
@@ -91,6 +91,8 @@ async function world({ sessions, appOpts = {}, quit = 'menu', person = 0, stubbo
     hackamore: ['hackamore'],
     windowOpen: async () => true,
     appDir: () => BUNDLE,
+    appExe: async () => 'fake',
+    selfPid: 999,
     ps: async () => w.procs,
     startedAt: async () => w.startedAt,
     sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
@@ -507,6 +509,93 @@ test('restart: an app that does not quit by itself gets SIGTERM to its own pid f
   assert.equal(r.ok, true, JSON.stringify(r.failed));
   assert.deepEqual(w.kills, [[100, 'SIGTERM'], [101, 'SIGTERM']], 'the app first, then the straggler');
   assert.ok(log.some((l) => /the app did not quit within \d+ s of the Quit item \(its own process 100 is still running\).*no confirmation dialog, no Quit button/.test(l)), log.join('\n'));
+});
+
+test('fallback leaves the runner and unrelated arguments alone, names the alert and verifies the new app', { skip }, async (t) => {
+  const w = await world({ sessions: sessions(), stubborn: true });
+  t.after(w.done);
+  w.startedAt = Date.now() - 600000;
+  w.deps.selfPid = 102;
+  w.procs.push({ pid: 102, ppid: 101, command: 'node housesitter restart-copilot' },
+    { pid: 103, ppid: 102, command: 'ps' }, { pid: 104, ppid: 1, command: `log ${BUNDLE}/Contents/foo` });
+  const hk = w.deps.hk;
+  w.deps.hk = async (a) => {
+    const r = await hk(a);
+    if (a[0] === 'ls') r.json.state = { alerts: [{ owner: 'SecurityAgent' }], elements: [{ role: 'button', label: 'Quit', ref: 'alert' }] };
+    return r;
+  };
+  w.opts.t.dialog = 1;
+  w.deps.restartSnapshot = async () => ({ sessions: [{ id: A }], at: new Date().toISOString() });
+  const log = [];
+  const r = await restart(w.opts, w.deps, (m) => log.push(m));
+  assert.deepEqual(w.kills, [[100, 'SIGTERM'], [101, 'SIGTERM']]);
+  assert.ok(!w.hk.includes('do click'));
+  assert.ok(log.some((l) => /SecurityAgent.*SIGTERM/.test(l)));
+  assert.equal(w.opens, 1);
+  assert.equal(r.ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.deps.shepherdState, 'resume-last.json'))).resumed.sort(), [A, C]);
+  const bloat = JSON.parse(fs.readFileSync(path.join(w.state, 'app-bloat.json')));
+  assert.equal(bloat.lastRestartAt, Date.parse(r.restarted_at));
+  assert.equal(bloat.verified.ok, true);
+  assert.equal(bloat.verified.resumed, 2);
+});
+
+test('detach cannot boot out a live restart even before it writes status', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-detach-'));
+  const calls = [];
+  const launchctl = async ([op]) => { calls.push(op); return { code: 0, stdout: 'state = running\n\tpid = 123\n', stderr: '' }; };
+  const r = await detach({ home, node: 'node', bin: 'housesitter', args: [], launchctl });
+  assert.equal(r.ok, false);
+  assert.deepEqual(calls, ['print']);
+});
+
+test('a second stale-lock reaper cannot remove the new owner', () => {
+  const restartDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-claim-'));
+  const claim = (selfPid, alive = () => true) => claimRestart({ restartDir, selfPid, alive });
+  const stale = claim(35001);
+  let next;
+  const late = claim(35002, (owner) => {
+    if (owner !== 35001) return true;
+    next = claim(35003, () => false);
+    return false;
+  });
+  assert.equal(typeof next, 'function');
+  assert.equal(late, null);
+  stale();
+  assert.equal(claim(35004), null);
+  next();
+  assert.equal(typeof claim(35004), 'function');
+});
+
+test('an external stop cancels a refused retry but keeps a Quit accepted in flight', { skip }, async (t) => {
+  for (const person of [1, 0]) {
+    const w = await world({ sessions: [sessions()[0]], person });
+    t.after(w.done);
+    w.startedAt = Date.now() - 600000;
+    const run = {}, hk = w.deps.hk;
+    w.deps.hk = async (args) => {
+      const r = await hk(args);
+      if (args[0] === 'do') void stopped({ sig: 'SIGTERM', run, deps: w.deps });
+      return r;
+    };
+    await restart(w.opts, w.deps, () => {}, run);
+    assert.deepEqual(w.deps.restartState().told_to_carry_on, person ? [A] : undefined);
+    assert.equal(w.hk.filter((s) => s === 'do menu').length, 1);
+    assert.equal(w.opens, 0);
+    assert.equal(w.deps.restartState().failed.stage, 'stopped');
+    assert.equal(Boolean(w.deps.restartState().intent), !person);
+  }
+});
+
+test('a concurrent resume check cannot consume the login launch', { skip }, async (t) => {
+  const w = await world({ sessions: [] });
+  t.after(w.done);
+  w.procs = [];
+  w.deps.loginClaim = () => true;
+  let release = claimRestart(w.deps), laps = 0;
+  w.deps.sleep = async () => { release?.(); release = null; };
+  await watch({ ...w.opts, open_at_login: true }, w.deps, () => {}, { stop: () => laps++ >= 3 });
+  assert.equal(w.opens, 1);
 });
 
 test('restart: a quit confirmation with a Quit button is answered through hackamore', { skip }, async () => {

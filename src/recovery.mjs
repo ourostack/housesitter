@@ -136,10 +136,23 @@ export async function retireAgents({ home = os.homedir(), dry = false, launchctl
   return out;
 }
 
+// A schedule can miss its first run after last.json and the incident have already been written.
+export function verificationFailure(dir, restartedAt) {
+  if (!restartedAt) return null;
+  const state = readJson(path.join(dir, 'app-bloat.json'));
+  if (state?.lastRestartAt !== Date.parse(restartedAt) || state.verified?.ok !== false) return null;
+  const problem = state.verified.problems?.[0];
+  return problem ? { stage: 'verify', why: problem.why } : null;
+}
+
 // What --status shows of the recovery jobs: the heartbeat's last run and the last incidents. The six-hour health watch is Shepherd's.
 export function readRecovery(dir, now = Date.now()) {
   const b = readJson(path.join(dir, 'heartbeat.json'), {});
-  return { beat_at: b.beat_at || null, beat_age_s: b.beat_at ? Math.round((now - Date.parse(b.beat_at)) / 1000) : null, app: b.app || null, bad: b.bad || null, incidents: readIncidents(dir).slice(-5) };
+  const incidents = readIncidents(dir).slice(-5).map((i) => {
+    const failed = verificationFailure(dir, i.restarted_at);
+    return failed ? { ...i, ok: false, failed } : i;
+  });
+  return { beat_at: b.beat_at || null, beat_age_s: b.beat_at ? Math.round((now - Date.parse(b.beat_at)) / 1000) : null, app: b.app || null, bad: b.bad || null, incidents };
 }
 
 export function renderRecovery(r) {
@@ -147,7 +160,11 @@ export function renderRecovery(r) {
   if (r.beat_at) L.push(`heartbeat: last run ${r.beat_age_s} s ago${r.beat_age_s > 180 ? ' (STALE: the job may not be running)' : ''}${r.bad ? `; the app is failing its probe since ${r.bad.since} (${r.bad.failures.join(', ')})` : '; the app answers'}`);
   else L.push('heartbeat: not running yet (restart-copilot --install-recovery)');
   L.push('health watch: Shepherd\'s; `shepherd watch --status` shows the resumed sessions it follows');
-  for (const i of r.incidents) L.push(`  ${i.at} ${i.kind}${i.cause ? ` (${i.cause})` : ''}${i.ok === false ? ' FAILED' : ''}${i.evidence ? `: ${i.evidence}` : ''}`);
+  for (const i of r.incidents) {
+    const reason = i.failed?.why ? `: ${i.failed.why}` : '';
+    const missing = i.not_resumed?.length ? `; not resumed: ${i.not_resumed.map(short).join(', ')}` : '';
+    L.push(`  ${i.at} ${i.kind}${i.cause ? ` (${i.cause})` : ''}${i.ok === false ? ' FAILED' : ''}${reason}${missing}${i.evidence ? `: ${i.evidence}` : ''}`);
+  }
   return L.join('\n');
 }
 

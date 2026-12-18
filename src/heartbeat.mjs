@@ -17,9 +17,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appGeneration, appReady, family, findMain, isDone, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
+import { appGeneration, appReady, claimRestart, family, findMain, isDone, pendingRestart, restart, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
-import { readLocalStorage, staleQueued } from './restart-guards.mjs';
+import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
 import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, writeJson } from './recovery.mjs';
 
 export const HB = {
@@ -158,8 +158,7 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
     runInProgress: () => Boolean(runInProgress(state)),
     // How many sessions the app says are running: one cheap query, so a gone app can be told from one a person quit.
     busyCount: async () => Number((await d.sql('SELECT COUNT(*) AS n FROM sessions WHERE is_running = 1 AND archived_at IS NULL'))[0]?.n || 0),
-    status: (o) => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, 'status.json'), JSON.stringify(o)); },
-    lastWrite: (o) => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, 'last.json'), JSON.stringify(o, null, 2)); },
+    restartSnapshot: realGuardDeps({ app: base }).state,
     tell,
     // The socket: ok when it says hello, down when nothing is serving, timeout when it takes the connection and says nothing.
     // Every session the app lists, with whether it says it is running, when its history last changed (a stat), and for a running
@@ -360,11 +359,35 @@ export async function pass(opts, deps, say = () => {}) {
   if (deps.runInProgress?.()) { save(); res.action = 'hold'; res.code = 'restart-running'; out('a restart job is running; not probing'); return res; }
 
   const g = await appGeneration({ app }, deps);
+  const intent = pendingRestart(deps, app);
+  if (intent?.from && g.key === intent.from && !opts.dry_run) {
+    const stopped = deps.restartState();
+    // Give a sent signal its grace period. Seeing the old app alive after that disarms the handoff.
+    if (stopped?.intent?.started === intent.started && now - Date.parse(stopped.updated) > t.term + t.kill) {
+      deps.status({ ...stopped, intent: undefined });
+    }
+  }
+  if (intent && intent.from === st.app?.key && (g.main ? g.key === intent.to : !intent.to)) {
+    const crash = deps.crashes(intent.at).some((c) => c.at >= intent.at && c.summary?.signal !== 'SIGTERM');
+    if (!crash) {
+      if (opts.dry_run) { out('would finish the planned restart'); return { action: 'planned-restart' }; }
+      if (!g.main && recentIncidents(deps.state, ['freeze', 'crash'], t.hour, now).length >= t.cap) {
+        out('the recovery limit was reached; holding the planned relaunch');
+        return { action: 'capped' };
+      }
+      const r = await restart({ ...opts, app, takeover: intent }, deps, out);
+      if (r.retry) return { action: 'hold', code: 'restart-running' };
+      if (r.failed?.stage === 'verify') await deps.tell(`The planned restart of the Copilot app failed verification: ${r.failed.why}. Read the report with housesitter restart-copilot --status.`);
+      else if (!r.failed) await deps.tell(`I finished the planned restart of the Copilot app${r.resume ? `: ${sessionsText(r.resume).text}` : ''}.${r.ok ? '' : ' Read the report with housesitter restart-copilot --status.'}`);
+      save({ app: null, bad: null });
+      return { ...r, action: r.kind };
+    }
+  }
   if (!g.main) {
     res.action = 'absent';
     const r = await absent({ st, now, t, opts, deps, app, g, out, stall });
     Object.assign(res, r);
-    save(r.state || {});
+    if (!r.retry) save(r.state || {});
     return res;
   }
 
@@ -423,6 +446,7 @@ export async function pass(opts, deps, say = () => {}) {
     return res;
   }
   const r = await recover({ kind: 'freeze', failures: again, since: Date.parse(j.bad.since), g, app, opts, deps, t, out });
+  if (r.retry) return r;
   Object.assign(res, r);
   save({ bad: null, app: null, capped_told: st.capped_told });
   return res;
@@ -444,6 +468,7 @@ async function absent({ st, now, t, opts, deps, app, g, out }) {
   const recent = recentIncidents(deps.state, ['freeze', 'crash'], t.hour, now);
   if (recent.length >= t.cap) { out(`crashed again but ${recent.length} recoveries in the last hour: holding`); return { state: { app: was }, action: 'capped' }; }
   const r = await recover({ kind: 'crash', crash, since: Date.parse(was.seen_at), g, app, opts, deps, t, out, gone: true });
+  if (r.retry) return r;
   return { ...r, action: 'crash', state: { app: null, bad: null } };
 }
 
@@ -487,7 +512,18 @@ export async function settleStall({ st, deps, now = deps.now(), t = HB, out = ()
 }
 
 // Quit the frozen app, relaunch it, resume the sessions that were working, tell the person once.
-export async function recover({ kind, failures = [], crash = null, since, g, app, opts, deps, t, out, gone = false }) {
+export async function recover(args) {
+  const { deps, app, g } = args;
+  const release = claimRestart(deps);
+  const hold = { action: 'hold', code: 'restart-running', retry: true };
+  if (!release) return hold;
+  try {
+    if (deps.runInProgress?.() || (await appGeneration({ app }, deps)).key !== g.key) return hold;
+    return await recoverOnce(args);
+  } finally { release(); }
+}
+
+async function recoverOnce({ kind, failures = [], crash = null, since, g, app, opts, deps, t, out, gone = false }) {
   const started = deps.now();
   const stamp = iso(started).replace(/[:]/g, '-');
   const evidence = path.join(deps.evidenceRoot, `${stamp}-${kind}`);
@@ -525,8 +561,9 @@ export async function recover({ kind, failures = [], crash = null, since, g, app
   if (!gone) {
     // Quit: SIGTERM (the app's own handler, if its thread can run it), then SIGKILL to exactly these pids.
     const procs = await deps.ps();
-    const pids = family(procs, main.pid, dir);
-    const alive = async () => { const set = new Set(pids); return (await deps.ps()).filter((x) => set.has(x.pid) || x.command.includes(`${dir}/Contents/`)).map((x) => x.pid); };
+    const pids = family(procs, main.pid, dir, deps.selfPid);
+    const commands = new Map(procs.map((x) => [x.pid, x.command]));
+    const alive = async () => { const set = new Set(pids); return (await deps.ps()).filter((x) => set.has(x.pid) && commands.get(x.pid) === x.command).map((x) => x.pid); };
     deps.kill(main.pid, 'SIGTERM');
     let left = await alive();
     for (const end = deps.now() + t.term; left.length && deps.now() < end;) { await deps.sleep(1000); left = await alive(); }
@@ -545,7 +582,6 @@ export async function recover({ kind, failures = [], crash = null, since, g, app
   for (const end = deps.now() + t.up; !main2 && deps.now() < end;) { main2 = findMain(await deps.ps(), dir, await deps.appExe?.(dir)); if (!main2) await deps.sleep(1000); }
   if (!main2) return fail('relaunch', `${app} did not start within ${Math.round(t.up / 1000)} s`);
   const startedAt = (await deps.startedAt(main2.pid)) || deps.now();
-  deps.generation?.set(`${main2.pid}:${startedAt}`, 'recovery');
   report.restarted_at = iso(deps.now());
   step('relaunched', { pid: main2.pid, from: main?.pid || null });
   let ready = false;
@@ -553,17 +589,19 @@ export async function recover({ kind, failures = [], crash = null, since, g, app
   if (!ready) return fail('relaunch', `${app} is running but its socket did not answer within ${Math.round(t.up / 1000)} s; the sessions that were working were not resumed`);
   step('socket answering');
 
-  const res = await resumeAfter({ before, opts: { ...opts, why: label(kind), also: [...(opts.also || []), ...(deps.owed?.get() || [])] }, startedAt, restartedAt: deps.now(), t: { ...T, ...(opts.t || {}) }, lanes: new Map() }, deps, (m) => out(m));
+  const res = await resumeAfter({ before, opts: { ...opts, why: label(kind), also: [...(opts.also || []), ...(deps.owed?.get() || [])] }, startedAt, restartedAt: deps.now(), t: { ...T, ...(opts.t || {}) }, includeHeld: true }, deps, (m) => out(m));
   report.resume = res;
   report.ok = res.every((r) => isDone(r.outcome));
   step(report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
-  deps.owed?.clear();
+  deps.generation?.set(`${main2.pid}:${startedAt}`, 'recovery');
+  if (report.ok) deps.owed?.clear();
+  else deps.owed?.set(res.filter((r) => !isDone(r.outcome)).map((r) => r.id), `unfinished recovery of ${label(kind)}`);
   deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: report.ok ? 'done' : 'failed', step: 'finished', ...(report.ok ? {} : { not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) }) });
   deps.lastWrite?.(report);
 
   const prior = recentIncidents(deps.state, ['freeze'], t.hour, started).filter((r) => r.ok);
   const pattern = prior.length && kind === 'freeze' ? patternText([...prior.map((p) => p.main_thread), report.main_thread], [...prior.map((p) => p.failures), failures]) : null;
-  recordIncident(deps.state, { kind, at: iso(started), evidence, ok: true, failures, main_thread: report.main_thread || null, crash: report.crash || null, resumed: res.length, not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) });
+  recordIncident(deps.state, { kind, at: iso(started), evidence, ok: report.ok, failures, main_thread: report.main_thread || null, crash: report.crash || null, resumed: sessionsText(res).ok, not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) });
   const crashWhy = crash?.summary ? `${crash.summary.signal || ''} in ${crash.summary.frames.slice(0, 2).join(' ← ')}`.trim() : null;
   await deps.tell(recoveryMessage({ kind, at: started, res, evidence, failures, prior, pattern, why: crashWhy }));
   return { ...report, evidence };
