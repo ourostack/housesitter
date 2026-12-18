@@ -589,7 +589,7 @@ async function recoverOnce({ kind, failures = [], crash = null, since, g, app, o
   if (!ready) return fail('relaunch', `${app} is running but its socket did not answer within ${Math.round(t.up / 1000)} s; the sessions that were working were not resumed`);
   step('socket answering');
 
-  const res = await resumeAfter({ before, opts: { ...opts, why: label(kind), also: [...(opts.also || []), ...(deps.owed?.get() || [])] }, startedAt, restartedAt: deps.now(), t: { ...T, ...(opts.t || {}) }, lanes: new Map() }, deps, (m) => out(m));
+  const res = await resumeAfter({ before, opts: { ...opts, why: label(kind), also: [...(opts.also || []), ...(deps.owed?.get() || [])] }, startedAt, restartedAt: deps.now(), t: { ...T, ...(opts.t || {}) }, includeHeld: true }, deps, (m) => out(m));
   report.resume = res;
   report.ok = res.every((r) => isDone(r.outcome));
   step(report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });

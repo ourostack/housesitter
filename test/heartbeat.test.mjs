@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { classifyGap, jobErrors, crashSummary, failureText, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
 import { realHeartbeatDeps } from '../src/heartbeat.mjs';
-import { readIncidents, recordIncident } from '../src/recovery.mjs';
-import { restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
+import { readIncidents, readRecovery, recordIncident } from '../src/recovery.mjs';
+import { readState, renderState, restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
@@ -356,6 +356,12 @@ test('heartbeat finishes the matching planned quit once, using the original resu
   const bloat = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'app-bloat.json')));
   assert.equal(bloat.lastRestartAt, Date.parse(r.restarted_at));
   assert.equal(bloat.verified.ok, true);
+  bloat.verified = { ok: false, problems: [{ what: 'schedule-missed', why: 'a schedule did not run' }] };
+  fs.writeFileSync(path.join(w.deps.state, 'app-bloat.json'), JSON.stringify(bloat));
+  assert.match(renderState(readState(w.deps.state)), /FAILED.*\n.*\n.*schedule did not run/);
+  assert.equal(readRecovery(w.deps.state).incidents[0].ok, false);
+  w.deps.status({ ...w.deps.restartState(), restarted_at: new Date(bloat.lastRestartAt + 1000).toISOString() });
+  assert.equal(readState(w.deps.state).state, 'done', 'an older schedule failure does not affect a newer restart');
 });
 
 test('a planned takeover reports an unverified turn even if Shepherd wrote no new success record', { skip }, async (t) => {
@@ -388,7 +394,8 @@ test('an interrupted runner that already opened the replacement leaves just the 
 test('login cannot race the planned relaunch; a held history is not a verified turn', { skip }, async (t) => {
   const w = await interrupted(t);
   w.deps.loginClaim = () => true;
-  await watch({ ...w.opts, open_at_login: true }, w.deps, () => {}, { stop: () => true });
+  let laps = 0;
+  await watch({ ...w.opts, open_at_login: true }, w.deps, () => {}, { stop: () => laps++ >= 1, every: 1 });
   assert.equal(w.opens, 0);
   const size = w.deps.historySize;
   w.deps.historySize = (id) => id === A ? 600 * 1024 * 1024 : size(id);
@@ -411,14 +418,21 @@ test('an interrupted replacement without a window still needs the heartbeat to f
   assert.ok(w.deps.restartState().intent);
 });
 
-test('partial crash recovery leaves only the failed turn owed', { skip }, async (t) => {
+test('partial crash recovery leaves only failed and held turns owed', { skip }, async (t) => {
   const w = await world({ sessions: sessions(), drop: [A] });
   t.after(w.done);
   await w.beat();
   w.procs = [];
+  const open = w.deps.open, size = w.deps.historySize;
+  w.deps.open = async () => {
+    w.deps.historySize = (id) => id === C ? 600 * 1024 * 1024 : size(id);
+    w.deps.autoHandoff = () => false;
+    return open();
+  };
+  w.opts.also = [B];
   const r = await w.beat(310000);
   assert.equal(r.ok, false);
-  assert.deepEqual(w.deps.owed.get(), [A]);
+  assert.deepEqual(w.deps.owed.get().sort(), [A, C]);
 });
 
 test('a takeover that cannot open the app does not claim a generation or replace earlier verification', { skip }, async (t) => {

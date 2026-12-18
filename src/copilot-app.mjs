@@ -32,7 +32,7 @@ import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as s
 import { Refusal } from './hands.mjs';
 import { which } from './peer-watch.mjs';
 import { recordRestart } from './app-bloat.mjs';
-import { readJson, recordIncident, writeJson } from './recovery.mjs';
+import { readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
 
 // The app's sessions (the socket, the database, the histories) and the resume (its messages, its checks, its record) are Shepherd's; these are re-exported for the callers here.
 export { MAX_HISTORY_BYTES, appReady, lastReply, pickTargets, readWakeStates, resumeText, sendTo, snapshot, tookTurnSince, unansweredWakes } from '@ouro.bot/shepherd';
@@ -114,6 +114,8 @@ export const cancelText = ({ why }) => `The restart${why ? ` for ${why}` : ''} w
 export async function stopped({ sig, run, opts = {}, deps, log = () => {} }) {
   if (run) run.stopped = true;
   log(`stopped by ${sig}`);
+  // Quit may already be in flight. Its answer decides whether to cancel or leave the handoff.
+  if (run?.quitPending) await run.quitPending.catch(() => {});
   const at = new Date(deps.now()).toISOString();
   const asked = run?.asked || [];
   const beforeQuit = !run?.quitting;
@@ -474,7 +476,7 @@ async function runRestart(opts, deps, log, run) {
     ...(r.restarted_at && r.failed?.stage !== 'relaunch' ? { restarted_at: r.restarted_at } : {}), ...(r.failed ? { failed: r.failed } : {}), ...(not.length ? { not_resumed: not } : {}), ...(archived.length ? { archived } : {}) });
   if (opts.takeover) {
     deps.lastWrite?.(r);
-    recordIncident(deps.restartDir, { kind: r.kind, at: new Date(deps.now()).toISOString(), ok: r.ok, failed: r.failed,
+    recordIncident(deps.restartDir, { kind: r.kind, at: new Date(deps.now()).toISOString(), restarted_at: r.restarted_at, ok: r.ok, failed: r.failed,
       resumed: (r.resume || []).filter((s) => isDone(s.outcome) && !isGone(s.outcome)).length, not_resumed: not });
   }
   return r;
@@ -591,24 +593,29 @@ async function restartSteps(opts, deps, log) {
   const familyPids = family(psAtQuit, mainBefore.pid, dir, deps.selfPid);
   const cmdAt = new Map(psAtQuit.map((x) => [x.pid, x.command]));
   if (opts.run.stopped) return fail('stopped', 'restart cancelled');
-  let q;
-  if (p.quit.method === 'sigterm') {
-    q = deps.kill(mainBefore.pid, 'SIGTERM') === false ? { ok: false, why: 'could not send SIGTERM to the app' } : { ok: true, method: 'sigterm', pid: mainBefore.pid, ...(p.quit.fallback ? { fallback: p.quit.fallback } : {}) };
-  } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why, run: opts.run });
+  opts.run.quitPending = (async () => {
+    let q;
+    if (p.quit.method === 'sigterm') {
+      q = deps.kill(mainBefore.pid, 'SIGTERM') === false ? { ok: false, why: 'could not send SIGTERM to the app' } : { ok: true, method: 'sigterm', pid: mainBefore.pid, ...(p.quit.fallback ? { fallback: p.quit.fallback } : {}) };
+    } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why, run: opts.run });
+    if (!q.ok) return q;
+    opts.run.quitting = true;
+    if (oldStart && !opts.stand_in && !opts.while_down) {
+      opts.run.intent = {
+        started: opts.run.started, at: deps.now(), app, pid: mainBefore.pid, from: `${mainBefore.pid}:${oldStart}`,
+        before: before.filter((s) => s.state === 'busy' || s.interrupted).map(({ id, state, interrupted, stale, why }) => ({ id, state, interrupted, stale, why })), lanes: [...lanes],
+        options: { resume: Boolean(opts.resume), why: opts.why, skip: skipOf(opts, deps), also: opts.also || [] },
+      };
+    }
+    return q;
+  })();
+  const q = await opts.run.quitPending;
   if (opts.run.stopped) return fail('stopped', 'restart cancelled');
   if (!q.ok) {
     // The app is untouched: tell the sessions that were asked to stop that nothing happened.
     const cancel = await Promise.all(asked.map((x) => sendTo(deps, x.id, cancelText({ why: opts.why }), 30000)));
     step('restart called off: told the sessions to carry on', { told: cancel.filter((r) => r.ok).length, of: asked.length });
     return fail('quit', q.why);
-  }
-  opts.run.quitting = true;
-  if (oldStart && !opts.stand_in && !opts.while_down) {
-    opts.run.intent = {
-      started: opts.run.started, at: deps.now(), app, pid: mainBefore.pid, from: `${mainBefore.pid}:${oldStart}`,
-      before: before.filter((s) => s.state === 'busy' || s.interrupted).map(({ id, state, interrupted, stale, why }) => ({ id, state, interrupted, stale, why })), lanes: [...lanes],
-      options: { resume: Boolean(opts.resume), why: opts.why, skip: skipOf(opts, deps), also: opts.also || [] },
-    };
   }
   step('quit sent', { method: q.method, ...(q.item ? { item: q.item } : {}), ...(q.fallback ? { why: q.fallback } : {}) });
   // A pid counts only while it still runs the command it ran at the quit: pids get reused.
@@ -871,15 +878,17 @@ async function resumeCurrent(opts, deps, log) {
 export async function watch(opts, deps, log = () => {}, { every = 5000, stop = () => false } = {}) {
   let last = null;
   // The first pass after a login opens a closed app, so its sessions come back after a reboot (once per login: an app the person quit later stays quit).
-  if (opts.open_at_login && deps.loginClaim?.()) {
+  while (opts.open_at_login && !stop()) {
     const release = claimRestart(deps);
+    if (!release) { await deps.sleep(every); continue; }
     const app = opts.app || DEFAULT_APP;
     try {
-      if (release && !restartRunning(deps, deps.now()) && !pendingRestart(deps, app) && !(await appGeneration(opts, deps)).main) {
+      if (deps.loginClaim?.() && !restartRunning(deps, deps.now()) && !pendingRestart(deps, app) && !(await appGeneration(opts, deps)).main) {
         const o = await deps.open(app, { background: true });
         log(o.code === 0 ? `${app} was closed at login: opened it in the background` : `${app} was closed at login and would not open: ${o.stderr.trim().slice(0, 200)}`);
       }
-    } finally { release?.(); }
+    } finally { release(); }
+    break;
   }
   while (!stop()) {
     try {
@@ -914,6 +923,8 @@ export function readState(dir = stateDir(), now = Date.now()) {
   const age = Math.max(0, Math.round((now - Date.parse(st.updated || st.started)) / 1000));
   // last.json is the report of the run that wrote status.json only once that run has finished.
   const result = st.state !== 'running' && last && Math.abs(Date.parse(last.started_at) - Date.parse(st.started)) < 10000 ? last : null;
+  const failed = st.state === 'done' && verificationFailure(dir, st.restarted_at);
+  if (failed) return { ...base, state: 'failed', step: 'failed at verify', failed, started: st.started, updated: st.updated, age_s: age, result: result && { ...result, ok: false, failed } };
   return { ...base, state: st.state, step: st.step, started: st.started, updated: st.updated, age_s: age, stale: st.state === 'running' && age > 600, ...(st.failed ? { failed: st.failed } : {}), ...(st.not_resumed ? { not_resumed: st.not_resumed } : {}), ...(st.archived ? { archived: st.archived } : {}), result };
 }
 

@@ -567,19 +567,36 @@ test('a second stale-lock reaper cannot remove the new owner', () => {
   assert.equal(typeof claim(35004), 'function');
 });
 
-test('an external stop cancels a refused menu retry before it can quit', { skip }, async (t) => {
-  const w = await world({ sessions: [sessions()[1]], person: 1 });
+test('an external stop cancels a refused retry but keeps a Quit accepted in flight', { skip }, async (t) => {
+  for (const person of [1, 0]) {
+    const w = await world({ sessions: [sessions()[1]], person });
+    t.after(w.done);
+    w.startedAt = Date.now() - 600000;
+    const run = {}, hk = w.deps.hk;
+    let stop;
+    w.deps.hk = async (args) => {
+      const r = await hk(args);
+      if (args[0] === 'do') stop = stopped({ sig: 'SIGTERM', run, deps: w.deps });
+      return r;
+    };
+    await restart(w.opts, w.deps, () => {}, run);
+    await stop;
+    assert.equal(w.hk.filter((s) => s === 'do menu').length, 1);
+    assert.equal(w.opens, 0);
+    assert.equal(w.deps.restartState().failed.stage, 'stopped');
+    assert.equal(Boolean(w.deps.restartState().intent), !person);
+  }
+});
+
+test('a concurrent resume check cannot consume the login launch', { skip }, async (t) => {
+  const w = await world({ sessions: [] });
   t.after(w.done);
-  const run = {}, hk = w.deps.hk;
-  w.deps.hk = async (args) => {
-    const r = await hk(args);
-    if (r.json?.code === 'person-active') await stopped({ sig: 'SIGTERM', run, deps: w.deps });
-    return r;
-  };
-  await restart(w.opts, w.deps, () => {}, run);
-  assert.equal(w.hk.filter((s) => s === 'do menu').length, 1);
-  assert.equal(w.opens, 0);
-  assert.equal(w.deps.restartState().failed.stage, 'stopped');
+  w.procs = [];
+  w.deps.loginClaim = () => true;
+  let release = claimRestart(w.deps), laps = 0;
+  w.deps.sleep = async () => { release?.(); release = null; };
+  await watch({ ...w.opts, open_at_login: true }, w.deps, () => {}, { stop: () => laps++ >= 3 });
+  assert.equal(w.opens, 1);
 });
 
 test('restart: a quit confirmation with a Quit button is answered through hackamore', { skip }, async () => {
