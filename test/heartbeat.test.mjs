@@ -374,6 +374,12 @@ test('a planned takeover reports an unverified turn even if Shepherd wrote no ne
   assert.equal(bloat.lastRestartAt, Date.parse(r.restarted_at));
   assert.equal(bloat.verified.ok, false);
   assert.deepEqual(bloat.verified.not_resumed.map((s) => s.id).sort(), [A, B]);
+  bloat.verified.problems.push({ what: 'schedule-missed', why: 'another schedule did not run' });
+  fs.writeFileSync(path.join(w.deps.state, 'app-bloat.json'), JSON.stringify(bloat));
+  const status = readState(w.deps.state);
+  assert.deepEqual(status.not_resumed.sort(), [A, B]);
+  assert.match(renderState(status), /another schedule did not run/);
+  assert.equal(readRecovery(w.deps.state).incidents[0].failed.stage, 'verify');
 });
 
 test('an interrupted runner that already opened the replacement leaves just the planned resumes to finish', { skip }, async (t) => {

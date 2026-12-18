@@ -569,18 +569,17 @@ test('a second stale-lock reaper cannot remove the new owner', () => {
 
 test('an external stop cancels a refused retry but keeps a Quit accepted in flight', { skip }, async (t) => {
   for (const person of [1, 0]) {
-    const w = await world({ sessions: [sessions()[1]], person });
+    const w = await world({ sessions: [sessions()[0]], person });
     t.after(w.done);
     w.startedAt = Date.now() - 600000;
     const run = {}, hk = w.deps.hk;
-    let stop;
     w.deps.hk = async (args) => {
       const r = await hk(args);
-      if (args[0] === 'do') stop = stopped({ sig: 'SIGTERM', run, deps: w.deps });
+      if (args[0] === 'do') void stopped({ sig: 'SIGTERM', run, deps: w.deps });
       return r;
     };
     await restart(w.opts, w.deps, () => {}, run);
-    await stop;
+    assert.deepEqual(w.deps.restartState().told_to_carry_on, person ? [A] : undefined);
     assert.equal(w.hk.filter((s) => s === 'do menu').length, 1);
     assert.equal(w.opens, 0);
     assert.equal(w.deps.restartState().failed.stage, 'stopped');

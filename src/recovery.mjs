@@ -149,7 +149,7 @@ export function verificationFailure(dir, restartedAt) {
 export function readRecovery(dir, now = Date.now()) {
   const b = readJson(path.join(dir, 'heartbeat.json'), {});
   const incidents = readIncidents(dir).slice(-5).map((i) => {
-    const failed = i.ok && verificationFailure(dir, i.restarted_at);
+    const failed = verificationFailure(dir, i.restarted_at);
     return failed ? { ...i, ok: false, failed } : i;
   });
   return { beat_at: b.beat_at || null, beat_age_s: b.beat_at ? Math.round((now - Date.parse(b.beat_at)) / 1000) : null, app: b.app || null, bad: b.bad || null, incidents };

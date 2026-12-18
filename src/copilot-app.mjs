@@ -111,7 +111,12 @@ export const cancelText = ({ why }) => `The restart${why ? ` for ${why}` : ''} w
 // The job was stopped from outside (SIGTERM, SIGINT, `restart-copilot --cancel`). Before the quit nothing was touched, so the
 // sessions it asked to reach a safe point are told to carry on, as when the quit itself fails. The status keeps when the job
 // started and which sessions it asked.
-export async function stopped({ sig, run, opts = {}, deps, log = () => {} }) {
+export function stopped(args) {
+  if (!args.run) return finishStop(args);
+  return args.run.stopping ??= finishStop(args);
+}
+
+async function finishStop({ sig, run, opts = {}, deps, log = () => {} }) {
   if (run) run.stopped = true;
   log(`stopped by ${sig}`);
   // Quit may already be in flight. Its answer decides whether to cancel or leave the handoff.
@@ -121,10 +126,11 @@ export async function stopped({ sig, run, opts = {}, deps, log = () => {} }) {
   const beforeQuit = !run?.quitting;
   let told = [];
   if (beforeQuit && asked.length) {
+    let timeout;
     told = await Promise.race([
       Promise.all(asked.map((id) => sendTo(deps, id, cancelText({ why: opts.why }), 15000).then((r) => ({ id, ok: Boolean(r.ok) }), () => ({ id, ok: false })))),
-      new Promise((res) => setTimeout(() => res(null), 60000)),
-    ]);
+      new Promise((res) => { timeout = setTimeout(() => res(null), 60000); }),
+    ]).finally(() => clearTimeout(timeout));
     log(told ? `restart called off: told ${told.filter((r) => r.ok).length} of ${asked.length} asked sessions to carry on` : 'restart called off: the sessions did not all answer in time');
   }
   const o = {
@@ -446,7 +452,11 @@ export async function restart(opts, deps, log = () => {}, run = {}) {
   try {
     if (opts.takeover && pendingRestart(deps, opts.app)?.started !== opts.takeover.started) return { retry: true };
     return await runRestart(opts, deps, log, run);
-  } finally { release(); }
+  } finally {
+    // The CLI exits when restart returns, even if signal handling is still notifying sessions.
+    if (run.stopping) await run.stopping;
+    release();
+  }
 }
 
 async function runRestart(opts, deps, log, run) {
@@ -923,8 +933,11 @@ export function readState(dir = stateDir(), now = Date.now()) {
   const age = Math.max(0, Math.round((now - Date.parse(st.updated || st.started)) / 1000));
   // last.json is the report of the run that wrote status.json only once that run has finished.
   const result = st.state !== 'running' && last && Math.abs(Date.parse(last.started_at) - Date.parse(st.started)) < 10000 ? last : null;
-  const failed = st.state === 'done' && verificationFailure(dir, st.restarted_at);
-  if (failed) return { ...base, state: 'failed', step: 'failed at verify', failed, started: st.started, updated: st.updated, age_s: age, result: result && { ...result, ok: false, failed } };
+  const failed = st.state !== 'running' && verificationFailure(dir, st.restarted_at);
+  if (failed) {
+    Object.assign(st, { state: 'failed', step: 'failed at verify', failed });
+    if (result) Object.assign(result, { ok: false, failed });
+  }
   return { ...base, state: st.state, step: st.step, started: st.started, updated: st.updated, age_s: age, stale: st.state === 'running' && age > 600, ...(st.failed ? { failed: st.failed } : {}), ...(st.not_resumed ? { not_resumed: st.not_resumed } : {}), ...(st.archived ? { archived: st.archived } : {}), result };
 }
 
