@@ -638,7 +638,10 @@ async function main() {
       console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: no status (${(sit.errors || []).join('; ') || 'no route'})`);
       return 0;
     }
-    const model = buildDoctor({ name, mac, kvm, sit, admin });
+    // This Mac's outbox token, as GitHub sees it now: one read of the status gist.
+    const gh = mac.outbox?.gist ? O.gistClient({ token: () => (mac.outbox.token && secretStore().get(mac.outbox.token)) || O.ghCliToken() }) : null;
+    if (gh) await gh.get(mac.outbox.gist).catch(() => {});
+    const model = buildDoctor({ name, mac, kvm, sit, admin, outboxToken: gh?.seen });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
     return cmd === 'doctor' && (kvm.error || !sit.status) ? 3 : 0;
   }

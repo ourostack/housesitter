@@ -3097,3 +3097,22 @@ class BootStartAndCronHeal(unittest.TestCase):
         finally:
             W.cron_heal_install, W.cron_heal_installed, W.cron_heal_remove = orig
 
+
+
+class OutboxTokenTest(unittest.TestCase):
+    def test_records_expiry_and_refusal(self):
+        import io, urllib.error
+        class R:
+            status = 200
+            headers = {"github-authentication-token-expiration": "2027-01-01 00:00:00 UTC", "ETag": "e"}
+            def read(self): return b"{}"
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        g = W.Gists("t", opener=lambda req, timeout: R())
+        g.get("g")
+        self.assertEqual(g.seen, {"expires": "2027-01-01 00:00:00 UTC", "rejected": None})
+        def refuse(req, timeout): raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b""))
+        g.opener = refuse
+        with self.assertRaises(urllib.error.HTTPError):
+            g.get("g")
+        self.assertEqual(g.seen, {"expires": None, "rejected": 401})

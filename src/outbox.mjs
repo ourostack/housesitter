@@ -31,6 +31,8 @@ export function ghCliToken(run = spawnSync, { user } = {}) {
 
 export function gistClient({ token, fetchFn = globalThis.fetch, userAgent = 'housesitter' } = {}) {
   let tok = null;
+  // What GitHub last said of the token, for doctor: its expiry (no header: it never expires) or a refusal.
+  const client = { seen: null };
   const req = async (method, p, body, etag) => {
     tok ??= typeof token === 'function' ? token() : token;
     const headers = { Authorization: `Bearer ${tok}`, Accept: 'application/vnd.github+json', 'User-Agent': userAgent, 'X-GitHub-Api-Version': '2022-11-28' };
@@ -38,16 +40,18 @@ export function gistClient({ token, fetchFn = globalThis.fetch, userAgent = 'hou
     if (body) headers['Content-Type'] = 'application/json';
     const r = await fetchFn(`${API}${p}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10000) });
     if (r.status === 304) return { status: 304, etag };
+    if (r.status === 401) client.seen = { expires: null, rejected: 401 };
+    else if (r.status < 300) client.seen = { expires: r.headers.get('github-authentication-token-expiration'), rejected: null };
     const j = await r.json().catch(() => null);
     if (r.status >= 300) throw new Error(`GitHub ${method} ${p.split('?')[0]} -> HTTP ${r.status}${j?.message ? `: ${j.message}` : ''}`);
     return { status: r.status, etag: r.headers.get('etag'), body: j };
   };
   const files = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v === null ? null : { content: v }]));
-  return {
+  return Object.assign(client, {
     get: (id, etag) => req('GET', `/gists/${id}`, null, etag),
     put: (id, f) => req('PATCH', `/gists/${id}`, { files: files(f) }),
     create: (description, f) => req('POST', '/gists', { description, public: false, files: files(f) }),
-  };
+  });
 }
 
 const fileOf = (g, name) => g?.files?.[name]?.content ?? null;
