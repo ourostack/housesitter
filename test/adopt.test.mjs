@@ -46,6 +46,36 @@ test('GL.iNet with its REST API shipped off: one first-run page, then the API is
   assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
 });
 
+for (const stored of [false, true]) test(`an unregistered key on a new API-closed KVM still uses first-run ${stored ? 'with' : 'without'} a stored admin password`, async () => {
+  const f = fakeDeps({ apiClosed: true });
+  const name = 'test', refs = defaultRefs(name);
+  f.deps.hasAdminKey = () => true;
+  if (stored) f.deps.secrets.set(refs.admin, 'preset');
+  f.deps.secrets.set(refs.mac, 'local');
+  const results = await adopt({ name, refs, mac: {}, deps: f.deps, notify: 'https://example.invalid/push', say: () => {} });
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
+  assert.equal(f.s.firstRun, 1);
+  assert.equal(f.world.st.apiClosed, false);
+  assert.equal(f.s.rootKeys.length, 1);
+  assert.equal(f.s.saved.kvm.tls_sha256, f.world.pin);
+  assert.equal(f.world.st.adminPassword, f.deps.secrets.get(refs.admin));
+  if (stored) assert.equal(f.world.st.adminPassword, 'preset');
+});
+
+test('a failed password-route host check cannot open first-run on an unpinned KVM', async () => {
+  const f = fakeDeps({ apiClosed: true });
+  const name = 'test', refs = defaultRefs(name);
+  f.deps.hasAdminKey = () => true;
+  f.deps.secrets.set(refs.admin, 'preset');
+  f.deps.sshPassword = async () => ({ status: 255, stderr: 'Host key verification failed.' });
+  const results = await adopt({ name, refs, mac: {}, deps: f.deps, say: () => {} });
+  assert.equal(results.at(-1).ok, false);
+  assert.equal(f.s.firstRun, 0);
+  assert.equal(f.world.st.inited, false);
+  assert.deepEqual(f.s.rootKeys, []);
+  assert.deepEqual(f.s.saved, {});
+});
+
 test('where it messages you: --notify ntfy makes a private topic, the sitter says hello once, and the start reports it', async () => {
   const { f, results } = await run({}, {}, { notify: 'ntfy', watchedBy: 'https://hc-ping.com/abc' });
   assert.match(f.s.saved.notify.url, /^https:\/\/ntfy\.sh\/housesitter-studio-[0-9a-f]{18}$/);

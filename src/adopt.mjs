@@ -161,8 +161,7 @@ export function steps() {
       id: 'credentials', title: "The KVM's admin password: generate it, keep it in your Keychain, set it",
       async run(x) {
         x.sshReady = false;
-        const localKey = !x.dryRun && x.deps.hasAdminKey();
-        if (localKey) {
+        if (!x.dryRun && x.deps.hasAdminKey()) {
           // Only a rejected public key can use password enrollment. Never retry a host or config check that failed.
           const probe = await x.deps.ssh('true');
           if (probe.status === 0) {
@@ -173,12 +172,18 @@ export function steps() {
           }
         }
         const have = x.deps.secrets.get(x.refs.admin);
-        if (x.inited || x.sshReady || x.mac.kvm?.tls_sha256 || (localKey && x.apiClosed)) {
+        if (x.inited || x.sshReady || x.mac.kvm?.tls_sha256) {
           if (!have) return { ok: false, stop: true, detail: `the KVM is already set up and its admin password isn't stored (${x.refs.admin}). Store it with: housesitter secret ${x.name} kvm-admin` };
           return { ok: true, detail: `already set up; using ${x.refs.admin}` };
         }
         if (x.apiClosed) {
-          if (have && (await x.deps.sshPassword(x, 'true')).status === 0) return { ok: true, detail: 'set up already; root SSH works with the stored password' };
+          if (have) {
+            const probe = await x.deps.sshPassword(x, 'true');
+            if (probe.status === 0) return { ok: true, detail: 'set up already; root SSH works with the stored password' };
+            if (probe.status !== 255 || !/Permission denied \([^)]*\b(?:password|keyboard-interactive)\b[^)]*\)\.?\s*$/.test(probe.stderr)) {
+              return { ok: false, stop: true, detail: `could not verify SSH access to the KVM. Check the host before running housesitter adopt ${x.name} again` };
+            }
+          }
           if (x.dryRun) return { ok: true, stop: true, detail: "dry run stops here: the KVM's first-run page has to set its password" };
           const pw = have || newPassword();
           if (!have) x.deps.secrets.set(x.refs.admin, pw);
@@ -567,11 +572,12 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
       hasAdminKey: () => s.rootKeys.length > 0,
       sshPublicKey: () => 'ecdsa-sha2-nistp256 AAAAfake housesitter studio',
       async firstRunPerson(x, pw) {
+        if (w.st.inited) return false;
         x.say(`    Next, its admin password. The KVM's first-run page would open now. You'd paste (Cmd+V) into both password fields and save: the password is on the clipboard and stored at ${x.refs.admin}. (Rehearsal: pasted for you.)`);
         s.firstRun++; w.st.adminPassword = pw; w.st.inited = true; return true;
       },
       async sshPassword(x, cmd, input) {
-        if (!w.st.adminPassword || vault[x.refs.admin] !== w.st.adminPassword) return { status: 255, stdout: '', stderr: 'Permission denied' };
+        if (!w.st.adminPassword || vault[x.refs.admin] !== w.st.adminPassword) return { status: 255, stdout: '', stderr: 'Permission denied (password)' };
         if (cmd === READ_CONFIG) return readConfig();
         if (input && cmd.includes('authorized_keys')) s.rootKeys.push(input.trim());
         return { status: 0, stdout: '', stderr: '' };
