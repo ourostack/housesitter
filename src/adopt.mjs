@@ -29,13 +29,15 @@ const GL_OUIS = ['94:83:c4', 'e4:95:6e'];
 export const KEYGEN = ['-t', 'ecdsa', '-b', '256', '-N', ''];
 const SYSTEMD = 'test -d /run/systemd/system';
 const CONFIG = `${DIR}/config.json`;
-const CONFIG_MISSING = 44;
-// Only a missing file means first install. A failed read (including a broken link) must stop adoption.
-const READ_CONFIG = `python3 -c 'from pathlib import Path
-p = Path("${CONFIG}")
+const MAC_CRED = `${DIR}/mac.cred`;
+const MISSING = 44;
+// Only a missing file permits provisioning. A broken link or an unreadable file is still present.
+const statFile = (file) => `from pathlib import Path
+p = Path("${file}")
 try: p.lstat()
-except FileNotFoundError: raise SystemExit(${CONFIG_MISSING})
-else: print(p.read_text())'`;
+except FileNotFoundError: raise SystemExit(${MISSING})`;
+const READ_CONFIG = `python3 -c '${statFile(CONFIG)}\nprint(p.read_text())'`;
+const CHECK_MAC_CRED = `python3 -c '${statFile(MAC_CRED)}'`;
 const WRITE_CONFIG = `umask 077; cat > ${CONFIG}.new && chmod 600 ${CONFIG}.new && mv ${CONFIG}.new ${CONFIG}`;
 const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
 const CRON_TAG = '# housesitter-boot-heal';
@@ -96,12 +98,15 @@ export async function pushPeerTrust(x) {
 function validSettings(c) {
   const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const positive = (v) => v === undefined || (Number.isFinite(v) && v > 0);
+  // The sitter overlays these numeric maps on its own defaults. Zero can deliberately disable an action.
+  const numericMap = (m) => m === undefined || (object(m) && Object.values(m).every((v) => Number.isFinite(v) && v >= 0));
   if (!object(c) || (Object.hasOwn(c, 'unlock') && typeof c.unlock !== 'boolean')
       || ![undefined, true, false, 'on_request'].includes(c.unlock_lock_screen)
       || ![undefined, 'home', 'away'].includes(c.location)
       || ['health', 'power', 'notify', 'watched_by', 'heartbeat', 'outbox'].some((k) => c[k] != null && !object(c[k]))
       || ['mac_ips', 'mac_macs'].some((k) => c[k] != null && (!Array.isArray(c[k]) || c[k].some((v) => typeof v !== 'string')))
-      || (c.boot !== undefined && !object(c.boot))
+      || ![c.boot, c.rules, c.cycle_guard].every(numericMap)
+      || (c.cycle_guard?.reads !== undefined && (!Number.isInteger(c.cycle_guard.reads) || c.cycle_guard.reads < 1))
       || ![c.interval_sec, c.boot?.tick_sec, c.outbox?.poll_sec, c.outbox?.beat_min].every(positive)) return false;
   const h = c.health;
   if (h == null) return true;
@@ -112,7 +117,7 @@ function validSettings(c) {
 // Read with existing access before adding a key or saving a pin. Only a missing file permits first-install defaults.
 async function currentConfig(x) {
   const read = x.sshReady ? await x.deps.ssh(READ_CONFIG) : await x.deps.sshPassword(x, READ_CONFIG);
-  if (read.status === CONFIG_MISSING) return null;
+  if (read.status === MISSING) return null;
   if (read.status !== 0) throw new Error(`could not read ${CONFIG} on the KVM. Check access, then run housesitter adopt ${x.name} again`);
   let previous;
   try { previous = JSON.parse(read.stdout); } catch { /* never print the file or parser error: probe URLs can be private */ }
@@ -155,10 +160,20 @@ export function steps() {
     {
       id: 'credentials', title: "The KVM's admin password: generate it, keep it in your Keychain, set it",
       async run(x) {
-        x.sshReady = !x.dryRun && x.deps.hasAdminKey();
-        if (x.sshReady) previous = await currentConfig(x);
+        x.sshReady = false;
+        const localKey = !x.dryRun && x.deps.hasAdminKey();
+        if (localKey) {
+          // Only a rejected public key can use password enrollment. Never retry a host or config check that failed.
+          const probe = await x.deps.ssh('true');
+          if (probe.status === 0) {
+            x.sshReady = true;
+            previous = await currentConfig(x);
+          } else if (probe.status !== 255 || !/Permission denied \([^)]*\bpublickey\b[^)]*\)\.?\s*$/.test(probe.stderr)) {
+            return { ok: false, stop: true, detail: `could not verify SSH access to the KVM. Check the host and key before running housesitter adopt ${x.name} again` };
+          }
+        }
         const have = x.deps.secrets.get(x.refs.admin);
-        if (x.inited || x.sshReady || x.mac.kvm?.tls_sha256) {
+        if (x.inited || x.sshReady || x.mac.kvm?.tls_sha256 || (localKey && x.apiClosed)) {
           if (!have) return { ok: false, stop: true, detail: `the KVM is already set up and its admin password isn't stored (${x.refs.admin}). Store it with: housesitter secret ${x.name} kvm-admin` };
           return { ok: true, detail: `already set up; using ${x.refs.admin}` };
         }
@@ -214,7 +229,7 @@ export function steps() {
           const e = { label: 'LAN', url: `https://${x.address}`, fallback: true };
           m.kvm.endpoints = [...(m.kvm.endpoints || []).filter((v) => v.url !== e.url), e];
           m.kvm.tls_sha256 = x.fingerprint; m.kvm.user = 'admin'; m.kvm.admin_password = x.refs.admin;
-          m.mac_password = m.mac_password || x.refs.mac;
+          if (!previous && x.mac.unlock !== false) m.mac_password = m.mac_password || x.refs.mac;
         });
         return { ok: true, detail: `${[x.info?.hw?.platform?.model, x.info?.system?.kvmd?.version].filter(Boolean).join(' ') || 'kvmd'}; ${x.dryRun ? 'would record' : 'recorded'} the LAN endpoint and certificate` };
       },
@@ -384,7 +399,14 @@ export function steps() {
       id: 'mac-password', title: "The Mac's password onto the sitter, so it unlocks FileVault by itself",
       async run(x) {
         if (x.mac.unlock === false || (x.mac.unlock === undefined && previous?.unlock === false)) return { ok: true, skipped: true, detail: 'turned off ("unlock": false)' };
-        if ((previous || x.mac.kvm?.tls_sha256) && x.mac.unlock !== true) return { ok: true, skipped: true, detail: 'no Mac password sent. To replace it, set "unlock": true in the Mac config and run adopt again' };
+        if ((previous || x.mac.kvm?.tls_sha256) && x.mac.unlock !== true) {
+          // A verified pin and local password reference can finish provisioning, never replace a sealed password.
+          const keep = { ok: true, skipped: true, detail: 'no Mac password sent. To replace it, set "unlock": true in the Mac config and run adopt again' };
+          if (x.dryRun || !x.mac.kvm?.tls_sha256 || !x.mac.mac_password) return keep;
+          const check = await x.deps.ssh(CHECK_MAC_CRED);
+          if (check.status === 0) return keep;
+          if (check.status !== MISSING) return { ok: false, stop: true, detail: `could not check whether the sitter has the Mac password. No password sent. Check housesitter doctor ${x.name}` };
+        }
         const ref = x.mac.mac_password || x.refs.mac;
         if (!x.deps.secrets.has(ref)) return { ok: false, decision: true, detail: `no Mac password stored at ${ref}. Store it with: housesitter secret ${x.name} mac-password, then run adopt again` };
         if (x.dryRun) return { ok: true, detail: `would copy ${ref} to the sitter over SSH stdin (sealed, root-only)` };
@@ -531,7 +553,7 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
   const w = fakeWorld({ apiClosed, inited: false, ...(comet ? { resolution: [2560, 1440], ocr: false } : {}) });
   const vault = { 'keychain:housesitter/studio-mac-password': 'correct horse' };
   const s = { ssh: [], files: {}, secretsOnKvm: {}, rootKeys: [], init: 'busybox', crontab: [], cronAvailable: true, saved: {}, firstRun: 0 };
-  const readConfig = () => Object.hasOwn(s.files, CONFIG) ? { status: 0, stdout: s.files[CONFIG], stderr: '' } : { status: CONFIG_MISSING, stdout: '', stderr: '' };
+  const readConfig = () => Object.hasOwn(s.files, CONFIG) ? { status: 0, stdout: s.files[CONFIG], stderr: '' } : { status: MISSING, stdout: '', stderr: '' };
   return {
     world: w, s,
     deps: {
@@ -565,6 +587,7 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
         if (cmd.startsWith('if test -d /run/systemd/system; then echo')) return { status: 0, stdout: `${s.init}\n`, stderr: '' };
         if (cmd === READ_CONFIG) return readConfig();
         if (cmd === WRITE_CONFIG) { s.files[CONFIG] = input; return { status: 0, stdout: '', stderr: '' }; }
+        if (cmd === CHECK_MAC_CRED) return { status: Object.hasOwn(s.secretsOnKvm, 'mac') || Object.hasOwn(s.files, MAC_CRED) ? 0 : MISSING };
         const f = cmd.match(/cat > (\S+)/);
         if (f) { s.files[f[1]] = input; return { status: 0, stdout: '', stderr: '' }; }
         if (cmd.includes('sitter.py secrets')) {

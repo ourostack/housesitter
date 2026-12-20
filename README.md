@@ -425,7 +425,9 @@ Deploy with `housesitter deploy housesitter` or `housesitter deploy shepherd`, n
 
 To update the sitter on the KVM, run `housesitter adopt <mac>` again. It checks the saved certificate and the KVM's settings before adding a key or saving a new pin. It stops if the certificate changed or the KVM's `config.json` is unreadable, contains invalid settings or names a different Mac.
 
-The sitter keeps settings the Mac's config omits, including the `health` probe and `unlock_lock_screen` policy. Set `"health": null` to remove the probe or `"unlock_lock_screen": false` to turn off lock-screen unlocks by agents. To send a replacement Mac password during an update, set `"unlock": true` in the Mac's entry. Set `"unlock": false` to disable unlocking.
+The sitter keeps settings the Mac's config omits, including the `health` probe and `unlock_lock_screen` policy. Set `"health": null` to remove the probe or `"unlock_lock_screen": false` to turn off lock-screen unlocks by agents.
+
+If setup stopped partway through, fix the reported problem and run `adopt` again. With a matching pin and a local Mac password reference, `adopt` can finish provisioning a missing password. To replace a password the sitter already holds, set `"unlock": true` in the Mac's entry. Set `"unlock": false` to disable unlocking.
 
 ## What's verified
 
