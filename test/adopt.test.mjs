@@ -136,7 +136,93 @@ const adoptWith = async (prep, flags = { notify: 'ntfy' }, extra = {}) => {
   const x = { name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, user_names: ['Ada'], ...extra }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, ...flags };
   return { f, results: await adopt(x) };
 };
-const sitterConfig = (f) => JSON.parse(f.s.files['/etc/kvmd/user/housesitter/config.json']);
+const configPath = '/etc/kvmd/user/housesitter/config.json';
+const sitterConfig = (f) => JSON.parse(f.s.files[configPath]);
+
+test('re-adopt keeps the probe and lock policy even when --this-mac replaces the addresses', async () => {
+  const health = { host: '192.0.2.10', port: 7000 };
+  const previous = { health, unlock_lock_screen: 'on_request', unlock: false, mac_ips: ['192.0.2.11'], dry_run: true };
+  const { f, results } = await adoptWith((g) => { g.s.files[configPath] = JSON.stringify(previous); }, { macIfconfig: 'en0: flags\n  inet 192.0.2.12\n' });
+  const cfg = sitterConfig(f);
+  assert.deepEqual(cfg.health, health);
+  assert.equal(cfg.unlock_lock_screen, 'on_request');
+  assert.deepEqual(cfg.mac_ips, ['192.0.2.12']);
+  assert.equal(cfg.dry_run, true);
+  assert.equal(cfg.unlock, false);
+  assert.equal(f.s.secretsOnKvm.mac, undefined);
+  assert.ok(results.find((r) => r.id === 'start').ok);
+});
+
+test('explicit settings replace whole values, including false and clearing a probe; a fresh install stays locked', async () => {
+  const previous = { health: { host: '192.0.2.10', port: 7000 }, unlock_lock_screen: 'on_request', location: 'away' };
+  const prep = (g) => { g.s.files[configPath] = JSON.stringify(previous); };
+  const { f } = await adoptWith(prep, { location: 'home' }, { unlock_lock_screen: false, health: null });
+  assert.equal(sitterConfig(f).unlock_lock_screen, false);
+  assert.equal(sitterConfig(f).health, null);
+  assert.equal(sitterConfig(f).location, 'home');
+  const health = { kind: 'json_age', url: 'https://example.invalid/beat' };
+  const changed = await adoptWith(prep, {}, { health, unlock_lock_screen: true });
+  assert.deepEqual(sitterConfig(changed.f).health, health);
+  assert.equal(sitterConfig(changed.f).unlock_lock_screen, true);
+  const fresh = sitterConfig((await adoptWith()).f);
+  assert.equal(fresh.unlock_lock_screen, false);
+  assert.equal(fresh.health, null);
+  assert.equal(fresh.unlock, true);
+});
+
+test('re-adopt keeps device-only settings without treating them as local credentials or authorization', async () => {
+  const previous = {
+    location: 'away', interval_sec: 30, kvmd_user: 'stale', power: { kind: 'fingerbot' },
+    notify: { kind: 'webhook', url: 'https://example.invalid/notify' },
+    watched_by: { url: 'https://example.invalid/check' }, outbox: { gist: 'out', inbox: 'in', poll_sec: 5, beat_min: 20 },
+  };
+  const { f, results } = await adoptWith((g) => { g.s.files[configPath] = JSON.stringify(previous); }, {});
+  const cfg = sitterConfig(f);
+  for (const key of ['location', 'interval_sec', 'power', 'notify', 'watched_by', 'outbox']) assert.deepEqual(cfg[key], previous[key], key);
+  assert.equal(cfg.kvmd_user, 'admin');
+  assert.equal(f.s.saved.notify, undefined);
+  assert.equal(f.s.secretsOnKvm.outbox, undefined);
+  assert.equal(results.find((r) => r.id === 'notify').ok, true);
+  assert.equal(results.at(-1).id, 'harden');
+  assert.match(results.at(-1).detail, /tailnet/);
+});
+
+test('a failed read, empty file or malformed sitter config stops re-adopt without replacing it', async () => {
+  for (const text of ['', '{"private-value":', 'null', '[]', 'false', '{"health":"bad"}', '{"unlock_lock_screen":1}', '{"unlock":"false"}', '{}']) {
+    const { f, results } = await adoptWith((g) => {
+      g.s.files[configPath] = text;
+      if (text === '{}') {
+        const ssh = g.deps.ssh;
+        g.deps.ssh = (cmd, input) => cmd.includes(configPath) && input == null ? { status: 1, stdout: text, stderr: 'private-value' } : ssh(cmd, input);
+      }
+    });
+    const failure = results.at(-1);
+    assert.equal(failure.ok, false, text);
+    assert.equal(failure.stop, true);
+    assert.match(failure.detail, /config\.json/);
+    assert.doesNotMatch(failure.detail, /private-value/);
+    assert.equal(f.s.files[configPath], text);
+    assert.deepEqual(f.s.secretsOnKvm, {});
+  }
+});
+
+test('re-adopt refuses to transfer the unlock policy and outbox between Macs', async () => {
+  const text = JSON.stringify({ name: 'other', unlock_lock_screen: true, outbox: { gist: 'out', inbox: 'in' } });
+  const { f, results } = await adoptWith((g) => { g.s.files[configPath] = text; });
+  assert.equal(results.at(-1).ok, false);
+  assert.equal(f.s.files[configPath], text);
+  assert.deepEqual(f.s.secretsOnKvm, {});
+});
+
+test('a failed config write stops before sealing credentials or starting the sitter', async () => {
+  const { f, results } = await adoptWith((g) => {
+    const ssh = g.deps.ssh;
+    g.deps.ssh = (cmd, input) => cmd.includes(configPath) && input != null ? { status: 1, stderr: 'write failed' } : ssh(cmd, input);
+  });
+  assert.equal(results.at(-1).id, 'sitter');
+  assert.equal(results.at(-1).ok, false);
+  assert.deepEqual(f.s.secretsOnKvm, {});
+});
 
 test('a re-adopt from another machine keeps the Mac addresses the sitter already has (fleet-tooling, 2026-11-09)', async () => {
   const { f, results } = await adoptWith((g) => { g.s.files['/etc/kvmd/user/housesitter/config.json'] = JSON.stringify({ mac_ips: ['192.168.50.37'], mac_macs: ['aa:bb:cc:dd:ee:ff'] }); });

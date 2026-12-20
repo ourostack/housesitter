@@ -28,6 +28,14 @@ const GL_OUIS = ['94:83:c4', 'e4:95:6e'];
 // has in authorized_keys (seen on a real unit, 2026-11-08).
 export const KEYGEN = ['-t', 'ecdsa', '-b', '256', '-N', ''];
 const SYSTEMD = 'test -d /run/systemd/system';
+const CONFIG = `${DIR}/config.json`;
+// Only a missing file means first install. A failed read (including a broken link) must stop adoption.
+const READ_CONFIG = `python3 -c 'from pathlib import Path
+p = Path("${CONFIG}")
+try: p.lstat()
+except FileNotFoundError: print("{}")
+else: print(p.read_text())'`;
+const WRITE_CONFIG = `umask 077; cat > ${CONFIG}.new && chmod 600 ${CONFIG}.new && mv ${CONFIG}.new ${CONFIG}`;
 const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
 const CRON_TAG = '# housesitter-boot-heal';
 const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/S99housesitter status >/dev/null 2>&1 || HOUSESITTER_START_SOURCE=cron /etc/init.d/S99housesitter start; } ${CRON_TAG}`;
@@ -85,6 +93,29 @@ export async function pushPeerTrust(x) {
 }
 
 export function steps() {
+  // Read once per adoption, before the first sitter.py write. Never use device settings as local secret references.
+  let previous, installed;
+  async function currentConfig(x) {
+    if (previous) return previous;
+    if (!x.sshReady) {
+      const r = await x.deps.addKey(x);
+      if (!r.ok) throw new Error(r.detail);
+    }
+    const read = await x.deps.ssh(READ_CONFIG);
+    if (read.status !== 0) throw new Error(`could not read ${CONFIG} on the KVM. Check access, then run housesitter adopt ${x.name} again`);
+    try { previous = JSON.parse(read.stdout); } catch { /* never print the file or parser error: probe URLs can be private */ }
+    const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    if (!object(previous) || ![undefined, true, false].includes(previous.unlock)
+        || ![undefined, true, false, 'on_request'].includes(previous.unlock_lock_screen)
+        || ![undefined, 'home', 'away'].includes(previous.location)
+        || ['health', 'power', 'notify', 'watched_by', 'heartbeat', 'outbox'].some((k) => previous[k] != null && !object(previous[k]))) {
+      throw new Error(`invalid sitter settings in ${CONFIG} on the KVM. Repair the file, then run housesitter adopt ${x.name} again`);
+    }
+    if (Object.hasOwn(previous, 'name') && previous.name !== x.name) {
+      throw new Error(`${CONFIG} on the KVM names a different Mac. Check the name and address before running housesitter adopt ${x.name} again`);
+    }
+    return previous;
+  }
   return [
     {
       id: 'discover', title: 'Find the KVM on this network',
@@ -146,6 +177,7 @@ export function steps() {
         let r = await x.deps.sshPassword(x, `mkdir -p /root/.ssh && chmod 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && (grep -qF "${pub.split(' ')[1]}" /root/.ssh/authorized_keys || cat >> /root/.ssh/authorized_keys)`, `${pub}\n`);
         if (r.status !== 0) return { ok: false, stop: true, detail: `could not add our SSH key: ${String(r.stderr).slice(0, 160)}` };
         x.sshReady = true;
+        await currentConfig(x);
         r = await x.deps.ssh(`mkdir -p ${DIR} && chmod 700 ${DIR} && cat > ${DIR}/sitter.py && python3 ${DIR}/sitter.py enable-api && (for s in /etc/init.d/S*nginx*; do [ -x "$s" ] && "$s" restart; done; command -v systemctl >/dev/null && systemctl restart kvmd-nginx; true)`, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `enable-api failed: ${String(r.stderr || r.stdout).slice(0, 200)}` };
         await x.deps.sleep(3000);
@@ -254,6 +286,7 @@ export function steps() {
         if ((x.notify || x.email || watcher) && !x.dryRun) x.deps.saveMac((m) => { if (x.mac.notify) m.notify = x.mac.notify; if (x.mac.watched_by) { m.watched_by = x.mac.watched_by; delete m.heartbeat; } });
         const dms = watched?.url ? `; it pings ${new URL(watched.url).host} every minute, which tells you if the KVM itself goes quiet` : '; for word when the KVM itself dies, add --watched-by <a dead man\'s switch URL, such as healthchecks.io>';
         const n = x.mac.notify;
+        if (!x.dryRun && !Object.hasOwn(x.mac, 'notify') && (await currentConfig(x)).notify?.url) return { ok: true, detail: "keeping the KVM's notification destination" };
         if (!n?.url) return { ok: false, decision: true, detail: `nowhere yet, so it can fix things but can't tell you when it can't. Run adopt again with --notify ntfy (a private ntfy.sh topic for your phone) or --notify <webhook URL>${dms}` };
         const mail = n.email ? `; and as an email to ${n.email} (at most ${n.email_per_day || 5} a day, from your ntfy.sh account)` : '';
         return { ok: true, detail: `${n.kind === 'ntfy' ? `ntfy: subscribe to ${n.url.replace(/^https:\/\//, '')} in the ntfy app (the topic's name is its only lock, so keep it to yourself)${mail}` : `webhook: ${new URL(n.url).host}`}${dms}` };
@@ -263,27 +296,37 @@ export function steps() {
       id: 'sitter', title: 'Install the sitter on the KVM',
       async run(x) {
         if (x.dryRun) return { ok: true, detail: 'would install sitter.py and its service (systemd, or BusyBox init with cron self-heal, whichever the KVM runs)' };
-        if (!x.sshReady) {
-          const r = await x.deps.addKey(x);
-          if (!r.ok) return { ok: false, stop: true, detail: r.detail };
-        }
+        const had = await currentConfig(x);
         const net = parseIfconfig(x.macIfconfig || '');
         // Adopt from another machine (no --this-mac) knows none of the Mac's addresses: keep the ones the sitter has.
-        if (!net.ips.length && !x.dryRun) {
-          let had = {};
-          try { had = JSON.parse(String((await x.deps.ssh(`cat ${DIR}/config.json 2>/dev/null || true`)).stdout || '{}')); } catch { /* none yet */ }
-          if (Array.isArray(had.mac_ips) && had.mac_ips.length) { net.ips = had.mac_ips; net.macs = Array.isArray(had.mac_macs) ? had.mac_macs : []; net.kept = true; }
+        if (!net.ips.length && Array.isArray(had.mac_ips) && had.mac_ips.length) {
+          net.ips = had.mac_ips; net.macs = Array.isArray(had.mac_macs) ? had.mac_macs : []; net.kept = true;
         }
         if (x.location && !['home', 'away'].includes(x.location)) return { ok: false, stop: true, detail: `--location is home (the LAN may reach the KVM) or away (only the tailnet may); got ${x.location}` };
         if (x.location) x.deps.saveMac((m) => { m.location = x.location; });
+        const { mac } = x;
         const config = {
-          name: x.name, interval_sec: 60, kvmd_user: 'admin', user_names: x.mac.user_names || [], mac_ips: net.ips, mac_macs: net.macs,
-          unlock: x.mac.unlock !== false, unlock_lock_screen: x.mac.unlock_lock_screen === true || x.mac.unlock_lock_screen === 'on_request' ? x.mac.unlock_lock_screen : false, location: x.location || x.mac.location || 'home', power: x.mac.power || null, notify: sitterNotify(x.mac.notify), health: x.mac.health || null, watched_by: x.mac.watched_by || x.mac.heartbeat || null,
-          outbox: x.mac.outbox?.gist ? { gist: x.mac.outbox.gist, inbox: x.mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null,
+          interval_sec: 60, user_names: [], unlock: true, unlock_lock_screen: false, location: 'home',
+          power: null, notify: null, health: null, watched_by: null, outbox: null,
+          ...had, name: x.name, kvmd_user: 'admin', mac_ips: net.ips, mac_macs: net.macs,
         };
+        if (Object.hasOwn(mac, 'user_names')) config.user_names = mac.user_names || [];
+        if (Object.hasOwn(mac, 'unlock')) config.unlock = mac.unlock !== false;
+        if (Object.hasOwn(mac, 'unlock_lock_screen')) config.unlock_lock_screen = mac.unlock_lock_screen === true || mac.unlock_lock_screen === 'on_request' ? mac.unlock_lock_screen : false;
+        if (x.location || mac.location) config.location = x.location || mac.location;
+        if (Object.hasOwn(mac, 'power')) config.power = mac.power || null;
+        if (Object.hasOwn(mac, 'health')) config.health = mac.health || null;
+        if (Object.hasOwn(mac, 'notify')) config.notify = sitterNotify(mac.notify);
+        if (Object.hasOwn(mac, 'watched_by') || Object.hasOwn(mac, 'heartbeat')) {
+          config.watched_by = mac.watched_by || mac.heartbeat || null;
+          delete config.heartbeat;
+        }
+        if (Object.hasOwn(mac, 'outbox')) config.outbox = mac.outbox?.gist ? { gist: mac.outbox.gist, inbox: mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null;
         let r = await x.deps.ssh(`mkdir -p ${DIR} && chmod 700 ${DIR} && cat > ${DIR}/sitter.py`, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `ssh to the KVM failed: ${String(r.stderr).slice(0, 200)}` };
-        await x.deps.ssh(`umask 077; cat > ${DIR}/config.json`, JSON.stringify(config, null, 2));
+        r = await x.deps.ssh(WRITE_CONFIG, JSON.stringify(config, null, 2));
+        if (r.status !== 0) return { ok: false, stop: true, detail: `could not write ${CONFIG} on the KVM. Check free space and permissions, then run housesitter adopt ${x.name} again` };
+        installed = config;
         const s = await storeSecret(x, 'kvmd', x.deps.secrets.get(x.refs.admin));
         if (!s.ok) return { ok: false, stop: true, detail: `admin password: ${s.detail}` };
         const init = String((await x.deps.ssh(`if ${SYSTEMD}; then echo systemd; else echo busybox; fi`)).stdout).trim();
@@ -312,13 +355,15 @@ export function steps() {
           const m = await x.deps.ssh(`[ -e /dev/rknpu ] && [ -e /usr/lib/librknnrt.so ] && mkdir -p ${DIR}/npu && python3 -c "import sys,base64; open('${DIR}/${f}','wb').write(base64.b64decode(sys.stdin.read()))" && echo npu`, model);
           if (String(m.stdout).includes('npu')) npu = '; reads the Mac\'s clock on the KVM\'s NPU';
         }
-        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${x.mac.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${x.mac.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
+        const keptKeys = ['health', 'unlock_lock_screen'].filter((k) => had[k] != null && !Object.hasOwn(mac, k));
+        const kept = keptKeys.length ? `; kept ${keptKeys.join(' and ')} from the KVM` : '';
+        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}${kept}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${config.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${config.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
       },
     },
     {
       id: 'mac-password', title: "The Mac's password onto the sitter, so it unlocks FileVault by itself",
       async run(x) {
-        if (x.mac.unlock === false) return { ok: true, skipped: true, detail: 'turned off ("unlock": false)' };
+        if ((installed || x.mac).unlock === false) return { ok: true, skipped: true, detail: 'turned off ("unlock": false)' };
         const ref = x.mac.mac_password || x.refs.mac;
         if (!x.deps.secrets.has(ref)) return { ok: false, decision: true, detail: `no Mac password stored at ${ref}. Store it with: housesitter secret ${x.name} mac-password, then run adopt again` };
         if (x.dryRun) return { ok: true, detail: `would copy ${ref} to the sitter over SSH stdin (sealed, root-only)` };
@@ -330,7 +375,7 @@ export function steps() {
     {
       id: 'outbox-token', title: "The sitter's own gist-only GitHub token",
       async run(x) {
-        if (!x.mac.outbox?.gist) return { ok: true, skipped: true, detail: 'skipped (no outbox)' };
+        if (!x.mac.outbox?.gist) return { ok: true, skipped: true, detail: installed?.outbox?.gist ? 'kept the existing outbox; no token sent' : 'skipped (no outbox)' };
         const ref = x.mac.outbox.token || x.refs.outbox;
         if (!x.deps.secrets.has(ref)) return { ok: false, decision: true, detail: `no token at ${ref}. Make a fine-grained or classic token with only the gist scope, store it with: housesitter secret ${x.name} outbox-token, then run adopt again` };
         if (x.dryRun) return { ok: true, detail: 'would copy the token to the sitter (sealed, root-only)' };
@@ -362,6 +407,7 @@ export function steps() {
     {
       id: 'plug-password', title: "The smart plug's own password onto the sitter",
       async run(x) {
+        if (!x.mac.power && installed?.power) return { ok: true, skipped: true, detail: 'kept the existing plug settings' };
         if (!x.mac.power?.auth) return { ok: true, skipped: true, detail: x.mac.power ? 'skipped (the plug has no password)' : 'skipped (no plug yet: housesitter plug <mac> adopt, once it is on the Mac\'s cord)' };
         const ref = x.mac.plug_password || `keychain:housesitter/${x.name}-plug`;
         if (!x.deps.secrets.has(ref)) return { ok: false, decision: true, detail: `no plug password at ${ref}: run housesitter plug ${x.name} adopt again` };
@@ -397,7 +443,7 @@ export function steps() {
           const h = await x.deps.ssh(`python3 ${DIR}/sitter.py hello`);
           hello = h.status === 0 ? '; sent you a hello, so check your phone' : `; the hello didn't arrive (${String(h.stdout || h.stderr).trim().slice(0, 120)}): check the --notify address`;
         }
-        return { ok: Boolean(sec.kvmd) && (Boolean(sec.mac) || x.mac.unlock === false), detail: `secrets ${Object.entries(sec).map(([k, v]) => `${k} ${v ? '✓' : '✗'}`).join(', ')}; first look: ${first.state || '?'}; it can ${Object.entries(first.can || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || '?'}${eyes}${hello}` };
+        return { ok: Boolean(sec.kvmd) && (Boolean(sec.mac) || installed.unlock === false), detail: `secrets ${Object.entries(sec).map(([k, v]) => `${k} ${v ? '✓' : '✗'}`).join(', ')}; first look: ${first.state || '?'}; it can ${Object.entries(first.can || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || '?'}${eyes}${hello}` };
       },
     },
     {
@@ -493,7 +539,8 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
         const m = cmd.match(/sitter\.py store-secret (\w+)$/);
         if (m) { s.secretsOnKvm[m[1]] = input; return { status: 0, stdout: `${JSON.stringify({ stored: m[1], bound_to: 'hardware' })}\n`, stderr: '' }; }
         if (cmd.startsWith('if test -d /run/systemd/system; then echo')) return { status: 0, stdout: `${s.init}\n`, stderr: '' };
-        if (cmd.startsWith('cat /etc/kvmd/user/housesitter/config.json') || /^cat \S+\/config\.json 2>/.test(cmd)) return { status: 0, stdout: Object.entries(s.files).find(([f]) => f.endsWith('/config.json'))?.[1] || '', stderr: '' };
+        if (cmd === READ_CONFIG) return { status: 0, stdout: s.files[CONFIG] ?? '{}', stderr: '' };
+        if (cmd === WRITE_CONFIG) { s.files[CONFIG] = input; return { status: 0, stdout: '', stderr: '' }; }
         const f = cmd.match(/cat > (\S+)/);
         if (f) { s.files[f[1]] = input; return { status: 0, stdout: '', stderr: '' }; }
         if (cmd.includes('sitter.py secrets')) {
