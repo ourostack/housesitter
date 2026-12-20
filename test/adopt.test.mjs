@@ -134,6 +134,11 @@ const adoptWith = async (prep, flags = { notify: 'ntfy' }, extra = {}) => {
   const f = fakeDeps();
   prep?.(f);
   const x = { name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, user_names: ['Ada'], ...extra }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, ...flags };
+  if (Object.hasOwn(f.s.files, configPath)) {
+    f.world.st.inited = true;
+    f.world.st.adminPassword = 'fake-admin';
+    f.deps.secrets.set(x.refs.admin, f.world.st.adminPassword);
+  }
   return { f, results: await adopt(x) };
 };
 const configPath = '/etc/kvmd/user/housesitter/config.json';
@@ -192,6 +197,7 @@ test('a failed read, empty file or malformed sitter config stops re-adopt withou
     const { f, results } = await adoptWith((g) => {
       g.s.files[configPath] = text;
       if (text === '{}') {
+        g.s.rootKeys.push('existing');
         const ssh = g.deps.ssh;
         g.deps.ssh = (cmd, input) => cmd.includes(configPath) && input == null ? { status: 1, stdout: text, stderr: 'private-value' } : ssh(cmd, input);
       }
@@ -206,12 +212,83 @@ test('a failed read, empty file or malformed sitter config stops re-adopt withou
   }
 });
 
-test('re-adopt refuses to transfer the unlock policy and outbox between Macs', async () => {
-  const text = JSON.stringify({ name: 'other', unlock_lock_screen: true, outbox: { gist: 'out', inbox: 'in' } });
-  const { f, results } = await adoptWith((g) => { g.s.files[configPath] = text; });
+function assertRefused({ f, results }, text) {
   assert.equal(results.at(-1).ok, false);
-  assert.equal(f.s.files[configPath], text);
+  assert.equal(results.at(-1).stop, true);
+  assert.deepEqual(f.s.files, { [configPath]: text });
   assert.deepEqual(f.s.secretsOnKvm, {});
+  assert.deepEqual(f.s.rootKeys, []);
+  assert.deepEqual(f.s.saved, {});
+  assert.equal(f.s.firstRun, 0);
+  assert.equal(f.world.st.otg.start_cdrom, true);
+}
+
+test('a different Mac or certificate stops re-adopt before changing the key, pin or device', async () => {
+  for (const apiClosed of [true, false]) {
+    const text = JSON.stringify({ name: 'other', unlock_lock_screen: true, outbox: { gist: 'out', inbox: 'in' } });
+    const wrongMac = await adoptWith((g) => { g.world.st.apiClosed = apiClosed; g.s.files[configPath] = text; });
+    assertRefused(wrongMac, text);
+    assert.match(wrongMac.results.at(-1).detail, /different Mac/);
+    const pin = fakeDeps().world.pin;
+    const wrongPin = await adoptWith((g) => { g.world.st.apiClosed = apiClosed; g.s.files[configPath] = '{}'; }, { expectFingerprint: pin }, { kvm: { tls_sha256: 'AA:BB' } });
+    assertRefused(wrongPin, '{}');
+    assert.equal(wrongPin.results.at(-1).id, 'discover');
+    assert.deepEqual(wrongPin.f.s.ssh, []);
+  }
+});
+
+test('a trusted controller checks identity with its existing key before asking for any password', async () => {
+  const text = '{"name":"other"}';
+  const { f, results } = await adoptWith((g) => {
+    g.s.rootKeys.push('existing');
+    g.s.files[configPath] = text;
+    g.deps.secrets.get = () => assert.fail('tried to load a password before checking the device');
+    g.deps.sshPassword = () => assert.fail('tried password authentication');
+  });
+  assert.match(results.at(-1).detail, /different Mac/);
+  assert.deepEqual(f.s.rootKeys, ['existing']);
+  assert.deepEqual(f.s.saved, {});
+  assert.deepEqual(f.s.files, { [configPath]: text });
+  assert.deepEqual(f.s.secretsOnKvm, {});
+});
+
+test('a malformed local unlock setting cannot enable password delivery over a disabled sitter', async () => {
+  const text = '{"unlock":false}';
+  for (const unlock of [null, 'false', 1]) {
+    const r = await adoptWith((g) => { g.s.files[configPath] = text; }, {}, { unlock });
+    assertRefused(r, text);
+    assert.match(r.results.at(-1).detail, /unlock/);
+  }
+});
+
+test('only a local opt-in sends a new Mac password to an existing sitter', async () => {
+  const prep = (g) => { g.s.files[configPath] = '{"unlock":true}'; g.s.secretsOnKvm.mac = 'already-sealed'; };
+  const kept = await adoptWith(prep);
+  assert.equal(kept.f.s.secretsOnKvm.mac, 'already-sealed');
+  assert.equal(sitterConfig(kept.f).unlock, true);
+  const off = await adoptWith(prep, {}, { unlock: false });
+  assert.equal(off.f.s.secretsOnKvm.mac, 'already-sealed');
+  assert.equal(sitterConfig(off.f).unlock, false);
+  const on = await adoptWith(prep, {}, { unlock: true });
+  assert.equal(on.f.s.secretsOnKvm.mac, on.f.world.st.macPassword);
+});
+
+test('unsafe probe ports or intervals stop re-adopt before changes', async () => {
+  for (const settings of [
+    { health: { host: '192.0.2.1', port: 'invalid' } }, { health: { host: '192.0.2.1', port: 65536 } },
+    { health: { kind: 'json_age', url: 'https://example.invalid/beat', max_age_min: 'bad' } },
+    { interval_sec: null }, { interval_sec: 0 }, { outbox: { poll_sec: -1 } }, { outbox: { beat_min: 'bad' } }, { boot: { tick_sec: 'bad' } },
+  ]) {
+    const text = JSON.stringify(settings);
+    assertRefused(await adoptWith((g) => { g.s.files[configPath] = text; }), text);
+  }
+});
+
+test('without new addresses, a MAC-only list survives re-adopt', async () => {
+  const mac_macs = ['02:00:00:00:00:01'];
+  const { f } = await adoptWith((g) => { g.s.files[configPath] = JSON.stringify({ mac_macs }); });
+  assert.deepEqual(sitterConfig(f).mac_macs, mac_macs);
+  assert.deepEqual(sitterConfig(f).mac_ips, []);
 });
 
 test('a failed config write stops before sealing credentials or starting the sitter', async () => {
@@ -225,7 +302,10 @@ test('a failed config write stops before sealing credentials or starting the sit
 });
 
 test('a re-adopt from another machine keeps the Mac addresses the sitter already has (fleet-tooling, 2026-11-09)', async () => {
-  const { f, results } = await adoptWith((g) => { g.s.files['/etc/kvmd/user/housesitter/config.json'] = JSON.stringify({ mac_ips: ['192.168.50.37'], mac_macs: ['aa:bb:cc:dd:ee:ff'] }); });
+  const { f, results } = await adoptWith((g) => {
+    g.s.secretsOnKvm.mac = 'already-sealed';
+    g.s.files[configPath] = JSON.stringify({ mac_ips: ['192.168.50.37'], mac_macs: ['aa:bb:cc:dd:ee:ff'] });
+  });
   assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
   assert.deepEqual(sitterConfig(f).mac_ips, ['192.168.50.37']);
   assert.deepEqual(sitterConfig(f).mac_macs, ['aa:bb:cc:dd:ee:ff']);
