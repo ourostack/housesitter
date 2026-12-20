@@ -1857,6 +1857,11 @@ test('build-sweep runs daily or under the free-space mark, asks a day of quiet a
   assert.equal(f.log.state.at, NOW);
   f = mk({ free: 130, last: NOW - DAY });
   assert.equal((await buildSweep({ if_due: true }, f.d)).why, 'daily run');
+  f = mk({ free: 59, last: NOW - 600000 });
+  assert.equal((await buildSweep({ if_due: true }, f.d)).action, 'not-due', 'under the mark it waits an hour between runs');
+  const { repoRootsOf } = await import('../src/disk-prune.mjs');
+  assert.deepEqual(repoRootsOf({ repo_roots: ['~/Projects', '/srv/code'] }, '/h'), { repoRoots: ['/h/Projects', '/srv/code'] });
+  assert.deepEqual(repoRootsOf({ repo_roots: ['~/x', 3] }, '/h'), {}, 'a list with a non-folder keeps the default');
   f = mk({ free: 30, last: 0 });
   r = await buildSweep({ dry_run: true }, f.d);
   assert.equal(r.action, 'preview'); assert.deepEqual(f.log.removed, []); assert.deepEqual(f.log.rows, []); assert.equal(f.log.state, null);

@@ -112,6 +112,7 @@ export const DP = {
   // (`disk_prune.build_sweep_below_gib`). It asks a day of quiet in the whole checkout and gives the stage half an hour.
   buildSweepBelow: 60 * 1073741824,
   buildSweepEvery: 24 * 3600000,
+  buildSweepLowEvery: 3600000, // under the mark it runs at most this often, so a disk it cannot help is not walked every ten minutes
   buildSweepQuiet: 24 * 3600000,
   buildSweepBudget: 30 * 60000,
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
@@ -127,6 +128,9 @@ const GIB = 1073741824;
 export const gib = (b) => `${(b / GIB).toFixed(1)} GiB`;
 
 // `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, hygiene }.
+// `disk_prune.repo_roots`: the folders whose repositories' worktrees the build-output stage searches; ~ is the home folder. Anything else keeps the default.
+export const repoRootsOf = (cfg = {}, home = os.homedir()) => (Array.isArray(cfg?.repo_roots) && cfg.repo_roots.every((d) => typeof d === 'string') ? { repoRoots: cfg.repo_roots.map((d) => d.replace(/^~(?=\/|$)/, home)) } : {});
+
 export function diskPruneSettings(cfg = {}) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   const pos = (v) => (Number(v) > 0 ? Number(v) : null);
@@ -848,7 +852,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     if (isOpen(x.dir)) { keep(K, 'a process has it open'); continue; }
     take(x.dir, `stale tandem cache temp (pid ${x.pid} gone)`);
   }
-  const outputs = deps.buildOutputs?.() || [];
+  const outputs = deps.buildOutputs?.({ until: stageEnd }) || [];
   const cmds = outputs.length ? deps.buildCommands?.() : [];
   if (!cmds) keep(K, 'ps did not answer');
   for (const x of cmds ? outputs : []) {
@@ -876,7 +880,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputQuiet: DP.buildSweepQuiet, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
   const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0;
-  const due = before.free < t.buildSweepBelow ? `free space ${gib(before.free)} is under ${gib(t.buildSweepBelow)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
+  const due = before.free < t.buildSweepBelow && now - last >= t.buildSweepLowEvery ? `free space ${gib(before.free)} is under ${gib(t.buildSweepBelow)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
   if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
   const keeps = {};
   const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
@@ -960,11 +964,11 @@ export function standaloneCargoTargetsIn(codeDir) {
 // `engine/target`), `node_modules/.cache`, a SwiftPM `.build` beside a Package.swift, and Xcode's `DerivedData`. Never descends
 // into `.git`, session folders, symlinks or the folders it returns. `lane` matches what the lane stage takes instead: any
 // `engine/target` or CACHEDIR.TAG `target`, and lane scratch (`LANE_SCRATCH`) that holds no checkout.
-export function buildOutputsIn(root, { maxDepth = 8, lane = false } = {}) {
+export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity } = {}) {
   const found = [];
   const has = (...p) => fs.existsSync(path.join(...p));
   const walk = (dir, depth) => {
-    let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    let ents; try { ents = Date.now() < until ? fs.readdirSync(dir, { withFileTypes: true }) : []; } catch { return; }
     for (const e of ents) {
       if (!e.isDirectory() || e.isSymbolicLink() || e.name === '.git' || e.name === 'session-state') continue;
       const p = path.join(dir, e.name);
@@ -1201,12 +1205,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
     // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
     // each with its checkout; plus standalone Cargo target folders directly under ~/code.
-    buildOutputs: () => {
+    buildOutputs: ({ until } = {}) => {
       const seen = new Set(), out = [];
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      for (const w of worktreesOf(reposUnder(repoRoots))) if (!w.locked) for (const dir of buildOutputsIn(w.dir)) add({ dir, checkout: w.dir });
+      for (const w of worktreesOf(reposUnder(repoRoots))) for (const dir of buildOutputsIn(w.dir, { until })) add({ dir, checkout: w.dir });
       for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, '/private/tmp']) {
-        for (const dir of buildOutputsIn(root, { maxDepth: 7 })) {
+        for (const dir of buildOutputsIn(root, { maxDepth: 7, until })) {
           let checkout = path.dirname(dir); while (checkout !== '/' && !fs.existsSync(path.join(checkout, '.git'))) checkout = path.dirname(checkout);
           if (checkout !== '/') add({ dir, checkout });
         }

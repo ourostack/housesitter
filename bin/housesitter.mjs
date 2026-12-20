@@ -220,15 +220,15 @@ async function holdCmd() {
 async function buildSweepCmd() {
   if (opt.install || opt.uninstall) {
     const label = 'bot.ouro.housesitter.build-sweep';
-    const r = opt.uninstall ? await Rec.uninstallAgent({ label }) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'build-sweep', '--if-due', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 600, logName: 'housesitter-build-sweep.launchd.log', dry: !!opt['dry-run'] });
-    if (json) emit(r); else say(opt.uninstall ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it` : r.ok ? `installed ${r.plist} and loaded it: a run each day, and at once under the free-space mark` : `✗ ${label}: launchctl would not load it: ${r.error}`);
-    if (!r.ok) throw new Refusal('action-failed', r.error);
+    const dry = !!opt['dry-run'];
+    const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'build-sweep', '--if-due', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 600, logName: 'housesitter-build-sweep.launchd.log', dry });
+    if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
+    if (json) emit(r); else say(r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: a run each day, and at once under the free-space mark`);
     return 0;
   }
   if (!opt.now && !opt['if-due'] && !opt['dry-run']) throw new Refusal('input-invalid', 'build-sweep removes files, so say when: --now runs it now, --dry-run lists what it would remove, --install runs it daily and under 60 GiB free.');
   const hostDisk = loadConfig().disk_prune || {};
-  const roots = Array.isArray(hostDisk.repo_roots) ? hostDisk.repo_roots.map((d) => d.replace(/^~(?=\/|$)/, os.homedir())) : undefined;
-  const dd = Disk.realDiskDeps({ state: Copilot.stateDir(), ...(roots ? { repoRoots: roots } : {}) });
+  const dd = Disk.realDiskDeps({ state: Copilot.stateDir(), ...Disk.repoRootsOf(hostDisk) });
   const r = await Disk.buildSweep({ dry_run: !!opt['dry-run'], if_due: !!opt['if-due'], t: Disk.diskPruneSettings(hostDisk) }, dd, (l) => { if (!json && !opt.quiet) console.log(l); });
   if (json) emit(r);
   else if (!opt.quiet || r.removed?.length) say(r.action === 'not-due' ? `build sweep: not due (${Disk.gib(r.free)} free; last run ${r.last})` : `build sweep (${r.why}): ${r.action === 'preview' ? 'would free' : 'freed'} ${Disk.gib(r.freed)} from ${r.removed.length} folder(s); ${Disk.gib(r.free_after)} free${Object.keys(r.kept).length ? `; kept ${Object.entries(r.kept).map(([k, v]) => `${v} (${k})`).join(', ')}` : ''}${r.action === 'preview' ? '\nDry run; nothing was removed. Run for real, it would remove these folders for every agent on this Mac, and each would see its next build start cold.' : ''}`);
@@ -376,7 +376,7 @@ async function restartCopilot() {
     const floorGib = opt['floor-gib'] ?? hostDisk.floor_gib;
     const floor = floorGib == null ? undefined : Number(floorGib) * 1073741824;
     const t = { ...Disk.diskPruneSettings(hostDisk), ...(floor == null ? {} : { floor }) };
-    const dd = Disk.realDiskDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, keepIgnored: !!hostDisk.keep_unsaved }), progress = {};
+    const dd = Disk.realDiskDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, keepIgnored: !!hostDisk.keep_unsaved, ...Disk.repoRootsOf(hostDisk) }), progress = {};
     dd.hygiene = dd.hygieneDeps();
     const unguard = opts.dry_run ? () => {} : Disk.hangGuard({ progress, passLog: dd.passLog, exit: (c) => { console.error(`housesitter: disk-prune pass stuck in "${progress.phase ?? 'start'}"; recorded and ended`); process.exit(c); } });
     let r;
