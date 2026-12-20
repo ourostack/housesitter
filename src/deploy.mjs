@@ -222,8 +222,9 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
       made = true;
       const w = git(cloneDir, ['worktree', 'add', '--detach', dir, full]);
       if (!w.ok) { removeRelease({ dir, root, cloneDir }); return fail('build', w.err || 'git worktree add failed', true); }
-      const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8' });
-      if (n.status !== 0) { removeRelease({ dir, root, cloneDir }); return fail('npm install', String(n.stderr || n.stdout).trim().slice(0, 300), true); }
+      // npm from beside this node: over a plain `ssh mac …` PATH lacks /opt/homebrew/bin, and the spawn failed as "undefined".
+      const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
+      if (n.status !== 0) { removeRelease({ dir, root, cloneDir }); return fail('npm install', String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300), true); }
       step('build', true, `${dir}: npm install --omit=dev`);
     }
     const c = checkRelease(dir, t.bin);

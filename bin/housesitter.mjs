@@ -466,10 +466,7 @@ async function main() {
   if (argv.includes('--version')) { console.log(VERSION); return 0; }
   // Help, `help --json`, and an unknown command are the kit's (src/cli-table.mjs); every command word runs below.
   if (!isCommand(argv)) {
-    const code = await runHelp(argv, kitIo);
-    // process.exit below would cut a piped stdout short, so wait for what the kit wrote.
-    await new Promise((done) => process.stdout.write('', done));
-    return code;
+    return runHelp(argv, kitIo);
   }
   // `housesitter peer flush` with no Mac names the config's only Mac: the call is completed before the kit checks it,
   // so a name that is given is still checked like any other.
@@ -941,9 +938,11 @@ async function plugCmd(mac) {
   throw new Refusal('input-invalid', `plug: unknown subcommand ${sub} (find, adopt, status, prove)`);
 }
 
-main().then((code) => process.exit(code ?? 0)).catch((e) => {
+// process.exit drops what a pipe has not taken yet (doctor --json reached a busy reader cut at 512 bytes), so wait for stdout.
+const exit = (code) => process.stdout.write('', () => process.exit(code));
+main().then((code) => exit(code ?? 0)).catch((e) => {
   const code = typeof e.code === 'string' && /^[a-z]+(-[a-z]+)*$/.test(e.code) ? e.code : 'action-failed';
   if (json && !emitted) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}) });
   else console.error(`housesitter: ${e.message}${e.available ? `\n  available: ${e.available.join(', ')}` : ''}`);
-  process.exit(code === 'action-unavailable' || code === 'input-invalid' ? 2 : 1);
+  exit(code === 'action-unavailable' || code === 'input-invalid' ? 2 : 1);
 });
