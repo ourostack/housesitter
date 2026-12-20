@@ -41,8 +41,9 @@ export function sitterClient(mac, { deps = {} } = {}) {
     routes.push({
       via: `ssh ${host}`,
       async status() { const r = await this.op('status'); return r.ok ? r.result : null; },
+      // No JSON when there are no args: a watch-only key lets through `do status` exactly, so doctor sees the sitter.
       async op(op, args = {}) {
-        const r = await sh(`${dir === DIR ? '' : `HOUSESITTER_HOME=${quote(dir)} `}python3 ${dir}/sitter.py do ${op} ${quote(JSON.stringify(args))}`);
+        const r = await sh(`${dir === DIR ? '' : `HOUSESITTER_HOME=${quote(dir)} `}python3 ${dir}/sitter.py do ${op}${Object.keys(args).length ? ` ${quote(JSON.stringify(args))}` : ''}`);
         try { return JSON.parse(String(r.stdout).trim().split('\n').at(-1)); } catch { return { ok: false, code: 'action-failed', result: `no answer over SSH (${String(r.stderr).trim().slice(0, 160) || `exit ${r.status}`})` }; }
       },
     });

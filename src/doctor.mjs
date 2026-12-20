@@ -43,10 +43,10 @@ export function adminSection(name, mac = {}, admin = null) {
 }
 
 // What adminSection reads, from this Mac: `has(ref)` asks the Keychain, `exists(path)` the disk; a root key works when
-// the sitter answered over SSH with it.
-export function adminFacts({ name, mac = {}, sit = null, has, exists, here, keyPath }) {
+// `shell` is true: `ssh … true` with it exited 0. The sitter answering is not enough: a watch-only key answers status.
+export function adminFacts({ name, mac = {}, shell = false, has, exists, here, keyPath }) {
   const passwordRef = mac.kvm?.admin_password || `keychain:housesitter/${name}-kvm-admin`;
-  const rootKey = !exists(keyPath) ? null : String(sit?.via || '').startsWith('ssh');
+  const rootKey = !exists(keyPath) ? null : shell === true;
   return { here, password: Boolean(has(passwordRef)), passwordRef, rootKey, keyPath };
 }
 
