@@ -176,9 +176,9 @@ test('doctor: who can reach the KVM, read back, or loudly not (#27)', () => {
 });
 
 test('doctor: whether this Mac can administer the KVM, and a warning when its admin password has only one home', () => {
-  const facts = (over = {}) => adminFacts({ name: 'mini', mac: {}, sit: { via: 'ssh 192.168.1.50' }, has: () => true, exists: () => true, here: 'aris-mac-mini', keyPath: '/k', ...over });
+  const facts = (over = {}) => adminFacts({ name: 'mini', mac: {}, shell: true, has: () => true, exists: () => true, here: 'aris-mac-mini', keyPath: '/k', ...over });
   assert.deepEqual(facts(), { here: 'aris-mac-mini', password: true, passwordRef: 'keychain:housesitter/mini-kvm-admin', rootKey: true, keyPath: '/k' });
-  assert.equal(facts({ sit: { via: 'outbox (GitHub)' } }).rootKey, false, 'a key that did not get in');
+  assert.equal(facts({ shell: false }).rootKey, false, 'a key that did not get in, or a watch-only key that answers status but runs no shell');
   assert.equal(facts({ exists: () => false }).rootKey, null, 'no key at all');
   const run = (mac, admin) => { const m = buildDoctor({ name: 'mini', mac, kvm: KVM, sit: { via: 'ssh kvm', status: status() }, now: NOW, admin }); return { m, out: plain(m) }; };
   const one = run({ controllers: ['aris-mac-mini'] }, facts());

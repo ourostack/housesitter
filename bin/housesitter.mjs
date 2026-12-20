@@ -634,7 +634,7 @@ async function main() {
   if (cmd === 'status' || cmd === 'doctor') {
     const [kvm, sit] = await Promise.all([kvmLook(mac).catch((e) => ({ error: e.message })), sitterClient(mac).status().catch((e) => ({ errors: [e.message] }))]);
     // Doctor also asks whether this Mac can administer the KVM: its admin password here, and a root key that works.
-    const admin = cmd === 'doctor' ? adminFacts({ name, mac, sit, has: (r) => secretStore().has(r), exists: (f) => fs.existsSync(f), here: os.hostname().replace(/\.local$/, ''), keyPath: mac.kvm?.ssh_key ? mac.kvm.ssh_key.replace(/^~(?=\/)/, os.homedir()) : sshKeyPath(name) }) : null;
+    const admin = cmd === 'doctor' ? adminFacts({ name, mac, shell: (await sitterSsh(mac)('true')).status === 0, has: (r) => secretStore().has(r), exists: (f) => fs.existsSync(f), here: os.hostname().replace(/\.local$/, ''), keyPath: mac.kvm?.ssh_key ? mac.kvm.ssh_key.replace(/^~(?=\/)/, os.homedir()) : sshKeyPath(name) }) : null;
     if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, ...(admin ? { admin } : {}) }); return 0; }
     if (opt.plain) {
       console.log(kvm.error ? `KVM: not reached (${kvm.error})` : `KVM via ${kvm.via}: ${kvm.model || 'kvmd'}; video ${kvm.video.online ? `on, ${kvm.video.resolution}` : 'no signal'}; keyboard ${kvm.hid.keyboard_online ? 'online' : 'offline'}`);

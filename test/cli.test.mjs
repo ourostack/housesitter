@@ -110,7 +110,12 @@ test('sitter client: SSH first, the outbox when SSH times out, and a readable st
   assert.deepEqual(c.routes.map((r) => r.via), ['ssh kvm.local', 'outbox (GitHub)']);
   const r = await c.op('unlock');
   assert.ok(r.ok);
-  assert.match(calls[0], /sitter\.py do unlock '\{\}'/);
+  assert.match(calls[0], /sitter\.py do unlock$/);
+  await c.op('unlock', { slow: true });
+  assert.match(calls[1], /sitter\.py do unlock '\{"slow":true\}'$/);
+  // A watch-only key (authorized_keys command="sitter.py watch-only") lets through `do status` exactly, so status sends no JSON.
+  await c.status();
+  assert.match(calls[2], /sitter\.py do status$/);
   assert.match(describeStatus('studio', { state: 'healthy', at: Date.now(), obs: { video: true }, can: { unlock: true } }), /studio is healthy/);
 });
 
