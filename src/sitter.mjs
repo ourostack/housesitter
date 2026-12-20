@@ -21,7 +21,7 @@ export function kvmHost(mac) {
 
 // Root SSH to the KVM with housesitter's own key. Returns run(cmd, input) -> { status, stdout, stderr }.
 export function sshRunner(name, address, { run = spawnSync, home = os.homedir(), key = null } = {}) {
-  const args = ['-i', key ? key.replace(/^~(?=\/)/, home) : sshKeyPath(name, home), '-o', `UserKnownHostsFile=${knownHostsPath(name, home)}`, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
+  const args = ['-i', key || sshKeyPath(name, home), '-o', `UserKnownHostsFile=${knownHostsPath(name, home)}`, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
   return async (cmd, input) => {
     const r = run('/usr/bin/ssh', [...args, `root@${address}`, cmd], { encoding: 'utf8', input: input ?? '', timeout: 120000 });
     return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };

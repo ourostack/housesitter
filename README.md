@@ -398,13 +398,13 @@ housesitter watch-kvm studio --install    # on the agent Mac itself
 
 That installs a LaunchAgent (`bot.ouro.housesitter.watch-kvm.studio`) that runs every minute. It asks the sitter over SSH for its status, the same way `doctor` does. When SSH can't reach the KVM (the Mac is away from the KVM's network) and the Mac has an outbox in its config, it reads the status the sitter publishes to the outbox gist instead. That copy counts as current for one beat (`outbox.beat_min`, 10 minutes) plus a minute, because the sitter publishes at least that often and at once on any change; the watch only reads and never writes, since gist writes share one budget of 100 an hour per GitHub account. Each line of its log says which route answered (`ok via ssh`, `ok via outbox`). It counts the KVM as quiet if it doesn't answer or its last look is more than 3 minutes old. After 5 minutes of quiet it sends one message, and one more when the sitter answers again: about 8 minutes after the sitter's last look, and within a minute of its return. `--silent-min` changes the 5; `--test` marks both messages TEST, for trying it out. It's a LaunchAgent, so it runs while someone is logged in to the Mac; at the FileVault screen or a login window, watching the Mac is the sitter's half.
 
-Give the Mac its own SSH key for this, one that can't do anything else. In the KVM's `/root/.ssh/authorized_keys` (with `--this-mac`, `adopt` already put the Mac's key there with full access; replace that line):
+Give the watch its own SSH key, one that can't do anything else. Add it to the KVM's `/root/.ssh/authorized_keys` like this (keep the full-access line `adopt` put there for `~/.ssh/housesitter-<mac>-ecdsa` if this Mac administers the KVM; remove it if this Mac only watches):
 
 ```
 command="python3 /etc/kvmd/user/housesitter/sitter.py watch-only",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ecdsa-sha2-nistp256 AAAA… aris-mac-mini watch
 ```
 
-With that line, the key may ask `watch_check` or `status` and nothing else, so watching the KVM never means root on it. Point the Mac's config at it with `"kvm": {"ssh_key": "~/.ssh/housesitter-watch"}`.
+With that line, the key may ask `watch_check` or `status` and nothing else, so watching the KVM never means root on it. Point the Mac's config at it with `"kvm": {"ssh_key": "~/.ssh/housesitter-watch"}`. That key only reads the sitter; commands that need root, and `doctor`'s check of whether this Mac can administer the KVM, always use `~/.ssh/housesitter-<mac>-ecdsa`.
 
 The messages go the way the sitter's do: the same ntfy topic, the same email address, with the token from the Mac's Keychain (`housesitter secret studio ntfy-token`). Both sides share one daily email cap: the sitter tells the Mac how many it has sent today, and the Mac hands over what it sent while the KVM was quiet, so they never go over 5 together. `doctor` shows the watch: "watched by the Mac itself, last check 40 s ago", or a warning when the Mac's checks stop. `--status` prints what the Mac last saw, `--uninstall` stops it, and its log is `~/Library/Logs/housesitter-watch-studio.log`.
 

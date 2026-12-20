@@ -74,6 +74,13 @@ class Screen(unittest.TestCase):
         self.assertFalse(W.clock_ticking(mem, "Sat 9:42 PM"))
         self.assertIsNone(W.clock_ticking(mem, ""))
 
+    def test_restamp_times_from_before_the_clock_synced(self):
+        now = W.CLOCK_SET + 5
+        mem = {"since": 75121, "raw_since": 75121, "incident": {"started": 75121}}
+        self.assertEqual(W.restamp(dict(mem, incident=dict(mem["incident"])), 75200), mem)  # clock still unset: leave it
+        self.assertEqual(W.restamp(mem, now), {"since": now, "raw_since": now, "incident": {"started": now}})
+        self.assertEqual(W.restamp({"since": now - 1}, now), {"since": now - 1})
+
 
 class FakeKvmd:
     def __init__(self, online=True, text="Finder File Edit View Go Window Help", clocks=("9:41", "9:42")):
