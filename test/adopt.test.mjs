@@ -46,6 +46,36 @@ test('GL.iNet with its REST API shipped off: one first-run page, then the API is
   assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
 });
 
+for (const stored of [false, true]) test(`an unregistered key on a new API-closed KVM still uses first-run ${stored ? 'with' : 'without'} a stored admin password`, async () => {
+  const f = fakeDeps({ apiClosed: true });
+  const name = 'test', refs = defaultRefs(name);
+  f.deps.hasAdminKey = () => true;
+  if (stored) f.deps.secrets.set(refs.admin, 'preset');
+  f.deps.secrets.set(refs.mac, 'local');
+  const results = await adopt({ name, refs, mac: {}, deps: f.deps, notify: 'https://example.invalid/push', say: () => {} });
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
+  assert.equal(f.s.firstRun, 1);
+  assert.equal(f.world.st.apiClosed, false);
+  assert.equal(f.s.rootKeys.length, 1);
+  assert.equal(f.s.saved.kvm.tls_sha256, f.world.pin);
+  assert.equal(f.world.st.adminPassword, f.deps.secrets.get(refs.admin));
+  if (stored) assert.equal(f.world.st.adminPassword, 'preset');
+});
+
+test('a failed password-route host check cannot open first-run on an unpinned KVM', async () => {
+  const f = fakeDeps({ apiClosed: true });
+  const name = 'test', refs = defaultRefs(name);
+  f.deps.hasAdminKey = () => true;
+  f.deps.secrets.set(refs.admin, 'preset');
+  f.deps.sshPassword = async () => ({ status: 255, stderr: 'Host key verification failed.' });
+  const results = await adopt({ name, refs, mac: {}, deps: f.deps, say: () => {} });
+  assert.equal(results.at(-1).ok, false);
+  assert.equal(f.s.firstRun, 0);
+  assert.equal(f.world.st.inited, false);
+  assert.deepEqual(f.s.rootKeys, []);
+  assert.deepEqual(f.s.saved, {});
+});
+
 test('where it messages you: --notify ntfy makes a private topic, the sitter says hello once, and the start reports it', async () => {
   const { f, results } = await run({}, {}, { notify: 'ntfy', watchedBy: 'https://hc-ping.com/abc' });
   assert.match(f.s.saved.notify.url, /^https:\/\/ntfy\.sh\/housesitter-studio-[0-9a-f]{18}$/);
@@ -134,12 +164,262 @@ const adoptWith = async (prep, flags = { notify: 'ntfy' }, extra = {}) => {
   const f = fakeDeps();
   prep?.(f);
   const x = { name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, user_names: ['Ada'], ...extra }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, ...flags };
+  if (Object.hasOwn(f.s.files, configPath)) {
+    f.world.st.inited = true;
+    f.world.st.adminPassword = 'fake-admin';
+    f.deps.secrets.set(x.refs.admin, f.world.st.adminPassword);
+  }
   return { f, results: await adopt(x) };
 };
-const sitterConfig = (f) => JSON.parse(f.s.files['/etc/kvmd/user/housesitter/config.json']);
+const configPath = '/etc/kvmd/user/housesitter/config.json';
+const sitterConfig = (f) => JSON.parse(f.s.files[configPath]);
+
+test('re-adopt keeps the probe and lock policy even when --this-mac replaces the addresses', async () => {
+  const health = { host: '192.0.2.10', port: 7000 };
+  const previous = { health, unlock_lock_screen: 'on_request', unlock: false, mac_ips: ['192.0.2.11'], dry_run: true };
+  const { f, results } = await adoptWith((g) => { g.s.files[configPath] = JSON.stringify(previous); }, { macIfconfig: 'en0: flags\n  inet 192.0.2.12\n' });
+  const cfg = sitterConfig(f);
+  assert.deepEqual(cfg.health, health);
+  assert.equal(cfg.unlock_lock_screen, 'on_request');
+  assert.deepEqual(cfg.mac_ips, ['192.0.2.12']);
+  assert.equal(cfg.dry_run, true);
+  assert.equal(cfg.unlock, false);
+  assert.equal(f.s.secretsOnKvm.mac, undefined);
+  assert.ok(results.find((r) => r.id === 'start').ok);
+});
+
+test('explicit settings replace whole values, including false and clearing a probe; a fresh install stays locked', async () => {
+  const previous = { health: { host: '192.0.2.10', port: 7000 }, unlock_lock_screen: 'on_request', location: 'away' };
+  const prep = (g) => { g.s.files[configPath] = JSON.stringify(previous); };
+  const { f } = await adoptWith(prep, { location: 'home' }, { unlock_lock_screen: false, health: null });
+  assert.equal(sitterConfig(f).unlock_lock_screen, false);
+  assert.equal(sitterConfig(f).health, null);
+  assert.equal(sitterConfig(f).location, 'home');
+  const health = { kind: 'json_age', url: 'https://example.invalid/beat' };
+  const changed = await adoptWith(prep, {}, { health, unlock_lock_screen: true });
+  assert.deepEqual(sitterConfig(changed.f).health, health);
+  assert.equal(sitterConfig(changed.f).unlock_lock_screen, true);
+  const fresh = sitterConfig((await adoptWith()).f);
+  assert.equal(fresh.unlock_lock_screen, false);
+  assert.equal(fresh.health, null);
+  assert.equal(fresh.unlock, true);
+});
+
+test('re-adopt keeps device-only settings without treating them as local credentials or authorization', async () => {
+  const previous = {
+    location: 'away', interval_sec: 30, kvmd_user: 'stale', power: { kind: 'fingerbot' },
+    notify: { kind: 'webhook', url: 'https://example.invalid/notify' },
+    watched_by: { url: 'https://example.invalid/check' }, outbox: { gist: 'out', inbox: 'in', poll_sec: 5, beat_min: 20 },
+  };
+  const { f, results } = await adoptWith((g) => { g.s.files[configPath] = JSON.stringify(previous); }, {});
+  const cfg = sitterConfig(f);
+  for (const key of ['location', 'interval_sec', 'power', 'notify', 'watched_by', 'outbox']) assert.deepEqual(cfg[key], previous[key], key);
+  assert.equal(cfg.kvmd_user, 'admin');
+  assert.equal(f.s.saved.notify, undefined);
+  assert.equal(f.s.secretsOnKvm.outbox, undefined);
+  assert.equal(results.find((r) => r.id === 'notify').ok, true);
+  assert.equal(results.at(-1).id, 'harden');
+  assert.match(results.at(-1).detail, /tailnet/);
+});
+
+test('a failed read, empty file or malformed sitter config stops re-adopt without replacing it', async () => {
+  for (const text of ['', '{"private-value":', 'null', '[]', 'false', '{"health":"bad"}', '{"unlock_lock_screen":1}', '{"unlock":"false"}', '{}']) {
+    const { f, results } = await adoptWith((g) => {
+      g.s.files[configPath] = text;
+      if (text === '{}') {
+        g.s.rootKeys.push('existing');
+        const ssh = g.deps.ssh;
+        g.deps.ssh = (cmd, input) => cmd.includes(configPath) && input == null ? { status: 1, stdout: text, stderr: 'private-value' } : ssh(cmd, input);
+      }
+    });
+    const failure = results.at(-1);
+    assert.equal(failure.ok, false, text);
+    assert.equal(failure.stop, true);
+    assert.match(failure.detail, /config\.json/);
+    assert.doesNotMatch(failure.detail, /private-value/);
+    assert.equal(f.s.files[configPath], text);
+    assert.deepEqual(f.s.secretsOnKvm, {});
+  }
+});
+
+function assertRefused({ f, results }, text) {
+  assert.equal(results.at(-1).ok, false);
+  assert.equal(results.at(-1).stop, true);
+  assert.deepEqual(f.s.files, { [configPath]: text });
+  assert.deepEqual(f.s.secretsOnKvm, {});
+  assert.deepEqual(f.s.rootKeys, []);
+  assert.deepEqual(f.s.saved, {});
+  assert.equal(f.s.firstRun, 0);
+  assert.equal(f.world.st.otg.start_cdrom, true);
+}
+
+test('a different Mac or certificate stops re-adopt before changing the key, pin or device', async () => {
+  for (const apiClosed of [true, false]) {
+    const text = JSON.stringify({ name: 'other', unlock_lock_screen: true, outbox: { gist: 'out', inbox: 'in' } });
+    const wrongMac = await adoptWith((g) => { g.world.st.apiClosed = apiClosed; g.s.files[configPath] = text; });
+    assertRefused(wrongMac, text);
+    assert.match(wrongMac.results.at(-1).detail, /different Mac/);
+    const pin = fakeDeps().world.pin;
+    const wrongPin = await adoptWith((g) => { g.world.st.apiClosed = apiClosed; g.s.files[configPath] = '{}'; }, { expectFingerprint: pin }, { kvm: { tls_sha256: 'AA:BB' } });
+    assertRefused(wrongPin, '{}');
+    assert.equal(wrongPin.results.at(-1).id, 'discover');
+    assert.deepEqual(wrongPin.f.s.ssh, []);
+  }
+});
+
+test('a trusted controller checks identity with its existing key before asking for any password', async () => {
+  const text = '{"name":"other"}';
+  const { f, results } = await adoptWith((g) => {
+    g.s.rootKeys.push('existing');
+    g.s.files[configPath] = text;
+    g.deps.secrets.get = () => assert.fail('tried to load a password before checking the device');
+    g.deps.sshPassword = () => assert.fail('tried password authentication');
+  });
+  assert.match(results.at(-1).detail, /different Mac/);
+  assert.deepEqual(f.s.rootKeys, ['existing']);
+  assert.deepEqual(f.s.saved, {});
+  assert.deepEqual(f.s.files, { [configPath]: text });
+  assert.deepEqual(f.s.secretsOnKvm, {});
+});
+
+test('an unregistered key can enroll after the password route verifies the sitter, with either API state', async () => {
+  for (const apiClosed of [false, true]) {
+    const prep = (text) => (g) => {
+      g.world.st.apiClosed = apiClosed;
+      g.deps.hasAdminKey = () => true;
+      g.s.files[configPath] = text;
+    };
+    const { f, results } = await adoptWith(prep('{"unlock":false,"unlock_lock_screen":"on_request"}'));
+    assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
+    assert.equal(f.s.rootKeys.length, 1);
+    assert.equal(sitterConfig(f).unlock_lock_screen, 'on_request');
+    assert.equal(f.s.secretsOnKvm.mac, undefined);
+    const wrong = '{"name":"other"}';
+    assertRefused(await adoptWith(prep(wrong)), wrong);
+    const denied = await adoptWith((g) => {
+      prep(wrong)(g);
+      g.deps.sshPassword = async () => ({ status: 255, stderr: 'Permission denied' });
+    });
+    assertRefused(denied, wrong);
+  }
+});
+
+test('a host verification failure or denied config read never falls back to password enrollment', async () => {
+  for (const denied of ['host', 'config']) {
+    const text = '{"unlock":false}';
+    const result = await adoptWith((g) => {
+      g.s.files[configPath] = text;
+      g.deps.hasAdminKey = () => true;
+      g.deps.ssh = async (cmd) => {
+        if (denied === 'host') return { status: 255, stderr: 'Host key verification failed.' };
+        return cmd.includes(configPath) ? { status: 255, stderr: 'Permission denied (publickey)' } : { status: 0 };
+      };
+      g.deps.sshPassword = () => assert.fail('tried password enrollment after refusing verification');
+    });
+    assertRefused(result, text);
+    assert.doesNotMatch(result.results.at(-1).detail, /tried password enrollment/);
+  }
+});
+
+test('an interrupted first adoption resumes with the local password and never replaces it on the next update', async () => {
+  const name = 'test', refs = defaultRefs(name);
+  for (const apiClosed of [false, true]) for (const missing of ['keyboard', 'password']) {
+    const f = fakeDeps({ apiClosed });
+    const again = () => adopt({ name, refs, mac: structuredClone(f.s.saved), deps: f.deps, notify: 'https://example.invalid/push', say: () => {} });
+    f.world.st.keyboard = missing !== 'keyboard';
+    if (missing !== 'password') f.deps.secrets.set(refs.mac, 'first');
+    const first = await again();
+    assert.equal(first.find((r) => !r.ok).id, missing === 'keyboard' ? 'keyboard' : 'mac-password');
+    assert.equal(f.s.secretsOnKvm.mac, undefined);
+    f.world.st.keyboard = true;
+    f.deps.secrets.set(refs.mac, 'first');
+    const retried = await again();
+    assert.ok(retried.every((r) => r.ok), JSON.stringify(retried.filter((r) => !r.ok)));
+    assert.equal(f.s.secretsOnKvm.mac, 'first');
+    f.deps.secrets.set(refs.mac, 'changed');
+    assert.ok((await again()).every((r) => r.ok));
+    assert.equal(f.s.secretsOnKvm.mac, 'first');
+  }
+});
+
+test('an unreadable credential or failed presence check cannot authorize a retry', async () => {
+  for (const failed of [false, true]) {
+    const { f, results } = await adoptWith((g) => {
+      g.s.files[configPath] = '{"unlock":true}';
+      if (!failed) g.s.files['/etc/kvmd/user/housesitter/mac.cred'] = 'unreadable';
+      g.deps.secrets.set('keychain:placeholder', 'replacement');
+      const ssh = g.deps.ssh;
+      g.deps.ssh = (cmd, input) => failed && cmd.includes('mac.cred') ? { status: 1 } : ssh(cmd, input);
+    }, {}, { kvm: { tls_sha256: fakeDeps().world.pin }, mac_password: 'keychain:placeholder' });
+    assert.equal(f.s.secretsOnKvm.mac, undefined);
+    assert.equal(results.find((r) => r.id === 'mac-password').ok, !failed);
+  }
+});
+
+test('a malformed local unlock setting cannot enable password delivery over a disabled sitter', async () => {
+  const text = '{"unlock":false}';
+  for (const unlock of [null, 'false', 1]) {
+    const r = await adoptWith((g) => { g.s.files[configPath] = text; }, {}, { unlock });
+    assertRefused(r, text);
+    assert.match(r.results.at(-1).detail, /unlock/);
+  }
+});
+
+test('only a local opt-in sends a new Mac password to an existing sitter', async () => {
+  const prep = (g) => { g.s.files[configPath] = '{"unlock":true}'; g.s.secretsOnKvm.mac = 'already-sealed'; };
+  const kept = await adoptWith(prep);
+  assert.equal(kept.f.s.secretsOnKvm.mac, 'already-sealed');
+  assert.equal(kept.f.s.saved.mac_password, undefined);
+  assert.equal(sitterConfig(kept.f).unlock, true);
+  const off = await adoptWith(prep, {}, { unlock: false });
+  assert.equal(off.f.s.secretsOnKvm.mac, 'already-sealed');
+  assert.equal(sitterConfig(off.f).unlock, false);
+  const on = await adoptWith(prep, {}, { unlock: true });
+  assert.equal(on.f.s.secretsOnKvm.mac, on.f.world.st.macPassword);
+});
+
+test('unsafe probe ports or intervals stop re-adopt before changes', async () => {
+  for (const settings of [
+    { health: { host: '192.0.2.1', port: 'invalid' } }, { health: { host: '192.0.2.1', port: 65536 } },
+    { health: { kind: 'json_age', url: 'https://example.invalid/beat', max_age_min: 'bad' } },
+    { interval_sec: null }, { interval_sec: 0 }, { outbox: { poll_sec: -1 } }, { outbox: { beat_min: 'bad' } }, { boot: { tick_sec: 'bad' } },
+    { boot: { frame_every_sec: 'bad' } }, { boot: { armed_min: null } }, { rules: null }, { rules: { hung_min: -1 } },
+  ]) {
+    const text = JSON.stringify(settings);
+    assertRefused(await adoptWith((g) => { g.s.files[configPath] = text; }), text);
+  }
+});
+
+test('valid fractional boot timings and zero watchdog budgets survive re-adopt', async () => {
+  const boot = { frame_every_sec: 0.5, armed_min: 15 }, rules = { filevault_min: 0, cycles_per_day: 0 };
+  const { f, results } = await adoptWith((g) => { g.s.files[configPath] = JSON.stringify({ boot, rules, unlock: false }); });
+  assert.ok(results.every((r) => r.ok));
+  assert.deepEqual(sitterConfig(f).boot, boot);
+  assert.deepEqual(sitterConfig(f).rules, rules);
+});
+
+test('without new addresses, a MAC-only list survives re-adopt', async () => {
+  const mac_macs = ['02:00:00:00:00:01'];
+  const { f } = await adoptWith((g) => { g.s.files[configPath] = JSON.stringify({ mac_macs }); });
+  assert.deepEqual(sitterConfig(f).mac_macs, mac_macs);
+  assert.deepEqual(sitterConfig(f).mac_ips, []);
+});
+
+test('a failed config write stops before sealing credentials or starting the sitter', async () => {
+  const { f, results } = await adoptWith((g) => {
+    const ssh = g.deps.ssh;
+    g.deps.ssh = (cmd, input) => cmd.includes(configPath) && input != null ? { status: 1, stderr: 'write failed' } : ssh(cmd, input);
+  });
+  assert.equal(results.at(-1).id, 'sitter');
+  assert.equal(results.at(-1).ok, false);
+  assert.deepEqual(f.s.secretsOnKvm, {});
+});
 
 test('a re-adopt from another machine keeps the Mac addresses the sitter already has (fleet-tooling, 2026-11-09)', async () => {
-  const { f, results } = await adoptWith((g) => { g.s.files['/etc/kvmd/user/housesitter/config.json'] = JSON.stringify({ mac_ips: ['192.168.50.37'], mac_macs: ['aa:bb:cc:dd:ee:ff'] }); });
+  const { f, results } = await adoptWith((g) => {
+    g.s.secretsOnKvm.mac = 'already-sealed';
+    g.s.files[configPath] = JSON.stringify({ mac_ips: ['192.168.50.37'], mac_macs: ['aa:bb:cc:dd:ee:ff'] });
+  });
   assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
   assert.deepEqual(sitterConfig(f).mac_ips, ['192.168.50.37']);
   assert.deepEqual(sitterConfig(f).mac_macs, ['aa:bb:cc:dd:ee:ff']);

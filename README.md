@@ -423,6 +423,12 @@ A stale heartbeat only ever counts against the Mac alongside a stopped clock: a 
 
 Deploy with `housesitter deploy housesitter` or `housesitter deploy shepherd`, never with `git pull` in a live clone: a job that starts between a pull and an install runs half-updated code. Deploy builds the release (the newest `v*` tag, or `--ref <tag|branch|sha>`) as a folder under `~/Library/Application Support/housesitter/releases/<name>/`, runs `npm install` there and checks it (every `.mjs` parses, `--version` exits 0). Only then does it point `current` at the release, in one rename. Jobs that ran the clone are rewritten to run `current` and reloaded; any other copy of the tool that a job runs, and a script a job runs that names one, is repointed the same way. KeepAlive jobs on the release are restarted; the rest run the new code on their next run. A job that cannot be loaded again fails the deploy and the command to load it by hand is printed. Deploy also writes `~/.local/bin/<tool>`, a short script that runs `current`, so the tool is a command in any fresh shell and follows every later deploy (a file there that deploy did not write is left alone). The three newest releases are kept. A failed check leaves `current` where it was. `--dry-run` prints every step and changes nothing; `--why "<who asked, and what they said>"` is required, as for every acting command. Housesitter has no `v*` tag until a release is cut, so until then `housesitter deploy housesitter --ref main`.
 
+To update the sitter on the KVM, run `housesitter adopt <mac>` again. It checks the saved certificate and the KVM's settings before adding a key or saving a new pin. It stops if the certificate changed or the KVM's `config.json` is unreadable, contains invalid settings or names a different Mac.
+
+The sitter keeps settings the Mac's config omits, including the `health` probe and `unlock_lock_screen` policy. Set `"health": null` to remove the probe or `"unlock_lock_screen": false` to turn off lock-screen unlocks by agents.
+
+If setup stopped partway through, fix the reported problem and run `adopt` again. With a matching pin and a local Mac password reference, `adopt` can finish provisioning a missing password. To replace a password the sitter already holds, set `"unlock": true` in the Mac's entry. Set `"unlock": false` to disable unlocking.
+
 ## What's verified
 
 housesitter is experimental (0.4). Honest status, as of 9 November 2026. "Our watchdog" is the private code in our own setup that housesitter was generalised from; it runs the same rules.
