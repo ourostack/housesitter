@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.14"
+VERSION = "0.3.15"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3273,6 +3273,8 @@ def notify(cfg, subject, body, opener=urllib.request.urlopen, now=None, ledger=N
 class Gists:
     def __init__(self, token, opener=urllib.request.urlopen, api="https://api.github.com"):
         self.token, self.opener, self.api = token, opener, api
+        # What GitHub last said of the token, for doctor: its expiry (no header: it never expires) or a refusal.
+        self.seen = None
 
     def _req(self, method, path, body=None, etag=None):
         h = {"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json", "User-Agent": "housesitter-sitter", "X-GitHub-Api-Version": "2022-11-28"}
@@ -3284,10 +3286,13 @@ class Gists:
         req = urllib.request.Request(self.api + path, data=data, headers=h, method=method)
         try:
             with self.opener(req, timeout=10) as r:
+                self.seen = {"expires": r.headers.get("github-authentication-token-expiration"), "rejected": None}
                 return r.status, r.headers.get("ETag"), json.loads(r.read().decode("utf-8") or "null")
         except urllib.error.HTTPError as e:
             if e.code == 304:
                 return 304, etag, None
+            if e.code == 401:
+                self.seen = {"expires": None, "rejected": 401}
             raise
 
     def get(self, gist, etag=None):
@@ -4028,6 +4033,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
     o = cfg.get("outbox") or {}
     if gh and o.get("gist"):
         status["tailnet"] = tailnet_self()
+        status["outbox_token"] = gh.seen
     st["mem"] = mem
     if gh and o.get("gist") and should_publish(st, status, now, o.get("beat_min", 10)):
         try:

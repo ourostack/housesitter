@@ -50,7 +50,20 @@ export function adminFacts({ name, mac = {}, shell = false, has, exists, here, k
   return { here, password: Boolean(has(passwordRef)), passwordRef, rootKey, keyPath };
 }
 
-export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), admin = null }) {
+// One line for an outbox token, from what GitHub last said of it (`seen`: { expires, rejected }); null when nothing did.
+// The 20 December classic PAT expired with no warning and silenced the outbox, so it warns two weeks ahead.
+export function tokenItem(whose, seen, now, fix) {
+  if (!seen) return null;
+  const what = `${whose} GitHub token for the outbox`;
+  if (seen.rejected) return { dot: 'bad', text: `${what}: refused (HTTP ${seen.rejected}), expired or revoked`, fix };
+  if (!seen.expires) return { dot: 'ok', text: `${what}: no expiry` };
+  const at = Date.parse(String(seen.expires).replace(' ', 'T').replace(' UTC', 'Z'));
+  const days = Math.floor((at - now) / 86400000);
+  const date = new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC', ...(new Date(at).getUTCFullYear() !== new Date(now).getUTCFullYear() ? { year: 'numeric' } : {}) });
+  return days <= 14 ? { dot: 'warn', text: `${what} expires in ${days} days (${date})`, fix } : { dot: 'ok', text: `${what} expires ${date}` };
+}
+
+export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), admin = null, outboxToken = null }) {
   const st = sit?.status || null;
   const todo = [];
   const sec = [];
@@ -202,6 +215,12 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   else if (w) aItems.push({ dot: 'warn', text: `the Mac's watch (${w.by}) last checked ${age(wAge)} ago: is housesitter watch-kvm running there?` });
   if (dms) aItems.push({ dot: 'ok', text: 'watched by a dead man\'s switch: it pings every look, so you hear if the KVM itself goes quiet' });
   if (!w && !dms) { aItems.push({ dot: 'off', text: 'nothing outside watches the KVM: if it dies, nobody hears' }); todo.push({ cmd: `housesitter watch-kvm ${name} --install`, why: 'on the Mac: it checks the KVM every minute and tells you if it goes silent (or adopt --watched-by <url>, a dead man\'s switch)' }); }
+  for (const t of [tokenItem("the KVM's", st?.outbox_token, now, { cmd: `housesitter secret ${name} outbox-token --kvm`, why: "a GitHub token with gist scope that doesn't expire, sealed on the KVM" }),
+    tokenItem("this Mac's", mac.outbox?.gist ? outboxToken : null, now, { cmd: 'gh auth refresh -s gist', why: `or remove outbox.token from ${name}'s config, and this Mac uses gh's own token` })].filter(Boolean)) {
+    const { fix, ...item } = t;
+    aItems.push(item);
+    if (fix && item.dot !== 'ok') todo.push(fix);
+  }
   sec.push({ label: 'ALERTS', items: aItems });
 
   // the screen, beside the picture

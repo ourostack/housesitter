@@ -146,3 +146,15 @@ test('restart-copilot --json: launchctl failure and a busy restart each emit one
   assert.equal(b.code, 'action-unavailable');
   assert.match(b.message, /already running/);
 });
+
+test('outbox client: records the token expiry GitHub reports, and a refusal', async () => {
+  const { gistClient } = await import('../src/outbox.mjs');
+  const res = (status, headers = {}) => ({ status, headers: new Headers(headers), json: async () => ({ message: 'Bad credentials' }) });
+  let next = res(200, { 'github-authentication-token-expiration': '2027-01-01 00:00:00 UTC' });
+  const gh = gistClient({ token: 't', fetchFn: async () => next });
+  await gh.get('g');
+  assert.deepEqual(gh.seen, { expires: '2027-01-01 00:00:00 UTC', rejected: null });
+  next = res(401);
+  await assert.rejects(gh.get('g'), /HTTP 401/);
+  assert.deepEqual(gh.seen, { expires: null, rejected: 401 });
+});

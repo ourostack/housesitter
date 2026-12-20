@@ -268,3 +268,18 @@ test('doctor: reports whether the sitter started at the last boot and whether Bu
   assert.doesNotMatch(older.out, /last boot|cron self-heal|boot start/);
   assert.equal(older.m.todo.length, 0);
 });
+
+test('doctor: each outbox token, the Mac\'s and the KVM\'s, says when GitHub will stop taking it', () => {
+  const run = (kvmTok, macTok) => plain(buildDoctor({ name: 'mini', mac: { outbox: { gist: 'g' } }, kvm: KVM, sit: { via: 'ssh kvm', status: status({ outbox_token: kvmTok }) }, now: NOW, outboxToken: macTok }));
+  const ok = run({ expires: null, rejected: null }, { expires: null, rejected: null });
+  assert.match(ok, /the KVM's GitHub token for the outbox: no expiry/);
+  assert.match(ok, /this Mac's GitHub token for the outbox: no expiry/);
+  const soon = run({ expires: '2026-11-16 18:13:00 UTC', rejected: null }, { expires: '2027-06-01 00:00:00 UTC', rejected: null });
+  assert.match(soon, /! the KVM's GitHub token for the outbox expires in 7 days \(Nov 16\)/);
+  assert.match(soon, /● this Mac's GitHub token for the outbox expires Jun 1, 2027/);
+  const dead = run({ expires: null, rejected: 401 }, { expires: null, rejected: 401 });
+  assert.match(dead, /✗ the KVM's GitHub token for the outbox: refused \(HTTP 401\), expired or revoked/);
+  assert.match(dead, /housesitter secret mini outbox-token --kvm/);
+  assert.match(dead, /✗ this Mac's GitHub token for the outbox: refused/);
+  assert.doesNotMatch(plain(buildDoctor({ name: 'mini', mac: {}, kvm: KVM, sit: { via: 'ssh kvm', status: status() }, now: NOW })), /outbox:|for the outbox/, 'no outbox, no line; an older sitter says nothing');
+});
