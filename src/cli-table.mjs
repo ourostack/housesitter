@@ -14,7 +14,7 @@ const cmd = (def) => defineCommand(def);
 // Every flag the commands read. A flag a command does not read is still unknown to the kit: flags are checked across
 // the tool, not per command, until a command declares its own.
 const VALUE_FLAGS = ['--address', '--stale-min', '--disk-floor-gb', '--always-on', '--from', '--id', '--wait', '--out', '--max-width', '--record', '--minutes', '--picture', '--home', '--notify', '--email', '--silent-min', '--watched-by', '--location', '--fingerprint', '--every', '--re', '--as', '--by', '--quote', '--to', '--agent', '--ouro', '--hackamore', '--app', '--settle', '--settle-max', '--grace', '--person-wait', '--copilot-home', '--cooldown-hours', '--floor-gib', '--window', '--listing', '--peer', '--config', '--ref', '--clone'];
-const SWITCH_FLAGS = ['--again', '--all-frames', '--allow-downgrade', '--api-open', '--attended', '--attended-test', '--base64', '--cancel', '--detach', '--serve', '--disk-prune', '--double', '--end', '--expect-reboot', '--fake', '--fast', '--filevault', '--grid', '--heartbeat', '--hold', '--i-see-the-field', '--install', '--install-agent', '--install-keeper', '--install-plugin-updates', '--install-recovery', '--list', '--load-shed', '--no-sessions', '--now', '--once', '--open-at-login', '--os-updates', '--outbox', '--peek', '--plain', '--plugin-updates', '--private', '--quiet', '--repair', '--resume', '--resume-only', '--right', '--sigterm', '--status', '--test', '--this-mac', '--trial', '--uninstall', '--uninstall-agent', '--uninstall-plugin-updates', '--uninstall-recovery', '--version', '--watch', '--yes'];
+const SWITCH_FLAGS = ['--again', '--all-frames', '--allow-downgrade', '--api-open', '--attended', '--attended-test', '--base64', '--cancel', '--detach', '--serve', '--disk-prune', '--double', '--end', '--expect-reboot', '--fake', '--fast', '--filevault', '--grid', '--heartbeat', '--if-due', '--hold', '--i-see-the-field', '--install', '--install-agent', '--install-keeper', '--install-plugin-updates', '--install-recovery', '--list', '--load-shed', '--no-sessions', '--now', '--once', '--open-at-login', '--os-updates', '--outbox', '--peek', '--plain', '--plugin-updates', '--private', '--quiet', '--repair', '--resume', '--resume-only', '--right', '--sigterm', '--status', '--test', '--this-mac', '--trial', '--uninstall', '--uninstall-agent', '--uninstall-plugin-updates', '--uninstall-recovery', '--version', '--watch', '--yes'];
 
 const REPEAT_FLAGS = ['also', 'skip'];
 
@@ -26,7 +26,7 @@ const FLAGS = Object.fromEntries([
 
 // Commands that act on the Mac or send a message: other people see them, so the kit needs --why, and a --dry-run that
 // does not act is answered with what it would do. adopt, restart-copilot and laptop-arrival keep their own --dry-run.
-const OWN_DRY_RUN = new Set(['adopt', 'restart-copilot', 'laptop-arrival', 'hold']);
+const OWN_DRY_RUN = new Set(['adopt', 'restart-copilot', 'laptop-arrival', 'hold', 'build-sweep']);
 
 // --why is for an action someone asked for. A dry run or a --status look acts on nothing, and a job the person installed
 // on a timer runs as the person set it up, so these run without one. Each list is the flags a command's installed job
@@ -36,6 +36,7 @@ const SCHEDULED = {
   'apple-account': ['watch'],
   'laptop-arrival': ['quiet'],
   hold: ['quiet'],
+  'build-sweep': ['if-due'],
   'peer watch': ['every', 'once'],
   'fleet run': ['serve'],
 };
@@ -75,6 +76,7 @@ const COMMANDS = [
   cmd({ name: 'peer drill', summary: 'mark a planned drill: the link labels everything sent meanwhile', effect: 'others', args: [word('label', 'what the drill is', { required: false, rest: true })], examples: ['housesitter peer drill "gist outage" --minutes 60'] }),
   cmd({ name: 'restart-copilot', summary: 'restart the GitHub Copilot app without losing any session\'s work', effect: 'others', flags: { mac: { type: 'string', description: 'with --install-recovery: the Mac whose apple-account agent to install too' } }, examples: ['housesitter restart-copilot --dry-run'] }),
   cmd({ name: 'deploy', summary: 'make a tool\'s release live in one atomic swap (housesitter or shepherd)', effect: 'others', args: [word('name', 'housesitter or shepherd')], examples: ['housesitter deploy housesitter --dry-run', 'housesitter deploy shepherd --ref v0.3.1'] }),
+  cmd({ name: 'build-sweep', summary: 'remove the build output (Rust, Swift, Xcode, package caches) of worktrees idle a day; --install runs it daily and under 60 GiB free', effect: 'others', examples: ['housesitter build-sweep --dry-run', 'housesitter build-sweep --now', 'housesitter build-sweep --install'] }),
   cmd({ name: 'hold', summary: 'keep launchd jobs listed in config off, stopping any that came back', effect: 'others', examples: ['housesitter hold --dry-run'] }),
   cmd({ name: 'admit', summary: 'may a new agent lane start on this Mac now? exit 0 admits, 75 holds (swap, busy sessions)', effect: 'private', readOnly: true, examples: ['housesitter admit', 'housesitter admit --wait 600'] }),
   cmd({ name: 'steer', summary: 'whether another computer can see and drive this Mac\'s agent sessions', effect: 'private', examples: ['housesitter steer --list'] }),

@@ -105,9 +105,16 @@ export const DP = {
   gitRead: 60000, // every read-only git a pass spawns is killed after this; a git that did not answer is "unknown", and its worktree is kept
   gitRemove: 600000, // `git worktree remove` is given longer: it deletes a whole tree
   agencyLogBudget: 5 * 60000, // the log stage (one fresh lsof per file, slow on a loaded Mac) ends after this, biggest logs first, so it cannot use the whole pass
-  buildOutputQuiet: 6 * 3600000, // a Rust `target` folder goes only after nothing in it changed for this long
+  buildOutputQuiet: 6 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
   buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
+  // `housesitter build-sweep` (only the build-output stage): its job runs it daily, and at once when free space is under `buildSweepBelow`
+  // (`disk_prune.build_sweep_below_gib`). It asks a day of quiet in the whole checkout and gives the stage half an hour.
+  buildSweepBelow: 60 * 1073741824,
+  buildSweepEvery: 24 * 3600000,
+  buildSweepLowEvery: 3600000, // under the mark it runs at most this often, so a disk it cannot help is not walked every ten minutes
+  buildSweepQuiet: 24 * 3600000,
+  buildSweepBudget: 30 * 60000,
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
   safeUserTempQuiet: 24 * 3600000, // in safe mode with pruneUserTemp, $TMPDIR scratch waits a full day untouched
@@ -121,6 +128,9 @@ const GIB = 1073741824;
 export const gib = (b) => `${(b / GIB).toFixed(1)} GiB`;
 
 // `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, hygiene }.
+// `disk_prune.repo_roots`: the folders whose repositories' worktrees the build-output stage searches; ~ is the home folder. Anything else keeps the default.
+export const repoRootsOf = (cfg = {}, home = os.homedir()) => (Array.isArray(cfg?.repo_roots) && cfg.repo_roots.every((d) => typeof d === 'string') ? { repoRoots: cfg.repo_roots.map((d) => d.replace(/^~(?=\/|$)/, home)) } : {});
+
 export function diskPruneSettings(cfg = {}) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   const pos = (v) => (Number(v) > 0 ? Number(v) : null);
@@ -133,6 +143,7 @@ export function diskPruneSettings(cfg = {}) {
     ...(unlistedHours != null ? { unlistedSessionQuiet: unlistedHours * 3600000 } : {}),
     ...(c.prune_worktree_pools ? { pruneWorktreePools: true } : {}),
     ...(c.prune_user_temp ? { pruneUserTemp: true } : {}),
+    ...(pos(c.build_sweep_below_gib) != null ? { buildSweepBelow: pos(c.build_sweep_below_gib) * GIB } : {}),
     hygiene: hygieneSettings(c.hygiene),
   };
 }
@@ -438,51 +449,11 @@ export async function pass(opts, deps, say = () => {}) {
       if (leaked.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${leaked.length} leaked browser code-sign clone(s): ${gib(reclaimed.browserClones)}`);
     });
 
-    // Rust build output anywhere agents keep checkouts (app worktrees, ~/code, the lane pool, temp folders), plus standalone
-    // non-git Cargo target directories under ~/code (marked with CACHEDIR.TAG) and orphaned dead-PID `.seeding-` / `.gone-`
-    // leftovers under ~/.cache/tandem-engine-target. Safe mode included: every entry is regenerable build output, checked for
-    // open files, active builds, protected paths and quiet time before removal.
+    // Idle build output (`sweepBuildOutput`): safe mode included, since every entry is regenerable and gated on open files,
+    // running builds, protected paths and quiet time.
     await timed('idle build output', async () => {
-      const stageEnd = Date.now() + t.buildOutputBudget;
-      let waiting = 0;
-      for (const x of deps.tandemCacheTemps?.() || []) {
-        if (late()) break;
-        if (PROTECTED_PATH.test(x.dir)) { keep('idle build output', 'it is under AgentBundles or a vault'); continue; }
-        if ((deps.protectedDirect || deps.protectedBy)?.(x.dir)) { keep('idle build output', 'launchd or Housesitter runs from it'); continue; }
-        if (x.alive) { keep('idle build output', 'its seeder process is still alive'); continue; }
-        if (Date.now() > stageEnd) { waiting++; continue; }
-        if (isOpen(x.dir)) { keep('idle build output', 'a process has it open'); continue; }
-        const n = deps.size(x.dir);
-        if (!opts.dry_run) { try { deps.remove(x.dir); } catch (e) { out(`could not remove stale tandem cache temp ${x.dir}: ${e.message}`); continue; } }
-        retained.buildOutput += n; reclaimed.buildOutput.push({ dir: x.dir, bytes: n });
-        out(`${opts.dry_run ? 'would remove' : 'removed'} stale tandem cache temp ${x.dir} (pid ${x.pid} gone): ${gib(n)}`);
-      }
-      const outputs = deps.buildOutputs?.() || [];
-      if (outputs.length) {
-        const cmds = deps.buildCommands?.();
-        if (!cmds) { keep('idle build output', 'ps did not answer'); }
-        else {
-          for (const x of outputs) {
-            if (late()) break;
-            if (PROTECTED_PATH.test(x.dir)) { keep('idle build output', 'it is under AgentBundles or a vault'); continue; }
-            if ((deps.protectedDirect || deps.protectedBy)?.(x.dir)) { keep('idle build output', 'launchd or Housesitter runs from it'); continue; }
-            const scope = x.standalone ? x.dir : x.checkout;
-            if (cmds.some((c) => c.includes(`${scope}/`) || c.endsWith(scope) || c.includes(`${scope} `))) { keep('idle build output', x.standalone ? 'a build is running in it' : 'a build is running in its checkout'); continue; }
-            if (Date.now() > stageEnd) { waiting++; continue; }
-            const quietMs = x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
-            if (!(deps.quietSince ? deps.quietSince(x.dir, quietMs) : deps.quietFor(x.dir, quietMs) >= quietMs)) { keep('idle build output', `built within ${Math.round(quietMs / 3600000)} h`); continue; }
-            if (!x.standalone && !deps.ignored?.(x.dir)) { keep('idle build output', 'git does not ignore it'); continue; }
-            if (isOpen(scope)) { keep('idle build output', x.standalone ? 'a process has it open' : 'a process has its checkout open'); continue; }
-            const n = deps.size(x.dir);
-            if (!opts.dry_run) { try { deps.remove(x.dir); } catch (e) { out(`could not remove build output ${x.dir}: ${e.message}`); continue; } }
-            retained.buildOutput += n; reclaimed.buildOutput.push({ dir: x.dir, bytes: n });
-            out(`${opts.dry_run ? 'would remove' : 'removed'} idle build output ${x.dir}: ${gib(n)}`);
-          }
-        }
-      }
-      if (reclaimed.buildOutput.length) out(`${opts.dry_run ? 'would reclaim' : 'reclaimed'} ${gib(retained.buildOutput)} from ${reclaimed.buildOutput.length} idle Rust build output folder(s)`);
-      if (waiting) out(`build output stage ended after ${Math.round(t.buildOutputBudget / 60000)} min; ${waiting} folder(s) wait for the next pass`);
-      retainedTotal += retained.buildOutput;
+      const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out, keep, isOpen, late });
+      reclaimed.buildOutput.push(...r.removed); retained.buildOutput += r.bytes; retainedTotal += r.bytes;
     });
 
     // Where the bytes are, daily; last, so the slowest measurement never delays a reclaim.
@@ -857,6 +828,69 @@ const sizeOf = (p) => {
 
 // Run folders of the lane pool: each holds one run's checkouts, and `<laneHome>/runs/<run>/copilot.pid` names its live process.
 // A pid file that is missing or names a dead process is a stopped run; one that cannot be read as a pid counts as live.
+// Idle build output: what each hourly retention removes and all `housesitter build-sweep` runs. Build folders found in every
+// worktree git lists for the repositories under the repo roots (Orca's and plain `git worktree add` ones alike), and in the app's
+// worktrees, the lane pool and temp folders (`buildOutputsIn` says which folders count); standalone Cargo target folders under
+// ~/code; dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
+// no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open
+// in its checkout. Source, commits and the checkout itself stay; the next build makes the folder again. Returns { removed, bytes }.
+export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false }) {
+  const K = 'idle build output', stageEnd = Date.now() + t.buildOutputBudget, removed = [], quiet = new Map();
+  let bytes = 0, waiting = 0;
+  const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
+  const take = (dir, what) => {
+    const n = deps.size(dir);
+    if (!dry) { try { deps.remove(dir); } catch (e) { out(`could not remove ${what} ${dir}: ${e.message}`); return; } }
+    bytes += n; removed.push({ dir, bytes: n });
+    out(`${dry ? 'would remove' : 'removed'} ${what} ${dir}: ${gib(n)}`);
+  };
+  for (const x of deps.tandemCacheTemps?.() || []) {
+    if (late()) break;
+    const why = held(x.dir) || (x.alive ? 'its seeder process is still alive' : null);
+    if (why) { keep(K, why); continue; }
+    if (Date.now() > stageEnd) { waiting++; continue; }
+    if (isOpen(x.dir)) { keep(K, 'a process has it open'); continue; }
+    take(x.dir, `stale tandem cache temp (pid ${x.pid} gone)`);
+  }
+  const outputs = deps.buildOutputs?.({ until: stageEnd }) || [];
+  const cmds = outputs.length ? deps.buildCommands?.() : [];
+  if (!cmds) keep(K, 'ps did not answer');
+  for (const x of cmds ? outputs : []) {
+    if (late()) break;
+    const scope = x.standalone ? x.dir : x.checkout, what = x.standalone ? 'it' : 'its checkout';
+    const why = held(x.dir) || (cmds.some((c) => c.includes(`${scope}/`) || c.endsWith(scope) || c.includes(`${scope} `)) ? `a build is running in ${what}` : null);
+    if (why) { keep(K, why); continue; }
+    if (Date.now() > stageEnd) { waiting++; continue; }
+    const quietMs = x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
+    if (!quiet.has(scope)) quiet.set(scope, deps.quietSince ? deps.quietSince(scope, quietMs) : deps.quietFor(scope, quietMs) >= quietMs);
+    if (!quiet.get(scope)) { keep(K, `${what} changed within ${Math.round(quietMs / 3600000)} h`); continue; }
+    if (!x.standalone && !deps.ignored?.(x.dir)) { keep(K, 'git does not ignore it'); continue; }
+    if (isOpen(scope)) { keep(K, `a process has ${what} open`); continue; }
+    take(x.dir, 'idle build output');
+  }
+  if (removed.length) out(`${dry ? 'would reclaim' : 'reclaimed'} ${gib(bytes)} from ${removed.length} idle build output folder(s)`);
+  if (waiting) out(`build output stage ended after ${Math.round(t.buildOutputBudget / 60000)} min; ${waiting} folder(s) wait for the next run`);
+  return { removed, bytes };
+}
+
+// `housesitter build-sweep`: only the idle-build-output stage, for a Mac that runs no full disk prune. With `if_due` (its launchd
+// job, every ten minutes) it runs only when the last run is `buildSweepEvery` old or free space is under `buildSweepBelow`. Each
+// process check is a fresh `lsof +D` of the checkout, right before the removal. A run that removes anything, or a scheduled one,
+// appends one row to its log: why it ran, free space before and after, and every folder removed with its bytes.
+export async function buildSweep(opts, deps, say = () => {}) {
+  const t = { ...DP, buildOutputQuiet: DP.buildSweepQuiet, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
+  const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0;
+  const due = before.free < t.buildSweepBelow && now - last >= t.buildSweepLowEvery ? `free space ${gib(before.free)} is under ${gib(t.buildSweepBelow)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
+  if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
+  const keeps = {};
+  const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
+  const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out: (m) => say(`${iso(now)} build-sweep: ${m}`), keep, isOpen: (p) => deps.openFresh(p) });
+  const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps };
+  if (opts.dry_run) return { action: 'preview', ...row };
+  deps.writeSweep({ at: now }); deps.sweepLog(row);
+  return { action: 'swept', ...row };
+}
+
 export function pidNumAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return true;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; }
@@ -926,22 +960,35 @@ export function standaloneCargoTargetsIn(codeDir) {
   return out;
 }
 
-// Rust build output inside a run's checkouts (including nested ones such as test/.tmp-lane-*-worktree): a `target` folder that is
-// `engine/target` or holds CACHEDIR.TAG. Never descends into `.git`, `node_modules`, symlinks or the folders it returns.
-export function laneBuildOutputsIn(runDir, maxDepth = 8) {
+// Build output under a folder, nested checkouts included: a `target` holding Cargo's CACHEDIR.TAG beside a Cargo.toml (so
+// `engine/target`), `node_modules/.cache`, a SwiftPM `.build` beside a Package.swift, and Xcode's `DerivedData`. Never descends
+// into `.git`, session folders, symlinks or the folders it returns. `lane` matches what the lane stage takes instead: any
+// `engine/target` or CACHEDIR.TAG `target`, and lane scratch (`LANE_SCRATCH`) that holds no checkout.
+export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity } = {}) {
   const found = [];
+  const has = (...p) => fs.existsSync(path.join(...p));
   const walk = (dir, depth) => {
-    let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    let ents; try { ents = Date.now() < until ? fs.readdirSync(dir, { withFileTypes: true }) : []; } catch { return; }
     for (const e of ents) {
-      if (!e.isDirectory() || e.isSymbolicLink() || e.name === '.git' || e.name === 'node_modules') continue;
+      if (!e.isDirectory() || e.isSymbolicLink() || e.name === '.git' || e.name === 'session-state') continue;
       const p = path.join(dir, e.name);
-      if (e.name === 'target') { if (path.basename(dir) === 'engine' || fs.existsSync(path.join(p, 'CACHEDIR.TAG'))) found.push(p); continue; }
-      if (LANE_SCRATCH.test(e.name) && !holdsCheckout(p)) { found.push(p); continue; }
+      if (e.name === 'node_modules') { if (!lane && has(p, '.cache')) found.push(path.join(p, '.cache')); continue; }
+      if (e.name === 'target') { if (has(p, 'CACHEDIR.TAG') && (lane || has(dir, 'Cargo.toml')) || (lane && path.basename(dir) === 'engine')) found.push(p); continue; }
+      if (lane ? LANE_SCRATCH.test(e.name) && !holdsCheckout(p) : (e.name === '.build' && has(dir, 'Package.swift')) || e.name === 'DerivedData') { found.push(p); continue; }
       if (depth < maxDepth) walk(p, depth + 1);
     }
   };
-  walk(runDir, 1);
+  walk(root, 1);
   return found;
+}
+export const laneBuildOutputsIn = (runDir) => buildOutputsIn(runDir, { lane: true });
+
+// Repositories under each root: a folder with a `.git` one or two levels down (~/Projects/<repo>, ~/orca/workspaces/<repo>/<worktree>).
+export function reposUnder(roots) {
+  const out = [];
+  const kids = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.isSymbolicLink()).map((e) => path.join(d, e.name)); } catch { return []; } };
+  for (const root of roots) for (const d of kids(root)) { if (fs.existsSync(path.join(d, '.git'))) out.push(d); else out.push(...kids(d).filter((x) => fs.existsSync(path.join(x, '.git')))); }
+  return out;
 }
 
 // The other APFS volumes of the container that holds the Data volume, beyond Data and VM, that are mounted: [{ name, used }].
@@ -1028,7 +1075,7 @@ export function realOpenSnapshot({ ignoreHardLinks = false } = {}) {
     return names.some((n) => [...roots].some((x) => n === x || n.startsWith(`${x}/`)) && !(ignoreHardLinks && isSharedHardLink(n)));
   };
 }
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -1087,6 +1134,19 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   let protectedPaths = null;
   const commons = new Map();
   const gitCommon = (d) => { if (!commons.has(d)) commons.set(d, gitCommonDir(d)); return commons.get(d); };
+  // Every worktree git lists for these checkouts, one listing per repository: { dir, repo, primary, locked }; bare and missing ones left out.
+  const worktreesOf = (checkouts) => {
+    const seen = new Set(), out = [];
+    for (const c of checkouts) {
+      const common = gitCommon(c); if (!common || seen.has(common)) continue;
+      seen.add(common);
+      String(git(c, ['worktree', 'list', '--porcelain']).stdout).split('\n\n').filter(Boolean).forEach((b, i) => {
+        const m = b.match(/^worktree (.+)$/m);
+        if (m && !/^bare$/m.test(b) && fs.existsSync(m[1])) out.push({ dir: m[1], repo: c, primary: i === 0, locked: /^locked(?:\s|$)/m.test(b) });
+      });
+    }
+    return out;
+  };
   const load_protected = () => {
     if (protectedPaths) return;
     protectedPaths = [path.join(home, 'code', 'housesitter'), ...(extraProtected || [])];
@@ -1142,27 +1202,20 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       }
       return out;
     },
-    // Rust build output anywhere agents keep checkouts: a `target` folder holding cargo's CACHEDIR.TAG beside a Cargo.toml,
-    // with the checkout it sits in (the nearest folder above it with a `.git`), plus standalone Cargo target dirs directly under ~/code.
-    buildOutputs: () => {
-      const roots = [path.join(copilotHome, 'copilot-worktrees'), path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, '/private/tmp'];
+    // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
+    // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
+    // each with its checkout; plus standalone Cargo target folders directly under ~/code.
+    buildOutputs: ({ until } = {}) => {
       const seen = new Set(), out = [];
-      for (const root of roots) {
-        if (!fs.existsSync(root)) continue;
-        const r = sh('/usr/bin/find', [root, '-maxdepth', '7', '(', '-name', 'node_modules', '-o', '-name', '.git', '-o', '-name', 'session-state', ')', '-prune', '-o', '-name', 'target', '-type', 'd', '-prune', '-print'], { timeout: 300000 });
-        for (const dir of String(r.stdout).split('\n').filter(Boolean)) {
-          const real = canon(dir);
-          if (seen.has(real) || !fs.existsSync(path.join(dir, 'CACHEDIR.TAG')) || !fs.existsSync(path.join(path.dirname(dir), 'Cargo.toml'))) continue;
+      const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
+      for (const w of worktreesOf(reposUnder(repoRoots))) for (const dir of buildOutputsIn(w.dir, { until })) add({ dir, checkout: w.dir });
+      for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, '/private/tmp']) {
+        for (const dir of buildOutputsIn(root, { maxDepth: 7, until })) {
           let checkout = path.dirname(dir); while (checkout !== '/' && !fs.existsSync(path.join(checkout, '.git'))) checkout = path.dirname(checkout);
-          if (checkout === '/') continue;
-          seen.add(real); out.push({ dir, checkout });
+          if (checkout !== '/') add({ dir, checkout });
         }
       }
-      for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) {
-        const real = canon(s.dir);
-        if (seen.has(real)) continue;
-        seen.add(real); out.push(s);
-      }
+      for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) add(s);
       return out;
     },
     tandemCacheTemps: () => tandemCacheTempsIn(path.join(home, '.cache', 'tandem-engine-target')),
@@ -1674,20 +1727,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       for (const dir of [path.join(home, 'code'), path.join(copilotHome, 'repos')]) {
         try { for (const n of fs.readdirSync(dir)) cands.push(path.join(dir, n)); } catch { /* none */ }
       }
-      const seen = new Set(), out = [];
-      for (const c of cands) {
-        try { if (!fs.statSync(path.join(c, '.git')).isDirectory()) continue; } catch { continue; }
-        const common = gitCommon(c); if (!common || seen.has(common)) continue;
-        seen.add(common);
-        const r = git(c, ['worktree', 'list', '--porcelain']);
-        const blocks = String(r.stdout).split('\n\n').filter(Boolean);
-        for (const b of blocks.slice(1)) {
-          const m = b.match(/^worktree (.+)$/m);
-          if (!m || /^bare$/m.test(b) || /^locked(?:\s|$)/m.test(b) || isOffLimits(m[1], wt, { includePools: Boolean(pruneWorktreePools) }) || !fs.existsSync(m[1])) continue;
-          out.push({ dir: m[1], repo: c });
-        }
-      }
-      return out;
+      const clones = cands.filter((c) => { try { return fs.statSync(path.join(c, '.git')).isDirectory(); } catch { return false; } });
+      return worktreesOf(clones).filter((w) => !w.primary && !w.locked && !isOffLimits(w.dir, wt, { includePools: Boolean(pruneWorktreePools) })).map(({ dir, repo }) => ({ dir, repo }));
     },
     // True when every git checkout inside a scratch folder is clean (nothing uncommitted, nothing untracked that is not ignored) and
     // pushed (HEAD on a remote; for a repository of its own, also every local branch, and no stash); otherwise why it is kept.
@@ -1802,6 +1843,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     tell: realTell({ state, home }),
     readState: () => readJson(path.join(state, 'disk-prune.json'), {}),
     writeState: (o) => writeJson(path.join(state, 'disk-prune.json'), o),
+    readSweep: () => readJson(path.join(state, 'build-sweep.json'), {}),
+    writeSweep: (o) => writeJson(path.join(state, 'build-sweep.json'), o),
+    sweepLog: (row) => { const dir = path.join(home, 'Library', 'Logs', 'housesitter'); fs.mkdirSync(dir, { recursive: true }); fs.appendFileSync(path.join(dir, 'build-sweep.jsonl'), `${JSON.stringify(row)}\n`); },
     // Reads the app's database once per pass; the pass calls this first.
     inReusablePool: (d) => {
       const underWt = d.startsWith(`${wt}/`) || canon(d).startsWith(`${canon(wt)}/`);
