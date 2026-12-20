@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.15"
+VERSION = "0.3.16"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3945,10 +3945,21 @@ def note_lock_read(st, obs, now, log):
         st["lock_read_at"] = None
 
 
+CLOCK_SET = 1767225600000  # 2026-01-01. The KVM boots at 1970 and keeps that time until its clock syncs.
+
+
+def restamp(mem, now):
+    """Restart at `now` the times written before the clock synced, so no wait counts as long over (or 57 years)."""
+    for d, k in ((mem, "since"), (mem, "raw_since"), (mem.get("incident") or {}, "started")):
+        if 0 <= (d.get(k) or CLOCK_SET) < CLOCK_SET <= now:
+            d[k] = now
+    return mem
+
+
 def once(cfg, kvmd, power, log, now=None, gh=None):
     now = now if now is not None else int(time.time() * 1000)
     st = load("state.json", {"mem": None, "ledger": []})
-    mem, ledger = st.get("mem") or {}, st.get("ledger") or []
+    mem, ledger = restamp(st.get("mem") or {}, now), st.get("ledger") or []
     obs = observe(cfg, kvmd, power, mem, now)
     seen = {"glimpse": obs.pop("glimpse", None), "prompt": obs.pop("prompt", None)}
     if obs.pop("desktop", False):

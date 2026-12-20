@@ -5,7 +5,7 @@
 //       "kvm":    { "endpoints": [{ "label": "tailnet", "url": "https://kvm-studio.example.ts.net" },
 //                                 { "label": "home LAN", "url": "https://192.168.1.50", "fallback": true }],
 //                   "tls_sha256": "AB:CD:…", "user": "admin", "admin_password": "keychain:housesitter/studio-kvm",
-//                   "ssh_key": "~/.ssh/…",  "sitter_home": "/etc/kvmd/user/housesitter" },   // both optional
+//                   "ssh_key": "~/.ssh/…",  "sitter_home": "/etc/kvmd/user/housesitter" },   // both optional; ssh_key only reads the sitter (root uses ~/.ssh/housesitter-<mac>-ecdsa)
 //       "mac_password": "keychain:housesitter/studio-mac",        // copied once to the sitter, sealed there
 //       "user_names": ["Ada"],                                    // what the FileVault screen shows, to read it
 //       "unlock_lock_screen": false,                              // or "on_request" (an agent's want-desktop) or true
