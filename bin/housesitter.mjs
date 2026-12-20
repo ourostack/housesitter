@@ -215,6 +215,26 @@ async function holdCmd() {
   return 0;
 }
 
+// `build-sweep`: only disk-prune's build-output stage (src/disk-prune.mjs `buildSweep`), over the worktrees of every repository
+// under `disk_prune.repo_roots`. --install writes its launchd job, which runs it with --if-due every ten minutes.
+async function buildSweepCmd() {
+  if (opt.install || opt.uninstall) {
+    const label = 'bot.ouro.housesitter.build-sweep';
+    const r = opt.uninstall ? await Rec.uninstallAgent({ label }) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'build-sweep', '--if-due', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 600, logName: 'housesitter-build-sweep.launchd.log', dry: !!opt['dry-run'] });
+    if (json) emit(r); else say(opt.uninstall ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it` : r.ok ? `installed ${r.plist} and loaded it: a run each day, and at once under the free-space mark` : `✗ ${label}: launchctl would not load it: ${r.error}`);
+    if (!r.ok) throw new Refusal('action-failed', r.error);
+    return 0;
+  }
+  if (!opt.now && !opt['if-due'] && !opt['dry-run']) throw new Refusal('input-invalid', 'build-sweep removes files, so say when: --now runs it now, --dry-run lists what it would remove, --install runs it daily and under 60 GiB free.');
+  const hostDisk = loadConfig().disk_prune || {};
+  const roots = Array.isArray(hostDisk.repo_roots) ? hostDisk.repo_roots.map((d) => d.replace(/^~(?=\/|$)/, os.homedir())) : undefined;
+  const dd = Disk.realDiskDeps({ state: Copilot.stateDir(), ...(roots ? { repoRoots: roots } : {}) });
+  const r = await Disk.buildSweep({ dry_run: !!opt['dry-run'], if_due: !!opt['if-due'], t: Disk.diskPruneSettings(hostDisk) }, dd, (l) => { if (!json && !opt.quiet) console.log(l); });
+  if (json) emit(r);
+  else if (!opt.quiet || r.removed?.length) say(r.action === 'not-due' ? `build sweep: not due (${Disk.gib(r.free)} free; last run ${r.last})` : `build sweep (${r.why}): ${r.action === 'preview' ? 'would free' : 'freed'} ${Disk.gib(r.freed)} from ${r.removed.length} folder(s); ${Disk.gib(r.free_after)} free${Object.keys(r.kept).length ? `; kept ${Object.entries(r.kept).map(([k, v]) => `${v} (${k})`).join(', ')}` : ''}${r.action === 'preview' ? '\nDry run; nothing was removed. Run for real, it would remove these folders for every agent on this Mac, and each would see its next build start cold.' : ''}`);
+  return 0;
+}
+
 // What `admit` and each load-shed pass measure: memory pressure, the swapout counter, swap, mid-turn sessions, load. A reading that fails is null and never holds.
 function admitDeps(state, copilotHome) {
   const busy = async () => {
@@ -620,6 +640,7 @@ async function main() {
   }
   if (cmd === 'steer') return steerCmd();
   if (cmd === 'hold') return holdCmd();
+  if (cmd === 'build-sweep') return buildSweepCmd();
   // The returning Mac is the `peer` in laptop-arrival.json; it has no KVM, so config.json need not list it.
   if (cmd === 'laptop-arrival') return laptopArrival();
 

@@ -471,10 +471,10 @@ test('slow browser clones cannot starve Spotlight journals: journals go first, a
   assert.ok(rows[0].deadline, 'the pass records that it hit the deadline');
 });
 
-test('idle Rust build output goes, safe mode included, only when quiet 6 h, ignored, not open and not being built', async () => {
+test('idle build output goes, safe mode included, only when its checkout is quiet 6 h, it is ignored, and nothing has the checkout open or builds in it', async () => {
   const o = (n) => ({ dir: `/h/code/${n}/engine/target`, checkout: `/h/code/${n}` });
   const outs = [o('idle'), o('recent'), o('open'), o('building'), o('tracked'), o('AgentBundles/x')];
-  const f = fake({ freeGib: 900, quiet: { [o('recent').dir]: 0 }, openFiles: [o('open').checkout] });
+  const f = fake({ freeGib: 900, quiet: { [o('recent').checkout]: 0 }, openFiles: [o('open').checkout] });
   Object.assign(f.d, {
     buildOutputs: () => outs,
     buildCommands: () => [`/r/bin/cargo build --manifest-path ${o('building').checkout}/engine/Cargo.toml`],
@@ -1803,3 +1803,61 @@ test('safe mode with pruneUserTemp: reclaims quiet (24 h), closed, saved $TMPDIR
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+
+test('build output is found in every worktree git lists for repositories under the repo roots, plain `git worktree add` ones outside the roots included; source and tracked folders are not', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { buildOutputsIn, reposUnder, realDiskDeps } = await import('../src/disk-prune.mjs');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-sweep-'));
+  const g = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  const put = (f, body = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); };
+  const repo = path.join(home, 'Projects', 'app'); fs.mkdirSync(repo, { recursive: true }); g(repo, 'init', '-q', '-b', 'main');
+  put(path.join(repo, '.gitignore'), 'target/\n.build/\nnode_modules/\nDerivedData/\n'); put(path.join(repo, 'engine', 'Cargo.toml')); put(path.join(repo, 'Package.swift'));
+  g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'init');
+  const plain = path.join(home, 'elsewhere', 'p0-fix'); g(repo, 'worktree', 'add', '-q', '-b', 'p0-fix', plain);
+  const orca = path.join(home, 'orca', 'workspaces', 'app', 'recovery-turn'); g(repo, 'worktree', 'add', '-q', '-b', 'recovery-turn', orca);
+  for (const w of [repo, plain, orca]) {
+    put(path.join(w, 'engine', 'target', 'CACHEDIR.TAG')); put(path.join(w, '.build', 'debug', 'x.o'));
+    put(path.join(w, 'node_modules', '.cache', 'c')); put(path.join(w, 'node_modules', 'left', 'index.js')); put(path.join(w, 'ios', 'DerivedData', 'd'));
+  }
+  put(path.join(plain, 'src', 'target', 'keep.rs')); // a folder named target with no CACHEDIR.TAG is source
+  const want = (w) => ['.build', 'engine/target', 'ios/DerivedData', 'node_modules/.cache'].map((p) => path.join(w, p));
+  assert.deepEqual(buildOutputsIn(plain).sort(), want(plain));
+  assert.deepEqual(reposUnder([path.join(home, 'Projects'), path.join(home, 'orca', 'workspaces')]).sort(), [orca, repo].sort());
+  const d = realDiskDeps({ home, repoRoots: [path.join(home, 'Projects'), path.join(home, 'orca', 'workspaces')], laneRoots: [] });
+  const real = (p) => fs.realpathSync(p);
+  const found = d.buildOutputs().filter((x) => real(x.dir).startsWith(real(home)));
+  assert.deepEqual(found.map((x) => real(x.dir)).sort(), [repo, plain, orca].flatMap(want).map(real).sort());
+  for (const x of found) assert.equal(real(x.dir).startsWith(real(x.checkout) + '/'), true, `${x.dir} names its own worktree`);
+  assert.equal(d.ignored(path.join(plain, 'node_modules', '.cache')), true);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('build-sweep runs daily or under the free-space mark, asks a day of quiet and a fresh lsof of the checkout, and logs what it freed', async () => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const o = (n) => ({ dir: `/h/Projects/${n}/engine/target`, checkout: `/h/Projects/${n}` });
+  const mk = ({ free, last }) => {
+    const log = { removed: [], rows: [], state: null, quietAsked: [] };
+    const d = {
+      now: () => NOW, usage: () => ({ free: free * GIB, size: 460 * GIB }), readSweep: () => ({ at: last }), writeSweep: (s) => { log.state = s; }, sweepLog: (r) => log.rows.push(r),
+      buildOutputs: () => [o('idle'), o('busy'), o('open')], buildCommands: () => [], ignored: () => true, size: () => GIB, remove: (p) => log.removed.push(p),
+      quietSince: (p, ms) => { log.quietAsked.push(ms); return p !== o('busy').checkout; }, openFresh: (p) => p === o('open').checkout, open: () => { throw new Error('the snapshot is not used'); },
+    };
+    return { d, log };
+  };
+  let f = mk({ free: 130, last: NOW - 3600000 });
+  assert.equal((await buildSweep({ if_due: true }, f.d)).action, 'not-due');
+  assert.deepEqual(f.log.removed, []);
+  f = mk({ free: 59, last: NOW - 3600000 });
+  let r = await buildSweep({ if_due: true }, f.d);
+  assert.match(r.why, /under 60\.0 GiB/);
+  assert.deepEqual(f.log.removed, [o('idle').dir]);
+  assert.deepEqual(new Set(f.log.quietAsked), new Set([DAY]));
+  assert.deepEqual(f.log.rows[0].removed, [{ dir: o('idle').dir, bytes: GIB }]);
+  assert.deepEqual(f.log.rows[0].kept, { 'its checkout changed within 24 h': 1, 'a process has its checkout open': 1 });
+  assert.equal(f.log.state.at, NOW);
+  f = mk({ free: 130, last: NOW - DAY });
+  assert.equal((await buildSweep({ if_due: true }, f.d)).why, 'daily run');
+  f = mk({ free: 30, last: 0 });
+  r = await buildSweep({ dry_run: true }, f.d);
+  assert.equal(r.action, 'preview'); assert.deepEqual(f.log.removed, []); assert.deepEqual(f.log.rows, []); assert.equal(f.log.state, null);
+});

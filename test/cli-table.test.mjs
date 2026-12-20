@@ -150,6 +150,7 @@ const VERBS = [
   ['restart-copilot --resume-only --watch --also Foo --also Bar --skip Baz --heartbeat --mac mini --hackamore {"a":1}', 'restart-copilot', { 'resume-only': true, watch: true, also: ['Foo', 'Bar'], skip: ['Baz'], heartbeat: true, mac: 'mini', hackamore: '{"a":1}' }],
   [`deploy shepherd --ref v0.3.1 --clone /tmp/c ${WHY.join(' ')}`, 'deploy', { name: 'shepherd', ref: 'v0.3.1', clone: '/tmp/c' }],
   ['hold --quiet', 'hold', { quiet: true }],
+  ['build-sweep --if-due --quiet', 'build-sweep', { 'if-due': true, quiet: true }],
   ['steer --list', 'steer', { list: true }],
   ['admit --wait 600', 'admit', { wait: '600' }],
   ['laptop-arrival laptop --config /tmp/l.json --quiet', 'laptop-arrival', { mac: 'laptop', config: '/tmp/l.json', quiet: true }],
