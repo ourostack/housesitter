@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { KEEPER_LABEL, cancelText, plan, realDeps, restart, sendTo, stateDir } from './copilot-app.mjs';
+import { KEEPER_LABEL, appGeneration, appRestores, cancelText, plan, realDeps, restart, sendTo, stateDir } from './copilot-app.mjs';
 import * as Apple from './apple-account.mjs';
 import { loadConfig } from './config.mjs';
 import { AGENTS, agentPath, hhmm, iso, readJson, realTell, run, writeJson } from './recovery.mjs';
@@ -266,8 +266,11 @@ export async function pass(opts, deps, say = () => {}) {
   const why = `a macOS update (${update.version || update.title}) that macOS installs by itself`;
   let asked = [];
   let safeAt = null;
+  const appKey = async () => (await appGeneration(opts, deps)).key || null;
+  let askedIn = null;
   const hold = async ({ before, asked: a }) => {
     asked = a || [];
+    askedIn = await appKey();
     deps.owed?.set(before.filter((s) => s.state === 'busy').map((s) => s.id), `the reboot for ${why}`);
     safeAt = iso(deps.now());
     Object.assign(st, { reboot: { at: safeAt, label: update.label, planned: true, trigger: d.code }, verified: null, safe: { key: d.key, label: update.label, at: safeAt, outcome: 'holding' } });
@@ -284,7 +287,8 @@ export async function pass(opts, deps, say = () => {}) {
   const report = await restart({ ...opts, resume: true, why, what: 'the Mac restarts', safe_point: hold, t: { ...(opts.t || {}), settleMax: t.settleMax } }, deps, (m) => out(m));
   if (report.safe_point) {
     // The Mac is still up: stand down. Nothing stays armed or owed, and the sessions that stopped for the safe point carry on.
-    const told = await Promise.all(asked.map((x) => sendTo(deps, x.id, cancelText({ why }), 30000)));
+    // An app that stopped meanwhile took those turns with it; a message now would only load them again.
+    const told = appRestores(deps) && askedIn !== await appKey() ? [] : await Promise.all(asked.map((x) => sendTo(deps, x.id, cancelText({ why }), 30000)));
     deps.owed?.clear?.();
     st.reboot = null; st.safe = { key: d.key, label: update.label, at: safeAt || iso(deps.now()), outcome: 'stood-down' };
     save({ reboot: null, safe: st.safe });
