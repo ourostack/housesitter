@@ -144,7 +144,7 @@ export function attendedText({ update, native, enforced, stage, now }) {
   const v = `macOS ${update.version || update.title}`;
   const due = dueOf({ update, enforced, now });
   if (!native.install && !due && !stage) return null;
-  const is = { downloading: 'is DOWNLOADING now', staged: 'is DOWNLOADED and ready to install' }[stage] || 'is waiting';
+  const is = { downloading: 'has STARTED DOWNLOADING', staged: 'is DOWNLOADED and ready to install' }[stage] || 'is waiting';
   const how = due ? `The device's management installs it and restarts this Mac at ${due} (its local time)` : native.install ? 'macOS can install it and restart this Mac overnight by itself' : 'Overnight installs are off, so it waits for a person';
   return `${v} ${is}. ${how}. After a restart this Mac can wait at a password screen with the factory down, so arrange an attended install first: ask who looks after this Mac for a time${due ? ' before then' : ''}. At that time run housesitter restart-copilot --os-updates --now, which gets every session to a safe point; then, within 20 minutes, that person installs it in System Settings > General > Software Update.${native.install ? ' To stop overnight installs, a person turns off "Install macOS updates" in System Settings > General > Software Update > Automatic updates; it takes the administrator\'s password.' : ''}`;
 }
@@ -161,7 +161,7 @@ export function renderOs(o) {
   if (!o) return 'macOS update: not checked yet (restart-copilot --install-recovery)';
   const age = `checked ${Math.round(o.age_s / 60)} min ago${o.age_s > 2 * OS.recheck / 1000 ? ', STALE' : ''}`;
   if (!o.pending) return `macOS update: none waiting (${age})`;
-  return `macOS update: ${o.pending.label} is ${{ downloading: 'DOWNLOADING', staged: 'DOWNLOADED and ready to install' }[o.stage] || 'WAITING'}; ${o.enforced ? `management restarts this Mac for it at ${o.enforced}` : 'no enforced date'}; ${o.installs_itself ? 'macOS may also install it by itself overnight' : o.installs_itself === false ? 'overnight installs are off' : 'whether macOS installs it by itself is unknown'} (${age})`;
+  return `macOS update: ${o.pending.label} is ${{ downloading: 'WAITING, its download has started', staged: 'DOWNLOADED and ready to install' }[o.stage] || 'WAITING'}; ${o.enforced ? `management restarts this Mac for it at ${o.enforced}` : 'no enforced date'}; ${o.installs_itself ? 'macOS may also install it by itself overnight' : o.installs_itself === false ? 'overnight installs are off' : 'whether macOS installs it by itself is unknown'} (${age})`;
 }
 
 // ---------- the Mac ----------
@@ -224,6 +224,7 @@ export async function pass(opts, deps, say = () => {}) {
     const r = await deps.listUpdates();
     if (r.ok) {
       const found = parseUpdates(r.text).filter((u) => u.restart);
+      if (found.some((u) => u.label === st.completed?.label)) st.completed = null; // the Mac restarted, but the update is still offered: it was not installed
       st.pending = found[0] || null; st.checked_at = iso(now);
       out(found.length ? `pending: ${found.map((u) => u.label).join(', ')}` : 'no update that restarts the Mac is pending');
     } else out(`softwareupdate -l failed: ${r.text.slice(0, 160)}`);
@@ -236,10 +237,10 @@ export async function pass(opts, deps, say = () => {}) {
   // set, it gets further or the overnight setting changes. One that could not be sent is tried again.
   const look = async () => {
     const log = deps.installLog();
-    // softwareupdated repeats the deadline all day, so one it stopped writing 2 days ago is gone. A log that was just rotated proves nothing.
+    // softwareupdated repeats the deadline all day, so one it stopped writing 2 days ago is gone. A log that was just rotated, or has nothing from softwareupdated, proves nothing.
     const recent = logSince(log, deps.now(), 2 * 86400000);
     const e = parseEnforced(recent.text);
-    if (e) st.enforced = { at: e.at, version: e.version, date: e.date }; else if (recent.whole) st.enforced = null;
+    if (e) st.enforced = { at: e.at, version: e.version, date: e.date }; else if (recent.whole && /softwareupdated\[/.test(recent.text)) st.enforced = null;
     st.stage = updateStage(log, update) || (st.stage_of === update.label ? st.stage : null) || null; st.stage_of = update.label;
     save();
     const x = { update, native, enforced: st.enforced, stage: st.stage, now: deps.now() };
@@ -272,7 +273,7 @@ export async function pass(opts, deps, say = () => {}) {
     Object.assign(st, { reboot: { at: safeAt, label: update.label, planned: true, trigger: d.code }, verified: null, safe: { key: d.key, label: update.label, at: safeAt, outcome: 'holding' } });
     save(); // into st too: the looks taken while holding save it again
     deps.expectReboot?.(`the ${why} reboot`);
-    if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Restart the Mac now for ${why}; the app and every job come back and the sessions resume by themselves. If you do not restart it within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
+    if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Install ${update.title || update.label} now in System Settings > General > Software Update; the Mac restarts, the app and every job come back and the sessions resume by themselves. If it has not restarted within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
     out(`safe point reached (${d.code}); holding until ${hhmm(d.until)} for the Mac to restart`);
     for (let armed = deps.now(), looked = armed; deps.now() < d.until;) {
       await deps.sleep(10000);

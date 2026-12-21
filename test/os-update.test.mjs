@@ -209,7 +209,7 @@ test('--now: the safe point at once, one message to restart the Mac, then it sta
   assert.equal(r.decision.code, 'manual');
   assert.equal(w.armed.length, 1);
   assert.equal(w.told.length, 1);
-  assert.match(w.told[0], /^Ready for the restart: every working session is at a safe point\. Restart the Mac now/);
+  assert.match(w.told[0], /^Ready for the restart: every working session is at a safe point\. Install macOS 27\.2\.2 now in System Settings/);
   assert.equal(w.opens, 0);
   assert.equal(w.app.received.filter((m) => /was called off/.test(m.prompt)).length, 2);
   await w.done();
@@ -317,9 +317,11 @@ test('a deadline softwareupdated stopped writing is dropped, another version\'s 
   w.log = `${day(-60000)}-08 mini EnforcedInstallDate:${local(Date.now() + 5 * 86400000)}|VersionString:27.1|`;
   await pass(w.opts, w.deps);
   assert.equal(w.told.length, 1);
-  w.log = `${day(-11 * 86400000)}-08 mini EnforcedInstallDate:${local(Date.now() + 3600000)}|VersionString:27.2.2|`;
+  w.log = `${day(-11 * 86400000)}-08 mini EnforcedInstallDate:${local(Date.now() + 3600000)}|VersionString:27.2.2|\n${day(-60000)}-08 mini softwareupdated[1]: scan`;
   const r = await pass(w.opts, w.deps);
   assert.deepEqual([r.enforced, r.decision.code, w.told.length], [null, 'waiting', 1]);
+  w.deps.writeState({ ...w.deps.readState(), completed: { label: UPDATE.label, at: 'x' }, checked_at: null });
+  assert.equal((await pass(w.opts, w.deps)).decision.code, 'waiting', 'a restart that did not install it leaves it waiting');
   w.listing = 'No new software available.'; w.boot = Date.now() + 1000;
   assert.equal((await pass(w.opts, w.deps)).decision.code, 'nothing-pending');
   await w.done();
@@ -328,6 +330,6 @@ test('a deadline softwareupdated stopped writing is dropped, another version\'s 
 test('attendedText: nothing to say when nothing will restart the Mac; a download is said even with overnight installs off', () => {
   const x = { update: UPDATE, native: { install: false }, enforced: null, now: Date.now() };
   assert.equal(attendedText(x), null);
-  assert.match(attendedText({ ...x, stage: 'downloading' }), /is DOWNLOADING now\. Overnight installs are off, so it waits for a person/);
+  assert.match(attendedText({ ...x, stage: 'downloading' }), /has STARTED DOWNLOADING\. Overnight installs are off, so it waits for a person/);
   assert.match(attendedText({ ...x, enforced: { at: x.now + 1000, version: '27.2.2', date: '2026-12-29T00:00:00' } }), /management installs it and restarts this Mac at 2026-12-29T00:00:00/);
 });

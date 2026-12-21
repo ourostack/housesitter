@@ -313,6 +313,17 @@ test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlo
   await w.tick();
   assert.match(turns[2].text, /^1 new message /);
   assert.doesNotMatch(turns[2].text, /failing since/);
+  ok = false;
+  const [f5, c5] = hmsg('c5', '2026-11-09T14:02:00Z', 'five'); gists[H_TO_O][f5] = c5;
+  await w.tick();
+  await p.inbox(); // the agent read it by itself
+  ok = true; time.now += 72 * 3600e3;
+  await w.tick();
+  const [f6, c6] = hmsg('c6', '2026-11-12T14:02:00Z', 'six'); gists[H_TO_O][f6] = c6;
+  time.now += 60e3;
+  await w.tick();
+  assert.match(turns.at(-1).text, /latest: six/);
+  assert.doesNotMatch(turns.at(-1).text, /failing since/);
   await gh.close();
 });
 

@@ -108,7 +108,7 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, every = 30, 
     for (const m of r.messages) if (m.do === 'ouro-up' && !(st.done || []).includes(m.id)) await bringBack(st, m);
     const woken = new Set(st.woken || []);
     const fresh = r.messages.filter((m) => !woken.has(m.id));
-    if (!fresh.length) { st.etag = r.etag; log(`tick: ${r.messages.length} unread, none new`); return; }
+    if (!fresh.length) { delete st.wake_fails; delete st.wake_until; delete st.wake_dead_since; st.etag = r.etag; log(`tick: ${r.messages.length} unread, none new`); return; }
     if (now < (st.wake_until || 0)) return; // the etag stays old, so the next read sees them again
     if (!ouro) { backoff(st, now, 'ouro is not on PATH (use --ouro <path>)'); return; }
     const res = await wake(WHY_RELAY, wakeText(fresh, now - Date.parse(st.wake_dead_since) >= WAKE_STALE_MS && st.wake_dead_since));
