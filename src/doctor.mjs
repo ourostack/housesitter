@@ -26,19 +26,21 @@ export function adminSection(name, mac = {}, admin = null) {
   const here = admin.here || 'this Mac';
   items.push(admin.password ? { dot: 'ok', text: `this Mac (${here}) holds the KVM's admin password (${admin.passwordRef})` } : { dot: 'bad', text: `this Mac (${here}) does NOT hold the KVM's admin password (${admin.passwordRef})` });
   items.push(admin.rootKey === true ? { dot: 'ok', text: 'and a root SSH key that works' } : admin.rootKey === false ? { dot: 'bad', text: `its root SSH key (${admin.keyPath}) did not get in` } : { dot: 'bad', text: `no root SSH key for the KVM on this Mac (${admin.keyPath})` });
-  if (!admin.password || admin.rootKey !== true) {
-    items.push({ dot: 'bad', text: 'this Mac is NOT able to administer the KVM: it can\'t update the sitter or adopt it again' });
-    if (!admin.password) todo.push({ cmd: `housesitter secret ${name} kvm-admin`, why: 'the KVM\'s admin password, copied from a controller Mac that holds it' });
-    if (admin.rootKey !== true) todo.push({ cmd: `housesitter adopt ${name}`, why: 'with the admin password here, it puts this Mac\'s own root key on the KVM' });
-  }
   const ctl = Array.isArray(mac.controllers) ? mac.controllers.filter(Boolean) : [];
+  const able = admin.password && admin.rootKey === true;
+  if (!able) {
+    items.push({ dot: 'bad', text: 'this Mac is NOT able to administer the KVM: it can\'t update the sitter or adopt it again' });
+    const from = ctl.find((c) => String(c).toLowerCase() !== here.toLowerCase());
+    todo.push({ cmd: `housesitter controller add ${name} ${admin.here || '<this Mac>'}`, why: `on a Mac that administers the KVM${from ? ` (${from})` : ''}: this Mac gets the admin password, the pinned host key and its own root key` });
+    todo.push({ cmd: `housesitter secret ${name} kvm-admin && housesitter adopt ${name}`, why: 'only when no Mac that administers the KVM is up: type the admin password from where you keep it, then adopt puts this Mac\'s own root key on the KVM' });
+  }
   let blocked = false;
   if (ctl.length < 2) {
     // One home for the KVM's password and key is the every-Mac-down trap: when that Mac is down, the KVM is healthy but
     // nobody can administer it (2026-12-21, the mini). A hard fail, not a warning, so a second home gets set up before it bites.
     blocked = true;
     items.push({ dot: 'bad', text: `the KVM's admin password and root key live on only one Mac; when it is down or wiped, nobody can administer the KVM, even though it is up (${ctl.length ? `"controllers" lists only ${ctl[0]}` : 'no "controllers" listed in the config'})` });
-    todo.push({ cmd: `housesitter secret ${name} kvm-admin && housesitter adopt ${name}`, why: 'on a second Mac; then list both under "controllers" in each Mac\'s config' });
+    if (able) todo.push({ cmd: `housesitter controller add ${name} <another Mac>`, why: 'here, over SSH to that Mac: it gets the admin password, the pinned host key and its own root key, and both Macs list each other under "controllers"' });
   } else {
     items.push({ dot: 'ok', text: `controllers: ${ctl.join(', ')}; each must hold the admin password and a root key` });
     if (admin.here && !ctl.some((c) => String(c).toLowerCase() === admin.here.toLowerCase())) items.push({ dot: 'off', text: `this Mac (${admin.here}) is not one of them` });

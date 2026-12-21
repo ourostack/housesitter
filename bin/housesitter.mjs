@@ -22,7 +22,7 @@ import { recordProof } from '../src/proof.mjs';
 import * as Watch from '../src/watch.mjs';
 import * as O from '../src/outbox.mjs';
 import os from 'node:os';
-import { describeStatus, kvmHost, sitterClient, sshKeyPath, sshRunner } from '../src/sitter.mjs';
+import { describeStatus, knownHostsPath, kvmHost, sitterClient, sshKeyPath, sshRunner } from '../src/sitter.mjs';
 import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
@@ -44,6 +44,7 @@ import * as Hold from '../src/hold.mjs';
 import * as Arrival from '../src/laptop-arrival.mjs';
 import * as Deploy from '../src/deploy.mjs';
 import * as Secrets from '../src/secrets.mjs';
+import * as Controller from '../src/controller.mjs';
 import { isCommand, parseCall, previewOf, refusalOf, runHelp } from '../src/cli-table.mjs';
 import { quietPipes } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
 
@@ -476,6 +477,34 @@ async function restartCopilot() {
   return report.ok ? 0 : 1;
 }
 
+// `housesitter controller add <mac> <host>`: see src/controller.mjs. With --receive this is <host>'s half, its input on stdin.
+async function controllerAdd(mac, host) {
+  need(mac && host, 'housesitter controller add <mac> <host> [--dry-run] [--json]  (run on a Mac that administers <mac>\'s KVM)');
+  if (/^-|\s/.test(host)) throw new Refusal('input-invalid', `"${host}" is not a host ssh can name: give it as \`ssh <host>\` reaches it`);
+  if (opt.receive) {
+    if (process.stdin.isTTY) throw new Refusal('input-invalid', `--receive is the other Mac's half, run over SSH. On a Mac that administers ${mac}'s KVM, run: housesitter controller add ${mac} ${host}`);
+    const { entry, knownHosts, controllers } = JSON.parse((await new Promise((res) => { let b = ''; process.stdin.on('data', (d) => { b += d; }); process.stdin.on('end', () => res(b)); })) || '{}');
+    const r = Controller.receive({ name: mac, entry, knownHosts, controllers, dryRun: !!opt['dry-run'], cfg: loadConfig(), save: (fn) => updateMac(mac, fn), keygen: Controller.keygen(spawnSync) });
+    if (json) emit(r); else say(`${r.here}: ${r.filled.length ? `filled ${r.filled.join(', ')}` : 'entry complete'}; ${r.known_hosts} host key line(s) added; root key ${r.key}`);
+    return 0;
+  }
+  const entry = loadConfig().macs?.[mac];
+  const m = macConfig(mac);
+  const kh = knownHostsPath(mac);
+  const x = {
+    name: mac, host, mac: m, entry, dryRun: !!opt['dry-run'], say,
+    deps: {
+      store: secretStore(), here: Controller.hereName(), knownHosts: fs.existsSync(kh) ? fs.readFileSync(kh, 'utf8') : '', saveMac: (fn) => updateMac(mac, fn), kvm: sitterSsh(m),
+      host: async (c, input) => { const r = spawnSync('/usr/bin/ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, c], { encoding: 'utf8', input: input ?? '', timeout: 180000 }); return { status: r.status ?? 255, stdout: r.stdout || '', stderr: r.stderr || r.error?.message || '' }; },
+    },
+  };
+  say(`making ${host} a controller of ${mac}'s KVM${x.dryRun ? ' (dry run: no password sent, nothing changes)' : ''}\n`);
+  const results = await adopt(x, Controller.steps());
+  const ok = results.every((r) => r.ok);
+  if (json) emit({ name: mac, host, dry_run: x.dryRun, ok, ...(ok ? {} : { code: 'action-failed' }), results });
+  return ok ? 0 : 1;
+}
+
 function sshWhy(r, what) { return `${what}: ${String(r.stderr || r.stdout).trim() || 'the KVM did not answer over SSH'}. Check that the KVM is reachable (housesitter doctor <mac>).`; }
 function need(n, usage) { if (!n) throw new Refusal('input-invalid', `usage: ${usage}`); }
 // The Mac a peer link or a return names must be one the config knows, so a wrong name never acts for another Mac.
@@ -591,6 +620,8 @@ async function main() {
     if (json) emit({ name, fake: Boolean(fake), results });
     return results.some((r) => !r.ok && !r.decision) ? 1 : 0;
   }
+
+  if (cmd === 'controller') return controllerAdd(rest[0], rest[1]);
 
   if (cmd === 'secret') {
     const which = rest[0];

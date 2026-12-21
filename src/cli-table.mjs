@@ -45,6 +45,7 @@ const WHY = { type: 'string', required: true, placeholder: '"who asked you, and 
 const COMMANDS = [
   cmd({ name: 'demo', summary: 'the real evening it was built for, replayed (no hardware)', effect: 'private', readOnly: true, args: [word('name', 'night, for one bad night, rehearsed', { required: false })], examples: ['housesitter demo', 'housesitter demo night'] }),
   cmd({ name: 'adopt', summary: 'set up a new KVM next to a Mac: three cables in, then this', effect: 'private', args: [mac()], flags: { heartbeat: { type: 'string', description: 'the heartbeat gist to watch, as its URL' }, 'dry-run': { type: 'boolean', description: 'say what would be set up; change nothing' } }, examples: ['housesitter adopt <mac> --address <ip>'] }),
+  cmd({ name: 'controller add', summary: 'make another Mac able to administer a Mac\'s KVM too, over SSH from one that already can', effect: 'private', flags: { 'dry-run': { type: 'boolean', description: 'reach the other Mac and say what would change; send no password, change nothing' }, receive: { type: 'boolean', description: 'not for typing: the other Mac\'s half, which controller add runs there over SSH with its input on stdin' } }, args: [mac(), word('host', 'the other Mac, as `ssh <host>` reaches it')], examples: ['housesitter controller add <mac> <host>', 'housesitter controller add <mac> <host> --dry-run'] }),
   cmd({ name: 'secret', summary: 'store a secret for a Mac (read from stdin, no echo); --kvm also seals it on the KVM, where the sitter can type it', effect: 'private', flags: { kvm: { type: 'boolean', description: 'also seal it on the KVM over SSH stdin (with nothing on stdin, the Keychain\'s copy), so the sitter can type it at a prompt an agent names (type_secret)' } }, args: [mac(), word('kind', 'mac-password, kvm-admin, outbox-token, ntfy-token, apple-account, or any name of lower-case letters, digits and dashes (like setup-password)')], examples: ['housesitter secret <mac> <mac-password|kvm-admin|outbox-token|ntfy-token|apple-account>', 'housesitter secret <mac> setup-password --kvm'] }),
   cmd({ name: 'apple-account', summary: 'the Apple Account password prompt after an update reboot', effect: 'others', args: [mac()], examples: ['housesitter apple-account <mac> --status'] }),
   cmd({ name: 'proof', summary: 'record what the KVM sees while you restart the Mac', effect: 'private', args: [mac()], examples: ['housesitter proof <mac> --record <dir>'] }),
@@ -110,7 +111,7 @@ export const cli = defineCli({
   ],
   exits: defineExitCodes([...BASE_EXIT_CODES, FINDINGS_EXIT_CODE]),
   globalFlags: FLAGS,
-  groups: { peer: 'talk to Housesitter, the agent on the KVM: peer send, peer inbox' },
+  groups: { peer: 'talk to Housesitter, the agent on the KVM: peer send, peer inbox', controller: 'the Macs that can administer a KVM: controller add' },
   commands: COMMANDS,
 });
 

@@ -276,6 +276,14 @@
       ]
     },
     {
+      "id": "cli:controller add", "group": "sitter-control", "effect": "write",
+      "when": "When doctor fails because only one Mac can administer a KVM: run it on a Mac that can, naming another, so either can administer the KVM when the other is down. --dry-run says what would change.",
+      "errors": [
+        { "code": "input-invalid", "means": "The Mac or host is missing, the config has no Mac by that name, or the host is not a name ssh can use.", "fix": "Run housesitter controller add <mac> <host>, naming the Mac as in the config and the host as ssh reaches it." },
+        { "code": "action-failed", "means": "A step did not finish: this Mac cannot administer the KVM, the host could not be reached over SSH or has no housesitter, or the check from the host failed; the results say which and why.", "fix": "Fix what that step names, then run it again; finished steps change nothing the second time." }
+      ]
+    },
+    {
       "id": "cli:apple-account", "group": "reach-the-owner", "effect": "write",
       "when": "To fill or watch the Apple Account password prompt that appears after an update reboot, or to install the agent that does so.",
       "errors": [
