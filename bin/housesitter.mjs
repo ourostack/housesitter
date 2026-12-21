@@ -322,7 +322,9 @@ async function restartCopilot() {
     const s = Copilot.readState(stateDir);
     const rec = Rec.readRecovery(stateDir);
     const load = Load.readLoad(stateDir);
-    if (json) emit({ ...s, recovery: rec, load_shed: load }); else say(`${Copilot.renderState(s)}\n${Rec.renderRecovery(rec)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
+    const gd = Copilot.realDeps({ state: stateDir });
+    const gate = { pid: (gd.appDir(app) && (await Copilot.appGeneration({ app }, gd)).main?.pid) || null, keep_open: loadConfig().keep_app_open === true, ...await Copilot.openVerdict(gd, app) };
+    if (json) emit({ ...s, gate, recovery: rec, load_shed: load }); else say(`${Copilot.renderState(s)}\n${Copilot.renderGate(gate)}\n${Rec.renderRecovery(rec)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
   if (opt.cancel) {
@@ -340,7 +342,7 @@ async function restartCopilot() {
       if (!why) throw new Refusal('input-invalid', 'hold-app: say who asked and why with --why "..."; the hold keeps the app down for everyone until it is released');
       const rec = Copilot.setAppHold(why, stateDir);
       if (json) emit({ ok: true, held: true, since: rec.since, why: rec.why });
-      else say(`app held down since ${rec.since}: restart-copilot will not relaunch ${app} (heartbeat, OS-update, login or manual) until released with: housesitter restart-copilot --release-app. Why: ${rec.why}`);
+      else say(`app held down since ${rec.since}: housesitter will not open ${app} (heartbeat, OS-update, login or manual) until released with: housesitter restart-copilot --release-app. Why: ${rec.why}`);
     } else {
       Copilot.clearAppHold(stateDir);
       if (json) emit({ ok: true, held: false });
@@ -415,7 +417,7 @@ async function restartCopilot() {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (json) emit({ action: r.action, socket: r.socket, window: r.window, failures: r.failures, evidence: r.evidence || null }); else if (!opt.quiet) say(Beat.renderPass(r));
-    return ['capped'].includes(r.action) || r.ok === false ? 1 : 0;
+    return r.ok === false ? 1 : 0;
   }
   if (!!opt['install-plugin-updates'] || !!opt['uninstall-plugin-updates']) {
     const r = !!opt['uninstall-plugin-updates']
@@ -442,6 +444,7 @@ async function restartCopilot() {
   if (opt['resume-only']) {
     const out = (m) => console.log(`${new Date().toISOString()} copilot-resume: ${m}`);
     const deps0 = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, warn: out });
+    deps0.tell = Rec.realTell({ state: stateDir });
     if (app === Copilot.DEFAULT_APP) deps0.restartSnapshot = RestartGuards.realGuardDeps({ app: deps0 }).state;
     if (opt.watch) { await Copilot.watch(opts, deps0, out); return 0; }
     const r = await Copilot.resumeOnly(opts, deps0, json ? () => {} : out);

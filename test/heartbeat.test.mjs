@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { classifyGap, jobErrors, crashSummary, failureText, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
 import { realHeartbeatDeps } from '../src/heartbeat.mjs';
+import { clearAppHold, readAppHold, setAppHold } from '../src/copilot-app.mjs';
 import { readIncidents, readRecovery, recordIncident, renderRecovery } from '../src/recovery.mjs';
 import { readState, renderState, restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
@@ -150,7 +151,7 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
     keepAwake: async () => { w.keptAwake = true; },
     // Three sessions the app says are working: writing now, or (stalled) nothing for 30 minutes.
     sessionProgress: async () => [1, 2, 3].map((i) => ({ id: `s${i}`, running: true, lastEventAt: Date.now() - (w.stalled ? 30 * 60000 : 5000) })),
-    memorySnapshot: async (dir) => { fs.mkdirSync(dir, { recursive: true }); w.snapshots = (w.snapshots || 0) + 1; },
+    keepOpen: () => false,
   });
   w.deps = d;
   w.opts = { app: 'Fake Copilot', t: { socketMs: 150, confirmSocketMs: 300, windowMs: 1000, confirmWindowMs: 2000, term: 200, kill: 200, up: 2000, grace: 0, delivery: 3000, retry: 400, tries: 2, settle: 200 } };
@@ -298,26 +299,87 @@ test('replay of 2026-11-15 (every session event, 21:00-23:05 UTC): the 22:27, 22
   assert.ok(fires.some((f) => f >= '23:15'), 'a real stop of every session does fire');
 });
 
-test('a second freeze in an hour is recovered again and the message names the pattern; a fourth is held and told once', { skip }, async () => {
+test('a second freeze in an hour is recovered again and the message names the pattern; past the ceiling the frozen app is left alone and told once', { skip }, async (t) => {
   const w = await world({ sessions: sessions(), hung: true, window: 'timeout' }); w.stalled = true;
+  t.after(w.done);
   recordIncident(w.deps.state, { kind: 'freeze', at: new Date(Date.now() - 20 * 60000).toISOString(), evidence: '/e/earlier', ok: true, failures: ['no-progress'], main_thread: ['mach_msg2_trap'] });
   await w.beat(40000);
   const r = await w.beat(50000);
   assert.equal(r.action, 'freeze');
   assert.match(w.told[0], /freeze 2 in an hour.*Pattern: every time it was the same.*the main thread's sample ended in mach_msg2_trap each time.*earlier: \/e\/earlier/);
-  // Two more recoveries in the hour fill the cap; the next freeze is held, and the person hears once.
-  recordIncident(w.deps.state, { kind: 'freeze', at: new Date().toISOString(), evidence: '/e/third', ok: true });
+  // That was the hour's first opening. One more is the ceiling: the next freeze is not touched, and the agent hears once.
+  w.deps.opens.add({ app: 'Fake Copilot', at: new Date().toISOString() });
   w.app.setHung(true); w.window = 'timeout'; w.stalled = true; w.startedAt += 1;
   w.procs = [{ pid: 300, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }];
   await w.beat(40000);
-  const held = await w.beat(50000);
-  assert.equal(held.action, 'capped');
-  assert.equal(w.told.length, 2);
-  assert.match(w.told[1], /froze 2 times in 15 minutes.*backing off and took a memory snapshot/);
-  assert.equal(w.snapshots, 1, 'a memory snapshot was taken once');
+  const kills = w.kills.length;
+  assert.equal((await w.beat(50000)).action, 'held');
+  assert.equal((await w.beat(40000)).action, 'held');
+  assert.deepEqual([w.opens, w.kills.length, w.told.length], [1, kills, 2]);
+  assert.match(w.told[1], /is frozen and I am not restarting it yet: .*2 times/);
+  assert.equal(readAppHold(w.deps.state).held, false, 'a frozen app is still up, so it is not held');
+});
+
+test('drill: an app that dies every time it opens is opened twice, then held down and told once', { skip }, async (t) => {
+  const w = await world({ sessions: sessions() });
+  t.after(w.done);
+  const seen = [];
+  await w.beat();
+  for (let i = 0; i < 5; i++) {
+    w.procs = [];
+    w.crashes = [{ file: '/x/github-1.ips', at: Date.now() + 1000, summary: { signal: 'SIGKILL', frames: [] } }];
+    seen.push((await w.beat()).action);
+    if (w.procs.length) await w.beat();
+  }
+  assert.deepEqual(seen, ['crash', 'crash', 'held', 'held', 'held']);
+  assert.equal(w.opens, 2);
+  assert.equal(w.told.filter((m) => /stopped reopening/.test(m)).length, 1);
+});
+
+test('drill: a freeze recovery that runs out of memory room says so once, and opens the app when there is room, on any Mac', { skip }, async (t) => {
+  const w = await world({ sessions: sessions(), hung: true, window: 'timeout' }); w.stalled = true;
+  t.after(w.done);
+  w.deps.freeMB = async () => 5000;
   await w.beat(40000);
-  assert.equal(w.told.length, 2, 'held, and told only once');
-  await w.done();
+  assert.deepEqual([(await w.beat(50000)).refused, w.opens], ['low-memory', 0]);
+  assert.equal((await w.beat()).action, 'held');
+  assert.equal((await w.beat(400000)).action, 'held');
+  assert.equal(w.told.filter((m) => /not opening it yet/.test(m)).length, 1);
+  assert.doesNotMatch(w.told.join(' '), /crashed|needs a look/);
+  w.deps.freeMB = async () => 30000;
+  assert.deepEqual([(await w.beat()).action, w.opens], ['reopen', 1]);
+});
+
+test('an unreadable config does not stop the heartbeat', { skip }, async (t) => {
+  const w = await world({ sessions: [{ id: B, title: 'idle b', events: DONE }] });
+  t.after(w.done);
+  w.procs = [];
+  w.deps.keepOpen = () => { throw new Error('bad JSON'); };
+  const r = await w.beat();
+  assert.equal(r.action, 'absent');
+  assert.match(r.lines.join(' '), /could not read keep_app_open/);
+});
+
+test('drill: a Mac that keeps the app open opens it at login, waits for memory, and honours a hold', { skip }, async (t) => {
+  const w = await world({ sessions: [{ id: B, title: 'idle b', events: DONE }] });
+  t.after(w.done);
+  w.procs = [];
+  assert.equal((await w.beat()).action, 'absent', 'off by default');
+  w.deps.keepOpen = () => true;
+  w.deps.freeMB = async () => 5000;
+  assert.deepEqual([(await w.beat()).action, (await w.beat()).action, w.opens], ['held', 'held', 0]);
+  assert.equal(w.told.length, 1, 'waiting for memory is told once');
+  w.deps.freeMB = async () => 30000;
+  setAppHold('kept down on purpose', w.deps.state);
+  assert.deepEqual([(await w.beat()).action, w.opens], ['held', 0]);
+  clearAppHold(w.deps.state);
+  assert.deepEqual([(await w.beat()).action, w.opens], ['reopen', 1]);
+  assert.match(w.told.at(-1), /was not running at .*; I opened it/);
+  // Gone later with nothing working: an app update closes and reopens it, so it gets a minute.
+  await w.beat();
+  w.procs = [];
+  assert.equal((await w.beat(30000)).action, 'absent');
+  assert.deepEqual([(await w.beat(40000)).action, w.opens], ['reopen', 2]);
 });
 
 // Stop the fake runner just after the fallback took the app down. No signal leaves this test.
