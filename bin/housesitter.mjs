@@ -359,7 +359,7 @@ async function restartCopilot() {
     if (!opt['uninstall-recovery']) rs.push(await Rec.installAgent({ ...Rec.KEEP_AWAKE, env: { PATH: '/usr/bin:/bin', HOME: os.homedir() }, dry: !!opt['dry-run'] }));
     if (json) emit({ agents: rs, retired }); else {
       for (const r of retired) say(r.dry_run ? `would unload and remove ${r.plist}: retired (the health watch is Shepherd's now)` : `retired ${r.label}: unloaded and removed ${r.plist}`);
-      for (const r of rs) say(opt['uninstall-recovery'] ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it` : r.ok ? `installed ${r.plist} and loaded it (${r.label})` : `✗ ${r.label}: launchctl would not load it: ${r.error}`);
+      for (const r of rs) say(Rec.recoveryLine(r, { uninstall: !!opt['uninstall-recovery'] }));
     }
     return rs.every((r) => r.ok) ? 0 : 1;
   }

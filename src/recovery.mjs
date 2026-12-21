@@ -168,5 +168,16 @@ export function renderRecovery(r) {
   return L.join('\n');
 }
 
+// One honest status line per recovery agent after an install/uninstall pass.
+// A label in launchd_disabled is skipped by installAgent (it returns { held: true }),
+// so the line must say it was held off, not claim it was installed and loaded.
+export function recoveryLine(r, { uninstall = false } = {}) {
+  if (uninstall) return `removed ${r.plist}`;
+  if (r.held) return `held off: ${r.label} is in launchd_disabled, so it was not written or loaded`;
+  if (r.dry_run) return `would write ${r.plist} and load it`;
+  if (r.ok) return `installed ${r.plist} and loaded it (${r.label})`;
+  return `✗ ${r.label}: launchctl would not load it: ${r.error}`;
+}
+
 // The Mac must not sleep while agents work on it: a user-level caffeinate held by launchd (no password needed).
 export const KEEP_AWAKE = { label: 'bot.ouro.housesitter.keep-awake', program: ['/usr/bin/caffeinate', '-imsu'], keepAlive: true, logName: 'housesitter-keep-awake.log' };
