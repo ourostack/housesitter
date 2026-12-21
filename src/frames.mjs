@@ -2,6 +2,18 @@
 // so `housesitter demo` and `doctor` read a frame exactly as the sitter on the KVM does. test/parity.test.mjs holds
 // the two together on real frames.
 
+// The readable fields of a frame id the sitter stamped ("f2.<ms>.<cells>.<source>.<tag>", from device/sitter.py's
+// frame_id): its source and the time it was stamped, read without checking the signature — only the KVM holds the key,
+// so a controller Mac can read these fields but not forge them. source "offline" means the picture was taken without
+// kvmd confirming live video both before and after, so it may be a stale buffered frame or a "NO LIVE VIDEO"
+// placeholder, never to be shown as the Mac's screen right now. Returns null for anything that is not a frame id.
+export function frameSource(fid) {
+  const p = typeof fid === 'string' ? fid.split('.') : [];
+  if (p.length !== 5 || p[0] !== 'f2' || (p[3] !== 'live' && p[3] !== 'offline')) return null;
+  const at = Number(p[1]);
+  return { source: p[3], live: p[3] === 'live', at: Number.isInteger(at) && at > 0 ? at : null };
+}
+
 export const BOOT = { desktop_edges: 40, black_mean: 10 };
 export const PROMPT_SEEN_LUMA = 160;
 export const PROMPT_RECALL = 0.9;

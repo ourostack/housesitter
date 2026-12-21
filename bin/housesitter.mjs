@@ -11,6 +11,7 @@ import { adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
 import { glimpse as paintGlimpse, painter, beside } from '../src/paint.mjs';
 import { Refusal, open } from '../src/hands.mjs';
+import { frameSource } from '../src/frames.mjs';
 import { connect, summarise } from '../src/kvmd.mjs';
 import * as Peer from '../src/peer.mjs';
 import * as PeerSign from '../src/peer-sign.mjs';
@@ -98,6 +99,8 @@ function showLook(l) {
   const right = ['', `${p.label('IT SEES  ')}${sees}`, ...may.map((m, i) => `${i ? '         ' : p.label('MAY TYPE ')}${seen ? p.fg([158, 206, 106], m) : m}`), ''];
   if (l.prompt && !l.prompt.taught) right.push(p.dim('teach it: housesitter learn-prompt <mac> --i-see-the-field [--filevault at FileVault]'));
   right.push(p.dim(l.from === 'kvm' ? `from the KVM${l.mode ? `, HDMI ${l.mode.join('×')}` : ''}` : `from ${l.from}`));
+  const lsrc = frameSource(l.frame);
+  if (lsrc && !lsrc.live) right.push(p.fg([247, 118, 142], '⚠ taken without live video — may be stale, not the screen now'));
   right.push(p.dim('pressed nothing, typed nothing, changed nothing'));
   console.log(['', ...beside(paintGlimpse(p, opt.private ? null : l.glimpse, { title: 'what the KVM sees', note: opt.private ? 'picture hidden (--private)' : '' }).map((x) => `  ${x}`), right), ''].join('\n'));
   return 0;
@@ -761,7 +764,12 @@ async function main() {
     const s = await h.screenshot({ maxWidth: Number(opt['max-width']) || undefined });
     const f = opt.out || saveShot(name, s.image);
     if (opt.out) fs.writeFileSync(f, s.image);
-    if (json) emit({ file: f, width: s.width, height: s.height, real: s.real, via: s.via }); else say(`${f}  ${s.width}x${s.height} (the Mac drives ${s.real.width}x${s.real.height}) via ${s.via}`);
+    const src = frameSource(s.frame);
+    // A frame the sitter marked "offline" was taken without kvmd confirming live video, so it may be a stale buffered
+    // frame or a placeholder, not the Mac's screen now. Never present it as a live picture.
+    const offline = src ? !src.live : false;
+    if (json) emit({ file: f, width: s.width, height: s.height, real: s.real, via: s.via, frame: s.frame || null, live: src ? src.live : null });
+    else say(`${f}  ${s.width}x${s.height} (the Mac drives ${s.real.width}x${s.real.height}) via ${s.via}${offline ? '\n  ⚠ taken WITHOUT live video — this may be a stale or placeholder frame, not the Mac\'s screen now' : ''}`);
     return 0;
   }
   if (cmd === 'click') { const r = await h.click(Number(rest[0]), Number(rest[1]), { button: opt.right ? 'right' : 'left', double: !!opt.double }); json ? emit(r) : say(`clicked via ${r.via}`); return 0; }

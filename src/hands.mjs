@@ -118,7 +118,7 @@ export function outboxTransport(name, { send }) {
       const image = Buffer.from(b64, 'base64');
       const size = imageSize(image);
       const real = r.result?.real || size;
-      return { image, ...size, real };
+      return { image, ...size, real, frame: r.result?.frame || null };
     },
     // The sitter maps pixels itself: send the size these coordinates are in, so both sides agree.
     async click({ x, y, w, h, button = 'left', count = 1 }) { await ask('click', { x, y, w, h, button, double: count === 2, count }); },
@@ -153,7 +153,7 @@ export function driver(t) {
       const s = await t.screenshot({ maxWidth });
       seen = { width: s.width, height: s.height };
       real = s.real || seen;
-      return { image: s.image, mime: s.image[0] === 0x89 ? 'image/png' : 'image/jpeg', width: s.width, height: s.height, real, via: t.via };
+      return { image: s.image, mime: s.image[0] === 0x89 ? 'image/png' : 'image/jpeg', width: s.width, height: s.height, real, via: t.via, frame: s.frame || null };
     },
     async click(x, y, { button = 'left', double = false, count = double ? 2 : 1 } = {}) {
       if (!['left', 'right', 'middle'].includes(button)) throw new Refusal('input-invalid', `button must be left, right or middle (got ${button})`, { path: '$.button' });
@@ -234,7 +234,7 @@ registerTransport('direct', async (mac, deps) => {
         const b64 = r.ok && Object.values(r.files || {})[0];
         if (!b64) throw e;
         const image = Buffer.from(typeof b64 === 'string' ? b64 : b64.content, 'base64');
-        return { image, ...imageSize(image), real: r.result?.real };
+        return { image, ...imageSize(image), real: r.result?.real, frame: r.result?.frame || null };
       }
     };
   }

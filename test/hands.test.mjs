@@ -5,6 +5,7 @@ import { driver, directTransport, outboxTransport, outboxWaitMs, open, Refusal, 
 import { makeClient } from '../src/kvmd.mjs';
 import { fakeWorld, fakeJpeg } from '../src/fake.mjs';
 import { absPoint, keyNames, looksSecret } from '../src/keys.mjs';
+import { frameSource } from '../src/frames.mjs';
 
 // The Mac's own resizing (sips), played by drawing the fake picture at the asked width.
 const fakeShrink = (img, maxWidth) => { const s = { width: img.readUInt16BE(img.indexOf(Buffer.from([0xff, 0xc0])) + 7) }; return maxWidth && s.width > maxWidth ? fakeJpeg(maxWidth, Math.round((maxWidth * img.readUInt16BE(img.indexOf(Buffer.from([0xff, 0xc0])) + 5)) / s.width)) : img; };
@@ -90,6 +91,23 @@ test('outbox transport: the sitter maps pixels; refusals keep their codes', asyn
   assert.deepEqual(sent[1], { op: 'click', args: { x: 960, y: 540, w: 1920, h: 1080, button: 'left', double: false, count: 1 } });
   await assert.rejects(mac.type('x'), (e) => e.code === 'input-invalid');
   await assert.rejects(mac.move(1, 1), (e) => e.code === 'action-unavailable');
+});
+
+test('a screenshot carries the frame id through, so a caller can tell a live picture from an offline one', async () => {
+  const shot = (frame) => async (op) => (op === 'screenshot'
+    ? { ok: true, result: { real: { width: 1920, height: 1080 }, frame }, files: { 'studio.screen.jpg.b64': { content: fakeJpeg(960, 540).toString('base64') } } }
+    : { ok: true, result: 'done' });
+  const live = await driver(outboxTransport('studio', { send: shot('f2.123.cells.live.deadbeef1234') })).screenshot({ maxWidth: 960 });
+  assert.equal(live.frame, 'f2.123.cells.live.deadbeef1234');
+  const off = await driver(outboxTransport('studio', { send: shot('f2.123.cells.offline.deadbeef1234') })).screenshot({ maxWidth: 960 });
+  assert.equal(off.frame, 'f2.123.cells.offline.deadbeef1234');
+});
+
+test('frameSource reads a frame id\'s source and time without trusting its signature', () => {
+  assert.deepEqual(frameSource('f2.1734000000000.AQID.live.abc123def456'), { source: 'live', live: true, at: 1734000000000 });
+  assert.deepEqual(frameSource('f2.1734000000000.AQID.offline.abc123def456'), { source: 'offline', live: false, at: 1734000000000 });
+  for (const bad of [null, undefined, '', 'nope', 'f2.1.cells.sideways.tag', 'f3.1.cells.live.tag', 'f2.1.cells.live', 'f2.1.cells.live.tag.extra'])
+    assert.equal(frameSource(bad), null, `${bad} is not a frame id`);
 });
 
 test('open(): direct first, the outbox when the KVM does not answer, and a pinned certificate', async () => {
