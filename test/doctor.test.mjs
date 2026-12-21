@@ -175,7 +175,7 @@ test('doctor: who can reach the KVM, read back, or loudly not (#27)', () => {
   assert.doesNotMatch(at(undefined), /reached by|NOT filtering/, 'an older sitter says nothing, rather than guess');
 });
 
-test('doctor: whether this Mac can administer the KVM, and a warning when its admin password has only one home', () => {
+test('doctor: whether this Mac can administer the KVM, and a hard fail when its admin password has only one home', () => {
   const facts = (over = {}) => adminFacts({ name: 'mini', mac: {}, shell: true, has: () => true, exists: () => true, here: 'aris-mac-mini', keyPath: '/k', ...over });
   assert.deepEqual(facts(), { here: 'aris-mac-mini', password: true, passwordRef: 'keychain:housesitter/mini-kvm-admin', rootKey: true, keyPath: '/k' });
   assert.equal(facts({ shell: false }).rootKey, false, 'a key that did not get in, or a watch-only key that answers status but runs no shell');
@@ -184,11 +184,13 @@ test('doctor: whether this Mac can administer the KVM, and a warning when its ad
   const one = run({ controllers: ['aris-mac-mini'] }, facts());
   assert.match(one.out, /KVM ADMIN/);
   assert.match(one.out, /this Mac \(aris-mac-mini\) holds the KVM's admin password \(keychain:housesitter\/mini-kvm-admin\)/);
-  assert.match(one.out, /the KVM's admin password lives in only one place; if that Mac is wiped, nobody can update the KVM/);
+  assert.match(one.out, /the KVM's admin password and root key live on only one Mac; when it is down or wiped, nobody can administer the KVM/);
+  assert.equal(one.m.adminBlocked, true, 'one home is a hard fail, not a warning');
   assert.doesNotMatch(one.out, /NOT able to administer/);
   assert.match(run({}, facts()).out, /no "controllers" listed in the config/);
+  assert.equal(run({}, facts()).m.adminBlocked, true, 'no controllers listed is a hard fail');
   const two = run({ controllers: ['aris-mac-mini', 'laptop'] }, facts());
-  assert.doesNotMatch(two.out, /only one place/);
+  assert.notEqual(two.m.adminBlocked, true, 'two homes clears the fail');
   assert.match(two.out, /controllers: aris-mac-mini, laptop/);
   const wiped = run({ controllers: ['aris-mac-mini', 'laptop'] }, facts({ has: () => false, exists: () => false, here: 'laptop' }));
   assert.match(wiped.out, /this Mac \(laptop\) does NOT hold the KVM's admin password/);
