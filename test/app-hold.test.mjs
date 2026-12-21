@@ -144,6 +144,26 @@ test('openApp: showing the window of a running app is not an opening: no gate, n
   assert.equal((await openVerdict(w.deps)).opens, 0);
 });
 
+test('openApp stages overdue timers before a cold start and keeps a failed admission pending', async (t) => {
+  const w = mac(t);
+  let stages = 0;
+  w.deps.stageCatchUp = () => {
+    assert.equal(w.opened.length, 0);
+    if (++stages === 1) throw new Error('schedule state unavailable');
+  };
+  const held = await openApp(w.deps, DEFAULT_APP, { by: 'login' });
+  assert.equal(held.refused, 'automation-catch-up');
+  assert.match(held.stderr, /schedule state unavailable/);
+  assert.ok(w.deps.openWanted.get());
+  assert.equal(w.opened.length, 0);
+  assert.equal((await openVerdict(w.deps)).opens, 0);
+  assert.equal((await openApp(w.deps, DEFAULT_APP, { by: 'heartbeat' })).code, 0);
+  assert.equal(w.deps.openWanted.get(), false);
+  w.up = true;
+  await openApp(w.deps, DEFAULT_APP, {});
+  assert.equal(stages, 2);
+});
+
 test('every open goes through the gate: deps.open is called in openApp and nowhere else', () => {
   const src = new URL('../src/', import.meta.url);
   const calls = ['copilot-app.mjs', 'heartbeat.mjs', 'os-update.mjs', 'plugin-updates.mjs', 'app-bloat.mjs', 'steer.mjs', 'laptop-arrival.mjs'].flatMap((f) => fs.readFileSync(new URL(f, src), 'utf8').match(/deps\.open\(/g) || []);
