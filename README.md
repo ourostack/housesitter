@@ -83,6 +83,14 @@ One screen: a glimpse of what the KVM sees (40 by 22 pixels of its own picture, 
 
 **Two homes for the KVM's keys.** Doctor says whether this Mac holds the KVM's admin password (the Keychain item `housesitter` / `<mac>-kvm-admin`) and a root SSH key that gets in, and says plainly when this Mac is NOT able to administer the KVM. List the Macs that must each hold both as `"controllers": ["aris-mac-mini", "laptop"]` in the Mac's entry in the config; with fewer than two, doctor warns that the admin password lives in only one place, and that if that Mac is wiped, nobody can update the KVM. That is what happened on 19 November: both lived only on the laptop, and wiping it locked everyone out of the KVM.
 
+**When the controller Mac is down.** Housesitter must work with every Mac down ([#1343](https://github.com/ourostack/housesitter/issues/1343)); until each controller holds the keys, any Mac signed in to `gh` as the gists' owner can still reach the sitter through the GitHub outbox. Give that Mac a config entry with only the outbox (no password, no key):
+
+```json
+{ "macs": { "mini": { "outbox": { "gist": "<status gist id>", "inbox": "<inbox gist id>" } } } }
+```
+
+Then `housesitter status mini` reads what the sitter last saw, and `housesitter screenshot mini` asks for a fresh picture. Through the outbox the sitter also takes `look` (it wakes the screen with a lone Shift and reads it again) and mouse `scroll` on any screen. Keys, clicks and typing go only to a desktop, `unlock` only at a taught FileVault prompt, and nothing that needs root (sealing secrets, `type_secret`, setup mode, attended tests) goes through it at all. Commands that need SSH say so on a Mac with no KVM address. On 21 December, with the mini frozen and its keys only on the mini, this was the only way in: the KVM's own HDMI receiver showed no signal, which is how we knew there was no picture to unlock.
+
 <p align="center"><img src="docs/img/look.png" alt="housesitter look --picture lock-screen.jpg: a pixel glimpse of the Golden Gate lock screen with the user's avatar. It sees the lock screen it was taught, at 100 percent. May type: only when you ask, over SSH; a lock screen is your lock. From lock-screen.jpg; pressed nothing, typed nothing, changed nothing." width="100%"></p>
 
 *`housesitter look` on a real frame of our lock screen: the glimpse, and what the sitter makes of it. Live, `housesitter look <mac>` asks the KVM; it presses nothing.*
