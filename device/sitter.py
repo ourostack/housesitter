@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.16"
+VERSION = "0.3.17"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -2093,6 +2093,31 @@ def shrink_yuv420(yuv, w, h, width):
     return bytes(out), nw, nh
 
 
+SCREENS_KEPT = 20
+
+
+def keep_screen(why, now=None, run=subprocess.run):
+    """Save the frame just looked at, whole, next to the log (root only, the newest few): what was on the screen when
+    the sitter refused to type is otherwise gone. Returns the path, or None; never raises, because the refusal stands."""
+    try:
+        yuv, w, h = LAST_FRAME
+        jpg = run(["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h),
+                   "-i", "-", "-frames:v", "1", "-c:v", "mjpeg", "-strict", "-1", "-q:v", "2", "-f", "image2pipe", "-"],
+                  input=yuv, capture_output=True, timeout=20).stdout
+        if not is_jpeg(jpg):
+            return None
+        d = os.path.join(HOME, "screens")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        path = os.path.join(d, "%d-%s.jpg" % (now if now is not None else int(time.time() * 1000), why))
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(jpg)
+        for old in sorted((n for n in os.listdir(d) if n.endswith(".jpg")), key=lambda n: int(n.split("-")[0]))[:-SCREENS_KEPT]:
+            os.unlink(os.path.join(d, old))
+        return path
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def frame_jpeg(kvmd, run=subprocess.run, width=None):
     if width:
         got = frame_raw(kvmd, run=run)
@@ -2311,8 +2336,9 @@ def prompt_seen(f, refs=None):
     taught = len(refs)
     if not f or not f.get("_lum") or classify_frame(f) != "prompt_like":
         return False, 0.0, len(refs), None
-    if any(r.get("kind") == "lock" and r.get("v") == 2 for r in refs):
-        refs = [r for r in refs if (r.get("kind") or "lock") != "lock" or r.get("v") == 2]
+    # A contrast lesson replaces the bright-pixel lessons of its own kind.
+    newer = {r.get("kind") or "lock" for r in refs if r.get("v") == 2}
+    refs = [r for r in refs if (r.get("kind") or "lock") not in newer or r.get("v") == 2]
     scored = sorted(((lesson_match(r, f), r.get("kind") or "lock") for r in refs), key=lambda m: -m[0])
     best, kind = scored[0] if scored else (0.0, None)
     return best >= PROMPT_RECALL, round(best, 3), taught, (kind if best >= PROMPT_RECALL else None)
@@ -2347,8 +2373,8 @@ def learn_prompt(frames, why, now=None, kind="lock", click=None, regions=None):
     users, with `click` the account's tile as [fx, fy] fractions of the screen (a grid lesson only ever clicks).
     The CLI requires `regions` for new lock lessons. No regions preserves the legacy library contract."""
     frames = frames if isinstance(frames, list) else [frames]
-    if regions is not None and kind != "lock":
-        raise ValueError("widget regions are only for a lock lesson, not FileVault or the list of users")
+    if regions is not None and kind not in PASSWORD_KINDS:
+        raise ValueError("widget regions are for a password prompt, not the list of users")
     if kind not in LESSON:
         raise ValueError("kind is boot, lock or grid")
     if kind == "grid" and not (isinstance(click, (list, tuple)) and len(click) == 2 and all(0 < float(c) < 1 for c in click)):
@@ -2498,6 +2524,37 @@ def kvm_uptime_s(read=lambda: open("/proc/uptime").read()):
         return None
 
 
+QUIET_MIN = 10
+
+
+def quiet_restart(bw, now, watcher_at, desktop):
+    """Pure: a restart this sitter saw QUIET_MIN ago after which the Mac is not back at work: its own watch (a job of the
+    logged-in user) has not reported since, or, on a Mac with no watch, no desktop has shown. True once a restart."""
+    r = bw.get("restart_at")
+    if not r or now - r < QUIET_MIN * 60000:
+        return False
+    bw["restart_at"] = None
+    return watcher_at < r if watcher_at else not desktop
+
+
+def tell_quiet(cfg, kvmd, log, now, run=subprocess.run):
+    """Say what is on the screen of a Mac that restarted and did not come back, and keep the picture. Types nothing."""
+    try:
+        raw = frame_raw(kvmd, run=run)
+        what = classify_frame(frame_features(*raw)) if raw else "none"
+    except Exception:  # noqa: BLE001
+        raw, what = None, "none"
+    shown = {"desktop": "a desktop", "black": "a dark screen", "prompt_like": "a password or start-up screen"}.get(what, "nothing it can read")
+    path = keep_screen("quiet", now, run) if raw else None
+    name = cfg.get("name", "your Mac")
+    try:
+        sent = notify(cfg, "%s restarted and is not back at work" % name, "%s restarted %d min ago and nothing it runs after login has reported since. Its screen shows %s. %s Look: housesitter look %s" % (
+            name, QUIET_MIN, shown, "The picture is on the KVM: %s." % path if path else "No picture was saved.", name))
+    except Exception as e:  # noqa: BLE001
+        sent = "failed: %s" % str(e)[:120]
+    log("boot-watch: quiet %d min after a restart; the screen shows %s, saved: %s (%s)" % (QUIET_MIN, shown, path or "no", sent))
+
+
 def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     """One boot-watch tick: look, decide, act. The main loop calls it every couple of seconds."""
     now = now if now is not None else int(time.time() * 1000)
@@ -2526,6 +2583,10 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     if note and note != bw.get("last_note"):
         log("boot-watch: %s" % note)
         b2["last_note"] = note
+    if b2.get("boot_at") == now:
+        b2["restart_at"] = now
+    if quiet_restart(b2, now, (st.get("watcher") or {}).get("at"), act == "desktop" or (st.get("desktop_at") or 0) > (b2.get("restart_at") or now)):
+        tell_quiet(cfg, kvmd, log, now, run)
     st["boot"] = b2
     if act == "desktop":
         st["desktop_at"] = now
@@ -2557,7 +2618,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         except Exception as e:  # noqa: BLE001
             sent = "failed: %s" % str(e)[:120]
         b2["told_at"] = now
-        log("boot-watch: told you it is waiting (%s)" % sent)
+        log("boot-watch: told you it is waiting (%s); the screen: %s" % (sent, keep_screen("refused", now, run) or "not saved"))
     st["boot"] = b2
     save_state(st, ("boot", "desktop_at"))
     return {"obs": {k: v for k, v in obs.items() if k != "frame"}, "frame": {k: v for k, v in (obs.get("frame") or {}).items() if k != "thumb" and not k.startswith("_")},
@@ -3732,8 +3793,13 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
         if test and via != "ssh":
             return {"ok": False, "code": "action-unavailable", "result": "attended tests are an operator's, over SSH only"}
         res = unlock_steps(cfg, kvmd, st, now, "asked for", ("attended-test" if test else "request") if via == "ssh" else "outbox", log)
-        ok = "desktop is back" in res or res.startswith("already") or (res.startswith("typed") and "no desktop" not in res)
-        return {"ok": ok, "code": None if ok else "action-failed", "result": res}
+        # Done means it typed. "Already at the desktop" is one look, and a Mac on its way in can pass for a desktop
+        # (2026-12-21: it read as done while a person was still logging in).
+        ok = "desktop is back" in res or (res.startswith("typed") and "no desktop" not in res)
+        if res.startswith("refused: no password prompt"):
+            path = keep_screen("refused", now)
+            res += "; the screen was saved on the KVM: %s" % path if path else ""
+        return {"ok": ok, "code": None if ok else "action-unavailable" if res.startswith("already") else "action-failed", "result": res}
     if op == "want_desktop":
         # The agent-facing "unlock so I can drive the UI": a standing request for some minutes (a lock screen that
         # comes back meanwhile is unlocked too), and one try now. Only where the config allows lock screens at all.
