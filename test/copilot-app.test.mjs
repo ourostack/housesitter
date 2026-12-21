@@ -91,6 +91,7 @@ async function world({ sessions, appOpts = {}, quit = 'menu', person = 0, stubbo
     // Ample free memory by default, so resume tests don't depend on the host's real memory (the blanket-resume
     // admission gate is exercised on its own in test/resume-admission.test.mjs).
     freeMB: async () => 1_000_000,
+    memory: async () => ({ availableMB: 1_000_000, pressure: 1 }),
     hackamore: ['hackamore'],
     windowOpen: async () => true,
     appDir: () => BUNDLE,
@@ -160,7 +161,7 @@ test('restart: a hold set while sessions settle stops the quit; a slow app is no
 test('restart: memory below the floor after the quit leaves the app down, and says so', { skip }, async (t) => {
   const w = await world({ sessions: sessions() });
   t.after(w.done);
-  w.deps.freeMB = async () => 5000;
+  w.deps.memory = async () => ({ availableMB: 5000, pressure: 1 });
   const r = await restart(w.opts, w.deps);
   assert.equal(w.opens, 0);
   assert.equal(r.not_relaunched.reason, 'low-memory');
