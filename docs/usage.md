@@ -15,6 +15,12 @@ housesitter secret <mac> <mac-password|kvm-admin|outbox-token|ntfy-token|apple-a
                                          copy), where the sitter types it when an agent asks (type_secret). apple-account
                                          without --kvm stays on this Mac and lets hackamore type it into Setup Assistant's
                                          iCloud password pane and nowhere else
+housesitter controller add <mac> <host> [--dry-run] [--json]
+                                         run on a Mac that administers <mac>'s KVM: over `ssh <host>`, <host> gets the
+                                         admin password (on stdin, into its Keychain), the pinned KVM host key, the config
+                                         entry's missing parts and its own root key (only its public half reaches the KVM);
+                                         then it checks root SSH from <host> and lists both Macs under "controllers".
+                                         --dry-run reaches <host> and says what would change, sending no password
 housesitter apple-account <mac> [--now | --watch | --expect-reboot --why "<the 12:00 update reboot>" | --install-agent | --uninstall-agent [--dry-run] | --status]
                                          the Apple Account password prompt after an update reboot: within 30 min of a boot
                                          Housesitter coordinated (--expect-reboot marks one before it), or with --now, it is

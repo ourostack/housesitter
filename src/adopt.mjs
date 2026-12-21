@@ -45,6 +45,10 @@ const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/
 
 export const defaultRefs = (name) => ({ admin: `keychain:housesitter/${name}-kvm-admin`, mac: `keychain:housesitter/${name}-mac-password`, outbox: `keychain:housesitter/${name}-outbox-token`, ntfy: `keychain:housesitter/${name}-ntfy-token` });
 
+// Root's authorized_keys on the KVM gains a public key (sent on stdin) unless it has it. Adopt's own key, or another
+// controller Mac's (controller add).
+export const authorizeKey = (pub) => `mkdir -p /root/.ssh && chmod 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && (grep -qF "${pub.split(' ')[1]}" /root/.ssh/authorized_keys || cat >> /root/.ssh/authorized_keys)`;
+
 export const ONE_ADDRESS = /^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/;
 
 // What the sitter's config carries of notify: never the client's keychain reference.
@@ -210,7 +214,7 @@ export function steps() {
         if (x.dryRun) return { ok: true, stop: true, detail: 'would add our SSH key, uncomment the /api blocks in /etc/kvmd/nginx-kvmd.conf and restart nginx' };
         if (!x.sshReady) {
           const pub = x.deps.sshPublicKey(x.name);
-          const key = await x.deps.sshPassword(x, `mkdir -p /root/.ssh && chmod 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && (grep -qF "${pub.split(' ')[1]}" /root/.ssh/authorized_keys || cat >> /root/.ssh/authorized_keys)`, `${pub}\n`);
+          const key = await x.deps.sshPassword(x, authorizeKey(pub), `${pub}\n`);
           if (key.status !== 0) return { ok: false, stop: true, detail: `could not add our SSH key: ${String(key.stderr).slice(0, 160)}` };
           x.sshReady = true;
         }
@@ -538,9 +542,10 @@ export function steps() {
   ];
 }
 
-export async function adopt(x) {
+// Runs steps in order, says each, and stops at the first that says stop. Controller add runs its own steps here too.
+export async function adopt(x, list = steps()) {
   const results = [];
-  for (const s of steps()) {
+  for (const s of list) {
     let r;
     try { r = await s.run(x); } catch (e) { r = { ok: false, stop: true, detail: e.message }; }
     if (s.id === 'discover' && r.ok) x.deps.bind?.(x);

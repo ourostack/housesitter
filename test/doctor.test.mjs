@@ -187,6 +187,9 @@ test('doctor: whether this Mac can administer the KVM, and a hard fail when its 
   assert.match(one.out, /the KVM's admin password and root key live on only one Mac; when it is down or wiped, nobody can administer the KVM/);
   assert.equal(one.m.adminBlocked, true, 'one home is a hard fail, not a warning');
   assert.doesNotMatch(one.out, /NOT able to administer/);
+  assert.ok(one.m.todo.some((t) => t.cmd === 'housesitter controller add mini <another Mac>'), 'one command from here, no hand copy');
+  const lone = run({ controllers: ['aris-mac-mini'] }, facts({ has: () => false, exists: () => false, here: 'laptop' }));
+  assert.deepEqual(lone.m.todo.filter((t) => /controller add/.test(t.cmd)).map((t) => t.cmd), ['housesitter controller add mini laptop'], 'one command, said once');
   assert.match(run({}, facts()).out, /no "controllers" listed in the config/);
   assert.equal(run({}, facts()).m.adminBlocked, true, 'no controllers listed is a hard fail');
   const two = run({ controllers: ['aris-mac-mini', 'laptop'] }, facts());
@@ -196,7 +199,7 @@ test('doctor: whether this Mac can administer the KVM, and a hard fail when its 
   assert.match(wiped.out, /this Mac \(laptop\) does NOT hold the KVM's admin password/);
   assert.match(wiped.out, /no root SSH key for the KVM on this Mac/);
   assert.match(wiped.out, /this Mac is NOT able to administer the KVM/);
-  assert.deepEqual(wiped.m.todo.slice(0, 2).map((t) => t.cmd), ['housesitter secret mini kvm-admin', 'housesitter adopt mini']);
+  assert.deepEqual(wiped.m.todo.slice(0, 2).map((t) => [t.cmd, t.why.split(':')[0]]), [['housesitter controller add mini laptop', 'on a Mac that administers the KVM (aris-mac-mini)'], ['housesitter secret mini kvm-admin && housesitter adopt mini', 'only when no Mac that administers the KVM is up']]);
   assert.doesNotMatch(plain(buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status() }, now: NOW })), /KVM ADMIN/, 'status (no admin facts) is unchanged');
 });
 
