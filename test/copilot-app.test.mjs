@@ -88,6 +88,9 @@ async function world({ sessions, appOpts = {}, quit = 'menu', person = 0, stubbo
   const real = realDeps({ copilotHome: home, home: path.join(home, 'user-home'), state: path.join(home, 'state'), config: path.join(home, 'restart-copilot.json') });
   w.deps = {
     ...real,
+    // Ample free memory by default, so resume tests don't depend on the host's real memory (the blanket-resume
+    // admission gate is exercised on its own in test/resume-admission.test.mjs).
+    freeMB: async () => 1_000_000,
     hackamore: ['hackamore'],
     windowOpen: async () => true,
     appDir: () => BUNDLE,

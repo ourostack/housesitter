@@ -247,6 +247,17 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     now: () => Date.now(),
     sleep: sleepReal,
     ps: async () => parsePs((await run('/bin/ps', ['-axo', 'pid=,ppid=,command='])).stdout),
+    // Raw free memory (MB) from vm_stat. On this Mac swap barely grows, so raw free — not memory_pressure's
+    // reclaimable "free percentage" — is what predicts the freeze. null if it cannot be read (never holds a resume back).
+    freeMB: async () => {
+      if (process.platform !== 'darwin') return null;
+      try {
+        const out = (await run('/usr/bin/vm_stat', [])).stdout;
+        const free = out.match(/Pages free:\s*(\d+)/);
+        const page = out.match(/page size of (\d+)/);
+        return free ? Math.round(Number(free[1]) * (page ? Number(page[1]) : 16384) / 1048576) : null;
+      } catch { return null; }
+    },
     startedAt: async (pid) => Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', String(pid)])).stdout.trim()),
     // The app's database, histories and socket: Shepherd's.
     sql: guard(app.sql),
@@ -765,11 +776,35 @@ export function windowFromLs(r, pid) {
 // One message to the agent when a restart cannot finish on its own; best effort.
 async function told(deps, text) { try { await deps.tell?.(text); } catch { /* the failure is in the run log too */ } }
 
+// A blanket resume — more than `blanketMax` sessions brought back at once — is what froze the mini: each Copilot
+// runtime takes a few GB and they balloon within ~90 s, and this Mac's swap barely grows, so raw free crashes
+// before macOS can react. So `restart-copilot --resume` refuses a blanket resume unless there is clearly enough
+// free memory for every lane (perLaneMB each, plus reserveMB left for the OS). A small resume (<= blanketMax) always
+// goes; a larger one goes only when the memory is there. freeMB null (it could not be read) never holds a resume
+// back — the external memory guard is the backstop. The factory resumes more than this by staggering, a few at a
+// time, which lets memory settle between batches.
+export const RESUME_ADMISSION = { blanketMax: 3, perLaneMB: 4096, reserveMB: 12288 };
+export function resumeAdmission({ targetCount, freeMB, cfg = RESUME_ADMISSION } = {}) {
+  const c = { ...RESUME_ADMISSION, ...(cfg || {}) };
+  const needMB = targetCount * c.perLaneMB + c.reserveMB;
+  if (targetCount <= c.blanketMax) return { allow: true, blanket: false };
+  if (freeMB == null) return { allow: true, blanket: true, unmeasured: true };
+  if (freeMB >= needMB) return { allow: true, blanket: true, needMB, freeMB };
+  return { allow: false, blanket: true, needMB, freeMB, blanketMax: c.blanketMax,
+    why: `refusing to resume ${targetCount} sessions at once: ${freeMB} MB free, about ${needMB} MB needed for ${targetCount} lanes (${c.perLaneMB} MB each plus ${c.reserveMB} MB reserve). A mass resume at low headroom froze the mini. Resume at most ${c.blanketMax} at a time (--skip the rest) or free memory first.` };
+}
+
 export async function resumeAfter({ before, opts, startedAt, restartedAt, t, lanes = new Map(), includeHeld = false }, deps, log = () => {}) {
   await deps.sleep(t.grace);
   const skip = skipOf(opts, deps);
   const after = await snapshot(deps, undefined, skip);
   const targets = pickTargets({ before, after, also: (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => after.find((s) => s.id.startsWith(id))?.id || id) });
+  // Refuse a blanket resume that memory cannot hold (the mini's freeze), before any resume is sent.
+  const admit = resumeAdmission({ targetCount: targets.length, freeMB: deps.freeMB ? await deps.freeMB() : null, cfg: deps.resumeAdmissionCfg });
+  if (!admit.allow) {
+    log(`blanket resume refused {${admit.why}}`);
+    return targets.map(({ id, title, why }) => ({ id, title, why, outcome: `NOT RESUMED (blanket resume refused: ${admit.freeMB} MB free, needed about ${admit.needMB} MB for ${targets.length} lanes; resume at most ${admit.blanketMax} at a time)` }));
+  }
   // Shepherd sends each resume, automatically hands off over-cap histories when enabled (or holds them otherwise), checks each turn and writes the record its health watch follows.
   const useHandoff = Boolean(deps.handoff) && (deps.autoHandoff ? deps.autoHandoff() : true);
   const handoff = useHandoff ? (tg) => deps.handoff(tg, opts.why) : null;
