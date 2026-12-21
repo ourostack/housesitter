@@ -35,6 +35,7 @@ import * as Reins from '../src/reins-restart.mjs';
 import * as Bloat from '../src/app-bloat.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
+import * as Agents from '../src/agent-health.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
@@ -323,10 +324,14 @@ async function restartCopilot() {
     const rec = Rec.readRecovery(stateDir);
     const load = Load.readLoad(stateDir);
     const gd = Copilot.realDeps({ state: stateDir });
-    const gate = { pid: (gd.appDir(app) && (await Copilot.appGeneration({ app }, gd)).main?.pid) || null, keep_open: loadConfig().keep_app_open === true, ...await Copilot.openVerdict(gd, app) };
-    if (json) emit({ ...s, gate, recovery: rec, load_shed: load }); else say(`${Copilot.renderState(s)}\n${Copilot.renderGate(gate)}\n${Rec.renderRecovery(rec)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
+    const live = await Copilot.appLiveness(gd, app);
+    const agents = await Agents.checkAgents();
+    const gate = { ...live, keep_open: loadConfig().keep_app_open === true, ...await Copilot.openVerdict(gd, app) };
+    if (json) emit({ ...s, gate, agents, recovery: rec, load_shed: load }); else say(`${Copilot.renderGate(gate)}\n${Agents.renderAgents(agents)}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
+  // The heartbeat and the OS-update job both ask, so each is checked by the other.
+  const agentsPass = async () => { if (!opts.dry_run && app === Copilot.DEFAULT_APP) await Agents.pass({ state: stateDir, tell: Rec.realTell({ state: stateDir }) }); };
   if (opt.cancel) {
     const busy = Copilot.runInProgress(stateDir);
     if (!busy) { if (json) emit({ ok: true, cancelled: false, why: 'no restart is running' }); else say('no restart is running; nothing to call off'); return 0; }
@@ -410,12 +415,14 @@ async function restartCopilot() {
     od.status = (o) => { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(path.join(stateDir, 'status.json'), JSON.stringify(o)); };
     const w = (opt.window || '').match(/^(\d+)-(\d+)$/);
     const r = await OsUp.pass({ ...opts, force: !!opt.now, os: w ? { windowStart: Number(w[1]), windowEnd: Number(w[2]) } : {} }, od, (l) => { if (!json) console.log(l); });
+    await agentsPass();
     if (json) emit({ decision: r.decision, update: r.update || null, ok: r.report ? r.report.ok : null }); else if (!opt.quiet) say(OsUp.renderPass(r));
     return r.report && !r.report.ok ? 1 : 0;
   }
   if (opt.heartbeat) {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
+    await agentsPass();
     if (json) emit({ action: r.action, socket: r.socket, window: r.window, failures: r.failures, evidence: r.evidence || null }); else if (!opt.quiet) say(Beat.renderPass(r));
     return r.ok === false ? 1 : 0;
   }

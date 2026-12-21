@@ -1,0 +1,55 @@
+// Do Housesitter's own launchd jobs run? Judged from launchd's record alone, with a fake launchctl and a temp home.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { checkAgents, EVERY_MS, judgeAgent, parseAgent, pass, renderAgents } from '../src/agent-health.mjs';
+import { agentPlist } from '../src/recovery.mjs';
+
+const print = ({ state = 'not running', runs = 3, exit = '0', pid = null }) => `gui/501/x = {\n\tstate = ${state}\n\truns = ${runs}\n${pid ? `\tpid = ${pid}\n` : ''}${exit == null ? '\tlast terminating signal = Killed: 9\n' : `\tlast exit code = ${exit}\n`}\tspawn = {\n\t\tstate = running\n\t}\n}`;
+const judge = (p, more = {}) => judgeAgent({ label: 'x', a: parseAgent(print(p)), ...more });
+
+test('launchd\'s own record decides: loaded, started and exited 0, or running when it should always run', () => {
+  assert.equal(judge({}).state, 'ok');
+  assert.equal(judge({ state: 'running', pid: 9, exit: '(never exited)' }, { keepAlive: true }).why, 'running (pid 9)');
+  assert.equal(judge({ exit: '1' }).why, 'its last run exited 1');
+  assert.equal(judge({ exit: null }).why, 'its last run was stopped by a signal');
+  assert.equal(judge({ runs: 0, exit: '(never exited)' }).why, 'loaded, but it did not start');
+  assert.equal(judge({}, { keepAlive: true }).state, 'failing');
+  assert.equal(judgeAgent({ label: 'x', a: { loaded: false } }).why, 'not loaded');
+  assert.equal(judgeAgent({ label: 'x', held: true, a: { loaded: false } }).state, 'off');
+});
+
+test('the jobs checked are the ones installed on this Mac, and one switched off on purpose is shown, not failed', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, 'Library', 'LaunchAgents');
+  fs.mkdirSync(dir, { recursive: true });
+  const put = (n, more) => fs.writeFileSync(path.join(dir, `${n}.plist`), agentPlist({ label: n, program: ['x'], log: '/dev/null', ...more }));
+  put('bot.ouro.housesitter.heartbeat'); put('bot.ouro.housesitter.keep-awake', { keepAlive: true }); put('bot.ouro.housesitter.copilot-resume'); put('bot.ouro.housesitter.load-shed'); put('com.example.other');
+  const launchctl = async ([verb, target]) => {
+    if (verb === 'print-disabled') return { code: 0, stdout: '\t"bot.ouro.housesitter.copilot-resume" => disabled\n\t"bot.ouro.housesitter.heartbeat" => enabled\n' };
+    return target.endsWith('heartbeat') ? { code: 0, stdout: print({}) } : { code: 113, stdout: '' };
+  };
+  const agents = await checkAgents({ home, uid: 501, launchctl, held: ['bot.ouro.housesitter.load-shed'] });
+  assert.deepEqual(agents.map((a) => [a.label.split('.').at(-1), a.state]), [['copilot-resume', 'off'], ['heartbeat', 'ok'], ['keep-awake', 'failing'], ['load-shed', 'off']]);
+  assert.match(renderAgents(agents), /1 of 4 running, 1 FAILING; off on purpose: copilot-resume, load-shed\n  ✗ keep-awake: not loaded/);
+});
+
+test('a failure is told once, on the second check that finds it, and again when every job runs', async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const told = [];
+  let bad = true, up = false, now = Date.parse('2026-12-21T12:00:00Z');
+  const step = () => { now += EVERY_MS; return pass({ state, now, check: async () => [bad ? { label: 'a', state: 'failing', why: 'not loaded' } : { label: 'a', state: 'ok', why: 'x' }], tell: async (m) => { told.push(m); return { ok: up }; } }); };
+  await step(); assert.equal(told.length, 0);
+  await step(); assert.equal(told.length, 1);
+  up = true;
+  await step(); assert.equal(told.length, 2, 'a message that did not arrive is tried again');
+  await step(); assert.equal(told.length, 2);
+  assert.equal(await pass({ state, now: now + 30000, tell: null, check: null }), null, 'not due yet');
+  bad = false;
+  await step(); assert.match(told[2], /runs again/);
+  await step(); assert.equal(told.length, 3);
+});

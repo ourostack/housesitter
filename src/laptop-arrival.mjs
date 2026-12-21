@@ -82,7 +82,7 @@ echo "boot=$(sysctl -n kern.boottime | sed -n 's/^{ sec = \\([0-9]*\\),.*/\\1/p'
 echo "now=$(date +%s)"
 echo "user=$(id -un)"
 echo "app=$(defaults read "${APP}/Contents/Info" CFBundleShortVersionString 2>/dev/null)"
-echo "app_pid=$(pgrep -f "${APP}/Contents/MacOS/" | head -1)"
+echo "app_pid=$(ps -axo pid=,comm= | awk -v p="${APP}/Contents/MacOS/" '{ pid = $1; sub(/^ *[0-9]+ +/, "") } index($0, p) == 1 { print pid; exit }')"
 echo "node=$(node -v 2>/dev/null)"
 echo "hs=$(git -C ${HS} rev-parse --short HEAD 2>/dev/null)"
 echo "jobs=$(launchctl list 2>/dev/null | awk 'NR>1{print $3}' | paste -sd, -)"
