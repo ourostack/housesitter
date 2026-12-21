@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as shepherdDeps, lastReply, pickTargets, resume, resumeText, retireConfig, retireFile, sendTo, snapshot, stageCatchUp, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
+import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as shepherdDeps, lastReply, pickTargets, readViaWatch, resume, resumeText, retireConfig, retireFile, sendTo, snapshot, stageCatchUp, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
 import { Refusal } from './hands.mjs';
 import { which } from './peer-watch.mjs';
 import { parseFootprints, recordRestart } from './app-bloat.mjs';
@@ -269,7 +269,11 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     sql: guard(app.sql),
     capacity: app.capacity,
     admissionDir: app.admissionDir,
-    stageCatchUp: () => stageCatchUp(app),
+    stageCatchUp: async () => {
+      if (!app.capacity) return;
+      const watch = await readViaWatch(copilotHome, 'catch-up-ready', {}, { waitMs: 3000 });
+      return stageCatchUp(app, { ready: watch?.ready === true, resume: watch?.resume === true });
+    },
     historySize: app.historySize,
     history: app.history,
     // sendTo puts a compressed history back first, so it needs Shepherd's history path and gunzip.
