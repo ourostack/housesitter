@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { Refusal } from './hands.mjs';
 
 export const KEEP = 3;
@@ -86,9 +87,9 @@ const git = (cwd, args) => {
   return { ok: r.status === 0, out: String(r.stdout || '').trim(), err: String(r.stderr || '').trim() };
 };
 
-const defaultLaunchctl = (a) => {
+export const defaultLaunchctl = (a) => {
   const r = spawnSync('/bin/launchctl', a, { encoding: 'utf8' });
-  return { code: r.status ?? 1, stderr: String(r.stderr || '') };
+  return { code: r.status ?? 1, stdout: String(r.stdout || ''), stderr: String(r.stderr || '') };
 };
 
 // Checks the built release: every tracked .mjs parses, the bin answers --version with exit 0, and Housesitter's restart-copilot --dry-run plans without a load error.
@@ -173,7 +174,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync } = {}) {
+export async function deploy({ name, ref = null, clone = null, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000 } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -269,13 +270,14 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
   // The jobs: a plist (or a script it runs) that names a copy of this tool is pointed at the live release; a loaded job is
   // reloaded to take it, and verified loaded afterwards. A KeepAlive job on the release, or one whose script changed, is kicked.
   // Interval jobs run the new code on their next run.
-  const unloaded = [];
+  const unloaded = [], live = [];
   const target = (label) => `gui/${uid}/${label}`;
   for (const label of ownedLabels(agents, name)) {
     const file = path.join(agents, `${label}.plist`);
     const plan = planJob({ label, text: fs.readFileSync(file, 'utf8'), cur, bin: t.bin, liveBinPath });
     if (plan.action === 'left') { jobs.push({ label, action: 'left', detail: 'does not run this tool from a clone, a release or an old copy' }); continue; }
     const loaded = isLoaded(launchctl, uid, label);
+    if (loaded && !dry && (plan.runsLive || plan.scripts.length)) live.push({ label, keepAlive: plan.keepAlive });
     if (plan.rewrite) writeAtomic(file, plan.next, dry);
     for (const s of plan.scripts) writeAtomic(s.file, s.next, dry);
     const reload = plan.rewrite && loaded;
@@ -301,6 +303,16 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
     }
   }
 
+  // The proof that each loaded job runs this release: start it once, and read how that run ended from launchd's own record.
+  // A job that cannot start (MODULE_NOT_FOUND) would otherwise fail in silence until somebody looked.
+  const failing = [];
+  for (const { label, keepAlive } of live.filter((x) => !unloaded.some((u) => u.label === x.label))) {
+    const h = judgeAgent({ label, keepAlive, a: (keepAlive ? stays : runOnce)({ label, uid, launchctl, sleep, runWait }) });
+    const row = jobs.find((x) => x.label === label);
+    row.detail += `; ${h.why}`;
+    if (h.state === 'failing') { row.action = 'run-failed'; failing.push({ label, why: h.why }); }
+  }
+
   // Keep the newest KEEP releases: the history file is most recent first, and the live one is always among them.
   const hist = readJson(historyFile(name, home)) || [];
   const entry = { sha, ref: want, at: new Date().toISOString() };
@@ -315,7 +327,7 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
   if (!dry) fs.writeFileSync(historyFile(name, home), `${JSON.stringify(kept, null, 2)}\n`);
   step('prune', true, `keeping ${kept.length} release${kept.length === 1 ? '' : 's'}; ${pruned.length} older ${pruned.length === 1 ? 'folder' : 'folders'} ${dry ? 'would be' : ''} removed`);
 
-  const out = { ...base, ok: unloaded.length === 0, ...(unloaded.length ? { failed: 'reload', unloaded } : {}), previous, steps, jobs, pruned, kept: kept.map((k) => k.sha) };
+  const out = { ...base, ok: !unloaded.length && !failing.length, ...(unloaded.length ? { failed: 'reload', unloaded } : failing.length ? { failed: 'run', failing } : {}), previous, steps, jobs, pruned, kept: kept.map((k) => k.sha) };
   if (!dry) appendLog(home, { at: new Date().toISOString(), ...out });
   return dry ? { ...out, nothing_done: true, message: DRY_MESSAGE } : out;
 }
@@ -324,6 +336,28 @@ const DRY_MESSAGE = 'deploy: dry run; nothing was done. Without --dry-run this a
 
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const isLoaded = (launchctl, uid, label) => launchctl(['print', `gui/${uid}/${label}`]).code === 0;
+
+const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gui/${uid}/${label}`]); return r.code === 0 ? parseAgent(r.stdout) : { loaded: false }; };
+
+// One run of an interval job on the live release. A run already under way may be the old code, so it is waited out first. One
+// that is still busy after runWait is left alone and said so: the regular check judges it when it ends.
+function runOnce({ label, uid, launchctl, sleep, runWait }) {
+  const until = (done) => { let a = readAgent(launchctl, uid, label); for (let ms = 0; !done(a) && ms < runWait; ms += 500) { sleep(500); a = readAgent(launchctl, uid, label); } return a; };
+  const before = until((a) => !a.running);
+  if (before.running) return { ...before, busy: true };
+  launchctl(['kickstart', `gui/${uid}/${label}`]);
+  const a = until((x) => !x.loaded || (x.runs > before.runs && !x.running));
+  if (a.running) return { ...a, busy: true };
+  return a.loaded && a.runs <= before.runs ? { ...a, runs: 0 } : a;
+}
+
+// A job that always runs must still be the same process a few seconds later: one that cannot start is running for a moment too.
+function stays({ label, uid, launchctl, sleep }) {
+  const a = readAgent(launchctl, uid, label);
+  sleep(5000);
+  const b = readAgent(launchctl, uid, label);
+  return b.running && b.pid !== a.pid ? { ...b, running: false } : b;
+}
 
 // bootout, wait until launchd has let the label go (up to 10 s), then bootstrap; a bootstrap that fails is retried after a
 // pause, up to three tries. The job counts as reloaded only when launchctl print finds it.
@@ -373,6 +407,12 @@ export function renderDeploy(r) {
   if (!r.ok && r.failed === 'reload') {
     L.push(`✗ ${r.name}: the release is live, but ${r.unloaded.length} job${r.unloaded.length === 1 ? ' is' : 's are'} not loaded. Load ${r.unloaded.length === 1 ? 'it' : 'each'} with:`);
     for (const u of r.unloaded) L.push(`  ${u.command}   (${u.label})`);
+    return L.join('\n');
+  }
+  if (!r.ok && r.failed === 'run') {
+    L.push(`✗ ${r.name}: the release is live, but ${r.failing.length} job${r.failing.length === 1 ? ' does' : 's do'} not run on it:`);
+    for (const f of r.failing) L.push(`  ${f.label}: ${f.why}`);
+    L.push(`Each job's log is in ~/Library/Logs. To go back: housesitter deploy ${r.name} --ref <the older version> --allow-downgrade`);
     return L.join('\n');
   }
   if (!r.ok) {

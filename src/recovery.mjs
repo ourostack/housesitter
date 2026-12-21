@@ -177,9 +177,9 @@ export function readRecovery(dir, now = Date.now()) {
   return { beat_at: b.beat_at || null, beat_age_s: b.beat_at ? Math.round((now - Date.parse(b.beat_at)) / 1000) : null, app: b.app || null, bad: b.bad || null, incidents };
 }
 
-export function renderRecovery(r) {
+export function renderRecovery(r, { alive = null } = {}) {
   const L = [];
-  if (r.beat_at) L.push(`heartbeat: last run ${r.beat_age_s} s ago${r.beat_age_s > 180 ? ' (STALE: the job may not be running)' : ''}${r.bad ? `; the app is failing its probe since ${r.bad.since} (${r.bad.failures.join(', ')})` : '; the app answers'}`);
+  if (r.beat_at) L.push(`heartbeat: last run ${r.beat_age_s} s ago${r.beat_age_s > 180 ? ' (STALE: the job may not be running)' : ''}${r.bad ? `; the app is failing its probe since ${r.bad.since} (${r.bad.failures.join(', ')})` : alive === false ? '; the app is not running' : '; no probe is failing'}`);
   else L.push('heartbeat: not running yet (restart-copilot --install-recovery)');
   L.push('health watch: Shepherd\'s; `shepherd watch --status` shows the resumed sessions it follows');
   for (const i of r.incidents) {

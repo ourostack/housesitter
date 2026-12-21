@@ -1,0 +1,79 @@
+// Do the launchd agents Housesitter owns really run? launchd starts every one of them at login and on its schedule, so
+// its own record of the last run is the proof: loaded, started, and exited 0 (a KeepAlive job: running now). Never a file
+// one of them wrote. The heartbeat, the OS-update job and the KVM watch each ask, so each is checked by the others. All of
+// them run from one release: if that cannot load at all, the deploy says so, and after a restart the KVM's sitter does.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { loadConfig } from './config.mjs';
+import { iso, readJson, run, writeJson } from './recovery.mjs';
+
+export const EVERY_MS = 5 * 60000;
+const OURS = /^bot\.ouro\.(housesitter|shepherd)/; // the jobs housesitter deploy moves between releases
+const fileOf = (dir) => path.join(dir, 'agents.json');
+
+// `launchctl print gui/<uid>/<label>`, and `launchctl print-disabled gui/<uid>`.
+export function parseAgent(text) {
+  const s = String(text || '');
+  const num = (k) => { const m = s.match(new RegExp(`^\\t${k} = (-?\\d+)`, 'm')); return m ? Number(m[1]) : null; };
+  return { loaded: /^\tstate = /m.test(s), running: /^\tstate = running/m.test(s), pid: num('pid'), runs: num('runs') ?? 0, exit: num('last exit code') };
+}
+
+// One agent's answer: { label, state: ok | off | failing, why, runs }. Off is switched off in the config or with launchctl:
+// shown with which, and never reported. A run's exit code says whether the job ran, not what it found (see bin's exit).
+export function judgeAgent({ label, held, disabled, keepAlive, a }) {
+  const row = (state, why, more = {}) => ({ label, state, why, runs: a.runs ?? null, ...more });
+  if (held || disabled) return row('off', held ? 'config' : 'launchctl');
+  if (!a.loaded) return row('failing', 'not loaded');
+  if (a.busy) return row('ok', 'busy with a run; not checked yet');
+  if (keepAlive) return a.running ? row('ok', `running (pid ${a.pid})`) : row('failing', 'it should be running all the time, and is not');
+  if (!a.runs) return row('failing', 'loaded, but it did not start');
+  // While a run is under way, launchd still shows how the one before it ended.
+  if (a.exit) return row('failing', `its last run exited ${a.exit}`, { bad_run: true });
+  if (a.running) return row('ok', `running (pid ${a.pid})`);
+  return a.exit === 0 ? row('ok', 'its last run exited 0') : row('failing', 'its last run was stopped by a signal', { bad_run: true });
+}
+
+export async function checkAgents({ home = os.homedir(), uid = process.getuid(), launchctl = (a) => run('/bin/launchctl', a), held = loadConfig().launchd_disabled } = {}) {
+  const dir = path.join(home, 'Library', 'LaunchAgents');
+  const labels = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => OURS.test(f) && f.endsWith('.plist')).map((f) => f.slice(0, -6)).sort() : [];
+  const off = String((await launchctl(['print-disabled', `gui/${uid}`])).stdout || '');
+  const out = [];
+  for (const label of labels) {
+    const r = await launchctl(['print', `gui/${uid}/${label}`]);
+    out.push(judgeAgent({
+      label, held: Array.isArray(held) && held.includes(label), disabled: off.includes(`"${label}" => disabled`),
+      keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(fs.readFileSync(path.join(dir, `${label}.plist`), 'utf8')),
+      a: r.code === 0 ? parseAgent(r.stdout) : { loaded: false },
+    }));
+  }
+  return out;
+}
+
+// One pass, at most every EVERY_MS whoever calls. A failure is reported when the next check finds it too, and a bad run only
+// when a second run in a row went bad, so one stumble is not news. Once for each set of failures, and again when all is well.
+export async function pass({ state, now = Date.now(), tell, check = checkAgents, host = os.hostname().replace(/\.local$/, '') }) {
+  const st = readJson(fileOf(state), {});
+  if (st.checked_at && now - Date.parse(st.checked_at) < EVERY_MS - 15000) return null;
+  const was = new Map((st.agents || []).filter((a) => a.state === 'failing').map((a) => [a.label, a]));
+  const agents = (await check()).map((a) => (a.state === 'failing' ? { ...a, since: was.get(a.label)?.since || iso(now), since_runs: was.get(a.label)?.since_runs ?? a.runs } : a));
+  const bad = agents.filter((a) => a.state === 'failing');
+  const again = bad.filter((a) => was.has(a.label) && (!a.bad_run || a.runs !== a.since_runs));
+  const next = { checked_at: iso(now), agents, told: st.told || '' };
+  writeJson(fileOf(state), next); // before the message, which can take a minute: the other job must not send it too
+  const key = again.map((a) => a.label).join(',');
+  let text = null;
+  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}`).join('; ')}. See all of them: housesitter restart-copilot --status`;
+  else if (!bad.length && next.told) text = `Every Housesitter job on ${host} is healthy again.`;
+  if (text && (await tell(text)).ok) writeJson(fileOf(state), { ...next, told: bad.length ? key : '' });
+  return next;
+}
+
+export function renderAgents(agents) {
+  const by = (s) => agents.filter((a) => a.state === s);
+  const name = (a) => a.label.replace(/^bot\.ouro\.(housesitter\.)?/, '');
+  const on = agents.length - by('off').length;
+  const L = [`jobs: ${by('ok').length} of ${on} healthy${by('off').length ? `; switched off: ${by('off').map((a) => `${name(a)} (${a.why})`).join(', ')}` : ''}`];
+  for (const a of by('failing')) L.push(`  ✗ ${name(a)}: ${a.why}`);
+  return L.join('\n');
+}

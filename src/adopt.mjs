@@ -39,6 +39,9 @@ except FileNotFoundError: raise SystemExit(${MISSING})`;
 const READ_CONFIG = `python3 -c '${statFile(CONFIG)}\nprint(p.read_text())'`;
 const CHECK_MAC_CRED = `python3 -c '${statFile(MAC_CRED)}'`;
 const WRITE_CONFIG = `umask 077; cat > ${CONFIG}.new && chmod 600 ${CONFIG}.new && mv ${CONFIG}.new ${CONFIG}`;
+// What an update replaces is kept beside it, so going back needs no network: the sitter and the settings it ran with. Running
+// adopt again with the same sitter keeps the older copy.
+export const INSTALL_SITTER = `mkdir -p ${DIR} && chmod 700 ${DIR} && cd ${DIR} && cat > sitter.py.new && if [ -f sitter.py ] && ! cmp -s sitter.py sitter.py.new; then cp -p sitter.py sitter.py.previous && { [ ! -f config.json ] || cp -p config.json config.json.previous; }; fi && mv sitter.py.new sitter.py`;
 const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
 const CRON_TAG = '# housesitter-boot-heal';
 const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/S99housesitter status >/dev/null 2>&1 || HOUSESITTER_START_SOURCE=cron /etc/init.d/S99housesitter start; } ${CRON_TAG}`;
@@ -218,7 +221,7 @@ export function steps() {
           if (key.status !== 0) return { ok: false, stop: true, detail: `could not add our SSH key: ${String(key.stderr).slice(0, 160)}` };
           x.sshReady = true;
         }
-        const r = await x.deps.ssh(`mkdir -p ${DIR} && chmod 700 ${DIR} && cat > ${DIR}/sitter.py && python3 ${DIR}/sitter.py enable-api && (for s in /etc/init.d/S*nginx*; do [ -x "$s" ] && "$s" restart; done; command -v systemctl >/dev/null && systemctl restart kvmd-nginx; true)`, x.deps.readDevice('sitter.py'));
+        const r = await x.deps.ssh(`${INSTALL_SITTER} && python3 ${DIR}/sitter.py enable-api && (for s in /etc/init.d/S*nginx*; do [ -x "$s" ] && "$s" restart; done; command -v systemctl >/dev/null && systemctl restart kvmd-nginx; true)`, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `enable-api failed: ${String(r.stderr || r.stdout).slice(0, 200)}` };
         await x.deps.sleep(3000);
         const probe = await x.deps.request({ url: `https://${x.address}/api/info`, pin: x.fingerprint, timeoutMs: 5000 }).catch(() => null);
@@ -366,7 +369,7 @@ export function steps() {
           delete config.heartbeat;
         }
         if (Object.hasOwn(mac, 'outbox')) config.outbox = mac.outbox?.gist ? { gist: mac.outbox.gist, inbox: mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null;
-        let r = await x.deps.ssh(`mkdir -p ${DIR} && chmod 700 ${DIR} && cat > ${DIR}/sitter.py`, x.deps.readDevice('sitter.py'));
+        let r = await x.deps.ssh(INSTALL_SITTER, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `ssh to the KVM failed: ${String(r.stderr).slice(0, 200)}` };
         r = await x.deps.ssh(WRITE_CONFIG, JSON.stringify(config, null, 2));
         if (r.status !== 0) return { ok: false, stop: true, detail: `could not write ${CONFIG} on the KVM. Check free space and permissions, then run housesitter adopt ${x.name} again` };
@@ -491,7 +494,9 @@ export function steps() {
           eyes = `; eyes: frames decoded on the KVM (${(j.size || []).join('x')}, ${j.frame})`;
         }
         let hello = '';
-        if (x.mac.notify?.url) {
+        // Only a first adoption, or a new address, needs a person to check their phone. An update tells the agent.
+        if (previous?.notify?.url && previous.notify.url === installed.notify?.url) await x.deps.tell?.(`I updated the sitter on ${x.name}'s KVM; it is running and sees the screen as ${first.state || 'unknown'}.`);
+        else if (x.mac.notify?.url) {
           const h = await x.deps.ssh(`python3 ${DIR}/sitter.py hello`);
           hello = h.status === 0 ? '; sent you a hello, so check your phone' : `; the hello didn't arrive (${String(h.stdout || h.stderr).trim().slice(0, 120)}): check the --notify address`;
         }
@@ -575,6 +580,7 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
       readDevice: (f) => `# ${f}\n`,
       readDeviceB64: (f) => Buffer.from(`model ${f}`).toString('base64'),
       hasAdminKey: () => s.rootKeys.length > 0,
+      tell: async (t) => { (s.told ||= []).push(t); return { ok: true }; },
       sshPublicKey: () => 'ecdsa-sha2-nistp256 AAAAfake housesitter studio',
       async firstRunPerson(x, pw) {
         if (w.st.inited) return false;
@@ -599,6 +605,7 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
         if (cmd === READ_CONFIG) return readConfig();
         if (cmd === WRITE_CONFIG) { s.files[CONFIG] = input; return { status: 0, stdout: '', stderr: '' }; }
         if (cmd === CHECK_MAC_CRED) return { status: Object.hasOwn(s.secretsOnKvm, 'mac') || Object.hasOwn(s.files, MAC_CRED) ? 0 : MISSING };
+        if (cmd === INSTALL_SITTER) { s.files[`${DIR}/sitter.py`] = input; return { status: 0, stdout: '', stderr: '' }; }
         const f = cmd.match(/cat > (\S+)/);
         if (f) { s.files[f[1]] = input; return { status: 0, stdout: '', stderr: '' }; }
         if (cmd.includes('sitter.py secrets')) {

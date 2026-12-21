@@ -35,6 +35,7 @@ import * as Reins from '../src/reins-restart.mjs';
 import * as Bloat from '../src/app-bloat.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
+import * as Agents from '../src/agent-health.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
@@ -164,7 +165,7 @@ async function watchKvm(mac) {
     json ? emit({ ok: out.ok, via: out.ok ? out.state.last_via || 'ssh' : null, said: out.said, why: out.why || null }) : say(line);
     return out;
   };
-  if (opt.once) { await tick(); return 0; }
+  if (opt.once) { await tick(); await agentsPass(); return 0; }
   for (;;) { await tick(); await new Promise((r) => setTimeout(r, 60000)); }
 }
 
@@ -323,8 +324,10 @@ async function restartCopilot() {
     const rec = Rec.readRecovery(stateDir);
     const load = Load.readLoad(stateDir);
     const gd = Copilot.realDeps({ state: stateDir });
-    const gate = { pid: (gd.appDir(app) && (await Copilot.appGeneration({ app }, gd)).main?.pid) || null, keep_open: loadConfig().keep_app_open === true, ...await Copilot.openVerdict(gd, app) };
-    if (json) emit({ ...s, gate, recovery: rec, load_shed: load }); else say(`${Copilot.renderState(s)}\n${Copilot.renderGate(gate)}\n${Rec.renderRecovery(rec)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
+    const live = await Copilot.appLiveness(gd, app);
+    const agents = await Agents.checkAgents();
+    const gate = { ...live, keep_open: loadConfig().keep_app_open === true, ...await Copilot.openVerdict(gd, app) };
+    if (json) emit({ ...s, gate, agents, recovery: rec, load_shed: load }); else say(`${Copilot.renderGate(gate)}\n${Agents.renderAgents(agents)}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
   if (opt.cancel) {
@@ -410,12 +413,14 @@ async function restartCopilot() {
     od.status = (o) => { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(path.join(stateDir, 'status.json'), JSON.stringify(o)); };
     const w = (opt.window || '').match(/^(\d+)-(\d+)$/);
     const r = await OsUp.pass({ ...opts, force: !!opt.now, os: w ? { windowStart: Number(w[1]), windowEnd: Number(w[2]) } : {} }, od, (l) => { if (!json) console.log(l); });
+    await agentsPass();
     if (json) emit({ decision: r.decision, update: r.update || null, ok: r.report ? r.report.ok : null }); else if (!opt.quiet) say(OsUp.renderPass(r));
     return r.report && !r.report.ok ? 1 : 0;
   }
   if (opt.heartbeat) {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
+    await agentsPass();
     if (json) emit({ action: r.action, socket: r.socket, window: r.window, failures: r.failures, evidence: r.evidence || null }); else if (!opt.quiet) say(Beat.renderPass(r));
     return r.ok === false ? 1 : 0;
   }
@@ -630,7 +635,7 @@ async function main() {
     const x = {
       name, mac, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : mac.kvm?.endpoints?.find((e) => e.fallback)?.url?.replace(/^https:\/\//, '') || null),
       dryRun: !!opt['dry-run'], outbox: !!opt.outbox, notify: opt.notify, email: opt.email, watchedBy: opt['watched-by'], heartbeat: opt.heartbeat, location: opt.location, expectFingerprint: opt.fingerprint, macIfconfig: opt['this-mac'] ? hostIfconfig() : '', say,
-      deps: fake ? fake.deps : realDeps(name, { secrets: store, saveMac: (fn) => updateMac(name, fn) }), configFile: configPath(),
+      deps: fake ? fake.deps : { ...realDeps(name, { secrets: store, saveMac: (fn) => updateMac(name, fn) }), tell: Rec.realTell({ state: Copilot.stateDir() }) }, configFile: configPath(),
     };
     if (fake) x.mac = { name, kvm: { endpoints: [] }, user_names: ['Ada'] };
     say(`${fake ? 'REHEARSAL (a pretend KVM; nothing leaves this computer): ' : ''}adopting the KVM for ${name}${x.dryRun ? ' (dry run: nothing changes)' : ''}\n`);
@@ -676,7 +681,7 @@ async function main() {
   if (cmd === 'deploy') {
     need(name, 'housesitter deploy <housesitter|shepherd> [--ref <tag|branch|sha>] [--clone <dir>] [--allow-downgrade] [--dry-run] [--json] --why "<who asked, and what they said>"');
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
-    if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged unless the steps above say otherwise`); }
+    if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', r.failing ? `deploy ${name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}` : r.unloaded ? `deploy ${name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}` : `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`); }
     if (json) emit(r); else say(Deploy.renderDeploy(r));
     return 0;
   }
@@ -1027,7 +1032,16 @@ async function plugCmd(mac) {
 
 // process.exit drops what a pipe has not taken yet (doctor --json reached a busy reader cut at 512 bytes), so wait for stdout.
 const exit = (code) => process.stdout.write('', () => process.exit(code));
-main().then((code) => exit(code ?? 0)).catch((e) => {
+// Asked by the heartbeat, the OS-update job and the KVM watch, so each is checked by the others. It never fails the job asking.
+async function agentsPass(state = Copilot.stateDir()) {
+  if (!launchdJob) return;
+  try { await Agents.pass({ state, tell: Rec.realTell({ state }) }); } catch (e) { console.error(`housesitter: could not check the launchd jobs: ${e.message}`); }
+}
+
+// Started by launchd itself, a job's exit code says whether it ran. What it found (a frozen app, a hub that is down) it has
+// already told, and a 1 for that would look the same as a job that cannot start.
+const launchdJob = process.ppid === 1 && /^bot\.ouro\.housesitter/.test(process.env.XPC_SERVICE_NAME || '');
+main().then((code) => exit(launchdJob ? 0 : code ?? 0)).catch((e) => {
   const code = typeof e.code === 'string' && /^[a-z]+(-[a-z]+)*$/.test(e.code) ? e.code : 'action-failed';
   if (json && !emitted) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}) });
   else console.error(`housesitter: ${e.message}${e.available ? `\n  available: ${e.available.join(', ')}` : ''}`);
