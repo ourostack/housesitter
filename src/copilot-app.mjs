@@ -32,6 +32,7 @@ import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as s
 import { Refusal } from './hands.mjs';
 import { which } from './peer-watch.mjs';
 import { parseFootprints, recordRestart } from './app-bloat.mjs';
+import { parsePressure } from './admission.mjs';
 import { readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
 
 // The app's sessions (the socket, the database, the histories) and the resume (its messages, its checks, its record) are Shepherd's; these are re-exported for the callers here.
@@ -248,7 +249,7 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     sleep: sleepReal,
     ps: async () => parsePs((await run('/bin/ps', ['-axo', 'pid=,ppid=,command='])).stdout),
     // Raw free memory (MB) from vm_stat. On this Mac swap barely grows, so raw free — not memory_pressure's
-    // reclaimable "free percentage" — is what predicts the freeze. null if it cannot be read (refuses an open, never a resume).
+    // reclaimable "free percentage" — is what predicts the freeze of a mass resume. null if it cannot be read (never holds a resume).
     freeMB: async () => {
       if (process.platform !== 'darwin') return null;
       try {
@@ -257,6 +258,11 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
         const page = out.match(/page size of (\d+)/);
         return free ? Math.round(Number(free[1]) * (page ? Number(page[1]) : 16384) / 1048576) : null;
       } catch { return null; }
+    },
+    // What the gate asks before an open: see openMemory.
+    memory: async () => {
+      const [vm, level] = await Promise.all([run('/usr/bin/vm_stat', []), run('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'])]);
+      return openMemory(vm.stdout, level.stdout);
     },
     appHold: () => readAppHold(state),
     setAppHold: (why, extra) => setAppHold(why, state, extra),
@@ -866,16 +872,27 @@ export function clearAppHold(dir = stateDir()) {
 }
 
 // Whether to open the app now. held: a deliberate hold is set. low-memory: the app reopens its own sessions on launch, so
-// opening it below the floor walks straight into the freeze; free memory that cannot be read counts as low, since a Mac out
-// of memory is one that cannot start vm_stat. ceiling: this many opens in the window already did not hold.
+// opening it without room walks straight into the freeze; memory that cannot be read counts as low, since a Mac out of
+// memory is one that cannot start vm_stat. ceiling: this many opens in the window already did not hold.
+// Room is macOS's own pressure level at normal, and the floor in free plus inactive memory. Free memory alone is the wrong
+// measure: macOS fills it with file cache it gives back on demand, so it read 0.1 GB on 2026-12-21 with 31 GB inactive and
+// pressure normal, and a gate on it would have kept a crashed app down.
 export const RELAUNCH_FLOOR_MB = 8192;
+export function openMemory(vmStat, pressure) {
+  const pages = (name) => Number((String(vmStat ?? '').match(new RegExp(`Pages ${name}:\\s*(\\d+)`)) || [])[1] ?? NaN);
+  const page = Number((String(vmStat ?? '').match(/page size of (\d+)/) || [])[1] ?? 16384);
+  const mb = Math.round((pages('free') + pages('inactive')) * page / 1048576);
+  return { availableMB: Number.isFinite(mb) ? mb : null, pressure: parsePressure(pressure) };
+}
 export const RELAUNCH_CEILING = 2;
 export const RELAUNCH_WINDOW_MS = 3600000;
-export function relaunchAdmission({ held = false, why = '', freeMB = null, floorMB = RELAUNCH_FLOOR_MB, opens = 0, ceiling = RELAUNCH_CEILING } = {}) {
+export function relaunchAdmission({ held = false, why = '', availableMB = null, pressure = null, floorMB = RELAUNCH_FLOOR_MB, opens = 0, ceiling = RELAUNCH_CEILING } = {}) {
   if (held) return { allow: false, reason: 'held', why: `the app is held down${why ? ` (${why})` : ''}; not relaunching it until the hold is released (housesitter restart-copilot --release-app)` };
   if (opens >= ceiling) return { allow: false, reason: 'ceiling', opens, ceiling, why: `the app was already opened ${opens} times in the last hour (the ceiling is ${ceiling}) and did not stay up` };
-  if (freeMB == null) return { allow: false, reason: 'low-memory', freeMB, floorMB, why: 'free memory could not be read, so it is not known to be above the relaunch floor' };
-  if (freeMB < floorMB) return { allow: false, reason: 'low-memory', freeMB, floorMB, why: `${freeMB} MB free is below the ${floorMB} MB relaunch floor; the app reopens its own sessions on launch and would balloon memory toward the freeze point` };
+  const low = (why) => ({ allow: false, reason: 'low-memory', availableMB, pressure, floorMB, why });
+  if (availableMB == null || pressure == null) return low('memory could not be read, so there may be no room for the app');
+  if (pressure >= 2) return low(`macOS reports memory pressure (level ${pressure}; 1 is normal); the app reopens its own sessions on launch and would make it worse`);
+  if (availableMB < floorMB) return low(`${availableMB} MB available (free plus inactive) is below the ${floorMB} MB relaunch floor; the app reopens its own sessions on launch and would balloon memory toward the freeze point`);
   return { allow: true };
 }
 
@@ -892,11 +909,11 @@ export async function appLiveness(deps, app = DEFAULT_APP) {
 export async function openVerdict(deps, app = DEFAULT_APP, { memory = true } = {}) {
   const now = deps.now(), h = deps.appHold(), hold = h.app && h.app !== app ? {} : h;
   const opens = deps.opens.list().filter((o) => o.app === app && now - Date.parse(o.at) < RELAUNCH_WINDOW_MS).length;
-  const freeMB = memory ? await deps.freeMB() : Infinity;
-  return { ...relaunchAdmission({ held: hold.held, why: hold.why, freeMB, opens }), opens, ceiling: RELAUNCH_CEILING, ...(memory ? { freeMB } : {}) };
+  const room = memory ? await deps.memory() : { availableMB: Infinity, pressure: 1 };
+  return { ...relaunchAdmission({ held: hold.held, why: hold.why, ...room, opens }), opens, ceiling: RELAUNCH_CEILING, ...(memory ? room : {}) };
 }
 
-export const renderGate = (v) => `app: ${v.pid ? `running (pid ${v.pid}, ${v.footprint_mb == null ? 'its memory could not be read' : `${v.footprint_mb} MB of memory`})` : 'NOT RUNNING'}; ${v.keep_open ? 'the heartbeat keeps it open' : 'not kept open (config keep_app_open)'}\nopening it: ${v.allow ? 'allowed' : `refused (${v.reason}): ${v.why}`}; opened ${v.opens} of ${v.ceiling} times in the last hour, ${v.freeMB ?? 'unknown'} MB free`;
+export const renderGate = (v) => `app: ${v.pid ? `running (pid ${v.pid}, ${v.footprint_mb == null ? 'its memory could not be read' : `${v.footprint_mb} MB of memory`})` : 'NOT RUNNING'}; ${v.keep_open ? 'the heartbeat keeps it open' : 'not kept open (config keep_app_open)'}\nopening it: ${v.allow ? 'allowed' : `refused (${v.reason}): ${v.why}`}; opened ${v.opens} of ${v.ceiling} times in the last hour, ${v.availableMB ?? 'unknown'} MB available, memory pressure ${v.pressure ?? 'unknown'} (1 is normal)`;
 
 // At the ceiling the app is held down, and the hold carries its message until the agent has taken it: the heartbeat tries
 // again every five minutes, so a hold is never silent.
