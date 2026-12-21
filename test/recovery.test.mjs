@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AGENTS, agentPath, installAgent, recoveryLine, renderRecovery, retireAgents, RETIRED } from '../src/recovery.mjs';
+import { AGENTS, agentPath, installAgent, realTell, recoveryLine, renderRecovery, retireAgents, RETIRED } from '../src/recovery.mjs';
 
 test('the retired health-watch job is unloaded and its plist removed; nothing else is touched', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-retire-'));
@@ -46,4 +46,20 @@ test('recoveryLine tells the truth about a held label instead of claiming it was
   assert.equal(recoveryLine({ dry_run: true, plist: '/p/x.plist' }), 'would write /p/x.plist and load it');
   assert.match(recoveryLine({ ok: false, label: 'x.y', error: 'boom' }), /✗ x\.y:.*boom/);
   assert.equal(recoveryLine({ plist: '/p/x.plist' }, { uninstall: true }), 'removed /p/x.plist');
+});
+
+test('a message to an agent on ouro-v2 is sent as a turn; a turn that cannot start is logged as not sent', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tell-')), state = path.join(home, 'state');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const script = (rel, body) => { const f = path.join(home, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return f; };
+  process.env.HOUSESITTER_OURO = script('ouro', 'echo "ouroboros runs on ouro-v2, which does not read this queue" >&2; exit 1');
+  t.after(() => { delete process.env.HOUSESITTER_OURO; });
+  const tell = realTell({ state, home, agent: 'ouroboros' });
+  assert.equal((await tell('one')).ok, false, 'ouro-v2 is missing');
+  script('.local/bin/ouro-v2', 'echo "args: $*"');
+  assert.equal((await tell('two')).ok, true);
+  assert.match(fs.readFileSync(path.join(state, 'told-replies.log'), 'utf8'), /args: run-turn --bundle .*ouroboros\.ouro --session housesitter --message two/);
+  script('.local/bin/ouro-v2', 'echo "no credential" >&2; exit 2');
+  assert.deepEqual(await tell('three'), { ok: false, error: 'no credential' });
+  assert.deepEqual(fs.readFileSync(path.join(state, 'told.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).ok), [false, true, false]);
 });

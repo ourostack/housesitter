@@ -123,15 +123,49 @@ const sessions = () => [
   { id: D, title: 'old crash', interrupted: true, events: DONE },
 ];
 
-test('restart: an app hold fails closed — the app is not relaunched, and the working sessions are reported not-resumed', { skip }, async () => {
+test('restart: an app the gate would not let back up is never quit', { skip }, async (t) => {
+  for (const [reason, set] of [['held down', (w) => setAppHold('incident 2026-12-21', w.state)],
+    ['opened 2 times', (w) => { for (let i = 0; i < 2; i++) w.deps.opens.add({ app: 'Fake Copilot', at: new Date().toISOString() }); }]]) {
+    const w = await world({ sessions: sessions() });
+    t.after(w.done);
+    set(w);
+    const r = await restart(w.opts, w.deps);
+    assert.equal(r.failed.stage, 'before');
+    assert.match(r.failed.why, new RegExp(`${reason}.*left running`));
+    assert.deepEqual([w.opens, w.kills.length, w.whys.length, w.procs[0].pid], [0, 0, 0, 100]);
+  }
+});
+
+test('restart: a hold set while sessions settle stops the quit; a slow app is not killed when the gate would keep it down', { skip }, async (t) => {
   const w = await world({ sessions: sessions() });
-  setAppHold('incident 2026-12-21: keep the app down until the restore set is cut', w.state);
+  t.after(w.done);
+  const snap = w.deps.exchange;
+  w.deps.exchange = async (...a) => { setAppHold('set while settling', w.state); return snap(...a); };
   const r = await restart(w.opts, w.deps);
-  assert.equal(w.opens, 0, 'a held app must never be relaunched');
-  assert.equal(r.ok, true, 'a deliberate hold is not a failure');
-  assert.equal(r.not_relaunched?.reason, 'held');
-  assert.ok(r.not_resumed?.length, 'the working sessions are reported as not resumed');
-  w.done();
+  assert.equal(r.failed.stage, 'quit');
+  assert.match(r.failed.why, /set while settling.*left running/);
+  assert.deepEqual([w.opens, w.kills.length, w.whys.length], [0, 0, 0]);
+  const s = await world({ sessions: sessions() });
+  t.after(s.done);
+  s.deps.opens.add({ app: 'Fake Copilot', at: new Date().toISOString() });
+  const open = s.deps.open, ex = s.deps.exchange;
+  s.deps.open = async (...a) => { s.deps.exchange = async () => []; return open(...a); };
+  s.opts.t = { ...s.opts.t, up: 50, relaunchPause: 1 };
+  const q = await restart(s.opts, s.deps);
+  s.deps.exchange = ex;
+  assert.equal(q.failed.stage, 'relaunch');
+  assert.deepEqual([s.opens, s.kills.length, s.procs[0].pid], [1, 0, 200], 'the slow app is left to finish starting');
+});
+
+test('restart: memory below the floor after the quit leaves the app down, and says so', { skip }, async (t) => {
+  const w = await world({ sessions: sessions() });
+  t.after(w.done);
+  w.deps.freeMB = async () => 5000;
+  const r = await restart(w.opts, w.deps);
+  assert.equal(w.opens, 0);
+  assert.equal(r.not_relaunched.reason, 'low-memory');
+  assert.ok(r.not_resumed.length);
+  assert.equal(w.deps.openWanted.get(), true, 'the heartbeat opens it when there is room');
 });
 
 test('restart: asks working sessions to settle, quits, relaunches, resumes the working ones and checks they took a turn', { skip }, async () => {
@@ -379,12 +413,12 @@ test('restart: an app that will not die or will not come back is retried, and th
   assert.match(told[0], /could not finish.*SIGKILL/);
   const w2 = await world({ sessions: sessions() });
   let tries = 0;
-  w2.deps.open = async () => { tries++; if (tries < 3) return { code: 1, stderr: 'LSOpenURLsWithRole() failed' }; w2.startedAt = Date.now(); w2.procs = [{ pid: 200, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }]; return { code: 0, stderr: '' }; };
+  w2.deps.open = async () => { tries++; if (tries < 2) return { code: 1, stderr: 'LSOpenURLsWithRole() failed' }; w2.startedAt = Date.now(); w2.procs = [{ pid: 200, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }]; return { code: 0, stderr: '' }; };
   w2.opts.t = { ...w2.opts.t, relaunchPause: 1 };
   const r2 = await restart(w2.opts, w2.deps);
   await w2.done();
   assert.equal(r2.ok, true, JSON.stringify(r2.failed));
-  assert.equal(tries, 3, 'the relaunch is retried, not abandoned at the first failure');
+  assert.equal(tries, 2, 'the relaunch is retried, not abandoned at the first failure');
   const w3 = await world({ sessions: sessions() });
   const told3 = [];
   w3.deps.tell = async (m) => { told3.push(m); };

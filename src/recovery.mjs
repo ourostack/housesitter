@@ -2,7 +2,7 @@
 // and the launchd agents that run them. No model turns are spent here: each job is a plain program that launchd runs on a
 // timer, and the agent hears only when there is something to say.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,12 +49,31 @@ export function findOuro(home = os.homedir(), env = process.env) {
 // Ouro's CLI asks who wanted a message sent: this is Housesitter's standing job, set up by the operator.
 export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it reports what it did without being asked';
 
+// A turn takes minutes and a launchd job has seconds, so the turn is left running on its own (its own process group, or
+// launchd ends it with the job) and its reply goes to told-replies.log. One still running after the wait counts as sent, and the log says so.
+export function startTurn({ agent, text, state, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000 }) {
+  return new Promise((res) => {
+    const log = path.join(state, 'told-replies.log');
+    fs.mkdirSync(state, { recursive: true });
+    const fd = fs.openSync(log, 'a');
+    const from = fs.fstatSync(fd).size;
+    const child = spawn(bin, ['run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', 'housesitter', '--message', text], { cwd: home, detached: true, stdio: ['ignore', fd, fd] });
+    fs.closeSync(fd);
+    const done = (code, stderr = '') => { clearTimeout(timer); child.unref(); res({ code, stderr }); };
+    const timer = setTimeout(() => done(0, 'the turn was still running'), waitMs);
+    child.on('error', (e) => done(1, e.message));
+    child.on('exit', (code) => done(code ?? 1, code === 0 ? '' : fs.readFileSync(log).subarray(from).toString().trim() || `ouro-v2 run-turn exited ${code}`));
+  });
+}
+
 export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || 'ouroboros' } = {}) {
   return async (text) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000 });
-    try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
+    // An agent on ouro-v2 does not read that queue, and the CLI says so. Its door is a turn.
+    if (r.code !== 0 && /runs on ouro-v2/.test(r.stderr)) r = await startTurn({ agent, text, state, home });
+    try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
     return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200) };
   };
 }
