@@ -581,7 +581,8 @@ async function recoverOnce({ st, kind, failures = [], crash = null, since, g, ap
     deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: 'failed', step: 'failed at relaunch', failed: report.failed });
     deps.lastWrite?.(report);
     recordIncident(deps.state, { kind, at: iso(started), evidence, ok: false, failed: report.failed });
-    const say = opened.refused === 'low-memory' ? `The Copilot app ${did(kind)} at ${hhmm(started)}${gone ? '' : ' and I stopped it'}. I am not opening it yet: ${opened.stderr}. I open it when there is room. Evidence: ${evidence}` : null;
+    const say = opened.refused === 'automation-catch-up' ? `The app is waiting for session admission: ${opened.stderr}. The heartbeat will try again. Evidence: ${evidence}`
+      : opened.refused === 'low-memory' ? `The Copilot app ${did(kind)} at ${hhmm(started)}${gone ? '' : ' and I stopped it'}. I am not opening it yet: ${opened.stderr}. I open it when there is room. Evidence: ${evidence}` : null;
     return { ...report, evidence, refused: opened.refused, state: await tellRefusal({ st, deps, reason: opened.refused, say }) };
   }
   if (opened.code !== 0) return fail('relaunch', `open -a "${app}" failed: ${opened.stderr.trim().slice(0, 200)}`);

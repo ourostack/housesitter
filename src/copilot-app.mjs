@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as shepherdDeps, lastReply, pickTargets, resume, resumeText, retireConfig, retireFile, sendTo, snapshot, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
+import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as shepherdDeps, lastReply, pickTargets, readViaWatch, resume, resumeText, retireConfig, retireFile, sendTo, snapshot, stageCatchUp, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
 import { Refusal } from './hands.mjs';
 import { loadConfig } from './config.mjs';
 import { which } from './peer-watch.mjs';
@@ -286,6 +286,13 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     startedAt: async (pid) => Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', String(pid)])).stdout.trim()),
     // The app's database, histories and socket: Shepherd's.
     sql: guard(app.sql),
+    capacity: app.capacity,
+    admissionDir: app.admissionDir,
+    stageCatchUp: async () => {
+      if (!app.capacity) return;
+      const watch = await readViaWatch(copilotHome, 'catch-up-ready', {}, { waitMs: 3000 });
+      return stageCatchUp(app, { ready: watch?.ready === true, resume: watch?.resume === true });
+    },
     historySize: app.historySize,
     history: app.history,
     // sendTo puts a compressed history back first, so it needs Shepherd's history path and gunzip.
@@ -950,6 +957,13 @@ export async function openApp(deps, app, { background = true, by } = {}) {
   if (!findMain(await deps.ps(), dir, await deps.appExe?.(dir))) {
     const v = await openVerdict(deps, app);
     if (!v.allow) { deps.openWanted.set({ app, by }); await holdAtCeiling(deps, app, v); return { code: 1, stderr: v.why, refused: v.reason }; }
+    if (app === DEFAULT_APP) {
+      try { await deps.stageCatchUp?.(); }
+      catch (error) {
+        deps.openWanted.set({ app, by });
+        return { code: 1, refused: 'automation-catch-up', stderr: `Cannot stage overdue sessions before opening: ${error.message}` };
+      }
+    }
     deps.opens.add({ app, by, at: new Date(deps.now()).toISOString() });
   }
   const r = await deps.open(app, { background });
