@@ -96,6 +96,13 @@ export function directTransport(client, { via = `direct ${client.base}`, shrink 
 
 // ---------- outbox: through the sitter's gists ----------
 
+// How long to wait for the sitter's reply to one outbox request. Typing slow text takes long; a screenshot is quick when
+// the KVM has a picture, but when it has none the sitter needs about 23 s to say so (2026-12-21), and a clear failure
+// beats a timeout that asks whether the sitter is on.
+export function outboxWaitMs(op) {
+  return op === 'type' ? 60000 : op === 'screenshot' ? 45000 : 15000;
+}
+
 export function outboxTransport(name, { send }) {
   const ask = async (op, args) => {
     const r = await send(op, args);
@@ -239,7 +246,7 @@ registerTransport('outbox', async (mac, deps) => {
   if (!o?.gist) throw new Error('no outbox configured');
   const store = deps.secrets || secretStore();
   const gh = deps.gh || O.gistClient({ token: () => (o.token && store.get(o.token)) || O.ghCliToken() });
-  const send = deps.send || ((op, args) => O.send(mac.name, o, gh, op, args, { timeoutMs: op === 'type' ? 60000 : 15000 }));
+  const send = deps.send || ((op, args) => O.send(mac.name, o, gh, op, args, { timeoutMs: outboxWaitMs(op) }));
   return outboxTransport(mac.name, { send });
 });
 

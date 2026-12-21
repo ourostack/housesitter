@@ -96,6 +96,16 @@ test('doctor: lessons, the lock-screen policy, the HDMI with no viewer, and what
   assert.ok(!m.todo.some((t) => /learn-prompt/.test(t.cmd)));
 });
 
+test('ssh: a Mac with no KVM address runs no ssh and says what still works (#1340)', async () => {
+  let ran = false;
+  const run = () => { ran = true; return { status: 0, stdout: '', stderr: '' }; };
+  const r = await sshRunner('mini', null, { run, home: '/nowhere' })('python3 sitter.py look');
+  assert.equal(ran, false, 'no ssh to a host called "null"');
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /no KVM address for mini/);
+  assert.match(r.stderr, /housesitter status mini/, 'it names the outbox route that still works');
+});
+
 test('ssh: banners and warnings stay out of the error a person reads (#12)', async () => {
   let got = null;
   const run = (bin, args) => { got = args; return { status: 0, stdout: '', stderr: '' }; };

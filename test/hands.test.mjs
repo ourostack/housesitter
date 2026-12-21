@@ -1,7 +1,7 @@
 // Eyes and hands: the pixel driver over a pretend KVM, both transports, and Anthropic computer-use input.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { driver, directTransport, outboxTransport, open, Refusal, SNAPSHOT_PATH, shrinkJpeg } from '../src/hands.mjs';
+import { driver, directTransport, outboxTransport, outboxWaitMs, open, Refusal, SNAPSHOT_PATH, shrinkJpeg } from '../src/hands.mjs';
 import { makeClient } from '../src/kvmd.mjs';
 import { fakeWorld, fakeJpeg } from '../src/fake.mjs';
 import { absPoint, keyNames, looksSecret } from '../src/keys.mjs';
@@ -155,4 +155,10 @@ test('refuseReshape sits below every entry point, raw included: no EDID writes, 
   await assert.rejects(c.raw('POST', '/api/upgrade/edid', { body: 'x' }), /refused/);
   await assert.rejects(c.raw('GET', '/api/upgrade/reset_default'), /refused/);
   assert.equal(calls, 0, 'the request never left');
+});
+
+test('the outbox waits long enough for a sitter that has no picture to say so (#1340)', () => {
+  assert.ok(outboxWaitMs('screenshot') > 23500, 'the sitter answered a failed screenshot after 23.4 s on 2026-12-21');
+  assert.equal(outboxWaitMs('type'), 60000);
+  assert.equal(outboxWaitMs('click'), 15000);
 });
