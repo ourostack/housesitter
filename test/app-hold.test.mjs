@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_APP, openApp, openVerdict, realDeps, relaunchAdmission, RELAUNCH_CEILING, RELAUNCH_FLOOR_MB, readAppHold, setAppHold, tellHold, clearAppHold, appHoldFile } from '../src/copilot-app.mjs';
+import { appLiveness, DEFAULT_APP, openApp, openVerdict, realDeps, relaunchAdmission, RELAUNCH_CEILING, RELAUNCH_FLOOR_MB, readAppHold, setAppHold, tellHold, clearAppHold, appHoldFile } from '../src/copilot-app.mjs';
 
 // relaunchAdmission is the one gate every relaunch path funnels through (the heartbeat, an OS-update restart, a login,
 // a manual restart). It fails closed: a deliberate hold, or free memory below the floor, keeps the app down. This is the
@@ -150,4 +150,14 @@ test('every open goes through the gate: deps.open is called in openApp and nowhe
   assert.equal(calls.length, 1);
   const raw = fs.readdirSync(src).filter((f) => f.endsWith('.mjs')).flatMap((f) => fs.readFileSync(new URL(f, src), 'utf8').match(/run\('\/usr\/bin\/open'/g) || []);
   assert.equal(raw.length, 1);
+});
+
+test('the app is up only when its own process holds memory: a watcher that names it, or a job\'s file, is no proof', async () => {
+  const dir = '/Applications/GitHub Copilot.app', exe = `${dir}/Contents/MacOS/github`;
+  const deps = (procs, mb) => ({ appDir: () => dir, ps: async () => procs, startedAt: async () => 1000, footprintMb: async () => mb });
+  const watcher = { pid: 5, ppid: 1, command: `bash -c while pgrep -f ${exe}; do sleep 5; done` };
+  assert.deepEqual(await appLiveness(deps([watcher], 900)), { app: DEFAULT_APP, alive: false, pid: null, footprint_mb: null });
+  const up = await appLiveness(deps([watcher, { pid: 9, ppid: 1, command: exe }], 900));
+  assert.equal(up.alive, true); assert.equal(up.pid, 9); assert.equal(up.footprint_mb, 900);
+  assert.equal((await appLiveness(deps([{ pid: 9, ppid: 1, command: exe }], null))).alive, null);
 });

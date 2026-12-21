@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_STANDING_OPS, loadKey, signMac } from '../src/peer-sign.mjs';
-import { adopt, defaultRefs, fakeDeps, newPassword, parseIfconfig } from '../src/adopt.mjs';
+import { spawnSync } from 'node:child_process';
+import { adopt, defaultRefs, fakeDeps, INSTALL_SITTER, newPassword, parseIfconfig } from '../src/adopt.mjs';
 
 const run = async (opts = {}, extra = {}, flags = { notify: 'ntfy' }) => {
   const f = fakeDeps(opts);
@@ -529,4 +530,27 @@ test('systemd adopt does not install BusyBox cron self-heal; missing or failing 
   const dryRes = await adopt({ name: 'studio', mac: { name: 'studio', kvm: {} }, refs: defaultRefs('studio'), dryRun: true, notify: 'ntfy', say: () => {}, deps: dry.deps });
   assert.match(dryRes.find((r) => r.id === 'sitter').detail, /BusyBox init with cron self-heal/);
   assert.equal(dry.s.ssh.length, 0);
+});
+
+test('an update tells the agent, not a person: only a first adoption or a new address sends a hello', async () => {
+  const { f, x } = await run({}, {}, { notify: 'ntfy' });
+  assert.equal(f.s.hello, 1);
+  const again = { ...x, mac: { ...x.mac, ...f.s.saved }, notify: undefined };
+  await adopt(again);
+  assert.equal(f.s.hello, 1);
+  assert.match(f.s.told[0], /updated the sitter on studio's KVM/);
+  await adopt({ ...again, mac: { ...again.mac, notify: { ...again.mac.notify, url: 'https://ntfy.sh/elsewhere' } } });
+  assert.equal(f.s.hello, 2);
+});
+
+test('an update keeps the sitter and settings it replaces, and running it again keeps that copy', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitter-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const read = (n) => fs.readFileSync(path.join(dir, n), 'utf8');
+  const install = (text) => assert.equal(spawnSync('/bin/sh', ['-c', INSTALL_SITTER.replaceAll('/etc/kvmd/user/housesitter', dir)], { input: text, encoding: 'utf8' }).status, 0);
+  install('one');
+  assert.deepEqual(fs.readdirSync(dir), ['sitter.py']);
+  fs.writeFileSync(path.join(dir, 'config.json'), '{"a":1}');
+  install('two'); fs.writeFileSync(path.join(dir, 'config.json'), '{"a":2}'); install('two');
+  assert.deepEqual([read('sitter.py'), read('sitter.py.previous'), read('config.json.previous')], ['two', 'one', '{"a":1}']);
 });

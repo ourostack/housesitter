@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { currentLink, deploy, liveBin, programArgs, releasesRoot, renderDeploy, shimPath } from '../src/deploy.mjs';
+import { currentLink, defaultLaunchctl, deploy, liveBin, programArgs, releasesRoot, renderDeploy, shimPath } from '../src/deploy.mjs';
 
 const UID = 501;
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -199,12 +199,14 @@ test('a dry run prints every step and changes nothing', async () => {
 });
 
 // launchctl with state: bootout unloads, bootstrap loads (and can be made to fail a number of times first), print reads the state.
-function statefulLaunchctl(loaded = new Set(), failBootstrap = {}) {
-  const calls = [];
+// `exits` gives the exit code of a label's runs (0 when absent); `keep` lists the labels that stay running.
+function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, keep = /apple-account|copilot-resume|shepherd/ } = {}) {
+  const calls = [], runs = {};
   const fn = (a) => {
     calls.push(a.join(' '));
     const label = a[0] === 'bootstrap' ? path.basename(a[2], '.plist') : (a[2] || a[1] || '').split('/').pop();
-    if (a[0] === 'print') return { code: loaded.has(label) ? 0 : 1, stderr: '' };
+    if (a[0] === 'print') return { code: loaded.has(label) ? 0 : 1, stderr: '', stdout: `x = {\n\tstate = ${keep.test(label) ? 'running\n\tpid = 7' : 'not running'}\n\truns = ${runs[label] ?? 1}\n\tlast exit code = ${exits[label] ?? 0}\n}` };
+    if (a[0] === 'kickstart') runs[label] = (runs[label] ?? 1) + 1;
     if (a[0] === 'bootout') { loaded.delete(label); return { code: 0, stderr: '' }; }
     if (a[0] === 'bootstrap') {
       if ((failBootstrap[label] ?? 0) > 0) { failBootstrap[label]--; return { code: 5, stderr: 'Bootstrap failed: 5: Input/output error' }; }
@@ -384,4 +386,40 @@ test('a release older than the live one is refused unless the downgrade is asked
   assert.equal(back.ok, true);
   assert.notEqual(liveTarget(f), before);
   fs.rmSync(f.base, { recursive: true, force: true });
+});
+
+test('a job that cannot start on the new release fails the deploy, by name, and a job that is off is left alone', async () => {
+  const f = fixture();
+  await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
+  const bin = path.join(currentLink('housesitter', f.home), 'bin/housesitter.mjs');
+  const [good, broken, off] = ['steer', 'plugin-update-restart', 'load-shed'].map((n) => `bot.ouro.housesitter.${n}`);
+  for (const l of [good, broken, off]) writePlist(f, l, plist(l, ['/usr/bin/node', bin, 'x'], { interval: 60 }));
+  const lc = statefulLaunchctl(new Set([good, broken]), {}, { exits: { [broken]: 1 } });
+  const r = await deploy({ name: 'housesitter', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: lc.fn, sleep: () => {} });
+  assert.equal(r.ok, false);
+  assert.equal(r.failed, 'run');
+  assert.deepEqual(r.failing, [{ label: broken, why: 'its last run exited 1' }]);
+  assert.match(renderDeploy(r), /1 job does not run on it:\n  bot\.ouro\.housesitter\.plugin-update-restart: its last run exited 1/);
+  assert.ok(lc.calls.includes(`kickstart gui/${UID}/${good}`));
+  assert.ok(!lc.calls.some((c) => c.startsWith('kickstart') && c.endsWith(off)));
+});
+
+test('a KeepAlive job that keeps dying at startup fails the deploy; an interval job busy with an older run does not', async () => {
+  const f = fixture();
+  await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
+  const bin = path.join(currentLink('housesitter', f.home), 'bin/housesitter.mjs');
+  const [dying, busy] = ['apple-account', 'disk-prune'].map((n) => `bot.ouro.housesitter.${n}`);
+  writePlist(f, dying, plist(dying, ['/usr/bin/node', bin, 'x'], { keepAlive: true }));
+  writePlist(f, busy, plist(busy, ['/usr/bin/node', bin, 'x'], { interval: 60 }));
+  let pid = 1;
+  const lc = (a) => (a[0] === 'print' ? { code: 0, stderr: '', stdout: `x = {\n\tstate = running\n\tpid = ${a[1].endsWith(busy) ? 5 : pid++}\n\truns = 3\n\tlast exit code = 1\n}` } : { code: 0, stderr: '' });
+  const r = await deploy({ name: 'housesitter', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: lc, sleep: () => {}, runWait: 1000 });
+  assert.deepEqual(r.failing.map((x) => x.label), [dying]);
+  assert.match(r.jobs.find((j) => j.label === busy).detail, /busy with a run; not checked yet/);
+});
+
+test('the launchctl a real deploy uses hands back what launchd printed', { skip: process.platform !== 'darwin' }, () => {
+  const r = defaultLaunchctl(['help']);
+  assert.match(r.stdout + r.stderr, /print/);
+  assert.equal(typeof r.stdout, 'string');
 });

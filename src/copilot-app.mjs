@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as shepherdDeps, lastReply, pickTargets, resume, resumeText, retireConfig, retireFile, sendTo, snapshot, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
 import { Refusal } from './hands.mjs';
 import { which } from './peer-watch.mjs';
-import { recordRestart } from './app-bloat.mjs';
+import { parseFootprints, recordRestart } from './app-bloat.mjs';
 import { readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
 
 // The app's sessions (the socket, the database, the histories) and the resume (its messages, its checks, its record) are Shepherd's; these are re-exported for the callers here.
@@ -263,6 +263,7 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     opens: { list: () => readJson(opensFile(state), []), add: (o) => writeJson(opensFile(state), [...readJson(opensFile(state), []), o].slice(-20)) },
     // An open the gate refused: the heartbeat does it when the gate allows.
     openWanted: { get: () => fs.existsSync(path.join(state, 'open-wanted.json')), set: (o) => writeJson(path.join(state, 'open-wanted.json'), o), clear: () => fs.rmSync(path.join(state, 'open-wanted.json'), { force: true }) },
+    footprintMb: async (pids) => { const m = parseFootprints((await run('/usr/bin/footprint', [...pids.flatMap((p) => ['-p', String(p)]), '--noCategories'])).stdout); return m.size ? Math.round([...m.values()].reduce((a, b) => a + b, 0)) : null; },
     startedAt: async (pid) => Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', String(pid)])).stdout.trim()),
     // The app's database, histories and socket: Shepherd's.
     sql: guard(app.sql),
@@ -878,6 +879,15 @@ export function relaunchAdmission({ held = false, why = '', freeMB = null, floor
   return { allow: true };
 }
 
+// Is the app up? Only its own process and the memory that process holds say so, never a file a job wrote and never a match on
+// a command line (a watcher that names the app matches too). `alive` is null when the memory could not be read.
+export async function appLiveness(deps, app = DEFAULT_APP) {
+  const g = deps.appDir(app) ? await appGeneration({ app }, deps) : {};
+  if (!g.main) return { app, alive: false, pid: null, footprint_mb: null };
+  const mb = await deps.footprintMb(family(await deps.ps(), g.main.pid, g.dir, process.pid));
+  return { app, alive: mb == null ? null : mb > 0, pid: g.main.pid, started_at: g.startedAt ? new Date(g.startedAt).toISOString() : null, footprint_mb: mb };
+}
+
 // The verdict for this Mac now; changes nothing. Before a quit, pass memory: false: the app's own memory is still in use.
 export async function openVerdict(deps, app = DEFAULT_APP, { memory = true } = {}) {
   const now = deps.now(), h = deps.appHold(), hold = h.app && h.app !== app ? {} : h;
@@ -886,7 +896,7 @@ export async function openVerdict(deps, app = DEFAULT_APP, { memory = true } = {
   return { ...relaunchAdmission({ held: hold.held, why: hold.why, freeMB, opens }), opens, ceiling: RELAUNCH_CEILING, ...(memory ? { freeMB } : {}) };
 }
 
-export const renderGate = (v) => `app: ${v.pid ? `running (pid ${v.pid})` : 'NOT RUNNING'}; ${v.keep_open ? 'the heartbeat keeps it open' : 'not kept open (config keep_app_open)'}\nopening it: ${v.allow ? 'allowed' : `refused (${v.reason}): ${v.why}`}; opened ${v.opens} of ${v.ceiling} times in the last hour, ${v.freeMB ?? 'unknown'} MB free`;
+export const renderGate = (v) => `app: ${v.pid ? `running (pid ${v.pid}, ${v.footprint_mb == null ? 'its memory could not be read' : `${v.footprint_mb} MB of memory`})` : 'NOT RUNNING'}; ${v.keep_open ? 'the heartbeat keeps it open' : 'not kept open (config keep_app_open)'}\nopening it: ${v.allow ? 'allowed' : `refused (${v.reason}): ${v.why}`}; opened ${v.opens} of ${v.ceiling} times in the last hour, ${v.freeMB ?? 'unknown'} MB free`;
 
 // At the ceiling the app is held down, and the hold carries its message until the agent has taken it: the heartbeat tries
 // again every five minutes, so a hold is never silent.
@@ -1098,7 +1108,7 @@ export function renderState(s) {
   return L.join('\n');
 }
 
-const renderResumer = (r) => `resume watcher: last app process ${r.key} at ${r.at}: ${r.skipped ? r.skipped : r.ok ? `resumed ${r.resumed.length}` : `NOT everything resumed (${(r.resumed || []).filter((x) => !/^(resumed|already continued|gone)/.test(x.outcome)).map((x) => `${short(x.id)}: ${x.outcome}`).join('; ') || r.failed?.why})`}`;
+const renderResumer = (r) => `resume watcher: its last look, at ${r.at}, was at app process ${r.key}: ${r.skipped ? r.skipped : r.ok ? `resumed ${r.resumed.length}` : `NOT everything resumed (${(r.resumed || []).filter((x) => !/^(resumed|already continued|gone)/.test(x.outcome)).map((x) => `${short(x.id)}: ${x.outcome}`).join('; ') || r.failed?.why})`}`;
 
 // ---------- the launchd agent for the resume watcher ----------
 
