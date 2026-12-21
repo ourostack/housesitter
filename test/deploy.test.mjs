@@ -157,6 +157,29 @@ test('older releases beyond the three newest are pruned, and the live one is kep
   fs.rmSync(f.base, { recursive: true, force: true });
 });
 
+test('every release is a locked worktree, so cleanups leave the live code alone, and an old one still prunes', async () => {
+  const f = fixture();
+  const locked = () => git(f.clone, ['worktree', 'list', '--porcelain']).split('\n\n')
+    .filter((b) => /^locked/m.test(b)).map((b) => path.basename(b.match(/^worktree (.+)$/m)[1])).sort();
+  const first = await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.deepEqual(locked(), [path.basename(first.release)], 'a new release is locked');
+  // A release built before locking existed (ouroboros-host, 2026-12-21: both release worktrees were removed under current).
+  git(f.clone, ['worktree', 'unlock', first.release]);
+  const again = await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepEqual(locked(), [path.basename(first.release)], 'a reused release is locked too');
+  const shas = [path.basename(first.release)];
+  for (const v of ['0.10.0', '0.11.0', '0.12.0']) {
+    shas.push(f.publish(v));
+    const r = await deploy({ name: 'housesitter', ref: `v${v}`, clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
+    assert.equal(r.ok, true, JSON.stringify(r));
+  }
+  assert.deepEqual(folders(f), shas.slice(-3).sort(), 'the oldest locked release is still pruned');
+  assert.deepEqual(locked(), shas.slice(-3).sort(), 'and git forgets it: no locked entry is left for a missing folder');
+  fs.rmSync(f.base, { recursive: true, force: true });
+});
+
 test('a dry run prints every step and changes nothing', async () => {
   const f = fixture();
   await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
