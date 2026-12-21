@@ -182,12 +182,9 @@ async function appleAccount() {
     return 0;
   }
   const agent = opt.agent || 'ouroboros';
-  const ouro = opt.ouro || which('ouro');
-  const tell = async (text) => {
-    if (!ouro) return false;
-    const r = spawnSync(ouro, ['msg', '--to', agent, text], { encoding: 'utf8', timeout: 60000 });
-    return r.status === 0;
-  };
+  if (opt.ouro) process.env.HOUSESITTER_OURO = opt.ouro;
+  const send = Rec.realTell({ state: Copilot.stateDir(), agent });
+  const tell = async (text) => (await send(text)).ok;
   const hk = Copilot.realDeps({ hackamore: opt.hackamore }).hk;
   const deps = Apple.realDeps({ hk, tell });
   const out = (m) => console.log(`${new Date().toISOString()} apple-account: ${m}`);
@@ -327,7 +324,7 @@ async function restartCopilot() {
     const live = await Copilot.appLiveness(gd, app);
     const agents = await Agents.checkAgents();
     const gate = { ...live, keep_open: loadConfig().keep_app_open === true, ...await Copilot.openVerdict(gd, app) };
-    if (json) emit({ ...s, gate, agents, recovery: rec, load_shed: load }); else say(`${Copilot.renderGate(gate)}\n${Agents.renderAgents(agents)}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
+    if (json) emit({ ...s, gate, agents, macos_update: OsUp.readOs(stateDir), recovery: rec, load_shed: load }); else say(`${Copilot.renderGate(gate)}\n${Agents.renderAgents(agents)}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
   if (opt.cancel) {

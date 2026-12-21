@@ -54,13 +54,13 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 // A turn can act, so every notice ends by saying it asks for nothing.
 export const NOTICE = 'This is a notice: reply in one line, take no action.';
 
-export function startTurn({ agent, text, state, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000 }) {
+export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000 }) {
   return new Promise((res) => {
     const log = path.join(state, 'told-replies.log');
     fs.mkdirSync(state, { recursive: true });
     const fd = fs.openSync(log, 'a');
     const from = fs.fstatSync(fd).size;
-    const child = spawn(bin, ['run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', 'housesitter', '--message', `${text}\n\n${NOTICE}`], { cwd: home, detached: true, stdio: ['ignore', fd, fd] });
+    const child = spawn(bin, ['run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', 'housesitter', '--message', notice ? `${text}\n\n${notice}` : text], { cwd: home, detached: true, stdio: ['ignore', fd, fd] });
     fs.closeSync(fd);
     const done = (code, stderr = '') => { clearTimeout(timer); child.unref(); res({ code, stderr }); };
     const timer = setTimeout(() => done(0, 'the turn was still running'), waitMs);
@@ -69,13 +69,15 @@ export function startTurn({ agent, text, state, home = os.homedir(), bin = path.
   });
 }
 
+export const ON_V2 = (r) => r.code !== 0 && /runs on ouro-v2/.test(r.stderr);
+
 export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || 'ouroboros' } = {}) {
   return async (text) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000 });
     // An agent on ouro-v2 does not read that queue, and the CLI says so. Its door is a turn.
-    if (r.code !== 0 && /runs on ouro-v2/.test(r.stderr)) r = await startTurn({ agent, text, state, home });
+    if (ON_V2(r)) r = await startTurn({ agent, text, state, home });
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
     return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200) };
   };

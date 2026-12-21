@@ -266,7 +266,7 @@ test('peer watch: a failed ouro msg backs off and retries; a rate-limited read w
   gists[H_TO_O][f1] = c1;
   await w.tick();
   assert.equal(x.calls.length, 1);
-  assert.match(watchLog(dir).at(-1), /wake failed: ouro msg exited 1: daemon down; retry in 60 s/);
+  assert.match(watchLog(dir).at(-1), /wake failed: exit 1: daemon down; retry in 60 s/);
   time.now += 30e3;
   await w.tick();
   assert.equal(x.calls.length, 1);
@@ -290,6 +290,40 @@ test('peer watch: a failed ouro msg backs off and retries; a rate-limited read w
   const nowhere = peerWatch({ p, restartDir: path.join(scratchRoot, 'no-restart'), dir: fs.mkdtempSync(path.join(scratchRoot, 'peer-')), ouro: null, bin: 'hs', exec: x.exec, clock: () => time.now, probe: async () => true });
   await nowhere.tick();
   assert.equal(x.calls.length, 3);
+  await gh.close();
+});
+
+test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlog, saying how long the wakes had failed', async () => {
+  const { gists, gh, dir, time, p } = await setup();
+  const v2 = { code: 1, stdout: '', stderr: "ouroboros runs on ouro-v2, which doesn't read ouro msg's queue" };
+  const turns = [];
+  let ok = false;
+  const w = peerWatch({ p, dir, restartDir: path.join(scratchRoot, 'no-restart'), ouro: '/bin/ouro', bin: 'hs', every: 30, exec: async () => v2, turn: async (x) => { turns.push(x); return { code: ok ? 0 : 1, stderr: ok ? '' : 'no credential' }; }, clock: () => time.now, probe: async () => true });
+  for (const id of ['c1', 'c2', 'c3']) { const [f, c] = hmsg(id, `2026-11-09T11:5${id[1]}:00Z`, `note ${id}`); gists[H_TO_O][f] = c; }
+  const dead = new Date(time.now).toISOString().slice(0, 19);
+  await w.tick();
+  assert.match(watchLog(dir).at(-1), /wake failed: exit 1: no credential/);
+  ok = true; time.now += 2 * 3600e3;
+  await w.tick();
+  assert.equal(turns.length, 2, 'one turn for all three');
+  assert.match(turns[1].text, new RegExp(`^3 new messages .*latest: note c3.*had been failing since ${dead}Z.*in your own time`));
+  assert.equal(turns[1].notice, null, 'a wake may be acted on');
+  time.now += 60e3;
+  const [f4, c4] = hmsg('c4', '2026-11-09T14:01:00Z', 'fresh'); gists[H_TO_O][f4] = c4;
+  await w.tick();
+  assert.match(turns[2].text, /^1 new message /);
+  assert.doesNotMatch(turns[2].text, /failing since/);
+  ok = false;
+  const [f5, c5] = hmsg('c5', '2026-11-09T14:02:00Z', 'five'); gists[H_TO_O][f5] = c5;
+  await w.tick();
+  await p.inbox(); // the agent read it by itself
+  ok = true; time.now += 72 * 3600e3;
+  await w.tick();
+  const [f6, c6] = hmsg('c6', '2026-11-12T14:02:00Z', 'six'); gists[H_TO_O][f6] = c6;
+  time.now += 60e3;
+  await w.tick();
+  assert.match(turns.at(-1).text, /latest: six/);
+  assert.doesNotMatch(turns.at(-1).text, /failing since/);
   await gh.close();
 });
 

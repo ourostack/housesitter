@@ -5,7 +5,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { INSTALLING, OS, decide, nativeOffText, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, realOsDeps } from '../src/os-update.mjs';
+import { INSTALLING, OS, attendedText, decide, logSince, nativeOffText, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, readOs, realOsDeps, renderOs, updateStage } from '../src/os-update.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
@@ -90,10 +90,13 @@ test('decide: at the enforced deadline less the lead, in the quiet hours with no
   assert.match(nativeOffText({ update: UPDATE }), /administrator's password.*Install macOS updates/);
 });
 
+// A deadline as softwareupdated writes it: the Mac's local time, whole seconds.
+const local = (ms) => { const d = new Date(Math.ceil(ms / 1000) * 1000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19); };
+
 const worlds = [];
 after(async () => { for (const w of worlds) await w.done(); });
 
-async function world({ hour = 12, idle = 3600000, native = { install: true, download: true, critical: true }, enforced = null, imminent = false } = {}) {
+async function world({ hour = 12, idle = 3600000, native = { install: true, download: true, critical: true }, enforced = null, imminent = false, attended = false } = {}) {
   const home = fs.mkdtempSync(path.join(SCRATCH, 'os-'));
   const root = fs.mkdtempSync(path.join(SCRATCH, 'os-root-'));
   makeHome(home, [{ id: A, title: 'busy a', mode: 'autopilot', running: true, events: MID_TURN }, { id: B, title: 'idle b', events: DONE }, { id: C, title: 'busy c', mode: 'interactive', events: MID_TURN }]);
@@ -117,7 +120,8 @@ async function world({ hour = 12, idle = 3600000, native = { install: true, down
     tell: async (t) => { w.told.push(t); return { ok: true }; },
     listUpdates: async () => ({ ok: true, text: w.listing }),
     native: async () => native,
-    enforced: async () => { if (typeof enforced === 'function') enforced = enforced(); return enforced; },
+    attended: () => attended,
+    installLog: () => { if (typeof enforced === 'function') enforced = enforced(); return `${enforced ? `${local(Date.now() - 60000).replace('T', ' ')}-08 mini softwareupdated[1]: EnforcedInstallDate:${local(enforced.at)}|VersionString:${enforced.version}|\n` : ''}${w.log || ''}`; },
     imminent: async () => imminent,
     idleMs: async () => idle,
     hour: () => hour,
@@ -205,7 +209,7 @@ test('--now: the safe point at once, one message to restart the Mac, then it sta
   assert.equal(r.decision.code, 'manual');
   assert.equal(w.armed.length, 1);
   assert.equal(w.told.length, 1);
-  assert.match(w.told[0], /^Ready for the restart: every working session is at a safe point\. Restart the Mac now/);
+  assert.match(w.told[0], /^Ready for the restart: every working session is at a safe point\. Install macOS 27\.2\.2 now in System Settings/);
   assert.equal(w.opens, 0);
   assert.equal(w.app.received.filter((m) => /was called off/.test(m.prompt)).length, 2);
   await w.done();
@@ -251,4 +255,81 @@ test('two successive nights: each stand-down keeps that night\'s safe-point time
   assert.ok(Date.parse(second.at) >= new Date(2026, 11, 16, 3, 0, 0).getTime(), 'the second night carries its own safe-point time');
   assert.notEqual(second.at, first.at);
   await w.done();
+});
+
+const ID = 'MSU_UPDATE_26B140_patch_27.2.2_minor';
+const DOWNLOADING = `softwareupdated[1]: BackgroundActivity: Selected product to download: <SUOSUProduct: ${ID}>`;
+const STAGED = `${DOWNLOADING}\nsoftwareupdated[1]: SUOSULoginCredentialPolicyManager: AutoUpdate enabled for ${ID}`;
+
+test('updateStage counts only entries that name this build', () => {
+  assert.equal(updateStage('', UPDATE), null);
+  const other = STAGED.replaceAll('26B140', '26B131');
+  assert.equal(updateStage(`new updates: [${ID}]\n${other}\nDownload finished: (null)\nSUOSUPostLogoutInstallOperation: x`, UPDATE), null);
+  assert.equal(updateStage(DOWNLOADING, UPDATE), 'downloading');
+  assert.equal(updateStage(STAGED, UPDATE), 'staged');
+});
+
+test('logSince: only entries of the last while, and whether the log goes back that far', () => {
+  const now = new Date(2026, 11, 21, 12, 0, 0).getTime();
+  const log = '2026-12-10 09:00:00-08 mini a\n\tmore\n2026-12-21 11:30:00-08 mini b\n\tmore';
+  assert.deepEqual(logSince(log, now, 3600000), { text: '2026-12-21 11:30:00-08 mini b\n\tmore', whole: true });
+  assert.equal(logSince(log.split('\n').slice(2).join('\n'), now, 3600000).whole, false, 'just rotated');
+  assert.deepEqual(logSince(log, now + 86400000, 3600000), { text: '', whole: true });
+});
+
+test('a factory host hears once when an update is offered and once when it is ready, and again if telling failed', { skip }, async () => {
+  const w = await world({ hour: 14, attended: true });
+  await pass(w.opts, w.deps); await pass(w.opts, w.deps);
+  assert.equal(w.told.length, 1);
+  assert.match(w.told[0], /27\.2\.2 is waiting\. macOS can install it and restart this Mac overnight by itself.*attended install.*safe point; then, within 20 minutes, that person installs it/);
+  w.log = STAGED;
+  const tell = w.deps.tell;
+  w.deps.tell = async () => ({ ok: false });
+  await pass(w.opts, w.deps);
+  w.deps.tell = tell;
+  await pass(w.opts, w.deps); await pass(w.opts, w.deps);
+  assert.equal(w.told.length, 2);
+  assert.match(w.told[1], /is DOWNLOADED and ready to install/);
+  assert.match(renderOs(readOs(path.join(w.root, 'state'))), /macOS 27\.2\.2-26B140 is DOWNLOADED and ready to install; no enforced date; macOS may also install it by itself overnight/);
+  w.log = '';
+  await pass(w.opts, w.deps);
+  assert.equal(w.told.length, 2, 'a log that was just rotated changes nothing');
+  await w.done();
+});
+
+test('a download that finishes while the safe point holds is told then, and the planned reboot stays on record', { skip }, async () => {
+  const w = await world({ hour: 3, attended: true });
+  const armed = w.deps.expectReboot;
+  w.deps.expectReboot = (why) => { armed(why); w.log = STAGED; };
+  const tell = w.deps.tell;
+  let during;
+  w.deps.tell = async (x) => { if (/DOWNLOADED/.test(x)) during = w.deps.readState(); return tell(x); };
+  await pass({ ...w.opts, os: { minHold: 2500, maxHold: 2600, relook: 40 } }, w.deps);
+  assert.equal(w.told.length, 2);
+  assert.equal(during.reboot?.label, UPDATE.label);
+  await w.done();
+});
+
+test('a deadline softwareupdated stopped writing is dropped, another version\'s deadline is not news, and a restart asks again what is waiting', { skip }, async () => {
+  const w = await world({ hour: 14, attended: true });
+  await pass(w.opts, w.deps);
+  const day = (ms) => local(Date.now() + ms).replace('T', ' ');
+  w.log = `${day(-60000)}-08 mini EnforcedInstallDate:${local(Date.now() + 5 * 86400000)}|VersionString:27.1|`;
+  await pass(w.opts, w.deps);
+  assert.equal(w.told.length, 1);
+  w.log = `${day(-11 * 86400000)}-08 mini EnforcedInstallDate:${local(Date.now() + 3600000)}|VersionString:27.2.2|\n${day(-60000)}-08 mini softwareupdated[1]: scan`;
+  const r = await pass(w.opts, w.deps);
+  assert.deepEqual([r.enforced, r.decision.code, w.told.length], [null, 'waiting', 1]);
+  w.deps.writeState({ ...w.deps.readState(), completed: { label: UPDATE.label, at: 'x' }, checked_at: null });
+  assert.equal((await pass(w.opts, w.deps)).decision.code, 'waiting', 'a restart that did not install it leaves it waiting');
+  w.listing = 'No new software available.'; w.boot = Date.now() + 1000;
+  assert.equal((await pass(w.opts, w.deps)).decision.code, 'nothing-pending');
+  await w.done();
+});
+
+test('attendedText: nothing to say when nothing will restart the Mac; a download is said even with overnight installs off', () => {
+  const x = { update: UPDATE, native: { install: false }, enforced: null, now: Date.now() };
+  assert.equal(attendedText(x), null);
+  assert.match(attendedText({ ...x, stage: 'downloading' }), /has STARTED DOWNLOADING\. Overnight installs are off, so it waits for a person/);
+  assert.match(attendedText({ ...x, enforced: { at: x.now + 1000, version: '27.2.2', date: '2026-12-29T00:00:00' } }), /management installs it and restarts this Mac at 2026-12-29T00:00:00/);
 });

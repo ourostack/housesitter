@@ -1,13 +1,13 @@
 // `housesitter peer watch`: the Mac's counterpart of plugins/housesitter/watch.py. Each tick it peeks at
 // Housesitter's gist (a conditional GET, cheap when nothing changed) and wakes the agent on the Mac with
-// `ouro msg --to <agent>` once per new message; then it flushes the agent's queued sends if they're due. It marks
+// `ouro msg --to <agent>` (or a turn, when the agent runs on ouro-v2) once per new message; then it flushes the agent's queued sends if they're due. It marks
 // nothing read (the agent does that with `peer inbox`) and writes to GitHub only through flush().
 //
 // It also keeps an eye on the agent's daemon for Housesitter: when the daemon's socket stops answering for two ticks it
 // tells Housesitter (and again when it answers), and a message from Housesitter with "do": "ouro-up" (its
 // peer_bring_back_ouroboros tool) makes it run `ouro up` and report the result back. That is the one action it takes.
 //
-// State, beside the peer log: peer-watch.json {etag, woken[], wake_fails, wake_until, read_until, daemon, down_ticks,
+// State, beside the peer log: peer-watch.json {etag, woken[], wake_fails, wake_dead_since, wake_until, read_until, daemon, down_ticks,
 // down_since, done[]}; peer-watch.log, one line per action.
 
 import { execFile } from 'node:child_process';
@@ -16,6 +16,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DRILL_NOTE, drillLabel, SEEN_MAX } from './peer.mjs';
+import { ON_V2, startTurn } from './recovery.mjs';
 
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
@@ -23,6 +24,7 @@ const writeJson = (f, v) => { const t = `${f}.${process.pid}.tmp`; fs.writeFileS
 const oneLine = (t, n) => { const s = String(t).replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 const LOG_MAX = 1 << 20;
 const RESTART_STALE_MS = 20 * 60000;
+const WAKE_STALE_MS = 60 * 60000; // after wakes have failed this long, the next one says the messages may be old
 
 // The first executable called name on PATH, or null.
 export function which(name, PATH = process.env.PATH || '') {
@@ -52,7 +54,7 @@ export const socketAnswers = (sock) => new Promise((res) => {
 export const WHY_RELAY = 'Housesitter\'s peer watch on this Mac relays what Housesitter (the agent on the KVM) sent on the peer link';
 export const WHY_RESTART = 'Housesitter\'s peer watch on this Mac reports a Copilot app restart problem on this Mac';
 
-export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, every = 30, exec = runFile, clock = Date.now, print = () => {},
+export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, every = 30, exec = runFile, turn = startTurn, clock = Date.now, print = () => {},
   socket = '/tmp/ouroboros-daemon.sock', probe = socketAnswers, host = os.hostname().replace(/\.local$/, ''),
   restartDir = path.join(os.homedir(), 'Library', 'Caches', 'housesitter', 'restart-copilot') }) {
   const stateFile = path.join(dir, 'peer-watch.json');
@@ -65,11 +67,18 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, every = 30, 
     print(l);
   };
 
-  const wakeText = (fresh) => {
+  // The agent decides what to do with a wake, so unlike a notice it does not end with "take no action".
+  const wake = async (why, text) => {
+    const r = await exec(ouro, ['msg', '--to', agent, '--why', why, text]);
+    return ON_V2(r) ? turn({ agent, text, state: dir, notice: null }) : r;
+  };
+
+  const wakeText = (fresh, deadSince) => {
     const n = fresh.length;
     return `${n} new message${n === 1 ? '' : 's'} from Housesitter on the peer link (latest: ${oneLine(fresh.at(-1).text, 200)}). `
       + `Read ${n === 1 ? 'it' : 'them'} with: node ${bin} peer inbox — then answer with peer send `
       + '(add --now only if urgent; a message that says tell-ari: relay it to Ari on Teams).'
+      + (deadSince ? ` These wakes had been failing since ${deadSince}, so some of the messages are old and may no longer matter: sort through them in your own time.` : '')
       + drillWake(fresh);
   };
   // A drill on this Mac (drill.json) or a message sent during one on the Comet: say so in the wake.
@@ -99,14 +108,14 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, every = 30, 
     for (const m of r.messages) if (m.do === 'ouro-up' && !(st.done || []).includes(m.id)) await bringBack(st, m);
     const woken = new Set(st.woken || []);
     const fresh = r.messages.filter((m) => !woken.has(m.id));
-    if (!fresh.length) { st.etag = r.etag; log(`tick: ${r.messages.length} unread, none new`); return; }
+    if (!fresh.length) { delete st.wake_fails; delete st.wake_until; delete st.wake_dead_since; st.etag = r.etag; log(`tick: ${r.messages.length} unread, none new`); return; }
     if (now < (st.wake_until || 0)) return; // the etag stays old, so the next read sees them again
     if (!ouro) { backoff(st, now, 'ouro is not on PATH (use --ouro <path>)'); return; }
-    const res = await exec(ouro, ['msg', '--to', agent, '--why', WHY_RELAY, wakeText(fresh)]);
-    if (res.code !== 0) { backoff(st, now, `ouro msg exited ${res.code}: ${oneLine(res.stderr || res.stdout, 300)}`); return; }
+    const res = await wake(WHY_RELAY, wakeText(fresh, now - Date.parse(st.wake_dead_since) >= WAKE_STALE_MS && st.wake_dead_since));
+    if (res.code !== 0) { backoff(st, now, `exit ${res.code}: ${oneLine(res.stderr || res.stdout, 300)}`); return; }
     st.woken = [...(st.woken || []), ...fresh.map((m) => m.id)].slice(-SEEN_MAX);
     st.etag = r.etag;
-    delete st.wake_fails; delete st.wake_until;
+    delete st.wake_fails; delete st.wake_until; delete st.wake_dead_since;
     log(`woke ${agent} for ${fresh.map((m) => m.id).join(', ')}`);
   }
 
@@ -157,12 +166,13 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, every = 30, 
     log(`the Copilot app restart from ${s.started} ${what}; telling Housesitter and ${agent}`);
     await tell(`peer-watch on ${host}: the Copilot app restart that started ${s.started} ${what}.${not} If the app is not on the Mac's screen, look with sitter_look and say so.`);
     if (!ouro) return;
-    const res = await exec(ouro, ['msg', '--to', agent, '--why', WHY_RESTART, `The Copilot app restart that started ${s.started} on ${host} ${what}.${not} Read the report with: node ${bin} restart-copilot --status; then check each session with app_sessions_list and send app_sessions_resume to any that is not running.`]);
-    if (res.code !== 0) log(`wake about the restart failed: ouro msg exited ${res.code}`);
+    const res = await wake(WHY_RESTART, `The Copilot app restart that started ${s.started} on ${host} ${what}.${not} Read the report with: node ${bin} restart-copilot --status; then check each session with app_sessions_list and send app_sessions_resume to any that is not running, at most 3 at a time.`);
+    if (res.code !== 0) log(`wake about the restart failed: exit ${res.code}`);
   }
 
   function backoff(st, now, why) {
     st.wake_fails = (st.wake_fails || 0) + 1;
+    st.wake_dead_since ||= iso(now);
     const wait = Math.min(900, every * 2 ** st.wake_fails);
     st.wake_until = now + wait * 1000;
     log(`wake failed: ${why}; retry in ${wait} s`);
