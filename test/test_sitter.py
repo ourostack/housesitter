@@ -433,6 +433,73 @@ class Glkvm(unittest.TestCase):
         self.assertIn("1280x720", enc)
         self.assertEqual(len(data), 1280 * 720 * 3 // 2)
 
+    def test_a_static_screen_with_no_keyframe_is_nudged_then_the_grab_retried(self):
+        good = bytes(1280 * 720 * 3 // 2)
+        seq = [b"", good]  # first dump: no keyframe on a motionless screen; second: a frame after the nudge
+        def run(cmd, capture_output=True, timeout=20):
+            return types.SimpleNamespace(stdout=seq.pop(0))
+        k = FakeKvmd()
+        got = W.frame_raw(k, run=run)
+        self.assertIsNotNone(got)
+        self.assertEqual(seq, [], "it tried a second dump")
+        self.assertTrue(any("send_mouse_move" in p for p, _ in k.posts), "it nudged the pointer to force a keyframe")
+
+    def test_a_grab_that_decodes_first_time_never_nudges(self):
+        good = bytes(1280 * 720 * 3 // 2)
+        def run(cmd, capture_output=True, timeout=20):
+            return types.SimpleNamespace(stdout=good)
+        k = FakeKvmd()
+        self.assertIsNotNone(W.frame_raw(k, run=run))
+        self.assertEqual(k.posts, [], "no nudge when the first frame decodes")
+
+
+class Revive(unittest.TestCase):
+    def setUp(self):
+        self.dir = scratch()
+        W.HOME = self.dir
+        self.logs = []
+
+    def test_restarts_the_streamer_and_rereads_the_screen(self):
+        ran = []
+        def run(cmd, capture_output=True, timeout=120):
+            ran.append(cmd)
+            return types.SimpleNamespace(returncode=0)
+        k = FakeKvmd(online=True, text="Finder File Edit View Go Window Help")
+        st = {"ledger": []}
+        r = W.revive({"name": "mini"}, k, st, 0, "outbox:op", run=run, log=self.logs.append)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["result"]["restarted"])
+        self.assertEqual(r["result"]["screen"], "desktop")
+        self.assertTrue(any("kvmd" in " ".join(c) for c in ran), "it restarted kvmd")
+        self.assertEqual(st["ledger"][-1]["kind"], "revive")
+
+    def test_a_failed_restart_is_action_failed(self):
+        def run(cmd, capture_output=True, timeout=120):
+            return types.SimpleNamespace(returncode=1)
+        r = W.revive({"name": "mini"}, FakeKvmd(), {"ledger": []}, 0, "outbox:op", run=run, log=self.logs.append)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["code"], "action-failed")
+
+    def test_budget_runs_out_after_the_hourly_limit(self):
+        def run(cmd, capture_output=True, timeout=120):
+            return types.SimpleNamespace(returncode=0)
+        st = {"ledger": []}
+        for i in range(6):
+            self.assertTrue(W.revive({"name": "mini"}, FakeKvmd(), st, 1000 * i, "outbox:op", run=run)["ok"])
+        r = W.revive({"name": "mini"}, FakeKvmd(), st, 6000, "outbox:op", run=run)
+        self.assertEqual(r["code"], "action-unavailable")
+
+    def test_handle_routes_the_op_and_touches_no_real_shell(self):
+        orig = W.restart_kvmd
+        W.restart_kvmd = lambda run=None: True
+        try:
+            k = FakeKvmd(online=True, text="Finder File Edit View Go Window Help")
+            r = W.handle({"op": "revive"}, {"name": "mini"}, k, None, self.logs.append, 0, {"ledger": []}, via="outbox")
+            self.assertTrue(r["ok"])
+            self.assertTrue(r["result"]["restarted"])
+        finally:
+            W.restart_kvmd = orig
+
 
 class Ble(unittest.TestCase):
     def test_shelly_gatt_framing(self):

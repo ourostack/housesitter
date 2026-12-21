@@ -736,6 +736,12 @@ async function main() {
     return r.ok ? 0 : r.code === 'action-unavailable' || r.code === 'input-invalid' ? 2 : 1;
   }
 
+  if (cmd === 'revive') {
+    const r = await sitterClient(mac).op('revive', {});
+    if (json) emit(r); else say(`${r.ok ? '✓' : `✗ ${r.code}`} revive: ${typeof r.result === 'string' ? r.result : `${r.result?.restarted ? 'streamer restarted' : ''}; screen reads as ${r.result?.screen}${r.result?.note ? ` — ${r.result.note}` : ''}`}${r.via ? `\n  via ${r.via}` : ''}`);
+    return r.ok ? 0 : r.code === 'action-unavailable' || r.code === 'input-invalid' ? 2 : 1;
+  }
+
   if (cmd === 'plug') return plugCmd(mac);
 
   if (['unlock', 'power-cycle', 'power-on'].includes(cmd)) {

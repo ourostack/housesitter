@@ -126,6 +126,7 @@ const VERBS = [
   ['status mini', 'status', { mac: 'mini' }],
   ['look mini --plain', 'look', { mac: 'mini', plain: true }],
   ['screenshot mini --out shot.jpg --max-width 800', 'screenshot', { mac: 'mini', out: 'shot.jpg', 'max-width': '800' }],
+  [`revive mini ${WHY.join(' ')}`, 'revive', { mac: 'mini' }],
   [`click mini 10 20 --right --double ${WHY.join(' ')}`, 'click', { mac: 'mini', x: '10', y: '20', right: true, double: true }],
   [`type mini hello world ${WHY.join(' ')}`, 'type', { mac: 'mini', text: 'hello world' }],
   [`key mini cmd+space ${WHY.join(' ')}`, 'key', { mac: 'mini', combo: 'cmd+space' }],

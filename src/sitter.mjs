@@ -56,7 +56,7 @@ export function sitterClient(mac, { deps = {} } = {}) {
     routes.push({
       via: 'outbox (GitHub)',
       status: () => O.readStatus(mac.name, mac.outbox, gh),
-      async op(op, args = {}) { const { files, ...r } = await O.send(mac.name, mac.outbox, gh, op, args, { timeoutMs: op === 'unlock' || op === 'want_desktop' ? 75000 : 20000, ...(deps.sendOpts || {}) }); return { ...r, files }; },
+      async op(op, args = {}) { const { files, ...r } = await O.send(mac.name, mac.outbox, gh, op, args, { timeoutMs: op === 'unlock' || op === 'want_desktop' ? 75000 : op === 'revive' ? 60000 : 20000, ...(deps.sendOpts || {}) }); return { ...r, files }; },
     });
   }
   return {

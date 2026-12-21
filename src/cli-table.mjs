@@ -53,6 +53,7 @@ const COMMANDS = [
   cmd({ name: 'status', summary: 'whether the Mac\'s KVM and sitter are reachable, and what they see', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter status <mac>'] }),
   cmd({ name: 'look', summary: 'one read-only look at the screen', effect: 'private', readOnly: true, args: [{ ...mac(), required: false }], examples: ['housesitter look <mac>'] }),
   cmd({ name: 'screenshot', summary: 'the KVM\'s picture of the screen, saved as a JPEG', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter screenshot <mac> --out shot.jpg'] }),
+  cmd({ name: 'revive', summary: 'restart the KVM\'s own video when it shows a signal but every grab is blind', effect: 'others', args: [mac()], examples: ['housesitter revive <mac>'] }),
   cmd({ name: 'click', summary: 'click at a point in the last screenshot\'s pixels', effect: 'others', args: [mac(), word('x', 'the point\'s x, in the screenshot\'s pixels'), word('y', 'the point\'s y, in the screenshot\'s pixels')], examples: ['housesitter click <mac> <x> <y>'] }),
   cmd({ name: 'type', summary: 'type text on the Mac through the KVM', effect: 'others', args: [mac(), word('text', 'the text to type', { rest: true })], examples: ['housesitter type <mac> <text>'] }),
   cmd({ name: 'key', summary: 'press a key or combo on the Mac through the KVM', effect: 'others', args: [mac(), word('combo', 'a key or combo, such as Return or cmd+space')], examples: ['housesitter key <mac> <combo>'] }),
