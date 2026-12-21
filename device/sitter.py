@@ -61,6 +61,7 @@ HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 DEFAULTS = {
     "hung_min": 5, "off_min": 2, "down_min": 10, "filevault_min": 0, "filevault_wait_min": 10, "unlocks_per_hour": 3, "attended_test_unlocks_per_hour": 30, "settle_min": 4,
     "cycle_gap_min": 30, "cycles_per_day": 3, "on_gap_min": 10, "max_failed": 2, "remind_hours": 6, "idle_watts": 2,
+    "revives_per_hour": 6,
 }
 
 
@@ -491,6 +492,18 @@ STREAMER_FILE = "0090-housesitter-streamer.yaml"
 STREAMER_YAML = "kvmd:\n    streamer:\n        forever: true\n"
 
 
+def restart_kvmd(run=subprocess.run):
+    """Restart kvmd (and with it the ustreamer video encoder) on whatever init this KVM runs — systemd, or BusyBox init.
+    True when a restart command ran and returned success. The sitter is root on the KVM, so it can do this itself: no
+    controller Mac and no KVM root key are needed, which is the point when every Mac is down."""
+    try:
+        r = run(["sh", "-c", "r=1; if command -v systemctl >/dev/null && systemctl is-enabled kvmd >/dev/null 2>&1; then systemctl restart kvmd && r=0; "
+                 "else for s in /etc/init.d/S*kvmd /etc/init.d/S*kvmd.sh; do [ -x \"$s\" ] && \"$s\" restart && r=0; done; fi; exit $r"], capture_output=True, timeout=120)
+        return getattr(r, "returncode", 1) == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def streamer_forever_set(etc=None):
     """Does kvmd's config keep the streamer up (forever: true), in our override.d file or in override.yaml?"""
     etc = etc or KVMD_ETC
@@ -541,12 +554,7 @@ def streamer_forever(run=subprocess.run, etc=None):
     # Owed until a restart succeeds: a later harden restarts kvmd even though the setting already reads back.
     os.makedirs(HOME, mode=0o700, exist_ok=True)
     open(pending, "w").close()
-    try:
-        r = run(["sh", "-c", "r=1; if command -v systemctl >/dev/null && systemctl is-enabled kvmd >/dev/null 2>&1; then systemctl restart kvmd && r=0; "
-                 "else for s in /etc/init.d/S*kvmd /etc/init.d/S*kvmd.sh; do [ -x \"$s\" ] && \"$s\" restart && r=0; done; fi; exit $r"], capture_output=True, timeout=120)
-        ok = getattr(r, "returncode", 1) == 0
-    except (OSError, subprocess.SubprocessError):
-        ok = False
+    ok = restart_kvmd(run)
     if not ok:
         return "NOT applied yet: set and read back, but kvmd didn't restart; housesitter adopt tries again (or restart kvmd)"
     os.remove(pending)
@@ -1755,6 +1763,7 @@ def budgets(st, now, rules=DEFAULTS, bcfg=None):
             "cycles_day": [len(day), rules["cycles_per_day"]], "cycles_day_frees_at": min(e["at"] for e in day) + 86400000 if day else None,
             "type_secret_hour": [len(_recent(ledger, "type_secret", now, 60)), TYPE_SECRETS_PER_HOUR],
             "notify_hour": [len(_recent(ledger, "ping", now, 60)), PINGS_PER_HOUR],
+            "revive_hour": [len(_recent(ledger, "revive", now, 60)), rules["revives_per_hour"]],
             "blocked": typing_budget(st, now, rules, bcfg)}
 
 
@@ -2007,9 +2016,29 @@ def usb_last_enum(dmesg=None, run=subprocess.run):
     return last
 
 
-def frame_raw(kvmd, run=subprocess.run):
+def nudge_pointer(kvmd):
+    """Jog the mouse a little, best effort. A static screen (a lock or login prompt, nothing moving) can leave the H.264
+    encoder with no fresh keyframe, so a --key-required dump finds nothing and the sitter goes blind. A pointer move is a
+    scene change that forces a keyframe; on a hung desktop the frozen WindowServer won't redraw, so it changes nothing and
+    tells no lies. It types nothing and clicks nothing."""
+    try:
+        kvmd.post("/hid/events/send_mouse_move?to_x=-24000&to_y=-24000", timeout=10)
+        kvmd.post("/hid/events/send_mouse_move?to_x=24000&to_y=24000", timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _dump_frame(kvmd, run):
     with StreamWarm(kvmd):
-        out = run(["sh", "-c", FRAME_RAW], capture_output=True, timeout=20).stdout
+        return run(["sh", "-c", FRAME_RAW], capture_output=True, timeout=20).stdout
+
+
+def frame_raw(kvmd, run=subprocess.run):
+    out = _dump_frame(kvmd, run)
+    if not SIZES.get(len(out)):
+        # No keyframe from a motionless screen: nudge the pointer to force one, then try once more.
+        nudge_pointer(kvmd)
+        out = _dump_frame(kvmd, run)
     wh = SIZES.get(len(out))
     if not wh:
         return None
@@ -3317,7 +3346,7 @@ def should_publish(st, status, now, beat_min=10):
     return status["state"] != last.get("state") or bool(status.get("actions")) or now - last.get("at", 0) >= beat_min * 60000
 
 
-OPS = ("status", "watch_check", "look", "screenshot", "unlock", "want_desktop", "power_cycle", "power_on", "click", "type", "key", "scroll", "type_secret", "notify")
+OPS = ("status", "watch_check", "look", "screenshot", "revive", "unlock", "want_desktop", "power_cycle", "power_on", "click", "type", "key", "scroll", "type_secret", "notify")
 TYPE_SECRETS_PER_HOUR = 20
 PINGS_PER_HOUR = 12
 PING_MAX = 300
@@ -3571,6 +3600,36 @@ def ping(a, cfg, kvmd, st, now, via, log=lambda m: None, opener=urllib.request.u
     return {"ok": ok, "code": None if ok else "action-failed", "result": {"sent": res, "picture": image is not None} if ok else res}
 
 
+REVIVE_SETTLE_SEC = 8  # after a kvmd restart, ustreamer needs a few seconds to re-lock HDMI and emit a first keyframe
+
+
+def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None):
+    """Restart the KVM's own video stream (kvmd/ustreamer) when the picture has wedged. After an HDMI signal drops and
+    returns, the encoder can stop handing out keyframes, so every frame grab fails and the sitter goes blind — it can't
+    classify a screen or unlock a Mac it cannot see. The sitter is root on the KVM and restarts kvmd itself, so the eyes
+    come back with no controller Mac and no KVM root key: that is the whole point when a Mac is down. It touches no Mac,
+    types nothing, and presses no power. Budgeted, because a restart drops the stream for a few seconds."""
+    rules = dict(DEFAULTS, **cfg.get("rules", {}))
+    used = _recent(st.get("ledger") or [], "revive", now, 60)
+    if len(used) >= rules["revives_per_hour"]:
+        return {"ok": False, "code": "action-unavailable", "result": "revive budget used (%d in the last hour); one frees up in %d min" % (rules["revives_per_hour"], max(1, (min(e["at"] for e in used) + 3600000 - now + 59999) // 60000))}
+    entry = write_ahead(st, {"at": now, "kind": "revive", "by": by})
+    if not restart_kvmd(run):
+        log("revive: kvmd did not restart")
+        finish(st, entry, "failed: kvmd did not restart")
+        return {"ok": False, "code": "action-failed", "result": "the KVM's streamer did not restart (is this a kvmd KVM?)"}
+    SLEEP(REVIVE_SETTLE_SEC)
+    try:
+        kind = screen_read(cfg, kvmd)[0]
+    except Exception:  # noqa: BLE001
+        kind = "unknown"
+    log("revive: streamer restarted; screen reads as %s" % kind)
+    finish(st, entry, "streamer restarted; screen reads as %s" % kind)
+    note = ("try screenshot or unlock again now" if kind != "unknown"
+            else "still no decodable frame after the restart; the Mac itself may be asleep, off, or outputting nothing")
+    return {"ok": True, "result": {"restarted": True, "screen": kind, "note": note}}
+
+
 def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
     """One command (from the inbox, or `sitter.py do` over SSH). Unlock and power ops keep the sitter's own budgets and
     checks; screenshot, click, type and key are an agent's hands and pass through, except at a password screen;
@@ -3617,6 +3676,8 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
         jpg = shrink_jpeg(shot.pop("jpg"), w)
         return {"ok": True, "result": {"bytes": len(jpg), "file": "%s.screen.jpg.b64" % name, "real": real_size(kvmd), "frame": frame_id(g, now, src)},
                 "_files": {"%s.screen.jpg.b64" % name: base64.b64encode(jpg).decode("ascii")}}
+    if op == "revive":
+        return revive(cfg, kvmd, st, now, "%s:%s" % (via, str(a.get("by") or "operator")[:64]), log=log)
     if op == "click":
         why = hands_refusal(cfg, kvmd, st, via)
         if why:

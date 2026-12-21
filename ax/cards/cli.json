@@ -27,6 +27,15 @@
       ]
     },
     {
+      "id": "cli:revive", "group": "mac-screen", "effect": "write",
+      "when": "When the KVM shows a signal but every grab is blind, its video encoder has wedged. The sitter restarts it from the KVM, needing no controller key, typing nothing and no power.",
+      "errors": [
+        { "code": "needs-why", "means": "revive restarts the KVM's video, which other people may be watching, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\"." },
+        { "code": "action-unavailable", "means": "No route reaches the sitter, or revive has used its budget for the hour (six restarts).", "fix": "Check the sitter is reachable with housesitter status, or wait for the hourly budget to free up." },
+        { "code": "action-failed", "means": "The sitter could not restart kvmd on the KVM; the message says what it saw.", "fix": "Read housesitter status for the KVM's state; if the streamer stays wedged the KVM itself may need a power cycle." }
+      ]
+    },
+    {
       "id": "cli:click", "group": "mac-hands", "effect": "write",
       "when": "From a controller Mac, to press at a point read off the last saved screenshot, right or double with a flag.",
       "errors": [
