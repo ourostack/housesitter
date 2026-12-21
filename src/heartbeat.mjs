@@ -17,8 +17,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appGeneration, appReady, claimRestart, holdAtCeiling, openApp, openVerdict, tellHold, family, findMain, isDone, pendingRestart, restart, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
-import { loadConfig } from './config.mjs';
+import { appGeneration, appReady, appRestores, claimRestart, holdAtCeiling, openApp, openVerdict, tellHold, family, findMain, isDone, pendingRestart, restart, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
 import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
 import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, writeJson } from './recovery.mjs';
@@ -88,8 +87,8 @@ const sessionsText = (res) => {
 };
 
 // What the person is told, once, after the recovery. `prior` are the earlier freezes in the last hour, oldest first.
-export function recoveryMessage({ kind, at, res, evidence, failures, prior = [], pattern = null, why = null }) {
-  const s = sessionsText(res || []);
+export function recoveryMessage({ kind, at, res, evidence, failures, prior = [], pattern = null, why = null, own = false }) {
+  const s = own ? { text: 'left it to reopen its own sessions' } : sessionsText(res || []);
   if (kind === 'crash') return `The Copilot app crashed at ${hhmm(at)}${why ? ` (${why})` : ''}; I relaunched it and ${s.text}. Evidence: ${evidence}`;
   if (kind === 'absent') return `The Copilot app was not running at ${hhmm(at)}; I opened it and ${s.text}.`;
   const head = `The Copilot app froze at ${hhmm(at)}${failures?.length ? `: ${failureText(failures)}` : ''}; I restarted it and ${s.text}.`;
@@ -230,7 +229,6 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
     keepAwake: () => ensureKeepAwake({ node, bin, home }),
     evidenceRoot: incidentsDir(home),
     resumed: () => readJson(path.join(state, 'resume-only.json'), null),
-    keepOpen: () => loadConfig().keep_app_open === true,
     // When this user's loginwindow started (ms), and when the Mac booted: a newer login with an older boot is a new login session.
     loginStartedAt: async () => {
       const pid = (await run('/usr/bin/pgrep', ['-x', '-U', String(process.getuid()), 'loginwindow'])).stdout.trim().split('\n')[0];
@@ -598,10 +596,10 @@ async function recoverOnce({ st, kind, failures = [], crash = null, since, g, ap
   if (!ready) return fail('relaunch', `${app} is running but its socket did not answer within ${Math.round(t.up / 1000)} s; the sessions that were working were not resumed`);
   step('socket answering');
 
-  const res = await resumeAfter({ before, opts: { ...opts, why: label(kind), also: [...(opts.also || []), ...(deps.owed?.get() || [])] }, startedAt, restartedAt: deps.now(), t: { ...T, ...(opts.t || {}) }, includeHeld: true }, deps, (m) => out(m));
+  const res = await resumeAfter({ before, opts: { ...opts, why: label(kind), also: [...(opts.also || []), ...(appRestores(deps) ? [] : deps.owed?.get() || [])] }, startedAt, restartedAt: deps.now(), t: { ...T, ...(opts.t || {}) }, includeHeld: true }, deps, (m) => out(m));
   report.resume = res;
   report.ok = res.every((r) => isDone(r.outcome));
-  step(report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
+  step(!res.length && appRestores(deps) ? 'the app reopens its own sessions' : report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
   deps.generation?.set(`${main2.pid}:${startedAt}`, 'recovery');
   if (report.ok) deps.owed?.clear();
   else deps.owed?.set(res.filter((r) => !isDone(r.outcome)).map((r) => r.id), `unfinished recovery of ${label(kind)}`);
@@ -612,7 +610,7 @@ async function recoverOnce({ st, kind, failures = [], crash = null, since, g, ap
   const pattern = prior.length && kind === 'freeze' ? patternText([...prior.map((p) => p.main_thread), report.main_thread], [...prior.map((p) => p.failures), failures]) : null;
   recordIncident(deps.state, { kind, at: iso(started), evidence, ok: report.ok, failures, main_thread: report.main_thread || null, crash: report.crash || null, resumed: sessionsText(res).ok, not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) });
   const crashWhy = crash?.summary ? `${crash.summary.signal || ''} in ${crash.summary.frames.slice(0, 2).join(' ← ')}`.trim() : null;
-  await deps.tell(recoveryMessage({ kind, at: started, res, evidence, failures, prior, pattern, why: crashWhy }));
+  await deps.tell(recoveryMessage({ own: !res.length && appRestores(deps), kind, at: started, res, evidence, failures, prior, pattern, why: crashWhy }));
   return { ...report, evidence };
 }
 

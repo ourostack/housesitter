@@ -30,6 +30,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as shepherdDeps, lastReply, pickTargets, resume, resumeText, retireConfig, retireFile, sendTo, snapshot, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
 import { Refusal } from './hands.mjs';
+import { loadConfig } from './config.mjs';
 import { which } from './peer-watch.mjs';
 import { parseFootprints, recordRestart } from './app-bloat.mjs';
 import { parsePressure } from './admission.mjs';
@@ -104,6 +105,17 @@ export function readSkipConfig(file = configPath(), warn = () => {}) {
 
 // Every id to leave out: --skip and the shared file, read at each call so an edit counts without a reload.
 export const skipOf = (opts, deps) => [...new Set([...(opts.skip || []), ...(deps.skipList?.() || [])])];
+
+// On a Mac that keeps the app open (keep_app_open), the app reopens its own sessions, and its owner has cut that set to what
+// the Mac can hold. So nothing that opens the app may bring back more: only a session named with --also is resumed. A config
+// that cannot be read counts as such a Mac, since a missed resume is mended by hand and a mass resume froze the mini.
+export const appRestores = (deps) => { try { return Boolean(deps.keepOpen?.()); } catch { return true; } };
+// There, a session cut off mid-turn before this app process started is not working, though its history still ends in a turn;
+// asking it for a checkpoint would load it.
+export function liveSessions(deps, sessions, startedAt) {
+  if (!appRestores(deps) || !startedAt) return sessions;
+  return sessions.map((s) => (s.state === 'busy' && !s.running && !tookTurnSince(deps.history(s.id).lines, startedAt) ? { ...s, state: 'idle', why: 'cut off before this app process started' } : s));
+}
 
 export const settleText = ({ by, stallSec, why, what = 'the GitHub Copilot app restarts' }) => `Heads up: ${what}${why ? ` for ${why}` : ''}, as soon as every working session is ready and no later than about ${hhmm(by)}. Keep working normally; do not stop, drop background watches, or sit idle waiting for other sessions. Save a checkpoint soon (commit and push, or save to your task notes, anything not yet in git or your session), then put a line of its own that is exactly ${READY} in a message and keep going, committing and pushing incrementally until the restart happens. If stopping your background lanes (subagents, shell jobs) right now would lose work you cannot redo from pushed state, put instead a line of its own, ${DEFER}: <n> lanes running, about <m> min, and keep working; the restart waits for you and asks again when your estimate is up. A session that has not deferred and goes ${stallSec < 120 ? `${stallSec} seconds` : `${Math.round(stallSec / 60)} minutes`} without a step is not waited for. You will be sent a message to resume once the app is back.`;
 export const recheckText = ({ by, why }) => `Recheck for the restart${why ? ` for ${why}` : ''}: have you saved a checkpoint yet? Put a line of its own, ${READY} or ${DEFER}: <n> lanes running, about <m> min again, and keep working normally until the restart happens; do not sit idle waiting. The restart goes ahead at about ${hhmm(by)} whatever the answers.`;
@@ -245,6 +257,7 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     shepherdState: shepherdStateDir(home),
     hackamore: cmd,
     skipList: () => readSkipConfig(config, warn),
+    keepOpen: () => loadConfig().keep_app_open === true,
     now: () => Date.now(),
     sleep: sleepReal,
     ps: async () => parsePs((await run('/bin/ps', ['-axo', 'pid=,ppid=,command='])).stdout),
@@ -389,10 +402,10 @@ export async function plan(opts, deps) {
   const procs = await deps.ps();
   const main = findMain(procs, dir, await deps.appExe?.(dir));
   const skip = skipOf(opts, deps);
-  const sessions = opts.stand_in ? [] : await snapshot(deps, undefined, skip);
+  const sessions = opts.stand_in ? [] : liveSessions(deps, await snapshot(deps, undefined, skip), main && await deps.startedAt(main.pid));
   const busy = sessions.filter((s) => s.state === 'busy');
   const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => sessions.find((s) => s.id.startsWith(id))?.id || id);
-  const targets = pickTargets({ before: sessions, after: [], also });
+  const targets = pickTargets({ before: sessions, after: [], also }).filter((x) => !appRestores(deps) || also.includes(x.id));
   let quit;
   if (opts.sigterm) quit = { method: 'sigterm', pid: main?.pid || null };
   else if (!deps.hackamore) quit = { method: 'unavailable', why: 'hackamore is not on PATH: install it, pass --hackamore "<command>", or pass --sigterm' };
@@ -418,7 +431,7 @@ export async function plan(opts, deps) {
       quit.method === 'menu' ? `quit with hackamore: do menu "${quit.item}"` : quit.method === 'sigterm' ? `quit with SIGTERM to pid ${quit.pid}${quit.fallback ? ` (${quit.fallback})` : ''}` : `cannot quit: ${quit.why}`,
       `wait until all ${main ? family(procs, main.pid, dir).length : 0} process(es) of ${app} have exited`,
       `relaunch: open -a "${app}", wait for its socket`,
-      opts.resume ? `resume ${targets.length} session(s) (more if the restart interrupts others), then verify each took a turn` : 'no resume (add --resume)',
+      opts.resume && appRestores(deps) ? `the app reopens its own sessions (keep_app_open); resume only the ${also.length} named with --also` : opts.resume ? `resume ${targets.length} session(s) (more if the restart interrupts others), then verify each took a turn` : 'no resume (add --resume)',
     ],
   };
 }
@@ -551,7 +564,7 @@ async function restartSteps(opts, deps, log) {
   const procs0 = p.running ? await deps.ps() : [];
   const mainBefore = findMain(procs0, dir, await deps.appExe?.(dir)) || { pid: null };
   const oldStart = mainBefore.pid ? await deps.startedAt(mainBefore.pid) : null;
-  const before = opts.stand_in || !p.running ? [] : await snapshot(deps, undefined, skipOf(opts, deps));
+  const before = opts.stand_in || !p.running ? [] : liveSessions(deps, await snapshot(deps, undefined, skipOf(opts, deps)), oldStart);
   report.before = before.map(({ id, title, mode, state, why, interrupted }) => ({ id, title, mode, state, why, interrupted }));
   step('snapshot', { sessions: before.length, busy: before.filter((s) => s.state === 'busy').length, pid: mainBefore.pid });
   const asked = before.filter((s) => s.state === 'busy');
@@ -791,7 +804,7 @@ async function finishResumes({ opts, deps, log, report, step, t, before, lanes, 
   report.resume = res;
   report.ok = res.every((r) => isDone(r.outcome));
   if (report.ok) deps.owed?.clear?.();
-  step(report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
+  step(!res.length && appRestores(deps) ? 'the app reopens its own sessions' : report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
   return report;
 }
 
@@ -829,7 +842,8 @@ export async function resumeAfter({ before, opts, startedAt, restartedAt, t, lan
   await deps.sleep(t.grace);
   const skip = skipOf(opts, deps);
   const after = await snapshot(deps, undefined, skip);
-  const targets = pickTargets({ before, after, also: (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => after.find((s) => s.id.startsWith(id))?.id || id) });
+  const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => after.find((s) => s.id.startsWith(id))?.id || id);
+  const targets = pickTargets({ before, after, also }).filter((x) => !appRestores(deps) || also.includes(x.id));
   // Refuse a blanket resume that memory cannot hold (the mini's freeze), before any resume is sent.
   const admit = resumeAdmission({ targetCount: targets.length, freeMB: deps.freeMB ? await deps.freeMB() : null, cfg: deps.resumeAdmissionCfg });
   if (!admit.allow) {
@@ -1024,13 +1038,14 @@ async function resumeCurrent(opts, deps, log) {
   const skip = skipOf(opts, deps);
   const sessions = await snapshot(deps, undefined, skip);
   // An owed session that is gone (archived) or has taken a turn since this app process started is not owed anything.
-  const owed = (deps.owed?.get?.() || []).filter((id) => !skip.some((p) => id.startsWith(p)) && sessions.some((s) => s.id === id) && !tookTurnSince(deps.history(id).lines, startedAt));
+  const owed = (appRestores(deps) ? [] : deps.owed?.get?.() || []).filter((id) => !skip.some((p) => id.startsWith(p)) && sessions.some((s) => s.id === id) && !tookTurnSince(deps.history(id).lines, startedAt));
   opts = { ...opts, also: [...new Set([...(opts.also || []), ...owed])] };
   // Working now because something started a turn after the app came up: not left over from the stop.
   const before = sessions.map((s) => (s.state === 'busy' && tookTurnSince(deps.history(s.id).lines, startedAt) ? { ...s, state: 'idle', why: 'took a turn since the app started' } : s));
   log(`app process ${g.key}: ${before.filter((s) => s.state === 'busy').length} of ${sessions.length} session(s) were working when the app stopped`);
   if (opts.dry_run) {
-    const picked = pickTargets({ before, after: sessions, also: (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => sessions.find((s) => s.id.startsWith(id))?.id || id) });
+    const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => sessions.find((s) => s.id.startsWith(id))?.id || id);
+    const picked = pickTargets({ before, after: sessions, also }).filter((x) => !appRestores(deps) || also.includes(x.id));
     const heldOf = (tg) => sessions.find((s) => s.id === tg.id)?.oversize;
     const held = picked.filter((tg) => tg.known && heldOf(tg));
     for (const tg of held) log(`${short(tg.id)}${tg.title ? ` "${tg.title}"` : ''}: would NOT resume: history over the cap`);
