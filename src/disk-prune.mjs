@@ -105,15 +105,13 @@ export const DP = {
   gitRead: 60000, // every read-only git a pass spawns is killed after this; a git that did not answer is "unknown", and its worktree is kept
   gitRemove: 600000, // `git worktree remove` is given longer: it deletes a whole tree
   agencyLogBudget: 5 * 60000, // the log stage (one fresh lsof per file, slow on a loaded Mac) ends after this, biggest logs first, so it cannot use the whole pass
-  buildOutputQuiet: 6 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
+  buildOutputQuiet: 2 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
   buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
-  // `housesitter build-sweep` (only the build-output stage): its job runs it daily, and at once when free space is under `buildSweepBelow`
-  // (`disk_prune.build_sweep_below_gib`). It asks a day of quiet in the whole checkout and gives the stage half an hour.
-  buildSweepBelow: 60 * 1073741824,
+  // `housesitter build-sweep` (only the build-output stage): its job runs it daily, and hourly while free space is under the floor
+  // (`disk_prune.floor_gib`, the one number for this Mac). It gives the stage half an hour.
   buildSweepEvery: 24 * 3600000,
-  buildSweepLowEvery: 3600000, // under the mark it runs at most this often, so a disk it cannot help is not walked every ten minutes
-  buildSweepQuiet: 24 * 3600000,
+  buildSweepLowEvery: 3600000,
   buildSweepBudget: 30 * 60000,
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
@@ -143,7 +141,6 @@ export function diskPruneSettings(cfg = {}) {
     ...(unlistedHours != null ? { unlistedSessionQuiet: unlistedHours * 3600000 } : {}),
     ...(c.prune_worktree_pools ? { pruneWorktreePools: true } : {}),
     ...(c.prune_user_temp ? { pruneUserTemp: true } : {}),
-    ...(pos(c.build_sweep_below_gib) != null ? { buildSweepBelow: pos(c.build_sweep_below_gib) * GIB } : {}),
     hygiene: hygieneSettings(c.hygiene),
   };
 }
@@ -874,13 +871,13 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
 }
 
 // `housesitter build-sweep`: only the idle-build-output stage, for a Mac that runs no full disk prune. With `if_due` (its launchd
-// job, every ten minutes) it runs only when the last run is `buildSweepEvery` old or free space is under `buildSweepBelow`. Each
+// job, every ten minutes) it runs only when the last run is `buildSweepEvery` old or free space is under the floor. Each
 // process check is a fresh `lsof +D` of the checkout, right before the removal. A run that removes anything, or a scheduled one,
 // appends one row to its log: why it ran, free space before and after, and every folder removed with its bytes.
 export async function buildSweep(opts, deps, say = () => {}) {
-  const t = { ...DP, buildOutputQuiet: DP.buildSweepQuiet, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
-  const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0;
-  const due = before.free < t.buildSweepBelow && now - last >= t.buildSweepLowEvery ? `free space ${gib(before.free)} is under ${gib(t.buildSweepBelow)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
+  const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
+  const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0, floor = floorOf(t, before.size);
+  const due = before.free < floor && now - last >= t.buildSweepLowEvery ? `free space ${gib(before.free)} is under ${gib(floor)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
   if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
   const keeps = {};
   const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };

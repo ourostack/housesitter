@@ -855,7 +855,7 @@ test('real oldSessions: excludes folders holding a git checkout, AgentBundles/va
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('standalone Cargo targets under ~/code: reclaimed with CACHEDIR.TAG and no .git (24 h in safe mode, 6 h otherwise); .git, no tag, open, launchd or recent stay', async () => {
+test('standalone Cargo targets under ~/code: reclaimed with CACHEDIR.TAG and no .git (24 h in safe mode, 2 h otherwise); .git, no tag, open, launchd or recent stay', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-cargo-')));
   try {
     const code = path.join(root, 'code');
@@ -869,7 +869,7 @@ test('standalone Cargo targets under ~/code: reclaimed with CACHEDIR.TAG and no 
     };
     const oldTarget = mk('foo-target', ['CACHEDIR.TAG', 'debug/app'], 30 * 3600000);
     const midTarget = mk('mid-target', ['CACHEDIR.TAG', 'debug/app'], 12 * 3600000);
-    const freshTarget = mk('fresh-target', ['CACHEDIR.TAG', 'debug/app'], 2 * 3600000);
+    const freshTarget = mk('fresh-target', ['CACHEDIR.TAG', 'debug/app'], 3600000);
     const openTarget = mk('open-target', ['CACHEDIR.TAG', 'debug/app'], 30 * 3600000);
     const launchdTarget = mk('launchd-target', ['CACHEDIR.TAG', 'debug/app'], 30 * 3600000);
     const buildingTarget = mk('building-target', ['CACHEDIR.TAG', 'debug/app'], 30 * 3600000);
@@ -1832,8 +1832,9 @@ test('build output is found in every worktree git lists for repositories under t
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test('build-sweep runs daily or under the free-space mark, asks a day of quiet and a fresh lsof of the checkout, and logs what it freed', async () => {
-  const { buildSweep } = await import('../src/disk-prune.mjs');
+test('build-sweep runs daily or under the disk floor, asks two hours of quiet and a fresh lsof of the checkout, and logs what it freed', async () => {
+  const { buildSweep, diskPruneSettings } = await import('../src/disk-prune.mjs');
+  const t = diskPruneSettings({ floor_gib: 100 });
   const o = (n) => ({ dir: `/h/Projects/${n}/engine/target`, checkout: `/h/Projects/${n}` });
   const mk = ({ free, last }) => {
     const log = { removed: [], rows: [], state: null, quietAsked: [] };
@@ -1847,18 +1848,19 @@ test('build-sweep runs daily or under the free-space mark, asks a day of quiet a
   let f = mk({ free: 130, last: NOW - 3600000 });
   assert.equal((await buildSweep({ if_due: true }, f.d)).action, 'not-due');
   assert.deepEqual(f.log.removed, []);
-  f = mk({ free: 59, last: NOW - 3600000 });
-  let r = await buildSweep({ if_due: true }, f.d);
-  assert.match(r.why, /under 60\.0 GiB/);
+  assert.match((await buildSweep({ if_due: true }, mk({ free: 91, last: NOW - 3600000 }).d)).why, /under 92\.0 GiB/, 'with no floor set it is 20% of the volume');
+  f = mk({ free: 95, last: NOW - 3600000 });
+  let r = await buildSweep({ if_due: true, t }, f.d);
+  assert.match(r.why, /under 100\.0 GiB/);
   assert.deepEqual(f.log.removed, [o('idle').dir]);
-  assert.deepEqual(new Set(f.log.quietAsked), new Set([DAY]));
+  assert.deepEqual(new Set(f.log.quietAsked), new Set([2 * 3600000]));
   assert.deepEqual(f.log.rows[0].removed, [{ dir: o('idle').dir, bytes: GIB }]);
-  assert.deepEqual(f.log.rows[0].kept, { 'its checkout changed within 24 h': 1, 'a process has its checkout open': 1 });
+  assert.deepEqual(f.log.rows[0].kept, { 'its checkout changed within 2 h': 1, 'a process has its checkout open': 1 });
   assert.equal(f.log.state.at, NOW);
   f = mk({ free: 130, last: NOW - DAY });
   assert.equal((await buildSweep({ if_due: true }, f.d)).why, 'daily run');
-  f = mk({ free: 59, last: NOW - 600000 });
-  assert.equal((await buildSweep({ if_due: true }, f.d)).action, 'not-due', 'under the mark it waits an hour between runs');
+  f = mk({ free: 95, last: NOW - 600000 });
+  assert.equal((await buildSweep({ if_due: true, t }, f.d)).action, 'not-due', 'under the mark it waits an hour between runs');
   const { repoRootsOf } = await import('../src/disk-prune.mjs');
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/Projects', '/srv/code'] }, '/h'), { repoRoots: ['/h/Projects', '/srv/code'] });
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/x', 3] }, '/h'), {}, 'a list with a non-folder keeps the default');
