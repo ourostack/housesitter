@@ -32,14 +32,18 @@ export function adminSection(name, mac = {}, admin = null) {
     if (admin.rootKey !== true) todo.push({ cmd: `housesitter adopt ${name}`, why: 'with the admin password here, it puts this Mac\'s own root key on the KVM' });
   }
   const ctl = Array.isArray(mac.controllers) ? mac.controllers.filter(Boolean) : [];
+  let blocked = false;
   if (ctl.length < 2) {
-    items.push({ dot: 'warn', text: `the KVM's admin password lives in only one place; if that Mac is wiped, nobody can update the KVM (${ctl.length ? `"controllers" lists only ${ctl[0]}` : 'no "controllers" listed in the config'})` });
+    // One home for the KVM's password and key is the every-Mac-down trap: when that Mac is down, the KVM is healthy but
+    // nobody can administer it (2026-12-21, the mini). A hard fail, not a warning, so a second home gets set up before it bites.
+    blocked = true;
+    items.push({ dot: 'bad', text: `the KVM's admin password and root key live on only one Mac; when it is down or wiped, nobody can administer the KVM, even though it is up (${ctl.length ? `"controllers" lists only ${ctl[0]}` : 'no "controllers" listed in the config'})` });
     todo.push({ cmd: `housesitter secret ${name} kvm-admin && housesitter adopt ${name}`, why: 'on a second Mac; then list both under "controllers" in each Mac\'s config' });
   } else {
     items.push({ dot: 'ok', text: `controllers: ${ctl.join(', ')}; each must hold the admin password and a root key` });
     if (admin.here && !ctl.some((c) => String(c).toLowerCase() === admin.here.toLowerCase())) items.push({ dot: 'off', text: `this Mac (${admin.here}) is not one of them` });
   }
-  return { items, todo };
+  return { items, todo, blocked };
 }
 
 // What adminSection reads, from this Mac: `has(ref)` asks the Keychain, `exists(path)` the disk; a root key works when
@@ -134,6 +138,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
 
   const adm = adminSection(name, mac, admin);
   if (adm.items.length) { sec.push({ label: 'KVM ADMIN', items: adm.items }); todo.push(...adm.todo); }
+  const adminBlocked = adm.blocked === true;
 
   // the password gate
   const pItems = [];
@@ -248,7 +253,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     const beat = st.obs?.heartbeat_age_min;
     scr.push(['answers', st.obs?.answers === true ? (beat != null ? `yes: its heartbeat is ${beat} min old` : 'yes, on the network') : st.obs?.answers === false ? (beat != null ? `NO: its heartbeat is ${beat} min old` : 'NO') : probeless ? 'no probe set: "up" is a desktop whose clock moves' : 'the probe can\'t tell right now']);
   }
-  return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via };
+  return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, adminBlocked };
 }
 
 export function renderDoctor(model, { color = false, now = Date.now(), hidePicture = false } = {}) {

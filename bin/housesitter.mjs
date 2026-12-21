@@ -664,7 +664,7 @@ async function main() {
     if (gh) await gh.get(mac.outbox.gist).catch(() => {});
     const model = buildDoctor({ name, mac, kvm, sit, admin, outboxToken: gh?.seen });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
-    return cmd === 'doctor' && (kvm.error || !sit.status) ? 3 : 0;
+    return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked) ? 3 : 0;
   }
 
   if (cmd === 'look') {
