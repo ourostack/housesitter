@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText, setAppHold } from '../src/copilot-app.mjs';
+import { appRestores, liveSessions, claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText, setAppHold } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 // The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
@@ -93,6 +93,7 @@ async function world({ sessions, appOpts = {}, quit = 'menu', person = 0, stubbo
     freeMB: async () => 1_000_000,
     memory: async () => ({ availableMB: 1_000_000, pressure: 1 }),
     hackamore: ['hackamore'],
+    keepOpen: () => false,
     windowOpen: async () => true,
     appDir: () => BUNDLE,
     appExe: async () => 'fake',
@@ -182,6 +183,27 @@ test('restart: asks working sessions to settle, quits, relaunches, resumes the w
   assert.equal(w.opens, 1);
   assert.deepEqual(w.kills, [], 'a menu quit needs no signal');
   assert.deepEqual(r.interrupted_at_quit.sort(), [A, C], 'they were still working when the quit came: recorded as interrupted');
+});
+
+test('restart on a Mac that keeps the app open: only a session working in this app process is asked, and only one named is resumed', { skip }, async (t) => {
+  for (const [also, resumed] of [[[], []], [[C], [C]]]) {
+    const w = await world({ sessions: sessions() });
+    t.after(w.done);
+    w.deps.keepOpen = () => true;
+    w.startedAt = Date.now() + 1000; // C's turn began before this app process; the app marks only A running
+    const opts = { ...w.opts, also };
+    const p = await plan(opts, w.deps);
+    assert.deepEqual([p.ask_to_settle.map((s) => s.id), p.resume.map((s) => s.id)], [[A], resumed]);
+    const r = await restart(opts, w.deps);
+    assert.equal(r.ok, true, JSON.stringify(r.failed || r.resume));
+    assert.deepEqual(w.app.received.filter((m) => /Heads up/.test(m.prompt)).map((m) => m.id), [A]);
+    assert.deepEqual(r.resume.map((x) => x.id), resumed);
+    assert.equal(w.opens, 1);
+  }
+  assert.equal(appRestores({ keepOpen: () => { throw new Error('bad JSON'); } }), true, 'an unreadable config resumes nothing');
+  assert.equal(appRestores({ keepOpen: () => false }), false);
+  const cut = [{ id: C, state: 'busy', running: false }, { id: A, state: 'busy', running: true }];
+  assert.deepEqual(liveSessions({ keepOpen: () => true }, cut, NaN).map((x) => x.state), ['idle', 'busy'], 'no start time: only what the app marks running');
 });
 
 test('restart: a session that is making progress gets time past the quiet window, and one that says ready is not waited for', { skip }, async () => {

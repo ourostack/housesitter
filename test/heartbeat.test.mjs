@@ -493,6 +493,27 @@ test('an interrupted replacement without a window still needs the heartbeat to f
   assert.ok(w.deps.restartState().intent);
 });
 
+// 2026-12-21: 25 sessions cut off mid-turn by earlier stops still read as working, and reopening the app listed them all to resume.
+test('drill: on a Mac that keeps the app open, a crash or a reboot brings the app back with its own sessions: nothing is resumed or messaged', { skip }, async (t) => {
+  for (const kind of ['crash', 'reboot']) {
+    const w = await world({ sessions: sessions() });
+    t.after(w.done);
+    w.deps.keepOpen = () => true;
+    w.deps.owed.set([A, C], 'an earlier recovery that did not finish');
+    await w.beat();
+    w.procs = [];
+    if (kind === 'reboot') { const at = Date.now(); w.deps.bootedAt = async () => at; w.deps.loginStartedAt = async () => at; }
+    const r = await w.beat(310000);
+    assert.equal(w.opens, 1, kind);
+    assert.equal(r.ok, true, JSON.stringify(r.failed || r.resume));
+    assert.deepEqual([r.resume, w.app.received], [[], []], kind);
+    assert.match(w.told.join(' '), /left it to reopen its own sessions/);
+    assert.equal((await w.beat()).action, 'ok');
+    assert.equal((await resumeOnly(w.opts, w.deps)).resume.length, 0, 'the resume watcher too');
+    assert.deepEqual(w.app.received, []);
+  }
+});
+
 test('partial crash recovery leaves only failed and held turns owed', { skip }, async (t) => {
   const w = await world({ sessions: sessions(), drop: [A] });
   t.after(w.done);

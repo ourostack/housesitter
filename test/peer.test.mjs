@@ -224,7 +224,7 @@ const watchLog = (dir) => fs.readFileSync(path.join(dir, 'peer-watch.log'), 'utf
 test('peer watch wakes the agent once per new message, marks nothing read and never writes', async () => {
   const { gists, gh, dir, time, p, patches } = await setup();
   const x = fakeExec();
-  const w = peerWatch({ p, dir, restartDir: path.join(scratchRoot, 'no-restart'), agent: 'ouroboros', ouro: '/bin/ouro', bin: '/h/bin/housesitter.mjs', exec: x.exec, clock: () => time.now, probe: async () => true });
+  const w = peerWatch({ p, dir, restartDir: path.join(scratchRoot, 'no-restart'), agent: 'ouroboros', ouro: '/bin/ouro', bin: '/h/bin/housesitter.mjs', node: '/n/node', exec: x.exec, clock: () => time.now, probe: async () => true });
   await w.tick();
   assert.equal(x.calls.length, 0);
   const [f1, c1] = hmsg('a1', '2026-11-09T11:59:00Z', 'the Mac is at the login window');
@@ -232,7 +232,7 @@ test('peer watch wakes the agent once per new message, marks nothing read and ne
   await w.tick();
   assert.equal(x.calls.length, 1);
   assert.deepEqual(x.calls[0].slice(0, 4), ['/bin/ouro', 'msg', '--to', 'ouroboros']);
-  assert.match(x.calls[0][6], /^1 new message from Housesitter on the peer link \(latest: the Mac is at the login window\)\. Read it with: node \/h\/bin\/housesitter\.mjs peer inbox — then answer with peer send/);
+  assert.match(x.calls[0][6], /^1 new message from Housesitter on the peer link:\n\n\[2026-11-09T11:59:00Z, id a1\] the Mac is at the login window\n\nTo answer: '\/n\/node' '\/h\/bin\/housesitter\.mjs' peer send/);
   assert.equal(x.calls[0][4], '--why');
   assert.match(x.calls[0][5], /relays what Housesitter/, 'the reason says why the wake comes');
   await w.tick();
@@ -242,8 +242,7 @@ test('peer watch wakes the agent once per new message, marks nothing read and ne
   gists[H_TO_O][f2] = c2;
   await w.tick();
   assert.equal(x.calls.length, 2);
-  assert.match(x.calls[1][6], /^1 new message .*latest: tell-ari: z+…\)/);
-  assert.ok(x.calls[1][6].length < 500);
+  assert.ok(x.calls[1][6].includes(`id a2] tell-ari: ${'z'.repeat(400)}\n`), 'the whole message');
   assert.equal(fs.existsSync(path.join(dir, 'peer-seen.json')), false);
   assert.deepEqual((await p.inbox()).messages.map((m) => m.id), ['a1', 'a2']);
   await w.tick();
@@ -286,7 +285,7 @@ test('peer watch: a failed ouro msg backs off and retries; a rate-limited read w
   time.now += 301e3;
   await w.tick();
   assert.equal(x.calls.length, 3);
-  assert.match(x.calls[2][6], /latest: again/);
+  assert.match(x.calls[2][6], /id b2\] again/);
   const nowhere = peerWatch({ p, restartDir: path.join(scratchRoot, 'no-restart'), dir: fs.mkdtempSync(path.join(scratchRoot, 'peer-')), ouro: null, bin: 'hs', exec: x.exec, clock: () => time.now, probe: async () => true });
   await nowhere.tick();
   assert.equal(x.calls.length, 3);
@@ -306,7 +305,7 @@ test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlo
   ok = true; time.now += 2 * 3600e3;
   await w.tick();
   assert.equal(turns.length, 2, 'one turn for all three');
-  assert.match(turns[1].text, new RegExp(`^3 new messages .*latest: note c3.*had been failing since ${dead}Z.*in your own time`));
+  assert.match(turns[1].text, new RegExp(`^3 new messages [^]*id c1\\] note c1\\n[^]*id c3\\] note c3\\n[^]*had been failing since ${dead}Z.*in your own time`));
   assert.equal(turns[1].notice, null, 'a wake may be acted on');
   time.now += 60e3;
   const [f4, c4] = hmsg('c4', '2026-11-09T14:01:00Z', 'fresh'); gists[H_TO_O][f4] = c4;
@@ -322,8 +321,13 @@ test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlo
   const [f6, c6] = hmsg('c6', '2026-11-12T14:02:00Z', 'six'); gists[H_TO_O][f6] = c6;
   time.now += 60e3;
   await w.tick();
-  assert.match(turns.at(-1).text, /latest: six/);
+  assert.match(turns.at(-1).text, /id c6\] six/);
   assert.doesNotMatch(turns.at(-1).text, /failing since/);
+  for (let i = 10; i < 22; i++) { const [f, c] = hmsg(`d${i}`, `2026-11-12T15:${i}:00Z`, i === 21 ? 'y'.repeat(3000) : `n${i}`); gists[H_TO_O][f] = c; }
+  time.now += 60e3;
+  await w.tick();
+  assert.match(turns.at(-1).text, /^12 new messages [^]*id d12\] n12\n[^]*y{2000}… \(cut; [^]*\n\n2 older not shown: '[^']+' 'hs' peer inbox\. To answer: /);
+  assert.doesNotMatch(turns.at(-1).text, /id d11\]/);
   await gh.close();
 });
 
@@ -402,7 +406,7 @@ test('housesitter peer watch --once from the shell', async () => {
   const r = await cli(['peer', 'watch', 'studio', '--once', '--agent', 'ouroboros', '--ouro', ouro, '--why', 'the person asked'], { ...env, HOUSESITTER_CONFIG: path.join(dir, 'config.json') });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /woke ouroboros for c9/);
-  assert.match(fs.readFileSync(calls, 'utf8'), /^msg\|--to\|ouroboros\|--why\|Housesitter's peer watch on this Mac relays what Housesitter.*\|1 new message from Housesitter .*bin\/housesitter\.mjs peer inbox/);
+  assert.match(fs.readFileSync(calls, 'utf8'), /^msg\|--to\|ouroboros\|--why\|Housesitter's peer watch on this Mac relays what Housesitter.*\|1 new message from Housesitter [^]*id c9\] up again\n[^]*bin\/housesitter\.mjs' peer send/);
   await gh.close();
 });
 
@@ -514,7 +518,8 @@ test('peer watch tells Housesitter and the agent, once, when a Copilot app resta
   const { gists, gh, dir, time, p } = await setup();
   const restartDir = fs.mkdtempSync(path.join(scratchRoot, 'restart-'));
   const x = fakeExec();
-  const w = peerWatch({ p, dir, ouro: '/bin/ouro', bin: 'hs', exec: x.exec, clock: () => time.now, probe: async () => true, restartDir });
+  let own = () => false;
+  const w = peerWatch({ p, dir, ouro: '/bin/ouro', bin: 'hs', exec: x.exec, clock: () => time.now, probe: async () => true, restartDir, keepOpen: () => own() });
   const status = (o) => fs.writeFileSync(path.join(restartDir, 'status.json'), JSON.stringify(o));
   const sent = () => Object.values(gists[O_TO_H]).map((c) => JSON.parse(c).text).filter((t) => /Copilot app restart/.test(t));
   status({ started: '2026-11-09T12:00:00Z', updated: new Date(time.now).toISOString(), state: 'running', step: 'quit sent' });
@@ -524,7 +529,7 @@ test('peer watch tells Housesitter and the agent, once, when a Copilot app resta
   await w.tick();
   assert.equal(sent().length, 1);
   assert.match(sent()[0], /stopped updating at step "quit sent" \(the job may have died\)/);
-  assert.match(x.calls.at(-1)[6], /restart-copilot --status; then check each session with app_sessions_list/);
+  assert.match(x.calls.at(-1)[6], /restart-copilot --status\. Then check each session with app_sessions_list/);
   assert.equal(x.calls.at(-1)[4], '--why');
   assert.match(x.calls.at(-1)[5], /restart problem/);
   await w.tick();
@@ -533,6 +538,13 @@ test('peer watch tells Housesitter and the agent, once, when a Copilot app resta
   await w.tick();
   assert.equal(sent().length, 2);
   assert.match(sent()[1], /failed at quit: someone is using this Mac\. Sessions not resumed: abc\./);
+  for (const [i, keepOpen] of [() => true, () => { throw new Error('bad JSON'); }].entries()) {
+    own = keepOpen;
+    status({ started: `2026-11-09T14:0${i}:00Z`, updated: new Date(time.now).toISOString(), state: 'failed', failed: { stage: 'relaunch', why: 'x' } });
+    await w.tick();
+    assert.match(x.calls.at(-1)[6], /reopens its own sessions, so do not resume the others/);
+    assert.doesNotMatch(x.calls.at(-1)[6], /app_sessions_resume/);
+  }
   await gh.close();
 });
 

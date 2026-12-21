@@ -146,6 +146,22 @@ async function world({ hour = 12, idle = 3600000, native = { install: true, down
   return w;
 }
 
+test('a Mac that keeps the app open: sessions asked in an app process that has since stopped are not messaged when the update stands down', { skip }, async () => {
+  for (const moved of [false, true]) {
+    const w = await world({ enforced: () => ({ at: Date.now() + 30, version: '27.2.2', date: '2026-11-21T00:00:00' }) });
+    w.deps.keepOpen = () => true;
+    let start = 1000;
+    w.deps.startedAt = async () => start;
+    const arm = w.deps.expectReboot;
+    w.deps.expectReboot = (x) => { if (moved) start = 2000; return arm(x); };
+    const r = await pass({ ...w.opts, os: { lead: 60000, afterDeadline: 300 } }, w.deps);
+    assert.equal(r.decision.code, 'deadline');
+    const got = (re) => w.app.received.filter((m) => re.test(m.prompt)).length;
+    assert.equal(got(/Heads up.*no message to resume is sent/), 2);
+    assert.equal(got(/was called off/), moved ? 0 : 2);
+  }
+});
+
 test('at the enforced deadline: sessions reach a safe point with the app left running, the prompt is armed and the resume owed; when the Mac does not restart it stands down', { skip }, async () => {
   const w = await world({ enforced: () => ({ at: Date.now() + 30, version: '27.2.2', date: '2026-11-21T00:00:00' }) });
   const r = await pass({ ...w.opts, os: { lead: 60000, afterDeadline: 300 } }, w.deps);
