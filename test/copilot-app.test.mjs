@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
+import { claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText, setAppHold } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 // The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
@@ -122,6 +122,17 @@ const sessions = () => [
   { id: C, title: 'busy c', mode: 'interactive', events: MID_TURN },
   { id: D, title: 'old crash', interrupted: true, events: DONE },
 ];
+
+test('restart: an app hold fails closed — the app is not relaunched, and the working sessions are reported not-resumed', { skip }, async () => {
+  const w = await world({ sessions: sessions() });
+  setAppHold('incident 2026-12-21: keep the app down until the restore set is cut', w.state);
+  const r = await restart(w.opts, w.deps);
+  assert.equal(w.opens, 0, 'a held app must never be relaunched');
+  assert.equal(r.ok, true, 'a deliberate hold is not a failure');
+  assert.equal(r.not_relaunched?.reason, 'held');
+  assert.ok(r.not_resumed?.length, 'the working sessions are reported as not resumed');
+  w.done();
+});
 
 test('restart: asks working sessions to settle, quits, relaunches, resumes the working ones and checks they took a turn', { skip }, async () => {
   const w = await world({ sessions: sessions() });

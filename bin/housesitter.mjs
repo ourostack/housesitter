@@ -333,6 +333,21 @@ async function restartCopilot() {
     if (!r.ok) throw new Refusal('action-failed', r.why);
     return 0;
   }
+  if (opt['hold-app'] || opt['release-app']) {
+    if (opt['hold-app'] && opt['release-app']) throw new Refusal('input-invalid', 'pass one of --hold-app or --release-app, not both');
+    if (opt['hold-app']) {
+      const why = String(opt.why || '').trim();
+      if (!why) throw new Refusal('input-invalid', 'hold-app: say who asked and why with --why "..."; the hold keeps the app down for everyone until it is released');
+      const rec = Copilot.setAppHold(why, stateDir);
+      if (json) emit({ ok: true, held: true, since: rec.since, why: rec.why });
+      else say(`app held down since ${rec.since}: restart-copilot will not relaunch ${app} (heartbeat, OS-update, login or manual) until released with: housesitter restart-copilot --release-app. Why: ${rec.why}`);
+    } else {
+      Copilot.clearAppHold(stateDir);
+      if (json) emit({ ok: true, held: false });
+      else say(`app hold released: restart-copilot may relaunch ${app} again`);
+    }
+    return 0;
+  }
   if (!!opt['install-recovery'] || !!opt['uninstall-recovery']) {
     const env = { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() };
     const node = Watch.stableNode(process.execPath), bin = Deploy.liveBin(fileURLToPath(import.meta.url));

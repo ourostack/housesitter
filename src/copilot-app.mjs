@@ -258,6 +258,7 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
         return free ? Math.round(Number(free[1]) * (page ? Number(page[1]) : 16384) / 1048576) : null;
       } catch { return null; }
     },
+    appHold: () => readAppHold(state),
     startedAt: async (pid) => Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', String(pid)])).stdout.trim()),
     // The app's database, histories and socket: Shepherd's.
     sql: guard(app.sql),
@@ -700,6 +701,18 @@ async function restartSteps(opts, deps, log) {
 }
 
 async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, mainBefore, before, lanes }) {
+  // Fail closed: a deliberate hold, or free memory below the relaunch floor, leaves the app down rather than reopen it
+  // (it reopens its own sessions on launch and balloons memory to the freeze point). This is reached by every path that
+  // relaunches — the heartbeat, an OS-update restart, a manual restart. Resume is capped separately (resumeAdmission).
+  const hold = deps.appHold ? deps.appHold() : { held: false };
+  const admit = relaunchAdmission({ held: hold.held, why: hold.why, freeMB: deps.freeMB ? await deps.freeMB() : null });
+  if (!admit.allow) {
+    step(`not relaunched: ${admit.why}`);
+    report.not_relaunched = { reason: admit.reason, why: admit.why };
+    report.not_resumed = before.filter((s) => s.state === 'busy').map((s) => s.id);
+    report.ok = true; // a deliberate hold or a safe low-memory deferral is not a failure
+    return report;
+  }
   // 3. Relaunch, and do not stop until the app's socket answers and a window is open: retried, and a person is told only
   // when it still will not come back.
   const tries = Math.max(1, t.relaunchTries || 3);
@@ -818,6 +831,35 @@ export async function resumeAfter({ before, opts, startedAt, restartedAt, t, lan
 
 export const stateDir = (home = os.homedir()) => path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot');
 
+// A deliberate hold on reopening the GitHub Copilot app. While it is set, restart-copilot refuses to RELAUNCH the app
+// from any path — the heartbeat, an OS-update restart, a login, or a manual restart — leaving it down on purpose so it
+// cannot reopen its own session set and balloon memory to the freeze point (the mini, 2026-12-21, housesitter#1343).
+// Resume is already memory-capped (resumeAdmission); this closes the other door: the relaunch itself. The marker lives
+// in the same state dir as the rest of restart-copilot's state, so it is isolated in tests and survives a reboot.
+export const appHoldFile = (dir = stateDir()) => path.join(dir, 'app-hold.json');
+export function readAppHold(dir = stateDir()) {
+  const h = readJson(appHoldFile(dir), null);
+  return h && h.held ? { held: true, why: h.why || '', since: h.since || null } : { held: false };
+}
+export function setAppHold(why, dir = stateDir()) {
+  const rec = { held: true, why: String(why || '').trim(), since: new Date().toISOString() };
+  writeJson(appHoldFile(dir), rec);
+  return rec;
+}
+export function clearAppHold(dir = stateDir()) {
+  try { fs.rmSync(appHoldFile(dir), { force: true }); } catch { /* already gone */ }
+  return { held: false };
+}
+
+// Whether to (re)launch the app now. held: a deliberate hold is set, never relaunch. low-memory: the app reopens its own
+// sessions on launch, so opening it when free memory is already below the floor walks straight into the freeze.
+export const RELAUNCH_FLOOR_MB = 8192;
+export function relaunchAdmission({ held = false, why = '', freeMB = null, floorMB = RELAUNCH_FLOOR_MB } = {}) {
+  if (held) return { allow: false, reason: 'held', why: `the app is held down${why ? ` (${why})` : ''}; not relaunching it until the hold is released (housesitter restart-copilot --release-app)` };
+  if (freeMB != null && freeMB < floorMB) return { allow: false, reason: 'low-memory', freeMB, floorMB, why: `${freeMB} MB free is below the ${floorMB} MB relaunch floor; the app reopens its own sessions on launch and would balloon memory toward the freeze point` };
+  return { allow: true };
+}
+
 export function render(r) {
   const L = [];
   L.push(`${r.dry_run ? 'DRY RUN: nothing is changed. ' : ''}${r.app}${r.running ? ` is running (pid ${r.pid}, ${r.family} process(es))` : ' is not running'}`);
@@ -929,8 +971,13 @@ export async function watch(opts, deps, log = () => {}, { every = 5000, stop = (
     const app = opts.app || DEFAULT_APP;
     try {
       if (deps.loginClaim?.() && !restartRunning(deps, deps.now()) && !pendingRestart(deps, app) && !(await appGeneration(opts, deps)).main) {
-        const o = await deps.open(app, { background: true });
-        log(o.code === 0 ? `${app} was closed at login: opened it in the background` : `${app} was closed at login and would not open: ${o.stderr.trim().slice(0, 200)}`);
+        const hold = deps.appHold ? deps.appHold() : { held: false };
+        const admit = relaunchAdmission({ held: hold.held, why: hold.why, freeMB: deps.freeMB ? await deps.freeMB() : null });
+        if (!admit.allow) { log(`${app} was closed at login but ${admit.why}`); }
+        else {
+          const o = await deps.open(app, { background: true });
+          log(o.code === 0 ? `${app} was closed at login: opened it in the background` : `${app} was closed at login and would not open: ${o.stderr.trim().slice(0, 200)}`);
+        }
       }
     } finally { release(); }
     break;
