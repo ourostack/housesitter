@@ -60,6 +60,16 @@ test('a label that is not a launchd label is rejected without any launchctl call
   assert.ok(!lc.calls.some((c) => c.includes('../etc')));
 });
 
+// The Copilot app's own login item is a LaunchAgent labelled "GitHub Copilot" (a space, not reverse-DNS). Holding it
+// keeps a reboot from reopening the app outside restart-copilot (housesitter#1343); it must not be rejected as invalid.
+test('a launchd label with a space (the app login item) is held, not rejected', () => {
+  const lc = fakeLaunchctl({ disabledList: { 'GitHub Copilot': false }, jobs: {} });
+  const rows = holdDisabled(['GitHub Copilot'], { uid: UID, run: lc.run, kill: () => {} });
+  assert.equal(rows[0].error, undefined);
+  assert.equal(rows[0].disabled_again, true);
+  assert.ok(lc.calls.includes(`disable gui/${UID}/GitHub Copilot`));
+});
+
 test('a kill that fails is reported in the row, not thrown', () => {
   const lc = fakeLaunchctl({ disabledList: { 'bot.ouro.x': true }, jobs: { 'bot.ouro.x': running(77) } });
   const rows = holdDisabled(['bot.ouro.x'], {

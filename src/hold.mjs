@@ -6,7 +6,10 @@
 import { spawnSync } from 'node:child_process';
 import { configPath } from './config.mjs';
 
-const LABEL = /^[A-Za-z0-9._-]{3,128}$/;
+// launchd labels are mostly reverse-DNS, but some carry a space — Apple's own, and an app's login item such as the
+// "GitHub Copilot" LaunchAgent. holdDisabled passes the label to launchctl as a single argv element (no shell), so a
+// space is safe; this still guards against obviously-wrong input.
+const LABEL = /^[A-Za-z0-9 ._-]{3,128}$/;
 
 // A running job is stopped with SIGTERM to its own PID, read from launchd. `launchctl kill` is refused for Apple's own
 // agents on recent macOS, but the process belongs to this user, so a signal to its PID is allowed.
