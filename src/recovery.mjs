@@ -51,13 +51,16 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 
 // A turn takes minutes and a launchd job has seconds, so the turn is left running on its own (its own process group, or
 // launchd ends it with the job) and its reply goes to told-replies.log. One still running after the wait counts as sent, and the log says so.
+// A turn can act, so every notice ends by saying it asks for nothing.
+export const NOTICE = 'This is a notice: reply in one line, take no action.';
+
 export function startTurn({ agent, text, state, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000 }) {
   return new Promise((res) => {
     const log = path.join(state, 'told-replies.log');
     fs.mkdirSync(state, { recursive: true });
     const fd = fs.openSync(log, 'a');
     const from = fs.fstatSync(fd).size;
-    const child = spawn(bin, ['run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', 'housesitter', '--message', text], { cwd: home, detached: true, stdio: ['ignore', fd, fd] });
+    const child = spawn(bin, ['run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', 'housesitter', '--message', `${text}\n\n${NOTICE}`], { cwd: home, detached: true, stdio: ['ignore', fd, fd] });
     fs.closeSync(fd);
     const done = (code, stderr = '') => { clearTimeout(timer); child.unref(); res({ code, stderr }); };
     const timer = setTimeout(() => done(0, 'the turn was still running'), waitMs);
