@@ -115,10 +115,17 @@ export function checkRelease(dir, bin) {
 function removeRelease({ dir, root, cloneDir }) {
   if (path.dirname(dir) !== root) throw new Error(`refusing to remove ${dir}: it is not a release folder under ${root}`);
   if (!fs.existsSync(dir)) return;
+  git(cloneDir, ['worktree', 'unlock', dir]);
   git(cloneDir, ['worktree', 'remove', '--force', dir]);
   if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
   git(cloneDir, ['worktree', 'prune']);
 }
+
+// Locks a release's worktree, so a cleanup that tidies idle worktrees never removes the code `current` runs
+// (ouroboros-host, 2026-12-21: both release folders were removed under current, housesitter#1340). Only
+// removeRelease unlocks one. Locking one already locked fails harmlessly.
+const LOCK_REASON = 'housesitter deploy: a live release; remove it only with housesitter deploy';
+const lockRelease = (cloneDir, dir) => git(cloneDir, ['worktree', 'lock', '--reason', LOCK_REASON, dir]);
 
 // The LaunchAgents this tool owns: the files on disk with its label prefix.
 function ownedLabels(agents, name) {
@@ -217,11 +224,13 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
     fs.mkdirSync(root, { recursive: true });
     let made = false;
     if (fs.existsSync(dir)) {
+      lockRelease(cloneDir, dir);
       step('build', true, `${dir} is already built: reused`);
     } else {
       made = true;
       const w = git(cloneDir, ['worktree', 'add', '--detach', dir, full]);
       if (!w.ok) { removeRelease({ dir, root, cloneDir }); return fail('build', w.err || 'git worktree add failed', true); }
+      lockRelease(cloneDir, dir);
       // npm from beside this node: over a plain `ssh mac …` PATH lacks /opt/homebrew/bin, and the spawn failed as "undefined".
       const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
       if (n.status !== 0) { removeRelease({ dir, root, cloneDir }); return fail('npm install', String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300), true); }
