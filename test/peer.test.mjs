@@ -518,7 +518,8 @@ test('peer watch tells Housesitter and the agent, once, when a Copilot app resta
   const { gists, gh, dir, time, p } = await setup();
   const restartDir = fs.mkdtempSync(path.join(scratchRoot, 'restart-'));
   const x = fakeExec();
-  const w = peerWatch({ p, dir, ouro: '/bin/ouro', bin: 'hs', exec: x.exec, clock: () => time.now, probe: async () => true, restartDir });
+  let own = () => false;
+  const w = peerWatch({ p, dir, ouro: '/bin/ouro', bin: 'hs', exec: x.exec, clock: () => time.now, probe: async () => true, restartDir, keepOpen: () => own() });
   const status = (o) => fs.writeFileSync(path.join(restartDir, 'status.json'), JSON.stringify(o));
   const sent = () => Object.values(gists[O_TO_H]).map((c) => JSON.parse(c).text).filter((t) => /Copilot app restart/.test(t));
   status({ started: '2026-11-09T12:00:00Z', updated: new Date(time.now).toISOString(), state: 'running', step: 'quit sent' });
@@ -528,7 +529,7 @@ test('peer watch tells Housesitter and the agent, once, when a Copilot app resta
   await w.tick();
   assert.equal(sent().length, 1);
   assert.match(sent()[0], /stopped updating at step "quit sent" \(the job may have died\)/);
-  assert.match(x.calls.at(-1)[6], /restart-copilot --status; then check each session with app_sessions_list/);
+  assert.match(x.calls.at(-1)[6], /restart-copilot --status\. Then check each session with app_sessions_list/);
   assert.equal(x.calls.at(-1)[4], '--why');
   assert.match(x.calls.at(-1)[5], /restart problem/);
   await w.tick();
@@ -537,6 +538,13 @@ test('peer watch tells Housesitter and the agent, once, when a Copilot app resta
   await w.tick();
   assert.equal(sent().length, 2);
   assert.match(sent()[1], /failed at quit: someone is using this Mac\. Sessions not resumed: abc\./);
+  for (const [i, keepOpen] of [() => true, () => { throw new Error('bad JSON'); }].entries()) {
+    own = keepOpen;
+    status({ started: `2026-11-09T14:0${i}:00Z`, updated: new Date(time.now).toISOString(), state: 'failed', failed: { stage: 'relaunch', why: 'x' } });
+    await w.tick();
+    assert.match(x.calls.at(-1)[6], /reopens its own sessions, so do not resume the others/);
+    assert.doesNotMatch(x.calls.at(-1)[6], /app_sessions_resume/);
+  }
   await gh.close();
 });
 

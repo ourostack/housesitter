@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appRestores, claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText, setAppHold } from '../src/copilot-app.mjs';
+import { appRestores, liveSessions, claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText, setAppHold } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 // The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
@@ -202,6 +202,8 @@ test('restart on a Mac that keeps the app open: only a session working in this a
   }
   assert.equal(appRestores({ keepOpen: () => { throw new Error('bad JSON'); } }), true, 'an unreadable config resumes nothing');
   assert.equal(appRestores({ keepOpen: () => false }), false);
+  const cut = [{ id: C, state: 'busy', running: false }, { id: A, state: 'busy', running: true }];
+  assert.deepEqual(liveSessions({ keepOpen: () => true }, cut, NaN).map((x) => x.state), ['idle', 'busy'], 'no start time: only what the app marks running');
 });
 
 test('restart: a session that is making progress gets time past the quiet window, and one that says ready is not waited for', { skip }, async () => {

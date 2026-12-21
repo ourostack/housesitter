@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { loadConfig } from './config.mjs';
 import { DRILL_NOTE, drillLabel, SEEN_MAX } from './peer.mjs';
 import { ON_V2, startTurn } from './recovery.mjs';
 import { stableNode } from './watch.mjs';
@@ -57,7 +58,7 @@ export const socketAnswers = (sock) => new Promise((res) => {
 export const WHY_RELAY = 'Housesitter\'s peer watch on this Mac relays what Housesitter (the agent on the KVM) sent on the peer link';
 export const WHY_RESTART = 'Housesitter\'s peer watch on this Mac reports a Copilot app restart problem on this Mac';
 
-export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stableNode(process.execPath), every = 30, exec = runFile, turn = startTurn, clock = Date.now, print = () => {},
+export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stableNode(process.execPath), every = 30, exec = runFile, turn = startTurn, keepOpen = () => loadConfig().keep_app_open === true, clock = Date.now, print = () => {},
   socket = '/tmp/ouroboros-daemon.sock', probe = socketAnswers, host = os.hostname().replace(/\.local$/, ''),
   restartDir = path.join(os.homedir(), 'Library', 'Caches', 'housesitter', 'restart-copilot') }) {
   const stateFile = path.join(dir, 'peer-watch.json');
@@ -171,7 +172,9 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     log(`the Copilot app restart from ${s.started} ${what}; telling Housesitter and ${agent}`);
     await tell(`peer-watch on ${host}: the Copilot app restart that started ${s.started} ${what}.${not} If the app is not on the Mac's screen, look with sitter_look and say so.`);
     if (!ouro) return;
-    const res = await wake(WHY_RESTART, `The Copilot app restart that started ${s.started} on ${host} ${what}.${not} Read the report with: node ${bin} restart-copilot --status; then check each session with app_sessions_list and send app_sessions_resume to any that is not running, at most 3 at a time.`);
+    let own = true; // a config that cannot be read counts as such a Mac, as in copilot-app's appRestores
+    try { own = keepOpen(); } catch { /* stays true */ }
+    const res = await wake(WHY_RESTART, `The Copilot app restart that started ${s.started} on ${host} ${what}.${not} Read the report with: '${node}' '${bin}' restart-copilot --status. ${own ? 'This Mac keeps the app open and the app reopens its own sessions, so do not resume the others.' : 'Then check each session with app_sessions_list and send app_sessions_resume to any that is not running, at most 3 at a time.'}`);
     if (res.code !== 0) log(`wake about the restart failed: exit ${res.code}`);
   }
 

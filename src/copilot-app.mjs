@@ -113,11 +113,11 @@ export const appRestores = (deps) => { try { return Boolean(deps.keepOpen?.()); 
 // There, a session cut off mid-turn before this app process started is not working, though its history still ends in a turn;
 // asking it for a checkpoint would load it.
 export function liveSessions(deps, sessions, startedAt) {
-  if (!appRestores(deps) || !startedAt) return sessions;
-  return sessions.map((s) => (s.state === 'busy' && !s.running && !tookTurnSince(deps.history(s.id).lines, startedAt) ? { ...s, state: 'idle', why: 'cut off before this app process started' } : s));
+  if (!appRestores(deps)) return sessions;
+  return sessions.map((s) => (s.state === 'busy' && !s.running && !(startedAt && tookTurnSince(deps.history(s.id).lines, startedAt)) ? { ...s, state: 'idle', why: 'cut off before this app process started' } : s));
 }
 
-export const settleText = ({ by, stallSec, why, what = 'the GitHub Copilot app restarts' }) => `Heads up: ${what}${why ? ` for ${why}` : ''}, as soon as every working session is ready and no later than about ${hhmm(by)}. Keep working normally; do not stop, drop background watches, or sit idle waiting for other sessions. Save a checkpoint soon (commit and push, or save to your task notes, anything not yet in git or your session), then put a line of its own that is exactly ${READY} in a message and keep going, committing and pushing incrementally until the restart happens. If stopping your background lanes (subagents, shell jobs) right now would lose work you cannot redo from pushed state, put instead a line of its own, ${DEFER}: <n> lanes running, about <m> min, and keep working; the restart waits for you and asks again when your estimate is up. A session that has not deferred and goes ${stallSec < 120 ? `${stallSec} seconds` : `${Math.round(stallSec / 60)} minutes`} without a step is not waited for. You will be sent a message to resume once the app is back.`;
+export const settleText = ({ by, stallSec, why, what = 'the GitHub Copilot app restarts', own = false }) => `Heads up: ${what}${why ? ` for ${why}` : ''}, as soon as every working session is ready and no later than about ${hhmm(by)}. Keep working normally; do not stop, drop background watches, or sit idle waiting for other sessions. Save a checkpoint soon (commit and push, or save to your task notes, anything not yet in git or your session), then put a line of its own that is exactly ${READY} in a message and keep going, committing and pushing incrementally until the restart happens. If stopping your background lanes (subagents, shell jobs) right now would lose work you cannot redo from pushed state, put instead a line of its own, ${DEFER}: <n> lanes running, about <m> min, and keep working; the restart waits for you and asks again when your estimate is up. A session that has not deferred and goes ${stallSec < 120 ? `${stallSec} seconds` : `${Math.round(stallSec / 60)} minutes`} without a step is not waited for. ${own ? 'The app reopens its own sessions afterwards, and no message to resume is sent.' : 'You will be sent a message to resume once the app is back.'}`;
 export const recheckText = ({ by, why }) => `Recheck for the restart${why ? ` for ${why}` : ''}: have you saved a checkpoint yet? Put a line of its own, ${READY} or ${DEFER}: <n> lanes running, about <m> min again, and keep working normally until the restart happens; do not sit idle waiting. The restart goes ahead at about ${hhmm(by)} whatever the answers.`;
 export const cancelText = ({ why }) => `The restart${why ? ` for ${why}` : ''} was called off: the app did not quit and is still running, so nothing was stopped. Carry on with what you were doing; there is nothing to resume.`;
 
@@ -577,7 +577,7 @@ async function restartSteps(opts, deps, log) {
   if (asked.length) {
     const firstAskedAt = deps.now();
     const by = firstAskedAt + t.settleMax;
-    const askAll = () => Promise.all(asked.map((s) => sendTo(deps, s.id, settleText({ by, stallSec: Math.round(t.settle / 1000), why: opts.why, what: opts.what }), 30000).then((r) => ({ id: s.id, ...r }))));
+    const askAll = () => Promise.all(asked.map((s) => sendTo(deps, s.id, settleText({ by, stallSec: Math.round(t.settle / 1000), why: opts.why, what: opts.what, own: appRestores(deps) }), 30000).then((r) => ({ id: s.id, ...r }))));
     let sent = await askAll();
     // A busy laptop can be slow to take a message while its menu still answers: that is a slow app, not a frozen one, and quitting it
     // would stop every working session without a safe point. Ask again a few times, then call the restart off with nothing touched.
