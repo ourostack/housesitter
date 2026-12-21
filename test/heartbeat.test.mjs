@@ -123,6 +123,9 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
     appDir: () => BUNDLE,
     appExe: async () => 'fake',
     selfPid: 999,
+    // Ample free memory by default, so these heartbeat tests exercise the planned-restart/relaunch logic and do not
+    // depend on the test host's live memory (the relaunch memory floor is exercised on its own in test/app-hold.test.mjs).
+    freeMB: async () => 1_000_000,
     loginStartedAt: async () => null,
     staleQueued: () => [],
     windowOpen: async () => true,
