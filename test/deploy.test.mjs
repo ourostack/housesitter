@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { currentLink, deploy, liveBin, programArgs, releasesRoot, renderDeploy, shimPath } from '../src/deploy.mjs';
+import { currentLink, defaultLaunchctl, deploy, liveBin, programArgs, releasesRoot, renderDeploy, shimPath } from '../src/deploy.mjs';
 
 const UID = 501;
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -402,4 +402,24 @@ test('a job that cannot start on the new release fails the deploy, by name, and 
   assert.match(renderDeploy(r), /1 job does not run on it:\n  bot\.ouro\.housesitter\.plugin-update-restart: its last run exited 1/);
   assert.ok(lc.calls.includes(`kickstart gui/${UID}/${good}`));
   assert.ok(!lc.calls.some((c) => c.startsWith('kickstart') && c.endsWith(off)));
+});
+
+test('a KeepAlive job that keeps dying at startup fails the deploy; an interval job busy with an older run does not', async () => {
+  const f = fixture();
+  await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
+  const bin = path.join(currentLink('housesitter', f.home), 'bin/housesitter.mjs');
+  const [dying, busy] = ['apple-account', 'disk-prune'].map((n) => `bot.ouro.housesitter.${n}`);
+  writePlist(f, dying, plist(dying, ['/usr/bin/node', bin, 'x'], { keepAlive: true }));
+  writePlist(f, busy, plist(busy, ['/usr/bin/node', bin, 'x'], { interval: 60 }));
+  let pid = 1;
+  const lc = (a) => (a[0] === 'print' ? { code: 0, stderr: '', stdout: `x = {\n\tstate = running\n\tpid = ${a[1].endsWith(busy) ? 5 : pid++}\n\truns = 3\n\tlast exit code = 1\n}` } : { code: 0, stderr: '' });
+  const r = await deploy({ name: 'housesitter', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: lc, sleep: () => {}, runWait: 1000 });
+  assert.deepEqual(r.failing.map((x) => x.label), [dying]);
+  assert.match(r.jobs.find((j) => j.label === busy).detail, /busy with a run; not checked yet/);
+});
+
+test('the launchctl a real deploy uses hands back what launchd printed', { skip: process.platform !== 'darwin' }, () => {
+  const r = defaultLaunchctl(['help']);
+  assert.match(r.stdout + r.stderr, /print/);
+  assert.equal(typeof r.stdout, 'string');
 });

@@ -87,9 +87,9 @@ const git = (cwd, args) => {
   return { ok: r.status === 0, out: String(r.stdout || '').trim(), err: String(r.stderr || '').trim() };
 };
 
-const defaultLaunchctl = (a) => {
+export const defaultLaunchctl = (a) => {
   const r = spawnSync('/bin/launchctl', a, { encoding: 'utf8' });
-  return { code: r.status ?? 1, stderr: String(r.stderr || '') };
+  return { code: r.status ?? 1, stdout: String(r.stdout || ''), stderr: String(r.stderr || '') };
 };
 
 // Checks the built release: every tracked .mjs parses, the bin answers --version with exit 0, and Housesitter's restart-copilot --dry-run plans without a load error.
@@ -307,7 +307,7 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
   // A job that cannot start (MODULE_NOT_FOUND) would otherwise fail in silence until somebody looked.
   const failing = [];
   for (const { label, keepAlive } of live.filter((x) => !unloaded.some((u) => u.label === x.label))) {
-    const h = judgeAgent({ label, keepAlive, a: keepAlive ? readAgent(launchctl, uid, label) : runOnce({ label, uid, launchctl, sleep, runWait }) });
+    const h = judgeAgent({ label, keepAlive, a: (keepAlive ? stays : runOnce)({ label, uid, launchctl, sleep, runWait }) });
     const row = jobs.find((x) => x.label === label);
     row.detail += `; ${h.why}`;
     if (h.state === 'failing') { row.action = 'run-failed'; failing.push({ label, why: h.why }); }
@@ -339,14 +339,24 @@ const isLoaded = (launchctl, uid, label) => launchctl(['print', `gui/${uid}/${la
 
 const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gui/${uid}/${label}`]); return r.code === 0 ? parseAgent(r.stdout) : { loaded: false }; };
 
-// One run of an interval job on the live release. A run already under way may be the old code, so it is waited out first. A
-// job still busy after runWait has started, which is what this proves.
+// One run of an interval job on the live release. A run already under way may be the old code, so it is waited out first. One
+// that is still busy after runWait is left alone and said so: the regular check judges it when it ends.
 function runOnce({ label, uid, launchctl, sleep, runWait }) {
   const until = (done) => { let a = readAgent(launchctl, uid, label); for (let ms = 0; !done(a) && ms < runWait; ms += 500) { sleep(500); a = readAgent(launchctl, uid, label); } return a; };
   const before = until((a) => !a.running);
+  if (before.running) return { ...before, busy: true };
   launchctl(['kickstart', `gui/${uid}/${label}`]);
   const a = until((x) => !x.loaded || (x.runs > before.runs && !x.running));
-  return a.loaded && a.runs <= before.runs ? { ...a, running: false, runs: 0 } : a;
+  if (a.running) return { ...a, busy: true };
+  return a.loaded && a.runs <= before.runs ? { ...a, runs: 0 } : a;
+}
+
+// A job that always runs must still be the same process a few seconds later: one that cannot start is running for a moment too.
+function stays({ label, uid, launchctl, sleep }) {
+  const a = readAgent(launchctl, uid, label);
+  sleep(5000);
+  const b = readAgent(launchctl, uid, label);
+  return b.running && b.pid !== a.pid ? { ...b, running: false } : b;
 }
 
 // bootout, wait until launchd has let the label go (up to 10 s), then bootstrap; a bootstrap that fails is retried after a

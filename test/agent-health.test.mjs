@@ -14,6 +14,7 @@ test('launchd\'s own record decides: loaded, started and exited 0, or running wh
   assert.equal(judge({}).state, 'ok');
   assert.equal(judge({ state: 'running', pid: 9, exit: '(never exited)' }, { keepAlive: true }).why, 'running (pid 9)');
   assert.equal(judge({ exit: '1' }).why, 'its last run exited 1');
+  assert.equal(judge({ state: 'running', pid: 9, exit: '1' }).state, 'failing', 'the job doing the check still shows its own last run');
   assert.equal(judge({ exit: null }).why, 'its last run was stopped by a signal');
   assert.equal(judge({ runs: 0, exit: '(never exited)' }).why, 'loaded, but it did not start');
   assert.equal(judge({}, { keepAlive: true }).state, 'failing');
@@ -34,7 +35,7 @@ test('the jobs checked are the ones installed on this Mac, and one switched off 
   };
   const agents = await checkAgents({ home, uid: 501, launchctl, held: ['bot.ouro.housesitter.load-shed'] });
   assert.deepEqual(agents.map((a) => [a.label.split('.').at(-1), a.state]), [['copilot-resume', 'off'], ['heartbeat', 'ok'], ['keep-awake', 'failing'], ['load-shed', 'off']]);
-  assert.match(renderAgents(agents), /1 of 4 running, 1 FAILING; off on purpose: copilot-resume, load-shed\n  ✗ keep-awake: not loaded/);
+  assert.match(renderAgents(agents), /jobs: 1 of 2 healthy; switched off: copilot-resume \(launchctl\), load-shed \(config\)\n  ✗ keep-awake: not loaded/);
 });
 
 test('a failure is told once, on the second check that finds it, and again when every job runs', async (t) => {
@@ -50,6 +51,18 @@ test('a failure is told once, on the second check that finds it, and again when 
   await step(); assert.equal(told.length, 2);
   assert.equal(await pass({ state, now: now + 30000, tell: null, check: null }), null, 'not due yet');
   bad = false;
-  await step(); assert.match(told[2], /runs again/);
+  await step(); assert.match(told[2], /healthy again/);
   await step(); assert.equal(told.length, 3);
+});
+
+test('one bad run seen twice is one stumble: it is told when the next run goes bad too', async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const told = [];
+  let runs = 4, now = Date.parse('2026-12-21T12:00:00Z');
+  const step = () => { now += EVERY_MS; return pass({ state, now, check: async () => [judgeAgent({ label: 'hold', a: { loaded: true, runs, exit: 1 } })], tell: async (m) => { told.push(m); return { ok: true }; } }); };
+  await step(); await step(); await step();
+  assert.equal(told.length, 0);
+  runs = 5; await step();
+  assert.match(told[0], /hold: its last run exited 1/);
 });
