@@ -759,7 +759,7 @@ async function main() {
     if (!opt['i-see-the-field']) throw new Refusal('input-invalid', `Teach the sitter ${name}'s password prompt only while you can see the FileVault or login password field (or, with --grid, the login window's list of users) on the KVM's own picture (housesitter screenshot ${name}). Then run again with --i-see-the-field.`);
     let grid = '';
     if (!!opt.grid && !!opt.filevault) throw new Refusal('input-invalid', '--grid and --filevault are two different lessons: a list of users is only ever clicked, never typed into. Teach each on its own.');
-    if (opt.regions && (opt.grid || opt.filevault)) throw new Refusal('input-invalid', '--regions is only for the lock screen, not --grid or --filevault.');
+    if (opt.regions && opt.grid) throw new Refusal('input-invalid', '--regions is for a password prompt (the lock screen, or --filevault), not --grid.');
     if (!opt.grid && !opt.filevault && !opt.regions) throw new Refusal('input-invalid', 'Lock lessons need --regions with tight field and hint rectangles [left, top, right, bottom], as fractions of the whole KVM picture. Show the empty password field and Touch ID or Enter Password text; do not include wallpaper.');
     let regions = '';
     if (opt.regions) {

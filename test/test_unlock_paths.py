@@ -196,6 +196,60 @@ class StructuredLockLesson(Base):
             W.learn_prompt([f] * 3, "just wallpaper", regions=REGIONS)
 
 
+class FileVaultByContrast(Base):
+    """macOS 27.3 shows a dim prompt over the wallpaper: the bright-pixel FileVault lesson scored 44% on it (2026-12-21)."""
+
+    def test_a_contrast_filevault_lesson_unlocks_after_a_boot_and_replaces_the_bright_one(self):
+        self.teach()
+        W.learn_prompt([W.frame_features(*picture()) for _ in range(3)], "synthetic", kind="boot", regions=REGIONS)
+        f = W.frame_features(*picture(wallpaper=1))
+        self.assertEqual(W.prompt_seen(f)[0::3], (True, "boot"))
+        for changes in ({"field": False}, {"hint": False}, {"hint_text": "Enter Password"}, {"desktop": True}):
+            self.assertFalse(W.prompt_seen(W.frame_features(*picture(wallpaper=1, **changes)))[0], changes)
+
+    def test_regions_are_never_for_a_list_of_users(self):
+        with self.assertRaises(ValueError):
+            W.learn_prompt([W.frame_features(*picture())] * 3, "x", kind="grid", click=TILE, regions=REGIONS)
+
+
+class WhatWasOnTheScreen(Base):
+    def test_a_restart_with_no_word_from_the_mac_is_told_once_and_a_normal_one_is_not(self):
+        start, late = 1_000_000, 1_000_000 + W.QUIET_MIN * 60000
+        for watcher, desktop, quiet in ((start - 5000, False, True), (start - 5000, True, True), (start + 90000, False, False), (None, False, True), (None, True, False)):
+            with self.subTest(watcher=watcher, desktop=desktop):
+                bw = {"restart_at": start}
+                self.assertFalse(W.quiet_restart(bw, late - 1, watcher, desktop), "not yet")
+                self.assertEqual(W.quiet_restart(bw, late, watcher, desktop), quiet)
+                self.assertFalse(W.quiet_restart(bw, late + 60000, watcher, desktop), "once a restart")
+
+    def test_the_screen_is_kept_root_only_and_only_the_newest(self):
+        class Out:
+            stdout = b"\xff\xd8\xff" + b"x" * 200 + b"\xff\xd9"
+        saved, W.LAST_FRAME = W.LAST_FRAME, (b"\0" * 24, 4, 4)
+        try:
+            paths = [W.keep_screen("refused", now=1000 + i, run=lambda *a, **k: Out) for i in range(W.SCREENS_KEPT + 3)]
+        finally:
+            W.LAST_FRAME = saved
+        self.assertTrue(all(paths))
+        self.assertEqual(os.stat(paths[-1]).st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(paths[-1]))), sorted(os.path.basename(x) for x in paths[-W.SCREENS_KEPT:]))
+
+    def test_no_picture_never_stops_the_refusal(self):
+        saved, W.LAST_FRAME = W.LAST_FRAME, None
+        try:
+            self.assertIsNone(W.keep_screen("refused"))
+        finally:
+            W.LAST_FRAME = saved
+
+    def test_unlock_is_not_done_when_it_typed_nothing(self):
+        steps, W.unlock_steps = W.unlock_steps, lambda *a, **k: "already at the desktop (no steps); nothing typed"
+        try:
+            r = W.handle({"op": "unlock"}, {"name": "mini"}, Keys(), None, lambda m: None, 10**6, {"ledger": []})
+        finally:
+            W.unlock_steps = steps
+        self.assertEqual((r["ok"], r["code"]), (False, "action-unavailable"))
+
+
 class FromTheGrid(Base):
     def test_over_ssh_it_clicks_the_tile_types_once_and_sees_the_desktop(self):
         self.teach()
