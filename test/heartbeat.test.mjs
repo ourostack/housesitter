@@ -127,6 +127,7 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
     // Ample free memory by default, so these heartbeat tests exercise the planned-restart/relaunch logic and do not
     // depend on the test host's live memory (the relaunch memory floor is exercised on its own in test/app-hold.test.mjs).
     freeMB: async () => 1_000_000,
+    memory: async () => ({ availableMB: 1_000_000, pressure: 1 }),
     loginStartedAt: async () => null,
     staleQueued: () => [],
     windowOpen: async () => true,
@@ -339,14 +340,14 @@ test('drill: an app that dies every time it opens is opened twice, then held dow
 test('drill: a freeze recovery that runs out of memory room says so once, and opens the app when there is room, on any Mac', { skip }, async (t) => {
   const w = await world({ sessions: sessions(), hung: true, window: 'timeout' }); w.stalled = true;
   t.after(w.done);
-  w.deps.freeMB = async () => 5000;
+  w.deps.memory = async () => ({ availableMB: 5000, pressure: 1 });
   await w.beat(40000);
   assert.deepEqual([(await w.beat(50000)).refused, w.opens], ['low-memory', 0]);
   assert.equal((await w.beat()).action, 'held');
   assert.equal((await w.beat(400000)).action, 'held');
   assert.equal(w.told.filter((m) => /not opening it yet/.test(m)).length, 1);
   assert.doesNotMatch(w.told.join(' '), /crashed|needs a look/);
-  w.deps.freeMB = async () => 30000;
+  w.deps.memory = async () => ({ availableMB: 30000, pressure: 1 });
   assert.deepEqual([(await w.beat()).action, w.opens], ['reopen', 1]);
 });
 
@@ -366,10 +367,10 @@ test('drill: a Mac that keeps the app open opens it at login, waits for memory, 
   w.procs = [];
   assert.equal((await w.beat()).action, 'absent', 'off by default');
   w.deps.keepOpen = () => true;
-  w.deps.freeMB = async () => 5000;
+  w.deps.memory = async () => ({ availableMB: 5000, pressure: 1 });
   assert.deepEqual([(await w.beat()).action, (await w.beat()).action, w.opens], ['held', 'held', 0]);
   assert.equal(w.told.length, 1, 'waiting for memory is told once');
-  w.deps.freeMB = async () => 30000;
+  w.deps.memory = async () => ({ availableMB: 30000, pressure: 1 });
   setAppHold('kept down on purpose', w.deps.state);
   assert.deepEqual([(await w.beat()).action, w.opens], ['held', 0]);
   clearAppHold(w.deps.state);

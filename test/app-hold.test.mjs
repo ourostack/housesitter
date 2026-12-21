@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appLiveness, DEFAULT_APP, openApp, openVerdict, realDeps, relaunchAdmission, RELAUNCH_CEILING, RELAUNCH_FLOOR_MB, readAppHold, setAppHold, tellHold, clearAppHold, appHoldFile } from '../src/copilot-app.mjs';
+import { appLiveness, DEFAULT_APP, openApp, openMemory, openVerdict, realDeps, relaunchAdmission, RELAUNCH_CEILING, RELAUNCH_FLOOR_MB, readAppHold, setAppHold, tellHold, clearAppHold, appHoldFile } from '../src/copilot-app.mjs';
 
 // relaunchAdmission is the one gate every relaunch path funnels through (the heartbeat, an OS-update restart, a login,
 // a manual restart). It fails closed: a deliberate hold, or free memory below the floor, keeps the app down. This is the
@@ -11,7 +11,7 @@ import { appLiveness, DEFAULT_APP, openApp, openVerdict, realDeps, relaunchAdmis
 // to the freeze point, a guard shed it, and the "crashed" that followed triggered the next relaunch. (housesitter#1343)
 
 test('relaunchAdmission: a hold refuses the relaunch, and says how to release it', () => {
-  const a = relaunchAdmission({ held: true, why: 'incident: keep the app down until Ari cuts the restore set', freeMB: 999_999 });
+  const a = relaunchAdmission({ held: true, why: 'incident: keep the app down until Ari cuts the restore set', pressure: 1, availableMB: 999_999 });
   assert.equal(a.allow, false);
   assert.equal(a.reason, 'held');
   assert.match(a.why, /held down/);
@@ -19,34 +19,51 @@ test('relaunchAdmission: a hold refuses the relaunch, and says how to release it
   assert.match(a.why, /--release-app/);
 });
 
-test('relaunchAdmission: ample free memory and no hold allows the relaunch', () => {
-  assert.deepEqual(relaunchAdmission({ held: false, freeMB: RELAUNCH_FLOOR_MB }), { allow: true });
-  assert.deepEqual(relaunchAdmission({ held: false, freeMB: RELAUNCH_FLOOR_MB + 1 }), { allow: true });
+test('relaunchAdmission: ample memory and no hold allows the relaunch', () => {
+  assert.deepEqual(relaunchAdmission({ held: false, pressure: 1, availableMB: RELAUNCH_FLOOR_MB }), { allow: true });
+  assert.deepEqual(relaunchAdmission({ held: false, pressure: 1, availableMB: RELAUNCH_FLOOR_MB + 1 }), { allow: true });
 });
 
-test('relaunchAdmission: free memory below the floor refuses, because the app reopens its own sessions on launch', () => {
-  const a = relaunchAdmission({ held: false, freeMB: RELAUNCH_FLOOR_MB - 1 });
+test('relaunchAdmission: available memory below the floor refuses, because the app reopens its own sessions on launch', () => {
+  const a = relaunchAdmission({ held: false, pressure: 1, availableMB: RELAUNCH_FLOOR_MB - 1 });
   assert.equal(a.allow, false);
   assert.equal(a.reason, 'low-memory');
-  assert.equal(a.freeMB, RELAUNCH_FLOOR_MB - 1);
+  assert.equal(a.availableMB, RELAUNCH_FLOOR_MB - 1);
   assert.equal(a.floorMB, RELAUNCH_FLOOR_MB);
   assert.match(a.why, /reopens its own sessions/);
 });
 
-test('relaunchAdmission: free memory that cannot be read refuses, and the next look tries again', () => {
-  assert.equal(relaunchAdmission({ held: false, freeMB: null }).reason, 'low-memory');
+test('relaunchAdmission: memory that cannot be read refuses, and the next look tries again', () => {
+  assert.equal(relaunchAdmission({ held: false, availableMB: null }).reason, 'low-memory');
   assert.equal(relaunchAdmission({}).allow, false);
-  assert.equal(relaunchAdmission({ held: true, freeMB: null }).reason, 'held');
+  assert.equal(relaunchAdmission({ held: true, availableMB: null }).reason, 'held');
+});
+
+test('relaunchAdmission: memory pressure refuses however much memory reads as available, and so does a level that cannot be read', () => {
+  assert.equal(relaunchAdmission({ availableMB: 999_999, pressure: 2 }).reason, 'low-memory');
+  assert.match(relaunchAdmission({ availableMB: 999_999, pressure: 4 }).why, /level 4/);
+  assert.equal(relaunchAdmission({ availableMB: 999_999, pressure: null }).reason, 'low-memory');
+});
+
+// A vm_stat reading, as the mini prints it (16 KB pages).
+const vm = (freeGB, inactiveGB) => `Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: ${Math.round(freeGB * 65536)}.\nPages active: 1280164.\nPages inactive: ${Math.round(inactiveGB * 65536)}.\n`;
+test('drill, 2026-12-21 22:14Z: 0.1 GB free with 31 GB of file cache inactive and normal pressure opens the app', () => {
+  const night = openMemory(vm(0.1, 31), '1\n');
+  assert.deepEqual(night, { availableMB: 31846, pressure: 1 });
+  assert.equal(relaunchAdmission(night).allow, true);
+  assert.equal(relaunchAdmission(openMemory(vm(0.1, 31), '2\n')).allow, false);
+  assert.equal(relaunchAdmission(openMemory(vm(0.1, 5), '1\n')).allow, false);
+  assert.deepEqual(openMemory('', ''), { availableMB: null, pressure: null });
 });
 
 test('relaunchAdmission: at the ceiling it refuses however much memory is free', () => {
-  assert.equal(relaunchAdmission({ freeMB: 999_999, opens: RELAUNCH_CEILING }).reason, 'ceiling');
-  assert.equal(relaunchAdmission({ freeMB: 999_999, opens: RELAUNCH_CEILING - 1 }).allow, true);
+  assert.equal(relaunchAdmission({ pressure: 1, availableMB: 999_999, opens: RELAUNCH_CEILING }).reason, 'ceiling');
+  assert.equal(relaunchAdmission({ pressure: 1, availableMB: 999_999, opens: RELAUNCH_CEILING - 1 }).allow, true);
 });
 
 test('relaunchAdmission: a hold beats low memory and ample memory alike (held is checked first)', () => {
-  assert.equal(relaunchAdmission({ held: true, freeMB: 0 }).reason, 'held');
-  assert.equal(relaunchAdmission({ held: true, freeMB: 10_000_000 }).reason, 'held');
+  assert.equal(relaunchAdmission({ held: true, availableMB: 0 }).reason, 'held');
+  assert.equal(relaunchAdmission({ held: true, availableMB: 10_000_000 }).reason, 'held');
 });
 
 test('app-hold marker: set, read, and clear round-trip in an isolated state dir', () => {
@@ -83,11 +100,11 @@ test('app-hold marker: clearing a hold that was never set is a no-op, not an err
 });
 
 // A pretend Mac at a pretend time, with the real hold and count files in a folder of its own.
-function mac(t, { up = false, freeMB = 30000 } = {}) {
+function mac(t, { up = false, availableMB = 30000 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-gate-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const w = { dir, up, freeMB, at: Date.parse("2026-12-21T12:00:00Z"), opened: [], told: [] };
-  w.deps = { ...realDeps({ state: dir, home: dir, copilotHome: dir }), now: () => w.at, freeMB: async () => w.freeMB, appDir: () => '/A.app', appExe: async () => 'app',
+  const w = { dir, up, availableMB, at: Date.parse("2026-12-21T12:00:00Z"), opened: [], told: [] };
+  w.deps = { ...realDeps({ state: dir, home: dir, copilotHome: dir }), now: () => w.at, memory: async () => ({ availableMB: w.availableMB, pressure: w.pressure ?? 1 }), appDir: () => '/A.app', appExe: async () => 'app',
     ps: async () => (w.up ? [{ pid: 9, ppid: 1, command: '/A.app/Contents/MacOS/app' }] : []), open: async (app, o) => { w.opened.push(o); return { code: 0, stderr: '' }; }, tell: async (m) => { w.told.push(m); return { ok: w.deliver !== false }; } };
   return w;
 }
@@ -95,8 +112,8 @@ function mac(t, { up = false, freeMB = 30000 } = {}) {
 test('drill, 2026-12-21: with that day\'s times and free memory, the third relaunch in an hour is refused, held and told once', async (t) => {
   const w = mac(t);
   const got = [];
-  for (const [at, freeMB] of [['19:35', 30000], ['20:13', 16736], ['20:21', 22952], ['20:37', 7364], ['22:00', 30000]]) {
-    w.at = Date.parse(`2026-12-21T${at}:00Z`); w.freeMB = freeMB;
+  for (const [at, availableMB] of [['19:35', 30000], ['20:13', 16736], ['20:21', 22952], ['20:37', 7364], ['22:00', 30000]]) {
+    w.at = Date.parse(`2026-12-21T${at}:00Z`); w.availableMB = availableMB;
     got.push((await openApp(w.deps, DEFAULT_APP, { by: 'heartbeat' })).refused || 'opened');
   }
   assert.deepEqual(got, ['opened', 'opened', 'ceiling', 'held', 'held']);
@@ -130,15 +147,15 @@ test('a rehearsal on another app that reaches the ceiling does not hold the Copi
 });
 
 test('openApp: low memory refuses without holding, so it opens once there is room', async (t) => {
-  const w = mac(t, { freeMB: 7364 });
+  const w = mac(t, { availableMB: 7364 });
   assert.equal((await openApp(w.deps, DEFAULT_APP, {})).refused, 'low-memory');
   assert.equal(readAppHold(w.dir).held, false);
-  w.freeMB = 9000;
+  w.availableMB = 9000;
   assert.equal((await openApp(w.deps, DEFAULT_APP, {})).code, 0);
 });
 
 test('openApp: showing the window of a running app is not an opening: no gate, no count', async (t) => {
-  const w = mac(t, { up: true, freeMB: 100 });
+  const w = mac(t, { up: true, availableMB: 100 });
   setAppHold('x', w.dir);
   assert.equal((await openApp(w.deps, DEFAULT_APP, { background: false })).code, 0);
   assert.equal((await openVerdict(w.deps)).opens, 0);
