@@ -119,8 +119,8 @@ housesitter restart-copilot --install-plugin-updates [--dry-run]   write and loa
     [--settle 600] [--settle-max 10800] [--grace 25] [--person-wait 600] [--copilot-home <dir>]
 housesitter deploy housesitter|shepherd [--ref <tag|branch|sha>] [--clone <dir>] [--allow-downgrade] [--dry-run] [--json] --why "<who asked, and what they said>"
                                          build and check the newest v* tag (or --ref) as a release folder, then point current at it
-                                         in one rename; jobs that ran the clone are rewritten to current and reloaded, and the three
-                                         newest releases are kept. Never git pull in a live clone (README: Updating)
+                                         in one rename; jobs that ran the clone are rewritten to current and reloaded, and three
+                                         releases are kept. No lock: safe to run twice. Never git pull in a live clone (README: Updating)
 housesitter steer [--repair] [--list] [--no-sessions] [--peer <device name>] [--install|--uninstall]   can another computer see and drive this Mac's
                                          agent sessions through Agency Hub? The daemon connected, tracking every session and under launchd; this Mac's
                                          device and live sessions readable in Hub's service; whether new sessions start with Remote control on.

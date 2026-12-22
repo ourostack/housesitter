@@ -4,7 +4,7 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,7 +63,9 @@ function writePlist(f, label, text) {
 
 const readPlist = (f, label) => fs.readFileSync(path.join(f.agents, `${label}.plist`), 'utf8');
 const liveTarget = (f, name = 'housesitter') => fs.readlinkSync(currentLink(name, f.home));
-const folders = (f) => fs.readdirSync(path.join(releasesRoot(f.home), 'housesitter')).filter((x) => x !== 'current' && x !== 'history.json').sort();
+const folders = (f) => fs.readdirSync(path.join(releasesRoot(f.home), 'housesitter')).filter((x) => !['current', 'history.json', '.jobs'].includes(x)).sort();
+
+const run = (f, o = {}) => deploy({ name: 'housesitter', home: f.home, uid: UID, why: 'test', launchctl: fakeLaunchctl().fn, ...o });
 
 test('a good deploy swaps current, rewrites and reloads the clone-pointing jobs, kicks the KeepAlive job that runs the release, and a second deploy rewrites nothing', async () => {
   const f = fixture();
@@ -100,7 +102,7 @@ test('a good deploy swaps current, rewrites and reloads the clone-pointing jobs,
   const lc2 = fakeLaunchctl(loaded);
   const again = await deploy({ name: 'housesitter', clone: f.clone, why: 'again', home: f.home, uid: UID, launchctl: lc2.fn });
   assert.equal(again.ok, true);
-  assert.ok(again.steps.some((s) => /already built: reused/.test(s.detail)), 'a release already built is reused');
+  assert.equal(again.already_live, true);
   assert.ok(!lc2.calls.some((c) => c.startsWith('bootout') && c.includes('heartbeat')), 'a job already on the release is not reloaded again');
   assert.equal(liveBin('/clone/bin/housesitter.mjs', { home: f.home }), liveBinPath, 'the installers write the live bin once a current link exists');
   fs.rmSync(f.base, { recursive: true, force: true });
@@ -159,27 +161,167 @@ test('older releases beyond the three newest are pruned, and the live one is kep
   fs.rmSync(f.base, { recursive: true, force: true });
 });
 
-test('every release is a locked worktree, so cleanups leave the live code alone, and an old one still prunes', async () => {
+test('a release is a plain folder no worktree cleanup knows of; one from before that, locked in git, still prunes', async (t) => {
   const f = fixture();
-  const locked = () => git(f.clone, ['worktree', 'list', '--porcelain']).split('\n\n')
-    .filter((b) => /^locked/m.test(b)).map((b) => path.basename(b.match(/^worktree (.+)$/m)[1])).sort();
-  const first = await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
-  assert.equal(first.ok, true, JSON.stringify(first));
-  assert.deepEqual(locked(), [path.basename(first.release)], 'a new release is locked');
-  // A release built before locking existed (ouroboros-host, 2026-12-21: both release worktrees were removed under current).
-  git(f.clone, ['worktree', 'unlock', first.release]);
-  const again = await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
-  assert.equal(again.ok, true, JSON.stringify(again));
-  assert.deepEqual(locked(), [path.basename(first.release)], 'a reused release is locked too');
-  const shas = [path.basename(first.release)];
-  for (const v of ['0.10.0', '0.11.0', '0.12.0']) {
-    shas.push(f.publish(v));
-    const r = await deploy({ name: 'housesitter', ref: `v${v}`, clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
-    assert.equal(r.ok, true, JSON.stringify(r));
-  }
-  assert.deepEqual(folders(f), shas.slice(-3).sort(), 'the oldest locked release is still pruned');
-  assert.deepEqual(locked(), shas.slice(-3).sort(), 'and git forgets it: no locked entry is left for a missing folder');
-  fs.rmSync(f.base, { recursive: true, force: true });
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  // The live release as deploy built it until 0.6.129: a git worktree it had locked, with no mark.
+  const old = path.join(f.root, git(f.remote, ['rev-parse', 'HEAD']).slice(0, 12));
+  git(f.clone, ['worktree', 'add', '-q', '--detach', '--lock', old, 'v0.9.0']);
+  fs.symlinkSync(old, currentLink('housesitter', f.home));
+  fs.writeFileSync(path.join(f.root, 'history.json'), '[]');
+  fs.utimesSync(old, 1, 1);
+  const same = await run(f);
+  assert.equal(same.already_live, true, JSON.stringify(same));
+  const shas = [];
+  for (const v of ['0.10.0', '0.11.0', '0.12.0']) { shas.push(f.publish(v)); assert.ok((await run(f)).ok); }
+  assert.deepEqual(folders(f), [...shas].sort());
+  assert.equal(git(f.clone, ['worktree', 'list']).split('\n').length, 1, 'git knows only the clone');
+  assert.ok(shas.every((s) => !fs.existsSync(path.join(f.root, s, '.git'))));
+  const back = await run(f, { ref: 'v0.10.0', allowDowngrade: true });
+  assert.match(back.steps.find((s) => s.step === 'build').detail, /built and checked before/);
+  f.publish('0.13.0');
+  await run(f);
+  assert.ok(folders(f).includes(shas[0]), 'the one live most recently stays, though it is the oldest version');
+});
+
+test('deploying the live release again changes nothing; one stopped after the swap is finished', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const live = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+  writePlist(f, 'bot.ouro.housesitter.apple-account', plist('bot.ouro.housesitter.apple-account', ['/usr/bin/node', live], { keepAlive: true }));
+  writePlist(f, 'bot.ouro.housesitter.beat', plist('bot.ouro.housesitter.beat', ['/usr/bin/node', live], { interval: 300 }));
+  const loaded = new Set(['bot.ouro.housesitter.apple-account', 'bot.ouro.housesitter.beat']);
+  const first = await run(f, { launchctl: fakeLaunchctl(loaded).fn });
+  assert.ok(first.ok, JSON.stringify(first));
+  const inode = fs.lstatSync(currentLink('housesitter', f.home)).ino;
+  const lc = fakeLaunchctl(loaded);
+  const again = await run(f, { launchctl: lc.fn });
+  assert.equal(again.already_live, true);
+  assert.equal(again.version, '0.9.0');
+  assert.match(renderDeploy(again), /is already the live release\./);
+  assert.ok(lc.calls.every((c) => c.startsWith('print')), lc.calls.join('\n'));
+  assert.equal(fs.lstatSync(currentLink('housesitter', f.home)).ino, inode);
+});
+
+test('a deploy stopped part way through its jobs is finished by the next one', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  f.publish('0.10.0');
+  const clone = path.join(f.clone, 'bin', 'housesitter.mjs'), live = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+  const [taken, stale, kept, timed] = ['taken', 'stale', 'apple-account', 'timed'].map((n) => `bot.ouro.housesitter.${n}`);
+  writePlist(f, taken, plist(taken, ['/usr/bin/node', clone], { interval: 60 }));
+  writePlist(f, stale, plist(stale, ['/usr/bin/node', clone], { interval: 60 }));
+  writePlist(f, kept, plist(kept, ['/usr/bin/node', live], { keepAlive: true }));
+  writePlist(f, timed, plist(timed, ['/usr/bin/node', live], { interval: 60 }));
+  const loaded = new Set([taken, stale, kept, timed]);
+  const opts = { argv: { [stale]: ['/usr/bin/node', clone] } };
+  // Killed while it reloads the first job: the job is out, and not back in.
+  const dies = statefulLaunchctl(loaded, {}, opts);
+  await assert.rejects(run(f, { launchctl: (a) => { if (a[0] === 'bootstrap') throw new Error('killed'); return dies.fn(a); } }), /killed/);
+  writePlist(f, stale, plist(stale, ['/usr/bin/node', live], { interval: 60 })); // and another killed after the rewrite, before the reload
+  loaded.delete(taken); loaded.add(stale);
+  const lc = statefulLaunchctl(loaded, {}, opts);
+  const r = await run(f, { launchctl: lc.fn, sleep: () => {} });
+  assert.ok(r.ok && r.already_live, JSON.stringify(r));
+  assert.deepEqual(lc.calls.filter((c) => c.startsWith('bootstrap')).map((c) => path.basename(c, '.plist')).sort(), [stale, taken]);
+  assert.ok(lc.calls.includes(`kickstart -k gui/${UID}/${kept}`) && lc.calls.includes(`kickstart gui/${UID}/${timed}`));
+  assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), [], 'nothing is left to do');
+  // One switched off on purpose since then stays off.
+  fs.writeFileSync(path.join(f.root, '.jobs', taken), 'x');
+  loaded.delete(taken);
+  const off = statefulLaunchctl(loaded, {}, { disabled: [taken] });
+  assert.ok((await run(f, { launchctl: off.fn })).ok);
+  assert.ok(!off.calls.some((c) => c.startsWith('bootstrap')));
+});
+
+test('a refused downgrade leaves no folder, and the release live until now is never removed', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  for (const v of ['0.10.0', '0.11.0', '0.12.0', '0.13.0']) f.publish(v);
+  await run(f, { ref: 'v0.12.0' });
+  const before = path.basename(liveTarget(f));
+  for (const v of ['0.10.0', '0.11.0']) assert.equal((await run(f, { ref: `v${v}` })).failed, 'downgrade');
+  assert.deepEqual(folders(f), [before]);
+  // The live folder is gone: what the log says was live still counts.
+  fs.rmSync(liveTarget(f), { recursive: true });
+  assert.equal((await run(f, { ref: 'v0.10.0' })).failed, 'downgrade');
+  assert.ok((await run(f, { ref: 'v0.12.0' })).ok);
+  fs.utimesSync(liveTarget(f), 1, 1);
+  for (const n of ['aaaaaaaaaaaa', 'bbbbbbbbbbbb']) fs.mkdirSync(path.join(f.root, n));
+  const r = await run(f);
+  assert.ok(r.kept.includes(before) && folders(f).includes(before) && folders(f).length === 3, JSON.stringify(r.kept));
+});
+
+test('a moved tag is followed, and a lost source file is noticed though the bin still answers', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const sha = f.publish('0.10.0');
+  git(f.remote, ['tag', '-f', 'v0.9.0']);
+  const r = await run(f);
+  assert.equal(r.sha, sha);
+  fs.rmSync(path.join(liveTarget(f), 'bin', 'shepherd.mjs'));
+  assert.equal((await run(f)).already_live, undefined);
+  assert.ok(fs.existsSync(path.join(liveTarget(f), 'bin', 'shepherd.mjs')));
+});
+
+test('a half-written release is built again, and what a stopped deploy left behind goes after an hour', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const dir = path.join(f.root, f.publish('0.10.0'));
+  fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'half');
+  for (const [n, at] of [['.build-old', 1], ['.build-now', Date.now() / 1000]]) { fs.mkdirSync(path.join(f.root, n)); fs.utimesSync(path.join(f.root, n), at, at); }
+  const r = await run(f);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.notEqual(fs.readFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'utf8'), 'half');
+  assert.deepEqual(folders(f), ['.build-now', path.basename(dir)]);
+  // The live release lost a file after it was checked: deploying it again puts it back.
+  fs.writeFileSync(path.join(dir, 'bin', 'housesitter.mjs'), "import './gone.mjs';\n");
+  const again = await run(f);
+  assert.ok(again.ok && !again.already_live, JSON.stringify(again));
+  assert.equal(liveTarget(f), dir);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'utf8'), /gone/);
+});
+
+test('deploys at once of a release that has just come out all succeed, with one whole folder live', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  f.publish('0.10.0');
+  const script = `import { deploy } from ${JSON.stringify(new URL('../src/deploy.mjs', import.meta.url).href)};
+    const r = await deploy({ name: 'housesitter', home: ${JSON.stringify(f.home)}, why: 'test', launchctl: () => ({ code: 1, stdout: '', stderr: '' }) });
+    console.log(JSON.stringify(r)); process.exit(r.ok ? 0 : 1);`;
+  const one = () => new Promise((res) => { const c = spawn(process.execPath, ['--input-type=module', '-e', script]); let o = ''; c.stdout.on('data', (d) => { o += d; }); c.stderr.on('data', (d) => { o += d; }); c.on('close', (code) => res({ code, o })); });
+  const both = await Promise.all([one(), one(), one(), one()]);
+  assert.deepEqual(both.map((x) => x.code), [0, 0, 0, 0], both.map((x) => x.o).join('\n'));
+  assert.deepEqual(folders(f), [path.basename(liveTarget(f))]);
+  assert.ok(fs.existsSync(path.join(liveTarget(f), '.housesitter-release.json')));
+  assert.deepEqual(fs.readdirSync(f.root).filter((n) => n.endsWith('.tmp')), []);
+});
+
+test('a job file deploy may not write is said and never stops the rest; npm uses its own cache', { skip: process.getuid?.() === 0 }, async (t) => {
+  const f = fixture();
+  t.after(() => { fs.chmodSync(f.agents, 0o755); fs.rmSync(f.base, { recursive: true, force: true }); });
+  const clone = path.join(f.clone, 'bin', 'housesitter.mjs');
+  for (const l of ['bot.ouro.housesitter.off', 'bot.ouro.housesitter.on']) writePlist(f, l, plist(l, ['/usr/bin/node', clone], { interval: 60 }));
+  fs.chmodSync(f.agents, 0o555);
+  const off = await run(f);
+  assert.equal(off.ok, true, 'neither job is loaded, so nothing runs the old path');
+  assert.ok(off.jobs.every((j) => j.action === 'write-failed' && /EACCES/.test(j.detail)));
+  const on = await run(f, { launchctl: fakeLaunchctl(new Set(['bot.ouro.housesitter.on'])).fn });
+  assert.equal(on.failed, 'run');
+  assert.deepEqual(on.failing.map((x) => x.label), ['bot.ouro.housesitter.on']);
+  fs.chmodSync(f.agents, 0o755);
+  fs.chmodSync(path.join(f.agents, 'bot.ouro.housesitter.off.plist'), 0);
+  fs.rmSync(shimPath('housesitter', f.home));
+  fs.chmodSync(path.dirname(shimPath('housesitter', f.home)), 0o555);
+  const more = await run(f, { launchctl: fakeLaunchctl(new Set(['bot.ouro.housesitter.on'])).fn });
+  fs.chmodSync(path.dirname(shimPath('housesitter', f.home)), 0o755);
+  assert.equal(more.ok, true, JSON.stringify(more));
+  assert.equal(more.steps.find((s) => s.step === 'shim').ok, false);
+  assert.equal(more.jobs.find((j) => j.label.endsWith('.on')).action, 'reloaded');
+  assert.ok(fs.existsSync(path.join(releasesRoot(f.home), '.npm-cache')));
 });
 
 test('local doctor reports a dangling current and the same release can be deployed again', async (t) => {
@@ -211,67 +353,6 @@ test('local doctor reports a dangling current and the same release can be deploy
   const repaired = await run();
   assert.ok(repaired.ok, JSON.stringify(repaired));
   assert.ok(fs.existsSync(path.join(liveTarget(f), 'bin', 'housesitter.mjs')));
-  assert.match(git(f.clone, ['worktree', 'list', '--porcelain']), /^locked housesitter deploy:/m);
-});
-
-test('deploy never takes over another lock or removes that worktree during retirement', async (t) => {
-  const f = fixture();
-  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
-  const run = () => deploy({ name: 'housesitter', home: f.home, why: 'test', launchctl: fakeLaunchctl().fn });
-  const first = await run();
-  git(f.clone, ['worktree', 'unlock', first.release]);
-  git(f.clone, ['worktree', 'lock', '--reason', 'manual hold', first.release]);
-  const held = await deploy({ name: 'housesitter', home: f.home, dry: true, launchctl: fakeLaunchctl().fn });
-  assert.equal(held.ok, false, 'preview cannot promise to swap in a worktree that deploy will refuse');
-  assert.match(held.detail, /lock/);
-  const retry = await run();
-  let last;
-  for (const version of ['0.10.0', '0.11.0', '0.12.0']) {
-    f.publish(version);
-    last = await run();
-    assert.ok(last.ok, JSON.stringify(last));
-  }
-  assert.match(git(f.clone, ['worktree', 'list', '--porcelain']), /^locked manual hold$/m);
-  assert.ok(fs.existsSync(first.release));
-  assert.ok(last.kept.includes(first.sha));
-  assert.ok(!last.pruned.some((p) => p.sha === first.sha));
-  assert.equal(retry.ok, false);
-  assert.match(retry.detail, /lock/);
-  const preview = await deploy({ name: 'housesitter', home: f.home, dry: true, launchctl: fakeLaunchctl().fn });
-  assert.ok(preview.kept.includes(first.sha), 'a dry run also respects the hold');
-});
-
-test('a stale registration cannot vouch for a replacement from a different clone', async (t) => {
-  const f = fixture();
-  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
-  const run = () => deploy({ name: 'housesitter', home: f.home, why: 'test', launchctl: fakeLaunchctl().fn });
-  const first = await run();
-  fs.rmSync(first.release, { recursive: true });
-  git(f.remote, ['worktree', 'add', '--detach', '--lock', first.release, 'HEAD']);
-  const before = git(f.remote, ['worktree', 'list', '--porcelain']);
-  const r = await run();
-  assert.equal(r.ok, false);
-  assert.match(r.detail, /worktree/);
-  assert.equal(git(f.remote, ['worktree', 'list', '--porcelain']), before);
-  fs.rmSync(first.release, { recursive: true });
-  const moved = path.join(f.base, 'other');
-  git(f.clone, ['worktree', 'add', '--detach', '--lock', moved, 'HEAD']);
-  fs.renameSync(moved, first.release);
-  const sameClone = await run();
-  assert.equal(sameClone.ok, false, 'another registration in the same clone is not the original release');
-  assert.match(sameClone.detail, /worktree/);
-});
-
-test('a folder with a working bin but no release worktree cannot become current', async (t) => {
-  const f = fixture();
-  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
-  const dir = path.join(f.root, f.publish('0.10.0'));
-  fs.cpSync(path.join(f.remote, 'bin'), path.join(dir, 'bin'), { recursive: true });
-  const r = await deploy({ name: 'housesitter', home: f.home, why: 'test', launchctl: fakeLaunchctl().fn });
-  assert.equal(r.ok, false);
-  assert.match(r.detail, /worktree/);
-  assert.equal(fs.existsSync(currentLink('housesitter', f.home)), false);
-  assert.ok(fs.existsSync(path.join(dir, 'bin', 'housesitter.mjs')));
 });
 
 test('a dry run prints every step and changes nothing', async () => {
@@ -294,12 +375,13 @@ test('a dry run prints every step and changes nothing', async () => {
 
 // launchctl with state: bootout unloads, bootstrap loads (and can be made to fail a number of times first), print reads the state.
 // `exits` gives the exit code of a label's runs (0 when absent); `keep` lists the labels that stay running.
-function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, keep = /apple-account|copilot-resume|shepherd/ } = {}) {
+function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], keep = /apple-account|copilot-resume|shepherd/ } = {}) {
   const calls = [], runs = {};
   const fn = (a) => {
     calls.push(a.join(' '));
     const label = a[0] === 'bootstrap' ? path.basename(a[2], '.plist') : (a[2] || a[1] || '').split('/').pop();
-    if (a[0] === 'print') return { code: loaded.has(label) ? 0 : 1, stderr: '', stdout: `x = {\n\tstate = ${keep.test(label) ? 'running\n\tpid = 7' : 'not running'}\n\truns = ${runs[label] ?? 1}\n\tlast exit code = ${exits[label] ?? 0}\n}` };
+    if (a[0] === 'print-disabled') return { code: 0, stderr: '', stdout: disabled.map((l) => `"${l}" => disabled`).join('\n') };
+    if (a[0] === 'print') return { code: loaded.has(label) ? 0 : 1, stderr: '', stdout: `x = {\n\tstate = ${keep.test(label) ? 'running\n\tpid = 7' : 'not running'}\n\truns = ${runs[label] ?? 1}\n\tlast exit code = ${exits[label] ?? 0}\n${argv[label] ? `\targuments = {\n\t\t${argv[label].join('\n\t\t')}\n\t}\n` : ''}}` };
     if (a[0] === 'kickstart') runs[label] = (runs[label] ?? 1) + 1;
     if (a[0] === 'bootout') { loaded.delete(label); return { code: 0, stderr: '' }; }
     if (a[0] === 'bootstrap') {
@@ -485,6 +567,7 @@ test('a release older than the live one is refused unless the downgrade is asked
 test('a job that cannot start on the new release fails the deploy, by name, and a job that is off is left alone', async () => {
   const f = fixture();
   await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
+  f.publish('0.10.0');
   const bin = path.join(currentLink('housesitter', f.home), 'bin/housesitter.mjs');
   const [good, broken, off] = ['steer', 'plugin-update-restart', 'os-updates'].map((n) => `bot.ouro.housesitter.${n}`);
   for (const l of [good, broken, off]) writePlist(f, l, plist(l, ['/usr/bin/node', bin, 'x'], { interval: 60 }));
@@ -496,11 +579,14 @@ test('a job that cannot start on the new release fails the deploy, by name, and 
   assert.match(renderDeploy(r), /1 job does not run on it:\n  bot\.ouro\.housesitter\.plugin-update-restart: its last run exited 1/);
   assert.ok(lc.calls.includes(`kickstart gui/${UID}/${good}`));
   assert.ok(!lc.calls.some((c) => c.startsWith('kickstart') && c.endsWith(off)));
+  const again = await deploy({ name: 'housesitter', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: lc.fn, sleep: () => {} });
+  assert.deepEqual([again.already_live, again.failing.map((x) => x.label)], [true, [broken]], 'deploying it again does not turn a failing job green');
 });
 
 test('a KeepAlive job that keeps dying at startup fails the deploy; an interval job busy with an older run does not', async () => {
   const f = fixture();
   await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
+  f.publish('0.10.0');
   const bin = path.join(currentLink('housesitter', f.home), 'bin/housesitter.mjs');
   const [dying, busy] = ['apple-account', 'disk-prune'].map((n) => `bot.ouro.housesitter.${n}`);
   writePlist(f, dying, plist(dying, ['/usr/bin/node', bin, 'x'], { keepAlive: true }));
@@ -509,6 +595,8 @@ test('a KeepAlive job that keeps dying at startup fails the deploy; an interval 
   const lc = (a) => (a[0] === 'print' ? { code: 0, stderr: '', stdout: `x = {\n\tstate = running\n\tpid = ${a[1].endsWith(busy) ? 5 : pid++}\n\truns = 3\n\tlast exit code = 1\n}` } : { code: 0, stderr: '' });
   const r = await deploy({ name: 'housesitter', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: lc, sleep: () => {}, runWait: 1000 });
   assert.deepEqual(r.failing.map((x) => x.label), [dying]);
+  const again = await deploy({ name: 'housesitter', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: lc, sleep: () => {}, runWait: 1000 });
+  assert.deepEqual([again.already_live, again.failing.map((x) => x.label)], [true, [dying]], 'and still does the second time');
   assert.match(r.jobs.find((j) => j.label === busy).detail, /busy with a run; not checked yet/);
 });
 
