@@ -28,7 +28,7 @@
     },
     {
       "id": "cli:screen-clear", "group": "mac-screen", "effect": "read",
-      "when": "Before reading something off the screen (an Apple code, say), or before acting on it: says whether a sheet, dialog or notification covers it, and who clicked or typed on it in the last 5 minutes, from housesitter's action log. Exits 0 clear, 2 not clear.",
+      "when": "Before reading an Apple code off the screen, or before acting on it: any sheet, dialog or notification, and who acted in the last 5 minutes.",
       "errors": [
         { "code": "action-failed", "means": "The screenshot or the text reading failed, so housesitter can't say whether the screen is clear (exit 1).", "fix": "Take a screenshot with housesitter screenshot and look at it, then run screen-clear again." },
         { "code": "input-invalid", "means": "The config has no Mac by the name screen-clear was given.", "fix": "Name one of the Macs the message lists." }
