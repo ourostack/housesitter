@@ -379,21 +379,21 @@ async function restartCopilot() {
     const r = !!opt['uninstall-plugin-updates']
       ? await Plugins.uninstallPluginAgent({})
       : await Plugins.installPluginAgent({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, dry: !!opt['dry-run'] });
-    if (json) { if (!(!r.ok && !r.dry_run)) emit(r); } else say(opt['uninstall-plugin-updates'] ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.ok ? `installed ${r.plist} and loaded it (${Plugins.PLUGIN_LABEL}); every ${Plugins.EVERY_SEC / 60} min it restarts the app once no session is working and nobody is at the Mac, when a plugin it loaded has a newer release. Decisions: ${path.join(stateDir, 'plugin-updates.log')}` : `✗ launchctl would not load it: ${r.error}`);
+    if (json) { if (!(!r.ok && !r.dry_run)) emit(r); } else say(opt['uninstall-plugin-updates'] ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.held ? Rec.recoveryLine(r) : r.ok ? `installed ${r.plist} and loaded it (${Plugins.PLUGIN_LABEL}); every ${Plugins.EVERY_SEC / 60} min it checks for a newer release of a plugin the app has loaded and tells the agent once; it restarts nothing. Decisions: ${path.join(stateDir, 'plugin-updates.log')}` : `✗ launchctl would not load it: ${r.error}`);
     if (!r.ok && !r.dry_run) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
     return 0;
   }
   if (opt['plugin-updates']) {
-    const pd = Plugins.realPluginDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
-    const r = await Plugins.pass({ ...opts, cooldown_ms: opt['cooldown-hours'] == null ? undefined : Number(opt['cooldown-hours']) * 3600000 }, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
+    const pd = Plugins.realPluginDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir });
+    const r = await Plugins.pass(opts, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
     if (json) emit(r); else if (opts.dry_run) say(Plugins.renderPass(r));
-    return r.decision.action === 'restart' && !r.restarted && !opts.dry_run ? 1 : 0;
+    return r.decision.action === 'tell' && !r.told && !opts.dry_run ? 1 : 0;
   }
   if (opt['install-keeper']) {
     const d = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir });
     const before = async () => { const g = await Copilot.appGeneration(opts, d).catch(() => ({})); if (g.key) d.generation.set(g.key, 'install-keeper'); };
     const r = await Copilot.installKeeper({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, dry: !!opt['dry-run'], before });
-    if (json) { if (!(!r.ok && !r.dry_run)) emit(r); } else say(r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.ok ? `installed ${r.plist} and loaded it (${Copilot.KEEPER_LABEL}); it resumes sessions after every app start from now on (the app that is up now is not resumed). Log: ${r.log}` : `✗ launchctl would not load it: ${r.error}`);
+    if (json) { if (!(!r.ok && !r.dry_run)) emit(r); } else say(r.dry_run ? `would write ${r.plist} and load it:\n${r.text}` : r.held ? Rec.recoveryLine(r) : r.ok ? `installed ${r.plist} and loaded it (${Copilot.KEEPER_LABEL}); it resumes sessions after every app start from now on (the app that is up now is not resumed). Log: ${r.log}` : `✗ launchctl would not load it: ${r.error}`);
     if (!r.ok && !r.dry_run) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
     return 0;
   }

@@ -29,6 +29,7 @@ os.environ.update({
     "XDG_STATE_HOME": os.path.join(HOME, ".local", "state"), "XDG_DATA_HOME": os.path.join(HOME, ".local", "share"),
 })
 tempfile.tempdir = None  # gettempdir() reads TMPDIR again
+sys.dont_write_bytecode = True  # Apple's python3 keeps its bytecode under the real home
 
 # Writes that reached (and were refused at) the real home; the guard test clears the one it makes on purpose.
 REAL_WRITES = []

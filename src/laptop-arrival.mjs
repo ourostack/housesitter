@@ -26,7 +26,6 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { hhmm, iso, readJson, realTell, writeJson } from './recovery.mjs';
 import { stateDir } from './copilot-app.mjs';
-import { COOLDOWN_MS } from './plugin-updates.mjs';
 import { HUB_BASE, HUB_RESOURCE } from './steer.mjs';
 
 export const DEFAULTS = {
@@ -281,9 +280,8 @@ export function appNeed({ app, desk, plug, target, minDesk, running = true }) {
   // An empty list from a running app is an unreadable list, not proof that the app is down: it never causes a restart.
   if (plug && !(plug.loaded || []).length) { if (!running) why.push('no Desk is loaded (the app is not running)'); }
   else if (dv && cmpVersion(dv, minDesk) < 0) why.push(`Desk ${dv} is older than ${minDesk}`);
-  if (plug?.updates?.length) why.push(`${plug.updates.map((u) => `${u.name} ${u.from} → ${u.to}`).join(', ')} waiting in the plugin cache`);
-  // A floor is a version the Mac cannot do without; a plugin waiting in the cache is only a newer one.
-  return { need: why.length > 0, why, desk: dv, floor: why.some((w) => !/waiting in the plugin cache/.test(w)) };
+  // A newer plugin waiting in the cache is not a need: the app's next restart loads it.
+  return { need: why.length > 0, why, desk: dv };
 }
 
 async function stepApp({ cfg, deps, st, now, facts, opts }) {
@@ -312,7 +310,6 @@ async function stepApp({ cfg, deps, st, now, facts, opts }) {
   if (!runs.ok) return { status: 'wait', detail: `cannot read how often the app was restarted today (${(runs.err || runs.out).trim().split('\n').at(-1) || 'no answer'}); no restart until it can` };
   const day = restartHistory(st.restart_log, parseRestartRuns(runs.out), now);
   if (day.length >= cfg.restart_per_day) return { status: 'wait', detail: `restarted ${day.length} times in the last day and still behind (${n.why.join('; ')}); no more until the oldest is a day old` };
-  if (!n.floor && day.length && now - Date.parse(day.at(-1)) < COOLDOWN_MS) return { status: 'wait', detail: `only a newer plugin is waiting (${n.why.join('; ')}) and the app was restarted at ${hhmm(Date.parse(day.at(-1)))}; ${Math.round(COOLDOWN_MS / 3600000)} hours between such restarts` };
   const g = await deps.gate();
   if (g.state === 'idle' && !(g.idle_s != null && g.idle_s * 1000 >= cfg.idle_min_ms)) return { status: 'wait', detail: `the laptop was used ${g.idle_s != null ? `${g.idle_s} s` : 'recently'} ago; waiting for ${Math.round(cfg.idle_min_ms / 60000)} minutes with no input (${g.why}); needs: ${n.why.join('; ')}` };
   if (g.state === 'active') return { status: 'wait', detail: `waiting for the laptop to be idle or locked (${g.why}); needs: ${n.why.join('; ')}` };

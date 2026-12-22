@@ -59,11 +59,20 @@ test('installAgent leaves a label in launchd_disabled alone', async () => {
   assert.equal(r.held, true); assert.equal(calls.length, 0); assert.equal(fs.existsSync(r.plist), false);
 });
 
+test('installAgent leaves a job switched off with launchctl alone, and any other installer inherits that', async () => {
+  const calls = [];
+  const launchctl = async (a) => { calls.push(a[0]); return { code: 0, stdout: '\t"x.off" => disabled\n\t"x.on" => enabled\n', stderr: '' }; };
+  const install = (label) => installAgent({ label, program: ['n'], env: {}, every: 60, logName: 'x.log', home: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-off-')), uid: 1, launchctl, held: [] });
+  const r = await install('x.off');
+  assert.equal(r.held, true); assert.equal(fs.existsSync(r.plist), false); assert.deepEqual(calls, ['print-disabled']);
+  assert.equal((await install('x.on')).held, undefined);
+});
+
 test('recoveryLine tells the truth about a held label instead of claiming it was loaded', () => {
   // The bug: a held label (installAgent returned { held: true }) was rendered as
   // "installed ... and loaded it", so --install-recovery looked like it brought
   // heartbeat back when it had correctly skipped it.
-  const held = recoveryLine({ held: true, ok: true, label: 'bot.ouro.housesitter.heartbeat', plist: '/p/heartbeat.plist' });
+  const held = recoveryLine({ held: true, ok: true, label: 'bot.ouro.housesitter.heartbeat', plist: '/p/heartbeat.plist', skipped: 'bot.ouro.housesitter.heartbeat is off on purpose (launchd_disabled)' });
   assert.match(held, /held off/);
   assert.match(held, /launchd_disabled/);
   assert.doesNotMatch(held, /loaded it/);

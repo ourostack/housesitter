@@ -1,34 +1,24 @@
-// `housesitter restart-copilot --plugin-updates`: restart the GitHub Copilot app when a plugin it has loaded is older
-// than the newest release in the app's plugin cache.
+// `housesitter restart-copilot --plugin-updates`: tell the agent who owns the app when a plugin the app has loaded is older
+// than the newest release in the app's plugin cache. It restarts nothing.
 //
 // The app keeps a skill's text in memory for the life of its process, so a plugin's skills
 // stay as they were at the app's start until the app restarts. The app's plugin cache (~/.local/agency/plugins/cache) holds the
 // newer release; the running roots (~/.local/agency/plugins/sessions/agency-plugin-<id>.p<pid>/root-N/<plugin>) show
-// what each session process loaded. When the cache is newer and the app is idle, this runs the proven
-// `restart-copilot --resume --detach`.
-//
-// It holds:
-//   - while a person is using the Mac (hackamore's gate: someone used it in the last 90 s, a call, a locked screen),
-//   - while any Copilot session is working (or session state cannot be read), waiting for a natural idle window,
-//   - for 6 hours after a restart it started,
-//   - while a restart is already running,
-//   - for a release it already restarted for (the app still loaded the old one: restarting again would not help).
-// Every pass writes one line to plugin-updates.log, with the reason.
+// what each session process loaded. Any restart picks the newer release up; whether to restart for it is the agent's to decide.
+// Each release is told once. Every pass writes one line to plugin-updates.log.
 //
 // A launchd agent runs one pass every five minutes (--install-plugin-updates). Everything that touches the Mac goes
 // through `deps`, so tests run it against a fake sessions folder and a fake cache.
 
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { appGeneration, family, plan, readState, realDeps, runInProgress, skipOf, snapshot, stateDir } from './copilot-app.mjs';
+import { appGeneration, family, realDeps, stateDir } from './copilot-app.mjs';
+import { installAgent, realTell, uninstallAgent } from './recovery.mjs';
 
 export const PLUGIN_LABEL = 'bot.ouro.housesitter.plugin-update-restart';
-export const COOLDOWN_MS = 6 * 3600000;
 export const EVERY_SEC = 300;
-export const PERSON_WAIT_SEC = 300;
 const LOG_MAX = 1 << 20;
 
 export const pluginHome = (home = os.homedir()) => path.join(home, '.local', 'agency', 'plugins');
@@ -210,74 +200,29 @@ const changedText = (updates) => updates.map((u) => `${u.name}: ${u.changed.slic
 
 export const reasonFor = (updates) => `a plugin update (${updates.map((u) => `${u.name} ${u.from} → ${u.to}`).join(', ')})`;
 
-// The whole decision from what is true now: { action: 'restart' | 'hold', code, why }.
-export function decide({ appRunning, updates, runtimeOnly = [], state = {}, now, runInProgress: busy = false, person, sessionsBusy, cooldownMs = COOLDOWN_MS }) {
-  if (!appRunning) return { action: 'hold', code: 'app-not-running', why: 'the Copilot app is not running' };
-  if (!updates.length && runtimeOnly.length) return { action: 'hold', code: 'runtime-only', why: `${reasonFor(runtimeOnly)}: the newer release changes nothing a process fixes at its start (no skill, hook, agent or MCP session file), so a restart would add nothing` };
-  if (!updates.length) return { action: 'hold', code: 'current', why: 'every loaded plugin is at the newest release in the plugin cache' };
-  const fresh = updates.filter((u) => state.attempted?.[u.name] !== u.to);
-  const label = reasonFor(updates);
-  if (!fresh.length) return { action: 'hold', code: 'already-restarted', why: `${label}: the app was already restarted for these releases and still loads the older ones, so another restart would not help` };
-  if (busy) return { action: 'hold', code: 'restart-running', why: `${label}: a restart is already running` };
-  const since = state.restarted_at ? now - Date.parse(state.restarted_at) : Infinity;
-  if (since < cooldownMs) return { action: 'hold', code: 'cooldown', why: `${label}: the last restart was ${Math.round(since / 60000)} min ago; at most one in ${Math.round(cooldownMs / 3600000)} h` };
-  if (!person?.open) return { action: 'hold', code: 'person-active', why: `${label}: ${person?.why || 'cannot tell whether someone is using the Mac'}` };
-  if (typeof sessionsBusy !== 'number' || !Number.isFinite(sessionsBusy) || sessionsBusy < 0) return { action: 'hold', code: 'sessions-busy', why: `${label}: cannot tell whether any session is working` };
-  if (sessionsBusy > 0) return { action: 'hold', code: 'sessions-busy', why: `${label}: ${sessionsBusy} session(s) are working; waiting until the app is idle` };
-  return { action: 'restart', code: 'update', why: label };
+// What is true now, and whether the agent has yet to hear of it: { action: 'tell' | 'none', code, why }.
+export function decide({ appRunning, updates, runtimeOnly = [], told = {} }) {
+  if (!appRunning) return { action: 'none', code: 'app-not-running', why: 'the Copilot app is not running' };
+  if (!updates.length && runtimeOnly.length) return { action: 'none', code: 'runtime-only', why: `${reasonFor(runtimeOnly)}: the newer release changes nothing a process fixes at its start (no skill, hook, agent or MCP session file), so a restart would add nothing` };
+  if (!updates.length) return { action: 'none', code: 'current', why: 'every loaded plugin is at the newest release in the plugin cache' };
+  if (updates.every((u) => told[u.name] === u.to)) return { action: 'none', code: 'told', why: `${reasonFor(updates)} is waiting for the app's next restart; the agent was told` };
+  return { action: 'tell', code: 'update', why: `${reasonFor(updates)} is waiting for the app's next restart` };
 }
 
 // ---------- the Mac ----------
 
-const run = (file, argv, { timeoutMs = 60000 } = {}) => new Promise((res) => {
-  execFile(file, argv, { timeout: timeoutMs, maxBuffer: 8 << 20 }, (err, stdout, stderr) => res({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') }));
-});
-
 const jsonIn = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 
-// hackamore's `gate check --json` answers { open, why }; an older one answered { ok, msg }. Open only when the command
-// finished cleanly and gave one unambiguous boolean; an error, a timeout, a malformed or a contradictory answer is closed.
-export function gateAnswer(r) {
-  const j = r.json || {};
-  const shut = (why) => ({ open: false, why: `hackamore gate check gave no usable answer (${why})` });
-  if (r.timedOut || r.code !== 0) return shut(r.text || (r.timedOut ? 'timed out' : `exit ${r.code}`));
-  const has = (k) => Object.prototype.hasOwnProperty.call(j, k);
-  const flags = ['open', 'ok'].filter(has);
-  if (!flags.length) return shut(r.text || 'no open flag');
-  if (flags.some((k) => typeof j[k] !== 'boolean')) return shut('the open flag is not true or false');
-  if (flags.length === 2 && j.open !== j.ok) return shut('open and ok disagree');
-  const open = j[flags[0]];
-  return { open, why: String(j.why || j.msg || (open ? 'open' : 'closed')).replace(/^(OPEN|CLOSED): /, '') };
-}
-
-export function realPluginDeps({ home = os.homedir(), copilotHome, hackamore, state = stateDir(home), config, bin, node = process.execPath } = {}) {
-  const base = realDeps({ copilotHome, home, hackamore, state, ...(config ? { config } : {}) });
+export function realPluginDeps({ home = os.homedir(), copilotHome, state = stateDir(home) } = {}) {
   const file = path.join(state, 'plugin-updates.json');
   const logFile = path.join(state, 'plugin-updates.log');
   return {
-    ...base,
+    ...realDeps({ copilotHome, home, state }),
     sessionsDir: path.join(pluginHome(home), 'sessions'),
     cacheDir: path.join(pluginHome(home), 'cache'),
-    // May an agent (and so a restart) touch this Mac now? hackamore's gate: unlocked, nobody used it for 90 s, no call.
-    person: async () => {
-      if (!base.hackamore) return { open: false, why: 'hackamore is not installed, so it cannot tell whether someone is using the Mac' };
-      const r = await base.hk(['gate', 'check', '--json']);
-      return gateAnswer(r);
-    },
-    busySessions: async (opts = {}) => {
-      if (opts.stand_in) return 0;
-      try { return (await snapshot(base, undefined, skipOf(opts, base))).filter((s) => s.state === 'busy').length; } catch { return null; }
-    },
+    tell: realTell({ state, home }),
     readState: () => jsonIn(file, {}),
     writeState: (o) => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(file, JSON.stringify(o, null, 2)); },
-    runInProgress: () => Boolean(runInProgress(state)),
-    plan: (opts) => plan({ ...opts, resume: true }, base),
-    lastRun: () => readState(state),
-    // The proven command, run as a launchd job that outlives the app.
-    startRestart: async (reason) => {
-      const r = await run(node, [bin, 'restart-copilot', '--resume', '--detach', '--why', reason, '--person-wait', String(PERSON_WAIT_SEC)]);
-      return { ok: r.code === 0, text: (r.stdout || r.stderr).trim().slice(0, 300) };
-    },
     log: (line) => {
       fs.mkdirSync(state, { recursive: true });
       try { if (fs.statSync(logFile).size > LOG_MAX) fs.renameSync(logFile, `${logFile}.1`); } catch { /* no log yet */ }
@@ -287,26 +232,10 @@ export function realPluginDeps({ home = os.homedir(), copilotHome, hackamore, st
   };
 }
 
-// A restart this job started is judged by how it ended: done means the app now loads those releases (so do not restart for
-// them again); failed (the person came back, the app would not quit) means it may try again once the cooldown is over.
-export function reconcile(state, deps, now, out, write = true) {
-  if (!state.pending || deps.runInProgress?.()) return state;
-  const last = deps.lastRun?.() || {};
-  const since = Date.parse(state.restarted_at || 0);
-  const mine = last.started && Date.parse(last.started) >= since - 60000;
-  if (!mine && now - since < 15 * 60000) return state;
-  const next = { ...state, pending: undefined };
-  if (mine && last.state === 'done') next.attempted = { ...(state.attempted || {}), ...state.pending };
-  else out(`the restart started at ${state.restarted_at} did not finish (${mine ? `${last.state}: ${last.step || ''}` : 'no run found'}); it may be tried again after the cooldown`);
-  if (write) deps.writeState?.(next);
-  return next;
-}
-
-// One pass. Reads the sessions folder and the cache, decides, and (unless opts.dry_run) starts the restart.
-// Returns { decision, updates, restarted, ... }; writes one line to the log.
+// One pass. Reads the sessions folder and the cache, and (unless opts.dry_run) tells the agent once about each waiting release.
+// Returns { decision, updates, told, ... }; writes one line to the log.
 export async function pass(opts, deps, say = () => {}) {
-  const now = deps.now();
-  const stamp = new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const stamp = new Date(deps.now()).toISOString().replace(/\.\d{3}Z$/, 'Z');
   const out = (line) => { const l = `${stamp} plugin-updates${opts.dry_run ? ' (dry run)' : ''}: ${line}`; say(l); if (!opts.dry_run) { try { deps.log?.(l); } catch { /* the log is a courtesy */ } } };
   const g = await appGeneration(opts, deps).catch(() => ({ main: null }));
   const procs = g.main ? await deps.ps() : [];
@@ -315,92 +244,33 @@ export async function pass(opts, deps, say = () => {}) {
   const newest = newestReleases(deps.cacheDir);
   const changes = deps.changes ?? await changesFor(newest, loaded);
   const { updates, runtime_only: runtimeOnly } = findUpdates(loaded, newest, { watched: opts.watched, changes });
-  const state = reconcile(deps.readState?.() || {}, deps, now, out, !opts.dry_run);
-  const running = g.main ? deps.runInProgress() : false;
-  const cooldownMs = opts.cooldown_ms ?? COOLDOWN_MS;
-  // The gate and session snapshot are only read when they could matter.
-  const pre = decide({ appRunning: Boolean(g.main), updates, runtimeOnly, state, now, runInProgress: running, person: { open: true }, sessionsBusy: 0, cooldownMs });
-  const person = pre.action === 'restart' ? await deps.person() : null;
-  const sessionsBusy = person?.open && typeof deps.busySessions === 'function' ? await deps.busySessions(opts).catch(() => null) : null;
-  const d = decide({ appRunning: Boolean(g.main), updates, runtimeOnly, state, now, runInProgress: running, person, sessionsBusy, cooldownMs });
+  const told = deps.readState?.().told || {};
+  const d = decide({ appRunning: Boolean(g.main), updates, runtimeOnly, told });
   // Which version of each plugin the app's processes run now, for callers that need a floor (the laptop's arrival check).
   const loadedVersions = [...new Map(loaded.map((l) => [`${l.name}@${l.version}`, { name: l.name, version: l.version }])).values()];
-  const res = { decision: d, updates, runtime_only: runtimeOnly, loaded: loadedVersions, loaded_processes: new Set(loaded.map((l) => l.pid)).size, ...(sessionsBusy != null ? { sessions_busy: sessionsBusy } : {}), restarted: false };
-  if (d.action === 'hold') { out(`hold (${d.code}): ${d.why}`); return res; }
-  const reason = reasonFor(updates);
-  if (opts.dry_run) {
-    res.would_run = `housesitter restart-copilot --resume --detach --why "${reason}" --person-wait ${PERSON_WAIT_SEC}`;
-    const p = await deps.plan?.(opts).catch(() => null);
-    if (p) res.sessions = p.sessions;
-    out(`would restart: ${reason}; changed: ${changedText(updates)}${p ? `; ${p.sessions.busy} working session(s), ${p.sessions.idle} idle` : ''}`);
-    return res;
-  }
-  // Recorded before the job starts: a failure to start must not become a restart loop.
-  deps.writeState?.({ ...state, restarted_at: new Date(now).toISOString(), reason, pending: Object.fromEntries(updates.map((u) => [u.name, u.to])) });
-  const r = await deps.startRestart(reason);
-  res.restarted = r.ok;
-  out(r.ok ? `restart started: ${reason}; changed: ${changedText(updates)}` : `restart did not start: ${reason}: ${r.text}`);
+  const res = { decision: d, updates, runtime_only: runtimeOnly, loaded: loadedVersions, loaded_processes: new Set(loaded.map((l) => l.pid)).size, told: false };
+  if (d.action === 'none' || opts.dry_run) { out(`${d.action === 'tell' ? 'would tell the agent: ' : ''}${d.why}`); return res; }
+  const r = await deps.tell(`${d.why}. Changed: ${changedText(updates)}. Nothing was restarted; whether to restart the app for it is yours to decide.`);
+  res.told = r.ok;
+  // Recorded only once it was delivered, so a failed notice is sent again on the next pass.
+  if (r.ok) deps.writeState?.({ told: { ...told, ...Object.fromEntries(updates.map((u) => [u.name, u.to])) } });
+  out(r.ok ? `told the agent: ${d.why}` : `could not tell the agent: ${r.error}`);
   return res;
 }
 
 // ---------- the launchd agent ----------
 
-export function pluginPlist({ node, bin, env = {}, log, every = EVERY_SEC }) {
-  const x = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  const envs = Object.entries(env).map(([k, v]) => `    <key>${x(k)}</key><string>${x(v)}</string>`).join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${PLUGIN_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-${[node, bin, 'restart-copilot', '--plugin-updates', '--quiet'].map((a) => `    <string>${x(a)}</string>`).join('\n')}
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>StartInterval</key><integer>${every}</integer>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-${envs}
-  </dict>
-  <key>StandardOutPath</key><string>${x(log)}</string>
-  <key>StandardErrorPath</key><string>${x(log)}</string>
-</dict>
-</plist>
-`;
-}
+// Write (and, unless dry, load) the agent that runs one pass every five minutes. Desk looks for its file to say an update
+// "will be picked up automatically".
+export const installPluginAgent = ({ node, bin, ...rest }) => installAgent({ label: PLUGIN_LABEL, program: [node, bin, 'restart-copilot', '--plugin-updates', '--quiet'], every: EVERY_SEC, logName: 'housesitter-plugin-updates.launchd.log', ...rest });
 
-export const pluginPlistPath = (home = os.homedir()) => path.join(home, 'Library', 'LaunchAgents', `${PLUGIN_LABEL}.plist`);
-
-// Write (and, unless dry, load) the agent that runs one pass every five minutes. Desk looks for this file to say an
-// update "will be picked up automatically".
-export async function installPluginAgent({ node, bin, env, home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid() }) {
-  const file = pluginPlistPath(home);
-  const log = path.join(home, 'Library', 'Logs', 'housesitter-plugin-updates.launchd.log');
-  const text = pluginPlist({ node, bin, env, log });
-  if (dry) return { ok: true, dry_run: true, plist: file, log, text };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.mkdirSync(path.dirname(log), { recursive: true });
-  fs.writeFileSync(file, text);
-  await launchctl(['bootout', `gui/${uid}/${PLUGIN_LABEL}`]);
-  const r = await launchctl(['bootstrap', `gui/${uid}`, file]);
-  return { ok: r.code === 0, plist: file, log, error: r.stderr.trim() };
-}
-
-export async function uninstallPluginAgent({ home = os.homedir(), launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid() }) {
-  const file = pluginPlistPath(home);
-  await launchctl(['bootout', `gui/${uid}/${PLUGIN_LABEL}`]);
-  fs.rmSync(file, { force: true });
-  return { ok: true, plist: file };
-}
+export const uninstallPluginAgent = (o) => uninstallAgent({ label: PLUGIN_LABEL, ...o });
 
 export function renderPass(r) {
-  const L = [`${r.decision.action.toUpperCase()} (${r.decision.code}): ${r.decision.why}`];
+  const L = [`${r.decision.code}: ${r.decision.why}`];
   L.push(`loaded by ${r.loaded_processes} session process(es) of the app`);
   for (const u of r.updates) L.push(`  ${u.name}: ${u.from} → ${u.to}${u.sha ? ` (${u.sha.slice(0, 8)})` : ''}; ${u.sessions} process(es) behind; loaded: ${u.loaded.join(', ')}; fixed per process and changed: ${u.changed.slice(0, 5).join(', ')}${u.changed.length > 5 ? ` +${u.changed.length - 5} more` : ''}`);
   for (const u of r.runtime_only || []) L.push(`  ${u.name}: ${u.from} → ${u.to} is newer but runtime-only: nothing a restart would pick up`);
   if (!r.updates.length && !(r.runtime_only || []).length) L.push('  no plugin is behind');
-  if (r.would_run) L.push(`would run: ${r.would_run}`);
   return L.join('\n');
 }
