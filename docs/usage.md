@@ -47,6 +47,8 @@ housesitter doctor <mac> [--private]     everything in one screen: what the KVM 
                                          tried; housesitter status says it too
 housesitter look <mac>                   one read-only look at the screen   (--picture <file>: a saved one)
 housesitter screenshot <mac> [--out f.jpg] [--max-width 1280]
+housesitter screen-clear <mac> [--json]              before reading the screen: any sheet, dialog or notification
+                                                     on it, and who clicked or typed on it in the last 5 minutes
 housesitter click <mac> <x> <y> [--right|--double]    in the last screenshot's pixels
 housesitter type <mac> <text>            housesitter key <mac> <combo>     housesitter scroll <mac> <up|down> [n]
 housesitter computer <mac> '<json>'      an Anthropic computer-use action, as-is

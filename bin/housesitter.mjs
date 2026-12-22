@@ -45,6 +45,7 @@ import * as Secrets from '../src/secrets.mjs';
 import * as Controller from '../src/controller.mjs';
 import * as KvmVault from '../src/kvm-vault.mjs';
 import * as Access from '../src/kvm-access.mjs';
+import * as ScreenClear from '../src/screen-clear.mjs';
 import { isCommand, parseCall, previewOf, refusalOf, runHelp } from '../src/cli-table.mjs';
 import { quietPipes } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
 
@@ -789,7 +790,18 @@ async function main() {
     return 0;
   }
 
+  if (['click', 'type', 'key', 'scroll', 'computer'].includes(cmd)) othersActing(mac);
   const h = await hands(mac);
+  if (cmd === 'screen-clear') {
+    const s = await h.screenshot({});
+    const f = opt.out || saveShot(name, s.image);
+    if (opt.out) fs.writeFileSync(f, s.image);
+    const lines = ScreenClear.visionText(f);
+    const actions = ScreenClear.readActions({ mac: mac.name, since: Date.now() - ScreenClear.QUIET_MS });
+    const v = ScreenClear.verdict({ screen: ScreenClear.readScreen(lines), actions, me: ScreenClear.actorOf() });
+    if (json) emit({ file: f, via: s.via, read_with: lines ? 'macOS Vision' : null, ...v }); else say(ScreenClear.renderClear(v, { file: f, via: s.via }));
+    return v.clear === true ? 0 : v.clear === false ? 2 : 1;
+  }
   if (cmd === 'screenshot') {
     const s = await h.screenshot({ maxWidth: Number(opt['max-width']) || undefined });
     const f = opt.out || saveShot(name, s.image);
@@ -812,6 +824,15 @@ async function main() {
     return 0;
   }
   throw new Refusal('action-unavailable', `unknown command ${cmd} (housesitter help)`);
+}
+
+// No lock: a session about to act on a screen another session acted on in the last few minutes is told so, and decides.
+function othersActing(mac) {
+  const me = ScreenClear.actorOf();
+  const others = ScreenClear.readActions({ mac: mac.name, since: Date.now() - ScreenClear.QUIET_MS }).filter((a) => a.actor !== me);
+  if (!others.length) return;
+  const last = others[others.length - 1];
+  process.stderr.write(`! ${others.length} action(s) on ${mac.name}'s screen from another session in the last 5 minutes, the last a ${last.action} by ${last.actor} at ${last.at}. Run housesitter screen-clear ${mac.name} and hold off if it is still working.\n`);
 }
 
 function spawnStty(mode) { spawnSync('stty', [mode], { stdio: 'inherit' }); }

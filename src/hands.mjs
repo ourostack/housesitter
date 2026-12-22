@@ -25,6 +25,7 @@ import { absPoint, imageSize, keyNames, looksSecret } from './keys.mjs';
 import { connect, httpsRequest, withWarm } from './kvmd.mjs';
 import { macConfig, secretStore } from './config.mjs';
 import * as O from './outbox.mjs';
+import { recordAction } from './screen-clear.mjs';
 
 export class Refusal extends Error {
   constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); }
@@ -132,7 +133,10 @@ export function outboxTransport(name, { send }) {
 
 // ---------- the driver agents hold ----------
 
-export function driver(t) {
+// With a mac name, every action that touches the screen goes in this Mac's action log (src/screen-clear.mjs), so another
+// session can see who is acting on the screen before it reads or clicks. Typed text is logged by its length only.
+export function driver(t, { mac = null, log = recordAction } = {}) {
+  const note = (action, detail) => { if (mac && log) log(mac, action, { via: t.via, ...detail }); };
   let seen = null;   // the last screenshot's size: coordinates come in this space
   let real = null;   // the Mac's real output size: what the KVM maps to
   let cursor = null;
@@ -159,10 +163,11 @@ export function driver(t) {
       if (!['left', 'right', 'middle'].includes(button)) throw new Refusal('input-invalid', `button must be left, right or middle (got ${button})`, { path: '$.button' });
       const p = await toReal(x, y);
       await t.click({ ...p, button, count });
+      note('click', { x, y, button, count });
       cursor = [x, y];
       return { ok: true, via: t.via };
     },
-    async move(x, y) { const p = await toReal(x, y); await t.move(p); cursor = [x, y]; return { ok: true, via: t.via }; },
+    async move(x, y) { const p = await toReal(x, y); await t.move(p); note('move', { x, y }); cursor = [x, y]; return { ok: true, via: t.via }; },
     async drag(from, to) {
       await api.move(from[0], from[1]);
       await t.button({ button: 'left', down: true });
@@ -173,12 +178,14 @@ export function driver(t) {
       if (typeof text !== 'string' || !text || text.length > 2000) throw new Refusal('input-invalid', 'type takes 1-2000 characters', { path: '$.text' });
       if (looksSecret(text)) throw new Refusal('input-invalid', 'refusing to type something that looks like a password or token (the sitter types the Mac password itself, at the prompt)', { path: '$.text' });
       await t.type(text);
+      note('type', { chars: text.length });
       return { ok: true, via: t.via };
     },
     async key(combo) {
       let names;
       try { names = keyNames(combo); } catch (e) { throw new Refusal('input-invalid', e.message, { path: '$.text' }); }
       await t.key(names);
+      note('key', { combo: names.join('+') });
       return { ok: true, via: t.via };
     },
     async scroll(x, y, { direction = 'down', amount = 3 } = {}) {
@@ -187,6 +194,7 @@ export function driver(t) {
       if (!d) throw new Refusal('input-invalid', 'scroll_direction is up, down, left or right', { path: '$.scroll_direction' });
       const p = x == null ? {} : await toReal(x, y);
       await t.scroll({ ...p, dx: d[0], dy: d[1] });
+      note('scroll', { direction, ...(x == null ? {} : { x, y }) });
       return { ok: true, via: t.via };
     },
     // Anthropic's computer-use tool input, as-is. Returns what a tool_result needs: an image for screenshot, else text.
@@ -258,7 +266,7 @@ export async function open(name, { transport = 'auto', deps = {} } = {}) {
   for (const kind of order) {
     const f = transports.get(kind);
     if (!f) { errors.push(`${kind}: no such transport`); continue; }
-    try { return driver(await f(mac, deps)); } catch (e) { errors.push(`${kind}: ${e.message}`); }
+    try { return driver(await f(mac, deps), { mac: mac.name, ...(deps.log !== undefined ? { log: deps.log } : {}) }); } catch (e) { errors.push(`${kind}: ${e.message}`); }
   }
   throw new Refusal('action-failed', `no route to ${name}'s KVM (${errors.join('; ')})`);
 }
