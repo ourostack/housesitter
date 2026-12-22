@@ -1,7 +1,12 @@
-// Deploy: one atomic swap of a tool's live release, so a launchd job never runs half-updated code. A release is a git
-// worktree of a tag (or branch, or sha) with its own node_modules, under ~/Library/Application Support/housesitter/
-// releases/<name>/<short sha>. `current` is a symlink to the live one, and every job runs its bin from `current`: one
-// rename changes what every job runs, and nothing is pulled into a clone a job might be starting from.
+// Deploy: one atomic swap of a tool's live release, so a launchd job never runs half-updated code. A release is a plain
+// folder: a tag's (or branch's, or sha's) files with their own node_modules, under ~/Library/Application Support/
+// housesitter/releases/<name>/<short sha>. `current` is a symlink to the live one, and every job runs its bin from
+// `current`: one rename changes what every job runs, and nothing is pulled into a clone a job might be starting from.
+//
+// Deploy takes no lock and waits for nobody; it reads the disk and finishes what is left to do. A release is built beside
+// its place and renamed into it once it is whole (MARK), so a build that died is never used and never in the way, two
+// deploys of one release end with the same folder, and deploying the live release again changes nothing. A release is not a
+// git worktree, because a cleanup of idle worktrees took both live ones away on 2026-12-21.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -21,7 +26,9 @@ export const TARGETS = {
 export const releasesRoot = (home = os.homedir()) => path.join(home, 'Library', 'Application Support', 'housesitter', 'releases');
 export const currentLink = (name, home = os.homedir()) => path.join(releasesRoot(home), name, 'current');
 export const defaultClone = (name, home = os.homedir()) => path.join(home, 'code', name);
-const historyFile = (name, home) => path.join(releasesRoot(home), name, 'history.json');
+// Written last into a release that passed its checks.
+const MARK = '.housesitter-release.json';
+const STALE_BUILD_MS = 60 * 60000;
 const deployLog = (home) => path.join(home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl');
 
 // The bin an installer writes into a plist: the live release's when there is one, else the clone's (the path as today).
@@ -69,18 +76,10 @@ export function versionLess(a, b) {
   for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d < 0; }
   return false;
 }
-function liveVersion(dir) { try { return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version || null; } catch { return null; } }
+const versionOf = (dir) => readJson(path.join(dir, 'package.json'))?.version || null;
 
 // Tags are v-prefixed versions; the newest by its numbers.
-export function newestTag(tags) {
-  const nums = (t) => t.slice(1).split(/[.-]/).map((x) => Number(x) || 0);
-  const versions = tags.filter((t) => /^v\d/.test(t)).sort((a, b) => {
-    const x = nums(a), y = nums(b);
-    for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d; }
-    return 0;
-  });
-  return versions.at(-1) ?? null;
-}
+export const newestTag = (tags) => tags.filter((t) => /^v\d/.test(t)).sort((a, b) => (versionLess(a, b) ? -1 : versionLess(b, a) ? 1 : 0)).at(-1) ?? null;
 
 const git = (cwd, args) => {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
@@ -92,9 +91,8 @@ export const defaultLaunchctl = (a) => {
   return { code: r.status ?? 1, stdout: String(r.stdout || ''), stderr: String(r.stderr || '') };
 };
 
-// Checks the built release: every tracked .mjs parses, the bin answers --version with exit 0, and Housesitter's restart-copilot --dry-run plans without a load error.
-export function checkRelease(dir, bin) {
-  const files = git(dir, ['ls-files', '--', '*.mjs']).out.split('\n').filter(Boolean);
+// Checks the built release: every .mjs in `files` (the ones git tracks) parses, the bin answers --version with exit 0, and Housesitter's restart-copilot --dry-run plans without a load error.
+export function checkRelease(dir, bin, files) {
   const bad = files.filter((f) => spawnSync(process.execPath, ['--check', f], { cwd: dir, encoding: 'utf8' }).status !== 0);
   if (bad.length) return { ok: false, detail: `node --check failed on ${bad.join(', ')}` };
   const v = spawnSync(process.execPath, [path.join(dir, bin), '--version'], { cwd: dir, encoding: 'utf8', timeout: 60000 });
@@ -112,49 +110,52 @@ export function checkRelease(dir, bin) {
   return { ok: true, version: String(v.stdout).trim() };
 }
 
-const LOCK_REASON = 'housesitter deploy: a live release; remove it only with housesitter deploy';
-const lockRelease = (cloneDir, dir) => git(cloneDir, ['worktree', 'lock', '--reason', LOCK_REASON, dir]);
+const trackedFiles = (cloneDir, full) => git(cloneDir, ['ls-tree', '-r', '--name-only', '-z', full]).out.split('\0').filter(Boolean);
+// Every file is there and it runs: what is on disk decides, not what an earlier deploy said about it.
+const isWhole = (dir, bin, files) => files.every((f) => fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })) && checkRelease(dir, bin, []).ok;
 
-// A different worktree can be moved over a missing one, even within the same clone. Check Git's backlink too.
-function registeredHere(cloneDir, dir) {
-  const common = git(cloneDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  const admin = git(dir, ['rev-parse', '--absolute-git-dir']);
-  if (!common.ok || !admin.ok || path.dirname(admin.out) !== path.join(common.out, 'worktrees')) return false;
-  try {
-    const link = fs.readFileSync(path.join(admin.out, 'gitdir'), 'utf8').trimEnd();
-    return fs.realpathSync(path.resolve(admin.out, link)) === path.join(dir, '.git');
-  } catch { return false; }
+// The files of `full`, their dependencies and the checks, in a folder of its own. npm's cache is deploy's own: ~/.npm can
+// hold files only root may write.
+function build({ dir, full, files, cloneDir, home, bin }) {
+  const tar = path.join(dir, '.files.tar');
+  const a = git(cloneDir, ['archive', '--format=tar', `--output=${tar}`, full]);
+  if (!a.ok) return { failed: 'build', detail: a.err || 'git archive failed' };
+  const x = spawnSync('tar', ['-xf', tar, '-C', dir], { encoding: 'utf8' });
+  if (x.status !== 0) return { failed: 'build', detail: String(x.error?.message || x.stderr).trim().slice(0, 300) };
+  fs.rmSync(tar);
+  // Over SSH, npm may only be on PATH beside the running node.
+  const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', env: { ...process.env, npm_config_cache: path.join(releasesRoot(home), '.npm-cache'), PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
+  if (n.status !== 0) return { failed: 'npm install', detail: String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300) };
+  const c = checkRelease(dir, bin, files.filter((f) => f.endsWith('.mjs')));
+  if (!c.ok) return { failed: 'check', detail: c.detail };
+  fs.writeFileSync(path.join(dir, MARK), `${full}\n`);
+  return { version: c.version };
 }
 
-// A directory name alone proves neither that this clone owns the worktree nor that deploy holds its lock.
-function releaseState(cloneDir, dir, sha) {
-  const listed = git(cloneDir, ['worktree', 'list', '--porcelain', '-z']);
-  if (!listed.ok) return { error: listed.err || 'git could not list worktrees' };
-  const file = fs.lstatSync(dir, { throwIfNoEntry: false });
-  const location = path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir));
-  const tree = listed.out.split('\0\0').map((s) => s.split('\0')).find(([p]) => p === `worktree ${location}`);
-  if (!tree && !file) return { present: false, registered: false };
-  const matches = tree?.includes('detached') && tree.some((s) => s.startsWith(`HEAD ${sha}`));
-  if (!matches || (file && (!file.isDirectory() || !registeredHere(cloneDir, location)))) {
-    return { error: `${dir} is not the release worktree for ${sha} in ${cloneDir}. Check git worktree list before retrying` };
+// Renames a whole build into its place, and says whether it went in. What another deploy of it put there first is as good, so
+// ours goes; a folder that is not whole makes way.
+function place(built, dir, good) {
+  try { fs.renameSync(built, dir); return true; } catch (e) { if (!['ENOTEMPTY', 'EEXIST', 'ENOTDIR'].includes(e.code)) throw e; }
+  if (fs.existsSync(path.join(dir, MARK)) && good()) return false;
+  forget(dir);
+  if (fs.existsSync(dir)) fs.renameSync(dir, `${built}.old`);
+  return place(built, dir, good);
+}
+
+// A release from before 0.6.130 is a git worktree that deploy itself locked, so git has to forget it too.
+const forget = (dir) => { if (fs.existsSync(path.join(dir, '.git'))) git(dir, ['worktree', 'remove', '--force', '--force', dir]); };
+
+// The release folders on disk, the last one made live first.
+const releasesIn = (root) => (fs.existsSync(root) ? fs.readdirSync(root) : []).filter((n) => n.length === SHA_LEN && /^[a-f0-9]+$/.test(n))
+  .map((sha) => ({ sha, at: fs.statSync(path.join(root, sha), { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((a, b) => b.at - a.at).map((x) => x.sha);
+
+// Builds and links a deploy left when it was stopped part way. An hour is longer than any build takes.
+function sweep(root) {
+  for (const n of fs.readdirSync(root).filter((x) => /^(\.build-|\.repair-|current\..*\.tmp$)/.test(x))) {
+    const f = path.join(root, n);
+    const st = fs.lstatSync(f, { throwIfNoEntry: false });
+    if (st && Date.now() - st.mtimeMs > STALE_BUILD_MS) fs.rmSync(f, { recursive: true, force: true });
   }
-  const lock = tree.find((s) => s === 'locked' || s.startsWith('locked '));
-  if (lock && lock !== `locked ${LOCK_REASON}`) return { error: `${dir} is locked by someone else. Ask the lock owner before retrying` };
-  return { present: Boolean(file), registered: true, locked: Boolean(lock) };
-}
-
-function removeRelease({ dir, root, cloneDir, dry = false }) {
-  if (path.dirname(dir) !== root || path.basename(dir).length !== SHA_LEN || !/^[a-f0-9]+$/.test(path.basename(dir))) return { ok: false, err: `${dir} is not a release folder` };
-  const state = releaseState(cloneDir, dir, path.basename(dir));
-  if (state.error) return { ok: false, err: state.error };
-  if (!state.registered) return { ok: true, absent: true };
-  if (!state.locked) return { ok: false, err: `${dir} has no deploy lock` };
-  if (dry) return { ok: true };
-  const unlock = git(cloneDir, ['worktree', 'unlock', dir]);
-  if (!unlock.ok) return unlock;
-  const removed = git(cloneDir, ['worktree', 'remove', '--force', dir]);
-  if (!removed.ok) lockRelease(cloneDir, dir);
-  return removed;
 }
 
 // The LaunchAgents this tool owns: the files on disk with its label prefix.
@@ -226,7 +227,9 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
     tags = ls.out.split('\n').map((l) => l.split('\t')[1] || '').filter((r) => r.startsWith('refs/tags/') && !r.endsWith('^{}')).map((r) => r.slice('refs/tags/'.length));
     step('fetch', true, 'would fetch origin and its tags');
   } else {
-    const f = git(cloneDir, ['fetch', '--tags', '--quiet', 'origin']);
+    // Two fetches at once in one clone: git refuses the second, and a moment later it has nothing left to do.
+    let f;
+    for (let i = 0; i < 6 && !f?.ok; i++) { if (i) sleep(1000); f = git(cloneDir, ['fetch', '--tags', '--force', 'origin']); if (!f.ok && !/lock/i.test(f.err)) break; }
     if (!f.ok) throw new Refusal('action-failed', `git fetch failed in ${cloneDir}: ${f.err}`);
     tags = git(cloneDir, ['tag', '--list', 'v*']).out.split('\n').filter(Boolean);
     step('fetch', true, 'origin and its tags');
@@ -248,94 +251,100 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
     return out;
   };
 
-  const state = dir && fs.existsSync(root) ? releaseState(cloneDir, dir, full) : {};
-  if (state.error) return fail('build', state.error, false);
-  if (dry) {
-    step('build', true, state.present ? `would reuse and check ${dir}` : `would build ${dir || want}: git worktree add --lock, npm install --omit=dev, then check`);
+  // A note for each loaded job, written before the release it runs can change and removed once that job has run on it. A deploy
+  // that was stopped or ended red leaves its notes, so the next one finishes those jobs, and only those.
+  const notes = path.join(root, '.jobs');
+  const noteJobs = () => {
+    fs.mkdirSync(notes, { recursive: true });
+    for (const l of ownedLabels(agents, name)) if (isLoaded(launchctl, uid, l)) fs.writeFileSync(path.join(notes, l), sha);
+  };
+
+  const files = full ? trackedFiles(cloneDir, full) : [];
+  const good = () => isWhole(dir, t.bin, files);
+  const whole = Boolean(dir) && fs.existsSync(dir) && good();
+  let placed = false;
+  if (whole && (link.target === dir || fs.existsSync(path.join(dir, MARK)))) {
+    step('build', true, link.target === dir ? `${dir} is already live` : `${dry ? 'would use ' : ''}${dir}, built and checked before`);
+    base.version = versionOf(dir);
+  } else if (dry) {
+    step('build', true, `would build ${dir || want}: its files, npm install --omit=dev, then check`);
   } else {
     fs.mkdirSync(root, { recursive: true });
-    let buildRoot = root;
-    if (state.present) {
-      if (!state.locked) {
-        const lock = lockRelease(cloneDir, dir);
-        if (!lock.ok) return fail('build', lock.err || `could not lock ${dir}`, false);
-      }
-      step('build', true, `${dir} is already built: reused`);
-    } else {
-      // Git keeps a locked registration even after the folder disappears. Clear only this release's stale entry.
-      if (state.registered) {
-        const stale = removeRelease({ dir, root, cloneDir });
-        if (!stale.ok) return fail('build', stale.err, false);
-      }
-      // Recreating a dangling link's target in place would expose it before npm and the checks finish.
-      if (previous && !fs.existsSync(cur)) buildRoot = fs.mkdtempSync(path.join(root, '.repair-'));
-    }
-    const build = path.join(buildRoot, sha);
-    const discard = () => removeRelease({ dir: build, root: buildRoot, cloneDir }).ok;
+    sweep(root);
+    const tmp = fs.mkdtempSync(path.join(root, '.build-'));
     try {
-      if (!state.present) {
-        const w = git(cloneDir, ['worktree', 'add', '--detach', '--lock', '--reason', LOCK_REASON, build, full]);
-        if (!w.ok) return fail('build', w.err || 'git worktree add failed', false);
-        // Over SSH, npm may only be on PATH beside the running node.
-        const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: build, encoding: 'utf8', env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
-        if (n.status !== 0) return fail('npm install', String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300), discard());
-        step('build', true, `${dir}: npm install --omit=dev`);
-      }
-      const c = checkRelease(build, t.bin);
-      if (!c.ok) return fail('check', c.detail, !state.present && discard());
-      if (build !== dir) {
-        const source = releaseState(cloneDir, build, full);
-        const dest = releaseState(cloneDir, dir, full);
-        if (!source.locked || dest.error || dest.registered) return fail('build', source.error || dest.error || 'release worktrees changed during repair', discard());
-        // Git requires two --force flags to move our locked worktree without dropping its lock.
-        const moved = git(cloneDir, ['worktree', 'move', '--force', '--force', build, dir]);
-        if (!moved.ok) return fail('build', moved.err, discard());
-      }
-      step('check', true, `node --check on every tracked .mjs; ${t.bin} --version: ${c.version}`);
-      base.version = c.version;
-    } finally {
-      if (buildRoot !== root) {
-        try { fs.rmdirSync(buildRoot); } catch { /* never remove a worktree Git refused to clean up */ }
-      }
-    }
+      const b = build({ dir: tmp, full, files, cloneDir, home, bin: t.bin });
+      if (b.failed) return fail(b.failed, b.detail, true);
+      if (linkState(cur).target === dir) noteJobs();
+      placed = place(tmp, dir, good);
+      step('build', true, `${dir}: npm install --omit=dev`);
+      step('check', true, `node --check on every tracked .mjs; ${t.bin} --version: ${b.version}`);
+      base.version = b.version;
+    } finally { for (const f of [tmp, `${tmp}.old`]) fs.rmSync(f, { recursive: true, force: true }); }
   }
 
   // A release older than the live one is a downgrade: it silently reverts shipped fixes (2026-11-25: a fleet sync that misread
   // the version put v0.6.50 over a build with the restart cap). It takes --allow-downgrade, so a caller cannot do it by mistake.
-  if (!dry && !allowDowngrade && previous && base.version) {
-    const liveV = liveVersion(previous);
-    if (liveV && versionLess(base.version, liveV)) return fail('downgrade', `${want} is ${base.version} and the live release is ${liveV}: not replaced. Pass --allow-downgrade to go back on purpose`, false);
+  // The link is read again here: another deploy may have finished during the build. A live folder that is gone has its version
+  // in the log.
+  const liveNow = linkState(cur).target;
+  const swap = !dir || liveNow !== dir;
+  if (!dry && swap && !allowDowngrade && liveNow && base.version) {
+    const liveV = versionOf(liveNow) || lastLive(home, name);
+    if (liveV && versionLess(base.version, liveV)) {
+      if (placed) fs.rmSync(dir, { recursive: true, force: true });
+      return fail('downgrade', `${want} is ${base.version} and the live release is ${liveV}: not replaced. Pass --allow-downgrade to go back on purpose`, placed);
+    }
   }
 
   // The swap: a temporary link next to `current`, renamed over it. A rename replaces the old link in one step.
   const liveBinPath = path.join(cur, t.bin);
-  if (dry) step('swap', true, `would point ${cur} at ${dir ?? 'the new release'}`);
+  if (!swap) step('swap', true, `${cur} already points at it`);
+  else if (dry) step('swap', true, `would point ${cur} at ${dir ?? 'the new release'}`);
   else {
+    noteJobs();
     const tmp = `${cur}.${process.pid}.tmp`;
     fs.rmSync(tmp, { force: true });
     fs.symlinkSync(dir, tmp);
     fs.renameSync(tmp, cur);
+    fs.utimesSync(dir, new Date(), new Date()); // the order releases were live in, which is the order they are removed in
     step('swap', true, `${cur} -> ${dir}${previous ? ` (was ${previous})` : ''}`);
   }
+  const live = !swap && !placed;
 
-  const shim = writeShim(name, { home, dry });
-  step('shim', shim.ok, shim.detail);
+  // The release is live by now, so a file this process may not read or write (a sandbox, another owner) is said, and never
+  // stops the rest.
+  try { const s = writeShim(name, { home, dry }); step('shim', s.ok, s.detail); } catch (e) { step('shim', false, e.message); }
 
   // The jobs: a plist (or a script it runs) that names a copy of this tool is pointed at the live release; a loaded job is
   // reloaded to take it, and verified loaded afterwards. A KeepAlive job on the release, or one whose script changed, is kicked.
   // Interval jobs run the new code on their next run.
-  const unloaded = [], live = [];
+  const offList = launchctl(['print-disabled', `gui/${uid}`]).stdout || '';
+  const unloaded = [], failing = [], toRun = [];
   const target = (label) => `gui/${uid}/${label}`;
   for (const label of ownedLabels(agents, name)) {
     const file = path.join(agents, `${label}.plist`);
-    const plan = planJob({ label, text: fs.readFileSync(file, 'utf8'), cur, bin: t.bin, liveBinPath });
-    if (plan.action === 'left') { jobs.push({ label, action: 'left', detail: 'does not run this tool from a clone, a release or an old copy' }); continue; }
+    const note = path.join(notes, label);
     const loaded = isLoaded(launchctl, uid, label);
-    if (loaded && !dry && (plan.runsLive || plan.scripts.length)) live.push({ label, keepAlive: plan.keepAlive });
-    if (plan.rewrite) writeAtomic(file, plan.next, dry);
-    for (const s of plan.scripts) writeAtomic(s.file, s.next, dry);
-    const reload = plan.rewrite && loaded;
-    const kick = !reload && loaded && (plan.scripts.length > 0 || (plan.keepAlive && plan.runsLive));
+    let plan;
+    try {
+      plan = planJob({ label, text: fs.readFileSync(file, 'utf8'), cur, bin: t.bin, liveBinPath });
+      if (plan.action === 'left') { jobs.push({ label, action: 'left', detail: 'does not run this tool from a clone, a release or an old copy' }); if (!dry) fs.rmSync(note, { force: true }); continue; }
+      if (!dry && loaded && (plan.rewrite || plan.scripts.length)) { fs.mkdirSync(notes, { recursive: true }); fs.writeFileSync(note, sha); }
+      if (plan.rewrite) writeAtomic(file, plan.next, dry);
+      for (const s of plan.scripts) writeAtomic(s.file, s.next, dry);
+    } catch (e) {
+      jobs.push({ label, action: 'write-failed', detail: `${e.message}${loaded ? '' : '; not loaded, so nothing runs the old path now'}` });
+      if (loaded) failing.push({ label, why: `it still runs what it ran before: ${e.message}` });
+      continue;
+    }
+    // Noted: it has not run on this release yet. Not loaded as well means a deploy was stopped between taking it out and putting
+    // it back, unless it was switched off since.
+    if (!loaded && offList.includes(`"${label}" => disabled`)) fs.rmSync(note, { force: true });
+    const noted = fs.existsSync(note);
+    const reload = (loaded && plan.rewrite) || (noted && (!loaded || !argsLive(launchctl, uid, label, liveBinPath, plan)));
+    const kick = !reload && loaded && (plan.scripts.length > 0 || (plan.keepAlive && plan.runsLive && noted));
+    if (noted && !dry) toRun.push({ label, keepAlive: plan.keepAlive });
     if (reload) {
       if (dry) jobs.push({ label, action: 'would-reload', detail: 'its bin path is rewritten, then it is reloaded' });
       else {
@@ -353,37 +362,34 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
     } else if (plan.rewrite || plan.scripts.length) {
       jobs.push({ label, action: dry ? 'would-rewrite' : 'rewritten', detail: 'not loaded now: launchd runs the new path when it is loaded' });
     } else {
-      jobs.push({ label, action: 'next-run', detail: loaded ? 'runs the live release on its next run' : 'not loaded; the live release runs when it is loaded' });
+      jobs.push({ label, action: live && loaded ? 'unchanged' : 'next-run', detail: live && loaded ? 'already runs the live release' : loaded ? 'runs the live release on its next run' : 'not loaded; the live release runs when it is loaded' });
     }
   }
 
   // The proof that each loaded job runs this release: start it once, and read how that run ended from launchd's own record.
   // A job that cannot start (MODULE_NOT_FOUND) would otherwise fail in silence until somebody looked.
-  const failing = [];
-  for (const { label, keepAlive } of live.filter((x) => !unloaded.some((u) => u.label === x.label))) {
+  for (const { label, keepAlive } of toRun.filter((x) => !unloaded.some((u) => u.label === x.label))) {
     const h = judgeAgent({ label, keepAlive, a: (keepAlive ? stays : runOnce)({ label, uid, launchctl, sleep, runWait }) });
     const row = jobs.find((x) => x.label === label);
     row.detail += `; ${h.why}`;
     if (h.state === 'failing') { row.action = 'run-failed'; failing.push({ label, why: h.why }); }
+    else if (readText(path.join(notes, label)) === sha) fs.rmSync(path.join(notes, label), { force: true });
   }
 
-  // Keep the newest KEEP releases: the history file is most recent first, and the live one is always among them.
-  const hist = readJson(historyFile(name, home)) || [];
-  const entry = { sha, ref: want, at: new Date().toISOString() };
-  const ordered = sha ? [entry, ...hist.filter((h) => h.sha !== sha)] : hist;
-  const kept = ordered.slice(0, KEEP);
-  for (const h of ordered.slice(KEEP)) {
-    const old = path.join(root, h.sha);
-    if (old === dir) continue;
-    const result = removeRelease({ dir: old, root, cloneDir, dry });
-    if (result.absent) continue;
-    if (result.ok) pruned.push({ sha: h.sha, action: dry ? 'would-remove' : 'removed' });
-    else { kept.push(h); step('prune', false, `kept ${h.sha}: ${result.err}`); }
+  // Keep the live release and the ones live before it, KEEP in all. The one live until now may still be running a job.
+  const first = [...new Set([sha, ...[linkState(cur).target, previous].map((d) => d && path.basename(d))])].filter(Boolean);
+  const kept = [...new Set([...first, ...releasesIn(root)])].filter((s) => s === sha || fs.existsSync(path.join(root, s))).slice(0, KEEP);
+  for (const old of releasesIn(root).filter((s) => !kept.includes(s))) {
+    const f = path.join(root, old);
+    if (!dry) {
+      forget(f);
+      try { fs.rmSync(f, { recursive: true, force: true }); } catch (e) { kept.push(old); step('prune', false, `kept ${old}: ${e.message}`); continue; }
+    }
+    pruned.push({ sha: old, action: dry ? 'would-remove' : 'removed' });
   }
-  if (!dry) fs.writeFileSync(historyFile(name, home), `${JSON.stringify(kept, null, 2)}\n`);
-  step('prune', true, `keeping ${kept.length} release${kept.length === 1 ? '' : 's'}; ${pruned.length} older ${pruned.length === 1 ? 'folder' : 'folders'} ${dry ? 'would be' : ''} removed`);
+  step('prune', true, `keeping ${kept.length} release${kept.length === 1 ? '' : 's'}; ${pruned.length} older ${pruned.length === 1 ? 'folder' : 'folders'} ${dry ? 'would be ' : ''}removed`);
 
-  const out = { ...base, ok: !unloaded.length && !failing.length, ...(unloaded.length ? { failed: 'reload', unloaded } : failing.length ? { failed: 'run', failing } : {}), previous, steps, jobs, pruned, kept: kept.map((k) => k.sha) };
+  const out = { ...base, ok: !unloaded.length && !failing.length, ...(unloaded.length ? { failed: 'reload', unloaded } : failing.length ? { failed: 'run', failing } : {}), previous, steps, jobs, pruned, kept, ...(live ? { already_live: true } : {}) };
   if (!dry) appendLog(home, { at: new Date().toISOString(), ...out });
   return dry ? { ...out, nothing_done: true, message: DRY_MESSAGE } : out;
 }
@@ -407,12 +413,24 @@ function runOnce({ label, uid, launchctl, sleep, runWait }) {
   return a.loaded && a.runs <= before.runs ? { ...a, runs: 0 } : a;
 }
 
+// What launchd was given when it loaded the job, which a plist rewritten since does not change. One that runs a script has no
+// tool path to compare, and neither has a record without arguments.
+function argsLive(launchctl, uid, label, liveBinPath, plan) {
+  const m = String(launchctl(['print', `gui/${uid}/${label}`]).stdout || '').match(/^\targuments = \{([\s\S]*?)^\t\}/m);
+  return !m || m[1].includes(liveBinPath) || !programArgs(plan.next).includes(liveBinPath);
+}
+
 // A job that always runs must still be the same process a few seconds later: one that cannot start is running for a moment too.
+// It gets three looks, since launchd takes a moment to start it and another deploy may have just restarted it.
 function stays({ label, uid, launchctl, sleep }) {
-  const a = readAgent(launchctl, uid, label);
-  sleep(5000);
-  const b = readAgent(launchctl, uid, label);
-  return b.running && b.pid !== a.pid ? { ...b, running: false } : b;
+  let a = readAgent(launchctl, uid, label);
+  for (let i = 0; i < 3; i++) {
+    sleep(5000);
+    const b = readAgent(launchctl, uid, label);
+    if (b.running && b.pid === a.pid) return b;
+    a = b;
+  }
+  return { ...a, running: false };
 }
 
 // bootout, wait until launchd has let the label go (up to 10 s), then bootstrap; a bootstrap that fails is retried after a
@@ -433,13 +451,24 @@ function reloadJob({ label, file, uid, launchctl, sleep }) {
 // Writes a file through a temporary, keeping its mode; nothing is written in a dry run.
 function writeAtomic(file, text, dry) {
   if (dry) return;
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, text);
-  fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777);
-  fs.renameSync(tmp, file);
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text);
+    fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777);
+    fs.renameSync(tmp, file);
+  } finally { fs.rmSync(tmp, { force: true }); }
 }
 
-function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
+function readText(f) { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } }
+function readJson(f) { try { return JSON.parse(readText(f)); } catch { return null; } }
+
+// The version the last deploy that made one live wrote down.
+function lastLive(home, name) {
+  for (const l of (readText(deployLog(home)) || '').split('\n').reverse()) {
+    try { const r = JSON.parse(l); if (r.name === name && r.version && (r.ok || ['reload', 'run'].includes(r.failed))) return r.version; } catch { /* a cut line */ }
+  }
+  return null;
+}
 
 // The live link as it is on disk: a symlink's target (even a broken one), a folder that is not the link, or nothing.
 function linkState(cur) {
@@ -462,8 +491,10 @@ export function brokenReleases(home = os.homedir()) {
 
 function appendLog(home, rec) {
   const f = deployLog(home);
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.appendFileSync(f, `${JSON.stringify(rec)}\n`);
+  try {
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.appendFileSync(f, `${JSON.stringify(rec)}\n`);
+  } catch (e) { rec.steps.push({ step: 'log', ok: false, detail: e.message }); }
 }
 
 // What the person reads: the outcome in Housesitter's voice, then each step when it is a dry run.
@@ -485,7 +516,7 @@ export function renderDeploy(r) {
     L.push(`✗ ${r.name}: ${r.failed} failed (${r.detail}); the live release is unchanged${r.removed ? ', and the new folder is removed' : ''}.`);
     return L.join('\n');
   }
-  if (!r.dry_run) L.push(`✓ ${r.name} ${r.version || r.ref} (${r.sha}) is the live release${r.previous ? `, was ${path.basename(r.previous)}` : ''}.`);
+  if (!r.dry_run) L.push(`✓ ${r.name} ${r.version || r.ref} (${r.sha}) is ${r.already_live ? 'already ' : ''}the live release${r.previous && !r.already_live ? `, was ${path.basename(r.previous)}` : ''}.`);
   for (const s of r.steps) L.push(`  ${s.ok ? '·' : '✗'} ${s.step}: ${s.detail}`);
   for (const j of r.jobs) L.push(`  ${j.label}: ${j.action}${j.detail ? ` (${j.detail})` : ''}`);
   if (r.pruned.length) L.push(`  older releases: ${r.pruned.map((p) => `${p.sha} ${p.action}`).join(', ')}`);
