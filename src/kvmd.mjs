@@ -28,20 +28,30 @@ export function refuseReshape(method, url) {
 // maxCachedSessions 0 and no session passed: every new socket is a full handshake. A pooled, resumed TLS session can
 // report no peer certificate at all, and the pin would then be checked against nothing (seen on a real GL-RM1PE).
 const AGENTS = new Map();
-export function pinnedAgent({ host, port = 443, pin, connect = tls.connect, maxSockets = 4 }) {
+export function pinnedAgent({ host, port = 443, pin, connect = tls.connect, maxSockets = 4, handshakeMs = 15000 }) {
   const key = `${host}:${port}|${pin}`;
   if (AGENTS.has(key)) return AGENTS.get(key);
   const agent = new https.Agent({ keepAlive: true, maxSockets, maxFreeSockets: maxSockets, maxCachedSessions: 0, timeout: 30000 });
   agent.createConnection = (options, done) => {
     const sock = connect({ host: options.host || host, port: Number(options.port || port), rejectUnauthorized: false, ...(net.isIP(host) ? {} : { servername: host }) });
     let settled = false;
-    const fail = (e) => { if (settled) return; settled = true; sock.destroy(); done(e); };
+    // The request's own timeout starts only once it has a socket, and a KVM out of memory can take the connection and never
+    // finish the handshake. A timer that fires late means this process was blocked (ssh runs synchronously), so the
+    // answer may be waiting unread: give it one more go.
+    let timer = null;
+    const arm = (again) => {
+      const due = Date.now() + handshakeMs;
+      timer = setTimeout(() => (again && Date.now() - due > 1000 ? arm(false) : fail(new Error(`no TLS answer from ${host} in ${handshakeMs / 1000} s`))), handshakeMs);
+    };
+    arm(true);
+    const fail = (e) => { if (settled) return; settled = true; clearTimeout(timer); sock.destroy(); done(e); };
     sock.once('secureConnect', () => {
       const raw = sock.getPeerCertificate()?.raw;
       if (!raw?.length) return fail(new Error(`${host} showed no TLS certificate; refusing`));
       const fp = fingerprint(raw);
       if (fp !== pin) return fail(new Error(`TLS fingerprint ${fp} isn't the pinned one; refusing (a different device, or it was reset: run adopt again)`));
       settled = true;
+      clearTimeout(timer);
       sock.off('error', fail);
       done(null, sock);
     });

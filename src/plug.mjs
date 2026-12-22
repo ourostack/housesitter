@@ -75,7 +75,7 @@ export async function find({ prefix = lanPrefix(), probe = shellyInfo, width = 6
 }
 
 export const isPlug = (d) => /plug/i.test(`${d.app || ''} ${d.model || ''} ${d.id || ''}`);
-const sameMac = (a, b) => String(a || '').replace(/[:-]/g, '').toUpperCase() === String(b || '').replace(/[:-]/g, '').toUpperCase();
+export const sameMac = (a, b) => String(a || '').replace(/[:-]/g, '').toUpperCase() === String(b || '').replace(/[:-]/g, '').toUpperCase();
 
 // The settings that make it safe on a Mac's power cord, then read back. Returns what the plug now says.
 export async function configure(ip, info, password, { call = rpc, name = 'mac-power' } = {}) {

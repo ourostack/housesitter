@@ -18,6 +18,7 @@ import * as PeerSign from '../src/peer-sign.mjs';
 import * as Plugins from '../src/plugin-updates.mjs';
 import { peerWatch, which } from '../src/peer-watch.mjs';
 import * as Plug from '../src/plug.mjs';
+import * as KvmPlug from '../src/kvm-plug.mjs';
 import { recordProof } from '../src/proof.mjs';
 import * as Watch from '../src/watch.mjs';
 import * as O from '../src/outbox.mjs';
@@ -947,9 +948,103 @@ async function peerCmd() {
   throw new Refusal('input-invalid', `peer: unknown subcommand ${name || ''} (send, inbox, flush, watch, drill, authorize)`);
 }
 
+// `housesitter plug <mac> adopt [ip]|status|prove|watch --kvm`: the plug on the KVM's own cord (src/kvm-plug.mjs).
+async function kvmPlugCmd(mac, sub) {
+  const name = mac.name;
+  const store = secretStore();
+  const ref = mac.kvm?.plug_password || `keychain:housesitter/${name}-kvm-plug`;
+  const label = KvmPlug.jobLabel(name);
+  if (sub === 'watch' && opt.uninstall) { const r = await Rec.uninstallAgent({ label }); say(`stopped: this Mac no longer power-cycles ${name}'s KVM (${r.plist} removed)`); return 0; }
+  const quick = sshRunner(name, kvmHost(mac), { run: (bin, args, o) => spawnSync(bin, args, { ...o, timeout: KvmPlug.SSH_MS }) });
+  // The plug the sitter switches for the Mac, from its own config: this Mac may have no record of it.
+  const macPlug = async () => { const r = await quick(`cat ${sitterDir(mac)}/config.json`); try { return JSON.parse(r.stdout).power ?? null; } catch { return undefined; } };
+  if (sub === 'adopt') {
+    // By address, always: the only plug that answers could be the Mac's.
+    if (!rest[1]) throw new Refusal('input-invalid', `name the plug on the KVM's cord: housesitter plug ${name} adopt <ip> --kvm (housesitter plug ${name} find lists them)`);
+    const d = await Plug.shellyInfo(rest[1]);
+    if (!d || !Plug.isPlug(d)) throw new Refusal('action-unavailable', `no Shelly plug answered at ${rest[1]} (housesitter plug ${name} find lists the ones on this network)`);
+    const taken = KvmPlug.plugTaken(d, await macPlug(), mac.power);
+    if (taken) throw new Refusal('input-invalid', `not adopted: ${taken}`);
+    let pw = store.has(ref) ? store.get(ref) : null;
+    if (!pw) { pw = Plug.newPassword(); store.set(ref, pw); }
+    const c = await Plug.configure(d.ip, d, pw, { name: `${name}-kvm-power` });
+    const marks = Object.entries(c.checks).map(([k, v]) => `${v ? '✓' : '✗'} ${k}`).join(' · ');
+    if (!c.ok) throw new Refusal('action-failed', `the plug didn't read back as set: ${marks}. Run housesitter plug ${name} adopt ${d.ip} --kvm again`);
+    const plug = { kind: 'shelly', url: `http://${d.ip}`, mac: c.mac || d.mac, id: d.id, model: d.model || null, gen: d.gen ?? null, auth: true, adopted_at: new Date().toISOString() };
+    updateMac(name, (m) => { m.kvm = { ...m.kvm, plug, plug_password: ref }; });
+    say(`✓ ${d.id} at ${d.ip}: ${marks}. It is ${c.on ? 'on' : 'OFF'}, ${c.watts ?? '?'} W.\n  Next, with only the KVM's power cord on it: housesitter plug ${name} prove --kvm --attended`);
+    return 0;
+  }
+  if (!['status', 'prove', 'watch'].includes(sub)) throw new Refusal('input-invalid', `plug --kvm: unknown subcommand ${sub} (find, adopt, status, prove, watch)`);
+  const p = mac.kvm?.plug;
+  if (!p) throw new Refusal('action-unavailable', `${name}'s KVM has no plug on this Mac yet: housesitter plug ${name} adopt <ip> --kvm`);
+  // Read when used: a Keychain that refuses is then a plug this Mac can't use, which the watch reports.
+  let pw = null;
+  const key = () => { pw ??= store.get(ref); return pw; };
+  const read = async () => {
+    const r = await Plug.readPlug(p, key());
+    if (r.moved) { p.url = r.url; updateMac(name, (m) => { m.kvm.plug.url = r.url; }); }
+    return r;
+  };
+  const at = () => new URL(p.url).hostname;
+  const cut = () => KvmPlug.cut(at(), key());
+  const file = KvmPlug.statePath(name);
+  if (sub === 'status') {
+    const here = await read().catch((e) => ({ error: e.message }));
+    const watching = fs.existsSync(Rec.agentPath(label));
+    const st = KvmPlug.loadState(file);
+    if (json) emit({ name, plug: p.id, here, watching, state: st });
+    else say(`${name}'s KVM is on plug ${p.id || ''}\n  the plug:  ${here.error ? `✗ ${here.error}` : `${here.on ? 'on' : 'OFF'}, ${here.watts ?? '?'} W`}\n  watching:  ${watching ? `every minute from this Mac${st.last_look_at ? `; last look ${new Date(st.last_look_at).toLocaleString()}: ${st.why}` : '; no look yet'}` : `no (housesitter plug ${name} watch --kvm --install)`}`);
+    return here.error ? 1 : 0;
+  }
+  const sitterNow = async () => { const j = JSON.parse(String((await quick(onSitter(mac, 'do status'))).stdout).trim().split('\n').at(-1) || '{}'); return j.ok ? j.result : null; };
+  if (sub === 'prove') {
+    if (!opt.attended) throw new Refusal('input-invalid', `this cuts the power of ${name}'s KVM for ${KvmPlug.CUT_SEC} s. Run it while someone is watching, with --attended, and only once the KVM's cord alone is on the plug.`);
+    await read();
+    const taken = KvmPlug.plugTaken({ mac: p.mac, ip: at() }, await macPlug(), mac.power);
+    if (taken) throw new Refusal('action-unavailable', `nothing was cut: ${taken}`);
+    const r = await KvmPlug.prove({ bootId: async () => { const b = await quick('cat /proc/sys/kernel/random/boot_id'); return b.status === 0 ? b.stdout.trim() : null; }, sitterAt: async () => (await sitterNow())?.at ?? null, cut });
+    if (!r.ok) throw new Refusal('action-failed', `the KVM's power-cut proof did not pass: ${r.why}`);
+    if (json) emit(r); else say(`✓ power cut → the KVM answers in ${r.boot_s} s → its sitter looks again in ${r.sitter_s} s. Next: housesitter plug ${name} watch --kvm --install`);
+    return 0;
+  }
+  if (opt.install) {
+    if (!kvmHost(mac)) throw new Refusal('action-unavailable', `this Mac has no address for ${name}'s KVM, so it would always look dead: housesitter adopt records one`);
+    const env = { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() };
+    const program = [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'plug', name, 'watch', '--kvm', '--quiet', '--why', 'installed with housesitter plug watch --kvm --install', ...(opt.agent ? ['--agent', opt.agent] : [])];
+    const r = await Rec.installAgent({ label, program, env, every: KvmPlug.EVERY_SEC, logName: `housesitter-kvm-plug-${name}.log` });
+    if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
+    say(r.skipped || `✓ this Mac now looks at ${name}'s KVM every minute (${label}) and cuts its power only when it has been unreachable for ${KvmPlug.DEAD_MIN} min, or still blind ${KvmPlug.DEAD_MIN} min after a restart of its video, at most ${KvmPlug.MAX_CUTS} times a day. Log: ${r.log}`);
+    return 0;
+  }
+  const see = () => KvmPlug.look({
+    plug: read,
+    ssh: () => quick('true'),
+    https: async () => (await Promise.all((mac.kvm.endpoints || []).map((e) => KvmPlug.httpsAnswers(e.url)))).some(Boolean),
+    // Only a look the sitter has just taken says what it sees now.
+    sitter: async () => { const s = await sitterNow(); return Watch.fresh({ status: s }, Date.now()).ok ? s : null; },
+    outboxAt: async () => {
+      if (!mac.outbox?.gist) return null;
+      const gh = O.gistClient({ token: () => (mac.outbox.token && store.get(mac.outbox.token)) || O.ghCliToken() });
+      return (await O.readStatus(name, mac.outbox, gh))?.at ?? null;
+    },
+  });
+  const tellAgent = Rec.realTell({ state: Copilot.stateDir(), ...(opt.agent ? { agent: opt.agent } : {}) });
+  setTimeout(() => { console.error(`${new Date().toISOString()} gave up on a look that took over ${KvmPlug.PASS_MS / 60000} min`); process.exit(1); }, KvmPlug.PASS_MS).unref();
+  const r = await KvmPlug.pass({
+    name, look: see, cut, on: () => KvmPlug.turnOn(at(), key()), beatMin: mac.outbox?.beat_min ?? 10,
+    revive: async () => { const x = await sitterClient(mac).op('revive', {}); if (!x.ok) throw new Error(String(x.result)); return `the screen reads as ${x.result?.screen}`; },
+    tell: async (title, body) => (await tellAgent(`${title}. ${body}`)).ok,
+    load: () => KvmPlug.loadState(file), save: (s) => KvmPlug.saveState(file, s),
+  });
+  if (json) emit({ act: r.act, why: r.why, did: r.did }); else if (!opt.quiet || r.act) console.log(`${new Date().toISOString()} ${r.why}${r.did ? `; ${r.did}` : ''}`);
+  return 0;
+}
+
 // `housesitter plug <mac> find|adopt [ip]|status|prove`: see src/plug.mjs.
 async function plugCmd(mac) {
   const sub = rest[0] || 'status';
+  if (opt.kvm && sub !== 'find') return kvmPlugCmd(mac, sub);
   const store = secretStore();
   const ref = mac.plug_password || `keychain:housesitter/${mac.name}-plug`;
   if (sub === 'find') {
@@ -959,7 +1054,7 @@ async function plugCmd(mac) {
   }
   if (sub === 'adopt') {
     const ip = rest[1];
-    const cands = ip ? [await Plug.shellyInfo(ip)].filter(Boolean) : (await Plug.find()).filter(Plug.isPlug);
+    const cands = (ip ? [await Plug.shellyInfo(ip)].filter(Boolean) : (await Plug.find()).filter(Plug.isPlug)).filter((d) => !mac.kvm?.plug || !Plug.sameMac(d.mac, mac.kvm.plug.mac)); // never the one on the KVM
     if (cands.length > 1) throw new Refusal('input-invalid', `more than one plug answered (${cands.map((d) => d.ip).join(', ')}): name it, housesitter plug ${mac.name} adopt <ip>`);
     if (cands.length === 0) throw new Refusal('action-unavailable', 'no Shelly plug answered on this network yet (Shelly app > Add device > this Wi-Fi, then run this again)');
     const d = cands[0];
