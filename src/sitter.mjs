@@ -19,12 +19,15 @@ export function kvmHost(mac) {
   return e ? new URL(e.url).hostname : null;
 }
 
+// To find out whether one key gets in: only that key (not ssh-agent's, nor a connection already open), and only to the pinned KVM.
+export const checkArgs = (key, knownHosts, alias = null) => [...(alias ? ['-o', `HostKeyAlias=${alias}`] : []), '-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ControlPath=none', '-o', `UserKnownHostsFile=${knownHosts}`, '-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
+
 // Root SSH to the KVM with housesitter's own key. Returns run(cmd, input) -> { status, stdout, stderr }.
-export function sshRunner(name, address, { run = spawnSync, home = os.homedir(), key = null } = {}) {
+export function sshRunner(name, address, { run = spawnSync, home = os.homedir(), key = null, check = false } = {}) {
   // No address (a Mac whose config has only an outbox, as on a second Mac while the controller is down): ssh would try a
   // host called "null". Say so, and name what still reaches the sitter.
   if (!address) return async () => ({ status: 255, stdout: '', stderr: `no KVM address for ${name} in this Mac's config, so nothing here can reach it over SSH (housesitter adopt records one). Through the outbox: housesitter status ${name}, housesitter screenshot ${name}` });
-  const args = ['-i', key || sshKeyPath(name, home), '-o', `UserKnownHostsFile=${knownHostsPath(name, home)}`, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
+  const args = check ? checkArgs(key || sshKeyPath(name, home), knownHostsPath(name, home)) : ['-i', key || sshKeyPath(name, home), '-o', `UserKnownHostsFile=${knownHostsPath(name, home)}`, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
   return async (cmd, input) => {
     const r = run('/usr/bin/ssh', [...args, `root@${address}`, cmd], { encoding: 'utf8', input: input ?? '', timeout: 120000 });
     return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };

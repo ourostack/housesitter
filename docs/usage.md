@@ -21,6 +21,10 @@ housesitter controller add <mac> <host> [--dry-run] [--json]
                                          entry's missing parts and its own root key (only its public half reaches the KVM);
                                          then it checks root SSH from <host> and lists both Macs under "controllers".
                                          --dry-run reaches <host> and says what would change, sending no password
+housesitter controller backup <mac> [--agent <agent>] [--dry-run] [--json]
+                                         run on a Mac that administers <mac>'s KVM: keeps its root key, watch key, pinned
+                                         host key, admin password and how to reach the KVM in this Mac's agent's vault, as
+                                         ops/housesitter/<mac>-kvm, and reads it back. doctor and revive restore from it
 housesitter apple-account <mac> [--now | --watch | --expect-reboot --why "<the 12:00 update reboot>" | --install-agent | --uninstall-agent [--dry-run] | --status]
                                          the Apple Account password prompt after an update reboot: within 30 min of a boot
                                          Housesitter coordinated (--expect-reboot marks one before it), or with --now, it is
@@ -33,6 +37,8 @@ housesitter plug <mac> prove --attended  one real 10 s power cut, watched until 
 
 housesitter doctor <mac> [--private]     everything in one screen: what the KVM sees, the Mac, the budgets
                                          (--private hides the picture, for a screenshot or a screen share)
+                                         KVM ACCESS says whose root key and password get into the KVM right now, each one
+                                         tried; housesitter status says it too
 housesitter look <mac>                   one read-only look at the screen   (--picture <file>: a saved one)
 housesitter screenshot <mac> [--out f.jpg] [--max-width 1280]
 housesitter click <mac> <x> <y> [--right|--double]    in the last screenshot's pixels

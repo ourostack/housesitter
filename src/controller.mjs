@@ -6,11 +6,11 @@
 // makes its OWN root key (the private half never leaves it); the admin password goes into `housesitter secret <mac>
 // kvm-admin` there on stdin, never argv, a log or a file; this Mac puts <host>'s public key on the KVM with its root
 // key; <host> then proves root SSH to the KVM, and both Macs list each other under "controllers".
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { authorizeKey, defaultRefs, KEYGEN } from './adopt.mjs';
-import { adminSection } from './doctor.mjs';
 import { knownHostsPath, sshKeyPath } from './sitter.mjs';
 
 export const hereName = () => os.hostname().replace(/\.local$/, '');
@@ -50,7 +50,15 @@ export function receive({ name, entry = {}, knownHosts = '', controllers = [], d
     if (lines.length) { fs.mkdirSync(path.dirname(kh), { recursive: true, mode: 0o700 }); fs.appendFileSync(kh, `${had.length && had.at(-1) !== '' ? '\n' : ''}${lines.join('\n')}\n`, { mode: 0o600 }); }
     if (made) { fs.mkdirSync(path.dirname(key), { recursive: true, mode: 0o700 }); keygen(key, name); }
   }
-  return { here, filled, known_hosts: lines.length, key: made ? 'made' : 'kept', pub: made && dryRun ? null : fs.readFileSync(`${key}.pub`, 'utf8').trim(), controllers: ctl };
+  return { here, filled, known_hosts: lines.length, key: made ? 'made' : 'kept', pub: made && dryRun ? null : publicHalf(key), controllers: ctl };
+}
+
+// A key whose .pub is gone still has one inside it.
+export function publicHalf(key) {
+  if (fs.existsSync(`${key}.pub`)) return fs.readFileSync(`${key}.pub`, 'utf8').trim();
+  const r = spawnSync('/usr/bin/ssh-keygen', ['-y', '-P', '', '-f', key], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`${key} has no .pub, and ssh-keygen could not read it: ${String(r.stderr).trim().slice(0, 160)}`);
+  return r.stdout.trim();
 }
 
 export const keygen = (run) => (key, name) => {
@@ -64,7 +72,7 @@ function hostWhy(host, r, what) {
   const said = String(lastJson(r.stdout)?.message || r.stderr || r.stdout).trim().split('\n').pop().slice(0, 200);
   if (r.status === 255) return `could not reach ${host} over SSH (${said || 'no answer'}). Check that ${host} is on and that \`ssh ${host}\` works from this Mac without a password`;
   if (r.status === 127) return `housesitter is not installed on ${host} (not in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin or PATH). Install it there, then run this again`;
-  return `${what} on ${host} failed: ${said || `exit ${r.status}`}${/unknown command/i.test(said) ? `. ${host}'s housesitter is older than this one: update it there (housesitter deploy housesitter), then run this again` : /User interaction is not allowed|keychain/i.test(said) ? `. ${host}'s Keychain is locked: sign in on ${host} (or run security unlock-keychain there), then run this again` : ''}`;
+  return `${what} on ${host} failed: ${said || `exit ${r.status}`}${/unknown (command|flag|option)|there is no --/i.test(said) ? `. ${host}'s housesitter is older than this one: update it there (housesitter deploy housesitter), then run this again` : /User interaction is not allowed|keychain/i.test(said) ? `. ${host}'s Keychain is locked: sign in on ${host} (or run security unlock-keychain there), then run this again` : ''}`;
 }
 
 // The steps, run by adopt.mjs's runner. x: { name, host, mac, entry (as saved), dryRun, deps: { store, host(cmd, input), kvm(cmd, input),
@@ -119,7 +127,7 @@ export function steps() {
       id: 'check', title: 'From the other Mac, root SSH to the KVM works and it holds the admin password',
       async run(x) {
         if (x.dryRun) return { ok: true, detail: `would run housesitter doctor ${x.name} --json on ${got.here}` };
-        const r = await x.deps.host(onHost(['doctor', x.name, '--json']));
+        const r = await x.deps.host(onHost(['doctor', x.name, '--json', '--local']));
         facts = lastJson(r.stdout)?.admin;
         if (!facts) return { ok: false, stop: true, detail: hostWhy(x.host, r, 'housesitter doctor') };
         if (!facts.password || facts.rootKey !== true) return { ok: false, stop: true, detail: `${got.here} ${!facts.password ? `does not read the admin password (${facts.passwordRef})` : `has a root key that did not get in (${facts.keyPath})`}. Run housesitter doctor ${x.name} on ${got.here}` };
@@ -127,7 +135,7 @@ export function steps() {
       },
     },
     {
-      id: 'controllers', title: 'Both Macs listed under "controllers", on both Macs, and doctor\'s admin check passes',
+      id: 'controllers', title: 'Both Macs listed under "controllers", on both Macs',
       async run(x) {
         const ctl = union(x.mac.controllers || [], [x.deps.here, got.here]);
         if (x.dryRun) return { ok: true, detail: `would list ${ctl.join(', ')}` };
@@ -135,9 +143,7 @@ export function steps() {
         if (r.status !== 0) return { ok: false, stop: true, detail: hostWhy(x.host, r, 'controller add --receive') };
         const all = union(ctl, lastJson(r.stdout)?.controllers || []);
         x.deps.saveMac((m) => { m.controllers = union(m.controllers || [], all); });
-        const adm = adminSection(x.name, { controllers: all }, facts);
-        const bad = adm.items.filter((i) => i.dot === 'bad');
-        return { ok: !adm.blocked && !bad.length, detail: `${ctl.join(', ')}${bad.length ? `; doctor on ${got.here} still says: ${bad.map((i) => i.text).join('; ')}` : `; doctor's admin check on ${got.here} passes`}` };
+        return { ok: all.length >= 2, detail: `${all.join(', ')}; ${got.here}'s root key and admin password were checked above` };
       },
     },
   ];

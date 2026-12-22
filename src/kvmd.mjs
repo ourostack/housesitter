@@ -168,11 +168,12 @@ export function makeClient({ base, pin, user = 'admin', password, request = http
 }
 
 // The first endpoint that answers /api/info, in order; says which one it used.
-export async function connect({ endpoints, pin, user, password, request = httpsRequest, warm }) {
+// `fresh`: log in with this password, not with a cookie another login left in this process.
+export async function connect({ endpoints, pin, user, password, request = httpsRequest, warm, fresh = false }) {
   if (!endpoints?.length) throw new Error('no KVM endpoints configured (housesitter adopt records them)');
   const errors = [];
   for (const e of endpoints) {
-    const c = makeClient({ base: e.url.replace(/\/$/, ''), pin, user, password, request, warm });
+    const c = makeClient({ base: e.url.replace(/\/$/, ''), pin, user, password, request, warm, ...(fresh ? { preferCookie: false } : {}) });
     try { const info = await c.info(); return { client: c, endpoint: e, info, errors }; } catch (err) { errors.push(`${e.label || e.url}: ${err.message}`); }
   }
   throw new Error(`no KVM endpoint answered: ${errors.join('; ')}`);

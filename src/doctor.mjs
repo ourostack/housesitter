@@ -3,6 +3,7 @@
 // next. Every line comes from a live read (the KVM's API, the sitter's status) or says that it couldn't read it.
 
 import { age, beside, clock, glimpse, painter, rows, wordmark } from './paint.mjs';
+import { watchOnly } from './kvm-vault.mjs';
 
 const STATE = {
   healthy: ['ok', 'up, at its desktop'], degraded: ['warn', 'up, but something is off'], filevault: ['warn', 'at the FileVault or login screen'],
@@ -16,40 +17,44 @@ const SCREEN = {
 // A ledger result, without its parenthetical detail, cut at a word and marked when cut.
 const short = (r, n = 70) => { const t = String(r).replace(/ \([^)]*\)?.*$/, ''); return t.length <= n ? t : `${t.slice(0, n).replace(/\s+\S*$/, '')}…`; };
 
-// Who can administer the KVM: this Mac (its admin password in the Keychain, a root SSH key that works), and the
-// controller Macs the config lists. Two homes at least, so wiping one Mac never locks everyone out (2026-11-19: the
-// admin password and root key lived only on the laptop, and wiping it did).
-export function adminSection(name, mac = {}, admin = null) {
+// Who can get into the KVM right now, from src/kvm-access.mjs: this Mac, each controller Mac and the vault, each by getting
+// in, not by a file being there. On 2026-12-21 everyone took the root key to be only on the mini, which was down, while
+// ouroboros-host had one that worked all day. Two that work at least, so losing one Mac never locks everyone out.
+const MARK = { yes: '✓', no: '✗', none: 'none', unknown: '?' };
+const LABEL = { rootKey: 'root key', password: 'admin password' };
+export const accessLine = (homes) => Object.entries(LABEL).map(([k, label]) => `${label}: ${homes.map((h) => `${h.where} ${MARK[h[k]]}`).join(', ')}`).join(' · ');
+
+export function accessSection(name, homes, { watchOnly = false } = {}) {
   const items = [];
   const todo = [];
-  if (!admin) return { items, todo };
-  const here = admin.here || 'this Mac';
-  items.push(admin.password ? { dot: 'ok', text: `this Mac (${here}) holds the KVM's admin password (${admin.passwordRef})` } : { dot: 'bad', text: `this Mac (${here}) does NOT hold the KVM's admin password (${admin.passwordRef})` });
-  items.push(admin.rootKey === true ? { dot: 'ok', text: 'and a root SSH key that works' } : admin.rootKey === false ? { dot: 'bad', text: `its root SSH key (${admin.keyPath}) did not get in` } : { dot: 'bad', text: `no root SSH key for the KVM on this Mac (${admin.keyPath})` });
-  const ctl = Array.isArray(mac.controllers) ? mac.controllers.filter(Boolean) : [];
-  const able = admin.password && admin.rootKey === true;
-  if (!able) {
-    items.push({ dot: 'bad', text: 'this Mac is NOT able to administer the KVM: it can\'t update the sitter or adopt it again' });
-    const from = ctl.find((c) => String(c).toLowerCase() !== here.toLowerCase());
-    todo.push({ cmd: `housesitter controller add ${name} ${admin.here || '<this Mac>'}`, why: `on a Mac that administers the KVM${from ? ` (${from})` : ''}: this Mac gets the admin password, the pinned host key and its own root key` });
-    todo.push({ cmd: `housesitter secret ${name} kvm-admin && housesitter adopt ${name}`, why: 'only when no Mac that administers the KVM is up: type the admin password from where you keep it, then adopt puts this Mac\'s own root key on the KVM' });
+  if (!homes?.length) return { items, todo, blocked: false };
+  const kinds = Object.keys(LABEL);
+  const at = (k, ...states) => homes.filter((h) => states.includes(h[k]));
+  const few = kinds.filter((k) => at(k, 'yes').length < 2);
+  items.push({ dot: few.length ? 'bad' : homes.every((h) => h.rootKey === 'yes' && h.password === 'yes') ? 'ok' : 'warn', text: accessLine(homes) });
+  for (const h of homes) if (h.why) items.push({ dot: 'off', text: `${h.where}: ${h.why}` });
+  const here = homes[0];
+  const kept = homes.find((h) => h.where === 'vault');
+  const bad = kinds.filter((k) => here[k] === 'no' || here[k] === 'none');
+  if (bad.length) {
+    const from = homes.find((h) => h !== here && h !== kept && h.rootKey === 'yes' && h.password === 'yes');
+    const stale = bad.filter((k) => here[k] === 'no').map((k) => ({ rootKey: `its root key (~/.ssh/housesitter-${name}-ecdsa)`, password: `its admin password (Keychain item housesitter/${name}-kvm-admin)` }[k]));
+    // The vault helps only where its own copy was seen to work. What is here and refused is never replaced by itself.
+    if (!watchOnly && kept && bad.every((k) => kept[k] === 'yes')) todo.push({ cmd: `housesitter doctor ${name}`, why: stale.length ? `after you move aside ${stale.join(' and ')}, which the KVM refuses: it then puts back the vault's` : `puts back this Mac's ${bad.map((k) => LABEL[k]).join(' and ')} from the vault` });
+    else todo.push({ cmd: `housesitter controller add ${name} ${here.where}`, why: `on a Mac that gets into the KVM${from ? ` (${from.where})` : ''}: this Mac gets the admin password, the pinned host key and its own root key` });
   }
-  let blocked = false;
-  if (ctl.length < 2) {
-    // One home for the KVM's password and key is the every-Mac-down trap: when that Mac is down, the KVM is healthy but
-    // nobody can administer it (2026-12-21, the mini). A hard fail, not a warning, so a second home gets set up before it bites.
-    blocked = true;
-    items.push({ dot: 'bad', text: `the KVM's admin password and root key live on only one Mac; when it is down or wiped, nobody can administer the KVM, even though it is up (${ctl.length ? `"controllers" lists only ${ctl[0]}` : 'no "controllers" listed in the config'})` });
-    if (able) todo.push({ cmd: `housesitter controller add ${name} <another Mac>`, why: 'here, over SSH to that Mac: it gets the admin password, the pinned host key and its own root key, and both Macs list each other under "controllers"' });
-  } else {
-    items.push({ dot: 'ok', text: `controllers: ${ctl.join(', ')}; each must hold the admin password and a root key` });
-    if (admin.here && !ctl.some((c) => String(c).toLowerCase() === admin.here.toLowerCase())) items.push({ dot: 'off', text: `this Mac (${admin.here}) is not one of them` });
+  // Not checked is not refused: a Mac that is asleep, or a KVM that is down, has lost no keys.
+  const names = (hs) => hs.map((h) => h.where).join(' and ');
+  for (const k of few) {
+    const [works, lost, silent] = [at(k, 'yes'), at(k, 'no', 'none'), at(k, 'unknown')];
+    items.push({ dot: 'bad', text: `${LABEL[k]}: ${works.length ? `only ${names(works)}'s works` : 'none was seen to work'}${lost.length ? `; refused or missing on ${names(lost)}` : ''}${silent.length ? `; not checked on ${names(silent)}, which says nothing about whether it works there` : ''}${works.length && !silent.length ? '. Lose it, and nobody can administer the KVM, even though it is up' : ''}` });
   }
-  return { items, todo, blocked };
+  if (few.length && !todo.length && here.rootKey === 'yes' && here.password === 'yes' && kept && few.some((k) => kept[k] === 'none' || kept[k] === 'no')) todo.push({ cmd: `housesitter controller backup ${name}`, why: 'keeps this Mac\'s keys to the KVM in its agent\'s vault. Or give another Mac its own: housesitter controller add <mac> <host>' });
+  return { items, todo, blocked: few.length > 0 };
 }
 
-// What adminSection reads, from this Mac: `has(ref)` asks the Keychain, `exists(path)` the disk; a root key works when
-// `shell` is true: `ssh … true` with it exited 0. The sitter answering is not enough: a watch-only key answers status.
+// This Mac's own half. `has(ref)` asks the Keychain, `exists(path)` the disk; a root key works when `shell` is true:
+// `ssh … true` with it exited 0. The sitter answering is not enough: a watch-only key answers status.
 export function adminFacts({ name, mac = {}, shell = false, has, exists, here, keyPath }) {
   const passwordRef = mac.kvm?.admin_password || `keychain:housesitter/${name}-kvm-admin`;
   const rootKey = !exists(keyPath) ? null : shell === true;
@@ -69,7 +74,7 @@ export function tokenItem(whose, seen, now, fix) {
   return days <= 14 ? { dot: 'warn', text: `${what} expires in ${days} days (${date})`, fix } : { dot: 'ok', text: `${what} expires ${date}` };
 }
 
-export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), admin = null, outboxToken = null }) {
+export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, outboxToken = null }) {
   const st = sit?.status || null;
   const todo = [];
   const sec = [];
@@ -138,9 +143,9 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   }
   sec.push({ label: 'THE KVM', items: kItems });
 
-  const adm = adminSection(name, mac, admin);
-  if (adm.items.length) { sec.push({ label: 'KVM ADMIN', items: adm.items }); todo.push(...adm.todo); }
-  const adminBlocked = adm.blocked === true;
+  const adm = accessSection(name, access, { watchOnly: Boolean(access?.length) && watchOnly(mac, access[0].where) });
+  if (adm.items.length) { sec.push({ label: 'KVM ACCESS', items: adm.items }); todo.push(...adm.todo); }
+  const adminBlocked = adm.blocked;
 
   // the password gate
   const pItems = [];

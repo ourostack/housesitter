@@ -65,7 +65,7 @@ test('controller add: the other Mac gets the entry, the pinned host key, the pas
   assert.ok(w.kvm.keys.has('ecdsa-sha2-nistp256 AAAAlaptop housesitter mini on laptop'), 'the other Mac\'s own public key is on the KVM');
   assert.deepEqual(w.here.entry.controllers, ['mini', 'laptop']);
   assert.deepEqual(w.host.cfg.macs.mini.controllers, ['mini', 'laptop']);
-  assert.match(results.at(-1).detail, /doctor's admin check on laptop passes/);
+  assert.match(results.at(-1).detail, /mini, laptop; laptop's root key and admin password were checked above/);
   // The password goes only on the secret command's stdin; no private key ever leaves either Mac.
   for (const c of [...w.host.calls, ...w.kvm.calls]) {
     assert.ok(!c.cmd.includes(PW), `password in a command line: ${c.cmd}`);
