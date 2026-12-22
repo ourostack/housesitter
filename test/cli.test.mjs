@@ -55,6 +55,16 @@ test('CLI: help, adopt --fake, and refusal exit codes', () => {
   assert.equal(cli(['frobnicate', 'x']).status, 2);
 });
 
+test('calendar check dry run does not fall through to an app restart or create state', (t) => {
+  const home = fs.mkdtempSync(path.join(scratch, 'calendar-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, 'Library', 'LaunchAgents'), { recursive: true });
+  const r = cli(['restart-copilot', '--calendar-jobs', '--dry-run', '--json'], { HOME: home });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).decisions[0].reason, 'no LaunchAgent plists');
+  assert.equal(fs.existsSync(path.join(home, 'Library', 'Caches')), false);
+});
+
 test('lock teaching refuses unmarked widgets before contacting a KVM', () => {
   const config = path.join(scratch, 'teach.json');
   fs.writeFileSync(config, JSON.stringify({ macs: { studio: { kvm: { endpoints: [] } } } }));

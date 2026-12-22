@@ -4,7 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AGENTS, agentPath, installAgent, realTell, recoveryLine, renderRecovery, retireAgents, RETIRED } from '../src/recovery.mjs';
+import { AGENTS, agentPath, agentPlist, installAgent, readRecovery, realTell, recoveryLine, renderRecovery, retireAgents, RETIRED } from '../src/recovery.mjs';
+
+test('the calendar check is installed at login and every 15 minutes', () => {
+  const a = AGENTS.calendar;
+  const plist = agentPlist({ ...a, program: ['node', 'housesitter', ...a.args], log: '/tmp/calendar.log' });
+  assert.match(plist, /<key>RunAtLoad<\/key><true\/>/);
+  assert.match(plist, /<key>StartInterval<\/key><integer>900<\/integer>/);
+  assert.match(plist, /<string>--calendar-jobs<\/string>/);
+});
 
 test('the retired health-watch job is unloaded and its plist removed; nothing else is touched', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-retire-'));
@@ -24,6 +32,24 @@ test('the retired health-watch job is unloaded and its plist removed; nothing el
 test('--status says the six-hour watch is Shepherd\'s and where to see it', () => {
   const text = renderRecovery({ beat_at: null, incidents: [] });
   assert.match(text, /health watch: Shepherd's; `shepherd watch --status`/);
+});
+
+test('recovery status exposes calendar reports and accepted kickstarts', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-calendar-status-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'calendar-jobs', 'decisions.jsonl');
+  fs.mkdirSync(path.dirname(log));
+  fs.writeFileSync(log, [
+    { at: '2026-12-22T11:08:00Z', label: 'com.example', action: 'report', reason: 'no timestamped evidence' },
+    { at: '2026-12-22T11:08:00Z', label: 'com.other', fire_at: '2026-12-22T06:30:00Z', action: 'attempting', reason: 'kickstart not yet confirmed' },
+    { at: '2026-12-22T11:08:00Z', label: 'com.other', fire_at: '2026-12-22T06:30:00Z', action: 'kicked', reason: 'kickstart accepted; execution not verified' },
+    { at: '2026-12-22T11:08:00Z', label: 'com.pending', fire_at: '2026-12-22T06:30:00Z', action: 'attempting', reason: 'kickstart not yet confirmed' },
+  ].map(JSON.stringify).join('\n') + '\n');
+  const status = readRecovery(dir);
+  assert.equal(status.calendar.length, 3);
+  assert.match(renderRecovery(status), /com\.example: no timestamped evidence/);
+  assert.match(renderRecovery(status), /com\.other: kickstart accepted; execution not verified/);
+  assert.match(renderRecovery(status), /com\.pending: kickstart not yet confirmed/);
 });
 
 test('installAgent leaves a label in launchd_disabled alone', async () => {
