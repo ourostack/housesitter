@@ -8,7 +8,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
-import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -803,16 +803,12 @@ test('old sessions: an unlisted dead session goes after unlistedSessionQuiet (48
   assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/code', '/s/nocwd', '/s/ancient']);
   assert.deepEqual(r.keeps['old session'], { 'the app still lists it': 2, 'changed within 14 days': 1, 'changed within 48 h': 1, 'a process has it open': 1, 'it is protected': 1 });
   log.cache.length = 0;
-  d.openSessionIds = () => new Set(['tmpdir']);
+  d.openSnapshot = () => (p) => p === '/s/tmpdir';
   await pass({ force: true }, d);
   assert.deepEqual(log.cache, ['/s/headless', '/s/code', '/s/nocwd', '/s/open', '/s/ancient'], 'the lsof snapshot decides what is open');
-  log.cache.length = 0;
-  d.openSessionIds = () => null;
-  await pass({ force: true }, d);
-  assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/code', '/s/nocwd', '/s/ancient'], 'a failed snapshot falls back to one check per folder');
   // Raising unlistedSessionQuiet past 72 h keeps non-temp unlisted sessions longer while temp-cwd headless runs still go at 72 h.
   log.cache.length = 0;
-  delete d.openSessionIds;
+  delete d.openSnapshot;
   await pass({ force: true, t: { unlistedSessionQuiet: 7 * DAY } }, d);
   assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/ancient']);
 });
@@ -944,15 +940,6 @@ test('dead-PID .seeding- and .gone- temp dirs under ~/.cache/tandem-engine-targe
     assert.ok(fs.existsSync(path.join(cache, `wt-abcdef1234.seeding-${process.pid}-live`)), 'live-PID wt-*.seeding dir stays');
     assert.ok(fs.existsSync(path.join(cache, 'wt-abcdef1234')), 'normal wt-* target stays');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test('real openSessionIds names a session folder a process has open', { skip: !fs.existsSync('/usr/sbin/lsof') && 'needs /usr/sbin/lsof' }, async () => {
-  const { realDiskDeps } = await import('../src/disk-prune.mjs');
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-osi-'));
-  const id = '00000000-0000-0000-0000-000000000077', dir = path.join(home, '.copilot', 'session-state', id);
-  fs.mkdirSync(dir, { recursive: true });
-  const fd = fs.openSync(path.join(dir, 'events.jsonl'), 'w');
-  try { assert.ok(realDiskDeps({ home }).openSessionIds().has(id)); } finally { fs.closeSync(fd); }
 });
 
 test('real ghCacheOld and archivedScratch read a synthetic home', async () => {
@@ -1680,7 +1667,22 @@ test('symlinked roots: a path spelled through a symlink is protected and open th
   assert.ok(deps.protectedDirect(path.join(link, 'wt1')));
   const { realOpenFresh } = await import('../src/disk-prune.mjs');
   const fd = fs.openSync(path.join(real, 'f'), 'w');
-  try { assert.equal(realOpenFresh(path.join(link, 'wt1')), true); } finally { fs.closeSync(fd); }
+  try { assert.ok(realOpenFresh(path.join(link, 'wt1'))); } finally { fs.closeSync(fd); }
+});
+
+test('under the floor, a cache a live process holds a file open in, or works in, survives the sweep, and the log names the pid', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-held-')));
+  const [held, cwd, idle] = CACHES.filter((c) => !c.includes('playwright')).map((c) => path.join(home, c));
+  for (const d of [held, cwd, idle]) { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'f'), 'x'); for (const x of [path.join(d, 'f'), d]) fs.utimesSync(x, 1, 1); }
+  const live = (script, dir) => new Promise((res) => { const c = spawn(process.execPath, ['-e', `${script}; console.log('up'); setInterval(() => {}, 1e6)`], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] }); c.stdout.once('data', () => res(c)); });
+  const kids = [await live(`require('fs').openSync(${JSON.stringify(path.join(held, 'f'))}, 'r')`, '/'), await live('0', cwd)], rows = [];
+  try {
+    const d = { ...realDiskDeps({ home, state: path.join(home, 'st') }), usage: () => ({ free: 60 * GIB, size: 460 * GIB }), buildOutputs: () => [], buildCommands: () => [], sweepLog: (r) => rows.push(r) };
+    await buildSweep({ if_due: true }, d);
+    assert.deepEqual([held, cwd, idle].map((x) => fs.existsSync(path.join(x, 'f'))), [true, true, false]);
+    assert.deepEqual(rows[0].open, [{ dir: held, pids: [kids[0].pid] }, { dir: cwd, pids: [kids[1].pid] }]);
+  } finally { for (const k of kids) k.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('hang guard: a pass stuck past hangAfter records a hung row naming its phase and ends; one that finishes clears it', async () => {
@@ -1833,16 +1835,16 @@ test('build output is found in every worktree git lists for repositories under t
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test('build-sweep runs daily, and on every pass under the disk floor, where 30 minutes of quiet is enough; a checkout a process has open always stays', async () => {
+test('build-sweep runs daily, and on every pass under the disk floor, where it judges each folder by itself, takes caches and stops past the floor', async () => {
   const { buildSweep, diskPruneSettings } = await import('../src/disk-prune.mjs');
   const t = diskPruneSettings({ floor_gib: 100 });
   const o = (n) => ({ dir: `/h/Projects/${n}/engine/target`, checkout: `/h/Projects/${n}` });
   const mk = ({ free, last }) => {
-    const log = { removed: [], rows: [], state: null, quietAsked: [] };
+    const low = free < 100, log = { removed: [], rows: [], state: null, quietAsked: [] };
     const d = {
-      now: () => NOW, usage: () => ({ free: free * GIB, size: 460 * GIB }), readSweep: () => ({ at: last }), writeSweep: (s) => { log.state = s; }, sweepLog: (r) => log.rows.push(r),
+      now: () => NOW, usage: () => ({ free: (free + log.removed.length) * GIB, size: 460 * GIB }), caches: () => ['/h/.npm/_cacache', '/h/Library/Caches/ms-playwright'], readSweep: () => ({ at: last }), writeSweep: (s) => { log.state = s; }, sweepLog: (r) => log.rows.push(r),
       buildOutputs: () => [o('idle'), o('busy'), o('open')], buildCommands: () => [], ignored: () => true, size: () => GIB, remove: (p) => log.removed.push(p),
-      quietSince: (p, ms) => { log.quietAsked.push(ms); return p !== o('busy').checkout; }, openFresh: (p) => p === o('open').checkout, open: () => { throw new Error('the snapshot is not used'); },
+      quietSince: (p, ms) => { log.quietAsked.push(ms); return !p.startsWith(low ? o('busy').dir : o('busy').checkout); }, openFresh: (p) => p === (low ? o('open').dir : o('open').checkout) && [42], open: () => { throw new Error('the snapshot is not used'); },
     };
     return { d, log };
   };
@@ -1853,13 +1855,17 @@ test('build-sweep runs daily, and on every pass under the disk floor, where 30 m
   f = mk({ free: 95, last: NOW - 600000 });
   let r = await buildSweep({ if_due: true, t }, f.d);
   assert.match(r.why, /under 100\.0 GiB/);
-  assert.deepEqual(f.log.removed, [o('idle').dir]);
+  assert.deepEqual(f.log.removed, [o('idle').dir, '/h/.npm/_cacache'], 'Playwright browsers stay until free space is urgent');
   assert.deepEqual(new Set(f.log.quietAsked), new Set([30 * 60000]));
-  assert.deepEqual(f.log.rows[0].removed, [{ dir: o('idle').dir, bytes: GIB }]);
-  assert.deepEqual(f.log.rows[0].kept, { 'its checkout changed within 0.5 h': 1, 'a process has its checkout open': 1 });
+  assert.deepEqual(f.log.rows[0].kept, { 'it changed within 0.5 h': 1, 'a process has it open': 1 });
+  assert.deepEqual(f.log.rows[0].open, [{ dir: o('open').dir, pids: [42] }]);
   assert.equal(f.log.state.at, NOW);
+  f = mk({ free: 99.5, last: 0 });
+  await buildSweep({ if_due: true, t: { ...t, margin: GIB / 4 } }, f.d);
+  assert.deepEqual(f.log.removed, [o('idle').dir], 'it stops once free space is past the floor and its margin');
   f = mk({ free: 130, last: NOW - DAY });
   assert.equal((await buildSweep({ if_due: true }, f.d)).why, 'daily run');
+  assert.deepEqual(f.log.removed, [o('idle').dir], 'above the floor, a checkout in use keeps its build, and caches stay');
   assert.deepEqual(new Set(f.log.quietAsked), new Set([2 * 3600000]));
   const { repoRootsOf } = await import('../src/disk-prune.mjs');
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/Projects', '/srv/code'] }, '/h'), { repoRoots: ['/h/Projects', '/srv/code'] });
