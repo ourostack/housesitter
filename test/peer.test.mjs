@@ -56,7 +56,7 @@ const setup = async (extraEnv = {}) => {
   const time = { now: Date.parse('2026-11-09T12:00:00Z') };
   const make = () => peer({ dir, env, from: 'ouroboros@mini', clock: () => time.now });
   const patches = () => gh.requests.filter((q) => q.method === 'PATCH');
-  const queue = () => { try { return fs.readFileSync(path.join(dir, 'peer-outbox.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+  const queue = () => { try { return fs.readdirSync(path.join(dir, 'peer-outbox')).filter((n) => n.endsWith('.json')).sort().map((file) => ({ file, msg: JSON.parse(fs.readFileSync(path.join(dir, 'peer-outbox', file), 'utf8')) })); } catch { return []; } };
   const log = () => fs.readFileSync(path.join(dir, 'peer-log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   return { gists, gh, dir, env, time, make, patches, queue, log, p: make() };
 };

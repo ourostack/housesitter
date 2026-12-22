@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from plugin_base import jsonl, slurp, IN, OUT, PLUGIN, PluginCase
 import peer  # noqa: E402
@@ -17,8 +18,23 @@ class PeerTest(PluginCase):
         return [q for q in self.gh.requests if q["method"] == "PATCH"]
 
     def queue(self):
-        p = os.path.join(self.state, "peer-outbox.jsonl")
-        return jsonl(p) if os.path.exists(p) else []
+        return peer.read_queue()
+
+    def test_two_flushes_at_once_send_a_message_once_and_neither_waits(self):
+        real, inner = peer.request, []
+
+        def request(method, url, **kw):
+            if method == "PATCH" and not inner:
+                inner.append(None)
+                inner[0] = peer.flush()
+            return real(method, url, **kw)
+
+        with mock.patch.object(peer, "request", request):
+            r = peer.send("hello")
+        self.assertEqual(r["status"], "sent")
+        self.assertEqual(inner[0]["sent"], [r["id"]])
+        self.assertEqual([n for n in self.gh.gists[OUT] if n.endswith(".json")], [r["file"]])
+        self.assertEqual(self.queue(), [])
 
     def test_the_first_send_goes_at_once_one_immutable_file_and_prunes_files_over_a_day_old_in_the_same_patch(self):
         now = time.time()

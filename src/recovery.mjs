@@ -200,7 +200,7 @@ export function readRecovery(dir, now = Date.now()) {
       if (d.action === 'attempting') return !decisions.slice(i + 1).some((later) =>
         ['kicked', 'kick-failed'].includes(later.action) && later.label === d.label &&
         later.fire_at === d.fire_at && later.evidence_at === d.evidence_at);
-      return ['report', 'kicked', 'kick-failed', 'error', 'invalid', 'scan-error', 'blocked'].includes(d.action);
+      return ['report', 'kicked', 'kick-failed', 'error', 'invalid', 'scan-error'].includes(d.action);
     }).slice(-5);
   } catch (e) {
     if (e.code !== 'ENOENT') calendar = [{ action: 'error', reason: `cannot read ${file}: ${e.message}` }];

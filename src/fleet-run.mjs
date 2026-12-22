@@ -154,17 +154,11 @@ export async function requestRun({ gh, gistId, dir, from, to, step, now = Date.n
 
 const statePath = (dir) => path.join(dir, 'fleet-run.json');
 
-function lock(file, staleMs) {
-  for (let i = 0; i < 2; i++) {
-    try {
-      fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
-      return () => { try { fs.unlinkSync(file); } catch { /* gone */ } };
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      try { if (Date.now() - fs.statSync(file).mtimeMs > staleMs) fs.unlinkSync(file); else return null; } catch { /* raced */ }
-    }
-  }
-  return null;
+// Whether this pass is the one to run a request: the first to write its name does, whoever else read it at the same time.
+function claim(dir, id) {
+  const claims = path.join(dir, 'fleet-run-claims');
+  fs.mkdirSync(claims, { recursive: true });
+  try { fs.writeFileSync(path.join(claims, id), '', { flag: 'wx' }); return true; } catch (e) { if (e.code !== 'EEXIST') throw e; return false; }
 }
 
 /** Runs argv with no shell; resolves when it exits or after timeoutMs, when its whole process group is killed. */
@@ -195,55 +189,51 @@ export function realExec(argv, { timeoutMs, env } = {}) {
  */
 export async function pass({ gh, gistId, dir, host, allow, exec = realExec, clock = Date.now, log = () => {} }) {
   fs.mkdirSync(dir, { recursive: true });
-  const release = lock(path.join(dir, 'fleet-run.lock'), (MAX_TIMEOUT_SEC + 120) * 1000);
-  if (!release) return { action: 'busy', handled: [] };
-  try {
-    const st = { seen: {}, unposted: {}, etag: null, ...readJson(statePath(dir), {}) };
-    const save = () => writeJson(statePath(dir), st);
-    const handled = [];
-    const post = async (files) => gh.put(gistId, files);
+  const st = { seen: {}, unposted: {}, etag: null, ...readJson(statePath(dir), {}) };
+  const save = () => writeJson(statePath(dir), st);
+  const handled = [];
+  const post = async (files) => gh.put(gistId, files);
 
-    for (const [id, res] of Object.entries(st.unposted)) {
-      try { await post({ [resFile(id)]: JSON.stringify(res) }); delete st.unposted[id]; logLine(dir, { end: 'target', host, ev: 'posted', id, status: res.status, late: true }, clock()); } catch { /* try again next pass */ }
-    }
+  for (const [id, res] of Object.entries(st.unposted)) {
+    try { await post({ [resFile(id)]: JSON.stringify(res) }); delete st.unposted[id]; logLine(dir, { end: 'target', host, ev: 'posted', id, status: res.status, late: true }, clock()); } catch { /* try again next pass */ }
+  }
+  save();
+
+  const r = await gh.get(gistId, Object.keys(st.unposted).length ? null : st.etag);
+  if (r.status === 304) return { action: 'unchanged', handled };
+  const now = clock();
+  const { requests, results } = channelOf(r.body);
+  const mine = requests.filter((q) => q.to.toLowerCase() === host);
+
+  for (const req of mine) {
+    const d = decide(req, { host, allow, seen: st.seen, results, now: clock() });
+    if (d.act === 'ignore' || !claim(dir, req.id)) continue;
+    st.seen[req.id] = iso(clock());
     save();
-
-    const r = await gh.get(gistId, Object.keys(st.unposted).length ? null : st.etag);
-    if (r.status === 304) return { action: 'unchanged', handled };
-    const now = clock();
-    const { requests, results } = channelOf(r.body);
-    const mine = requests.filter((q) => q.to.toLowerCase() === host);
-
-    for (const req of mine) {
-      const d = decide(req, { host, allow, seen: st.seen, results, now: clock() });
-      if (d.act === 'ignore') continue;
-      st.seen[req.id] = iso(clock());
-      save();
-      logLine(dir, { end: 'target', host, ev: 'picked-up', id: req.id, step: req.step, from: req.from, decision: d.act }, clock());
-      let res;
-      if (d.act === 'expire') res = { status: 'expired', exit_code: null, output_tail: `not picked up within a day (asked ${req.at}); not run` };
-      else if (d.act === 'refuse') res = { status: 'refused', exit_code: null, output_tail: `"${tail(req.step, { lines: 1, chars: 80 })}" is not on ${host}'s allowlist (caretakers.fleet_run); not run` };
-      else {
-        const started = iso(clock());
-        log(`fleet run ${req.id}: ${req.step} …`);
-        const x = await exec(d.entry.argv, { timeoutMs: d.entry.timeoutSec * 1000 });
-        const status = x.timedOut ? 'timeout' : x.code === 0 ? 'ok' : 'failed';
-        res = { status, exit_code: x.code ?? null, started_at: started, output_tail: tail(x.timedOut ? `${x.output}\n[timed out after ${d.entry.timeoutSec} s and killed]` : x.output) };
-      }
-      res = { v: 1, id: req.id, host, step: String(req.step).slice(0, 64), finished_at: iso(clock()), ...res };
-      logLine(dir, { end: 'target', host, ev: 'ran', id: req.id, step: req.step, status: res.status, exit_code: res.exit_code }, clock());
-      const files = { [resFile(req.id)]: JSON.stringify(res) };
-      try { await post(files); logLine(dir, { end: 'target', host, ev: 'posted', id: req.id, status: res.status }, clock()); } catch (e) { st.unposted[req.id] = res; logLine(dir, { end: 'target', host, ev: 'post-failed', id: req.id, error: e.message }, clock()); }
-      save();
-      handled.push({ id: req.id, step: req.step, outcome: res.status });
+    logLine(dir, { end: 'target', host, ev: 'picked-up', id: req.id, step: req.step, from: req.from, decision: d.act }, clock());
+    let res;
+    if (d.act === 'expire') res = { status: 'expired', exit_code: null, output_tail: `not picked up within a day (asked ${req.at}); not run` };
+    else if (d.act === 'refuse') res = { status: 'refused', exit_code: null, output_tail: `"${tail(req.step, { lines: 1, chars: 80 })}" is not on ${host}'s allowlist (caretakers.fleet_run); not run` };
+    else {
+      const started = iso(clock());
+      log(`fleet run ${req.id}: ${req.step} …`);
+      const x = await exec(d.entry.argv, { timeoutMs: d.entry.timeoutSec * 1000 });
+      const status = x.timedOut ? 'timeout' : x.code === 0 ? 'ok' : 'failed';
+      res = { status, exit_code: x.code ?? null, started_at: started, output_tail: tail(x.timedOut ? `${x.output}\n[timed out after ${d.entry.timeoutSec} s and killed]` : x.output) };
     }
-
-    const stale = {};
-    for (const q of mine) if (now - Date.parse(q.at) > KEEP_MS && (results[q.id] || st.seen[q.id])) { stale[reqFile(q.id)] = null; if (results[q.id]) stale[resFile(q.id)] = null; }
-    if (Object.keys(stale).length && !handled.length) { try { await post(stale); } catch { /* next pass */ } }
-    for (const [id, at] of Object.entries(st.seen)) if (clock() - Date.parse(at) > 7 * 86400000) delete st.seen[id];
-    st.etag = handled.length || Object.keys(stale).length ? null : r.etag;
+    res = { v: 1, id: req.id, host, step: String(req.step).slice(0, 64), finished_at: iso(clock()), ...res };
+    logLine(dir, { end: 'target', host, ev: 'ran', id: req.id, step: req.step, status: res.status, exit_code: res.exit_code }, clock());
+    const files = { [resFile(req.id)]: JSON.stringify(res) };
+    try { await post(files); logLine(dir, { end: 'target', host, ev: 'posted', id: req.id, status: res.status }, clock()); } catch (e) { st.unposted[req.id] = res; logLine(dir, { end: 'target', host, ev: 'post-failed', id: req.id, error: e.message }, clock()); }
     save();
-    return { action: handled.length ? 'ran' : 'idle', handled };
-  } finally { release(); }
+    handled.push({ id: req.id, step: req.step, outcome: res.status });
+  }
+
+  const stale = {};
+  for (const q of mine) if (now - Date.parse(q.at) > KEEP_MS && (results[q.id] || st.seen[q.id])) { stale[reqFile(q.id)] = null; if (results[q.id]) stale[resFile(q.id)] = null; }
+  if (Object.keys(stale).length && !handled.length) { try { await post(stale); } catch { /* next pass */ } }
+  for (const [id, at] of Object.entries(st.seen)) if (clock() - Date.parse(at) > 7 * 86400000) { delete st.seen[id]; fs.rmSync(path.join(dir, 'fleet-run-claims', id), { force: true }); }
+  st.etag = handled.length || Object.keys(stale).length ? null : r.etag;
+  save();
+  return { action: handled.length ? 'ran' : 'idle', handled };
 }

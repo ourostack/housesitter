@@ -53,28 +53,7 @@ export function fileTime(name) {
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 const writeJson = (f, v) => { const t = `${f}.${process.pid}.tmp`; fs.writeFileSync(t, JSON.stringify(v)); fs.renameSync(t, f); };
 const int = (v, d) => { const n = Number.parseInt(v, 10); return Number.isFinite(n) ? n : d; };
-const SLEEP = new Int32Array(new SharedArrayBuffer(4));
-
-// An exclusive lock file; returns its release, or null when another process holds it (wait: false) or kept it past
-// 10 s. A lock older than staleMs was left by a process that died, and is taken over.
-function lock(file, { wait = true, staleMs = 30000 } = {}) {
-  const deadline = Date.now() + 10000;
-  for (;;) {
-    try {
-      fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
-      return () => { try { fs.unlinkSync(file); } catch { /* already gone */ } };
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-    }
-    try {
-      if (Date.now() - fs.statSync(file).mtimeMs > staleMs) { fs.unlinkSync(file); continue; }
-    } catch { continue; }
-    if (!wait || Date.now() > deadline) return null;
-    Atomics.wait(SLEEP, 0, 0, 20);
-  }
-}
-
-// dir holds peer-outbox.jsonl, peer-flush.json, peer-seen.json, peer-etag.json and peer-log.jsonl. clock: tests.
+// dir holds peer-outbox/ (one file per message waiting to go), peer-flush.json, peer-seen.json, peer-etag.json and peer-log.jsonl. clock: tests.
 // A planned drill (a battle test, a heal test): `housesitter peer drill <label>` writes drill.json beside the peer
 // state until it ends. While it runs, everything sent on the link starts with "[planned drill: <label>]", so neither
 // agent reports the drill to Ari as a real incident (2026-11-10: a heal test reached Ari as an overnight outage).
@@ -136,20 +115,14 @@ export function peer({ dir, token, user, ghToken = ghCliToken, env = process.env
     return out.sort((a, b) => String(a.at).localeCompare(String(b.at)) || a.file.localeCompare(b.file));
   }
 
-  const queueFile = path.join(dir, 'peer-outbox.jsonl');
+  // One file per message, under the name it has in the gist. Two flushes at once write the same message to the same place, so
+  // neither has to wait for the other.
+  const queueDir = path.join(dir, 'peer-outbox');
   const flushFile = path.join(dir, 'peer-flush.json');
   const readQueue = () => {
-    let text = '';
-    try { text = fs.readFileSync(queueFile, 'utf8'); } catch { return []; }
-    return text.split('\n').flatMap((l) => {
-      try { const e = JSON.parse(l); return e && e.file && e.msg && typeof e.msg === 'object' ? [e] : []; } catch { return []; } // a half-written line is not a message
-    });
-  };
-  const withQueueLock = (fn) => {
-    fs.mkdirSync(dir, { recursive: true });
-    const release = lock(path.join(dir, 'peer-outbox.lock'));
-    if (!release) throw new Error(`peer: the outbox at ${queueFile} stayed locked`);
-    try { return fn(); } finally { release(); }
+    let names = [];
+    try { names = fs.readdirSync(queueDir).filter((n) => NAME.test(n)).sort(); } catch { /* nothing was ever queued */ }
+    return names.flatMap((file) => { const msg = readJson(path.join(queueDir, file), null); return msg?.id ? [{ file, msg }] : []; });
   };
 
   // Write the queue to the out gist in one PATCH, with the deletions of files over a day old, unless GitHub asked us to
@@ -158,44 +131,31 @@ export function peer({ dir, token, user, ghToken = ghCliToken, env = process.env
   async function flush() {
     const ts = clock();
     fs.mkdirSync(dir, { recursive: true });
-    const release = lock(path.join(dir, 'peer-flush.lock'), { wait: false, staleMs: 120000 });
-    if (!release) return { ok: true, sent: [], queued: readQueue().length, busy: true };
+    const queue = readQueue();
+    if (!queue.length) return { ok: true, sent: [], queued: 0 };
+    const st = readJson(flushFile, {}) || {};
+    if (typeof st.retry_at === 'number' && ts < st.retry_at) return { ok: true, sent: [], queued: queue.length, rate_limited: true, retry_at: iso(st.retry_at) };
+    let pruned = [];
     try {
-      const queue = withQueueLock(readQueue);
-      if (!queue.length) return { ok: true, sent: [], queued: 0 };
-      const st = readJson(flushFile, {}) || {};
-      if (typeof st.retry_at === 'number' && ts < st.retry_at) return { ok: true, sent: [], queued: queue.length, rate_limited: true, retry_at: iso(st.retry_at) };
-      let pruned = [];
-      try {
-        const g = (await gist(outGist)).body;
-        pruned = Object.keys(g?.files || {}).filter((n) => fileTime(n) != null && ts - fileTime(n) > KEEP_MS).sort();
-      } catch { /* pruning is housekeeping: a failed read never stops a message */ }
-      const files = Object.fromEntries(pruned.map((n) => [n, null]));
-      for (const e of queue) files[e.file] = { content: JSON.stringify(e.msg) };
-      try {
-        await req('PATCH', `${api}/gists/${outGist}`, { body: { files } });
-      } catch (e) {
-        const until = rateLimitedUntil(e, ts);
-        if (until == null) throw e;
-        writeJson(flushFile, { last: st.last, retry_at: until });
-        log({ at: iso(ts), event: 'peer-wait', queued: queue.length, retry_at: iso(until), status: e.status, why: e.message.slice(0, 200) });
-        return { ok: true, sent: [], queued: queue.length, rate_limited: true, retry_at: iso(until) };
-      }
-      writeJson(flushFile, { last: ts });
-      const done = new Set(queue.map((e) => e.msg.id));
-      const left = withQueueLock(() => {
-        const rest = readQueue().filter((e) => !done.has(e.msg.id));
-        const t = `${queueFile}.${process.pid}.tmp`;
-        fs.writeFileSync(t, rest.map((e) => `${JSON.stringify(e)}\n`).join(''));
-        fs.renameSync(t, queueFile);
-        return rest;
-      });
-      for (const e of queue) log({ dir: 'sent', gist: outGist, file: e.file, msg: e.msg });
-      log({ dir: 'flush', gist: outGist, at: iso(ts), files: queue.map((e) => e.file), pruned });
-      return { ok: true, sent: queue.map((e) => e.msg.id), queued: left.length, pruned };
-    } finally {
-      release();
+      const g = (await gist(outGist)).body;
+      pruned = Object.keys(g?.files || {}).filter((n) => fileTime(n) != null && ts - fileTime(n) > KEEP_MS).sort();
+    } catch { /* pruning is housekeeping: a failed read never stops a message */ }
+    const files = Object.fromEntries(pruned.map((n) => [n, null]));
+    for (const e of queue) files[e.file] = { content: JSON.stringify(e.msg) };
+    try {
+      await req('PATCH', `${api}/gists/${outGist}`, { body: { files } });
+    } catch (e) {
+      const until = rateLimitedUntil(e, ts);
+      if (until == null) throw e;
+      writeJson(flushFile, { last: st.last, retry_at: until });
+      log({ at: iso(ts), event: 'peer-wait', queued: queue.length, retry_at: iso(until), status: e.status, why: e.message.slice(0, 200) });
+      return { ok: true, sent: [], queued: queue.length, rate_limited: true, retry_at: iso(until) };
     }
+    writeJson(flushFile, { last: ts });
+    for (const e of queue) fs.rmSync(path.join(queueDir, e.file), { force: true });
+    for (const e of queue) log({ dir: 'sent', gist: outGist, file: e.file, msg: e.msg });
+    log({ dir: 'flush', gist: outGist, at: iso(ts), files: queue.map((e) => e.file), pruned });
+    return { ok: true, sent: queue.map((e) => e.msg.id), queued: readQueue().length, pruned };
   }
 
   return {
@@ -214,14 +174,15 @@ export function peer({ dir, token, user, ghToken = ghCliToken, env = process.env
       const msg = { v: 1, id, at: iso(ts), from, to, ...(op ? { op } : {}), text, ...(re ? { re } : {}) };
       if (signer) msg.sig = signSig(signer, msg);
       const file = `${stamp(ts)}-${id}.json`;
-      withQueueLock(() => {
-        const fd = fs.openSync(queueFile, 'a');
-        try { fs.writeSync(fd, `${JSON.stringify({ file, msg })}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-      });
+      fs.mkdirSync(queueDir, { recursive: true });
+      const tmp = path.join(queueDir, `.${file}.tmp`);
+      const fd = fs.openSync(tmp, 'w', 0o600);
+      try { fs.writeSync(fd, JSON.stringify(msg)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      fs.renameSync(tmp, path.join(queueDir, file));
       let r;
       try { r = await flush(); } catch (e) { r = { error: e.message }; } // it stays queued for the next flush
-      const out = { ok: true, id, at: msg.at, file, to, status: (r.sent || []).includes(id) ? 'sent' : 'queued' };
-      for (const k of ['pruned', 'queued', 'rate_limited', 'retry_at', 'busy', 'error']) if (k in r) out[k] = r[k];
+      const out = { ok: true, id, at: msg.at, file, to, status: fs.existsSync(path.join(queueDir, file)) ? 'queued' : 'sent' };
+      for (const k of ['pruned', 'queued', 'rate_limited', 'retry_at', 'error']) if (k in r) out[k] = r[k];
       return out;
     },
     // The peer's messages not yet read with inbox, without marking them; a conditional GET against etag (from an
