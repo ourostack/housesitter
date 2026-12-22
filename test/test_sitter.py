@@ -2707,6 +2707,22 @@ class NamedSecrets(unittest.TestCase):
             args["seen"] = W.frame_id(self.screen, now - 2000)  # the caller looked 2 s ago
         return W.handle({"op": "type_secret", "args": args}, {"name": "studio"}, self.kvmd, None, self.logs.append, now, st if st is not None else W.load("state.json", {"ledger": []}), via=via)
 
+    def test_only_run_starts_the_resident_loop(self):
+        import io
+        W.save("config.json", {"name": "studio"})
+        started, err = [], io.StringIO()
+        orig, orig_err = W.record_boot_start, sys.stderr
+        try:
+            W.record_boot_start = lambda *a, **k: started.append(1)
+            sys.stderr = err
+            for argv in (["status"], [], ["do"], ["run", "extra"], ["cron-heal"]):
+                self.assertEqual(W.main(argv), 2, argv)
+        finally:
+            W.record_boot_start, sys.stderr = orig, orig_err
+        self.assertEqual(started, [])
+        self.assertIn("nothing was started", err.getvalue())
+        self.assertIn("sitter.py do status", err.getvalue())
+
     def test_any_well_formed_name_is_stored_and_listed_by_presence_only(self):
         W.store_secret("apple-account", "another-synthetic-value")
         import io
