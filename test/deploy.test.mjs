@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { currentLink, defaultLaunchctl, deploy, liveBin, programArgs, releasesRoot, renderDeploy, shimPath } from '../src/deploy.mjs';
 
 const UID = 501;
@@ -29,9 +30,9 @@ function fixture() {
   fs.mkdirSync(remote);
   git(remote, ['init', '-q', '-b', 'main']);
   const f = { base, remote, home, clone, agents: path.join(home, 'Library', 'LaunchAgents'), root: path.join(releasesRoot(home), 'housesitter') };
-  f.publish = (version, { broken = false, dryBroken = false, dryNoMenu = false } = {}) => {
+  f.publish = (version, { broken = false, dryBroken = false, dryNoMenu = false, prelude = '' } = {}) => {
     fs.mkdirSync(path.join(remote, 'bin'), { recursive: true });
-    fs.writeFileSync(path.join(remote, 'bin', 'housesitter.mjs'), binSource(version, broken, dryBroken, dryNoMenu));
+    fs.writeFileSync(path.join(remote, 'bin', 'housesitter.mjs'), prelude + binSource(version, broken, dryBroken, dryNoMenu));
     fs.writeFileSync(path.join(remote, 'bin', 'shepherd.mjs'), binSource(version));
     fs.writeFileSync(path.join(remote, 'package.json'), `${JSON.stringify({ name: 'fixture', version, private: true, type: 'module' })}\n`);
     git(remote, ['add', '-A']);
@@ -178,6 +179,98 @@ test('every release is a locked worktree, so cleanups leave the live code alone,
   assert.deepEqual(folders(f), shas.slice(-3).sort(), 'the oldest locked release is still pruned');
   assert.deepEqual(locked(), shas.slice(-3).sort(), 'and git forgets it: no locked entry is left for a missing folder');
   fs.rmSync(f.base, { recursive: true, force: true });
+});
+
+test('local doctor reports a dangling current and the same release can be deployed again', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  f.publish('0.10.0', { prelude: `import fs from 'node:fs'; if (fs.existsSync(${JSON.stringify(currentLink('housesitter', f.home))})) throw Error('current exposed the build before checks passed');\n` });
+  const bin = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
+  const doctor = (...args) => spawnSync(process.execPath, [bin, 'doctor', ...args], {
+    encoding: 'utf8', env: { ...process.env, HOME: f.home, HOUSESITTER_CONFIG: path.join(f.home, 'empty.json') },
+  });
+  const run = () => deploy({ name: 'housesitter', home: f.home, why: 'test', launchctl: fakeLaunchctl().fn });
+  const first = await run();
+  assert.ok(first.ok);
+  assert.equal(doctor().status, 0, 'a healthy release and a tool never deployed are fine');
+  fs.rmSync(first.release, { recursive: true });
+  const plain = doctor();
+  assert.equal(plain.status, 1, plain.stderr);
+  assert.ok(plain.stdout.includes(currentLink('housesitter', f.home)));
+  assert.match(plain.stdout, /node bin\/housesitter\.mjs deploy housesitter .*--why/);
+  const other = currentLink('shepherd', f.home);
+  fs.mkdirSync(path.dirname(other));
+  fs.symlinkSync('absent', other);
+  const json = doctor('--json');
+  assert.equal(json.status, 1, json.stderr);
+  const lines = JSON.parse(json.stdout).lines;
+  assert.ok(lines.some((s) => s.includes(first.release)));
+  assert.ok(lines.some((s) => s.includes(other) && s.includes('absent')));
+  assert.equal(fs.readlinkSync(other), 'absent', 'diagnosis leaves the link alone');
+  const repaired = await run();
+  assert.ok(repaired.ok, JSON.stringify(repaired));
+  assert.ok(fs.existsSync(path.join(liveTarget(f), 'bin', 'housesitter.mjs')));
+  assert.match(git(f.clone, ['worktree', 'list', '--porcelain']), /^locked housesitter deploy:/m);
+});
+
+test('deploy never takes over another lock or removes that worktree during retirement', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const run = () => deploy({ name: 'housesitter', home: f.home, why: 'test', launchctl: fakeLaunchctl().fn });
+  const first = await run();
+  git(f.clone, ['worktree', 'unlock', first.release]);
+  git(f.clone, ['worktree', 'lock', '--reason', 'manual hold', first.release]);
+  const held = await deploy({ name: 'housesitter', home: f.home, dry: true, launchctl: fakeLaunchctl().fn });
+  assert.equal(held.ok, false, 'preview cannot promise to swap in a worktree that deploy will refuse');
+  assert.match(held.detail, /lock/);
+  const retry = await run();
+  let last;
+  for (const version of ['0.10.0', '0.11.0', '0.12.0']) {
+    f.publish(version);
+    last = await run();
+    assert.ok(last.ok, JSON.stringify(last));
+  }
+  assert.match(git(f.clone, ['worktree', 'list', '--porcelain']), /^locked manual hold$/m);
+  assert.ok(fs.existsSync(first.release));
+  assert.ok(last.kept.includes(first.sha));
+  assert.ok(!last.pruned.some((p) => p.sha === first.sha));
+  assert.equal(retry.ok, false);
+  assert.match(retry.detail, /lock/);
+  const preview = await deploy({ name: 'housesitter', home: f.home, dry: true, launchctl: fakeLaunchctl().fn });
+  assert.ok(preview.kept.includes(first.sha), 'a dry run also respects the hold');
+});
+
+test('a stale registration cannot vouch for a replacement from a different clone', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const run = () => deploy({ name: 'housesitter', home: f.home, why: 'test', launchctl: fakeLaunchctl().fn });
+  const first = await run();
+  fs.rmSync(first.release, { recursive: true });
+  git(f.remote, ['worktree', 'add', '--detach', '--lock', first.release, 'HEAD']);
+  const before = git(f.remote, ['worktree', 'list', '--porcelain']);
+  const r = await run();
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /worktree/);
+  assert.equal(git(f.remote, ['worktree', 'list', '--porcelain']), before);
+  fs.rmSync(first.release, { recursive: true });
+  const moved = path.join(f.base, 'other');
+  git(f.clone, ['worktree', 'add', '--detach', '--lock', moved, 'HEAD']);
+  fs.renameSync(moved, first.release);
+  const sameClone = await run();
+  assert.equal(sameClone.ok, false, 'another registration in the same clone is not the original release');
+  assert.match(sameClone.detail, /worktree/);
+});
+
+test('a folder with a working bin but no release worktree cannot become current', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const dir = path.join(f.root, f.publish('0.10.0'));
+  fs.cpSync(path.join(f.remote, 'bin'), path.join(dir, 'bin'), { recursive: true });
+  const r = await deploy({ name: 'housesitter', home: f.home, why: 'test', launchctl: fakeLaunchctl().fn });
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /worktree/);
+  assert.equal(fs.existsSync(currentLink('housesitter', f.home)), false);
+  assert.ok(fs.existsSync(path.join(dir, 'bin', 'housesitter.mjs')));
 });
 
 test('a dry run prints every step and changes nothing', async () => {

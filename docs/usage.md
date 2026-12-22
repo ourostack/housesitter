@@ -135,7 +135,8 @@ housesitter fleet run --serve [--quiet]   one serving pass on this Mac: run what
                                          gist's health records: how old each is and what is wrong (exit 1 when anything is);
                                          HOUSESITTER_FLEET_GIST and HOUSESITTER_FLEET_USER choose the gist and the gh account
 housesitter tailnet-policy               a Tailscale policy where the KVM reaches nothing
-housesitter doctor                       check this computer's setup (status <mac> is doctor <mac>)
+housesitter doctor                       check this computer's setup and report broken release links
+                                         If the command won't start, run node bin/housesitter.mjs doctor from the Housesitter clone
 ```
 
 ## Lock lessons

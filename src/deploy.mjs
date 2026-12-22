@@ -112,21 +112,50 @@ export function checkRelease(dir, bin) {
   return { ok: true, version: String(v.stdout).trim() };
 }
 
-// Removes one release folder, only if it is a folder directly under the releases dir for this tool.
-function removeRelease({ dir, root, cloneDir }) {
-  if (path.dirname(dir) !== root) throw new Error(`refusing to remove ${dir}: it is not a release folder under ${root}`);
-  if (!fs.existsSync(dir)) return;
-  git(cloneDir, ['worktree', 'unlock', dir]);
-  git(cloneDir, ['worktree', 'remove', '--force', dir]);
-  if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
-  git(cloneDir, ['worktree', 'prune']);
-}
-
-// Locks a release's worktree, so a cleanup that tidies idle worktrees never removes the code `current` runs
-// (ouroboros-host, 2026-12-21: both release folders were removed under current, housesitter#1340). Only
-// removeRelease unlocks one. Locking one already locked fails harmlessly.
 const LOCK_REASON = 'housesitter deploy: a live release; remove it only with housesitter deploy';
 const lockRelease = (cloneDir, dir) => git(cloneDir, ['worktree', 'lock', '--reason', LOCK_REASON, dir]);
+
+// A different worktree can be moved over a missing one, even within the same clone. Check Git's backlink too.
+function registeredHere(cloneDir, dir) {
+  const common = git(cloneDir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const admin = git(dir, ['rev-parse', '--absolute-git-dir']);
+  if (!common.ok || !admin.ok || path.dirname(admin.out) !== path.join(common.out, 'worktrees')) return false;
+  try {
+    const link = fs.readFileSync(path.join(admin.out, 'gitdir'), 'utf8').trimEnd();
+    return fs.realpathSync(path.resolve(admin.out, link)) === path.join(dir, '.git');
+  } catch { return false; }
+}
+
+// A directory name alone proves neither that this clone owns the worktree nor that deploy holds its lock.
+function releaseState(cloneDir, dir, sha) {
+  const listed = git(cloneDir, ['worktree', 'list', '--porcelain', '-z']);
+  if (!listed.ok) return { error: listed.err || 'git could not list worktrees' };
+  const file = fs.lstatSync(dir, { throwIfNoEntry: false });
+  const location = path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir));
+  const tree = listed.out.split('\0\0').map((s) => s.split('\0')).find(([p]) => p === `worktree ${location}`);
+  if (!tree && !file) return { present: false, registered: false };
+  const matches = tree?.includes('detached') && tree.some((s) => s.startsWith(`HEAD ${sha}`));
+  if (!matches || (file && (!file.isDirectory() || !registeredHere(cloneDir, location)))) {
+    return { error: `${dir} is not the release worktree for ${sha} in ${cloneDir}. Check git worktree list before retrying` };
+  }
+  const lock = tree.find((s) => s === 'locked' || s.startsWith('locked '));
+  if (lock && lock !== `locked ${LOCK_REASON}`) return { error: `${dir} is locked by someone else. Ask the lock owner before retrying` };
+  return { present: Boolean(file), registered: true, locked: Boolean(lock) };
+}
+
+function removeRelease({ dir, root, cloneDir, dry = false }) {
+  if (path.dirname(dir) !== root || path.basename(dir).length !== SHA_LEN || !/^[a-f0-9]+$/.test(path.basename(dir))) return { ok: false, err: `${dir} is not a release folder` };
+  const state = releaseState(cloneDir, dir, path.basename(dir));
+  if (state.error) return { ok: false, err: state.error };
+  if (!state.registered) return { ok: true, absent: true };
+  if (!state.locked) return { ok: false, err: `${dir} has no deploy lock` };
+  if (dry) return { ok: true };
+  const unlock = git(cloneDir, ['worktree', 'unlock', dir]);
+  if (!unlock.ok) return unlock;
+  const removed = git(cloneDir, ['worktree', 'remove', '--force', dir]);
+  if (!removed.ok) lockRelease(cloneDir, dir);
+  return removed;
+}
 
 // The LaunchAgents this tool owns: the files on disk with its label prefix.
 function ownedLabels(agents, name) {
@@ -219,31 +248,56 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
     return out;
   };
 
+  const state = dir && fs.existsSync(root) ? releaseState(cloneDir, dir, full) : {};
+  if (state.error) return fail('build', state.error, false);
   if (dry) {
-    step('build', true, sha ? `would build ${dir}${fs.existsSync(dir) ? ' (already built: reused)' : ''}: git worktree add, npm install --omit=dev, then check` : `would build the release of ${want} once it is fetched`);
+    step('build', true, state.present ? `would reuse and check ${dir}` : `would build ${dir || want}: git worktree add --lock, npm install --omit=dev, then check`);
   } else {
     fs.mkdirSync(root, { recursive: true });
-    let made = false;
-    if (fs.existsSync(dir)) {
-      lockRelease(cloneDir, dir);
+    let buildRoot = root;
+    if (state.present) {
+      if (!state.locked) {
+        const lock = lockRelease(cloneDir, dir);
+        if (!lock.ok) return fail('build', lock.err || `could not lock ${dir}`, false);
+      }
       step('build', true, `${dir} is already built: reused`);
     } else {
-      made = true;
-      const w = git(cloneDir, ['worktree', 'add', '--detach', dir, full]);
-      if (!w.ok) { removeRelease({ dir, root, cloneDir }); return fail('build', w.err || 'git worktree add failed', true); }
-      lockRelease(cloneDir, dir);
-      // npm from beside this node: over a plain `ssh mac …` PATH lacks /opt/homebrew/bin, and the spawn failed as "undefined".
-      const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
-      if (n.status !== 0) { removeRelease({ dir, root, cloneDir }); return fail('npm install', String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300), true); }
-      step('build', true, `${dir}: npm install --omit=dev`);
+      // Git keeps a locked registration even after the folder disappears. Clear only this release's stale entry.
+      if (state.registered) {
+        const stale = removeRelease({ dir, root, cloneDir });
+        if (!stale.ok) return fail('build', stale.err, false);
+      }
+      // Recreating a dangling link's target in place would expose it before npm and the checks finish.
+      if (previous && !fs.existsSync(cur)) buildRoot = fs.mkdtempSync(path.join(root, '.repair-'));
     }
-    const c = checkRelease(dir, t.bin);
-    if (!c.ok) {
-      if (made) removeRelease({ dir, root, cloneDir });
-      return fail('check', c.detail, made);
+    const build = path.join(buildRoot, sha);
+    const discard = () => removeRelease({ dir: build, root: buildRoot, cloneDir }).ok;
+    try {
+      if (!state.present) {
+        const w = git(cloneDir, ['worktree', 'add', '--detach', '--lock', '--reason', LOCK_REASON, build, full]);
+        if (!w.ok) return fail('build', w.err || 'git worktree add failed', false);
+        // Over SSH, npm may only be on PATH beside the running node.
+        const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: build, encoding: 'utf8', env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
+        if (n.status !== 0) return fail('npm install', String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300), discard());
+        step('build', true, `${dir}: npm install --omit=dev`);
+      }
+      const c = checkRelease(build, t.bin);
+      if (!c.ok) return fail('check', c.detail, !state.present && discard());
+      if (build !== dir) {
+        const source = releaseState(cloneDir, build, full);
+        const dest = releaseState(cloneDir, dir, full);
+        if (!source.locked || dest.error || dest.registered) return fail('build', source.error || dest.error || 'release worktrees changed during repair', discard());
+        // Git requires two --force flags to move our locked worktree without dropping its lock.
+        const moved = git(cloneDir, ['worktree', 'move', '--force', '--force', build, dir]);
+        if (!moved.ok) return fail('build', moved.err, discard());
+      }
+      step('check', true, `node --check on every tracked .mjs; ${t.bin} --version: ${c.version}`);
+      base.version = c.version;
+    } finally {
+      if (buildRoot !== root) {
+        try { fs.rmdirSync(buildRoot); } catch { /* never remove a worktree Git refused to clean up */ }
+      }
     }
-    step('check', true, `node --check on every tracked .mjs; ${t.bin} --version: ${c.version}`);
-    base.version = c.version;
   }
 
   // A release older than the live one is a downgrade: it silently reverts shipped fixes (2026-11-25: a fleet sync that misread
@@ -321,8 +375,10 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
   for (const h of ordered.slice(KEEP)) {
     const old = path.join(root, h.sha);
     if (old === dir) continue;
-    if (dry) { pruned.push({ sha: h.sha, action: 'would-remove' }); continue; }
-    if (fs.existsSync(old)) { removeRelease({ dir: old, root, cloneDir }); pruned.push({ sha: h.sha, action: 'removed' }); }
+    const result = removeRelease({ dir: old, root, cloneDir, dry });
+    if (result.absent) continue;
+    if (result.ok) pruned.push({ sha: h.sha, action: dry ? 'would-remove' : 'removed' });
+    else { kept.push(h); step('prune', false, `kept ${h.sha}: ${result.err}`); }
   }
   if (!dry) fs.writeFileSync(historyFile(name, home), `${JSON.stringify(kept, null, 2)}\n`);
   step('prune', true, `keeping ${kept.length} release${kept.length === 1 ? '' : 's'}; ${pruned.length} older ${pruned.length === 1 ? 'folder' : 'folders'} ${dry ? 'would be' : ''} removed`);
@@ -392,6 +448,16 @@ function linkState(cur) {
   if (!st) return { target: null, isDir: false };
   if (!st.isSymbolicLink()) return { target: null, isDir: true };
   return { target: fs.readlinkSync(cur), isDir: false };
+}
+
+export function brokenReleases(home = os.homedir()) {
+  const issues = [];
+  for (const name of Object.keys(TARGETS)) {
+    const cur = currentLink(name, home);
+    const { target } = linkState(cur);
+    if (target && !fs.existsSync(cur)) issues.push(`${cur} ✗ points to ${target}, which cannot be reached. From the Housesitter clone: node bin/housesitter.mjs deploy ${name} --why "<who asked and why>"`);
+  }
+  return issues;
 }
 
 function appendLog(home, rec) {
