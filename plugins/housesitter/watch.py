@@ -18,6 +18,7 @@ It remembers what it has woken the agent for in watch-seen.json and watch-state.
 
     python3 watch.py [--once]
 """
+import glob
 import json
 import os
 import re
@@ -46,6 +47,33 @@ def safe_id(s):
     return re.sub(r"[^A-Za-z0-9._-]+", "-", str(s)).strip("-")[:150] or "event"
 
 
+def last_turn_ms(previous):
+    """Keep the last observed settled turn. A wake only queues work, and a reply can be sent mid-turn."""
+    root = env("HOUSESITTER_AGENT_STATE", "/userdata/ouro/home/AgentBundles/Housesitter.ouro/state")
+    paths = glob.glob(os.path.join(root, "daemon", "logs", "*.ndjson")) + glob.glob(os.path.join(root, "logs", "*", "*.ndjson"))
+    for path in paths:
+        try:
+            with open(path, "rb") as f:
+                # These logs can be hundreds of MB on a device with less than a GB of memory.
+                f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+                lines = f.read(65536).splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if b"engine.turn_summary" not in line:
+                continue
+            try:
+                rec = json.loads(line)
+                if rec.get("event") == "engine.turn_summary" and rec["meta"].get("outcome") == "settled":
+                    ts = peer.parse_iso(rec["ts"])
+                    if ts is not None:
+                        previous = max(previous or 0, int(ts * 1000))
+                        break
+            except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+                continue
+    return previous
+
+
 class Watcher:
     def __init__(self, clock=time.time, run=subprocess.run, out=None):
         self.clock, self.run = clock, run
@@ -54,6 +82,7 @@ class Watcher:
         self.state_path = os.path.join(self.dir, "watch-state.json")
         self.woken_path = os.path.join(self.dir, "watch-seen.json")
         self.backoff = {}
+        self.last_wake = None
 
     # ---------- memory ----------
 
@@ -87,20 +116,32 @@ class Watcher:
             ok, why = r.returncode == 0, (r.stderr or b"").decode("utf-8", "replace").strip()[-200:]
         except (OSError, subprocess.SubprocessError) as e:
             ok, why = False, str(e)[:200]
+        if ok:
+            self.last_wake = int(self.clock() * 1000)
         self.say(event="wake", source=source, type=etype, id=eid, summary=one_line(summary), ok=ok, **({} if ok else {"error": why}))
         return ok
 
     # ---------- the four things it watches ----------
 
     def watch_peer(self, st):
-        status, etag, gist = peer.get_gist(env("HOUSESITTER_PEER_IN", peer.O_TO_H), st.get("peer_etag"))
+        checked = int(self.clock() * 1000)
+        status, etag, gist = peer.get_gist(env("HOUSESITTER_PEER_IN", peer.O_TO_H), st.get("peer_etag") if "agent" in st else None)
+        requests = st.setdefault("peer_requests", {})
+        st["peer_checked_at"] = checked
         if status == 304:
             return
+        messages = peer.messages(gist)
+        # Keep answered IDs while the message is still in the inbox. Reading or waking isn't an answer.
+        current = {m["id"] for m in messages if not m.get("re") and isinstance(m["id"], str)
+                   and not m["text"].startswith("[planned drill: ")}
+        st["peer_requests"] = {mid: at for mid, at in requests.items() if at is not None or mid in current}
+        for mid in current:
+            st["peer_requests"].setdefault(mid, checked)
         read = set(peer.read_json(os.path.join(self.dir, "peer-seen.json"), []) or [])
         woken = peer.read_json(self.woken_path, [])
         woken = woken if isinstance(woken, list) else []
         missed = False
-        for m in peer.messages(gist):
+        for m in messages:
             if m["id"] in woken or m["id"] in read:
                 continue
             if self.wake("peer", "message", "peer-%s" % m["id"], "Ouroboros: %s" % m["text"],
@@ -110,6 +151,43 @@ class Watcher:
                 missed = True
         peer.write_json(self.woken_path, woken[-WOKEN_MAX:])
         st["peer_etag"] = None if missed else etag  # a wake that failed is tried again next time
+
+    def reply_sample(self, st):
+        sample = dict(st.get("agent") or {})
+        requests = st["peer_requests"]
+        # Only a successful PATCH writes a sent record. Read new receipts even on an inbox 304.
+        try:
+            with open(os.path.join(self.dir, "peer-log.jsonl"), "rb") as f:
+                stat = os.fstat(f.fileno())
+                offset = st.get("receipt_offset", 0)
+                if st.get("receipt_inode") == stat.st_ino and offset <= stat.st_size:
+                    f.seek(offset)
+                st["receipt_inode"] = stat.st_ino
+                while True:
+                    st["receipt_offset"] = f.tell()
+                    line = f.readline()
+                    if not line.endswith(b"\n"):
+                        break
+                    try:
+                        rec = json.loads(line)
+                        msg = rec.get("msg") or {}
+                        if rec.get("dir") != "sent" or not isinstance(msg.get("re"), str):
+                            continue
+                        ts = peer.parse_iso(rec.get("logged"))
+                        # The agent may have read and answered a new message between two polls.
+                        if msg["re"] in requests or (ts is not None and ts * 1000 >= st["peer_checked_at"] - 1000):
+                            requests[msg["re"]] = None
+                        if ts is not None:
+                            sample["last_reply_at"] = int(ts * 1000)
+                    except (AttributeError, TypeError, ValueError, OverflowError):
+                        continue
+        except FileNotFoundError:
+            pass
+        waiting = [at for at in requests.values() if at is not None]
+        sample.update(checked_at=st["peer_checked_at"], pending=len(waiting), oldest_at=min(waiting, default=None),
+                      last_wake_at=self.last_wake or sample.get("last_wake_at"),
+                      last_turn_at=last_turn_ms(sample.get("last_turn_at")))
+        st["agent"] = sample
 
     def watch_outbox(self, st):
         r = peer.flush_if_due(ts=self.clock())
@@ -219,6 +297,12 @@ class Watcher:
                 self.backoff[name] = b
                 self.say(event="error", source=name, error=one_line("%s: %s" % (type(e).__name__, e), 300), retry_in_sec=wait)
             self.save(st)
+        if "peer_checked_at" in st:
+            try:
+                self.reply_sample(st)
+                self.save(st)
+            except (OSError, ValueError, TypeError) as e:
+                self.say(event="error", source="replies", error=type(e).__name__)
         return st
 
 

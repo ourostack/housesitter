@@ -48,6 +48,7 @@ housesitter unlock|power-cycle|power-on <mac>     ask the sitter (it keeps its o
 housesitter unlock <mac> --trial|--hold  arm one supervised try of the stored password, or disarm it
 housesitter unlock <mac> --attended-test you are locking and unlocking on purpose: its own budget (30 an hour)
 housesitter want-desktop <mac> [--minutes 10]   an agent needs the UI: unlock now, and again if it locks meanwhile
+                                         through the outbox, the request ends no later than five minutes after sending
                                          (only with "unlock_lock_screen": "on_request" or true in its config)
 housesitter watch-kvm <mac> --install   on the Mac: a LaunchAgent that checks the KVM every minute, and tells you
                                          once if it goes silent (and once when it's back): the Mac watches its KVM

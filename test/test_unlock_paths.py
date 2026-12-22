@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -406,6 +407,7 @@ class LockScreenPolicy(Base):
         self.assertIn("unlock_lock_screen", r["result"])
         self.assertFalse(W.desktop_wanted(1))
 
+    @patch.object(W, "kvm_boot_id", lambda: "synthetic-boot")
     def test_on_request_an_agent_asks_and_it_unlocks_from_the_grid(self):
         self.teach()
         cfg = {"name": "mini", "unlock_lock_screen": "on_request"}
@@ -425,12 +427,16 @@ class LockScreenPolicy(Base):
             W.grab_frame, W.click_at = saved
             W.load_secret = REAL_LOAD_SECRET
         self.assertTrue(r["ok"], r)
-        self.assertEqual(r["result"]["minutes"], 7)
+        self.assertEqual(r["result"]["minutes"], 5, "the outbox ceiling also limits a standing request")
         self.assertIn("desktop is back", r["result"]["unlock"])
         self.assertEqual(clicks, [tuple(TILE)])
+        self.assertTrue(W.desktop_wanted(now + 4 * 60000))
+        self.assertEqual(W.kinds_for(cfg, "outbox", now + 60000), ("boot", "lock", "grid"))
+        self.assertFalse(W.desktop_wanted(now + 5 * 60000))
+        self.assertFalse(W.desktop_wanted(now + 4 * 60000), "a clock correction must not reopen the expired window")
+        W.want_desktop(7, "ssh:fixture", now)
         self.assertTrue(W.desktop_wanted(now + 6 * 60000))
         self.assertFalse(W.desktop_wanted(now + 8 * 60000))
-        self.assertEqual(W.kinds_for(cfg, "outbox", now + 60000), ("boot", "lock", "grid"))
 
     def test_true_means_any_lock_screen(self):
         self.assertTrue(W.lock_allowed({"unlock_lock_screen": True}, 1))

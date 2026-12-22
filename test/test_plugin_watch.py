@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 from plugin_base import FLEET, IN, PLUGIN, PluginCase, iso, slurp
 import peer  # noqa: E402
@@ -15,6 +16,7 @@ import watch  # noqa: E402
 class WatchTest(PluginCase):
     def setUp(self):
         super().setUp()
+        os.environ["HOUSESITTER_AGENT_STATE"] = os.path.join(self.dir, "bundle-state")
         self.write_status()
         self.lines = []
         self.now = time.time()
@@ -94,6 +96,76 @@ class WatchTest(PluginCase):
         self.assertEqual([w["--id"] for w in self.wakes()], ["peer-cc01", "peer-cc01"])
         self.w.tick()
         self.assertEqual(len(self.ouro_calls()), 2)
+
+    def test_replies_count_only_after_delivery_even_when_the_inbox_is_unchanged(self):
+        self.now = int(self.now)
+        first = self.now * 1000
+        self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+        for mid in ("aa01", "aa02"):
+            self.put_message(IN, "20261109T100000Z-0000%s.json" % mid,
+                             {"id": mid, "at": iso(self.now), "text": "dummy question"})
+        os.environ["FAKE_OURO_EXIT"] = "1"
+        failed = self.w.tick()["agent"]
+        self.assertEqual((failed["pending"], failed["oldest_at"], failed.get("last_wake_at")), (2, first, None))
+        os.environ["FAKE_OURO_EXIT"] = "0"
+        self.now += 30
+        woke = self.w.tick()["agent"]
+        self.assertEqual((woke["pending"], woke["oldest_at"], woke["last_wake_at"]), (2, first, first + 30000))
+        self.assertIsNone(woke.get("last_turn_at"))
+        peer.inbox()
+        peer.send("unrelated update")
+        self.gh.patch_fail.append((429, {"Retry-After": "120"}, "rate limit"))
+        self.assertEqual(peer.send("dummy reply", re_id="aa02", ts=self.now)["status"], "queued")
+        self.assertEqual(self.w.tick()["agent"]["pending"], 2)
+        self.now += 121
+        peer.flush(ts=self.now)
+        self.w = watch.Watcher(clock=lambda: self.now, out=self.lines.append)
+        sample = self.w.tick()["agent"]
+        self.assertEqual((sample["pending"], sample["oldest_at"]), (1, first))
+        self.assertIsNotNone(sample["last_reply_at"])
+        self.assertNotIn("dummy", json.dumps(sample))
+        self.assertNotIn("aa01", json.dumps(sample))
+        peer.send("last reply", re_id="aa01", ts=self.now)
+        self.put_message(IN, "20261109T100000Z-0000aa03.json", {"id": "aa03", "re": "earlier", "at": iso(self.now), "text": "reply"})
+        done = self.w.tick()["agent"]
+        self.assertEqual((done["pending"], done["oldest_at"]), (0, None))
+        self.now += 30
+        self.gh.fail = True
+        self.assertEqual(self.w.tick()["agent"]["checked_at"], done["checked_at"])
+
+    def test_a_reply_sent_between_polls_stays_answered(self):
+        self.w.tick()
+        get = peer.get_gist
+
+        def slow_get(gid, etag=None):
+            result = get(gid, etag)
+            if gid == IN:
+                self.put_message(IN, "20261109T100000Z-0000cc01.json", {"id": "cc01", "at": iso(self.now), "text": "dummy"})
+                peer.send("already answered", re_id="cc01")
+                self.now += 30
+            return result
+
+        with patch.object(peer, "get_gist", slow_get):
+            self.w.tick()
+        self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+
+    def test_a_drill_cannot_raise_an_outage_notice_or_hide_an_unrelated_question(self):
+        self.put_message(IN, "20261109T100000Z-0000cc01.json", {"id": "cc01", "at": iso(self.now), "text": "[planned drill: test] dummy"})
+        self.w.tick()
+        self.now += 700
+        self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+        self.put_message(IN, "20261109T101200Z-0000cc02.json", {"id": "cc02", "at": iso(self.now), "text": "ordinary question"})
+        sample = self.w.tick()["agent"]
+        self.assertEqual((sample["pending"], sample["oldest_at"]), (1, int(self.now * 1000)))
+
+    def test_only_a_settled_turn_updates_the_last_success(self):
+        d = os.path.join(os.environ["HOUSESITTER_AGENT_STATE"], "daemon", "logs")
+        os.makedirs(d)
+        with open(os.path.join(d, "runtime.ndjson"), "w") as f:
+            for outcome, at in (("settled", self.now - 60), ("errored", self.now)):
+                print(json.dumps({"ts": iso(at), "event": "engine.turn_summary", "meta": {"outcome": outcome}}), file=f)
+            f.write('{"ts":')
+        self.assertEqual(self.w.tick()["agent"]["last_turn_at"], int(self.now - 60) * 1000)
 
     def test_sitter_state_changes_wake_once_each(self):
         self.w.tick()

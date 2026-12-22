@@ -1,5 +1,13 @@
 {
   "_why": "Shared scenarios for the watchdog's rules. The tests run them against src/watchdog.mjs (Node, on agent hosts) and device/sitter.py (Python, on the KVM), so every watcher decides alike. Each step: minutes since start, what the watcher sees, then the state and the actions (kinds) it must choose. The runner performs every action except wait, appending {at, kind, state} to the ledger.",
+  "reply_health": [
+    {"name": "quiet inbox", "now": 1000000, "sample": {"checked_at": 990000, "pending": 0, "last_reply_at": 1}, "state": "idle"},
+    {"name": "new question", "now": 1000000, "sample": {"checked_at": 990000, "pending": 1, "oldest_at": 400001}, "state": "waiting"},
+    {"name": "a turn did not answer the oldest question", "now": 1000000, "sample": {"checked_at": 990000, "pending": 2, "oldest_at": 400000, "last_turn_at": 900000, "last_reply_at": 900000}, "state": "stalled"},
+    {"name": "the watcher stopped checking", "now": 1000000, "sample": {"checked_at": 810000, "pending": 0}, "state": "stale"},
+    {"name": "clock went back", "now": 1000000, "sample": {"checked_at": 1000001, "pending": 0}, "state": "stale"},
+    {"name": "no receipt time", "now": 1000000, "sample": {"checked_at": 990000, "pending": 2}, "state": "unknown"}
+  ],
   "scenarios": [
     {
       "name": "the Mac stops checking in while its desktop still moves: one notice, one return and no power action",

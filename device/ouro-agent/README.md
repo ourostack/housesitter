@@ -12,7 +12,9 @@ These are the files [docs/agent-setup.md](../../docs/agent-setup.md) puts on the
 | `S99housesitter-watch` | `/etc/init.d/` | Runs `plugins/housesitter/watch.py`, niced, `oom_score_adj` 900 |
 | `memsample.sh`, `S99housesitter-samples` | `/userdata/ouro/bin/`, `/etc/init.d/` | Every 30 s: MemAvailable, the sitter's heartbeat age and the agent's RSS, to `samples/mem.csv` |
 | `boot-start.sh` | `/userdata/ouro/bin/`, root crontab `* * * * *` | Empties logs over 32 MB when `/userdata` has under 64 MB free; starts the sitter if it's down; once per boot, starts the agent's daemon, watcher and sampler |
-| `publish-agent-status.py` | `/userdata/ouro/bin/`, root crontab `7 * * * *` | Writes `housesitter.agent.json` (Telegram state) to the KVM's outbox gist, once an hour |
+| `publish-agent-status.py` | `/userdata/ouro/bin/`, root crontab `7 * * * *` | Reports process presence, Telegram state and the sitter's reply check in `housesitter.agent.json` once an hour. The sitter reads process presence from `agent-processes.json` for up to 75 minutes. |
 | `show-pool.sh` | `/userdata/ouro/bin/` | Shows the discovered Copilot account pool and the latest account switches |
+
+The watcher records when it first saw each incoming message without `re`, except labelled drills. Only a delivered reply with that ID in `re` clears it. A wake, a read, a queued reply and a successful turn are separate events. The sitter publishes `agent` in its normal status at each change of reply state. `sitter.agent` in `status --json` includes the number pending, the oldest arrival and the last observed wake, settled turn and delivered reply. Times are Unix milliseconds. A missing `engine.turn_summary` in the recent agent logs leaves the last successful turn unknown until the watcher sees one.
 
 `/etc/init.d/S99ouro` isn't here: `ouro service install --init sysv …` writes it. No secret is in any of these files. Tokens live in `/userdata/ouro/secrets/` (root-only, 0600) and in the agent's vault.
