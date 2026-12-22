@@ -39,7 +39,8 @@ class WatchTest(PluginCase):
         calls = self.ouro_calls()
         self.assertEqual(len(calls), 1)
         payload = os.path.join(self.state, "events", "peer-aa01.json")
-        self.assertEqual(calls[0], ["msg", "--to", "housesitter", "[housesitter watch] peer message (peer-aa01): %s Details: %s" % (text, payload)])
+        self.assertEqual(calls[0], ["msg", "--to", "housesitter", "[housesitter watch] peer message (peer-aa01): %s Details: %s" % (text, payload), "--why",
+                                    "Ari set this watcher up to tell you when something it watches changes. It saw: Ouroboros: %s" % " ".join(text.split())])
         body = json.loads(slurp(payload))
         self.assertEqual(body["message"]["text"], text)
         self.assertEqual((body["source"], body["type"]), ("peer", "message"))
@@ -92,11 +93,52 @@ class WatchTest(PluginCase):
         self.put_message(IN, "20261109T100000Z-0000cc01.json", {"v": 1, "id": "cc01", "at": "2026-11-09T10:00:00Z", "text": "hello?"})
         self.w.tick()
         self.assertFalse(json.loads(self.lines[-1])["ok"])
+        self.w.tick()
+        self.assertEqual(len(self.ouro_calls()), 1)  # it waits before the next try, and starts nothing meanwhile
+        self.now += 31
+        self.w.tick()
+        self.now += 31
+        self.w.tick()
+        self.assertEqual(len(self.ouro_calls()), 2)  # each failure doubles the wait
         os.environ["FAKE_OURO_EXIT"] = "0"
+        self.now += 30
         self.w.tick()
-        self.assertEqual([w["--id"] for w in self.wakes()], ["peer-cc01", "peer-cc01"])
+        self.assertEqual([w["--id"] for w in self.wakes()], ["peer-cc01"] * 3)
         self.w.tick()
-        self.assertEqual(len(self.ouro_calls()), 2)
+        self.assertEqual(len(self.ouro_calls()), 3)
+
+    def test_a_refused_wake_is_tried_once_and_ouroboros_is_told_once(self):
+        os.environ["FAKE_OURO_EXIT"] = "1"
+        os.environ["FAKE_OURO_STDERR"] = "ouro msg needs --why: say who asked you.\ncode: needs-why\n"
+        for i in ("ee01", "ee02"):
+            self.put_message(IN, "20261109T100000Z-0000%s.json" % i, {"v": 1, "id": i, "at": "2026-11-09T10:00:00Z", "text": "hello %s" % i})
+        for _ in range(5):
+            self.w.tick()
+            self.now += 700
+        woken = lambda: [w["--id"] for w in self.wakes() if w["--source"] == "peer"]
+        self.assertEqual(woken(), ["peer-ee01", "peer-ee02"])
+        told = [m for r in self.gh.requests if r["method"] == "PATCH" for m in r["body"]["files"].values() if m and "can't be woken" in m["content"]]
+        self.assertEqual(len(told), 1)
+        self.assertIn("needs-why", told[0]["content"])
+        # A restart (an update) tries again; still refused, it says nothing new. Once it works, both messages arrive.
+        watch.Watcher(clock=lambda: self.now, out=self.lines.append).tick()
+        self.assertEqual(len([r for r in self.gh.requests if r["method"] == "PATCH"]), 1)
+        del os.environ["FAKE_OURO_STDERR"]
+        os.environ["FAKE_OURO_EXIT"] = "0"
+        watch.Watcher(clock=lambda: self.now, out=self.lines.append).tick()
+        self.assertEqual(woken()[-2:], ["peer-ee01", "peer-ee02"])
+        self.assertEqual(json.loads(slurp(os.path.join(self.state, "watch-seen.json"))), ["ee01", "ee02"])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "watch-refused.json")))
+
+    def test_a_refused_sitter_change_is_not_tried_at_every_look(self):
+        self.w.tick()
+        os.environ["FAKE_OURO_EXIT"] = "1"
+        os.environ["FAKE_OURO_STDERR"] = "code: needs-why\n"
+        for i in range(4):
+            self.now += 60
+            self.write_status(state="hung", age=-60 * (i + 1))
+            self.w.tick()
+        self.assertEqual(len(self.ouro_calls()), 1)
 
     def test_replies_count_only_after_delivery_even_when_the_inbox_is_unchanged(self):
         self.now = int(self.now)

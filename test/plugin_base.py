@@ -45,7 +45,7 @@ class PluginCase(unittest.TestCase):
         self.sitter_log = os.path.join(self.dir, "sitter.log")
         self.ouro_log = os.path.join(self.dir, "ouro.log")
         self.saved_env = dict(os.environ)
-        for k in ("GH_TOKEN", "GITHUB_TOKEN", "FAKE_SITTER_REFUSE", "FAKE_SITTER_SETUP_MAC", "FAKE_OURO_EXIT", "HOUSESITTER_IDLE_CMD"):
+        for k in ("GH_TOKEN", "GITHUB_TOKEN", "FAKE_SITTER_REFUSE", "FAKE_SITTER_SETUP_MAC", "FAKE_OURO_EXIT", "FAKE_OURO_STDERR", "HOUSESITTER_IDLE_CMD"):
             os.environ.pop(k, None)
         os.environ.update({
             "HOUSESITTER_GITHUB_API": self.gh.url, "HOUSESITTER_STATE_DIR": self.state, "HOUSESITTER_HOME": self.home,
