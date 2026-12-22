@@ -354,7 +354,7 @@
     },
     {
       "id": "cli:build-sweep", "group": "sitter-control", "effect": "write",
-      "when": "When disk is tight on an agent Mac: frees build output in worktrees idle 2 h; --dry-run lists it, --install runs it daily and hourly under the disk floor (disk_prune.floor_gib).",
+      "when": "When disk is tight on an agent Mac: frees build output in worktrees idle 2 h (30 min under the disk floor, disk_prune.floor_gib) that no process has open; --dry-run lists it, --install runs it daily, and every 10 min under the floor.",
       "errors": [
         { "code": "needs-why", "means": "build-sweep removes files, so a run someone asked for needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would remove." },
         { "code": "action-failed", "means": "With --install, launchctl would not load the job; the message carries its error.", "fix": "Read the error, then run housesitter build-sweep --install again." }

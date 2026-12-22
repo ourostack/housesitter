@@ -108,10 +108,9 @@ export const DP = {
   buildOutputQuiet: 2 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
   buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
-  // `housesitter build-sweep` (only the build-output stage): its job runs it daily, and hourly while free space is under the floor
-  // (`disk_prune.floor_gib`, the one number for this Mac). It gives the stage half an hour.
+  // `housesitter build-sweep` (only the build-output stage) runs daily, and on every pass of its job under the floor, with this shorter quiet.
+  buildSweepLowQuiet: 30 * 60000,
   buildSweepEvery: 24 * 3600000,
-  buildSweepLowEvery: 3600000,
   buildSweepBudget: 30 * 60000,
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
@@ -646,7 +645,7 @@ export async function pass(opts, deps, say = () => {}) {
     if (jwhy) { keep('loose', jwhy); continue; }
     const n = deps.size(dir);
     if (!opts.dry_run) { try { deps.remove(dir); } catch (e) { out(`could not remove ${dir}: ${e.message}`); continue; } }
-    reclaimed.junk.push(dir); reclaimed.junked += n; out(`removed loose work ${dir}: ${gib(n)}`);
+    reclaimed.junk.push(dir); reclaimed.junked += n; out(`${opts.dry_run ? 'would remove' : 'removed'} loose work ${dir}: ${gib(n)}`);
   }
 
   lap('loose work');
@@ -860,7 +859,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     if (Date.now() > stageEnd) { waiting++; continue; }
     const quietMs = x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
     if (!quiet.has(scope)) quiet.set(scope, deps.quietSince ? deps.quietSince(scope, quietMs) : deps.quietFor(scope, quietMs) >= quietMs);
-    if (!quiet.get(scope)) { keep(K, `${what} changed within ${Math.round(quietMs / 3600000)} h`); continue; }
+    if (!quiet.get(scope)) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
     if (!x.standalone && !deps.ignored?.(x.dir)) { keep(K, 'git does not ignore it'); continue; }
     if (isOpen(scope)) { keep(K, `a process has ${what} open`); continue; }
     take(x.dir, 'idle build output');
@@ -871,14 +870,14 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
 }
 
 // `housesitter build-sweep`: only the idle-build-output stage, for a Mac that runs no full disk prune. With `if_due` (its launchd
-// job, every ten minutes) it runs only when the last run is `buildSweepEvery` old or free space is under the floor. Each
-// process check is a fresh `lsof +D` of the checkout, right before the removal. A run that removes anything, or a scheduled one,
-// appends one row to its log: why it ran, free space before and after, and every folder removed with its bytes.
+// job, every ten minutes) it runs daily, and every time free space is under the floor, where `buildSweepLowQuiet` is wait enough: a
+// fresh `lsof +D` of the checkout right before each removal is what spares a live lane. Each real run appends one row to its log.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
   const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0, floor = floorOf(t, before.size);
-  const due = before.free < floor && now - last >= t.buildSweepLowEvery ? `free space ${gib(before.free)} is under ${gib(floor)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
+  const low = before.free < floor, due = low ? `free space ${gib(before.free)} is under ${gib(floor)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
   if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
+  if (low) t.buildOutputQuiet = t.buildSweepLowQuiet;
   const keeps = {};
   const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
   const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out: (m) => say(`${iso(now)} build-sweep: ${m}`), keep, isOpen: (p) => deps.openFresh(p) });
