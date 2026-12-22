@@ -161,6 +161,27 @@ test('openApp: showing the window of a running app is not an opening: no gate, n
   assert.equal((await openVerdict(w.deps)).opens, 0);
 });
 
+// housesitter#1362 made this open wait for Shepherd's watch, which is switched off there: it would have stayed down for good.
+test('drill: a crash with sessions running and Shepherd switched off, as on the mini on 2026-12-21, reopens the app at once', async (t) => {
+  const w = mac(t);
+  const copilotHome = path.join(w.dir, '.copilot');
+  fs.mkdirSync(copilotHome);
+  fs.mkdirSync(path.join(w.dir, '.config', 'shepherd'), { recursive: true });
+  fs.writeFileSync(path.join(w.dir, '.config', 'shepherd', 'stuck-resume.json'), '{"enabled":false}');
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const db = new DatabaseSync(path.join(copilotHome, 'data.db'));
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, execution_location TEXT, archived_at TEXT, is_running INTEGER, was_interrupted INTEGER);
+    CREATE TABLE session_automations(id TEXT PRIMARY KEY, session_id TEXT, paused_at TEXT, next_run_at TEXT, execution TEXT, updated_at TEXT);
+    CREATE TABLE workspaces(id TEXT PRIMARY KEY, session_id TEXT, host_id TEXT, archived_at TEXT, explicitly_opened INTEGER, updated_at TEXT);
+    CREATE TABLE app_state(key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO sessions VALUES ('lane', 'local', NULL, 1, 0)`);
+  const deps = { ...realDeps({ state: w.dir, home: w.dir, copilotHome }), ...w.deps };
+  const r = await openApp(deps, DEFAULT_APP, { by: 'heartbeat' });
+  assert.deepEqual([r.code, w.opened.length], [0, 1], r.stderr);
+  assert.equal(db.prepare('SELECT is_running AS n FROM sessions').get().n, 1, 'the session is left as it was, for the app to reopen');
+});
+
 test('every open goes through the gate: deps.open is called in openApp and nowhere else', () => {
   const src = new URL('../src/', import.meta.url);
   const calls = ['copilot-app.mjs', 'heartbeat.mjs', 'os-update.mjs', 'plugin-updates.mjs', 'app-bloat.mjs', 'steer.mjs', 'laptop-arrival.mjs'].flatMap((f) => fs.readFileSync(new URL(f, src), 'utf8').match(/deps\.open\(/g) || []);
