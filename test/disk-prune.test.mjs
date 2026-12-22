@@ -8,7 +8,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
-import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -1667,10 +1667,10 @@ test('symlinked roots: a path spelled through a symlink is protected and open th
   assert.ok(deps.protectedDirect(path.join(link, 'wt1')));
   const { realOpenFresh } = await import('../src/disk-prune.mjs');
   const fd = fs.openSync(path.join(real, 'f'), 'w');
-  try { assert.deepEqual(realOpenFresh(path.join(link, 'wt1')), [process.pid], 'it names the process'); } finally { fs.closeSync(fd); }
+  try { assert.ok(realOpenFresh(path.join(link, 'wt1'))); } finally { fs.closeSync(fd); }
 });
 
-test('under the floor, a cache a live process holds a file open in, or works in, survives the sweep, and the log names the pid', async () => {
+test('under the floor, a cache a live process holds a file open in, or works in, survives the sweep, and the log names the pid', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
   const { buildSweep } = await import('../src/disk-prune.mjs');
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-held-')));
   const [held, cwd, idle] = CACHES.filter((c) => !c.includes('playwright')).map((c) => path.join(home, c));

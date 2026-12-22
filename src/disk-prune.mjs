@@ -1051,12 +1051,13 @@ export function drainTargets(home) {
   return ids;
 }
 
+export const LSOF = ['/usr/sbin/lsof', '/usr/bin/lsof'].find((p) => fs.existsSync(p)) || 'lsof'; // macOS, Linux
 // The pids that have a path open or work in it, from a fresh lsof (a folder includes what is under it); false when none. Only "found nothing" (status 1, no output) means closed; any other result counts as open.
 export function realOpenFresh(p) {
   try { p = fs.realpathSync(p); } catch { /* a missing path is judged below */ }
   let isDir;
   try { isDir = fs.statSync(p).isDirectory(); } catch (e) { return e.code !== 'ENOENT'; }
-  const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout: 120000 });
+  const r = spawnSync(LSOF, ['-nP', '-w', '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout: 120000 });
   if (r.error || r.status === null) return true;
   const pids = [...r.stdout.matchAll(/^p(\d+)$/gm)].map((m) => Number(m[1]));
   return pids.length ? pids : r.status !== 1 || Boolean(r.stdout.trim() || String(r.stderr || '').trim());
@@ -1066,7 +1067,7 @@ export function realOpenFresh(p) {
 // which hard-link the browser's main executable to /Applications), an open file with more than one link is ignored: removing one link
 // leaves the running app's intact, while any file only the clone has (frameworks, helpers, plists, lockfiles) still keeps the clone.
 export function realOpenSnapshot({ ignoreHardLinks = false } = {}) {
-  const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 240000, maxBuffer: 512 * 1024 * 1024 }), open = new Set();
+  const r = spawnSync(LSOF, ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 240000, maxBuffer: 512 * 1024 * 1024 }), open = new Set();
   const shared = (p) => { try { const st = fs.lstatSync(p); return st.isFile() && st.nlink > 1; } catch { return false; } };
   for (const l of r.error || r.status === null ? [] : r.stdout.split('\n')) {
     const n = l.startsWith('n/') && l.slice(1).replace(/ \(deleted\)$/, '');
