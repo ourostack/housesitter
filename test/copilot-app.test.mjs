@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appRestores, liveSessions, claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
+import { appRestores, liveSessions, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 // The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
@@ -572,24 +572,6 @@ test('detach cannot boot out a live restart even before it writes status', async
   assert.deepEqual(calls, ['print']);
 });
 
-test('a second stale-lock reaper cannot remove the new owner', () => {
-  const restartDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-claim-'));
-  const claim = (selfPid, alive = () => true) => claimRestart({ restartDir, selfPid, alive });
-  const stale = claim(35001);
-  let next;
-  const late = claim(35002, (owner) => {
-    if (owner !== 35001) return true;
-    next = claim(35003, () => false);
-    return false;
-  });
-  assert.equal(typeof next, 'function');
-  assert.equal(late, null);
-  stale();
-  assert.equal(claim(35004), null);
-  next();
-  assert.equal(typeof claim(35004), 'function');
-});
-
 test('an external stop cancels a refused retry but keeps a Quit accepted in flight', { skip }, async (t) => {
   for (const person of [1, 0]) {
     const w = await world({ sessions: [sessions()[0]], person });
@@ -610,15 +592,16 @@ test('an external stop cancels a refused retry but keeps a Quit accepted in flig
   }
 });
 
-test('a concurrent resume check cannot consume the login launch', { skip }, async (t) => {
-  const w = await world({ sessions: [] });
+test('two restarts at once: the one still waiting for a person sees the app was restarted and quits nothing', { skip }, async (t) => {
+  const w = await world({ sessions: [], person: 1 });
   t.after(w.done);
-  w.procs = [];
-  w.deps.loginClaim = () => true;
-  let release = claimRestart(w.deps), laps = 0;
-  w.deps.sleep = async () => { release?.(); release = null; };
-  await watch({ ...w.opts, open_at_login: true }, w.deps, () => {}, { stop: () => laps++ >= 3 });
-  assert.equal(w.opens, 1);
+  const sleep = w.deps.sleep;
+  w.deps.sleep = async (ms) => { if (ms === 10000) w.procs = [{ pid: 200, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }]; else await sleep(ms); };
+  const r = await restart(w.opts, w.deps, () => {});
+  assert.equal(r.failed.stage, 'quit');
+  assert.match(r.failed.why, /restarted or closed while this restart waited/);
+  assert.equal(w.hk.filter((s) => s === 'do menu').length, 1);
+  assert.equal(w.procs[0].pid, 200);
 });
 
 test('restart: a quit confirmation with a Quit button is answered through hackamore', { skip }, async () => {
@@ -782,10 +765,11 @@ test('installKeeper writes the launch agent for the resume watcher and loads it'
   assert.match(text, new RegExp(`<string>${KEEPER_LABEL}</string>`));
   assert.match(text, /<string>\/n\/node<\/string>\s*<string>\/h\/bin\/housesitter\.mjs<\/string>\s*<string>restart-copilot<\/string>\s*<string>--resume-only<\/string>\s*<string>--watch<\/string>\s*<string>--open-at-login<\/string>/);
   assert.match(text, /<key>RunAtLoad<\/key><true\/>[\s\S]*<key>KeepAlive<\/key><true\/>/);
-  assert.deepEqual(calls.map((c) => c[0]), ['bootout', 'bootstrap']);
+  assert.deepEqual(calls.map((c) => c[0]), ['print-disabled', 'bootout', 'bootstrap']);
+  assert.match(text, /<string>Interactive<\/string>/);
   const order = [];
   await installKeeper({ node: '/n', bin: '/b', home, uid: 1, before: async () => order.push('before'), launchctl: async (a) => { order.push(a[0]); return { code: 0, stderr: '' }; } });
-  assert.deepEqual(order, ['before', 'bootout', 'bootstrap'], 'the app that is already up is marked before the agent can see it');
+  assert.deepEqual(order, ['print-disabled', 'before', 'bootout', 'bootstrap'], 'the app that is already up is marked before the agent can see it');
   assert.equal((await installKeeper({ node: '/n/node', bin: '/b', home, dry: true })).dry_run, true);
   fs.rmSync(home, { recursive: true, force: true });
 });

@@ -19,7 +19,7 @@ class Hermetic(unittest.TestCase):
         f = os.path.join(real, "hermetic-guard.json")
         before = len(hermetic.REAL_WRITES)
         with self.assertRaises(PermissionError):
-            os.makedirs(real, exist_ok=True)
+            os.mkdir(real)  # not makedirs(exist_ok=True): that swallows the refusal where the folder already exists
         with self.assertRaises(PermissionError):
             open(f, "w")
         try:

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { classifyGap, jobErrors, crashSummary, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
 import { realHeartbeatDeps } from '../src/heartbeat.mjs';
 import { readIncidents, readRecovery, renderRecovery } from '../src/recovery.mjs';
-import { readState, renderState, restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
+import { findMain, readState, renderState, restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
@@ -131,7 +131,8 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
       return { code: 0, json: { state: {} } };
     },
     kill: (pid, sig) => { w.kills.push([pid, sig]); if (sig === 'SIGKILL' || !stubborn) w.procs = w.procs.filter((p) => p.pid !== pid); return true; },
-    open: async () => { w.opens++; w.startedAt = Date.now(); w.window = 'ok'; w.stalled = false; app.setHung(false); w.procs = [{ pid: 200, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }]; return { code: 0, stderr: '' }; },
+    // Like macOS, opening an app that is already running starts no second one.
+    open: async () => { if (findMain(w.procs, BUNDLE)) return { code: 0, stderr: '' }; w.opens++; w.startedAt = Date.now(); w.window = 'ok'; w.stalled = false; app.setHung(false); w.procs = [{ pid: 200, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }]; return { code: 0, stderr: '' }; },
     related: async () => [],
     capture: async (dir) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'sample-main.txt'), SAMPLE); return ['sample-main.txt']; },
     summarizeSample: (dir) => heaviestPath(fs.readFileSync(path.join(dir, 'sample-main.txt'), 'utf8')),
@@ -510,12 +511,12 @@ test('a stopped runner that never got the app to exit leaves no intent for a lat
   assert.equal((await w.beat(310000)).action, 'crash');
 });
 
-test('a concurrent heartbeat cannot start a second recovery if a real crash interrupts a plan', { skip }, async (t) => {
+test('two heartbeats that see the same crash resume the sessions once', { skip }, async (t) => {
   const w = await interrupted(t);
   w.crashes.push({ at: Date.now(), file: 'fake.ips', summary: { signal: 'SIGABRT', frames: [] } });
   await Promise.all([w.beat(0), w.beat(0)]);
-  assert.equal(w.opens, 1);
-  assert.deepEqual(readIncidents(w.deps.state).map((i) => i.kind), ['crash']);
+  const sent = w.app.received.filter((m) => /restarted at/.test(m.prompt)).map((m) => m.id);
+  assert.equal(new Set(sent).size, sent.length, 'no session is messaged twice');
 });
 
 test('a stale plan, another generation or a real crash report cannot turn a crash into a planned restart', { skip }, async (t) => {

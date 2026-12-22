@@ -73,7 +73,7 @@ test('what the app needs: older than the floor, Desk below its floor, or a plugi
   assert.equal(appNeed({ app: '1.4.2', plug: { loaded: [{ name: 'desk', version: '3.2.163' }], updates: [] }, target: '1.4.2', minDesk: '3.2.154' }).need, false);
   assert.match(appNeed({ app: '1.1.35', plug: { loaded: [{ name: 'desk', version: '3.2.163' }], updates: [] }, target: '1.4.2', minDesk: '3.2.154' }).why[0], /older than 1\.4\.2/);
   assert.match(appNeed({ app: '1.4.2', plug: { loaded: [{ name: 'desk', version: '3.2.110' }], updates: [] }, target: '1.4.2', minDesk: '3.2.154' }).why[0], /Desk 3\.2\.110/);
-  assert.match(appNeed({ app: '1.4.2', plug: { loaded: [{ name: 'desk', version: '3.2.163' }], updates: [{ name: 'ms-desk', from: '1', to: '2' }] }, target: '1.4.2', minDesk: '3.2.154' }).why[0], /ms-desk 1 → 2/);
+  assert.equal(appNeed({ app: '1.4.2', plug: { loaded: [{ name: 'desk', version: '3.2.163' }], updates: [{ name: 'ms-desk', from: '1', to: '2' }] }, target: '1.4.2', minDesk: '3.2.154' }).need, false, 'a plugin waiting in the cache never restarts the app');
 });
 
 test('offline: nothing is touched, and the plan names every step it would run on arrival', async () => {
@@ -427,14 +427,4 @@ test('a Hub flap on the same boot keeps the arrival\'s restart count', async () 
   await r.tick();
   assert.notEqual(r.state.epoch.id, first, 'the flap started a new arrival');
   assert.equal(r.state.epoch.restarts, 1, 'same boot: it keeps the first arrival\'s count');
-});
-
-test('a plugin waiting in the cache alone waits out the six-hour cooldown after any restart', async () => {
-  const r = rig({ app: '1.4.2', desk: '3.2.163', plugUpdates: [{ name: 'desk', from: '3.2.557', to: '3.2.558' }], runs: ['2026-11-16T14:00:00.000Z'] });
-  await r.tick();
-  assert.deepEqual(r.L.restarts, []);
-  assert.match(r.state.epoch.steps.app.detail, /6 hours between such restarts/);
-  r.advance(4 * 3600000);
-  await r.tick();
-  assert.equal(r.L.restarts.length, 1);
 });

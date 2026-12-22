@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appGeneration, appReady, appRestores, claimRestart, findMain, isDone, pendingRestart, restart, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
+import { appGeneration, appReady, appRestores, findMain, isDone, pendingRestart, restart, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
 import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
 import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, writeJson } from './recovery.mjs';
@@ -479,13 +479,8 @@ export async function settleStall({ st, deps, now = deps.now(), t = HB, out = ()
 // the agent.
 export async function recover(args) {
   const { deps, app, g } = args;
-  const release = claimRestart(deps);
-  const hold = { action: 'hold', code: 'restart-running', retry: true };
-  if (!release) return hold;
-  try {
-    if (deps.runInProgress?.() || (await appGeneration({ app }, deps)).key !== g.key) return hold;
-    return await recoverOnce(args);
-  } finally { release(); }
+  if (deps.runInProgress?.() || (await appGeneration({ app }, deps)).key !== g.key) return { action: 'hold', code: 'restart-running', retry: true };
+  return recoverOnce(args);
 }
 
 async function recoverOnce({ kind, crash = null, g, app, opts, deps, t, out }) {
@@ -531,11 +526,14 @@ async function recoverOnce({ kind, crash = null, g, app, opts, deps, t, out }) {
   if (!ready) return fail('relaunch', `${app} is running but its socket did not answer within ${Math.round(t.up / 1000)} s; the sessions that were working were not resumed`);
   step('socket answering');
 
+  // One app process is resumed once, by whoever marks it first.
+  const key = `${main2.pid}:${startedAt}`;
+  if (deps.generation?.get() === key) return { ...report, ok: true, retry: true, action: 'hold', code: 'already-resumed' };
+  deps.generation?.set(key, 'recovery');
   const res = await resumeAfter({ before, opts: { ...opts, why: label(kind), also: [...(opts.also || []), ...(appRestores(deps) ? [] : deps.owed?.get() || [])] }, startedAt, restartedAt: deps.now(), t: { ...T, ...(opts.t || {}) }, includeHeld: true }, deps, (m) => out(m));
   report.resume = res;
   report.ok = res.every((r) => isDone(r.outcome));
   step(!res.length && appRestores(deps) ? 'the app reopens its own sessions' : report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
-  deps.generation?.set(`${main2.pid}:${startedAt}`, 'recovery');
   if (report.ok) deps.owed?.clear();
   else deps.owed?.set(res.filter((r) => !isDone(r.outcome)).map((r) => r.id), `unfinished recovery of ${label(kind)}`);
   deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: report.ok ? 'done' : 'failed', step: 'finished', ...(report.ok ? {} : { not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) }) });

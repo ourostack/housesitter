@@ -33,7 +33,7 @@ import { Refusal } from './hands.mjs';
 import { loadConfig } from './config.mjs';
 import { which } from './peer-watch.mjs';
 import { recordRestart } from './restart-guards.mjs';
-import { readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
+import { installAgent, readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
 
 // The app's sessions (the socket, the database, the histories) and the resume (its messages, its checks, its record) are Shepherd's; these are re-exported for the callers here.
 export { MAX_HISTORY_BYTES, appReady, lastReply, pickTargets, resumeText, sendTo, snapshot, tookTurnSince } from '@ouro.bot/shepherd';
@@ -316,7 +316,9 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
 // Hackamore's others-see actions need --why. A restart someone asked for forwards their words; a scheduled one names its job.
 export const hackamoreWhy = (why) => String(why || '').trim() || "Housesitter's scheduled restart-copilot job, which Ari installed on this Mac to restart the app after plugin or macOS updates";
 
-async function hackamoreQuit(deps, app, { personWaitMs, log, why, run }) {
+// `same` says whether the app is still the process this restart decided about: the wait for a person can last minutes, and
+// someone may have restarted it meanwhile.
+async function hackamoreQuit(deps, app, { personWaitMs, log, why, run, same }) {
   const ls = await deps.hk(['ls', app]);
   if (ls.code !== 0 || !ls.json) return { ok: false, why: `hackamore ls ${app} failed: ${ls.text || `exit ${ls.code}`}` };
   const item = quitItem(ls.json);
@@ -324,6 +326,7 @@ async function hackamoreQuit(deps, app, { personWaitMs, log, why, run }) {
   const input = JSON.stringify({ item, app });
   for (const end = deps.now() + personWaitMs; ;) {
     if (run.stopped) return { ok: false, why: 'restart cancelled' };
+    if (!await same()) return { ok: false, why: 'the app was restarted or closed while this restart waited; nothing was quit' };
     const r = await deps.hk(['do', 'menu', input, '--why', hackamoreWhy(why)]);
     if (r.code === 0) return { ok: true, method: 'menu', item };
     const code = r.json?.code || null;
@@ -412,35 +415,6 @@ export async function plan(opts, deps) {
   };
 }
 
-// Status is a progress report, not a lock: two launchd jobs can read it before either has written a step.
-export function claimRestart(deps, name = 'restart') {
-  if (!deps.restartDir) return () => {};
-  const lock = path.join(deps.restartDir, `${name}.lock`);
-  const pid = String(deps.selfPid ?? process.pid);
-  const candidate = `${lock}.${pid}`;
-  // A rename cannot replace a nonempty directory. A stale reaper can only unlink the PID it saw.
-  const drop = (dir, owner) => {
-    try { fs.unlinkSync(path.join(dir, owner)); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    try { fs.rmdirSync(dir); } catch (e) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e; }
-  };
-  fs.mkdirSync(candidate, { recursive: true });
-  fs.writeFileSync(path.join(candidate, pid), '');
-  for (;;) {
-    try {
-      fs.renameSync(candidate, lock);
-      return () => drop(lock, pid);
-    } catch (e) {
-      if (!['EEXIST', 'ENOTEMPTY'].includes(e.code)) throw e;
-    }
-    try {
-      const [owner] = fs.readdirSync(lock);
-      if (!owner) continue;
-      if (owner === pid || !/^\d+$/.test(owner) || deps.alive(Number(owner))) { drop(candidate, pid); return null; }
-      drop(lock, owner);
-    } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  }
-}
-
 // Only an accepted quit can be handed over. A refusal, a completed run and a pre-quit stop carry no intent.
 export function pendingRestart(deps, app) {
   const s = deps.restartState?.(), p = s?.intent;
@@ -455,19 +429,15 @@ export function pendingRestart(deps, app) {
 // watch reads: a job that dies mid-way leaves "running" with an old time, and that is how someone learns of it.
 // `run` is filled in as the job goes (who it asked, whether it has sent the quit) so that a job stopped from outside can say
 // what it left behind and tell the sessions it asked to carry on.
+// Two of these at once do no harm: each quits only the exact app process it saw when it started (restartSteps), so the one
+// that comes second finds another process, or none, and quits nothing.
 export async function restart(opts, deps, log = () => {}, run = {}) {
-  const release = claimRestart(deps);
-  if (!release) {
-    if (opts.takeover) return { retry: true };
-    throw new Refusal('action-unavailable', 'a restart or resume is already running; read it with housesitter restart-copilot --status');
-  }
+  if (opts.takeover && pendingRestart(deps, opts.app)?.started !== opts.takeover.started) return { retry: true };
   try {
-    if (opts.takeover && pendingRestart(deps, opts.app)?.started !== opts.takeover.started) return { retry: true };
     return await runRestart(opts, deps, log, run);
   } finally {
     // The CLI exits when restart returns, even if signal handling is still notifying sessions.
     if (run.stopping) await run.stopping;
-    release();
   }
 }
 
@@ -610,8 +580,8 @@ async function restartSteps(opts, deps, log) {
     try { writeJson(path.join(deps.restartDir, 'restart-quit-state.json'), { ...await deps.restartSnapshot(), started: opts.run.started }); } catch { /* reported at verification */ }
   }
   const psAtQuit = await deps.ps();
-  if (!mainBefore.pid || mainBefore.pid === deps.selfPid || !psAtQuit.some((x) => x.pid === mainBefore.pid && x.command === mainBefore.command) ||
-      (oldStart && oldStart !== await deps.startedAt(mainBefore.pid))) return fail('quit', 'the app changed while sessions settled; nothing was quit');
+  const same = async (ps) => ps.some((x) => x.pid === mainBefore.pid && x.command === mainBefore.command) && !(oldStart && oldStart !== await deps.startedAt(mainBefore.pid));
+  if (!mainBefore.pid || mainBefore.pid === deps.selfPid || !await same(psAtQuit)) return fail('quit', 'the app changed while sessions settled; nothing was quit');
   const familyPids = family(psAtQuit, mainBefore.pid, dir, deps.selfPid);
   const cmdAt = new Map(psAtQuit.map((x) => [x.pid, x.command]));
   if (opts.run.stopped) return fail('stopped', 'restart cancelled');
@@ -619,7 +589,7 @@ async function restartSteps(opts, deps, log) {
     let q;
     if (p.quit.method === 'sigterm') {
       q = deps.kill(mainBefore.pid, 'SIGTERM') === false ? { ok: false, why: 'could not send SIGTERM to the app' } : { ok: true, method: 'sigterm', pid: mainBefore.pid, ...(p.quit.fallback ? { fallback: p.quit.fallback } : {}) };
-    } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why, run: opts.run });
+    } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why, run: opts.run, same: async () => same(await deps.ps()) });
     if (!q.ok) return q;
     opts.run.quitting = true;
     if (oldStart && !opts.stand_in && !opts.while_down) {
@@ -829,21 +799,18 @@ export function render(r) {
 // Start the real restart as a launchd job that owns it, so it survives the app (and the session that asked) quitting.
 export async function detach({ node, bin, args, env, home = os.homedir(), launchctl = (a) => run(process.env.HOUSESITTER_LAUNCHCTL || '/bin/launchctl', a), uid = process.getuid() }) {
   const d = stateDir(home);
-  const release = claimRestart({ restartDir: d, alive: pidAlive }, 'detach');
   const busy = { ok: false, error: 'a restart is already running; read it with housesitter restart-copilot --status' };
-  if (!release) return busy;
-  try {
-    const label = `gui/${uid}/${LABEL}`;
-    const job = await launchctl(['print', label]);
-    // bootout sends SIGTERM. Only replace a job launchd confirms has exited.
-    if (runInProgress(d) || (job.code === 0 && !/^\s*state = not running\s*$/m.test(job.stdout))) return busy;
-    if (job.code === 0) await launchctl(['bootout', label]);
-    const log = path.join(d, `run-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
-    const file = path.join(d, 'job.plist');
-    fs.writeFileSync(file, plist({ node, bin, args, env, log }));
-    const r = await launchctl(['bootstrap', `gui/${uid}`, file]);
-    return { ok: r.code === 0, log, plist: file, error: r.stderr.trim() };
-  } finally { release(); }
+  fs.mkdirSync(d, { recursive: true });
+  const label = `gui/${uid}/${LABEL}`;
+  const job = await launchctl(['print', label]);
+  // bootout sends SIGTERM. Only replace a job launchd confirms has exited.
+  if (runInProgress(d) || (job.code === 0 && !/^\s*state = not running\s*$/m.test(job.stdout))) return busy;
+  if (job.code === 0) await launchctl(['bootout', label]);
+  const log = path.join(d, `run-${new Date().toISOString().replace(/[:.]/g, '-')}.log`);
+  const file = path.join(d, 'job.plist');
+  fs.writeFileSync(file, plist({ node, bin, args, env, log }));
+  const r = await launchctl(['bootstrap', `gui/${uid}`, file]);
+  return { ok: r.code === 0, log, plist: file, error: r.stderr.trim() };
 }
 
 // ---------- resume only (a crash, an update, a login, a reboot) ----------
@@ -866,13 +833,6 @@ const restartRunning = (deps, now) => { const s = deps.restartState?.(); return 
 // Resume what the app's last stop left unfinished: every session whose own history says it was working, that nothing
 // has continued since this app process started. Restarts nothing. Idempotent per app process.
 export async function resumeOnly(opts, deps, log = () => {}) {
-  if (opts.dry_run) return resumeCurrent(opts, deps, log);
-  const release = claimRestart(deps);
-  if (!release) return { ok: true, skipped: 'a restart is running', resume: [], retry: true };
-  try { return await resumeCurrent(opts, deps, log); } finally { release(); }
-}
-
-async function resumeCurrent(opts, deps, log) {
   const t = { ...T, ...Object.fromEntries(Object.entries(opts.t || {})) };
   const g = await appGeneration(opts, deps);
   if (!g.main) { log(`${opts.app || DEFAULT_APP} is not running: nothing to resume`); return { ok: true, skipped: 'app not running', resume: [] }; }
@@ -922,17 +882,10 @@ async function resumeCurrent(opts, deps, log) {
 export async function watch(opts, deps, log = () => {}, { every = 5000, stop = () => false } = {}) {
   let last = null;
   // The first pass after a login opens a closed app, so its sessions come back after a reboot (once per login: an app the person quit later stays quit).
-  while (opts.open_at_login && !stop()) {
-    const release = claimRestart(deps);
-    if (!release) { await deps.sleep(every); continue; }
-    const app = opts.app || DEFAULT_APP;
-    try {
-      if (deps.loginClaim?.() && !restartRunning(deps, deps.now()) && !pendingRestart(deps, app) && !(await appGeneration(opts, deps)).main) {
-        const o = await deps.open(app, { background: true });
-        log(o.code === 0 ? `${app} was closed at login: opened it in the background` : `${app} was closed at login and would not open: ${o.stderr.trim().slice(0, 200)}`);
-      }
-    } finally { release(); }
-    break;
+  const app = opts.app || DEFAULT_APP;
+  if (opts.open_at_login && !stop() && deps.loginClaim?.() && !restartRunning(deps, deps.now()) && !pendingRestart(deps, app) && !(await appGeneration(opts, deps)).main) {
+    const o = await deps.open(app, { background: true });
+    log(o.code === 0 ? `${app} was closed at login: opened it in the background` : `${app} was closed at login and would not open: ${o.stderr.trim().slice(0, 200)}`);
   }
   while (!stop()) {
     try {
@@ -1005,46 +958,6 @@ const renderResumer = (r) => `resume watcher: its last look, at ${r.at}, was at 
 
 export const KEEPER_LABEL = 'bot.ouro.housesitter.copilot-resume';
 
-export function keeperPlist({ node, bin, env = {}, log }) {
-  const x = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  const envs = Object.entries(env).map(([k, v]) => `    <key>${x(k)}</key><string>${x(v)}</string>`).join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${KEEPER_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-${[node, bin, 'restart-copilot', '--resume-only', '--watch', '--open-at-login'].map((a) => `    <string>${x(a)}</string>`).join('\n')}
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>10</integer>
-  <key>ProcessType</key><string>Interactive</string>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-${envs}
-  </dict>
-  <key>StandardOutPath</key><string>${x(log)}</string>
-  <key>StandardErrorPath</key><string>${x(log)}</string>
-</dict>
-</plist>
-`;
-}
-
 // Write (and, unless dry, load) the agent that runs `restart-copilot --resume-only --watch --open-at-login` at login and keeps it running.
 // `before` runs once the agent is written and before it loads: installing it must not resume the app that is already up.
-export async function installKeeper({ node, bin, env, home = os.homedir(), dry = false, before = async () => {}, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid() }) {
-  const file = path.join(home, 'Library', 'LaunchAgents', `${KEEPER_LABEL}.plist`);
-  const log = path.join(home, 'Library', 'Logs', 'housesitter-copilot-resume.log');
-  const text = keeperPlist({ node, bin, env, log });
-  if (dry) return { ok: true, dry_run: true, plist: file, log, text };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.mkdirSync(path.dirname(log), { recursive: true });
-  fs.writeFileSync(file, text);
-  await before();
-  await launchctl(['bootout', `gui/${uid}/${KEEPER_LABEL}`]);
-  const r = await launchctl(['bootstrap', `gui/${uid}`, file]);
-  return { ok: r.code === 0, plist: file, log, error: r.stderr.trim() };
-}
+export const installKeeper = ({ node, bin, ...rest }) => installAgent({ label: KEEPER_LABEL, program: [node, bin, 'restart-copilot', '--resume-only', '--watch', '--open-at-login'], keepAlive: true, interactive: true, logName: 'housesitter-copilot-resume.log', ...rest });

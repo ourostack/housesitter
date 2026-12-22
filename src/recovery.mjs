@@ -87,7 +87,7 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
 
 const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
-export function agentPlist({ label, program, env = {}, log, every = null, keepAlive = false }) {
+export function agentPlist({ label, program, env = {}, log, every = null, keepAlive = false, interactive = false }) {
   const envs = Object.entries(env).map(([k, v]) => `    <key>${esc(k)}</key><string>${esc(v)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -99,7 +99,7 @@ export function agentPlist({ label, program, env = {}, log, every = null, keepAl
 ${program.map((a) => `    <string>${esc(a)}</string>`).join('\n')}
   </array>
   <key>RunAtLoad</key><true/>
-${every ? `  <key>StartInterval</key><integer>${every}</integer>\n` : ''}${keepAlive ? '  <key>KeepAlive</key><true/>\n  <key>ThrottleInterval</key><integer>10</integer>\n' : ''}  <key>LimitLoadToSessionType</key><string>Aqua</string>
+${every ? `  <key>StartInterval</key><integer>${every}</integer>\n` : ''}${keepAlive ? '  <key>KeepAlive</key><true/>\n  <key>ThrottleInterval</key><integer>10</integer>\n' : ''}${interactive ? '  <key>ProcessType</key><string>Interactive</string>\n' : ''}  <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>EnvironmentVariables</key>
   <dict>
 ${envs}
@@ -113,17 +113,25 @@ ${envs}
 
 export const agentPath = (label, home = os.homedir()) => path.join(home, 'Library', 'LaunchAgents', `${label}.plist`);
 
-// Write (and, unless dry, load) one agent. Loading replaces a running copy of the same label.
-export async function installAgent({ label, program, env, every, keepAlive, logName, home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), held = loadConfig().launchd_disabled }) {
-  // A label in the config's launchd_disabled list is held off: installing must not load it again.
-  if (Array.isArray(held) && held.includes(label)) return { ok: true, held: true, label, plist: agentPath(label, home), skipped: `${label} is in launchd_disabled` };
+// Is a job switched off on purpose? In the config's launchd_disabled list, or with launchctl.
+export async function jobOff(label, { launchctl, uid, held = loadConfig().launchd_disabled }) {
+  if (Array.isArray(held) && held.includes(label)) return 'config';
+  return String((await launchctl(['print-disabled', `gui/${uid}`])).stdout || '').includes(`"${label}" => disabled`) ? 'launchctl' : null;
+}
+
+// Write (and, unless dry, load) one agent. Loading replaces a running copy of the same label. Every installer comes through here,
+// so none loads a job that is off on purpose. `before` runs once the agent is written and before it loads.
+export async function installAgent({ label, program, env, every, keepAlive, interactive, logName, before = async () => {}, home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), held }) {
+  const off = await jobOff(label, { launchctl, uid, held });
+  if (off) return { ok: true, held: true, label, plist: agentPath(label, home), skipped: `${label} is off on purpose (${off === 'config' ? 'launchd_disabled' : 'launchctl disable'})` };
   const file = agentPath(label, home);
   const log = path.join(home, 'Library', 'Logs', logName);
-  const text = agentPlist({ label, program, env, log, every, keepAlive });
+  const text = agentPlist({ label, program, env, log, every, keepAlive, interactive });
   if (dry) return { ok: true, dry_run: true, label, plist: file, log, text };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.mkdirSync(path.dirname(log), { recursive: true });
   fs.writeFileSync(file, text);
+  await before();
   await launchctl(['bootout', `gui/${uid}/${label}`]);
   const r = await launchctl(['bootstrap', `gui/${uid}`, file]);
   return { ok: r.code === 0, label, plist: file, log, error: r.stderr.trim() };
@@ -215,11 +223,11 @@ export function renderRecovery(r, { alive = null } = {}) {
 }
 
 // One honest status line per recovery agent after an install/uninstall pass.
-// A label in launchd_disabled is skipped by installAgent (it returns { held: true }),
+// A job that is off on purpose is skipped by installAgent (it returns { held: true }),
 // so the line must say it was held off, not claim it was installed and loaded.
 export function recoveryLine(r, { uninstall = false } = {}) {
   if (uninstall) return `removed ${r.plist}`;
-  if (r.held) return `held off: ${r.label} is in launchd_disabled, so it was not written or loaded`;
+  if (r.held) return `held off: ${r.skipped}, so it was not written or loaded`;
   if (r.dry_run) return `would write ${r.plist} and load it`;
   if (r.ok) return `installed ${r.plist} and loaded it (${r.label})`;
   return `✗ ${r.label}: launchctl would not load it: ${r.error}`;
