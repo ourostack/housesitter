@@ -12,8 +12,8 @@
       ]
     },
     {
-      "id": "cli:doctor", "group": "mac-screen", "effect": "read",
-      "when": "When setting up or debugging: the whole picture in one screen, including whether this computer can administer the KVM.",
+      "id": "cli:doctor", "group": "mac-screen", "effect": "write",
+      "when": "When setting up or debugging: the whole picture in one screen, including who can administer the KVM. On a Mac that lacks the KVM's keys it puts back the missing ones from the agent vault, and replaces nothing.",
       "errors": [
         { "code": "input-invalid", "means": "The config has no Mac by the name doctor was given; the message lists the known ones.", "fix": "Name one of the configured Macs, or run doctor with no name for this computer's own setup." }
       ]
@@ -281,6 +281,14 @@
       "errors": [
         { "code": "input-invalid", "means": "The Mac or host is missing, the config has no Mac by that name, or the host is not a name ssh can use.", "fix": "Run housesitter controller add <mac> <host>, naming the Mac as in the config and the host as ssh reaches it." },
         { "code": "action-failed", "means": "A step did not finish: this Mac cannot administer the KVM, the host could not be reached over SSH or has no housesitter, or the check from the host failed; the results say which and why.", "fix": "Fix what that step names, then run it again; finished steps change nothing the second time." }
+      ]
+    },
+    {
+      "id": "cli:controller backup", "group": "sitter-control", "effect": "write",
+      "when": "After a KVM's keys change on this Mac, or when doctor shows the vault has none: stores them in this Mac's agent vault, so any Mac that opens it can get in.",
+      "errors": [
+        { "code": "input-invalid", "means": "The Mac is missing, or the config has no Mac by that name.", "fix": "Run housesitter controller backup <mac>, naming the Mac as in the config." },
+        { "code": "action-failed", "means": "This Mac's key or password does not get into the KVM, its host key is not pinned, or the vault did not take the copy; the message says which.", "fix": "Fix what the message names, then run it again." }
       ]
     },
     {
