@@ -161,7 +161,7 @@ export async function findKeys(name, vault) {
 export const watchOnly = (entry, here) => Boolean(entry.kvm?.ssh_key) && !(entry.controllers || []).some((c) => String(c).toLowerCase() === here.toLowerCase());
 export async function restore({ name, cfg, save, store, vault, home = os.homedir(), here = hereName() }) {
   const entry = cfg.macs?.[name] || {};
-  const missing = !fs.existsSync(sshKeyPath(name, home)) || !readText(knownHostsPath(name, home))?.trim() || !kvmHost(entry) || !store.has(passwordRef(name, entry));
+  const missing = !fs.existsSync(sshKeyPath(name, home)) || !readText(knownHostsPath(name, home))?.trim() || !kvmHost(entry) || store.look(passwordRef(name, entry)) === false;
   if (!missing) return { restored: [], why: null };
   if (watchOnly(entry, here) && !fs.existsSync(sshKeyPath(name, home))) return { restored: [], why: null };
   const found = await findKeys(name, vault);
@@ -178,9 +178,9 @@ export async function restore({ name, cfg, save, store, vault, home = os.homedir
   const r = receive({ name, entry: kept, knownHosts: pub.known_hosts, controllers: [...(kept.controllers || []), here], cfg, save, home, here, keygen: (file) => put(file, sec.root_key, pub.root_pub) });
   const ref = passwordRef(name, { kvm: { admin_password: entry.kvm?.admin_password || (isRef(kept.kvm?.admin_password) ? kept.kvm.admin_password : null) } });
   // Over SSH macOS can refuse a Keychain write. The keys are back by then and get in by themselves, so say both.
-  let password = !store.has(ref);
+  let password = store.look(ref) === false;
   let refused = null;
-  if (password) try { store.set(ref, sec.admin_password); save((m) => { m.kvm = m.kvm || {}; m.kvm.admin_password ||= ref; }); } catch (e) { password = false; refused = `the admin password could not go into this Mac's Keychain (${e.message}); run it again in a session at the Mac`; }
+  if (password) try { store.set(ref, sec.admin_password); save((m) => { m.kvm = m.kvm || {}; m.kvm.admin_password ||= ref; }); } catch (e) { password = false; refused = `the admin password needs the desktop session: this one could not write to the Keychain (${e.message}). The keys are restored`; }
   const watch = Boolean(sec.watch_key) && !fs.existsSync(watchKeyPath(name, home));
   if (watch) put(watchKeyPath(name, home), sec.watch_key, pub.watch_pub);
   return { from, item: itemName(name), why: refused, restored: [r.key === 'made' && 'root key', r.known_hosts && 'pinned host key', password && 'admin password', r.filled.length && 'config entry', watch && 'watch key'].filter(Boolean) };

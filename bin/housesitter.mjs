@@ -665,7 +665,7 @@ async function main() {
       const r = await KvmVault.restore({ name, cfg: loadConfig(), save: (fn) => updateMac(name, fn), store: secretStore(), vault: vaultOf });
       restored = r;
       if (r.restored.length) console.error(`restored from ${r.from}: ${r.restored.join(', ')}`);
-      if (r.why) console.error(`this Mac still lacks some of what reaches ${name}'s KVM (${r.why}). On a Mac that has it: housesitter controller add ${name} <this Mac>`);
+      if (r.why) console.error(r.restored.length ? r.why : `this Mac still lacks some of what reaches ${name}'s KVM (${r.why}). On a Mac that has it: housesitter controller add ${name} <this Mac>`);
     } catch (e) { console.error(`could not restore ${name}'s KVM keys from the vault: ${e.message}`); }
   }
   const mac = macConfig(name);
@@ -676,7 +676,7 @@ async function main() {
     const [kvm, sit] = await Promise.all([kvmLook(mac).catch((e) => ({ error: e.message })), sitterClient(mac).status().catch((e) => ({ errors: [e.message] }))]);
     // Both also say who can get into the KVM right now, each way tried (src/kvm-access.mjs).
     const shell = fs.existsSync(sshKeyPath(name)) ? await sshRunner(name, kvmHost(mac), { check: true })('true') : { status: 255, stderr: 'no root key here' };
-    const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().has(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name) });
+    const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name) });
     const access = await Access.kvmAccess({ name, mac, mine: Access.here({ facts: admin, shell, kvmError: kvm.error }), local: Boolean(opt.local), vaultOf });
     if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
     if (opt.plain) {

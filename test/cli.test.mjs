@@ -107,6 +107,8 @@ test('config: secret references, never values', () => {
   const f = path.join(scratch, 'pw');
   fs.writeFileSync(f, 'from-a-file\n');
   const s = secretStore({ env: { PW: 'from-env' } });
+  assert.deepEqual([0, 44, 36].map((status) => secretStore({ run: () => ({ status, stdout: 'x\n' }) }).look('keychain:a/b')), [true, false, null]);
+  assert.deepEqual([s.look('env:PW'), s.look('env:NOPE')], [true, false]);
   assert.equal(s.get('env:PW'), 'from-env');
   assert.equal(s.get(`file:${f}`), 'from-a-file');
   assert.equal(s.get('env:NOPE'), null);

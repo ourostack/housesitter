@@ -15,7 +15,7 @@ const ENTRY = { kvm: { endpoints: [{ label: 'LAN', url: 'https://10.0.0.2' }], t
 const FILES = { root: 'ROOT PRIVATE\n', rootPub: 'ecdsa-sha2-nistp256 AAAAroot\n', watch: 'WATCH PRIVATE\n', watchPub: 'ecdsa-sha2-nistp256 AAAAwatch\n', hosts: '10.0.0.2 ecdsa-sha2-nistp256 AAAApinned\n' };
 
 const mode = (f) => fs.statSync(f).mode & 0o777;
-const keychain = (items = {}) => ({ items, get: (r) => items[r] ?? null, has: (r) => items[r] != null, set: (r, v) => { items[r] = v; } });
+const keychain = (items = {}) => ({ items, get: (r) => items[r] ?? null, has: (r) => items[r] != null, look: (r) => items[r] != null, set: (r, v) => { items[r] = v; } });
 const fakeVault = (vaults) => ({ vaults, agents: () => Object.keys(vaults), shared: () => null, read: (a, i) => vaults[a][i] ?? null, write: (a, i, v) => { vaults[a][i] = v; return v; } });
 function mac({ keys = true, watch = true } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-kv-'));
@@ -76,7 +76,7 @@ test('a Keychain that refuses the password still leaves the keys restored, and s
   const b = bare(home, await stored(), { store: { ...keychain(), set: () => { throw new Error('keychain: returned -25308'); } } });
   const r = await b.run();
   assert.deepEqual(r.restored, ['root key', 'pinned host key', 'config entry', 'watch key']);
-  assert.match(r.why, /admin password could not go into.*-25308/);
+  assert.match(r.why, /admin password needs the desktop session.*-25308.*The keys are restored/);
   assert.ok(!r.why.includes(PW));
 });
 
