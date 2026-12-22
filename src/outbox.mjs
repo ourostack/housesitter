@@ -19,7 +19,7 @@ export const OPS = ['status', 'look', 'screenshot', 'unlock', 'power_cycle', 'po
 
 // gh's token: for `user` (a github.com login) when gh is signed in to it, else gh's active account.
 export function ghCliToken(run = spawnSync, { user } = {}) {
-  const opts = { encoding: 'utf8', env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}` } };
+  const opts = { encoding: 'utf8', timeout: 20000, env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}` } };
   if (user) {
     const u = run('gh', ['auth', 'token', '--hostname', 'github.com', '--user', user], opts);
     if (u.status === 0 && String(u.stdout).trim()) return String(u.stdout).trim();

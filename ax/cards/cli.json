@@ -309,10 +309,10 @@
     },
     {
       "id": "cli:plug", "group": "mac-power", "effect": "write",
-      "when": "To find, adopt, read or prove the smart plug on a Mac's power cord; prove cuts power for ten seconds and needs --attended.",
+      "when": "To find, adopt, read or prove the smart plug on a Mac's power cord, or on its KVM's with --kvm; prove cuts power for ten seconds and needs --attended.",
       "errors": [
         { "code": "needs-why", "means": "plug acts where other people see it, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would do." },
-        { "code": "input-invalid", "means": "The subcommand is unknown, more than one plug answered, or prove ran without --attended.", "fix": "Use find, adopt, status or prove; pass the plug's address to adopt; add --attended only while someone is there." },
+        { "code": "input-invalid", "means": "The subcommand is unknown, more than one plug answered, or prove ran without --attended.", "fix": "Use find, adopt, status or prove (with --kvm, also watch); pass the plug's address to adopt; add --attended only while someone is there." },
         { "code": "action-unavailable", "means": "No plug answered on the network, or the Mac has none set, or it is not a Shelly.", "fix": "Add the plug in the Shelly app on this Wi-Fi, then run plug <mac> adopt." },
         { "code": "action-failed", "means": "The plug did not read back as set, or the power-cut proof did not pass; the message says which.", "fix": "Run adopt again, then prove again while attended." }
       ]

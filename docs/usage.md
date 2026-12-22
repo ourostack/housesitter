@@ -36,6 +36,10 @@ housesitter proof <mac> [--record <dir>] record what the KVM sees while you rest
                                          (desktops are never recorded unless --all-frames)
 housesitter plug <mac> find|adopt [ip]|status   the smart plug on the Mac's cord: set it up safely, read it
 housesitter plug <mac> prove --attended  one real 10 s power cut, watched until the Mac is back
+housesitter plug <mac> adopt <ip>|status|prove|watch --kvm   a plug on the KVM's own cord instead, switched by this Mac:
+                                         prove --attended cuts it once; watch --install looks every minute and cuts it only
+                                         on lasting evidence that the KVM is dead or blind (--uninstall stops it;
+                                         --agent <agent> says who is told)
 
 housesitter doctor <mac> [--private]     everything in one screen: what the KVM sees, the Mac, the budgets
                                          (--private hides the picture, for a screenshot or a screen share)

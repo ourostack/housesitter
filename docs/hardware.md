@@ -62,3 +62,14 @@ The recogniser's frame features come from real frames from our Comet and Mac min
 | ATX board | — | Not for Macs: there is no ATX header. |
 
 Without a plug the sitter still unlocks FileVault and tells you about a hang; it just can't fix one.
+
+### A plug on the KVM itself
+
+A second, separate plug can go on the KVM's own power cord, for a KVM that is too stuck to restart itself. The KVM can't switch the plug that feeds it, so a Mac does: run `housesitter plug <mac> adopt <ip> --kvm` on one that stays up when the watched Mac is down, then `prove --kvm --attended`, then `watch --kvm --install`. It needs a Shelly on Wi-Fi, and a KVM with no other power (PoE would keep it on).
+
+It cuts the power for 10 seconds, only when the KVM is:
+
+- **Unreachable for 15 minutes:** SSH and HTTPS both fail, the sitter has published nothing new, and the plug itself still answers. If the plug is silent too, the fault may be the network, so it waits. If the KVM's web page still answers, or there is no outbox to read, it takes an hour.
+- **Blind:** there is a video signal but no readable picture. After 5 minutes it restarts the KVM's video, and it cuts the power if the KVM is still blind 15 minutes later.
+
+It cuts at most twice a day; after that, or when it can't tell what is wrong for an hour, it tells the agent instead. If the plug is off, it turns it on. The Mac beside the KVM is never touched. Not yet run on real hardware.
