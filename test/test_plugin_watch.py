@@ -23,6 +23,19 @@ class WatchTest(PluginCase):
         self.now = time.time()
         self.w = watch.Watcher(clock=lambda: self.now, out=self.lines.append)
 
+    def put_message(self, gist, name, msg, age=0):
+        super().put_message(gist, name, dict(msg, at=peer.iso(self.now - age)))
+
+    def test_a_message_over_an_hour_old_is_logged_and_never_delivered_or_owed_an_answer(self):
+        self.put_message(IN, "20261109T100000Z-0000ff01.json", {"v": 1, "id": "ff01", "text": "the app restart failed"}, age=3700)
+        self.put_message(IN, "20261109T100000Z-0000ff02.json", {"v": 1, "id": "ff02", "text": "look at the screen"}, age=3500)
+        self.w.tick()
+        st = self.w.tick()
+        self.assertEqual([w["--id"] for w in self.wakes()], ["peer-ff02"])
+        stale = [json.loads(ln) for ln in self.lines if json.loads(ln).get("event") == "stale"]
+        self.assertEqual([(s["id"], s["summary"]) for s in stale], [("peer-ff01", "the app restart failed")])
+        self.assertEqual(st["agent"]["pending"], 1)
+
     def wakes(self):
         out = []
         for c in self.ouro_calls():
@@ -114,7 +127,7 @@ class WatchTest(PluginCase):
             self.put_message(IN, "20261109T100000Z-0000%s.json" % i, {"v": 1, "id": i, "at": "2026-11-09T10:00:00Z", "text": "hello %s" % i})
         for _ in range(5):
             self.w.tick()
-            self.now += 700
+            self.now += 400
         woken = lambda: [w["--id"] for w in self.wakes() if w["--source"] == "peer"]
         self.assertEqual(woken(), ["peer-ee01", "peer-ee02"])
         told = [m for r in self.gh.requests if r["method"] == "PATCH" for m in r["body"]["files"].values() if m and "can't be woken" in m["content"]]

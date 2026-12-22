@@ -4,7 +4,8 @@
 Every HOUSESITTER_WATCH_SEC (default 30) it looks at four things and wakes the agent when one of them has news, with
 `ouro msg --to <agent> <message>` (the daemon queues it and wakes an ordinary turn with all of the agent's tools;
 `ouro event submit` turns are scoped to the Sanctuary Butler's capability profiles, so they aren't used here):
-  peer    a new message from Ouroboros in the in gist (ETag: an unchanged gist costs nothing)
+  peer    a new message from Ouroboros in the in gist (ETag: an unchanged gist costs nothing); one over an hour old is
+          only logged
   sitter  the sitter's state or what the screen reads as changed, or its heartbeat (status.json, rewritten every
           interval) is older than 3 intervals, or back
   mini    the Mac's own fleet heartbeat (<mac>.json in the fleet gist) is older than 15 minutes, or back
@@ -35,6 +36,7 @@ import peer  # noqa: E402
 
 MINI_STALE_MIN = 15
 WOKEN_MAX = 500
+PEER_STALE_SEC = 3600  # an older message is logged, not delivered: by then it describes a past that has moved on
 WAKE_WAIT_MAX_SEC = 600
 # The `code:` lines of an `ouro` refusal that trying again cannot change.
 REFUSED = re.compile(r"^code: (needs-\S+|\S*invalid\S*)$", re.M)
@@ -175,6 +177,13 @@ class Watcher:
         missed = False
         for m in messages:
             if m["id"] in woken or m["id"] in read:
+                continue
+            sent = peer.parse_iso(m.get("at"))
+            if sent is not None and self.clock() - sent > PEER_STALE_SEC:
+                self.say(event="stale", source="peer", id="peer-%s" % m["id"], sent=m["at"], summary=one_line(m["text"]))
+                woken.append(m["id"])
+                if m["id"] in st["peer_requests"]:
+                    st["peer_requests"][m["id"]] = None  # never delivered, so no answer is owed
                 continue
             if self.wake("peer", "message", "peer-%s" % m["id"], "Ouroboros: %s" % m["text"],
                          {"kind": "peer-message", "message": m, "read_with": "peer_inbox", "reply_with": "peer_send with re=%s" % m["id"]}):
