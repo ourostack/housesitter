@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { actorOf, mergeReadings, readActions, readScreen, recordAction, verdict } from '../src/screen-clear.mjs';
+import { actorOf, mergeReadings, readActions, readScreen, recordAction, verdict, visionText } from '../src/screen-clear.mjs';
 import { driver } from '../src/hands.mjs';
 
 const at = (text, x, y) => ({ text, x, y, w: 0.2, h: 0.012 });
@@ -68,4 +68,28 @@ test('the actor comes from the session the harness names', () => {
 test('two readings of one line keep the longer', () => {
   const m = mergeReadings([at('MacTunnal', 0.45, 0.25), at('MacTunnelExtension wants to use your', 0.45, 0.25), at('Deny', 0.52, 0.35)]);
   assert.deepEqual(m.map((l) => l.text), ['MacTunnelExtension wants to use your', 'Deny']);
+});
+
+test('visionText: a tile sips hands back whole is retried one pixel in, then left out, never read as the tile', () => {
+  const sizes = new Map();
+  const offsets = [];
+  let osa;
+  const run = (cmd, args) => {
+    if (cmd === '/usr/bin/osascript') { osa = args; return { status: 0, stdout: '' }; }
+    if (args[0] === '-g') { const [w, h] = sizes.get(args.at(-1)) || [1280, 720]; return { status: 0, stdout: `pixelWidth: ${w}\npixelHeight: ${h}\n` }; }
+    if (args.includes('--cropOffset')) {
+      const [h, w] = [Number(args[args.indexOf('-c') + 1]), Number(args[args.indexOf('-c') + 2])];
+      const [oy, ox] = [args[args.indexOf('--cropOffset') + 1], args[args.indexOf('--cropOffset') + 2]];
+      const whole = oy === '360' && (ox === '0' || ox === '1');
+      offsets.push(`${oy},${ox}`);
+      sizes.set(args.at(-1), whole ? [1280, 720] : [w, h]);
+    }
+    return { status: 0, stdout: '' };
+  };
+  visionText('/shot.jpg', { run, platform: 'darwin' });
+  const tiles = [];
+  for (let k = 9; k + 4 < osa.length; k += 5) tiles.push(osa.slice(k + 1, k + 3).join(','));
+  assert.ok(offsets.includes('360,1'), 'retried one pixel in');
+  assert.equal(tiles.length, 8, 'the whole frame is not read as the bottom-left tile');
+  assert.ok(!tiles.includes('0,0.5'));
 });

@@ -157,10 +157,23 @@ function cutTiles(file, run) {
   if (!W || !H) return { dir: null, args: [] };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'housesitter-ocr-'));
   const args = [];
+  const sizeOf = (f) => {
+    const s = run('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', f], { encoding: 'utf8' });
+    return [Number(/pixelWidth: (\d+)/.exec(s.stdout || '')?.[1]), Number(/pixelHeight: (\d+)/.exec(s.stdout || '')?.[1])];
+  };
   TILES.forEach(([x, y, w, h], i) => {
     const out = path.join(dir, `t${i}.png`);
-    const r = run('/usr/bin/sips', ['-s', 'format', 'png', '-c', String(Math.round(h * H)), String(Math.round(w * W)), '--cropOffset', String(Math.round(y * H)), String(Math.round(x * W)), file, '--out', out], { encoding: 'utf8' });
-    if (r.status !== 0) return;
+    const tw = Math.round(w * W), th = Math.round(h * H);
+    // sips sometimes ignores --cropOffset and hands back the whole frame (seen with an x offset of 0 at the bottom
+    // edge), which would place every line of the frame inside this tile. Check the size, retry one pixel in, else skip.
+    const cut = (ox) => {
+      const r = run('/usr/bin/sips', ['-s', 'format', 'png', '-c', String(th), String(tw), '--cropOffset', String(Math.round(y * H)), String(ox), file, '--out', out], { encoding: 'utf8' });
+      if (r.status !== 0) return false;
+      const [gw, gh] = sizeOf(out);
+      return gw === tw && gh === th;
+    };
+    const ox = Math.round(x * W);
+    if (!cut(ox) && !(ox === 0 && cut(1))) return;
     const up = run('/usr/bin/sips', ['--resampleWidth', String(Math.round(w * W * 3)), out], { encoding: 'utf8' });
     if (up.status === 0) args.push(out, x, y, w, h);
   });
