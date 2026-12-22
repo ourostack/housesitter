@@ -1,4 +1,5 @@
 // The CLI, the Reins layer, the demo and the config, end to end without hardware.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

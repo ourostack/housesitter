@@ -1,3 +1,4 @@
+import './setup.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pass, parsePid, parseCompressed, parseCpuTime } from '../src/reins-restart.mjs';

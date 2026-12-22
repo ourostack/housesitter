@@ -1,4 +1,5 @@
 // The sitter (Python, on the KVM) and the library (Node, on agent hosts) must read screens and keys alike.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

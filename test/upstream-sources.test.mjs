@@ -1,5 +1,6 @@
 // Every vendored file must be byte-for-byte the file upstream-sources.lock.json pins: an edit to a vendored file, or a
 // lock that drifted from the copy, fails here.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

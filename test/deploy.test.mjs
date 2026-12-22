@@ -1,6 +1,7 @@
 // `housesitter deploy`: a release is built and checked before anything points at it, the swap is one rename, jobs that
 // ran the clone are rewritten and reloaded once, and only three releases are kept. Fakes only: a temp git remote and
 // clone, a temp home, and a fake launchctl. Nothing touches real launchd or the real ~/Library.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

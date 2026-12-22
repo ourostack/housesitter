@@ -1,5 +1,6 @@
 // housesitter laptop-arrival: a Mac that was away comes back, and each step looks before it acts, so a second run changes
 // nothing. The laptop here is a small simulation behind the route's `sh` and `gate`; the always-on Mac's own parts are fakes.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { jobUsable, realArrivalDeps, SCRIPTS, appNeed, parseRestartRuns, restartHistory, cmpVersion, describePlan, detect, loadConfig, parseGate, parseKv, pass, pickCoordinators, renderPass, reportText } from '../src/laptop-arrival.mjs';

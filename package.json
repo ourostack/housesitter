@@ -29,7 +29,7 @@
   ],
   "dependencies": {
     "@ouro.bot/hackamore": "github:ourostack/hackamore#v0.1.38",
-    "@ouro.bot/shepherd": "github:ourostack/shepherd#v0.21.15"
+    "@ouro.bot/shepherd": "github:ourostack/shepherd#v0.22.15"
   },
   "engines": {
     "node": ">=22.18"

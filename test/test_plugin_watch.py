@@ -1,4 +1,5 @@
 """The plugin's watcher (plugins/housesitter/watch.py): wakes the agent once per new thing, with a fake ouro."""
+from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import json
 import re
 import os

@@ -1,4 +1,5 @@
 // Housesitter's CLI walker (ax/walkers/cli.mts), over command tables shaped like src/cli-table.mjs.
+import "../setup.mjs";
 import assert from "node:assert/strict";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";

@@ -1,4 +1,5 @@
 // Housesitter's MCP walker (ax/walkers/mcp.mts), over Python servers shaped like plugins/housesitter/mcp/server.py.
+import "../setup.mjs";
 import assert from "node:assert/strict";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";

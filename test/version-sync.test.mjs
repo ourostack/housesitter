@@ -1,5 +1,6 @@
 // One version, three places: package.json (what `housesitter --version` prints), the plugin manifest and the MCP server.
 // On a tag build (GITHUB_REF_NAME=vX.Y.Z) the tag must be that version too, so a release can't ship an old number.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

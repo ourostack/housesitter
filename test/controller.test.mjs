@@ -1,5 +1,6 @@
 // `controller add` against a pretend second Mac and KVM: the second Mac ends up able to administer the KVM with its own
 // key, and the admin password only ever travels on stdin.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

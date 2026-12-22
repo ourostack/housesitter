@@ -1,4 +1,5 @@
 // ax/check-uses.mts: a card's uses must name doors some Housesitter walker finds.
+import "../setup.mjs";
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { test } from "node:test";

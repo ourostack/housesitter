@@ -1,5 +1,6 @@
 // housesitter steer: another computer can see and drive this Mac's sessions only while the Hub daemon is connected, tracks
 // every session and is owned by launchd. A bad state is repaired on its second sighting and told once if it does not hold.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gather, judge, parseHubStatus, parseLaunchd, pass, readable, renderFacts } from '../src/steer.mjs';

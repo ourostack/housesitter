@@ -1,4 +1,5 @@
 // Arrival day against a pretend KVM: every step, and where each secret goes.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

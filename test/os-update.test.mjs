@@ -1,6 +1,7 @@
 // housesitter restart-copilot --os-updates: macOS installs its own updates; housesitter reads what is pending and what macOS
 // will do (no admin rights), and shortly before it acts gets every session to a safe point, arms the Apple Account prompt and
 // writes the sessions owed a resume; it stands down if the Mac does not restart, and says once what to turn on if nothing will.
+import './setup.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

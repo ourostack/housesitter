@@ -1,5 +1,6 @@
 // The KVM's keys in the agent vault: a controller Mac backs them up, and a Mac with none restores them, against a pretend
 // vault, Keychain and KVM in a temporary home.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

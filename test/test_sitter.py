@@ -1,4 +1,5 @@
 """The sitter (device/sitter.py): the same scenarios as src/watchdog.mjs, plus its own I/O, with fakes."""
+from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import base64
 import hashlib
 import hmac

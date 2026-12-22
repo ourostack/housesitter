@@ -1,5 +1,6 @@
 // housesitter restart-copilot --heartbeat: freeze, crash and stall detection against a pretend Mac and a pretend app whose
 // socket takes the connection and never says hello, as the real app's did when its window froze.
+import './setup.mjs';
 import { judgeProgress, lastEvent } from '../src/progress.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -417,7 +418,6 @@ test('login cannot race the planned relaunch; a held history is not a verified t
   assert.equal(w.opens, 0);
   const size = w.deps.historySize;
   w.deps.historySize = (id) => id === A ? 600 * 1024 * 1024 : size(id);
-  w.deps.autoHandoff = () => false;
   const r = await w.beat(0);
   assert.equal(r.ok, false);
   assert.deepEqual(readIncidents(w.deps.state)[0].not_resumed, [A]);
@@ -465,7 +465,6 @@ test('partial crash recovery leaves only failed and held turns owed', { skip }, 
   const open = w.deps.open, size = w.deps.historySize;
   w.deps.open = async () => {
     w.deps.historySize = (id) => id === C ? 600 * 1024 * 1024 : size(id);
-    w.deps.autoHandoff = () => false;
     return open();
   };
   w.opts.also = [B];

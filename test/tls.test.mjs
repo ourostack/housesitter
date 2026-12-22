@@ -1,5 +1,6 @@
 // The pinned HTTPS client against a real TLS server: requests in parallel must each see the KVM's certificate.
 // On a real GL-RM1PE (2026-11-08), pooled connections reported no certificate, and parallel requests failed the pin.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

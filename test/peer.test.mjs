@@ -1,4 +1,5 @@
 // The peer link's Mac end (src/peer.mjs and `housesitter peer`), against a local stand-in for GitHub's gist API.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';

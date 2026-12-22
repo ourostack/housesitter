@@ -1,4 +1,5 @@
 // The smart plug (src/plug.mjs), want_desktop in the Reins layer, and doctor's new lines, with fakes.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

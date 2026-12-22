@@ -1,4 +1,5 @@
 // Do Housesitter's own launchd jobs run? Judged from launchd's record alone, with a fake launchctl and a temp home.
+import './setup.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

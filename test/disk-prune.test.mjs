@@ -1,5 +1,6 @@
 // housesitter restart-copilot --disk-prune: below 80% nothing happens; above it only safe classes are pruned, and a
 // worktree that a session uses, a process has open, or that changed in the last day is never removed, whatever its name.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1156,7 +1157,7 @@ test('near the floor: a landed, clean worktree idle 2 h is kept when space is pl
     for (const w of [clean, dirty, busy, unlanded]) for (const f of fsx.readdirSync(w, { withFileTypes: true })) fsx.utimesSync(pathx.join(w, f.name), twoHours, twoHours);
     for (const w of [clean, dirty, busy, unlanded]) fsx.utimesSync(w, twoHours, twoHours);
     ageGitData(main, twoHours);
-    const real = realDiskDeps({ home: root, state: pathx.join(root, 'st'), extraProtected: [main], laneRoots: [] });
+    const real = realDiskDeps({ home: root, state: pathx.join(root, 'st'), ghPath: '/usr/bin/false', extraProtected: [main], laneRoots: [] });
     const deps = {
       ...real, usage: () => ({ pct: 80, free: freeGib * GIB, size: 926 * GIB }), tell: async () => {}, readState: () => ({}), writeState: () => {},
       sessionRows: async () => null, load: async () => {}, open: (x) => x === busy, appWorktrees: () => new Set(),

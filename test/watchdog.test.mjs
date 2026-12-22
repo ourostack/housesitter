@@ -1,4 +1,5 @@
 // The rules, against the shared scenarios that device/sitter.py also runs.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,5 +1,6 @@
 // The command table and the dispatcher must name the same commands, and help, `help --json` and unknown commands come
 // from the kit: pure JSON on stdout, exit codes from the table, no voice line.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
