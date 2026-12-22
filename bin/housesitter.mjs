@@ -31,6 +31,7 @@ import * as Reins from '../src/reins-restart.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
+import * as CalendarJobs from '../src/calendar-jobs.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
@@ -323,6 +324,19 @@ async function restartCopilot() {
       for (const r of rs) say(Rec.recoveryLine(r, { uninstall: !!opt['uninstall-recovery'] }));
     }
     return rs.every((r) => r.ok) ? 0 : 1;
+  }
+  if (opt['calendar-jobs']) {
+    const decisions = await CalendarJobs.checkCalendarJobs({ stateDir: path.join(stateDir, 'calendar-jobs'), dryRun: opts.dry_run });
+    const tell = Rec.realTell({ state: stateDir });
+    for (const d of decisions) {
+      if (d.action !== 'kicked') continue;
+      const when = d.fire_at ? ` for its missed ${Rec.hhmm(Date.parse(d.fire_at))} run` : ' for an overdue interval';
+      const text = `Kickstarted ${d.label}${when}, inferred from stale run evidence; launchctl accepted the request but execution is not verified.`;
+      Rec.recordIncident(stateDir, { at: d.at, kind: 'missed-job', evidence: text });
+      await tell(text);
+    }
+    if (json) emit({ decisions }); else if (!opt.quiet || opts.dry_run) for (const d of decisions) say(`${d.label || d.file || 'calendar jobs'}: ${d.reason}`);
+    return decisions.some((d) => ['error', 'invalid', 'scan-error', 'kick-failed', 'blocked'].includes(d.action)) ? 1 : 0;
   }
   if (opt['disk-prune']) {
     // This host's own floor and rescue rule live in its config (`disk_prune`); --floor-gib wins, and a host without either keeps the defaults.

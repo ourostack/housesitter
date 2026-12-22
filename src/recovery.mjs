@@ -143,6 +143,7 @@ export const AGENTS = {
   disk: { label: 'bot.ouro.housesitter.disk-prune', args: ['restart-copilot', '--disk-prune', '--quiet'], every: 600, logName: 'housesitter-disk-prune.launchd.log' },
   fleet: { label: 'bot.ouro.housesitter.fleet-run', args: ['fleet', 'run', '--serve', '--quiet'], every: 60, logName: 'housesitter-fleet-run.launchd.log' },
   hold: { label: 'bot.ouro.housesitter.hold', args: ['hold', '--quiet'], every: 3600, logName: 'housesitter-hold.launchd.log' },
+  calendar: { label: 'bot.ouro.housesitter.calendar-jobs', args: ['restart-copilot', '--calendar-jobs', '--quiet'], every: 900, logName: 'housesitter-calendar-jobs.launchd.log' },
 };
 
 // Jobs an older version installed and this one retired (the health watch is Shepherd's; load-shed is gone): unloaded and removed, so no
@@ -175,7 +176,28 @@ export function readRecovery(dir, now = Date.now()) {
     const failed = verificationFailure(dir, i.restarted_at);
     return failed ? { ...i, ok: false, failed } : i;
   });
-  return { beat_at: b.beat_at || null, beat_age_s: b.beat_at ? Math.round((now - Date.parse(b.beat_at)) / 1000) : null, app: b.app || null, bad: b.bad || null, incidents };
+  const file = path.join(dir, 'calendar-jobs', 'decisions.jsonl');
+  let calendar = [];
+  try {
+    const fd = fs.openSync(file, 'r');
+    let text;
+    try {
+      const size = fs.fstatSync(fd).size, offset = Math.max(0, size - 131072), buf = Buffer.alloc(size - offset);
+      fs.readSync(fd, buf, 0, buf.length, offset);
+      text = buf.toString('utf8');
+      if (offset) text = text.slice(text.indexOf('\n') + 1);
+    } finally { fs.closeSync(fd); }
+    const decisions = text.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    calendar = decisions.filter((d, i) => {
+      if (d.action === 'attempting') return !decisions.slice(i + 1).some((later) =>
+        ['kicked', 'kick-failed'].includes(later.action) && later.label === d.label &&
+        later.fire_at === d.fire_at && later.evidence_at === d.evidence_at);
+      return ['report', 'kicked', 'kick-failed', 'error', 'invalid', 'scan-error', 'blocked'].includes(d.action);
+    }).slice(-5);
+  } catch (e) {
+    if (e.code !== 'ENOENT') calendar = [{ action: 'error', reason: `cannot read ${file}: ${e.message}` }];
+  }
+  return { beat_at: b.beat_at || null, beat_age_s: b.beat_at ? Math.round((now - Date.parse(b.beat_at)) / 1000) : null, app: b.app || null, bad: b.bad || null, incidents, calendar };
 }
 
 export function renderRecovery(r, { alive = null } = {}) {
@@ -188,6 +210,7 @@ export function renderRecovery(r, { alive = null } = {}) {
     const missing = i.not_resumed?.length ? `; not resumed: ${i.not_resumed.map(short).join(', ')}` : '';
     L.push(`  ${i.at} ${i.kind}${i.cause ? ` (${i.cause})` : ''}${i.ok === false ? ' FAILED' : ''}${reason}${missing}${i.evidence ? `: ${i.evidence}` : ''}`);
   }
+  for (const d of r.calendar || []) L.push(`  calendar jobs: ${d.at || 'unknown time'} ${d.label || d.file || 'check'}: ${d.reason}`);
   return L.join('\n');
 }
 
