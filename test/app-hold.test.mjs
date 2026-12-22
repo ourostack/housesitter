@@ -176,7 +176,8 @@ test('drill: a crash with sessions running and Shepherd switched off, as on the 
     CREATE TABLE workspaces(id TEXT PRIMARY KEY, session_id TEXT, host_id TEXT, archived_at TEXT, explicitly_opened INTEGER, updated_at TEXT);
     CREATE TABLE app_state(key TEXT PRIMARY KEY, value TEXT);
     INSERT INTO sessions VALUES ('lane', 'local', NULL, 1, 0)`);
-  const deps = { ...realDeps({ state: w.dir, home: w.dir, copilotHome }), ...w.deps };
+  // The pretend Mac, plus whatever the real opener has that could wait for Shepherd (made after the files above exist).
+  const deps = { ...w.deps, stageCatchUp: realDeps({ state: w.dir, home: w.dir, copilotHome }).stageCatchUp };
   const r = await openApp(deps, DEFAULT_APP, { by: 'heartbeat' });
   assert.deepEqual([r.code, w.opened.length], [0, 1], r.stderr);
   assert.equal(db.prepare('SELECT is_running AS n FROM sessions').get().n, 1, 'the session is left as it was, for the app to reopen');
