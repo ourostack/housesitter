@@ -1833,7 +1833,7 @@ test('build output is found in every worktree git lists for repositories under t
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test('build-sweep runs daily or under the disk floor, asks two hours of quiet and a fresh lsof of the checkout, and logs what it freed', async () => {
+test('build-sweep runs daily, and on every pass under the disk floor, where 30 minutes of quiet is enough; a checkout a process has open always stays', async () => {
   const { buildSweep, diskPruneSettings } = await import('../src/disk-prune.mjs');
   const t = diskPruneSettings({ floor_gib: 100 });
   const o = (n) => ({ dir: `/h/Projects/${n}/engine/target`, checkout: `/h/Projects/${n}` });
@@ -1850,18 +1850,17 @@ test('build-sweep runs daily or under the disk floor, asks two hours of quiet an
   assert.equal((await buildSweep({ if_due: true }, f.d)).action, 'not-due');
   assert.deepEqual(f.log.removed, []);
   assert.match((await buildSweep({ if_due: true }, mk({ free: 91, last: NOW - 3600000 }).d)).why, /under 92\.0 GiB/, 'with no floor set it is 20% of the volume');
-  f = mk({ free: 95, last: NOW - 3600000 });
+  f = mk({ free: 95, last: NOW - 600000 });
   let r = await buildSweep({ if_due: true, t }, f.d);
   assert.match(r.why, /under 100\.0 GiB/);
   assert.deepEqual(f.log.removed, [o('idle').dir]);
-  assert.deepEqual(new Set(f.log.quietAsked), new Set([2 * 3600000]));
+  assert.deepEqual(new Set(f.log.quietAsked), new Set([30 * 60000]));
   assert.deepEqual(f.log.rows[0].removed, [{ dir: o('idle').dir, bytes: GIB }]);
-  assert.deepEqual(f.log.rows[0].kept, { 'its checkout changed within 2 h': 1, 'a process has its checkout open': 1 });
+  assert.deepEqual(f.log.rows[0].kept, { 'its checkout changed within 0.5 h': 1, 'a process has its checkout open': 1 });
   assert.equal(f.log.state.at, NOW);
   f = mk({ free: 130, last: NOW - DAY });
   assert.equal((await buildSweep({ if_due: true }, f.d)).why, 'daily run');
-  f = mk({ free: 95, last: NOW - 600000 });
-  assert.equal((await buildSweep({ if_due: true, t }, f.d)).action, 'not-due', 'under the mark it waits an hour between runs');
+  assert.deepEqual(new Set(f.log.quietAsked), new Set([2 * 3600000]));
   const { repoRootsOf } = await import('../src/disk-prune.mjs');
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/Projects', '/srv/code'] }, '/h'), { repoRoots: ['/h/Projects', '/srv/code'] });
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/x', 3] }, '/h'), {}, 'a list with a non-folder keeps the default');
