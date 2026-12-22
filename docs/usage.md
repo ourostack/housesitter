@@ -51,6 +51,7 @@ housesitter want-desktop <mac> [--minutes 10]   an agent needs the UI: unlock no
                                          (only with "unlock_lock_screen": "on_request" or true in its config)
 housesitter watch-kvm <mac> --install   on the Mac: a LaunchAgent that checks the KVM every minute, and tells you
                                          once if it goes silent (and once when it's back): the Mac watches its KVM
+                                         The KVM also tells you after 30 min without an SSH check-in and when they resume.
                                          [--silent-min 5] [--test]; also --once, --status, --uninstall
 housesitter alert-test <mac> [--again]  one real "I'm stuck" message through the rules, marked TEST (over SSH; once a day)
 housesitter learn-prompt <mac> --i-see-the-field --filevault  teach FileVault during a restart

@@ -11,6 +11,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -922,10 +923,116 @@ class MutualWatch(unittest.TestCase):
     def setUp(self):
         self.dir = scratch()
         W.HOME = self.dir
+        self.sent = []
+
+    def post(self, cfg, title, body, **kwargs):
+        self.sent.append((title, body))
+        return "posted 200, emailed"
 
     def ask(self, args, now, via="ssh"):
         st = W.load("state.json", {"mem": None, "ledger": []})
         return W.handle({"op": "watch_check", "args": args}, {"name": "mini"}, None, None, print, now, st, via=via), st
+
+    def look(self, now, send=None, obs=None, **settings):
+        cfg = {"name": "studio", "notify": {"url": "https://example.invalid"}, **settings}
+        with patch.multiple(W, observe=lambda *a: dict(obs or {"screen": "desktop", "clock_ticking": True}),
+                            notify=send or self.post, boot_status=lambda: None, ustreamer_pids=lambda: [], streamer_forever_set=lambda: False):
+            return W.once(cfg, None, None, lambda line: None, now=now)
+
+    def test_mac_stops_checking_in_without_a_boot_and_the_sitter_reloads_between_looks(self):
+        start = W.CLOCK_SET + 86400000
+        self.look(start)
+        self.ask({"by": "studio"}, start)
+        self.look(start + 30 * 60000 - 1)
+        self.assertEqual(self.sent, [])
+        status = self.look(start + 30 * 60000)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("studio", self.sent[0][0])
+        self.assertIn("30 min", self.sent[0][1])
+        self.assertIn("housesitter doctor studio", self.sent[0][1])
+        self.assertEqual(status["emails_today"], 1)
+        self.look(start + 660 * 60000)
+        self.assertEqual(len(self.sent), 1)
+        back = start + 661 * 60000
+        self.ask({"by": "studio"}, back)
+        self.look(back)
+        self.look(back + 60000)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("again", self.sent[1][1])
+        self.look(back + 30 * 60000)
+        self.assertEqual(len(self.sent), 3)
+
+    def test_failed_warning_gets_no_recovery_and_failed_sends_retry(self):
+        start = W.CLOCK_SET + 86400000
+        def offline(*args, **kwargs):
+            raise OSError("offline")
+
+        self.ask({"by": "studio"}, start)
+        self.look(start + 30 * 60000, offline)
+        self.assertEqual(W.load("state.json", {})["ledger"], [], "minute retries must not push safety history out of the ledger")
+        self.ask({"by": "studio"}, start + 31 * 60000)
+        self.look(start + 32 * 60000)
+        self.assertEqual(self.sent, [])
+        self.look(start + 61 * 60000, offline)
+        self.look(start + 62 * 60000)
+        self.assertEqual(len(self.sent), 1)
+        self.ask({"by": "studio"}, start + 63 * 60000)
+        self.look(start + 63 * 60000, offline)
+        self.look(start + 64 * 60000)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_pre_sync_check_in_gets_a_full_window(self):
+        start = W.CLOCK_SET + 86400000
+        self.ask({"by": "studio"}, 10000)
+        self.look(start)
+        self.look(start + 29 * 60000)
+        self.assertEqual(self.sent, [])
+        self.look(start + 30 * 60000)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_clock_sync_during_silence_does_not_count_as_a_check_in(self):
+        self.ask({"by": "studio"}, 10000)
+        self.look(10000 + 30 * 60000)
+        self.assertEqual(len(self.sent), 1)
+        self.look(W.CLOCK_SET)
+        self.look(W.CLOCK_SET + 31 * 60000)
+        self.assertEqual(len(self.sent), 1)
+        self.ask({"by": "studio"}, W.CLOCK_SET + 32 * 60000)
+        self.look(W.CLOCK_SET + 32 * 60000)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_one_notice_when_a_refusal_and_a_missing_check_in_coincide(self):
+        start = W.CLOCK_SET + 86400000
+        self.ask({"by": "studio"}, start)
+        with patch.object(W, "power_action", return_value="refused: not safe now"):
+            self.look(start + 30 * 60000, obs={"plug_on": False}, power={"kind": "fingerbot"}, rules={"off_min": 0})
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("not safe now", self.sent[0][1])
+
+    def test_boot_and_watch_share_one_notice_in_either_order(self):
+        start = W.CLOCK_SET + 86400000
+        def quiet_boot(at):
+            st = W.load("state.json", {})
+            st["boot"] = {"restart_at": at - 10 * 60000}
+            W.save("state.json", st)
+            with patch.multiple(W, notify=self.post, frame_raw=lambda *a, **kw: None, usb_last_enum=lambda **kw: 0,
+                                hdmi_mode=lambda **kw: None, kvm_boot_id=lambda: None, kvm_uptime_s=lambda: 900):
+                W.boot_watch({"name": "studio", "notify": {"url": "https://example.invalid"}}, None, lambda line: None, now=at)
+
+        self.ask({"by": "studio"}, start)
+        quiet_boot(start + 11 * 60000)
+        self.assertEqual(len(self.sent), 1)
+        self.look(start + 12 * 60000, obs={"screen": "filevault"})
+        self.look(start + 13 * 60000)
+        self.assertEqual(len(self.sent), 1, "a desktop alone is not a check-in")
+        self.look(start + 30 * 60000)
+        self.assertEqual(len(self.sent), 1)
+        self.ask({"by": "studio"}, start + 31 * 60000)
+        self.look(start + 31 * 60000)
+        self.assertEqual(len(self.sent), 2)
+        self.look(start + 61 * 60000)
+        quiet_boot(start + 75 * 60000)
+        self.assertEqual(len(self.sent), 3)
 
     def test_records_who_watches_and_answers_with_the_status(self):
         W.save("status.json", {"at": 10**12 - 5000, "state": "healthy", "interval_sec": 60})
@@ -939,6 +1046,16 @@ class MutualWatch(unittest.TestCase):
         r, _ = self.ask({"by": "x"}, 10**12, via="outbox")
         self.assertEqual(r["code"], "action-unavailable")
         self.assertNotIn("watcher", W.load("state.json", {}))
+
+    def test_probe_and_a_stopped_watch_do_not_start_an_outage(self):
+        start = W.CLOCK_SET + 86400000
+        self.ask({"by": "studio", "probe": True}, start)
+        self.look(start + 31 * 60000)
+        self.assertEqual(self.sent, [])
+        self.ask({"by": "studio"}, start + 32 * 60000)
+        self.ask({"by": "studio", "stop": True}, start + 33 * 60000)
+        self.look(start + 65 * 60000)
+        self.assertEqual(self.sent, [])
 
     def test_the_macs_emails_join_the_ledger_once_and_count_against_the_cap(self):
         now = 10**12

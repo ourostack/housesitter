@@ -70,11 +70,11 @@ export async function sendNtfy(n, title, body, { email = null, token = null, fet
 }
 
 // One minute of the watch. Pure but for `ask` (SSH to the sitter) and `send` (the message); returns the new state.
-export async function watchOnce({ name, by, notify, ask, send, state = {}, now = Date.now(), silentMin = SILENT_MIN, test = false, emailPerDay }) {
+export async function watchOnce({ name, by, notify, ask, send, state = {}, now = Date.now(), silentMin = SILENT_MIN, test = false, probe = false, emailPerDay }) {
   const s = { ...state, sent: [...(state.sent || [])] };
   const pending = s.sent.filter((e) => !e.reported && now - e.at < DAY);
   let answer = null;
-  try { answer = await ask({ by, sent: pending.map(({ at, title, emailed, test: t }) => ({ at, title, emailed, test: t })) }); } catch (e) { s.last_error = String(e.message || e).slice(0, 160); }
+  try { answer = await ask({ by, ...(test || probe ? { probe: true } : {}), sent: pending.map(({ at, title, emailed, test: t }) => ({ at, title, emailed, test: t })) }); } catch (e) { s.last_error = String(e.message || e).slice(0, 160); }
   const f = fresh(answer, now);
   // A gap in the watch's own checks (the Mac asleep, restarting, off) is not the KVM's silence: start counting again.
   if (s.last_check_at && now - s.last_check_at > 150000) s.silent_since = null;

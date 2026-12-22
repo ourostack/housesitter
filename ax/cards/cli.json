@@ -319,9 +319,9 @@
     },
     {
       "id": "cli:watch-kvm", "group": "sitter-control", "effect": "write",
-      "when": "To install, or run once, a LaunchAgent that checks the KVM each minute and says if it goes silent.",
+      "when": "To have the Mac check the KVM each minute and hear when either side stops reporting.",
       "errors": [
-        { "code": "action-failed", "means": "launchctl would not load the agent; the message carries its error.", "fix": "Run it again with --install, or read the log in ~/Library/Logs." }
+        { "code": "action-failed", "means": "The job could not start or the KVM could not confirm it stopped.", "fix": "Retry --install if the job could not start. Retry --uninstall when the KVM answers if it missed the stop." }
       ]
     },
     {
