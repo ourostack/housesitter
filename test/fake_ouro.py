@@ -5,4 +5,5 @@ import sys
 
 with open(os.environ["FAKE_OURO_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
+sys.stderr.write(os.environ.get("FAKE_OURO_STDERR", ""))
 sys.exit(int(os.environ.get("FAKE_OURO_EXIT", "0")))

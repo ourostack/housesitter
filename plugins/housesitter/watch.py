@@ -10,6 +10,9 @@ Every HOUSESITTER_WATCH_SEC (default 30) it looks at four things and wakes the a
   mini    the Mac's own fleet heartbeat (<mac>.json in the fleet gist) is older than 15 minutes, or back
   drill   $HOUSESITTER_STATE_DIR/simulate-incident exists: one stale-heartbeat incident, marked simulated; the file is
           then renamed to simulate-incident.consumed-<time>
+A wake starts two Node processes, about 120 MB on a KVM with under 1 GB. So one that fails is tried again after a growing
+wait (30 s to 10 min), and one that `ouro` refuses (it would refuse it every time) is tried once per run of this program;
+Ouroboros is told once, and watch-refused.json keeps the reason until a wake gets through.
 Each tick it also flushes whatever peer messages are still queued (peer.flush_if_due): sends go out at once, so the
 queue holds only what GitHub's rate limit made wait, and it goes when GitHub allows.
 
@@ -32,6 +35,9 @@ import peer  # noqa: E402
 
 MINI_STALE_MIN = 15
 WOKEN_MAX = 500
+WAKE_WAIT_MAX_SEC = 600
+# The `code:` lines of an `ouro` refusal that trying again cannot change.
+REFUSED = re.compile(r"^code: (needs-\S+|\S*invalid\S*)$", re.M)
 
 
 def env(name, default):
@@ -81,8 +87,11 @@ class Watcher:
         self.dir = peer.state_dir()
         self.state_path = os.path.join(self.dir, "watch-state.json")
         self.woken_path = os.path.join(self.dir, "watch-seen.json")
+        self.refused_path = os.path.join(self.dir, "watch-refused.json")
         self.backoff = {}
         self.last_wake = None
+        self.refused = set()
+        self.wake_fails, self.wake_after = 0, 0
 
     # ---------- memory ----------
 
@@ -99,6 +108,9 @@ class Watcher:
     # ---------- waking the agent ----------
 
     def wake(self, source, etype, eid, summary, payload):
+        if self.clock() < self.wake_after or self.refused & {eid, summary}:
+            return False
+        key = {eid, summary}  # a sitter event's id changes with every look; its summary doesn't
         d = os.path.join(self.dir, "events")
         os.makedirs(d, exist_ok=True)
         eid = safe_id(eid)
@@ -110,16 +122,36 @@ class Watcher:
         drill = peer.drill_label(self.clock()) or (m and m.group(1))
         if drill:
             message += " " + peer.drill_note(drill)
-        cmd = shlex.split(env("HOUSESITTER_OURO_BIN", "ouro")) + ["msg", "--to", env("HOUSESITTER_AGENT", "housesitter"), message]
+        cmd = shlex.split(env("HOUSESITTER_OURO_BIN", "ouro")) + ["msg", "--to", env("HOUSESITTER_AGENT", "housesitter"), message,
+                                                                    "--why", "Ari set this watcher up to tell you when something it watches changes. It saw: %s" % one_line(summary)]
         try:
             r = self.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-            ok, why = r.returncode == 0, (r.stderr or b"").decode("utf-8", "replace").strip()[-200:]
+            ok, why = r.returncode == 0, (r.stderr or b"").decode("utf-8", "replace").strip()[-400:]
         except (OSError, subprocess.SubprocessError) as e:
             ok, why = False, str(e)[:200]
         if ok:
             self.last_wake = int(self.clock() * 1000)
+            self.wake_fails = 0
+            if os.path.exists(self.refused_path):
+                os.remove(self.refused_path)
+        elif REFUSED.search(why):
+            self.refused |= key
+            self.tell_refused(why)
+        else:
+            self.wake_fails += 1
+            self.wake_after = self.clock() + min(WAKE_WAIT_MAX_SEC, 30 * 2 ** min(self.wake_fails - 1, 10))
         self.say(event="wake", source=source, type=etype, id=eid, summary=one_line(summary), ok=ok, **({} if ok else {"error": why}))
         return ok
+
+    def tell_refused(self, why):
+        if peer.read_json(self.refused_path, None):
+            return
+        try:
+            peer.send("Housesitter can't be woken: the ouro on its KVM refuses the watcher's messages (%s). Your messages reach "
+                      "the KVM but not the agent. Fix plugins/housesitter/watch.py in ourostack/housesitter, then update it on the KVM." % one_line(why))
+            peer.write_json(self.refused_path, {"at": peer.iso(self.clock()), "why": why})
+        except Exception as e:  # noqa: BLE001 - the next refusal tries again
+            self.say(event="error", source="wake", error=one_line("%s: %s" % (type(e).__name__, e), 300))
 
     # ---------- the four things it watches ----------
 

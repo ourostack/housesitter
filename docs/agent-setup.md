@@ -81,7 +81,7 @@ These were hit on the first run and fixed upstream; each links its pull request.
 ## 4. Supervision that never starves the sitter
 
 - `ouro service install --init sysv --min-mem-available-mb 250 --max-old-space-size 160 --oom-score-adj 900` writes `/etc/init.d/S99ouro`. It waits for 250 MB MemAvailable before each start, backs off from 5 s to 10 minutes, opens a circuit breaker after 5 crashes in 10 minutes (one alert line, no respawn), caps the heap and sets `oom_score_adj` 900, so the kernel kills the agent long before the sitter. Add `OURO_VAULT_UNLOCK_STORE=plaintext-file` to the script's environment.
-- `/etc/init.d/S99housesitter-watch` runs `plugins/housesitter/watch.py` (Python, about 15 MB), niced, with `oom_score_adj` 900. Every 30 s it reads the peer gist (ETag), the sitter's `status.json` and the Mac's fleet heartbeat. On news it wakes the agent with `ouro msg --to Housesitter "<what happened>"`, an ordinary turn with all of its tools.
+- `/etc/init.d/S99housesitter-watch` runs `plugins/housesitter/watch.py` (Python, about 15 MB), niced, with `oom_score_adj` 900. Every 30 s it reads the peer gist (ETag), the sitter's `status.json` and the Mac's fleet heartbeat. On news it wakes the agent with `ouro msg --to Housesitter "<what happened>"`, an ordinary turn with all of its tools. A wake that fails is tried again after a wait that grows from 30 s to 10 min. One that `ouro` refuses is tried once, and Ouroboros is told once that Housesitter can't be woken.
 - **Start at boot through cron, not only rcS.** After a reboot on the Comet, rcS started none of the `S99housesitter*` or `S99ouro` scripts, the sitter's own included. Root's crontab runs `boot-start.sh` every minute. Each run starts the sitter if it's down (an idempotent start). The first run after each boot (a marker in tmpfs `/run`) starts the agent's daemon, watcher and memory sampler, once only, so a deliberate `ouro stop` and the supervisor's breaker are respected. With it, everything was back by uptime 2 minutes.
 
 ![Before the reboot test](img/agent-setup/12-before-reboot.png)
@@ -123,7 +123,13 @@ Drill 1, seven minutes earlier, said only "DRILL … (simulated)", and Housesitt
 
 ## 7. Memory
 
-Sampled every 30 s by `memsample.sh` into `/userdata/ouro/samples/mem.csv`: MemAvailable, the sitter's heartbeat age, and the agent's resident memory. Here are two hours from 04:13 to 06:13: 217 samples, with turns, two drills, two upgrades, account-pool discovery and three daemon restarts in that time.
+Sampled every 30 s by `memsample.sh` into `/userdata/ouro/samples/mem.csv`: MemAvailable, the sitter's heartbeat age, and the agent's resident memory. Every minute `top.log` beside it gets the 8 largest processes and what the kernel and the video driver hold.
+
+**When memory falls,** compare two `top.log` lines from before and after: the process that grew is the cause, or the driver if none did. On 2026-12-21, while the Mac was hung, available memory fell by about 20 MB every 10 minutes until the KVM stopped answering. `mem.csv` alone could only rule out the sitter and the agent.
+
+**When it stays low,** under 150 MB for 10 minutes in a row, the sampler saves the logs that live in memory to `samples/low-memory/` and restarts the KVM. A restart takes about a minute and touches nothing on the Mac.
+
+The first measurements: here are two hours from 04:13 to 06:13: 217 samples, with turns, two drills, two upgrades, account-pool discovery and three daemon restarts in that time.
 
 - MemAvailable never went below 324 MB (median 507 MB). The low point was an `ouro auth` CLI run beside the daemon. It never reached the 250 MB floor at which the supervisor holds a start.
 - The sitter's heartbeat was never older than 68 s (it writes every 60 s), so it was unbroken.

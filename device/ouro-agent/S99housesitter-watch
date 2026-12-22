@@ -1,6 +1,6 @@
 #!/bin/sh
 # Housesitter's watcher (ourostack/housesitter plugins/housesitter/watch.py): wakes the Housesitter agent through
-# `ouro event submit` when a peer message arrives or the sitter or the mini's heartbeat changes. Respawns if it exits;
+# `ouro msg` when a peer message arrives or the sitter or the mini's heartbeat changes. Respawns if it exits;
 # niced, and first in line for the OOM killer after the agent, so the sitter always wins.
 PIDF=/var/run/housesitter-watch.pid
 LOG=/userdata/ouro/housesitter/watch.log
