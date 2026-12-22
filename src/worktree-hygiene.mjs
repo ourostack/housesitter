@@ -3,8 +3,8 @@
 // recoverable before it is taken and an unknown answer keeps the item. In this order:
 //   1. finished sessions: an app session idle for `sessionIdleMs`, not running, with no automation, no unarchived session it
 //      coordinates, not a drain target, nothing awaited or in flight in its history, whose checkout is clean, saved and
-//      finished (below), is archived through the app (reversible, worktree kept), so the idle-runtime reaper can stop its
-//      runtime. A chat with no checkout is never taken. `flagOnly` lists them instead.
+//      finished (below), is archived through the app (reversible, worktree kept). A chat with
+//      no checkout is never taken. `flagOnly` lists them instead.
 //   2. finished worktrees: a linked worktree of any primary clone (~/code/*, the desk, the CIT workspace), wherever it lives,
 //      that is not locked, held (AgentBundles, a vault), a Housesitter release, a keeper or prewarm, in the app's reusable
 //      pool, run from by launchd, or used by an unarchived app session; quiet for `quietMs`; open in no process (and no

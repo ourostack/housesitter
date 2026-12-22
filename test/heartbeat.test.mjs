@@ -5,10 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { classifyGap, jobErrors, crashSummary, failureText, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
+import { classifyGap, jobErrors, crashSummary, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
 import { realHeartbeatDeps } from '../src/heartbeat.mjs';
-import { clearAppHold, readAppHold, setAppHold } from '../src/copilot-app.mjs';
-import { readIncidents, readRecovery, recordIncident, renderRecovery } from '../src/recovery.mjs';
+import { readIncidents, readRecovery, renderRecovery } from '../src/recovery.mjs';
 import { readState, renderState, restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
@@ -98,16 +97,11 @@ test('classifyGap: runs that exited with an error are told apart from a hang, wi
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('recoveryMessage: once, after the fact, with the count and the evidence; a repeat names the pattern', () => {
+test('recoveryMessage: once, after the fact, with the count and the evidence; an app that keeps going down says how often', () => {
   const at = Date.parse('2026-11-15T12:31:00');
   const res = [{ id: A, outcome: 'resumed' }, { id: B, outcome: 'resumed' }, { id: C, title: 'c', outcome: 'NOT RESUMED after 3 tries (socket_error)' }];
-  const one = recoveryMessage({ kind: 'freeze', at, res, evidence: '/e/1', failures: ['window-timeout'] });
-  assert.match(one, /^The Copilot app froze at \d\d:\d\d: its window stopped answering.*; I restarted it and 2 of 3 sessions resumed \(not: cccccccc c: NOT RESUMED/);
-  assert.match(one, /Evidence: \/e\/1$/);
-  const two = recoveryMessage({ kind: 'freeze', at, res, evidence: '/e/2', failures: ['window-timeout'], prior: [{ at: '2026-11-15T12:02:00Z', evidence: '/e/1' }], pattern: 'Pattern: same.' });
-  assert.match(two, /freeze 2 in an hour.*a pattern, not a one-off\. Pattern: same\. Evidence: \/e\/2; earlier: \/e\/1/);
-  assert.match(recoveryMessage({ kind: 'crash', at, res: [], evidence: '/e/3', why: 'SIGABRT in -[NSWindow setStyleMask:]' }), /^The Copilot app crashed at \d\d:\d\d \(SIGABRT in -\[NSWindow setStyleMask:\]\); I relaunched it and 0 of 0 sessions resumed/);
-  assert.equal(failureText(['socket-timeout', 'window-timeout']).includes(' and '), true);
+  assert.match(recoveryMessage({ kind: 'crash', at, res, evidence: '/e/3', why: 'SIGABRT in -[NSWindow setStyleMask:]' }), /^The Copilot app crashed at \d\d:\d\d \(SIGABRT in -\[NSWindow setStyleMask:\]\); I relaunched it and 2 of 3 sessions resumed \(not: cccccccc c: NOT RESUMED.*Evidence: \/e\/3$/);
+  assert.match(recoveryMessage({ kind: 'absent', at, own: true, prior: [{}, {}] }), /I opened it and left it to reopen its own sessions\. It has gone down 3 times in the last hour\.$/);
 });
 
 // A pretend Mac around a pretend app. window: 'ok' | 'timeout' | 'slow' (times out only on the short probe).
@@ -124,10 +118,6 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
     appDir: () => BUNDLE,
     appExe: async () => 'fake',
     selfPid: 999,
-    // Ample free memory by default, so these heartbeat tests exercise the planned-restart/relaunch logic and do not
-    // depend on the test host's live memory (the relaunch memory floor is exercised on its own in test/app-hold.test.mjs).
-    freeMB: async () => 1_000_000,
-    memory: async () => ({ availableMB: 1_000_000, pressure: 1 }),
     loginStartedAt: async () => null,
     staleQueued: () => [],
     windowOpen: async () => true,
@@ -205,34 +195,25 @@ test('a healthy app: both probes answer and nothing happens', { skip }, async ()
   await w.done();
 });
 
-test('a fake hung app: frozen for two minutes, it is evidence, SIGTERM, SIGKILL by exact pid, relaunch, resume, and one message', { skip }, async () => {
+test('drill: a frozen app is never closed: the evidence is saved, the agent hears once with each session\'s last write, and it stays open', { skip }, async (t) => {
   const w = await world({ sessions: sessions(), hung: true, window: 'timeout' }); w.stalled = true;
-  const r1 = await w.beat();
-  assert.equal(r1.action, 'watching', 'one run of silence is only watched');
-  assert.deepEqual(r1.failures, ['no-progress']);
-  assert.deepEqual(w.kills, []);
-  const r4 = await w.beat(50000);
-  assert.equal(r4.action, 'freeze', JSON.stringify(r4.lines));
-  assert.equal(r4.ok, true, JSON.stringify(r4.failed || r4.resume));
-  assert.deepEqual(w.kills.slice(0, 1), [[100, 'SIGTERM']], 'the graceful stop comes first');
-  assert.deepEqual(w.kills.filter(([, s]) => s === 'SIGKILL').map(([p]) => p).sort(), [100, 101], 'then SIGKILL to the exact pids of the app and what it started');
-  assert.equal(w.opens, 1);
-  assert.deepEqual(r4.resume.map((x) => [x.id, x.outcome]).sort(), [[A, 'resumed'], [C, 'resumed']], 'the working sessions are resumed, the idle one is left alone');
-  assert.match(w.app.received.find((m) => m.id === A).prompt, /^The app was restarted at \d\d:\d\d for a frozen window; resume where you left off/);
-  assert.equal(w.told.length, 1, 'the person is told once');
-  assert.match(w.told[0], /^The Copilot app froze at \d\d:\d\d: the sessions it says are working all stopped writing events.*; I restarted it and 2 of 2 sessions resumed\. Evidence: .*-freeze$/);
-  assert.ok(fs.existsSync(path.join(r4.evidence, 'sample-main.txt')), 'a sample was taken before the kill');
-  assert.deepEqual(r4.main_thread.slice(-1), ['mach_msg2_trap']);
-  const inc = readIncidents(w.deps.state);
-  assert.equal(inc.length, 1);
-  assert.equal(inc[0].kind, 'freeze');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(w.deps.state, 'status.json'), 'utf8')).state, 'done');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(w.deps.state, 'last.json'), 'utf8')).resume.length, 2, 'last.json is the record of the restart');
-  assert.equal(w.deps.owed.get().length, 0, 'nothing is owed after the resume');
-  // The app is healthy again: the next run is quiet and the streak is gone.
+  t.after(w.done);
+  assert.equal((await w.beat()).action, 'watching', 'one run of silence is only watched');
+  const r = await w.beat(50000);
+  assert.equal(r.action, 'freeze', JSON.stringify(r.lines));
+  for (let i = 0; i < 3; i++) assert.equal((await w.beat()).action, 'freeze');
+  assert.deepEqual([w.kills, w.opens, w.procs[0].pid], [[], 0, 100]);
+  assert.equal(w.told.length, 1, 'told once, not every run');
+  assert.match(w.told[0], /looks frozen since .*none of its 3 working sessions has written anything for 30 min\. I left it running; whether to restart it is yours to decide\. Last writes: s1 30 min ago.*main thread is in mach_msg2_trap\. Evidence: .*-freeze\..*files the app's issues/);
+  assert.ok(fs.existsSync(path.join(r.evidence, 'sample-main.txt')));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(r.evidence, 'sessions.json'))).length, 3);
+  assert.deepEqual(readIncidents(w.deps.state).map((x) => x.kind), ['freeze']);
+  // It wakes, then freezes again: that is news.
+  w.stalled = false;
   assert.equal((await w.beat()).action, 'ok');
-  assert.equal(w.told.length, 1);
-  await w.done();
+  w.stalled = true;
+  await w.beat(); await w.beat(50000);
+  assert.deepEqual([w.told.length, w.kills.length], [2, 0]);
 });
 
 test('a queued message the app never delivered is told once, not every run', { skip }, async () => {
@@ -300,55 +281,18 @@ test('replay of 2026-11-15 (every session event, 21:00-23:05 UTC): the 22:27, 22
   assert.ok(fires.some((f) => f >= '23:15'), 'a real stop of every session does fire');
 });
 
-test('a second freeze in an hour is recovered again and the message names the pattern; past the ceiling the frozen app is left alone and told once', { skip }, async (t) => {
-  const w = await world({ sessions: sessions(), hung: true, window: 'timeout' }); w.stalled = true;
-  t.after(w.done);
-  recordIncident(w.deps.state, { kind: 'freeze', at: new Date(Date.now() - 20 * 60000).toISOString(), evidence: '/e/earlier', ok: true, failures: ['no-progress'], main_thread: ['mach_msg2_trap'] });
-  await w.beat(40000);
-  const r = await w.beat(50000);
-  assert.equal(r.action, 'freeze');
-  assert.match(w.told[0], /freeze 2 in an hour.*Pattern: every time it was the same.*the main thread's sample ended in mach_msg2_trap each time.*earlier: \/e\/earlier/);
-  // That was the hour's first opening. One more is the ceiling: the next freeze is not touched, and the agent hears once.
-  w.deps.opens.add({ app: 'Fake Copilot', at: new Date().toISOString() });
-  w.app.setHung(true); w.window = 'timeout'; w.stalled = true; w.startedAt += 1;
-  w.procs = [{ pid: 300, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }];
-  await w.beat(40000);
-  const kills = w.kills.length;
-  assert.equal((await w.beat(50000)).action, 'held');
-  assert.equal((await w.beat(40000)).action, 'held');
-  assert.deepEqual([w.opens, w.kills.length, w.told.length], [1, kills, 2]);
-  assert.match(w.told[1], /is frozen and I am not restarting it yet: .*2 times/);
-  assert.equal(readAppHold(w.deps.state).held, false, 'a frozen app is still up, so it is not held');
-});
-
-test('drill: an app that dies every time it opens is opened twice, then held down and told once', { skip }, async (t) => {
+test('drill: an app that dies every time it opens is opened every time, and the agent hears once an hour', { skip }, async (t) => {
   const w = await world({ sessions: sessions() });
   t.after(w.done);
-  const seen = [];
+  w.deps.keepOpen = () => true;
   await w.beat();
-  for (let i = 0; i < 5; i++) {
+  for (let i = 1; i <= 6; i++) {
     w.procs = [];
     w.crashes = [{ file: '/x/github-1.ips', at: Date.now() + 1000, summary: { signal: 'SIGKILL', frames: [] } }];
-    seen.push((await w.beat()).action);
-    if (w.procs.length) await w.beat();
+    assert.deepEqual([(await w.beat()).action, w.opens], ['crash', i]);
+    await w.beat();
   }
-  assert.deepEqual(seen, ['crash', 'crash', 'held', 'held', 'held']);
-  assert.equal(w.opens, 2);
-  assert.equal(w.told.filter((m) => /stopped reopening/.test(m)).length, 1);
-});
-
-test('drill: a freeze recovery that runs out of memory room says so once, and opens the app when there is room, on any Mac', { skip }, async (t) => {
-  const w = await world({ sessions: sessions(), hung: true, window: 'timeout' }); w.stalled = true;
-  t.after(w.done);
-  w.deps.memory = async () => ({ availableMB: 30000, pressure: 2 });
-  await w.beat(40000);
-  assert.deepEqual([(await w.beat(50000)).refused, w.opens], ['low-memory', 0]);
-  assert.equal((await w.beat()).action, 'held');
-  assert.equal((await w.beat(400000)).action, 'held');
-  assert.equal(w.told.filter((m) => /not opening it yet/.test(m)).length, 1);
-  assert.doesNotMatch(w.told.join(' '), /crashed|needs a look/);
-  w.deps.memory = async () => ({ availableMB: 30000, pressure: 1 });
-  assert.deepEqual([(await w.beat()).action, w.opens], ['reopen', 1]);
+  assert.equal(w.told.length, 1, w.told.join(' | '));
 });
 
 test('an unreadable config does not stop the heartbeat', { skip }, async (t) => {
@@ -361,26 +305,25 @@ test('an unreadable config does not stop the heartbeat', { skip }, async (t) => 
   assert.match(r.lines.join(' '), /could not read keep_app_open/);
 });
 
-test('drill: a Mac that keeps the app open opens it at login, waits for memory, and honours a hold', { skip }, async (t) => {
+test('drill: a Mac that keeps the app open opens it on the next run after it is gone, every time', { skip }, async (t) => {
   const w = await world({ sessions: [{ id: B, title: 'idle b', events: DONE }] });
   t.after(w.done);
   w.procs = [];
   assert.equal((await w.beat()).action, 'absent', 'off by default');
   w.deps.keepOpen = () => true;
-  w.deps.memory = async () => ({ availableMB: 30000, pressure: 2 });
-  assert.deepEqual([(await w.beat()).action, (await w.beat()).action, w.opens], ['held', 'held', 0]);
-  assert.equal(w.told.length, 1, 'waiting for memory is told once');
-  w.deps.memory = async () => ({ availableMB: 30000, pressure: 1 });
-  setAppHold('kept down on purpose', w.deps.state);
-  assert.deepEqual([(await w.beat()).action, w.opens], ['held', 0]);
-  clearAppHold(w.deps.state);
   assert.deepEqual([(await w.beat()).action, w.opens], ['reopen', 1]);
   assert.match(w.told.at(-1), /was not running at .*; I opened it/);
-  // Gone later with nothing working: an app update closes and reopens it, so it gets a minute.
   await w.beat();
   w.procs = [];
-  assert.equal((await w.beat(30000)).action, 'absent');
-  assert.deepEqual([(await w.beat(40000)).action, w.opens], ['reopen', 2]);
+  assert.deepEqual([(await w.beat(30000)).action, w.opens], ['reopen', 2]);
+});
+
+test('an app already running is never opened again', { skip }, async (t) => {
+  const w = await world({ sessions: sessions() });
+  t.after(w.done);
+  w.deps.keepOpen = () => true;
+  for (let i = 0; i < 3; i++) assert.equal((await w.beat()).action, 'ok');
+  assert.equal(w.opens, 0);
 });
 
 // Stop the fake runner just after the fallback took the app down. No signal leaves this test.
@@ -419,14 +362,14 @@ test('heartbeat finishes the matching planned quit once, using the original resu
   assert.doesNotMatch(w.told.join(' '), /crash|froze/i);
   assert.equal(JSON.parse(fs.readFileSync(path.join(w.deps.state, 'last.json'))).kind, 'planned-restart');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.deps.shepherdState, 'resume-last.json'))).resumed.sort(), [A, B]);
-  const bloat = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'app-bloat.json')));
-  assert.equal(bloat.lastRestartAt, Date.parse(r.restarted_at));
-  assert.equal(bloat.verified.ok, true);
-  bloat.verified = { ok: false, problems: [{ what: 'schedule-missed', why: 'a schedule did not run' }] };
-  fs.writeFileSync(path.join(w.deps.state, 'app-bloat.json'), JSON.stringify(bloat));
+  const record = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'restart-verified.json')));
+  assert.equal(record.lastRestartAt, Date.parse(r.restarted_at));
+  assert.equal(record.verified.ok, true);
+  record.verified = { ok: false, problems: [{ what: 'schedule-missed', why: 'a schedule did not run' }] };
+  fs.writeFileSync(path.join(w.deps.state, 'restart-verified.json'), JSON.stringify(record));
   assert.match(renderState(readState(w.deps.state)), /FAILED.*\n.*\n.*schedule did not run/);
   assert.equal(readRecovery(w.deps.state).incidents[0].ok, false);
-  w.deps.status({ ...w.deps.restartState(), restarted_at: new Date(bloat.lastRestartAt + 1000).toISOString() });
+  w.deps.status({ ...w.deps.restartState(), restarted_at: new Date(record.lastRestartAt + 1000).toISOString() });
   assert.equal(readState(w.deps.state).state, 'done', 'an older schedule failure does not affect a newer restart');
 });
 
@@ -436,12 +379,12 @@ test('a planned takeover reports an unverified turn even if Shepherd wrote no ne
   assert.equal(r.action, 'planned-restart');
   assert.equal(r.ok, false);
   assert.equal(readIncidents(w.deps.state)[0].ok, false);
-  const bloat = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'app-bloat.json')));
-  assert.equal(bloat.lastRestartAt, Date.parse(r.restarted_at));
-  assert.equal(bloat.verified.ok, false);
-  assert.deepEqual(bloat.verified.not_resumed.map((s) => s.id).sort(), [A, B]);
-  bloat.verified.problems.push({ what: 'schedule-missed', why: 'another schedule did not run' });
-  fs.writeFileSync(path.join(w.deps.state, 'app-bloat.json'), JSON.stringify(bloat));
+  const record = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'restart-verified.json')));
+  assert.equal(record.lastRestartAt, Date.parse(r.restarted_at));
+  assert.equal(record.verified.ok, false);
+  assert.deepEqual(record.verified.not_resumed.map((s) => s.id).sort(), [A, B]);
+  record.verified.problems.push({ what: 'schedule-missed', why: 'another schedule did not run' });
+  fs.writeFileSync(path.join(w.deps.state, 'restart-verified.json'), JSON.stringify(record));
   const status = readState(w.deps.state);
   assert.deepEqual(status.not_resumed.sort(), [A, B]);
   assert.match(renderState(status), /another schedule did not run/);
@@ -533,7 +476,7 @@ test('partial crash recovery leaves only failed and held turns owed', { skip }, 
 
 test('a takeover that cannot open the app does not claim a generation or replace earlier verification', { skip }, async (t) => {
   const w = await interrupted(t);
-  const file = path.join(w.deps.state, 'app-bloat.json');
+  const file = path.join(w.deps.state, 'restart-verified.json');
   const prior = { lastRestartAt: 1, verified: { ok: true } };
   fs.writeFileSync(file, JSON.stringify(prior));
   w.deps.open = async () => ({ code: 1, stderr: 'refused' });
@@ -552,9 +495,9 @@ test('a missing session fails planned verification even when all requested turns
   assert.equal(r.failed.stage, 'verify');
   assert.equal(readIncidents(w.deps.state)[0].ok, false);
   assert.match(w.told.join(' '), /planned restart.*--status/i);
-  const bloat = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'app-bloat.json')));
-  assert.equal(bloat.verified.ok, false);
-  assert.equal(bloat.verified.problems[0].what, 'session-missing');
+  const record = JSON.parse(fs.readFileSync(path.join(w.deps.state, 'restart-verified.json')));
+  assert.equal(record.verified.ok, false);
+  assert.equal(record.verified.problems[0].what, 'session-missing');
 });
 
 test('a stopped runner that never got the app to exit leaves no intent for a later crash', { skip }, async (t) => {

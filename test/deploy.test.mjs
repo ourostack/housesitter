@@ -392,7 +392,7 @@ test('a job that cannot start on the new release fails the deploy, by name, and 
   const f = fixture();
   await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
   const bin = path.join(currentLink('housesitter', f.home), 'bin/housesitter.mjs');
-  const [good, broken, off] = ['steer', 'plugin-update-restart', 'load-shed'].map((n) => `bot.ouro.housesitter.${n}`);
+  const [good, broken, off] = ['steer', 'plugin-update-restart', 'os-updates'].map((n) => `bot.ouro.housesitter.${n}`);
   for (const l of [good, broken, off]) writePlist(f, l, plist(l, ['/usr/bin/node', bin, 'x'], { interval: 60 }));
   const lc = statefulLaunchctl(new Set([good, broken]), {}, { exits: { [broken]: 1 } });
   const r = await deploy({ name: 'housesitter', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: lc.fn, sleep: () => {} });

@@ -32,12 +32,11 @@ import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as s
 import { Refusal } from './hands.mjs';
 import { loadConfig } from './config.mjs';
 import { which } from './peer-watch.mjs';
-import { parseFootprints, recordRestart } from './app-bloat.mjs';
-import { parsePressure } from './admission.mjs';
+import { recordRestart } from './restart-guards.mjs';
 import { readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
 
 // The app's sessions (the socket, the database, the histories) and the resume (its messages, its checks, its record) are Shepherd's; these are re-exported for the callers here.
-export { MAX_HISTORY_BYTES, appReady, lastReply, pickTargets, readWakeStates, resumeText, sendTo, snapshot, tookTurnSince, unansweredWakes } from '@ouro.bot/shepherd';
+export { MAX_HISTORY_BYTES, appReady, lastReply, pickTargets, resumeText, sendTo, snapshot, tookTurnSince } from '@ouro.bot/shepherd';
 
 export const DEFAULT_APP = 'GitHub Copilot';
 export const T = { settle: 600000, settleMax: 10800000, recheckMin: 120000, recheckMax: 1200000, beat: 60000, sendTries: 5, sendPause: 60000, quit: 60000, dialog: 4000, person: 600000, up: 120000, verify: 180000, ...RESUME_T };
@@ -261,27 +260,6 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     now: () => Date.now(),
     sleep: sleepReal,
     ps: async () => parsePs((await run('/bin/ps', ['-axo', 'pid=,ppid=,command='])).stdout),
-    // Raw free memory (MB) from vm_stat. On this Mac swap barely grows, so raw free — not memory_pressure's
-    // reclaimable "free percentage" — is what predicts the freeze of a mass resume. null if it cannot be read (never holds a resume).
-    freeMB: async () => {
-      if (process.platform !== 'darwin') return null;
-      try {
-        const out = (await run('/usr/bin/vm_stat', [])).stdout;
-        const free = out.match(/Pages free:\s*(\d+)/);
-        const page = out.match(/page size of (\d+)/);
-        return free ? Math.round(Number(free[1]) * (page ? Number(page[1]) : 16384) / 1048576) : null;
-      } catch { return null; }
-    },
-    // What the gate asks before an open: see openMemory.
-    memory: async () => {
-      const [vm, level] = await Promise.all([run('/usr/bin/vm_stat', []), run('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'])]);
-      return openMemory(vm.stdout, level.stdout);
-    },
-    appHold: () => readAppHold(state),
-    setAppHold: (why, extra) => setAppHold(why, state, extra),
-    opens: { list: () => readJson(opensFile(state), []), add: (o) => writeJson(opensFile(state), [...readJson(opensFile(state), []), o].slice(-20)) },
-    // An open the gate refused: the heartbeat does it when the gate allows.
-    openWanted: { get: () => fs.existsSync(path.join(state, 'open-wanted.json')), set: (o) => writeJson(path.join(state, 'open-wanted.json'), o), clear: () => fs.rmSync(path.join(state, 'open-wanted.json'), { force: true }) },
     footprintMb: async (pids) => { const m = parseFootprints((await run('/usr/bin/footprint', [...pids.flatMap((p) => ['-p', String(p)]), '--noCategories'])).stdout); return m.size ? Math.round([...m.values()].reduce((a, b) => a + b, 0)) : null; },
     startedAt: async (pid) => Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', String(pid)])).stdout.trim()),
     // The app's database, histories and socket: Shepherd's.
@@ -556,11 +534,6 @@ async function restartSteps(opts, deps, log) {
   // safe_point: stop after the sessions are at a safe point and hand them to the caller, with the app left running.
   if (!p.running && !opts.safe_point) return fail('before', `${app} is not running: nothing to restart: open it first`);
   if (p.running && p.quit.method === 'unavailable' && !opts.safe_point) return fail('before', p.quit.why);
-  // Never quit a running app that the gate would not let back up.
-  if (!opts.safe_point && !opts.while_down) {
-    const v = await openVerdict(deps, app, { memory: false });
-    if (!v.allow) return fail('before', `${v.why}; the app was left running`);
-  }
   const procs0 = p.running ? await deps.ps() : [];
   const mainBefore = findMain(procs0, dir, await deps.appExe?.(dir)) || { pid: null };
   const oldStart = mainBefore.pid ? await deps.startedAt(mainBefore.pid) : null;
@@ -646,9 +619,6 @@ async function restartSteps(opts, deps, log) {
   if (opts.run.stopped) return fail('stopped', 'restart cancelled');
   opts.run.quitPending = (async () => {
     let q;
-    // Again now: settling can take hours, and a hold set meanwhile counts.
-    const v = opts.while_down ? { allow: true } : await openVerdict(deps, app, { memory: false });
-    if (!v.allow) return { ok: false, why: `${v.why}; the app was left running` };
     if (p.quit.method === 'sigterm') {
       q = deps.kill(mainBefore.pid, 'SIGTERM') === false ? { ok: false, why: 'could not send SIGTERM to the app' } : { ok: true, method: 'sigterm', pid: mainBefore.pid, ...(p.quit.fallback ? { fallback: p.quit.fallback } : {}) };
     } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why, run: opts.run });
@@ -740,15 +710,7 @@ async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, main
   for (let n = 1; n <= tries && !ready; n++) {
     main = findMain(await deps.ps(), dir, await deps.appExe?.(dir));
     if (!main) {
-      const opened = await openApp(deps, app, { background: opts.background !== false, by: 'restart' });
-      if (opened.refused) {
-        step(`not relaunched: ${opened.stderr}`);
-        report.not_relaunched = { reason: opened.refused, why: opened.stderr };
-        report.not_resumed = before.filter((s) => s.state === 'busy').map((s) => s.id);
-        if (opened.refused === 'ceiling') return fail('relaunch', opened.stderr);
-        report.ok = true; // waiting for a hold or for memory is not a failure
-        return report;
-      }
+      const opened = await deps.open(app, { background: opts.background !== false });
       if (opened.code !== 0) { lastWhy = `open -a "${app}" failed: ${opened.stderr.trim().slice(0, 200)}`; step(`relaunch try ${n} of ${tries}: ${lastWhy}`); await deps.sleep(t.relaunchPause ?? 5000); continue; }
       for (const end = deps.now() + t.up; !main && deps.now() < end;) { main = findMain(await deps.ps(), dir, await deps.appExe?.(dir)); if (!main) await deps.sleep(1000); }
       if (!main) { lastWhy = `${app} did not start within ${Math.round(t.up / 1000)} s`; step(`relaunch try ${n} of ${tries}: ${lastWhy}`); continue; }
@@ -760,8 +722,6 @@ async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, main
     if (opts.stand_in) { report.ok = true; return report; }
     for (const end = deps.now() + t.up; !ready && deps.now() < end;) { ready = await appReady(deps); if (!ready) await deps.sleep(2000); }
     if (!ready) { lastWhy = `${app} is running but its socket did not answer within ${Math.round(t.up / 1000)} s`; step(`relaunch try ${n} of ${tries}: ${lastWhy}`); 
-      // Never stop a slow app that the gate would not let back up.
-      if (n < tries && !(await openVerdict(deps, app, { memory: false })).allow) break;
       if (n < tries) { deps.kill(main.pid, 'SIGTERM'); await deps.sleep(t.relaunchPause ?? 5000); } }
   }
   if (!ready) {
@@ -773,11 +733,11 @@ async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, main
   // A background launch can leave the app running with no window (the Dock says "Running in Background"): open one.
   const hasWindow = async () => (deps.windowOpen ? deps.windowOpen(app, { pid: main.pid }) : windowFromLs(await deps.hk(['ls', app], { timeoutMs: 20000 }), main.pid));
   const win = await hasWindow();
-  if (win === null) { await openApp(deps, app, { background: false, by: 'restart' }); step('could not read whether the app has a window; asked it to open one'); }
+  if (win === null) { await deps.open(app, { background: false }); step('could not read whether the app has a window; asked it to open one'); }
   else if (win === false) {
     let seen = false;
     for (let n = 1; n <= tries && !seen; n++) {
-      await openApp(deps, app, { background: false, by: 'restart' });
+      await deps.open(app, { background: false });
       for (const end = deps.now() + (t.window ?? 15000); !seen && deps.now() < end;) { await deps.sleep(1000); seen = (await hasWindow()) === true; }
       step(seen ? 'the app was running without a window; opened one' : `the app has no window yet (try ${n} of ${tries})`);
     }
@@ -820,36 +780,12 @@ export function windowFromLs(r, pid) {
 // One message to the agent when a restart cannot finish on its own; best effort.
 async function told(deps, text) { try { await deps.tell?.(text); } catch { /* the failure is in the run log too */ } }
 
-// A blanket resume — more than `blanketMax` sessions brought back at once — is what froze the mini: each Copilot
-// runtime takes a few GB and they balloon within ~90 s, and this Mac's swap barely grows, so raw free crashes
-// before macOS can react. So `restart-copilot --resume` refuses a blanket resume unless there is clearly enough
-// free memory for every lane (perLaneMB each, plus reserveMB left for the OS). A small resume (<= blanketMax) always
-// goes; a larger one goes only when the memory is there. freeMB null (it could not be read) never holds a resume
-// back — the external memory guard is the backstop. The factory resumes more than this by staggering, a few at a
-// time, which lets memory settle between batches.
-export const RESUME_ADMISSION = { blanketMax: 3, perLaneMB: 4096, reserveMB: 12288 };
-export function resumeAdmission({ targetCount, freeMB, cfg = RESUME_ADMISSION } = {}) {
-  const c = { ...RESUME_ADMISSION, ...(cfg || {}) };
-  const needMB = targetCount * c.perLaneMB + c.reserveMB;
-  if (targetCount <= c.blanketMax) return { allow: true, blanket: false };
-  if (freeMB == null) return { allow: true, blanket: true, unmeasured: true };
-  if (freeMB >= needMB) return { allow: true, blanket: true, needMB, freeMB };
-  return { allow: false, blanket: true, needMB, freeMB, blanketMax: c.blanketMax,
-    why: `refusing to resume ${targetCount} sessions at once: ${freeMB} MB free, about ${needMB} MB needed for ${targetCount} lanes (${c.perLaneMB} MB each plus ${c.reserveMB} MB reserve). A mass resume at low headroom froze the mini. Resume at most ${c.blanketMax} at a time (--skip the rest) or free memory first.` };
-}
-
 export async function resumeAfter({ before, opts, startedAt, restartedAt, t, lanes = new Map(), includeHeld = false }, deps, log = () => {}) {
   await deps.sleep(t.grace);
   const skip = skipOf(opts, deps);
   const after = await snapshot(deps, undefined, skip);
   const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => after.find((s) => s.id.startsWith(id))?.id || id);
   const targets = pickTargets({ before, after, also }).filter((x) => !appRestores(deps) || also.includes(x.id));
-  // Refuse a blanket resume that memory cannot hold (the mini's freeze), before any resume is sent.
-  const admit = resumeAdmission({ targetCount: targets.length, freeMB: deps.freeMB ? await deps.freeMB() : null, cfg: deps.resumeAdmissionCfg });
-  if (!admit.allow) {
-    log(`blanket resume refused {${admit.why}}`);
-    return targets.map(({ id, title, why }) => ({ id, title, why, outcome: `NOT RESUMED (blanket resume refused: ${admit.freeMB} MB free, needed about ${admit.needMB} MB for ${targets.length} lanes; resume at most ${admit.blanketMax} at a time)` }));
-  }
   // Shepherd sends each resume, automatically hands off over-cap histories when enabled (or holds them otherwise), checks each turn and writes the record its health watch follows.
   const useHandoff = Boolean(deps.handoff) && (deps.autoHandoff ? deps.autoHandoff() : true);
   const handoff = useHandoff ? (tg) => deps.handoff(tg, opts.why) : null;
@@ -863,49 +799,11 @@ export async function resumeAfter({ before, opts, startedAt, restartedAt, t, lan
 
 export const stateDir = (home = os.homedir()) => path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot');
 
-// A deliberate hold on reopening the GitHub Copilot app. While it is set, restart-copilot refuses to RELAUNCH the app
-// from any path — the heartbeat, an OS-update restart, a login, or a manual restart — leaving it down on purpose so it
-// cannot reopen its own session set and balloon memory to the freeze point (the mini, 2026-12-21, housesitter#1343).
-// Resume is already memory-capped (resumeAdmission); this closes the other door: the relaunch itself. The marker lives
-// in the same state dir as the rest of restart-copilot's state, so it is isolated in tests and survives a reboot.
-const opensFile = (dir) => path.join(dir, 'app-opens.json');
-export const appHoldFile = (dir = stateDir()) => path.join(dir, 'app-hold.json');
-export function readAppHold(dir = stateDir()) {
-  const h = readJson(appHoldFile(dir), null);
-  return h && h.held ? { ...h, why: h.why || '', since: h.since || null } : { held: false };
-}
-export function setAppHold(why, dir = stateDir(), extra = {}) {
-  const rec = { held: true, why: String(why || '').trim(), since: new Date().toISOString(), ...extra };
-  writeJson(appHoldFile(dir), rec);
-  return rec;
-}
-export function clearAppHold(dir = stateDir()) {
-  // The count goes too: releasing the hold gives the app a fresh set of tries.
-  for (const f of [appHoldFile(dir), opensFile(dir)]) fs.rmSync(f, { force: true });
-  return { held: false };
-}
-
-// Whether to open the app now. held: a deliberate hold is set. low-memory: the app reopens its own sessions on launch, so
-// opening it without room walks straight into the freeze; memory that cannot be read counts as low, since a Mac out of
-// memory is one that cannot start vm_stat. ceiling: this many opens in the window already did not hold.
-// Room is macOS's own pressure level at normal, nothing else. A floor on free or free plus inactive memory is the wrong
-// measure: macOS fills free memory with file cache it gives back on demand, so it read 0.1 GB on 2026-12-21 with 31 GB
-// inactive and pressure normal, and a floor kept a crashed app down. availableMB is still read, for the report only.
-export function openMemory(vmStat, pressure) {
-  const pages = (name) => Number((String(vmStat ?? '').match(new RegExp(`Pages ${name}:\\s*(\\d+)`)) || [])[1] ?? NaN);
-  const page = Number((String(vmStat ?? '').match(/page size of (\d+)/) || [])[1] ?? 16384);
-  const mb = Math.round((pages('free') + pages('inactive')) * page / 1048576);
-  return { availableMB: Number.isFinite(mb) ? mb : null, pressure: parsePressure(pressure) };
-}
-export const RELAUNCH_CEILING = 2;
-export const RELAUNCH_WINDOW_MS = 3600000;
-export function relaunchAdmission({ held = false, why = '', availableMB = null, pressure = null, opens = 0, ceiling = RELAUNCH_CEILING } = {}) {
-  if (held) return { allow: false, reason: 'held', why: `the app is held down${why ? ` (${why})` : ''}; not relaunching it until the hold is released (housesitter restart-copilot --release-app)` };
-  if (opens >= ceiling) return { allow: false, reason: 'ceiling', opens, ceiling, why: `the app was already opened ${opens} times in the last hour (the ceiling is ${ceiling}) and did not stay up` };
-  const low = (why) => ({ allow: false, reason: 'low-memory', availableMB, pressure, why });
-  if (pressure == null) return low('memory pressure could not be read, so there may be no room for the app');
-  if (pressure >= 2) return low(`macOS reports memory pressure (level ${pressure}; 1 is normal); the app reopens its own sessions on launch and would make it worse`);
-  return { allow: true };
+// footprint output for several pids: Map pid -> MB.
+export function parseFootprints(out) {
+  const res = new Map();
+  for (const m of String(out || '').matchAll(/\[(\d+)\][^\n]*?Footprint:\s*([\d.]+)\s*([KMG]?B)\b/g)) res.set(Number(m[1]), Number(m[2]) * { B: 1 / 1048576, KB: 1 / 1024, MB: 1, GB: 1024 }[m[3]]);
+  return res;
 }
 
 // Is the app up? Only its own process and the memory that process holds say so, never a file a job wrote and never a match on
@@ -917,43 +815,7 @@ export async function appLiveness(deps, app = DEFAULT_APP) {
   return { app, alive: mb == null ? null : mb > 0, pid: g.main.pid, started_at: g.startedAt ? new Date(g.startedAt).toISOString() : null, footprint_mb: mb };
 }
 
-// The verdict for this Mac now; changes nothing. Before a quit, pass memory: false: the app's own memory is still in use.
-export async function openVerdict(deps, app = DEFAULT_APP, { memory = true } = {}) {
-  const now = deps.now(), h = deps.appHold(), hold = h.app && h.app !== app ? {} : h;
-  const opens = deps.opens.list().filter((o) => o.app === app && now - Date.parse(o.at) < RELAUNCH_WINDOW_MS).length;
-  const room = memory ? await deps.memory() : { availableMB: Infinity, pressure: 1 };
-  return { ...relaunchAdmission({ held: hold.held, why: hold.why, ...room, opens }), opens, ceiling: RELAUNCH_CEILING, ...(memory ? room : {}) };
-}
-
-export const renderGate = (v) => `app: ${v.pid ? `running (pid ${v.pid}, ${v.footprint_mb == null ? 'its memory could not be read' : `${v.footprint_mb} MB of memory`})` : 'NOT RUNNING'}; ${v.keep_open ? 'the heartbeat keeps it open' : 'not kept open (config keep_app_open)'}\nopening it: ${v.allow ? 'allowed' : `refused (${v.reason}): ${v.why}`}; opened ${v.opens} of ${v.ceiling} times in the last hour, ${v.availableMB ?? 'unknown'} MB available, memory pressure ${v.pressure ?? 'unknown'} (1 is normal)`;
-
-// At the ceiling the app is held down, and the hold carries its message until the agent has taken it: the heartbeat tries
-// again every five minutes, so a hold is never silent.
-export async function holdAtCeiling(deps, app, v) {
-  if (v.reason !== 'ceiling') return;
-  deps.setAppHold(v.why, { app, untold: `I stopped reopening ${app}: ${v.why}. It is held down so it cannot loop. Find out why it goes down, then let it open again with: housesitter restart-copilot --release-app` });
-  await tellHold(deps);
-}
-export async function tellHold(deps) {
-  const { held, why, untold, tried = 0, ...rest } = deps.appHold();
-  if (!untold || !deps.tell || deps.now() - tried < 300000) return;
-  const r = await Promise.resolve(deps.tell(untold)).catch(() => ({ ok: false }));
-  deps.setAppHold(why, r?.ok === false ? { ...rest, untold, tried: deps.now() } : rest);
-}
-
-// The only way housesitter opens the app. Starting it passes the gate and counts against the ceiling; bringing up the window
-// of an app that is already running does neither. Returns { code, stderr, refused }.
-export async function openApp(deps, app, { background = true, by } = {}) {
-  const dir = deps.appDir(app);
-  if (!findMain(await deps.ps(), dir, await deps.appExe?.(dir))) {
-    const v = await openVerdict(deps, app);
-    if (!v.allow) { deps.openWanted.set({ app, by }); await holdAtCeiling(deps, app, v); return { code: 1, stderr: v.why, refused: v.reason }; }
-    deps.opens.add({ app, by, at: new Date(deps.now()).toISOString() });
-  }
-  const r = await deps.open(app, { background });
-  if (r.code === 0) deps.openWanted.clear();
-  return r;
-}
+export const renderLive = (v) => `app: ${v.pid ? `running (pid ${v.pid}, ${v.footprint_mb == null ? 'its memory could not be read' : `${v.footprint_mb} MB of memory`})` : 'NOT RUNNING'}; ${v.keep_open ? 'the heartbeat opens it whenever it is down' : 'not kept open (config keep_app_open)'}`;
 
 export function render(r) {
   const L = [];
@@ -1067,7 +929,7 @@ export async function watch(opts, deps, log = () => {}, { every = 5000, stop = (
     const app = opts.app || DEFAULT_APP;
     try {
       if (deps.loginClaim?.() && !restartRunning(deps, deps.now()) && !pendingRestart(deps, app) && !(await appGeneration(opts, deps)).main) {
-        const o = await openApp(deps, app, { by: 'login' });
+        const o = await deps.open(app, { background: true });
         log(o.code === 0 ? `${app} was closed at login: opened it in the background` : `${app} was closed at login and would not open: ${o.stderr.trim().slice(0, 200)}`);
       }
     } finally { release(); }

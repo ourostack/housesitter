@@ -1,26 +1,15 @@
-// What a restart of the GitHub Copilot app could lose, and the guards that hold it back (used by app-bloat.mjs).
-// Only the app's memory is at risk; everything on disk (histories, worktrees, branches, uncommitted files, the database) is not
-// touched by a restart. So the guards cover what lives in memory or has not reached disk yet:
-//   queue        queued user or cross-session messages (the app keeps a durable copy in app_state, and the web view in
-//                localStorage; a fresh one means a message is still waiting to be delivered)
-//   awaiting     an ask_user, plan-approval, permission or elicitation request nobody has answered
-//   mid-tool     a tool call that started and never finished, which the running flag can miss
-//   (drafts)     unsent composer drafts do not hold: the guards read them from the web view's localStorage on disk, which the
-//                app reloads on launch, so a draft they can see survives the restart. Each one's text is recorded in `before`
-//                and the check after the restart reports any that did not come back (draft-lost), with its text kept there.
-//   background   an async shell or background agent a session owns and is still waiting on
-//   automation   a schedule that is due now or about to be: it would fire into a closed app
-// Anything a guard cannot read holds the restart (never a guess). After a restart, snapshotState() before and after must match
-// (compareStates): same sessions, same worktrees (branch and `git status`), schedules re-armed and any that fell due have run.
+// What a restart of the GitHub Copilot app could lose, read before and after it. Everything on disk (histories, worktrees,
+// branches, uncommitted files, the database) survives a restart; compareStates checks that it did: same sessions, same
+// worktrees (branch and `git status`), schedules re-armed and any that fell due have run, and unsent drafts back.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loopState } from '@ouro.bot/shepherd';
+import { iso, readJson, writeJson } from './recovery.mjs';
 
 export const FRESH_MS = 24 * 3600000;
-export const DUE_LEAD_MS = 3 * 60000;
 // A schedule due before the app came back has this long after `after.at` to have run before it counts as missed.
 export const MISSED_GRACE_MS = 2 * 60000;
 const AWAIT = /ask_user|user_input|exit_plan|plan_approval|elicitation|permission|ask_question/i;
@@ -52,16 +41,8 @@ export function openRequests(lines) {
 // The shells and background agents a session is still waiting on (Shepherd's loop reading, named for the guard).
 export const backgroundOf = (lines) => { const v = loopState(lines); const m = /^waiting on (.+)$/.exec(v.why || ''); return v.working && m ? m[1].split(', ') : []; };
 
-// A queued-message entry: { messages: [{ text, createdAt }] }. Live when any message was queued inside the freshness window.
-export function liveQueued(value, now) {
-  let o = value;
-  if (typeof o === 'string') o = parse(o);
-  const ms = Array.isArray(o?.messages) ? o.messages : Array.isArray(o) ? o : [];
-  return ms.filter((m) => { const t = Date.parse(m?.createdAt || ''); return !(t > 0) || now - t < FRESH_MS; }).length;
-}
-
 // Queued messages the app never delivered: still in a `session-queued-restart-recovery:<id>` entry more than FRESH_MS after
-// they were typed. The guard rightly ignores them (they survive a restart), and so did everything else: on 2026-11-19 one
+// they were typed. They survive a restart, and nothing else reports them: on 2026-11-19 one
 // typed on 11-12 was found still waiting. Returns [{ session, id, createdAt, text }].
 export function staleQueued(rows, now) {
   const out = [];
@@ -109,33 +90,6 @@ export function draftsOf(rows) {
 }
 
 const idIn = (k) => (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.exec(k) || [null])[0];
-
-// Pure. `inv`: { sessions: [{ id, title, hist: { open: {waits, tools}, background: [..] } | null }], queued: [{ key, value }] | null,
-// drafts: [{ key, value }] | null, automations: [{ id, session_id, next_run_at, paused }] | null, now }.
-// Returns the holds: [{ guard, session, why }]. A source that is null (unreadable) holds the restart.
-export function holds(inv) {
-  const out = [];
-  const add = (guard, session, why) => out.push({ guard, session: session || null, why });
-  for (const s of inv.sessions || []) {
-    const h = s.hist;
-    const who = `${short(s.id)}${s.title ? ` "${String(s.title).slice(0, 30)}"` : ''}`;
-    if (!h) { add('unreadable', s.id, `${who}: its history could not be read`); continue; }
-    if (h.open?.waits?.length) add('awaiting', s.id, `${who} is waiting on an answer (${h.open.waits.slice(0, 2).join(', ')})`);
-    if (h.open?.tools?.length) add('mid-tool', s.id, `${who} is in the middle of a tool call (${h.open.tools.slice(0, 2).join(', ')})`);
-    if (h.background?.length) add('background', s.id, `${who} owns ${h.background.slice(0, 2).join(', ')}`);
-  }
-  if (inv.queued == null) add('unreadable', null, 'the app\'s queued messages could not be read');
-  else for (const q of inv.queued) { const n = liveQueued(q.value, inv.now); if (n) add('queue', idIn(q.key), `${n} queued message(s) for ${short(idIn(q.key) || q.key)} are not delivered yet`); }
-  if (inv.drafts == null) add('unreadable', null, 'the app\'s composer drafts could not be read');
-  if (inv.automations == null) add('unreadable', null, 'the app\'s schedules could not be read');
-  else for (const a of inv.automations) {
-    const t = Date.parse(a.next_run_at || '');
-    if (!a.paused && t > 0 && Math.abs(t - inv.now) <= DUE_LEAD_MS) add('automation', a.session_id, `a schedule for ${short(a.session_id || a.id)} is due at ${a.next_run_at}`);
-  }
-  return out;
-}
-
-export const renderHolds = (hs) => `${hs.length} thing(s) would be lost or missed: ${hs.slice(0, 4).map((h) => `${h.guard}: ${h.why}`).join('; ')}${hs.length > 4 ? `; and ${hs.length - 4} more` : ''}`;
 
 // What must be the same before and after: sessions, each worktree's branch and uncommitted files, schedules armed.
 // `st`: { sessions: [{ id, title, mode }], trees: { [id]: { path, branch, status } }, automations: [{ id, paused, next_run_at }],
@@ -213,24 +167,6 @@ export const gitState = (dir) => {
 // The real reads. `app` is Shepherd's deps (sql, history); `localStorage` is injectable for tests.
 export function realGuardDeps({ app, now = () => Date.now(), localStorage = readLocalStorage, git = gitState } = {}) {
   const rows = () => app.sql(ID_COLS);
-  const inventory = async () => {
-    const t = now();
-    const sessions = [];
-    for (const r of await rows()) {
-      let hist = null;
-      try { const h = app.history(r.id); const fresh = h.mtime >= t - FRESH_MS; hist = fresh ? { open: openRequests(h.lines), background: backgroundOf(h.lines) } : { open: { waits: [], tools: [] }, background: [] }; } catch { hist = null; }
-      sessions.push({ id: r.id, title: r.title, hist });
-    }
-    let queued = null, automations = null;
-    try {
-      queued = await app.sql("SELECT key, value FROM app_state WHERE key LIKE 'session-queued-restart-recovery-durable:%'");
-      automations = [...await app.sql('SELECT id, session_id, next_run_at, paused_at IS NOT NULL AS paused FROM session_automations'),
-        ...(await app.sql("SELECT id, NULL AS session_id, next_run_at, 0 AS paused FROM workflows WHERE enabled = 1 AND interval != 'manual'")).map((w) => w)].map((a) => ({ ...a, paused: Boolean(a.paused) }));
-    } catch { /* null holds */ }
-    const ls = localStorage();
-    if (queued && ls) queued = [...queued, ...ls.filter((x) => /^session-queued-restart-recovery:/.test(x.key))];
-    return { sessions, queued: ls ? queued : null, drafts: draftsOf(ls), automations, now: t };
-  };
   const state = async () => {
     const trees = {};
     const sessions = [];
@@ -246,5 +182,29 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
     try { archived = (await app.sql('SELECT id FROM sessions WHERE archived_at IS NOT NULL')).map((r) => r.id); } catch { /* none known */ }
     return { at: new Date(now()).toISOString(), sessions, trees, automations, drafts, archived };
   };
-  return { inventory, state };
+  return { state };
+}
+
+function comparison(base, after, rec, now) {
+  const cmp = compareStates(base, after);
+  const notResumed = (rec?.results || []).filter((r) => !/^(resumed|already continued|handed off|gone)/.test(r.outcome)).map((r) => ({ id: r.id, outcome: r.outcome }));
+  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, not_resumed: notResumed, resume_checked: Boolean(rec), resumed: rec ? (rec.resumed || []).length : null };
+}
+
+// Compare the app with what was there at the quit, using this run's own resume results.
+export async function recordRestart(deps, started, report) {
+  const file = path.join(deps.restartDir, 'restart-verified.json');
+  const atQuit = readJson(path.join(deps.restartDir, 'restart-quit-state.json'));
+  const before = atQuit?.started === started ? atQuit : null;
+  const results = report.resume;
+  const rec = results && { results, resumed: results.filter((r) => ['resumed', 'already continued', 'handed off'].includes(r.outcome)) };
+  let verified;
+  try {
+    if (!before) throw new Error('no snapshot at the quit');
+    verified = comparison(before, await deps.restartSnapshot(), rec, deps.now());
+  } catch (e) {
+    verified = { at: iso(deps.now()), ok: false, problems: [{ why: `could not compare restart snapshots: ${e.message}` }] };
+  }
+  writeJson(file, { lastRestartAt: Date.parse(report.restarted_at), before, verified });
+  return verified;
 }

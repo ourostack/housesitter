@@ -1,13 +1,9 @@
-// `housesitter restart-copilot --heartbeat`: a probe of the GitHub Copilot app that spends no model tokens, run by launchd
-// every 30 s. It looks at two things that fail separately: the app's local socket (its server) and its window (its main
-// thread, through hackamore's accessibility read, which only the main thread can answer). On 15 November the window froze
-// while the socket kept answering, so the socket alone calls a frozen app healthy.
+// `housesitter restart-copilot --heartbeat`: a look at the GitHub Copilot app that spends no model tokens, run by launchd
+// every 30 s. It never closes or limits the app: memory and freezes are the app's own bugs, and go to its issues.
 //
-//   a probe fails         → record when it first failed; one pass later, again
-//   failing for 2 min     → freeze: confirm with longer timeouts, capture evidence, quit (SIGTERM, then SIGKILL to the
-//                            exact pids), relaunch, resume every session that was working, tell the person once
-//   the app is gone       → if a crash report names it, or sessions were working and it has been gone 5 min: relaunch
-//                            and resume the same way. A quit by a person leaves no report and stays quit.
+//   the app is gone       → on a Mac that keeps it open: open it, every time. Elsewhere: only after a crash report, or when
+//                           sessions were working and it has been gone 5 min. A quit by a person stays quit.
+//   the sessions go silent → it looks frozen (see progress.mjs): save evidence, tell the agent once, leave it running
 //   a gap in these runs   → the Mac itself stopped for 5+ min (a reboot, a sleep, a hang): record the cause, tell once
 //   a new login session   → loginwindow is newer than the last run, with no reboot (a WindowServer crash or a logout closed
 //                           every app, this job too): record it, tell once after the resume
@@ -17,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appGeneration, appReady, appRestores, claimRestart, holdAtCeiling, openApp, openVerdict, tellHold, family, findMain, isDone, pendingRestart, restart, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
+import { appGeneration, appReady, appRestores, claimRestart, findMain, isDone, pendingRestart, restart, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
 import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
 import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, writeJson } from './recovery.mjs';
@@ -28,10 +24,7 @@ export const HB = {
   beatGap: 100000, // runs further apart than this do not make one streak
   stall: 300000, // a gap this long between runs is the Mac stopping
   absent: 300000, // an app gone this long with sessions working is relaunched even with no crash report
-  socketMs: 5000, windowMs: 15000, confirmSocketMs: 15000, confirmWindowMs: 30000,
-  term: 15000, kill: 10000, // waits after SIGTERM and after SIGKILL
-  hour: 3600000, // how far back an earlier freeze makes this one a pattern
-  reopen: 60000, // on a Mac that keeps the app open, how long it may be gone (an app update closes and opens it) first
+  hour: 3600000, // the agent hears about an app that keeps going down once in this long
   settleAfterBoot: 10 * 60000, // how long after a stall it waits for the resume before it tells
   queueEvery: 30 * 60000, // how often it looks for queued messages the app never delivered
 };
@@ -45,10 +38,6 @@ export function judge(bad, failures, now, t = HB) {
   const next = { since: prev?.since || iso(now), last: iso(now), count: (prev?.count || 0) + 1, failures: [...new Set([...(prev?.failures || []), ...failures])] };
   return { bad: next, frozen: now - Date.parse(next.since) >= t.freeze && next.count >= t.minBeats };
 }
-
-const FAILURE_TEXT = { 'window-timeout': 'its window stopped answering (the main thread did not respond to an accessibility read)', 'no-progress': 'the sessions it says are working all stopped writing events',
-  'socket-timeout': 'its socket took a connection but never said hello', 'socket-down': 'its socket was not serving' };
-export const failureText = (fs_) => fs_.map((f) => FAILURE_TEXT[f] || f).join(' and ');
 
 // The heaviest path of a `sample` report's first thread: follow the first child at each deeper line to the leaf.
 export function heaviestPath(text, depth = 8) {
@@ -86,15 +75,12 @@ const sessionsText = (res) => {
   return { ok, total: res.length, bad, text: `${ok} of ${res.length} session${res.length === 1 ? '' : 's'} resumed${bad.length ? ` (not: ${bad.map((r) => `${short(r.id)}${r.title ? ` ${r.title}` : ''}: ${r.outcome}`).join('; ')})` : ''}${gone.length ? ` (archived, not resumed: ${gone.map((r) => short(r.id)).join(', ')})` : ''}` };
 };
 
-// What the person is told, once, after the recovery. `prior` are the earlier freezes in the last hour, oldest first.
-export function recoveryMessage({ kind, at, res, evidence, failures, prior = [], pattern = null, why = null, own = false }) {
+// What the agent is told after the recovery. `prior` are the earlier ones in the last hour, oldest first.
+export function recoveryMessage({ kind, at, res, evidence, prior = [], why = null, own = false }) {
   const s = own ? { text: 'left it to reopen its own sessions' } : sessionsText(res || []);
-  if (kind === 'crash') return `The Copilot app crashed at ${hhmm(at)}${why ? ` (${why})` : ''}; I relaunched it and ${s.text}. Evidence: ${evidence}`;
-  if (kind === 'absent') return `The Copilot app was not running at ${hhmm(at)}; I opened it and ${s.text}.`;
-  const head = `The Copilot app froze at ${hhmm(at)}${failures?.length ? `: ${failureText(failures)}` : ''}; I restarted it and ${s.text}.`;
-  if (!prior.length) return `${head} Evidence: ${evidence}`;
-  const times = [...prior.map((p) => hhmm(Date.parse(p.at))), hhmm(at)].join(', ');
-  return `${head} This is freeze ${prior.length + 1} in an hour (${times}), so it is a pattern, not a one-off.${pattern ? ` ${pattern}` : ''} Evidence: ${evidence}${prior.length ? `; earlier: ${prior.map((p) => p.evidence).filter(Boolean).join(', ')}` : ''}`;
+  const again = prior.length ? ` It has gone down ${prior.length + 1} times in the last hour.` : '';
+  if (kind === 'crash') return `The Copilot app crashed at ${hhmm(at)}${why ? ` (${why})` : ''}; I relaunched it and ${s.text}.${again} Evidence: ${evidence}`;
+  return `The Copilot app was not running at ${hhmm(at)}; I opened it and ${s.text}.${again}`;
 }
 
 // What the person is told after a gap in the heartbeat's own runs. `facts` is what the Mac's logs say about the gap.
@@ -161,7 +147,6 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
     busyCount: async () => Number((await d.sql('SELECT COUNT(*) AS n FROM sessions WHERE is_running = 1 AND archived_at IS NULL'))[0]?.n || 0),
     restartSnapshot: realGuardDeps({ app: base }).state,
     tell,
-    // The socket: ok when it says hello, down when nothing is serving, timeout when it takes the connection and says nothing.
     // Every session the app lists, with whether it says it is running, when its history last changed (a stat), and for a running
     // session the type of its last event (a read of the file's last 64 KB), which tells a session stuck in a hook.
     sessionProgress: async () => {
@@ -176,20 +161,6 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
       });
     },
     staleQueued: (now) => staleQueued(readLocalStorage(home) || [], now),
-    probeSocket: async (ms) => {
-      const t0 = Date.now();
-      const got = await d.exchange([], { done: (j) => j.type === 'server_hello', keep: (j) => j.type === 'server_hello' || j.type === 'socket_error', waitMs: ms });
-      // Closing a connection that never opened also raises an error event, so only an error before the wait ran out is "down".
-      return got.some((j) => j.type === 'server_hello') ? 'ok' : Date.now() - t0 >= ms - 100 ? 'timeout' : 'down';
-    },
-    // The window: an accessibility read, which the main thread answers. A timeout is the freeze; any other failure
-    // (a locked screen, no permission) says nothing about the app and is not counted.
-    probeWindow: async (app, ms) => {
-      if (!d.hackamore) return { state: 'unknown', why: 'hackamore is not installed' };
-      const r = await d.hk(['ls', app], { timeoutMs: ms });
-      if (r.timedOut) return { state: 'timeout' };
-      return r.code === 0 && r.json?.state ? { state: 'ok' } : { state: 'unknown', why: r.text };
-    },
     // The app's other processes the system names with it: its web content, networking and graphics helpers.
     related: async () => {
       const out = (await run('/usr/bin/lsappinfo', ['list'])).stdout;
@@ -314,8 +285,8 @@ export async function ensureKeepAwake({ node, bin, home = os.homedir() }) {
 
 // ---------- the pass ----------
 
-const label = (kind) => ({ crash: 'a crash', absent: 'the app not running' }[kind] || 'a frozen window');
-const did = (kind) => ({ crash: 'crashed', absent: 'was found not running' }[kind] || 'froze');
+const label = (kind) => (kind === 'crash' ? 'a crash' : 'the app not running');
+const did = (kind) => (kind === 'crash' ? 'crashed' : 'was found not running');
 
 // One run. Returns { action, ... }; every decision is one line to `say`.
 export async function pass(opts, deps, say = () => {}) {
@@ -356,13 +327,12 @@ export async function pass(opts, deps, say = () => {}) {
 
   if (deps.runInProgress?.()) { save(); res.action = 'hold'; res.code = 'restart-running'; out('a restart job is running; not probing'); return res; }
 
-  if (!opts.dry_run) await tellHold(deps);
   const g = await appGeneration({ app }, deps);
   const intent = pendingRestart(deps, app);
   if (intent?.from && g.key === intent.from && !opts.dry_run) {
     const stopped = deps.restartState();
     // Give a sent signal its grace period. Seeing the old app alive after that disarms the handoff.
-    if (stopped?.intent?.started === intent.started && now - Date.parse(stopped.updated) > t.term + t.kill) {
+    if (stopped?.intent?.started === intent.started && now - Date.parse(stopped.updated) > 25000) {
       deps.status({ ...stopped, intent: undefined });
     }
   }
@@ -370,8 +340,6 @@ export async function pass(opts, deps, say = () => {}) {
     const crash = deps.crashes(intent.at).some((c) => c.at >= intent.at && c.summary?.signal !== 'SIGTERM');
     if (!crash) {
       if (opts.dry_run) { out('would finish the planned restart'); return { action: 'planned-restart' }; }
-      const no = g.main ? null : await refused({ st, app, deps, out });
-      if (no) { save(no.state); return no; }
       const r = await restart({ ...opts, app, takeover: intent }, deps, out);
       if (r.retry) return { action: 'hold', code: 'restart-running' };
       if (r.failed?.stage === 'verify') await deps.tell(`The planned restart of the Copilot app failed verification: ${r.failed.why}. Read the report with housesitter restart-copilot --status.`);
@@ -388,7 +356,6 @@ export async function pass(opts, deps, say = () => {}) {
     return res;
   }
 
-  if (!opts.dry_run) deps.openWanted.clear();
   // A different app process than the last run saw: whatever the streak was, it was about the old one.
   const sameApp = st.app?.key === g.key;
   const failures = [];
@@ -403,7 +370,7 @@ export async function pass(opts, deps, say = () => {}) {
   const busy = sameApp ? st.app?.busy : undefined;
   const appState = { key: g.key, pid: g.main.pid, started: g.startedAt, seen_at: iso(now), busy: await deps.busyCount().catch(() => busy ?? 0) };
   if (!failures.length) {
-    delete st.refused;
+    delete st.frozen_told;
     if (st.bad) out(`the app answers again (it did not for ${Math.round((now - Date.parse(st.bad.since)) / 1000)} s: ${st.bad.failures.join(', ')})`);
     save({ bad: null, app: appState });
     return res;
@@ -412,61 +379,61 @@ export async function pass(opts, deps, say = () => {}) {
   if (!j.frozen) { save({ bad: j.bad, app: appState }); res.action = 'watching'; return res; }
 
   // Frozen. Look again: any session writing anything now means it is not.
-  const again2 = judgeProgress(await deps.sessionProgress(), deps.now(), t.progress);
-  if (!again2.stalled) { out('a session wrote an event meanwhile: not a freeze'); save({ bad: null, app: appState }); res.action = 'slow'; return res; }
-  const again = ['no-progress'];
+  const sessions = await deps.sessionProgress();
+  const again2 = judgeProgress(sessions, deps.now(), t.progress);
+  if (!again2.stalled) {
+    delete st.frozen_told;
+    out('a session wrote an event meanwhile: not a freeze');
+    save({ bad: null, app: appState });
+    return { ...res, action: 'slow' };
+  }
   res.action = 'freeze';
-  if (opts.dry_run) { out(`would recover: ${failureText(again)}`); return res; }
-  // Never quit an app the gate would not let back up. Its own memory is still in use, so memory is judged after the quit.
-  const no = await refused({ st, app, deps, out, frozen: true });
-  if (no) { save({ ...no.state, bad: j.bad, app: appState }); res.action = no.action; return res; }
-  const r = await recover({ st, kind: 'freeze', failures: again, since: Date.parse(j.bad.since), g, app, opts, deps, t, out });
-  if (r.retry) return r;
-  Object.assign(res, r);
-  save({ bad: null, app: r.refused ? appState : null, ...(r.state || {}) });
+  if (opts.dry_run) { out('would save evidence and tell the agent'); return res; }
+  if (st.frozen_told !== g.key) {
+    res.evidence = await alertFreeze({ sessions, prog: again2, since: Date.parse(j.bad.since), g, deps, out });
+    st.frozen_told = g.key;
+  }
+  save({ bad: j.bad, app: appState });
   return res;
 }
 
-// The gate's no, or null. The agent is told once per reason. A frozen app is still up, so it is not held: it is restarted when
-// the hour allows. A gone one is held at the ceiling, and otherwise opened when the gate allows.
-async function refused({ st, app, deps, out, frozen = false }) {
-  const v = await openVerdict(deps, app, { memory: !frozen });
-  if (v.allow) return null;
-  out(`not opening the app: ${v.why}`);
-  if (!frozen) { deps.openWanted.set({ app, by: 'heartbeat' }); await holdAtCeiling(deps, app, v); }
-  const say = frozen ? `${app} is frozen and I am not restarting it yet: ${v.why}.` : v.reason === 'low-memory' ? `${app} is down and I am not opening it yet: ${v.why}. I check every 30 seconds and open it when there is room.` : null;
-  return { action: 'held', reason: v.reason, state: await tellRefusal({ st, deps, reason: v.reason, say }) };
+// A frozen app is never closed from here: silence can also be a long model call. The evidence is saved and the agent who owns
+// the app is told once, with when each working session last wrote, so it can judge and decide.
+async function alertFreeze({ sessions, prog, since, g, deps, out }) {
+  const at = deps.now();
+  const evidence = path.join(deps.evidenceRoot, `${iso(at).replace(/[:]/g, '-')}-freeze`);
+  const files = await deps.capture(evidence, { pid: g.main.pid, others: await deps.related().catch(() => []) });
+  const working = sessions.filter((s) => s.running && s.lastEventAt).sort((a, b) => b.lastEventAt - a.lastEventAt).map((s) => ({ id: s.id, last_wrote: iso(s.lastEventAt), quiet_min: Math.round((at - s.lastEventAt) / 60000), last_event: s.lastType || null }));
+  fs.mkdirSync(evidence, { recursive: true });
+  writeJson(path.join(evidence, 'sessions.json'), working);
+  const main_thread = deps.summarizeSample?.(evidence) || [];
+  recordIncident(deps.state, { kind: 'freeze', at: iso(at), evidence, main_thread, sessions: working.length });
+  out(`the app looks frozen: evidence saved (${files.length + 1} files), the agent told, the app left running`);
+  const list = working.slice(0, 8).map((s) => `${short(s.id)} ${s.quiet_min} min ago${s.last_event ? ` (${s.last_event})` : ''}`).join(', ');
+  await deps.tell(`The Copilot app looks frozen since ${hhmm(since)}: ${prog.why || `none of its ${prog.working} working sessions has written anything for ${Math.round(prog.silentMs / 60000)} min`}. I left it running; whether to restart it is yours to decide. Last writes: ${list}${working.length > 8 ? `, and ${working.length - 8} more` : ''}. Long model calls look the same, so check one first.${main_thread.length ? ` Its main thread is in ${main_thread.at(-1)}.` : ''} Evidence: ${evidence}. To restart it: housesitter restart-copilot --why "…". Either way, send the evidence to the agent that files the app's issues.`);
+  return evidence;
 }
 
-// A message the agent did not take is tried again, every five minutes.
-async function tellRefusal({ st, deps, reason, say }) {
-  const now = deps.now();
-  if (!say || st.refused === reason || now - (st.refused_tried || 0) < 300000) return {};
-  return (await deps.tell(say))?.ok === false ? { refused_tried: now } : { refused: reason, refused_tried: 0 };
-}
-
-// The app is not running. A crash is recovered with evidence and a resume. On a Mac that keeps the app open (config
-// keep_app_open) any other absence, a login included, is a plain open; keeping it down on purpose is --hold-app.
+// The app is not running. On a Mac that keeps the app open (config keep_app_open) it is opened at once, whatever the reason.
+// Elsewhere only a crash is recovered: an app a person quit stays quit. Opening an app that is already up only shows it, so a
+// second opener does no harm.
 async function absent({ st, now, t, opts, deps, app, g, out }) {
   const was = st.app;
   const away = was ? now - Date.parse(was.seen_at) : Infinity;
   // Gone since it was last seen. A crash report that postdates the last sighting names a crash.
   const crash = was && deps.crashes(Date.parse(was.seen_at) - 60000).filter((c) => c.at >= (Number(was.started) || Date.parse(was.seen_at)) - 60000).at(-1);
-  const wanted = deps.openWanted.get();
-  const crashed = Boolean(crash || (was?.busy > 0 && away >= t.absent && !wanted));
   let keep = false;
   try { keep = deps.keepOpen?.(); } catch (e) { out(`could not read keep_app_open: ${e.message}`); }
-  const reopen = !crashed && (wanted || (keep && !(was?.busy > 0) && away >= t.reopen));
+  const crashed = Boolean(crash || (!keep && was?.busy > 0 && away >= t.absent));
+  const reopen = !crashed && keep;
   if (!crashed && !reopen) {
     out(was ? `the app is not running (last seen ${Math.round(away / 1000)} s ago) and no crash report names it: left closed` : 'not running, and not seen running by this watch');
     return { action: 'absent' };
   }
   if (opts.dry_run) { out(`would ${reopen ? 'open' : 'relaunch'} the app`); return { action: reopen ? 'reopen' : 'crash' }; }
-  const no = await refused({ st, app, deps, out });
-  if (no) return no;
-  const r = await recover({ st, kind: reopen ? 'absent' : 'crash', crash, since: was ? Date.parse(was.seen_at) : now, g, app, opts, deps, t, out, gone: true });
+  const r = await recover({ st, kind: reopen ? 'absent' : 'crash', crash, g, app, opts, deps, t, out });
   if (r.retry) return r;
-  return { ...r, action: reopen ? 'reopen' : 'crash', state: r.refused ? r.state : { app: null, bad: null } };
+  return { ...r, action: reopen ? 'reopen' : 'crash', state: { app: null, bad: null } };
 }
 
 async function handleStall({ stall, deps, out }) {
@@ -508,7 +475,8 @@ export async function settleStall({ st, deps, now = deps.now(), t = HB, out = ()
   return null;
 }
 
-// Quit the frozen app, relaunch it, resume the sessions that were working, tell the person once.
+// Open the app that went down, resume the sessions that were working where the app does not bring them back itself, and tell
+// the agent.
 export async function recover(args) {
   const { deps, app, g } = args;
   const release = claimRestart(deps);
@@ -520,77 +488,44 @@ export async function recover(args) {
   } finally { release(); }
 }
 
-async function recoverOnce({ st, kind, failures = [], crash = null, since, g, app, opts, deps, t, out, gone = false }) {
+async function recoverOnce({ kind, crash = null, g, app, opts, deps, t, out }) {
   const started = deps.now();
   const stamp = iso(started).replace(/[:]/g, '-');
   const evidence = path.join(deps.evidenceRoot, `${stamp}-${kind}`);
   const report = { ok: false, app, kind, started_at: iso(started), steps: [] };
   const step = (name, extra = {}) => { report.steps.push({ step: name, at: iso(deps.now()), ...extra }); out(`${name}${Object.keys(extra).length ? ` ${JSON.stringify(extra)}` : ''}`); deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: 'running', step: name }); };
+  // Every try is recorded. An app that keeps going down is opened every time, and the agent hears about it once an hour.
+  const past = recentIncidents(deps.state, [kind], t.hour, started);
+  const news = (ok) => !past.some((r) => r.told && r.ok === ok);
   const fail = async (stage, why) => {
+    const told = news(false);
     report.failed = { stage, why }; step(`FAILED at ${stage}`, { why });
     deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: 'failed', step: `failed at ${stage}`, failed: report.failed });
     deps.lastWrite?.(report);
-    recordIncident(deps.state, { kind, at: iso(started), evidence, ok: false, failed: report.failed });
-    await deps.tell(`The Copilot app ${did(kind)} at ${hhmm(started)} and I could not recover it by myself: ${why}. It needs a look. Evidence: ${evidence}`);
+    recordIncident(deps.state, { kind, at: iso(started), evidence, ok: false, told, failed: report.failed });
+    if (told) await deps.tell(`The Copilot app ${did(kind)} at ${hhmm(started)} and I could not recover it by myself: ${why}. It needs a look. Evidence: ${evidence}`);
     return { ...report, evidence };
   };
   const dir = g.dir;
-  const main = g.main;
-  step(gone ? `the app ${did(kind)}: recovering` : `the app froze (${failureText(failures)}): recovering`, { pid: main?.pid || null, evidence });
+  step(`the app ${did(kind)}: recovering`, { evidence });
 
-  // Evidence first, while the frozen app is still there to look at.
   let before = [];
   try { before = opts.stand_in ? [] : await snapshot(deps, undefined, skipOf(opts, deps)); } catch (e) { out(`could not read the sessions: ${e.message}`); }
   report.before = before.map(({ id, title, mode, state, why, interrupted }) => ({ id, title, mode, state, why, interrupted }));
-  if (gone) {
-    fs.mkdirSync(evidence, { recursive: true });
-    if (crash) { deps.copyFile?.(crash.file, evidence); report.crash = crash.summary; }
-  } else {
-    const others = await deps.related().catch(() => []);
-    const files = await deps.capture(evidence, { pid: main.pid, others });
-    step('evidence captured', { files: files.length, samples: files.filter((f) => /^sample/.test(f)).length });
-    report.main_thread = deps.summarizeSample?.(evidence) || [];
-  }
+  fs.mkdirSync(evidence, { recursive: true });
+  if (crash) { deps.copyFile?.(crash.file, evidence); report.crash = crash.summary; }
 
   // The working sessions are owed a resume even if this job dies from here on (a reboot): the keeper finishes it.
   deps.owed?.set(before.filter((s) => s.state === 'busy').map((s) => s.id), `recovery of ${label(kind)} at ${iso(started)}`);
 
-  if (!gone) {
-    // Quit: SIGTERM (the app's own handler, if its thread can run it), then SIGKILL to exactly these pids.
-    const procs = await deps.ps();
-    const pids = family(procs, main.pid, dir, deps.selfPid);
-    const commands = new Map(procs.map((x) => [x.pid, x.command]));
-    const alive = async () => { const set = new Set(pids); return (await deps.ps()).filter((x) => set.has(x.pid) && commands.get(x.pid) === x.command).map((x) => x.pid); };
-    deps.kill(main.pid, 'SIGTERM');
-    let left = await alive();
-    for (const end = deps.now() + t.term; left.length && deps.now() < end;) { await deps.sleep(1000); left = await alive(); }
-    if (left.length) {
-      step('the app did not quit on SIGTERM; SIGKILL to exactly these pids', { pids: left });
-      for (const pid of left) deps.kill(pid, 'SIGKILL');
-      for (const end = deps.now() + t.kill; left.length && deps.now() < end;) { await deps.sleep(500); left = await alive(); }
-    }
-    // Counted like an opening, or a frozen app that cannot be killed would be tried, and told about, for ever.
-    if (left.length) deps.opens.add({ app, by: 'heartbeat', at: iso(deps.now()) });
-    if (left.length) return fail('quit', `${left.length} process(es) would not die after SIGKILL: ${left.join(', ')}`);
-    step('app exited', { processes: pids.length });
-  }
-
-  const opened = await openApp(deps, app, { by: 'heartbeat' });
-  if (opened.refused) {
-    report.failed = { stage: 'relaunch', why: opened.stderr }; step('not relaunched', report.failed);
-    deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: 'failed', step: 'failed at relaunch', failed: report.failed });
-    deps.lastWrite?.(report);
-    recordIncident(deps.state, { kind, at: iso(started), evidence, ok: false, failed: report.failed });
-    const say = opened.refused === 'low-memory' ? `The Copilot app ${did(kind)} at ${hhmm(started)}${gone ? '' : ' and I stopped it'}. I am not opening it yet: ${opened.stderr}. I open it when there is room. Evidence: ${evidence}` : null;
-    return { ...report, evidence, refused: opened.refused, state: await tellRefusal({ st, deps, reason: opened.refused, say }) };
-  }
+  const opened = await deps.open(app, { background: true });
   if (opened.code !== 0) return fail('relaunch', `open -a "${app}" failed: ${opened.stderr.trim().slice(0, 200)}`);
   let main2 = null;
   for (const end = deps.now() + t.up; !main2 && deps.now() < end;) { main2 = findMain(await deps.ps(), dir, await deps.appExe?.(dir)); if (!main2) await deps.sleep(1000); }
   if (!main2) return fail('relaunch', `${app} did not start within ${Math.round(t.up / 1000)} s`);
   const startedAt = (await deps.startedAt(main2.pid)) || deps.now();
   report.restarted_at = iso(deps.now());
-  step('relaunched', { pid: main2.pid, from: main?.pid || null });
+  step('relaunched', { pid: main2.pid });
   let ready = false;
   for (const end = deps.now() + t.up; !ready && deps.now() < end;) { ready = await appReady(deps); if (!ready) await deps.sleep(2000); }
   if (!ready) return fail('relaunch', `${app} is running but its socket did not answer within ${Math.round(t.up / 1000)} s; the sessions that were working were not resumed`);
@@ -606,26 +541,16 @@ async function recoverOnce({ st, kind, failures = [], crash = null, since, g, ap
   deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: report.ok ? 'done' : 'failed', step: 'finished', ...(report.ok ? {} : { not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) }) });
   deps.lastWrite?.(report);
 
-  const prior = recentIncidents(deps.state, ['freeze'], t.hour, started).filter((r) => r.ok);
-  const pattern = prior.length && kind === 'freeze' ? patternText([...prior.map((p) => p.main_thread), report.main_thread], [...prior.map((p) => p.failures), failures]) : null;
-  recordIncident(deps.state, { kind, at: iso(started), evidence, ok: report.ok, failures, main_thread: report.main_thread || null, crash: report.crash || null, resumed: sessionsText(res).ok, not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) });
+  const prior = past.filter((r) => r.ok);
+  const told = news(true);
+  recordIncident(deps.state, { kind, at: iso(started), evidence, ok: report.ok, told, crash: report.crash || null, resumed: sessionsText(res).ok, not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) });
   const crashWhy = crash?.summary ? `${crash.summary.signal || ''} in ${crash.summary.frames.slice(0, 2).join(' ← ')}`.trim() : null;
-  await deps.tell(recoveryMessage({ own: !res.length && appRestores(deps), kind, at: started, res, evidence, failures, prior, pattern, why: crashWhy }));
+  if (told) await deps.tell(recoveryMessage({ own: !res.length && appRestores(deps), kind, at: started, res, evidence, prior, why: crashWhy }));
   return { ...report, evidence };
 }
 
-function patternText(mainThreads, failureSets) {
-  const same = (a) => a.every((x) => JSON.stringify(x) === JSON.stringify(a[0]));
-  const bits = [];
-  if (failureSets.every((f) => (f || []).join() === (failureSets[0] || []).join())) bits.push(`every time it was the same: ${failureText(failureSets[0] || [])}`);
-  const tops = mainThreads.map((m) => (m || []).at(-1)).filter(Boolean);
-  if (tops.length === mainThreads.length && same(tops)) bits.push(`the main thread's sample ended in ${tops[0]} each time`);
-  else if (tops.length) bits.push(`main-thread samples: ${tops.join(' / ')}`);
-  return bits.length ? `Pattern: ${bits.join('; ')}.` : null;
-}
-
 export function renderPass(r) {
-  const L = [`${String(r.action).toUpperCase()}${r.code ? ` (${r.code})` : ''}: socket ${r.socket || '?'}, window ${r.window || '?'}${r.failures?.length ? `, failing: ${r.failures.join(', ')}` : ''}`];
+  const L = [`${String(r.action).toUpperCase()}${r.code ? ` (${r.code})` : ''}${r.failures?.length ? `: ${r.failures.join(', ')}` : ''}`];
   if (r.evidence) L.push(`evidence: ${r.evidence}`);
   return L.join('\n');
 }

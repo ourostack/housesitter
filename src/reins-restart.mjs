@@ -1,4 +1,4 @@
-// Part of `housesitter restart-copilot --load-shed` (no model turns; it looks at most every 10 minutes): restart the Ouro Reins
+// Part of `housesitter restart-copilot --disk-prune` (no model turns; it looks at most every 10 minutes): restart the Ouro Reins
 // Agent (`bot.ouro.reins.agent`, the accessibility engine that computer-use calls reach over a Unix socket) when it has grown
 // past compressed_gb of compressed memory and is idle. It leaks over days of calls (18 GB, nearly all of it compressed, and about
 // 2,000 socket descriptors after 6 days 21 hours on 2026-12-04, a third of the Mac's swap). Its LaunchAgent keeps it alive, so

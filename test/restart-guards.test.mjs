@@ -6,32 +6,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { openRequests, backgroundOf, liveQueued, draftText, tabDrafts, draftsOf, staleQueued, holds, compareStates, gitState, FRESH_MS } from '../src/restart-guards.mjs';
-import { pass } from '../src/app-bloat.mjs';
+import { openRequests, backgroundOf, draftText, tabDrafts, draftsOf, staleQueued, compareStates, gitState, FRESH_MS } from '../src/restart-guards.mjs';
 
 const ev = (type, data = {}, extra = {}) => JSON.stringify({ type, data, timestamp: '2026-11-18T10:00:00Z', id: Math.random().toString(36), ...extra });
 const NOW = Date.parse('2026-11-19T02:00:00Z');
 const SID = '34c6f98e-cbf9-44e5-ae9a-d0c524a64f08';
-const clean = { sessions: [{ id: SID, title: 't', hist: { open: { waits: [], tools: [] }, background: [] } }], queued: [], drafts: [], automations: [], now: NOW };
-const only = (inv) => holds({ ...clean, ...inv }).map((h) => h.guard);
 
-test('a clean inventory holds nothing', () => assert.deepEqual(holds(clean), []));
-
-test('a tool call in flight is seen even when the busy flag is not', () => {
-  const l = [ev('session.start'), ev('tool.execution_start', { toolCallId: 'a', toolName: 'bash' })];
-  assert.deepEqual(openRequests(l).tools, ['bash']);
-  assert.deepEqual(openRequests([...l, ev('tool.execution_complete', { toolCallId: 'a' })]).tools, []);
-  assert.deepEqual(only({ sessions: [{ id: SID, hist: { open: openRequests(l), background: [] } }] }), ['mid-tool']);
-});
-
-test('an unanswered ask_user, plan or permission wait holds, and answering it releases', () => {
+test('an unanswered ask_user, plan or permission wait is seen until it is answered', () => {
   for (const t of ['user_input', 'exit_plan_mode', 'permission', 'elicitation']) {
     const l = [ev(`${t}.requested`, { requestId: 'r1' })];
     assert.equal(openRequests(l).waits.length, 1, t);
     assert.equal(openRequests([...l, ev(`${t}.completed`, { requestId: 'r1' })]).waits.length, 0, t);
   }
   assert.deepEqual(openRequests([ev('tool.execution_start', { toolCallId: 'x', toolName: 'ask_user' })]).waits, ['ask_user']);
-  assert.deepEqual(only({ sessions: [{ id: SID, hist: { open: { waits: ['ask_user'], tools: [] }, background: [] } }] }), ['awaiting']);
 });
 
 test('a stop, a shutdown or a resume closes what was open before it', () => {
@@ -39,26 +26,16 @@ test('a stop, a shutdown or a resume closes what was open before it', () => {
   for (const end of [ev('abort', { reason: 'user_initiated' }), ev('session.shutdown'), ev('session.resume')]) assert.deepEqual(openRequests([open, end]).tools, []);
 });
 
-test('a background shell or agent a session owns holds the restart', () => {
+test('a background shell or agent a session owns is named', () => {
   const l = [ev('session.start'), ev('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'dev', description: 'dev server' } }),
     ev('tool.execution_complete', { toolCallId: 'b', result: 'shellId: dev' }), ev('assistant.message', { toolRequests: [] }), ev('assistant.turn_end')];
   assert.deepEqual(backgroundOf(l), ['shell "dev server"']);
-  assert.deepEqual(only({ sessions: [{ id: SID, hist: { open: { waits: [], tools: [] }, background: backgroundOf(l) } }] }), ['background']);
   assert.deepEqual(backgroundOf([...l, ev('system.notification', { kind: { shellId: 'dev' } })]), []);
 });
 
-test('a queued message holds while it is fresh; an old durable one does not hold forever', () => {
-  const q = (createdAt) => ({ key: `session-queued-restart-recovery-durable:${SID}:main`, value: JSON.stringify({ messages: [{ text: 'hi', createdAt }] }) });
-  assert.equal(liveQueued(q(new Date(NOW - 60000).toISOString()).value, NOW), 1);
-  assert.deepEqual(only({ queued: [q(new Date(NOW - 60000).toISOString())] }), ['queue']);
-  assert.deepEqual(only({ queued: [q(new Date(NOW - FRESH_MS - 1000).toISOString())] }), []);
-  assert.equal(liveQueued(JSON.stringify({ messages: [] }), NOW), 0);
-});
-
-test('an unsent composer draft read from disk does not hold: it survives the restart', () => {
+test('an unsent composer draft is read from disk', () => {
   const d = (text) => ({ key: `session-composer-draft:${SID}`, value: JSON.stringify({ state: { promptText: text }, version: 1 }) });
   assert.equal(draftText(d('  ').value), '');
-  assert.deepEqual(only({ drafts: draftsOf([d('half a thought')]) }), []);
   assert.deepEqual(draftsOf([d('half a thought'), d('')]), [{ key: `session-composer-draft:${SID}`, session: SID, text: 'half a thought' }]);
   assert.equal(draftsOf(null), null, 'an unreadable store stays unreadable');
 });
@@ -73,19 +50,6 @@ test('a draft recorded before the restart that is not back after is reported, wi
   assert.match(lost[0].why, /before\.drafts/);
   assert.deepEqual(compareStates(st([a]), st(null)).problems.map((p) => p.what), ['drafts-unreadable']);
   assert.equal(compareStates(st(null), st(null)).ok, true, 'a snapshot without drafts compares as before');
-});
-
-test('a schedule due now or within minutes holds; a paused or distant one does not', () => {
-  const a = (min, paused = false) => ({ id: 'a1', session_id: SID, next_run_at: new Date(NOW + min * 60000).toISOString(), paused });
-  assert.deepEqual(only({ automations: [a(1)] }), ['automation']);
-  assert.deepEqual(only({ automations: [a(-1)] }), ['automation']);
-  assert.deepEqual(only({ automations: [a(1, true)] }), []);
-  assert.deepEqual(only({ automations: [a(30)] }), []);
-});
-
-test('anything unreadable holds the restart', () => {
-  for (const k of ['queued', 'drafts', 'automations']) assert.deepEqual(only({ [k]: null }), ['unreadable'], k);
-  assert.deepEqual(only({ sessions: [{ id: SID, hist: null }] }), ['unreadable']);
 });
 
 const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
@@ -119,62 +83,6 @@ test('after a restart a schedule that fell due and did not run is reported; one 
   const before = { sessions: [], trees: {}, automations: [au('ran', '2026-12-05T00:50:00Z'), au('stuck', '2026-12-05T00:50:00Z'), au('later', '2026-12-05T01:30:00Z'), au('just', '2026-12-05T00:59:30Z')] };
   const after = { at, sessions: [], trees: {}, automations: [au('ran', '2026-12-05T01:20:00Z'), au('stuck', '2026-12-05T00:50:00Z'), au('later', '2026-12-05T01:30:00Z'), au('just', '2026-12-05T00:59:30Z')] };
   assert.deepEqual(compareStates(before, after).problems.map((p) => `${p.what} ${p.why.split(' ')[1]}`), ['schedule-missed stuck']);
-});
-
-const mk = (o = {}) => {
-  let st = null; let now = 1e12; const calls = [];
-  return { calls, tick: (ms) => { now += ms; }, d: { now: () => now, cfg: () => ({}), webMb: () => ({ mb: 11000, pids: [5] }), idleMs: () => 3e6, busy: async () => 0, restarting: () => false, guards: async () => [], snapshot: async () => ({ sessions: [{ id: SID, title: 't', mode: null }], trees: {}, automations: [] }),
-    detach: async (w) => { calls.push(w); return { ok: true, log: 'l' }; }, readState: () => st, writeState: (x) => { st = x; },
-    restartStatus: () => calls.length ? { started: new Date(1e12).toISOString(), state: 'done', restarted_at: new Date(1e12 + 30000).toISOString() } : null, ...o } };
-};
-
-test('a guard holds the rule even when everything else says restart, and the reason is recorded', async () => {
-  const { calls, d } = mk({ guards: async () => [{ guard: 'draft', session: SID, why: 'an unsent composer draft' }] });
-  const r = await pass({}, d);
-  assert.equal(r.action, 'held');
-  assert.match(r.why, /guard.*draft/);
-  assert.equal(calls.length, 0);
-  assert.equal((await pass({ dry_run: true }, d)).action, 'held');
-});
-
-test('a guard that cannot be read holds the restart', async () => {
-  const { calls, d } = mk({ guards: async () => { throw new Error('boom'); } });
-  assert.equal((await pass({}, d)).action, 'held');
-  assert.equal(calls.length, 0);
-});
-
-test('a restart records what was there, and the next calm pass verifies it', async () => {
-  const { calls, tick, d } = mk();
-  assert.equal((await pass({}, d)).action, 'restarted');
-  assert.equal(calls.length, 1);
-  assert.equal(d.readState().pendingBefore.sessions.length, 1);
-  tick(60_000);
-  await pass({}, d);
-  assert.equal(d.readState().verified, undefined, 'not before the app has had time to resume');
-  tick(6 * 60_000);
-  await pass({}, d);
-  const v = d.readState().verified;
-  assert.equal(v.ok, true);
-  assert.equal(v.sessions_after, 1);
-  assert.equal(d.readState().before.sessions.length, 1, 'the record survives later passes');
-});
-
-test('a session that does not come back is recorded as a failed verification', async () => {
-  let n = 0;
-  const { tick, d } = mk({ snapshot: async () => ({ sessions: n++ === 0 ? [{ id: SID, title: 't', mode: null }] : [], trees: {}, automations: [] }) });
-  await pass({}, d);
-  tick(6 * 60_000);
-  await pass({}, d);
-  const v = d.readState().verified;
-  assert.equal(v.ok, false);
-  assert.equal(v.problems[0].what, 'session-missing');
-});
-
-test('a dry run records nothing and starts nothing', async () => {
-  const { calls, d } = mk();
-  assert.equal((await pass({ dry_run: true }, d)).action, 'would-restart');
-  assert.equal(calls.length, 0);
-  assert.equal(d.readState(), null);
 });
 
 test('per-session drafts inside workspace-tabs are drafts; empty ones are not', () => {

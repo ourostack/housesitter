@@ -26,13 +26,8 @@ import { describeStatus, knownHostsPath, kvmHost, sitterClient, sshKeyPath, sshR
 import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
-import * as Load from '../src/load-shed.mjs';
-import * as Admit from '../src/admission.mjs';
-import * as Mem from '../src/memory-pressure.mjs';
 import * as Reap from '../src/orphan-reap.mjs';
-import * as Idle from '../src/idle-runtimes.mjs';
 import * as Reins from '../src/reins-restart.mjs';
-import * as Bloat from '../src/app-bloat.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
@@ -239,28 +234,6 @@ async function buildSweepCmd() {
   return 0;
 }
 
-// What `admit` and each load-shed pass measure: memory pressure, the swapout counter, swap, mid-turn sessions, load. A reading that fails is null and never holds.
-function admitDeps(state, copilotHome) {
-  const busy = async () => {
-    try { const d = Copilot.realDeps({ copilotHome }); return (await Copilot.snapshot(d, undefined, Copilot.skipOf({}, d))).filter((x) => x.state === 'busy').length; } catch { return null; }
-  };
-  return {
-    now: () => Date.now(),
-    read: () => Admit.readState(state),
-    cfg: () => loadConfig(),
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    measure: async () => {
-      const out = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 10000 }).stdout;
-      return {
-        pressure: Admit.parsePressure(out('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'])),
-        swapouts: Admit.parseSwapouts(out('/usr/bin/vm_stat', [])),
-        swapPct: Bloat.parseSwap(out('/usr/sbin/sysctl', ['vm.swapusage'])),
-        busy: await busy(), load1: os.loadavg()[0], load5: os.loadavg()[1], cores: os.cpus().length,
-      };
-    },
-  };
-}
-
 async function steerCmd() {
   const deps = Steer.realSteerDeps();
   const bin = Deploy.liveBin(fileURLToPath(import.meta.url));
@@ -321,12 +294,11 @@ async function restartCopilot() {
   if (opt.status) {
     const s = Copilot.readState(stateDir);
     const rec = Rec.readRecovery(stateDir);
-    const load = Load.readLoad(stateDir);
     const gd = Copilot.realDeps({ state: stateDir });
     const live = await Copilot.appLiveness(gd, app);
     const agents = await Agents.checkAgents();
-    const gate = { ...live, keep_open: loadConfig().keep_app_open === true, ...await Copilot.openVerdict(gd, app) };
-    if (json) emit({ ...s, gate, agents, macos_update: OsUp.readOs(stateDir), recovery: rec, load_shed: load }); else say(`${Copilot.renderGate(gate)}\n${Agents.renderAgents(agents)}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
+    const up = { ...live, keep_open: loadConfig().keep_app_open === true };
+    if (json) emit({ ...s, live: up, agents, macos_update: OsUp.readOs(stateDir), recovery: rec }); else say(`${Copilot.renderLive(up)}\n${Agents.renderAgents(agents)}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
   if (opt.cancel) {
@@ -335,21 +307,6 @@ async function restartCopilot() {
     const r = await Copilot.cancelRun({ stateDir });
     if (json) { if (r.ok) emit(r); } else say(r.ok ? `called off: ${r.state.step}${r.state.told_to_carry_on ? `; ${r.state.told_to_carry_on.length} asked sessions told to carry on` : ''}` : `✗ ${r.why}`);
     if (!r.ok) throw new Refusal('action-failed', r.why);
-    return 0;
-  }
-  if (opt['hold-app'] || opt['release-app']) {
-    if (opt['hold-app'] && opt['release-app']) throw new Refusal('input-invalid', 'pass one of --hold-app or --release-app, not both');
-    if (opt['hold-app']) {
-      const why = String(opt.why || '').trim();
-      if (!why) throw new Refusal('input-invalid', 'hold-app: say who asked and why with --why "..."; the hold keeps the app down for everyone until it is released');
-      const rec = Copilot.setAppHold(why, stateDir);
-      if (json) emit({ ok: true, held: true, since: rec.since, why: rec.why });
-      else say(`app held down since ${rec.since}: housesitter will not open ${app} (heartbeat, OS-update, login or manual) until released with: housesitter restart-copilot --release-app. Why: ${rec.why}`);
-    } else {
-      Copilot.clearAppHold(stateDir);
-      if (json) emit({ ok: true, held: false });
-      else say(`app hold released: restart-copilot may relaunch ${app} again`);
-    }
     return 0;
   }
   if (!!opt['install-recovery'] || !!opt['uninstall-recovery']) {
@@ -367,32 +324,6 @@ async function restartCopilot() {
     }
     return rs.every((r) => r.ok) ? 0 : 1;
   }
-  if (opt['load-shed']) {
-    const r = await Load.pass(opts, Load.realLoadDeps({ state: stateDir, cfgLoad: () => loadConfig() }), (l) => { if (!json && !opt.quiet) console.log(l); });
-    const reap = await Reap.pass(opts, Reap.realReapDeps({ state: stateDir, cfgLoad: () => loadConfig() }), (l) => { if (!json && !opt.quiet) console.log(l); });
-    r.orphans = reap.reaped;
-    const idle = await Idle.pass(opts, Idle.realIdleDeps({ state: stateDir, cfgLoad: () => loadConfig(), copilotHome: opt['copilot-home'] || undefined }), (l) => { if (!json && !opt.quiet) console.log(l); });
-    r.idle_runtimes = idle.stopped;
-    r.reins_restart = await Reins.pass(opts, Reins.realReinsDeps({ state: stateDir, cfgLoad: () => loadConfig() }), (l) => { if (!json && !opt.quiet) console.log(l); });
-    if (!opts.dry_run) { try { Mem.sample({ state: stateDir }); } catch { /* a missed sample is not a failed pass */ } }
-    const cdeps = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore });
-    const bloat = await Bloat.pass(opts, Bloat.realBloatDeps({
-      state: stateDir, cfgLoad: () => loadConfig(), copilot: { runInProgress: Copilot.runInProgress, stateDir: () => stateDir },
-      busy: async () => (await Copilot.snapshot(cdeps, undefined, Copilot.skipOf({}, cdeps))).filter((x) => x.state === 'busy').map((x) => x.id),
-      app: cdeps,
-      resumeRecord: () => Rec.readJson(path.join(cdeps.shepherdState, 'resume-last.json'), null),
-      unanswered: (windowMs) => Copilot.unansweredWakes(Copilot.readWakeStates(cdeps.shepherdState), Date.now(), windowMs),
-      detach: (why, more = []) => Copilot.detach({ node: Watch.stableNode(process.execPath), bin: Deploy.liveBin(fileURLToPath(import.meta.url)), args: ['restart-copilot', '--resume', ...more, '--why', why], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() } }),
-    }), (l) => { if (!json && !opt.quiet) console.log(l); });
-    r.app_bloat = bloat;
-    try {
-      const ad = admitDeps(stateDir, opt['copilot-home'] || undefined);
-      r.admission = Admit.record({ now: Date.now(), m: await ad.measure(), s: Admit.settings(loadConfig()), prev: Admit.readState(stateDir) });
-      if (!opts.dry_run) Admit.write(stateDir, r.admission);
-    } catch { /* a missed admission reading leaves the last one to go stale; admit then measures live */ }
-    if (json) emit(r); else if (!opt.quiet && opts.dry_run) say(`load shed: ${r.action} (load ${r.load1} on ${r.cores} cores, limit ${r.limit}; ${r.reniced.length} would be reniced)`);
-    return 0;
-  }
   if (opt['disk-prune']) {
     // This host's own floor and rescue rule live in its config (`disk_prune`); --floor-gib wins, and a host without either keeps the defaults.
     const hostDisk = loadConfig().disk_prune || {};
@@ -402,9 +333,13 @@ async function restartCopilot() {
     const dd = Disk.realDiskDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, keepIgnored: !!hostDisk.keep_unsaved, ...Disk.repoRootsOf(hostDisk) }), progress = {};
     dd.hygiene = dd.hygieneDeps();
     const unguard = opts.dry_run ? () => {} : Disk.hangGuard({ progress, passLog: dd.passLog, exit: (c) => { console.error(`housesitter: disk-prune pass stuck in "${progress.phase ?? 'start'}"; recorded and ended`); process.exit(c); } });
+    // What lanes left running: orphaned browsers and dev servers, and a Reins agent that has leaked while idle.
+    const log = (l) => { if (!json && !opt.quiet) console.log(l); }, cfgLoad = () => loadConfig();
+    const orphans = (await Reap.pass(opts, Reap.realReapDeps({ state: stateDir, cfgLoad }), log)).reaped;
+    const reins = await Reins.pass(opts, Reins.realReinsDeps({ state: stateDir, cfgLoad }), log);
     let r;
     try { r = await Disk.pass({ ...opts, progress, force: !!opt.now, t }, dd, (l) => { if (!json && !opt.quiet) console.log(l); }); } finally { unguard(); }
-    if (json) emit(r); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
+    if (json) emit({ ...r, orphans, reins_restart: reins }); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
     return 0;
   }
   if (opt['os-updates']) {
@@ -699,12 +634,6 @@ async function main() {
   if (cmd === 'peer' && ['flush', 'watch'].includes(name)) requireMac(rest[0]);
   if (cmd === 'peer') return peerCmd();
   if (cmd === 'restart-copilot') return restartCopilot();
-  if (cmd === 'admit') {
-    const state = Copilot.stateDir();
-    const a = await Admit.admit(admitDeps(state), Math.max(0, Number(opt.wait) || 0) * 1000);
-    if (json) emit(a); else console.log(Admit.render(a));
-    return a.hold ? Admit.AD.holdExit : 0;
-  }
   if (cmd === 'steer') return steerCmd();
   if (cmd === 'hold') return holdCmd();
   if (cmd === 'build-sweep') return buildSweepCmd();
