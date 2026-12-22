@@ -888,10 +888,9 @@ export function clearAppHold(dir = stateDir()) {
 // Whether to open the app now. held: a deliberate hold is set. low-memory: the app reopens its own sessions on launch, so
 // opening it without room walks straight into the freeze; memory that cannot be read counts as low, since a Mac out of
 // memory is one that cannot start vm_stat. ceiling: this many opens in the window already did not hold.
-// Room is macOS's own pressure level at normal, and the floor in free plus inactive memory. Free memory alone is the wrong
-// measure: macOS fills it with file cache it gives back on demand, so it read 0.1 GB on 2026-12-21 with 31 GB inactive and
-// pressure normal, and a gate on it would have kept a crashed app down.
-export const RELAUNCH_FLOOR_MB = 8192;
+// Room is macOS's own pressure level at normal, nothing else. A floor on free or free plus inactive memory is the wrong
+// measure: macOS fills free memory with file cache it gives back on demand, so it read 0.1 GB on 2026-12-21 with 31 GB
+// inactive and pressure normal, and a floor kept a crashed app down. availableMB is still read, for the report only.
 export function openMemory(vmStat, pressure) {
   const pages = (name) => Number((String(vmStat ?? '').match(new RegExp(`Pages ${name}:\\s*(\\d+)`)) || [])[1] ?? NaN);
   const page = Number((String(vmStat ?? '').match(/page size of (\d+)/) || [])[1] ?? 16384);
@@ -900,13 +899,12 @@ export function openMemory(vmStat, pressure) {
 }
 export const RELAUNCH_CEILING = 2;
 export const RELAUNCH_WINDOW_MS = 3600000;
-export function relaunchAdmission({ held = false, why = '', availableMB = null, pressure = null, floorMB = RELAUNCH_FLOOR_MB, opens = 0, ceiling = RELAUNCH_CEILING } = {}) {
+export function relaunchAdmission({ held = false, why = '', availableMB = null, pressure = null, opens = 0, ceiling = RELAUNCH_CEILING } = {}) {
   if (held) return { allow: false, reason: 'held', why: `the app is held down${why ? ` (${why})` : ''}; not relaunching it until the hold is released (housesitter restart-copilot --release-app)` };
   if (opens >= ceiling) return { allow: false, reason: 'ceiling', opens, ceiling, why: `the app was already opened ${opens} times in the last hour (the ceiling is ${ceiling}) and did not stay up` };
-  const low = (why) => ({ allow: false, reason: 'low-memory', availableMB, pressure, floorMB, why });
-  if (availableMB == null || pressure == null) return low('memory could not be read, so there may be no room for the app');
+  const low = (why) => ({ allow: false, reason: 'low-memory', availableMB, pressure, why });
+  if (pressure == null) return low('memory pressure could not be read, so there may be no room for the app');
   if (pressure >= 2) return low(`macOS reports memory pressure (level ${pressure}; 1 is normal); the app reopens its own sessions on launch and would make it worse`);
-  if (availableMB < floorMB) return low(`${availableMB} MB available (free plus inactive) is below the ${floorMB} MB relaunch floor; the app reopens its own sessions on launch and would balloon memory toward the freeze point`);
   return { allow: true };
 }
 

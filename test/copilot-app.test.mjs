@@ -159,10 +159,10 @@ test('restart: a hold set while sessions settle stops the quit; a slow app is no
   assert.deepEqual([s.opens, s.kills.length, s.procs[0].pid], [1, 0, 200], 'the slow app is left to finish starting');
 });
 
-test('restart: memory below the floor after the quit leaves the app down, and says so', { skip }, async (t) => {
+test('restart: memory pressure after the quit leaves the app down, and says so', { skip }, async (t) => {
   const w = await world({ sessions: sessions() });
   t.after(w.done);
-  w.deps.memory = async () => ({ availableMB: 5000, pressure: 1 });
+  w.deps.memory = async () => ({ availableMB: 30000, pressure: 2 });
   const r = await restart(w.opts, w.deps);
   assert.equal(w.opens, 0);
   assert.equal(r.not_relaunched.reason, 'low-memory');

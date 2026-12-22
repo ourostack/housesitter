@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appLiveness, DEFAULT_APP, openApp, openMemory, openVerdict, realDeps, relaunchAdmission, RELAUNCH_CEILING, RELAUNCH_FLOOR_MB, readAppHold, setAppHold, tellHold, clearAppHold, appHoldFile } from '../src/copilot-app.mjs';
+import { appLiveness, DEFAULT_APP, openApp, openMemory, openVerdict, realDeps, relaunchAdmission, RELAUNCH_CEILING, readAppHold, setAppHold, tellHold, clearAppHold, appHoldFile } from '../src/copilot-app.mjs';
 
 // relaunchAdmission is the one gate every relaunch path funnels through (the heartbeat, an OS-update restart, a login,
 // a manual restart). It fails closed: a deliberate hold, or free memory below the floor, keeps the app down. This is the
@@ -19,22 +19,19 @@ test('relaunchAdmission: a hold refuses the relaunch, and says how to release it
   assert.match(a.why, /--release-app/);
 });
 
-test('relaunchAdmission: ample memory and no hold allows the relaunch', () => {
-  assert.deepEqual(relaunchAdmission({ held: false, pressure: 1, availableMB: RELAUNCH_FLOOR_MB }), { allow: true });
-  assert.deepEqual(relaunchAdmission({ held: false, pressure: 1, availableMB: RELAUNCH_FLOOR_MB + 1 }), { allow: true });
+test('relaunchAdmission: normal pressure and no hold allows the relaunch, however little memory reads as free', () => {
+  for (const availableMB of [0, 100, 5000, 7364, 8192, 30000, null]) assert.deepEqual(relaunchAdmission({ held: false, pressure: 1, availableMB }), { allow: true }, String(availableMB));
 });
 
-test('relaunchAdmission: available memory below the floor refuses, because the app reopens its own sessions on launch', () => {
-  const a = relaunchAdmission({ held: false, pressure: 1, availableMB: RELAUNCH_FLOOR_MB - 1 });
+test('relaunchAdmission: pressure warning refuses, because the app reopens its own sessions on launch', () => {
+  const a = relaunchAdmission({ held: false, pressure: 2, availableMB: 30000 });
   assert.equal(a.allow, false);
   assert.equal(a.reason, 'low-memory');
-  assert.equal(a.availableMB, RELAUNCH_FLOOR_MB - 1);
-  assert.equal(a.floorMB, RELAUNCH_FLOOR_MB);
   assert.match(a.why, /reopens its own sessions/);
 });
 
-test('relaunchAdmission: memory that cannot be read refuses, and the next look tries again', () => {
-  assert.equal(relaunchAdmission({ held: false, availableMB: null }).reason, 'low-memory');
+test('relaunchAdmission: pressure that cannot be read refuses, and the next look tries again', () => {
+  assert.equal(relaunchAdmission({ held: false, availableMB: 30000 }).reason, 'low-memory');
   assert.equal(relaunchAdmission({}).allow, false);
   assert.equal(relaunchAdmission({ held: true, availableMB: null }).reason, 'held');
 });
@@ -52,7 +49,7 @@ test('drill, 2026-12-21 22:14Z: 0.1 GB free with 31 GB of file cache inactive an
   assert.deepEqual(night, { availableMB: 31846, pressure: 1 });
   assert.equal(relaunchAdmission(night).allow, true);
   assert.equal(relaunchAdmission(openMemory(vm(0.1, 31), '2\n')).allow, false);
-  assert.equal(relaunchAdmission(openMemory(vm(0.1, 5), '1\n')).allow, false);
+  assert.equal(relaunchAdmission(openMemory(vm(0.1, 5), '1\n')).allow, true, 'little free+inactive at normal pressure is not a hold');
   assert.deepEqual(openMemory('', ''), { availableMB: null, pressure: null });
 });
 
@@ -146,11 +143,12 @@ test('a rehearsal on another app that reaches the ceiling does not hold the Copi
   assert.equal((await openVerdict(w.deps, DEFAULT_APP)).allow, true);
 });
 
-test('openApp: low memory refuses without holding, so it opens once there is room', async (t) => {
+test('openApp: memory pressure refuses without holding, so it opens once pressure is normal', async (t) => {
   const w = mac(t, { availableMB: 7364 });
+  w.pressure = 2;
   assert.equal((await openApp(w.deps, DEFAULT_APP, {})).refused, 'low-memory');
   assert.equal(readAppHold(w.dir).held, false);
-  w.availableMB = 9000;
+  w.pressure = 1;
   assert.equal((await openApp(w.deps, DEFAULT_APP, {})).code, 0);
 });
 
