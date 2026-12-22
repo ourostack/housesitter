@@ -28,7 +28,7 @@
     },
     {
       "id": "cli:screen-clear", "group": "mac-screen", "effect": "read",
-      "when": "Before reading an Apple code off the screen, or before acting on it: any sheet, dialog or notification, and who acted in the last 5 minutes.",
+      "when": "Ahead of a 2FA digit read over the KVM, to learn whether stray prompts cover it and whether another lane is clicking there right now, so you wait instead of colliding.",
       "errors": [
         { "code": "action-failed", "means": "The screenshot or the text reading failed, so housesitter can't say whether the screen is clear (exit 1).", "fix": "Take a screenshot with housesitter screenshot and look at it, then run screen-clear again." },
         { "code": "input-invalid", "means": "The config has no Mac by the name screen-clear was given.", "fix": "Name one of the Macs the message lists." }
