@@ -36,6 +36,16 @@ export const DEFAULTS = {
 
 const minutes = (ms) => ms / 60000;
 
+// A stale inbox cannot tell us whether any replies are still due.
+export function replyState(sample, now) {
+  const { checked_at, pending, oldest_at } = sample;
+  if (!Number.isSafeInteger(checked_at) || checked_at > now || now - checked_at > 180000) return 'stale';
+  if (!Number.isSafeInteger(pending) || pending < 0) return 'unknown';
+  if (!pending) return 'idle';
+  if (!Number.isSafeInteger(oldest_at) || oldest_at < 0 || oldest_at > checked_at) return 'unknown';
+  return now - oldest_at >= 600000 ? 'stalled' : 'waiting';
+}
+
 // What the signs say right now, before any persistence.
 export function rawState(o, cfg = DEFAULTS) {
   const up = o.answers === true || (o.beat_min != null && o.beat_min <= 3 && o.presence !== false);

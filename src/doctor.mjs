@@ -4,6 +4,7 @@
 
 import { age, beside, clock, glimpse, painter, rows, wordmark } from './paint.mjs';
 import { watchOnly } from './kvm-vault.mjs';
+import { replyItem } from './sitter.mjs';
 
 const STATE = {
   healthy: ['ok', 'up, at its desktop'], degraded: ['warn', 'up, but something is off'], filevault: ['warn', 'at the FileVault or login screen'],
@@ -141,6 +142,8 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
       todo.push({ cmd: `housesitter adopt ${name}`, why: 'installs the every-minute cron self-heal next to S99housesitter' });
     }
   }
+  const replies = replyItem(st?.agent, now);
+  if (replies) kItems.push(replies);
   sec.push({ label: 'THE KVM', items: kItems });
 
   const adm = accessSection(name, access, { watchOnly: Boolean(access?.length) && watchOnly(mac, access[0].where) });
@@ -260,7 +263,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     const beat = st.obs?.heartbeat_age_min;
     scr.push(['answers', st.obs?.answers === true ? (beat != null ? `yes: its heartbeat is ${beat} min old` : 'yes, on the network') : st.obs?.answers === false ? (beat != null ? `NO: its heartbeat is ${beat} min old` : 'NO') : probeless ? 'no probe set: "up" is a desktop whose clock moves' : 'the probe can\'t tell right now']);
   }
-  return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, adminBlocked };
+  return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, adminBlocked, agentBlocked: replies?.dot === 'bad' };
 }
 
 export function renderDoctor(model, { color = false, now = Date.now(), hidePicture = false } = {}) {

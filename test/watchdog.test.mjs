@@ -6,6 +6,10 @@ import * as W from '../src/watchdog.mjs';
 
 const CASES = JSON.parse(fs.readFileSync(new URL('../spec/watchdog-cases.json', import.meta.url), 'utf8'));
 
+test('watchdog: KVM agent reply health is separate from the Mac', () => {
+  for (const row of CASES.reply_health) assert.equal(W.replyState(row.sample, row.now), row.state, row.name);
+});
+
 export function play(sc) {
   let mem = null;
   const ledger = [];

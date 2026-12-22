@@ -157,6 +157,16 @@ test('restart-copilot --json: launchctl failure and a busy restart each emit one
   assert.match(b.message, /already running/);
 });
 
+test('outbox: timing out does not give a delayed command a new lifetime', async () => {
+  const { send } = await import('../src/outbox.mjs');
+  const start = 1800000000000;
+  let now = start, command;
+  const gh = { put: async (_, files) => { now += 310000; command = JSON.parse(files['studio.cmd.json']); } };
+  const result = await send('studio', { gist: 'g', inbox: 'i' }, gh, 'status', {}, { now: () => now });
+  assert.equal(result.code, 'timeout');
+  assert.equal(command.at + command.ttl_ms, start + 300000);
+});
+
 test('outbox client: records the token expiry GitHub reports, and a refusal', async () => {
   const { gistClient } = await import('../src/outbox.mjs');
   const res = (status, headers = {}) => ({ status, headers: new Headers(headers), json: async () => ({ message: 'Bad credentials' }) });

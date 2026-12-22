@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.18"
+VERSION = "0.3.19"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -66,6 +66,19 @@ DEFAULTS = {
 
 
 # ---------- the rules (a port of src/watchdog.mjs; both run spec/watchdog-cases.json) ----------
+
+def reply_state(sample, now):
+    checked, pending, oldest = (sample.get(k) for k in ("checked_at", "pending", "oldest_at"))
+    if type(checked) is not int or not 0 <= now - checked <= 180000:
+        return "stale"
+    if type(pending) is not int or pending < 0:
+        return "unknown"
+    if not pending:
+        return "idle"
+    if type(oldest) is not int or not 0 <= oldest <= checked:
+        return "unknown"
+    return "stalled" if now - oldest >= 600000 else "waiting"
+
 
 def raw_state(o, cfg=DEFAULTS):
     g = o.get
@@ -1648,33 +1661,74 @@ def lock_policy(cfg):
     return p if p in (True, "on_request") else False
 
 
-def desktop_wanted(now=None):
-    """An agent asked for the desktop (want_desktop) and the request hasn't run out."""
+OUTBOX_TTL_MS = 5 * 60000
+
+
+def desktop_wanted(now=None, request=None):
+    """The clock must be inside the saved window, including after a reboot before time sync."""
     now = now if now is not None else int(time.time() * 1000)
-    w = load("desktop_wanted.json", {}) or {}
-    return bool(w.get("until")) and now <= w["until"]
+    w = load("desktop_wanted.json", {})
+    if request is not None and request != w:
+        return False
+    if not isinstance(w, dict) or type(w.get("at")) is not int or type(w.get("until")) is not int:
+        return False
+    active = w["at"] <= now <= w["until"]
+    if not str(w.get("by")).startswith("outbox:"):
+        return active
+    expires = w.get("expires_mono")
+    if (active and now - w["at"] < OUTBOX_TTL_MS and w.get("boot") and w["boot"] == kvm_boot_id()
+            and type(expires) in (float, int) and time.monotonic() < expires):
+        return True
+    # Never revive an expired window on a later clock correction, or erase a newer request.
+    with _Locked():
+        if load("desktop_wanted.json", None) == w:
+            save("desktop_wanted.json", {})
+    return False
 
 
-def want_desktop(minutes=10, by="agent", now=None):
+def standing_expiry(cfg, by, now, expired, request=None):
+    """A slow frame or disk write must not carry the lock watch past the original outbox deadline."""
+    if by in ("request", "attended-test", "want-desktop") or lock_policy(cfg) != "on_request":
+        return expired
+    w = load("desktop_wanted.json", {}) if request is None else request
+    if not desktop_wanted(now, w):
+        return lambda: True
+    if str(w.get("by")).startswith("outbox:"):
+        return lambda: (expired and expired()) or not desktop_wanted(request=w)
+    return expired
+
+
+def want_desktop(minutes=10, by="agent", now=None, deadline=None):
     now = now if now is not None else int(time.time() * 1000)
     try:
         minutes = max(1, min(int(minutes), 60))
     except (TypeError, ValueError):
         minutes = 10
-    save("desktop_wanted.json", {"until": now + minutes * 60000, "by": str(by)[:60], "at": now})
-    return {"until": now + minutes * 60000, "minutes": minutes}
+    until = now + minutes * 60000
+    if deadline is None and str(by).startswith("outbox:"):
+        deadline = now + OUTBOX_TTL_MS
+    if deadline is not None:
+        # desktop_wanted includes the final millisecond. A restart must never extend this request.
+        until = min(until, deadline - 1)
+        minutes = math.ceil((until - now) / 60000)
+    w = {"until": until, "by": str(by)[:60], "at": now}
+    if deadline is not None:
+        w.update(boot=kvm_boot_id(), expires_mono=time.monotonic() + (until + 1 - now) / 1000)
+    with _Locked():
+        save("desktop_wanted.json", w)
+    return {"until": until, "minutes": minutes}
 
 
-def lock_allowed(cfg, now=None):
+def lock_allowed(cfg, now=None, request=None):
     p = lock_policy(cfg)
-    return p is True or (p == "on_request" and desktop_wanted(now))
+    return p is True or (p == "on_request" and desktop_wanted(now, request))
 
 
-def kinds_for(cfg, by, now=None):
+def kinds_for(cfg, by, now=None, request=None):
     """The lessons the sitter may act on for this caller. You over SSH ("request", "attended-test"): every lesson.
     Anyone else (the boot watch, the rules, the outbox): the FileVault lesson, plus the lock screen and the login
     window's user list only when unlock_lock_screen allows it right now."""
-    if by in ("request", "attended-test") or lock_allowed(cfg, now):
+    if by in ("request", "attended-test") or lock_allowed(cfg, now, request):
         return ("boot", "lock", "grid")
     return ("boot",)
 
@@ -1802,6 +1856,7 @@ def merge_ledger(a, b):
             m = dict(old, **e)
             if e.get("result") == "started" and old.get("result") not in (None, "started"):
                 m["result"] = old["result"]
+                m["kind"] = old["kind"]
             out[idx[k]] = m
             continue
         idx[k] = len(out)
@@ -1852,16 +1907,18 @@ def write_ahead(st, entry):
     return entry
 
 
-def finish(st, entry, result):
+def finish(st, entry, result, refused=False):
     for e in st.get("ledger") or []:
         if e.get("id") == entry["id"]:
             e["result"] = result
+            if refused:
+                e["kind"] = entry["kind"] + "_refused"
     entry["result"] = result
     save_state(st)
     return result
 
 
-def type_at_field(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, visible=None):
+def type_at_field(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, visible=None, expired=None):
     """The only way the password is typed. Gate, then budgets, then a fresh look for a prompt this caller may type at,
     then a write-ahead entry, then the keys. `visible` lets a caller pass the look it has just taken."""
     if cfg.get("unlock") is False:
@@ -1883,13 +1940,24 @@ def type_at_field(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, 
     seen, what, how = visible if visible is not None else see_field(cfg, kvmd, kinds_for(cfg, by, now))
     if not seen:
         return "refused: no password prompt it may type at is on the KVM's own picture (it reads as %s, by %s); blind unlock is unsupported" % (what, how)
+    if what not in ("filevault", "FileVault"):
+        expired = standing_expiry(cfg, by, now, expired)
+    if expired and expired():
+        return "refused: request expired while checking the screen"
     if cfg.get("dry_run"):
         return "dry-run: would type at the %s prompt" % what
-    if g["trust"] == "trial":
+    if g["trust"] == "trial" and expired:
+        # Reserve the one try without making it eligible for verification until input actually finishes.
+        reserved = set_password_trust("unverified", "the trial has not finished", now)
+    elif g["trust"] == "trial":
         set_password_trust("trial", g.get("why", "armed"), now, tried_at=now)
     entry = write_ahead(st, {"at": now, "kind": kind, "state": "filevault", "by": by, "why": why, "trust": g["trust"]})
+    if expired and expired():
+        return finish(st, entry, "refused: request expired before typing", refused=True)
     try:
         type_password(kvmd, pw)
+        if g["trust"] == "trial" and expired and password_gate() == reserved:
+            set_password_trust("trial", g.get("why", "armed"), now, tried_at=now)
         res = "typed the password at the %s prompt %s (%s, password %s)" % (what, "it was taught" if how == "frame" else "it read", how, g["trust"])
     except Exception as e:  # noqa: BLE001
         res = "failed: %s" % str(e)[:120]
@@ -1897,11 +1965,13 @@ def type_at_field(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, 
     return finish(st, entry, res)
 
 
-def click_at(kvmd, fx, fy):
+def click_at(kvmd, fx, fy, expired=None):
     """A left click at a fraction of the screen (the KVM's absolute mouse lands on the display it sees)."""
     x, y = max(-32768, min(32767, int(-32768 + fx * 65535))), max(-32768, min(32767, int(-32768 + fy * 65535)))
     kvmd.post("/hid/events/send_mouse_move?to_x=%d&to_y=%d" % (x, y), timeout=10)
     SLEEP(0.25)
+    if expired and expired():
+        return False
     kvmd.post("/hid/events/send_mouse_button?button=left&state=true", timeout=10)
     SLEEP(0.08)
     kvmd.post("/hid/events/send_mouse_button?button=left&state=false", timeout=10)
@@ -1920,23 +1990,28 @@ def grab_frame(kvmd):
     return frame_features(*raw) if raw else None
 
 
-def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, grab=None, click=None, confirm_sec=20, tries=8):
+def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, grab=None, click=None, confirm_sec=20, tries=8, expired=None):
     """From whatever the KVM sees to the desktop, one step at a time, each from a fresh frame:
       - a dark display or a screen saver: Shift (wakes it, types nothing);
       - the login window's list of users, taught with its account tile (learn-prompt --grid): click that tile;
       - a password prompt this caller may type at: type (type_at_field's gates), then watch for the desktop;
       - anything else: Shift once more, then give up and say so.
     Never Escape: at a macOS login window it leaves the password field for the list of users (2026-11-08)."""
-    kinds = kinds_for(cfg, by, now)
+    request = load("desktop_wanted.json", {}) if lock_policy(cfg) == "on_request" else None
+    kinds = kinds_for(cfg, by, now, request)
+    if by == "lock-watch" and "lock" not in kinds:
+        return "refused: request expired before checking the screen"
+    if "lock" in kinds:
+        expired = standing_expiry(cfg, by, now, expired, request)
     if grab is None:
         try:
             ocr_text(kvmd)
             # A KVM whose OCR works (PiKVM and most others) reads the prompt's own words instead: one gated try.
-            return type_at_field(cfg, kvmd, st, now, why, by, log, secret)
+            return type_at_field(cfg, kvmd, st, now, why, by, log, secret, expired=expired)
         except Exception:  # noqa: BLE001  (no OCR here, as on a GL.iNet Comet: frames and lessons below)
             pass
     grab = grab or (lambda: grab_frame(kvmd))
-    click = click or (lambda fx, fy: click_at(kvmd, fx, fy))
+    click = click or (lambda fx, fy: click_at(kvmd, fx, fy, expired) if expired else click_at(kvmd, fx, fy))
     steps, clicks, t = [], 0, now
 
     def pause(sec):
@@ -1946,10 +2021,14 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
     done = lambda: ", ".join(steps) or "no steps"  # noqa: E731
     for _ in range(tries):
         f = grab()
+        if expired and expired():
+            return "refused: request expired while checking the screen"
         k = classify_frame(f)
         if k == "desktop":
             return "already at the desktop (%s); nothing typed" % done()
         if k in ("none", "black"):
+            if expired and expired():
+                return "refused: request expired before waking the screen"
             wake(kvmd)
             steps.append("woke a dark screen")
             pause(2)
@@ -1958,7 +2037,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
         if seen[0]:
             if seen[3] not in kinds:
                 return "refused: the %s prompt it was taught is on the picture, and unlock_lock_screen doesn't allow that for %s (%s)" % (LESSON[seen[3]], by, done())
-            res = type_at_field(cfg, kvmd, st, t, why, by, log, secret, visible=(True, LESSON[seen[3]], "frame"))
+            res = type_at_field(cfg, kvmd, st, t, why, by, log, secret, visible=(True, LESSON[seen[3]], "frame"), expired=expired)
             if not res.startswith("typed"):
                 return "%s (%s)" % (res, done())
             steps.append("typed")
@@ -1977,11 +2056,14 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
                 return "refused: the login window's list of users is on the picture, and unlock_lock_screen doesn't allow that for %s (%s)" % (by, done())
             if clicks >= 2:
                 break
-            click(*g["click"])
+            if (expired and expired()) or click(*g["click"]) is False:
+                return "refused: request expired before clicking"
             clicks += 1
             steps.append("clicked the account's tile")
             pause(1.5)
             continue
+        if expired and expired():
+            return "refused: request expired before waking the screen"
         wake(kvmd)
         steps.append("not a screen it was taught (%s): Shift" % k)
         pause(1.5)
@@ -3238,7 +3320,7 @@ def off_guard(cfg, kvmd):
     return None
 
 
-def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda m: None):
+def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda m: None, expired=None):
     """The only way power is touched: budgets, the guard (for a cycle or a forced press), a write-ahead entry, then
     the plug or the Fingerbot."""
     rules = dict(DEFAULTS, **cfg.get("rules", {}))
@@ -3261,9 +3343,13 @@ def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda
             return "refused: %s. If you have looked and want it anyway: housesitter power-cycle <mac> --attended" % r
     elif _recent(ledger, "power_on", now, rules["on_gap_min"]):
         return "refused: switched on less than %d min ago" % rules["on_gap_min"]
+    if expired and expired():
+        return "refused: request expired during the safety check"
     if cfg.get("dry_run"):
         return "dry-run: would %s" % kind
     entry = write_ahead(st, {"at": now, "kind": kind, "by": by, "attended": bool(attended)})
+    if expired and expired():
+        return finish(st, entry, "refused: request expired before acting", refused=True)
     try:
         if kind == "power_cycle" and power:
             res = "plug: %s" % power.cycle(cfg.get("off_sec", 10))
@@ -3441,7 +3527,8 @@ def tailnet_self(run=subprocess.run):
 
 def should_publish(st, status, now, beat_min=10):
     last = st.get("published") or {}
-    return status["state"] != last.get("state") or bool(status.get("actions")) or now - last.get("at", 0) >= beat_min * 60000
+    return (status["state"] != last.get("state") or (status.get("agent") or {}).get("state") != last.get("replies")
+            or bool(status.get("actions")) or now - last.get("at", 0) >= beat_min * 60000)
 
 
 OPS = ("status", "watch_check", "look", "screenshot", "revive", "unlock", "want_desktop", "power_cycle", "power_on", "click", "type", "key", "scroll", "type_secret", "notify")
@@ -3705,7 +3792,7 @@ def ping(a, cfg, kvmd, st, now, via, log=lambda m: None, opener=urllib.request.u
 REVIVE_SETTLE_SEC = 8  # after a kvmd restart, ustreamer needs a few seconds to re-lock HDMI and emit a first keyframe
 
 
-def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None):
+def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None, expired=None):
     """Restart the KVM's own video stream (kvmd/ustreamer) when the picture has wedged. After an HDMI signal drops and
     returns, the encoder can stop handing out keyframes, so every frame grab fails and the sitter goes blind — it can't
     classify a screen or unlock a Mac it cannot see. The sitter is root on the KVM and restarts kvmd itself, so the eyes
@@ -3716,6 +3803,8 @@ def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None):
     if len(used) >= rules["revives_per_hour"]:
         return {"ok": False, "code": "action-unavailable", "result": "revive budget used (%d in the last hour); one frees up in %d min" % (rules["revives_per_hour"], max(1, (min(e["at"] for e in used) + 3600000 - now + 59999) // 60000))}
     entry = write_ahead(st, {"at": now, "kind": "revive", "by": by})
+    if expired and expired():
+        return {"ok": False, "code": "action-unavailable", "result": finish(st, entry, "refused: request expired before acting", refused=True)}
     if not restart_kvmd(run):
         log("revive: kvmd did not restart")
         finish(st, entry, "failed: kvmd did not restart")
@@ -3732,7 +3821,7 @@ def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None):
     return {"ok": True, "result": {"restarted": True, "screen": kind, "note": note}}
 
 
-def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
+def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadline=None):
     """One command (from the inbox, or `sitter.py do` over SSH). Unlock and power ops keep the sitter's own budgets and
     checks; screenshot, click, type and key are an agent's hands and pass through, except at a password screen;
     type_secret types the sitter's own copy of a named secret, with its own gates (type_secret, above). In setup mode
@@ -3759,7 +3848,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
     if op == "notify":
         return ping(a, cfg, kvmd, st, now, via, log)
     if op == "look":
-        res = once(cfg, kvmd, power, log, now=now)
+        res = once(cfg, kvmd, power, log, now=now, expired=expired)
         try:
             g, src = live_grid(kvmd, lambda: screen_grid(kvmd))
             res = dict(res, frame=frame_id(g, now, src))
@@ -3779,11 +3868,26 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
         return {"ok": True, "result": {"bytes": len(jpg), "file": "%s.screen.jpg.b64" % name, "real": real_size(kvmd), "frame": frame_id(g, now, src)},
                 "_files": {"%s.screen.jpg.b64" % name: base64.b64encode(jpg).decode("ascii")}}
     if op == "revive":
-        return revive(cfg, kvmd, st, now, "%s:%s" % (via, str(a.get("by") or "operator")[:64]), log=log)
-    if op == "click":
-        why = hands_refusal(cfg, kvmd, st, via)
+        return revive(cfg, kvmd, st, now, "%s:%s" % (via, str(a.get("by") or "operator")[:64]), log=log, expired=expired)
+    if op == "key":
+        try:
+            names = key_names(a.get("combo", ""))
+        except ValueError as e:
+            return {"ok": False, "code": "input-invalid", "result": "args.combo: %s" % e}
+    if op == "type":
+        text = a.get("text")
+        if not isinstance(text, str) or not text or len(text) > 2000:
+            return {"ok": False, "code": "input-invalid", "result": "args.text: 1-2000 characters"}
+    if op in ("click", "key", "type"):
+        escape = op == "key" and "Escape" in names
+        why = hands_refusal(cfg, kvmd, st, via, escape=escape)
         if why:
+            if escape:
+                why += ". And never Escape there: at a login window it switches to the list of users, where no password field has focus (2026-11-08)"
             return {"ok": False, "code": "action-unavailable", "result": why}
+        # Reading the screen can block long enough for a request to expire.
+        if expired and expired():
+            return {"ok": False, "code": "action-unavailable", "result": "request expired while checking the screen; no input sent"}
     if op in ("click", "scroll"):
         try:
             w, h = int(a.get("w", 1920)), int(a.get("h", 1080))
@@ -3793,33 +3897,22 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
         except (KeyError, ValueError, TypeError) as e:
             return {"ok": False, "code": "input-invalid", "result": "args: %s" % e}
         if op == "scroll":
+            if expired and expired():
+                return {"ok": False, "code": "action-unavailable", "result": "request expired before scrolling"}
             dx, dy = int(a.get("dx", 0)), int(a.get("dy", 0))
             kvmd.post("/hid/events/send_mouse_wheel?delta_x=%d&delta_y=%d" % (dx, dy))
             return {"ok": True, "result": "scrolled %d,%d" % (dx, dy)}
         button = a.get("button") if a.get("button") in ("left", "right", "middle") else "left"
         for _ in range(max(1, min(3, int(a.get("count") or (2 if a.get("double") else 1))))):
+            if expired and expired():
+                return {"ok": False, "code": "action-unavailable", "result": "request expired before the next click"}
             kvmd.post("/hid/events/send_mouse_button?button=%s&state=true" % button)
             kvmd.post("/hid/events/send_mouse_button?button=%s&state=false" % button)
         return {"ok": True, "result": "clicked %s at %d,%d" % (button, int(a["x"]), int(a["y"]))}
     if op == "type":
-        text = a.get("text")
-        if not isinstance(text, str) or not text or len(text) > 2000:
-            return {"ok": False, "code": "input-invalid", "result": "args.text: 1-2000 characters"}
-        why = hands_refusal(cfg, kvmd, st, via)
-        if why:
-            return {"ok": False, "code": "action-unavailable", "result": why}
         kvmd.post("/hid/print?limit=0&slow=1", body=text.encode("utf-8"), timeout=120)
         return {"ok": True, "result": "typed %d characters" % len(text)}
     if op == "key":
-        try:
-            names = key_names(a.get("combo", ""))
-        except ValueError as e:
-            return {"ok": False, "code": "input-invalid", "result": "args.combo: %s" % e}
-        why = hands_refusal(cfg, kvmd, st, via, escape="Escape" in names)
-        if why:
-            if "Escape" in names:
-                why += ". And never Escape there: at a login window it switches to the list of users, where no password field has focus (2026-11-08)"
-            return {"ok": False, "code": "action-unavailable", "result": why}
         if len(names) == 1:
             kvmd.post("/hid/events/send_key?key=%s" % names[0])
         else:
@@ -3833,7 +3926,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
         test = a.get("attended_test") is True
         if test and via != "ssh":
             return {"ok": False, "code": "action-unavailable", "result": "attended tests are an operator's, over SSH only"}
-        res = unlock_steps(cfg, kvmd, st, now, "asked for", ("attended-test" if test else "request") if via == "ssh" else "outbox", log)
+        res = unlock_steps(cfg, kvmd, st, now, "asked for", ("attended-test" if test else "request") if via == "ssh" else "outbox", log, expired=expired)
         # Done means it typed. "Already at the desktop" is one look, and a Mac on its way in can pass for a desktop
         # (2026-12-21: it read as done while a person was still logging in).
         ok = "desktop is back" in res or (res.startswith("typed") and "no desktop" not in res)
@@ -3846,22 +3939,21 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh"):
         # comes back meanwhile is unlocked too), and one try now. Only where the config allows lock screens at all.
         if lock_policy(cfg) is False:
             return {"ok": False, "code": "action-unavailable", "result": "unlock_lock_screen is off in this sitter's config, so it unlocks a lock screen only when you ask over SSH (housesitter unlock <mac>); set \"unlock_lock_screen\": \"on_request\" to let agents ask"}
-        w = want_desktop(a.get("minutes", 10), "%s:%s" % (via, a.get("by", "agent")), now)
-        res = unlock_steps(cfg, kvmd, st, now, "an agent wants the desktop", "want-desktop", log)
+        w = want_desktop(a.get("minutes", 10), "%s:%s" % (via, a.get("by", "agent")), now, deadline)
+        res = unlock_steps(cfg, kvmd, st, now, "an agent wants the desktop", "want-desktop", log, expired=expired)
         ok = "desktop is back" in res or res.startswith("already")
         return {"ok": ok, "code": None if ok else "action-failed", "result": dict(w, unlock=res)}
     if a.get("attended") is True and via != "ssh":
         return {"ok": False, "code": "action-unavailable", "result": "attended is an operator's override, over SSH only (housesitter power-cycle <mac> --attended from your own machine), never through the outbox"}
     if not power and (cfg.get("power") or {}).get("kind") != "fingerbot":
         return {"ok": False, "code": "action-unavailable", "result": "no smart plug configured on this sitter"}
-    res = power_action(op, cfg, kvmd, power, st, now, "request", attended=a.get("attended") is True, log=log)
+    res = power_action(op, cfg, kvmd, power, st, now, "request", attended=a.get("attended") is True, log=log, expired=expired)
     ok = not res.startswith(("refused", "failed"))
     return {"ok": ok, "code": None if ok else "action-failed", "result": res}
 
 
 def poll_inbox(cfg, gh, kvmd, power, log, now=None):
     """Check the inbox gist once (ETag: an unchanged inbox costs nothing). Runs any new command and replies."""
-    now = now if now is not None else int(time.time() * 1000)
     o = cfg.get("outbox") or {}
     name = cfg.get("name", "mac")
     st = load("state.json", {"mem": None, "ledger": []})
@@ -3875,22 +3967,31 @@ def poll_inbox(cfg, gh, kvmd, power, log, now=None):
     except (ValueError, KeyError, TypeError):
         cmd = None
     seen = st.get("seen_ids") or []
-    if not cmd or not cmd.get("id") or cmd["id"] in seen or cmd.get("v") != 1:
+    if not isinstance(cmd, dict) or not isinstance(cmd.get("id"), str) or not cmd["id"] or cmd["id"] in seen or cmd.get("v") != 1:
         save_state(st, ("inbox_etag",))
         return None
     st["seen_ids"] = (seen + [cmd["id"]])[-100:]
     save_state(st, ("inbox_etag", "seen_ids"))  # marked seen before acting: a crash never runs the same request twice
-    if abs(now - int(cmd.get("at") or 0)) > 10 * 60000:
+    at, ttl = cmd.get("at"), cmd.get("ttl_ms", OUTBOX_TTL_MS)
+    if type(at) is not int or type(ttl) is not int or at <= 0 or ttl <= 0:
+        return None
+    # Sample after both the network read and the durable claim. Old senders get the same ceiling.
+    def clock():
+        return now if now is not None else int(time.time() * 1000)
+
+    deadline = at + min(ttl, OUTBOX_TTL_MS)
+    started = clock()
+    if not at <= started < deadline:
         return None
     t0 = time.time()
     try:
-        rep = handle(cmd, cfg, kvmd, power, log, now, st, via="outbox")
+        rep = handle(cmd, cfg, kvmd, power, log, started, st, via="outbox", deadline=deadline, expired=lambda: not at <= clock() < deadline)
     except Exception as e:  # noqa: BLE001
         rep = {"ok": False, "code": "action-failed", "result": "failed: %s" % str(e)[:200]}
     if cmd.get("op") in ("unlock", "want_desktop", "power_cycle", "power_on"):
         save_state(st, ("desktop_at",))
     files = rep.pop("_files", {})
-    reply = dict(v=1, re=cmd["id"], op=cmd.get("op"), at=now, ms=int((time.time() - t0) * 1000), **rep)
+    reply = dict(v=1, re=cmd["id"], op=cmd.get("op"), at=started, ms=int((time.time() - t0) * 1000), **rep)
     files["%s.reply.json" % name] = json.dumps(reply)
     gh.put(o["gist"], files)
     log("request %s %s -> %s" % (cmd["id"][:8], cmd.get("op"), "ok" if rep.get("ok") else rep.get("code")))
@@ -3960,14 +4061,14 @@ def observe(cfg, kvmd, power, mem, now):
     return obs
 
 
-def perform(act, cfg, kvmd, power, mem, obs, log, st=None, now=None):
+def perform(act, cfg, kvmd, power, mem, obs, log, st=None, now=None, expired=None):
     k = act["kind"]
     st = st if st is not None else {"ledger": []}
     now = now if now is not None else int(time.time() * 1000)
     if k == "unlock":
-        return type_at_field(cfg, kvmd, st, now, act.get("why", ""), "rules", log)
+        return type_at_field(cfg, kvmd, st, now, act.get("why", ""), "rules", log, expired=expired)
     if k in ("power_cycle", "power_on", "press_power"):
-        return power_action(k, cfg, kvmd, power, st, now, "rules", log=log)
+        return power_action(k, cfg, kvmd, power, st, now, "rules", log=log, expired=expired)
     if cfg.get("dry_run"):
         return "dry-run: would %s" % k
     if k == "notify":
@@ -4146,11 +4247,57 @@ def watch_time(st, mem, now):
     return at
 
 
-def once(cfg, kvmd, power, log, now=None, gh=None):
+def agent_status(now):
+    root = os.environ.get("HOUSESITTER_STATE_DIR", "/userdata/ouro/housesitter")
+    watch = load(os.path.join(root, "watch-state.json"), None)
+    processes = load(os.path.join(root, "agent-processes.json"), None)
+    if watch is None and processes is None:
+        return None  # the agent is optional
+    sample = watch.get("agent") if isinstance(watch, dict) else None
+    sample = sample if isinstance(sample, dict) else {}
+    agent = {k: sample.get(k) if type(sample.get(k)) is int else None
+             for k in ("checked_at", "pending", "oldest_at", "last_wake_at", "last_turn_at", "last_reply_at")}
+    agent.update(at=now, state=reply_state(agent, now))
+    if isinstance(processes, dict) and type(processes.get("at")) is int and 0 <= now - processes["at"] <= 75 * 60000:
+        agent["processes_at"] = processes["at"]
+        for key in ("daemon", "watcher"):
+            agent[key] = processes.get(key) if isinstance(processes.get(key), bool) else None
+    return agent
+
+
+def report_replies(cfg, st, agent, now, log):
+    if not agent or cfg.get("dry_run") or not (cfg.get("notify") or {}).get("url"):
+        return
+    stalled = agent["state"] == "stalled"
+    if agent["state"] in ("unknown", "stale") or stalled == bool(st.get("agent_stalled")):
+        return
+    name = cfg.get("name", "mac")
+    if stalled:
+        subject = "%s's KVM agent has not replied" % name
+        body = "Unanswered messages: %d. The oldest has waited at least 10 minutes. Check the agent log and housesitter status %s." % (agent["pending"], name)
+    else:
+        subject = "%s's KVM agent is replying again" % name
+        body = "No reply has been waiting for 10 minutes. Check housesitter status %s." % name
+    try:
+        result = notify(cfg, subject, body, now=now, ledger=st.get("ledger"))
+    except Exception as e:  # noqa: BLE001
+        log("KVM agent notice failed: %s" % str(e)[:160])
+        return
+    if result.startswith("posted"):
+        st["agent_stalled"] = stalled
+        # The Mac and the agent can both need a notice on the same tick.
+        st.setdefault("ledger", []).append({"id": "agent-replies-%d" % now, "at": now, "kind": "notify", "by": "agent-replies", "result": result})
+        save_state(st, ("agent_stalled",))
+
+
+def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None):
+    fixed_now = now
     now = now if now is not None else int(time.time() * 1000)
     st = load("state.json", {"mem": None, "ledger": []})
     mem, ledger = restamp(st.get("mem") or {}, now), st.get("ledger") or []
     obs = observe(cfg, kvmd, power, mem, now)
+    if expired and expired():
+        raise TimeoutError("request expired while taking a look")
     seen = {"glimpse": obs.pop("glimpse", None), "prompt": obs.pop("prompt", None)}
     if obs.pop("desktop", False):
         st["desktop_at"] = now
@@ -4166,12 +4313,12 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
         caps["unlock"] = False  # without OCR, only the boot watch types, and only at a field it can match
     boot = st.get("boot") or {}
     pr = seen.get("prompt") or {}
-    if (not setup and lock_allowed(cfg, now) and obs.get("eyes") == "frame" and not boot_recent(boot, now)
+    if (not setup and lock_allowed(cfg, fixed_now) and obs.get("eyes") == "frame" and not boot_recent(boot, now)
             and ((pr.get("visible") and pr.get("kind") == "lock") or (pr.get("grid") and not pr.get("visible")))):
         # unlock_lock_screen allows it right now (true, or an agent's want-desktop request stands): from the lock
         # screen or the list of users to the desktop, through every gate.
         try:
-            res = unlock_steps(cfg, kvmd, st, now, "the lock screen, and %s" % ("an agent wants the desktop" if desktop_wanted(now) else "unlock_lock_screen is on"), "lock-watch", log)
+            res = unlock_steps(cfg, kvmd, st, now, "the lock screen, and %s" % ("an agent wants the desktop" if desktop_wanted(now) else "unlock_lock_screen is on"), "lock-watch", log, **({"expired": expired} if expired else {}))
         except Exception as e:  # noqa: BLE001  (a frame or a click failed: the rules below still run)
             res = "failed: %s" % str(e)[:160]
         log("lock-watch: %s" % res)
@@ -4200,8 +4347,10 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
             continue
         if a.get("watch") == "quiet" and (mem.get("incident") or {}).get("notified_at") == now:
             continue  # a refused action already sent the more specific notice on this look
+        if expired and expired():
+            raise TimeoutError("request expired before acting on the look")
         try:
-            res = perform(a, cfg, kvmd, power, mem, obs, log, st, now)
+            res = perform(a, cfg, kvmd, power, mem, obs, log, st, now, expired=expired)
         except Exception as e:  # noqa: BLE001
             res = "failed: %s" % str(e)[:160]
         guarded = a["kind"] in ("unlock", "power_cycle", "power_on", "press_power")
@@ -4218,7 +4367,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
             st.setdefault("ledger", []).append({"at": now, "kind": a["kind"] + "_refused", "state": mem["state"], "result": res})
             inc = mem.get("incident")
             remind = dict(DEFAULTS, **cfg.get("rules", {}))["remind_hours"] * 3600000
-            if res.startswith("refused") and inc and caps.get("notify") and (inc.get("notified_at") is None or now - inc["notified_at"] >= remind):
+            if res.startswith("refused") and inc and caps.get("notify") and not (expired and expired()) and (inc.get("notified_at") is None or now - inc["notified_at"] >= remind):
                 try:
                     n = perform({"kind": "notify", "why": "it won't %s: %s" % (a["kind"].replace("_", " "), res[len("refused: "):])}, cfg, kvmd, power, mem, obs, log, st, now)
                 except Exception as e:  # noqa: BLE001
@@ -4236,15 +4385,20 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
         st["last_incident"] = {"started": open_incident.get("started"), "ended": now, "actions": acts[-6:],
                                "told_you": open_incident.get("notified_at") is not None}
     bs = boot_status()
+    checked = fixed_now if fixed_now is not None else int(time.time() * 1000)
+    agent = agent_status(checked)
+    if resident:
+        report_replies(cfg, st, agent, checked, log)
     status = {"v": 1, "sitter": VERSION, "at": now, "name": cfg.get("name"), "state": mem["state"], "since": mem.get("since"), "obs": obs,
               "actions": done, "can": caps, "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": {n: has_secret(n) for n in secret_names()},
               "interval_sec": cfg.get("interval_sec", 60), "budgets": budgets(st, now, dict(DEFAULTS, **cfg.get("rules", {})), dict(BOOT, **cfg.get("boot", {}))),
               "recent": [{k: e.get(k) for k in ("at", "kind", "result", "test") if k != "test" or e.get("test")} for e in (st.get("ledger") or [])[-5:]], "last_incident": st.get("last_incident"),
               "watcher": st.get("watcher"), "emails_today": emails_today(st.get("ledger"), now),
-              "lock_policy": lock_policy(cfg), "ingress": {k: v for k, v in (load("ingress.json", {}) or {}).items() if k != "next"} or None, "desktop_wanted": desktop_wanted(now), "lessons": lesson_counts(), "streamer_forever": streamer_forever_set() and not os.path.exists(os.path.join(HOME, "streamer-restart.pending")), "setup": setup,
+              "lock_policy": lock_policy(cfg), "ingress": {k: v for k, v in (load("ingress.json", {}) or {}).items() if k != "next"} or None, "desktop_wanted": desktop_wanted(checked), "lessons": lesson_counts(), "streamer_forever": streamer_forever_set() and not os.path.exists(os.path.join(HOME, "streamer-restart.pending")), "setup": setup,
               "streamer_restarts_hour": note_streamer(st, now, ustreamer_pids()),
               "probes": {"health": bool((cfg.get("health") or {}).get("port") or (cfg.get("health") or {}).get("url")), "watched_by": bool((cfg.get("watched_by") or {}).get("url")) or bool((cfg.get("heartbeat") or {}).get("url"))},
               **({"boot": bs} if bs is not None else {}),
+              **({"agent": agent} if agent is not None else {}),
               **{k: v for k, v in seen.items() if v}}
     o = cfg.get("outbox") or {}
     if gh and o.get("gist"):
@@ -4254,7 +4408,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
     if gh and o.get("gist") and should_publish(st, status, now, o.get("beat_min", 10)):
         try:
             gh.put(o["gist"], {"%s.sitter.json" % cfg.get("name", "mac"): json.dumps(status, indent=1)})
-            st["published"] = {"at": now, "state": status["state"]}
+            st["published"] = {"at": now, "state": status["state"], "replies": (agent or {}).get("state")}
         except Exception as e:  # noqa: BLE001
             log("outbox publish failed: %s" % str(e)[:160])
     save_state(st, ("mem", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer"))
@@ -4587,7 +4741,7 @@ def main(argv):
         if time.time() >= next_look:
             next_look = time.time() + interval
             try:
-                once(cfg, kvmd, power, log, gh=gh)
+                once(cfg, kvmd, power, log, gh=gh, resident=True)
             except Exception as e:  # noqa: BLE001
                 log("tick failed: %s" % e)
         if gh and o.get("inbox"):

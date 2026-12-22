@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { secretStore } from './config.mjs';
 import * as O from './outbox.mjs';
+import { replyState } from './watchdog.mjs';
 
 export const DIR = '/etc/kvmd/user/housesitter';
 
@@ -66,7 +67,21 @@ export function sitterClient(mac, { deps = {} } = {}) {
     routes,
     async status() {
       const errors = [];
-      for (const r of routes) { try { const s = await r.status(); if (s) return { via: r.via, status: s }; errors.push(`${r.via}: no status yet`); } catch (e) { errors.push(`${r.via}: ${e.message}`); } }
+      for (const r of routes) {
+        try {
+          const s = await r.status();
+          if (!s) { errors.push(`${r.via}: no status yet`); continue; }
+          if (s.agent) {
+            const now = (deps.now || Date.now)();
+            const at = s.agent.at ?? s.at;
+            const maxAge = r.via.startsWith('outbox') ? ((mac.outbox.beat_min || 10) + 1) * 60000 : 3 * (s.interval_sec || 60) * 1000;
+            // A delayed copy cannot establish either a recovery or a new stall.
+            const state = Number.isSafeInteger(at) && at <= now && now - at <= maxAge ? replyState(s.agent, now) : 'stale';
+            return { via: r.via, status: { ...s, agent: { ...s.agent, state } } };
+          }
+          return { via: r.via, status: s };
+        } catch (e) { errors.push(`${r.via}: ${e.message}`); }
+      }
       return { via: null, status: null, errors };
     },
     async op(op, args) {
@@ -82,11 +97,30 @@ export function sitterClient(mac, { deps = {} } = {}) {
 
 export function ageText(ms) { const s = Math.round(ms / 1000); return s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`; }
 
+export function replyItem(agent, now) {
+  if (!agent) return null;
+  const { state, pending, oldest_at, last_wake_at } = agent;
+  const facts = Object.entries({ daemon: agent.daemon, watcher: agent.watcher })
+    .filter(([, running]) => typeof running === 'boolean').map(([name, running]) => `${name} ${running ? 'running' : 'stopped'}`);
+  if (facts.length && agent.processes_at) facts.push(`checked ${ageText(now - agent.processes_at)} ago`);
+  if (last_wake_at) facts.push(`last wake ${ageText(now - last_wake_at)} ago`);
+  if (state === 'stalled') {
+    if (agent.last_turn_at) facts.push(`last turn ${ageText(now - agent.last_turn_at)} ago`);
+    if (agent.last_reply_at) facts.push(`last reply ${ageText(now - agent.last_reply_at)} ago`);
+  }
+  const note = state === 'idle' ? 'no replies due' : state === 'stale' ? 'reply status is stale'
+    : state === 'waiting' || state === 'stalled' ? `${pending} unanswered, oldest ${ageText(now - oldest_at)}${state === 'stalled' ? ' (overdue)' : ''}`
+    : 'reply status unknown';
+  const dot = state === 'stalled' || state === 'stale' || agent.daemon === false || agent.watcher === false ? 'bad' : state === 'unknown' ? 'warn' : 'ok';
+  return { dot, text: `KVM agent: ${[note, ...facts].join(' · ')}` };
+}
+
 export function describeStatus(name, st, now = Date.now()) {
   if (!st) return `${name}: the sitter has not written a status yet`;
   const o = st.obs || {};
   const signs = Object.entries(o).filter(([k, v]) => v != null && !k.endsWith('_error')).map(([k, v]) => `${k}=${v}`).join(' ');
   const can = Object.entries(st.can || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || 'nothing';
   const ts = st.tailnet?.name ? `\n  tailnet: ${st.tailnet.name} (${st.tailnet.state})` : '';
-  return `${name} is ${st.state}${st.since ? ` since ${new Date(st.since).toLocaleString()}` : ''} (seen by its sitter ${ageText(now - st.at)} ago)\n  signs: ${signs || 'none'}\n  it can: ${can}${ts}`;
+  const replies = replyItem(st.agent, now);
+  return `${name} is ${st.state}${st.since ? ` since ${new Date(st.since).toLocaleString()}` : ''} (seen by its sitter ${ageText(now - st.at)} ago)\n  signs: ${signs || 'none'}\n  it can: ${can}${ts}${replies ? `\n  ${replies.text}` : ''}`;
 }

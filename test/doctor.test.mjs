@@ -7,6 +7,7 @@ import { adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { loadEvening, renderEvening, replay } from '../src/evening.mjs';
 import { glimpse, painter, width } from '../src/paint.mjs';
 import { promptMatch } from '../src/frames.mjs';
+import { describeStatus, sitterClient } from '../src/sitter.mjs';
 
 const NOW = Date.UTC(2026, 10, 9, 2, 31);
 const KVM = { model: 'GL.iNet Comet (GLKVM)', version: '4.82', via: 'home LAN (fallback)', video: { online: true, resolution: '2560x1440' }, hid: { keyboard_online: true } };
@@ -17,6 +18,27 @@ const status = (over = {}) => ({
   glimpse: { w: 2, h: 2, rgb: Buffer.from([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]).toString('base64') }, recent: [], last_incident: null, ...over,
 });
 const plain = (m) => renderDoctor(m, { color: false, now: NOW });
+
+test('status and doctor show overdue replies with processes up, and distinguish a stale copy from idle', async () => {
+  const agent = { checked_at: NOW - 10000, pending: 2, oldest_at: NOW - 900000, daemon: true, watcher: true, last_reply_at: NOW - 60000 };
+  let copy = status({ agent });
+  const gh = { get: async () => ({ body: { files: { 'studio.sitter.json': { content: JSON.stringify(copy) } } } }) };
+  const client = sitterClient({ name: 'studio', outbox: { gist: 'fake' } }, { deps: { gh, now: () => NOW } });
+  const report = async (state, text) => {
+    const sit = await client.status();
+    assert.equal(sit.status.agent.state, state);
+    assert.match(describeStatus('studio', sit.status, NOW), text);
+    const model = buildDoctor({ name: 'studio', sit, now: NOW });
+    assert.match(plain(model), text);
+    assert.equal(model.agentBlocked, state === 'stalled' || state === 'stale');
+  };
+  await report('stalled', /2 unanswered/);
+  copy = status({ agent: { ...agent, pending: 0, oldest_at: null } });
+  await report('idle', /no replies due/);
+  copy.at -= 300000;
+  copy.agent.checked_at -= 300000;
+  await report('stale', /reply status is stale/);
+});
 
 test('doctor: a healthy, set-up Mac has nothing to do', () => {
   const m = buildDoctor({ name: 'mini', mac: { notify: { kind: 'ntfy' }, heartbeat: { url: 'x' }, kvm: { tls_sha256: 'AA' } }, kvm: KVM, sit: { via: 'ssh kvm', status: status() }, now: NOW });

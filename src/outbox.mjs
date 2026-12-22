@@ -2,8 +2,8 @@
 //
 // The sitter writes its status (and screenshots on request) to a secret "outbox" gist and polls a secret "inbox"
 // gist every couple of seconds, with ETags, so an unchanged inbox costs nothing against the rate limit. A command
-// is {v, id, op, args, at}. The sitter marks the id seen before acting (a request never runs twice), drops requests
-// older than 10 minutes, keeps its own rate limits, and replies {v, re, ok, code, result, ms} in the outbox.
+// is {v, id, op, args, at, ttl_ms}. The sitter marks the id seen before acting, caps the lifetime at five minutes,
+// keeps its own rate limits, and replies {v, re, ok, code, result, ms} in the outbox.
 // Measured with a stand-in sitter over real GitHub: status ~0.4 s, a command ~1.7-3.8 s.
 //
 // What it's for: the moment you most need the KVM is when the Mac is down, and an agent host off the tailnet (a
@@ -66,7 +66,7 @@ export async function readStatus(name, o, gh) {
 export async function send(name, o, gh, op, args = {}, { timeoutMs = 15000, pollMs = 600, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), id = crypto.randomUUID() } = {}) {
   if (!o?.gist || !o?.inbox) throw new Error(`${name} has no outbox (housesitter outbox ${name} --create sets one up)`);
   const t0 = now();
-  const cmd = { v: 1, id, op: op.replace(/-/g, '_'), args, at: now(), from: os.hostname() };
+  const cmd = { v: 1, id, op: op.replace(/-/g, '_'), args, at: t0, ttl_ms: 300000, from: os.hostname() };
   await gh.put(o.inbox, { [`${name}.cmd.json`]: JSON.stringify(cmd) });
   let etag = null;
   while (now() - t0 < timeoutMs) {

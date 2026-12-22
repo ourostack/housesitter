@@ -48,6 +48,10 @@ def play(sc):
 
 
 class Scenarios(unittest.TestCase):
+    def test_agent_reply_health(self):
+        for row in CASES["reply_health"]:
+            self.assertEqual(W.reply_state(row["sample"], row["now"]), row["state"], row["name"])
+
     def test_shared_scenarios(self):
         for sc in CASES["scenarios"]:
             got = play(sc)
@@ -327,11 +331,84 @@ class PeerTrust(unittest.TestCase):
             W.peer_trust_add("mac-mini", PEER_CASES["key"], "mini", {"ops": ["everything"]})
 
 
+class AgentReplies(unittest.TestCase):
+    def test_hourly_status_does_not_refresh_a_stale_sample_or_treat_a_flush_as_a_reply(self):
+        import runpy
+        publisher = runpy.run_path(os.path.join(ROOT, "device", "ouro-agent", "publish-agent-status.py"))
+        root, now = scratch(), 1_800_000_000_000
+        with patch.object(W, "HOME", root), patch.dict(os.environ, HOUSESITTER_STATE_DIR=root):
+            with open(os.path.join(root, "peer-log.jsonl"), "w") as f:
+                print(json.dumps({"dir": "sent", "msg": {"at": "2026-11-09T12:00:00Z", "id": "x", "text": "private"}}), file=f)
+                print(json.dumps({"dir": "flush"}), file=f)
+                f.write('{"dir":')
+            W.save("watch-state.json", {"agent": {"checked_at": now, "pending": 1, "oldest_at": now - 610000}})
+            W.save("status.json", {"agent": dict(W.agent_status(now), debug="private"), "private": "private"})
+            body = {"daemon": "daemon: running", "watcher": "watcher running (pid 123)"}
+            publisher["add_health"](body, root, root, now)
+            self.assertEqual((body["agent"]["state"], body["last_peer"]["id"]), ("stalled", "x"))
+            self.assertNotIn("private", json.dumps(body))
+            self.assertTrue(W.agent_status(now)["daemon"] and W.agent_status(now)["watcher"])
+            publisher["add_health"](body, root, root, now + 3600000)
+            self.assertEqual(body["agent"]["state"], "stale")
+            self.assertNotIn("daemon", W.agent_status(now + 86400000))
+
+    def test_stall_and_recovery_reach_the_outbox_and_notify_once_even_after_restart(self):
+        root = scratch()
+        t = 1_800_000_000_000
+        cfg = {"name": "studio", "outbox": {"gist": "o"}, "notify": {"url": "https://example.invalid"}}
+        posts, alerts = [], []
+        gh = types.SimpleNamespace(seen=None, put=lambda _, files: posts.append(json.loads(files["studio.sitter.json"])))
+
+        def tick(offset, pending, checked=None):
+            now = t + offset
+            sample = {"checked_at": now if checked is None else checked, "pending": pending, "oldest_at": t if pending else None,
+                      "last_turn_at": now - 1000, "debug": "dummy message"}
+            W.save("watch-state.json", {"agent": sample, "peer_requests": {"private-id": t}})
+            return W.once(cfg, None, None, lambda line: None, now=now, gh=gh, resident=True)
+
+        with patch.object(W, "HOME", root), patch.dict(os.environ, HOUSESITTER_STATE_DIR=root), \
+                patch.object(W, "observe", return_value={"answers": True}), patch.object(W, "tailnet_self", return_value=None), \
+                patch.object(W, "notify", side_effect=lambda _, subject, body, **kw: alerts.append((subject, body)) or "posted 200"):
+            W.save("agent-processes.json", {"at": t, "daemon": True, "watcher": True})
+            self.assertEqual(tick(0, 0)["agent"]["state"], "idle")
+            self.assertEqual(tick(1000, 1)["agent"]["state"], "waiting")
+            self.assertFalse(alerts)
+            late = tick(600000, 1)
+            self.assertTrue(late["agent"]["daemon"] and late["agent"]["watcher"])
+            self.assertEqual((late["state"], late["agent"]["state"]), ("healthy", "stalled"))
+            self.assertEqual(len(alerts), 1)
+            tick(660000, 1)
+            self.assertEqual(tick(720000, 0, checked=t)["agent"]["state"], "stale")
+            tick(780000, 1)
+            self.assertEqual(len(alerts), 1)
+            tick(840000, 0)
+            tick(900000, 0)
+            self.assertEqual(len(alerts), 2)
+            self.assertEqual([p["agent"]["state"] for p in posts], ["idle", "waiting", "stalled", "stale", "stalled", "idle"])
+            for private in ("private-id", "dummy message"):
+                self.assertNotIn(private, json.dumps([posts, alerts]))
+
+    def test_a_failed_notice_is_retried_and_a_dry_run_sends_nothing(self):
+        cfg = {"name": "studio", "notify": {"url": "https://example.invalid"}}
+        sample = {"state": "stalled", "pending": 2}
+        st = {"ledger": [{"kind": "notify", "at": 61000, "result": "posted 200, emailed"}]}
+        with patch.object(W, "HOME", scratch()), patch.object(W, "notify", side_effect=[OSError("offline"), "posted 200"]) as send:
+            W.report_replies(dict(cfg, dry_run=True), st, sample, 0, lambda line: None)
+            self.assertFalse(send.called)
+            for now in (1000, 61000, 121000):
+                W.report_replies(cfg, st, sample, now, lambda line: None)
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(W.emails_today(st["ledger"], 121000), 1, "a simultaneous Mac notice still counts")
+
+
 class Inbox(unittest.TestCase):
     def setUp(self):
         self.dir = scratch()
         W.HOME = self.dir
         self.logs = []
+        boot = patch.object(W, "kvm_boot_id", return_value="synthetic-boot")
+        boot.start()
+        self.addCleanup(boot.stop)
 
     def gh(self, cmd):
         class G:
@@ -347,6 +424,170 @@ class Inbox(unittest.TestCase):
                 G.puts.append(files)
                 return 200, None, {}
         return G()
+
+    def test_expiry_survives_a_slow_get_and_recovery(self):
+        cfg = {"name": "studio", "outbox": {"gist": "o", "inbox": "i"}}
+        at = 1_800_000_000_000
+        cmd = {"v": 1, "id": "late", "op": "key", "args": {"combo": "a"}, "at": at, "ttl_ms": 300000}
+        kvmd, g = FakeKvmd(), self.gh(cmd)
+        get = g.get
+        with patch.object(W.time, "time", return_value=at / 1000) as clock:
+            def slow_get(*args):
+                clock.return_value += 300
+                return get(*args)
+            g.get = slow_get
+            self.assertIsNone(W.poll_inbox(cfg, g, kvmd, None, self.logs.append))
+        self.assertIn("late", W.load("state.json", {})["seen_ids"])
+        self.assertIsNone(W.poll_inbox(cfg, self.gh(dict(cmd, at=at + 300000)), kvmd, None, self.logs.append, now=at + 300000))
+        self.assertEqual(kvmd.posts, [])
+
+    def test_future_invalid_and_overlong_deadlines_cannot_extend_the_window(self):
+        cfg = {"name": "studio", "outbox": {"gist": "o", "inbox": "i"}}
+        now, kvmd = 1_800_000_000_000, FakeKvmd()
+        for i, fields in enumerate([{"at": now + 1}, {"at": "bad"}, {"at": now - 300000},
+                                    {"at": now - 300001, "ttl_ms": 999999999},
+                                    {"at": now - 500, "ttl_ms": 500},
+                                    *[{"at": now, "ttl_ms": t} for t in (None, False, "300000", 0, -1, 1.2)]]):
+            with self.subTest(fields=fields):
+                cmd = dict(fields, v=1, id=str(i), op="key", args={"combo": "a"})
+                self.assertIsNone(W.poll_inbox(cfg, self.gh(cmd), kvmd, None, self.logs.append, now=now))
+        self.assertEqual(kvmd.posts, [])
+        fresh = dict(cmd, id="fresh", at=now - 299999, ttl_ms=300000)
+        self.assertTrue(W.poll_inbox(cfg, self.gh(fresh), kvmd, None, self.logs.append, now=now)["ok"])
+
+    def test_a_slow_screen_check_does_not_admit_an_expired_key(self):
+        cfg = {"name": "studio", "outbox": {"gist": "o", "inbox": "i"}}
+        at, kvmd = 1_800_000_000_000, FakeKvmd()
+        cmd = {"v": 1, "id": "slow", "op": "key", "args": {"combo": "a"}, "at": at}
+        with patch.object(W.time, "time", return_value=at / 1000) as clock:
+            def desktop(*args):
+                clock.return_value += 301
+                return ("desktop",)
+            with patch.object(W, "screen_read", desktop):
+                self.assertFalse(W.poll_inbox(cfg, self.gh(cmd), kvmd, None, self.logs.append)["ok"])
+        self.assertEqual(kvmd.posts, [])
+
+    def test_a_request_that_expires_in_the_guard_cannot_start_an_action(self):
+        cfg = {"name": "studio", "outbox": {"gist": "o", "inbox": "i"}}
+        at = 1_800_000_000_000
+        cmd = {"v": 1, "id": "guard", "op": "power_cycle", "at": at}
+        with patch.object(W.time, "time", return_value=at / 1000) as clock:
+            def guard(*args):
+                clock.return_value += 301
+            with patch.object(W, "cycle_guard", guard), patch.object(W, "write_ahead", side_effect=AssertionError("must stop before acting")) as start:
+                reply = W.poll_inbox(cfg, self.gh(cmd), None, object(), self.logs.append)
+            self.assertFalse(start.called)
+            self.assertIn("expired", reply["result"])
+
+    def test_a_blocking_ledger_write_cannot_extend_a_request(self):
+        cfg = {"name": "studio", "outbox": {"gist": "o", "inbox": "i"}}
+        at, record = 1_800_000_000_000, W.write_ahead
+        cmd = {"v": 1, "id": "ledger", "op": "power_cycle", "at": at}
+        with patch.object(W.time, "time", return_value=at / 1000) as clock:
+            def slow_record(*args):
+                clock.return_value += 301
+                return record(*args)
+            with patch.object(W, "cycle_guard", return_value=None), patch.object(W, "write_ahead", slow_record):
+                reply = W.poll_inbox(cfg, self.gh(cmd), None, object(), self.logs.append)
+            self.assertIn("expired", reply["result"])
+            self.assertIn("expired", W.load("state.json", {})["ledger"][-1]["result"])
+            self.assertEqual(W.budgets(W.load("state.json", {}), at + 301000)["cycles_day"][0], 0)
+
+    def test_expiry_before_input_cannot_verify_a_trial_or_spend_an_attempt(self):
+        at = 1_800_000_000_000
+        st = {"ledger": []}
+        W.set_password_trust("trial", "fixture", at)
+        with patch.object(W, "type_password") as send:
+            result = W.type_at_field({}, None, st, at, "fixture", "outbox", secret=lambda _: object(),
+                                     visible=(True, "filevault", "frame"), expired=lambda: bool(st["ledger"]))
+        self.assertFalse(send.called)
+        self.assertIn("expired", result)
+        self.assertNotEqual(W.settle_trial(at + 1000, True), "verified")
+        self.assertEqual(W.budgets(W.load("state.json", {}), at + 1000)["unlock_hour"][0], 0)
+
+    def test_resident_checks_the_standing_request_after_a_slow_observation_and_frame(self):
+        at = 1_800_000_000_000
+        W.want_desktop(10, "outbox:fixture", at, deadline=at + 1000)
+        cfg = {"name": "studio", "unlock_lock_screen": "on_request"}
+        self.assertFalse(W.desktop_wanted(at - 1))
+        W.want_desktop(10, "outbox:fixture", at, deadline=at + 1000)
+        with patch.object(W.time, "time", return_value=at / 1000) as clock:
+            def delayed(*args):
+                clock.return_value += 2
+                return {"screen": "login", "eyes": "frame", "prompt": {"visible": True, "kind": "lock"}}
+            with patch.object(W, "observe", delayed), patch.object(W, "unlock_steps", return_value="unexpected") as attempt:
+                W.once(cfg, None, None, self.logs.append, resident=True)
+                self.assertFalse(attempt.called)
+            clock.return_value = at / 1000
+            W.want_desktop(10, "outbox:fixture", at, deadline=at + 1000)
+            with patch.object(W, "wake", side_effect=AssertionError("no input after expiry")), patch.object(W, "classify_frame", return_value="black"):
+                result = W.unlock_steps(cfg, None, {"ledger": []}, at, "fixture", "lock-watch", grab=delayed)
+            self.assertIn("expired", result)
+
+    def test_elapsed_time_and_a_new_boot_each_end_the_window_even_if_wall_time_stops(self):
+        at = 1_800_000_000_000
+        with patch.object(W, "kvm_boot_id", return_value="boot-one") as boot, patch.object(W.time, "monotonic", return_value=10) as elapsed:
+            W.want_desktop(10, "outbox:fixture", at)
+            self.assertTrue(W.desktop_wanted(at))
+            elapsed.return_value += 301
+            self.assertFalse(W.desktop_wanted(at))
+            W.want_desktop(10, "outbox:fixture", at)
+            boot.return_value = "boot-two"
+            self.assertFalse(W.desktop_wanted(at))
+
+    def test_a_captured_window_cannot_outlive_the_saved_grant(self):
+        at = 1_800_000_000_000
+        cfg = {"unlock_lock_screen": "on_request"}
+        with patch.object(W.time, "time", return_value=at / 1000):
+            W.want_desktop(10, "outbox:fixture", at)
+            expired = W.standing_expiry(cfg, "lock-watch", at, None)
+            self.assertFalse(expired())
+            self.assertFalse(W.desktop_wanted(at + 301000))
+            self.assertTrue(expired())
+
+    def test_a_missing_boot_identity_or_a_racing_expiry_cannot_authorize_input(self):
+        at = 1_800_000_000_000
+        cfg = {"unlock_lock_screen": "on_request"}
+        with patch.object(W, "kvm_boot_id", return_value=None):
+            W.want_desktop(10, "outbox:fixture", at)
+            self.assertFalse(W.desktop_wanted(at))
+        with patch.object(W.time, "monotonic", return_value=0) as elapsed:
+            W.want_desktop(10, "outbox:fixture", at)
+            self.assertIn("grid", W.kinds_for(cfg, "lock-watch", at))
+            elapsed.return_value = 301
+            self.assertTrue(W.standing_expiry(cfg, "lock-watch", at, None)())
+
+    def test_a_slow_lesson_match_cannot_click_a_tile_past_the_deadline(self):
+        at = 1_800_000_000_000
+        W.want_desktop(10, "outbox:fixture", at, deadline=at + 1000)
+        cfg = {"name": "studio", "unlock_lock_screen": "on_request"}
+        with patch.object(W.time, "time", return_value=at / 1000) as clock:
+            def slow_match(*args):
+                clock.return_value += 2
+                return {"click": [0.5, 0.5]}
+            with patch.object(W, "grid_seen", slow_match), patch.object(W, "prompt_seen", return_value=(False,)), \
+                    patch.object(W, "classify_frame", return_value="login"):
+                clicks = []
+                result = W.unlock_steps(cfg, None, {"ledger": []}, at, "fixture", "lock-watch", grab=lambda: {}, click=lambda *xy: clicks.append(xy))
+            self.assertEqual(clicks, [])
+            self.assertIn("expired", result)
+
+    def test_an_expired_look_never_runs_rules_and_an_expired_desktop_request_cannot_linger(self):
+        at = 1_800_000_000_000
+        cfg = {"name": "studio", "unlock_lock_screen": "on_request", "outbox": {"gist": "o", "inbox": "i"}}
+        with patch.object(W.time, "time", return_value=at / 1000) as clock:
+            def slow_observation(*args, **kwargs):
+                clock.return_value += 301
+                return {"answers": True}
+            with patch.object(W, "observe", slow_observation), patch.object(W, "tick", side_effect=AssertionError()) as rules:
+                cmd = {"v": 1, "id": "look", "op": "look", "at": at}
+                W.poll_inbox(cfg, self.gh(cmd), None, None, self.logs.append)
+                self.assertFalse(rules.called)
+            clock.return_value = at / 1000
+            with patch.object(W, "grab_frame", slow_observation), patch.object(W, "ocr_text", side_effect=OSError()):
+                cmd = dict(cmd, id="desktop", op="want_desktop")
+                W.poll_inbox(cfg, self.gh(cmd), None, None, self.logs.append)
+                self.assertFalse(W.lock_allowed(cfg, at + 300000))
 
     def test_click_key_type_and_replay(self):
         cfg = {"name": "studio", "outbox": {"gist": "o", "inbox": "i"}}
