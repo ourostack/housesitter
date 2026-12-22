@@ -81,8 +81,6 @@ housesitter restart-copilot [--resume] [--dry-run|--detach]   restart the GitHub
                                          and check it took a turn. --dry-run lists what it would do now; --detach runs it
                                          as a launchd job that survives the app quitting; --status shows the run now or the last
                                          (state, step, start time, result)
-housesitter restart-copilot --hold-app --why "<reason>" | --release-app
-                                         keep the app down for every opener, or let it open again with a fresh count
 housesitter restart-copilot --resume-only [--watch [--open-at-login]] [--dry-run]   resume what an app stop left unfinished
                                          (a crash, an update, a login), restarting nothing; --watch does it for every new app
                                          process; --open-at-login also opens a closed app once per login

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appRestores, liveSessions, claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText, setAppHold } from '../src/copilot-app.mjs';
+import { appRestores, liveSessions, claimRestart, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 // The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
@@ -88,10 +88,6 @@ async function world({ sessions, appOpts = {}, quit = 'menu', person = 0, stubbo
   const real = realDeps({ copilotHome: home, home: path.join(home, 'user-home'), state: path.join(home, 'state'), config: path.join(home, 'restart-copilot.json') });
   w.deps = {
     ...real,
-    // Ample free memory by default, so resume tests don't depend on the host's real memory (the blanket-resume
-    // admission gate is exercised on its own in test/resume-admission.test.mjs).
-    freeMB: async () => 1_000_000,
-    memory: async () => ({ availableMB: 1_000_000, pressure: 1 }),
     hackamore: ['hackamore'],
     keepOpen: () => false,
     windowOpen: async () => true,
@@ -124,51 +120,6 @@ const sessions = () => [
   { id: C, title: 'busy c', mode: 'interactive', events: MID_TURN },
   { id: D, title: 'old crash', interrupted: true, events: DONE },
 ];
-
-test('restart: an app the gate would not let back up is never quit', { skip }, async (t) => {
-  for (const [reason, set] of [['held down', (w) => setAppHold('incident 2026-12-21', w.state)],
-    ['opened 2 times', (w) => { for (let i = 0; i < 2; i++) w.deps.opens.add({ app: 'Fake Copilot', at: new Date().toISOString() }); }]]) {
-    const w = await world({ sessions: sessions() });
-    t.after(w.done);
-    set(w);
-    const r = await restart(w.opts, w.deps);
-    assert.equal(r.failed.stage, 'before');
-    assert.match(r.failed.why, new RegExp(`${reason}.*left running`));
-    assert.deepEqual([w.opens, w.kills.length, w.whys.length, w.procs[0].pid], [0, 0, 0, 100]);
-  }
-});
-
-test('restart: a hold set while sessions settle stops the quit; a slow app is not killed when the gate would keep it down', { skip }, async (t) => {
-  const w = await world({ sessions: sessions() });
-  t.after(w.done);
-  const snap = w.deps.exchange;
-  w.deps.exchange = async (...a) => { setAppHold('set while settling', w.state); return snap(...a); };
-  const r = await restart(w.opts, w.deps);
-  assert.equal(r.failed.stage, 'quit');
-  assert.match(r.failed.why, /set while settling.*left running/);
-  assert.deepEqual([w.opens, w.kills.length, w.whys.length], [0, 0, 0]);
-  const s = await world({ sessions: sessions() });
-  t.after(s.done);
-  s.deps.opens.add({ app: 'Fake Copilot', at: new Date().toISOString() });
-  const open = s.deps.open, ex = s.deps.exchange;
-  s.deps.open = async (...a) => { s.deps.exchange = async () => []; return open(...a); };
-  s.opts.t = { ...s.opts.t, up: 50, relaunchPause: 1 };
-  const q = await restart(s.opts, s.deps);
-  s.deps.exchange = ex;
-  assert.equal(q.failed.stage, 'relaunch');
-  assert.deepEqual([s.opens, s.kills.length, s.procs[0].pid], [1, 0, 200], 'the slow app is left to finish starting');
-});
-
-test('restart: memory pressure after the quit leaves the app down, and says so', { skip }, async (t) => {
-  const w = await world({ sessions: sessions() });
-  t.after(w.done);
-  w.deps.memory = async () => ({ availableMB: 30000, pressure: 2 });
-  const r = await restart(w.opts, w.deps);
-  assert.equal(w.opens, 0);
-  assert.equal(r.not_relaunched.reason, 'low-memory');
-  assert.ok(r.not_resumed.length);
-  assert.equal(w.deps.openWanted.get(), true, 'the heartbeat opens it when there is room');
-});
 
 test('restart: asks working sessions to settle, quits, relaunches, resumes the working ones and checks they took a turn', { skip }, async () => {
   const w = await world({ sessions: sessions() });
@@ -605,10 +556,10 @@ test('fallback leaves the runner and unrelated arguments alone, names the alert 
   assert.equal(w.opens, 1);
   assert.equal(r.ok, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.deps.shepherdState, 'resume-last.json'))).resumed.sort(), [A, C]);
-  const bloat = JSON.parse(fs.readFileSync(path.join(w.state, 'app-bloat.json')));
-  assert.equal(bloat.lastRestartAt, Date.parse(r.restarted_at));
-  assert.equal(bloat.verified.ok, true);
-  assert.equal(bloat.verified.resumed, 2);
+  const verified = JSON.parse(fs.readFileSync(path.join(w.state, 'restart-verified.json')));
+  assert.equal(verified.lastRestartAt, Date.parse(r.restarted_at));
+  assert.equal(verified.verified.ok, true);
+  assert.equal(verified.verified.resumed, 2);
 });
 
 test('detach cannot boot out a live restart even before it writes status', async () => {

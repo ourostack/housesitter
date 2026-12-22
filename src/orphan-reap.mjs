@@ -1,4 +1,4 @@
-// Part of `housesitter restart-copilot --load-shed` (every 30 s, no model turns): end the headless browsers and dev servers that
+// Part of `housesitter restart-copilot --disk-prune` (every 10 minutes, no model turns): end the headless browsers and dev servers that
 // agent lanes leave running after the lane's own process has gone.
 // A lane starts a browser or a dev server through a shell it owns. When the shell exits, the child is adopted by launchd (parent
 // pid 1) and nothing ever stops it, so a day of lanes leaves gigabytes of orphaned Chromium, Edge, vite and http.server behind.

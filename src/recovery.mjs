@@ -141,14 +141,13 @@ export const AGENTS = {
   os: { label: 'bot.ouro.housesitter.os-updates', args: ['restart-copilot', '--os-updates', '--quiet'], every: 300, logName: 'housesitter-os-updates.launchd.log' },
   steer: { label: 'bot.ouro.housesitter.steer', args: ['steer', '--repair', '--no-sessions', '--quiet'], every: 120, logName: 'housesitter-steer.launchd.log' },
   disk: { label: 'bot.ouro.housesitter.disk-prune', args: ['restart-copilot', '--disk-prune', '--quiet'], every: 600, logName: 'housesitter-disk-prune.launchd.log' },
-  load: { label: 'bot.ouro.housesitter.load-shed', args: ['restart-copilot', '--load-shed'], every: 30, logName: 'housesitter-load-shed.launchd.log' },
   fleet: { label: 'bot.ouro.housesitter.fleet-run', args: ['fleet', 'run', '--serve', '--quiet'], every: 60, logName: 'housesitter-fleet-run.launchd.log' },
   hold: { label: 'bot.ouro.housesitter.hold', args: ['hold', '--quiet'], every: 3600, logName: 'housesitter-hold.launchd.log' },
 };
 
-// Jobs an older version installed and this one retired (the six-hour health watch is Shepherd's now): unloaded and removed, so no
+// Jobs an older version installed and this one retired (the health watch is Shepherd's; load-shed is gone): unloaded and removed, so no
 // launchd job keeps calling a flag that is gone.
-export const RETIRED = ['bot.ouro.housesitter.health-watch'];
+export const RETIRED = ['bot.ouro.housesitter.health-watch', 'bot.ouro.housesitter.load-shed'];
 
 export async function retireAgents({ home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid() } = {}) {
   const out = [];
@@ -163,7 +162,7 @@ export async function retireAgents({ home = os.homedir(), dry = false, launchctl
 // A schedule can miss its first run after last.json and the incident have already been written.
 export function verificationFailure(dir, restartedAt) {
   if (!restartedAt) return null;
-  const state = readJson(path.join(dir, 'app-bloat.json'));
+  const state = readJson(path.join(dir, 'restart-verified.json'));
   if (state?.lastRestartAt !== Date.parse(restartedAt) || state.verified?.ok !== false) return null;
   const problem = state.verified.problems?.[0];
   return problem ? { stage: 'verify', why: problem.why } : null;
