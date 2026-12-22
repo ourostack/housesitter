@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
+import { loadConfig } from './config.mjs';
 import { Refusal } from './hands.mjs';
 
 export const KEEP = 3;
@@ -172,6 +173,7 @@ function planJob({ label, text, cur, bin, liveBinPath }) {
   const args = programArgs(text);
   const next = rewriteArgs(text, pick);
   const scripts = [];
+  let runsLive = args.some((a) => pick(a).startsWith(cur + path.sep));
   const scriptRe = toolPathRe(bin);
   for (const a of args) {
     if (!a.endsWith('.sh') || !fs.existsSync(a)) continue;
@@ -182,8 +184,8 @@ function planJob({ label, text, cur, bin, liveBinPath }) {
       return isCopy(p) || p.startsWith(cur + path.sep) ? `"${liveBinPath}"` : m;
     });
     if (out !== body) scripts.push({ file: a, next: out });
+    runsLive ||= out.includes(liveBinPath);
   }
-  const runsLive = args.some((a) => pick(a).startsWith(cur + path.sep));
   if (next === text && !scripts.length && !runsLive) return { label, action: 'left' };
   return { label, rewrite: next !== text, next, scripts, runsLive, keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text) };
 }
@@ -204,7 +206,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000 } = {}) {
+export async function deploy({ name, ref = null, clone = null, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, held = loadConfig().launchd_disabled } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -253,10 +255,10 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
 
   // A note for each loaded job, written before the release it runs can change and removed once that job has run on it. A deploy
   // that was stopped or ended red leaves its notes, so the next one finishes those jobs, and only those.
-  const notes = path.join(root, '.jobs');
+  const notes = path.join(root, '.jobs'), mine = new Set(), stampText = `${sha} ${process.pid} ${Date.now()}`;
+  const noteJob = (l) => { fs.mkdirSync(notes, { recursive: true }); fs.writeFileSync(path.join(notes, l), stampText); mine.add(l); };
   const noteJobs = () => {
-    fs.mkdirSync(notes, { recursive: true });
-    for (const l of ownedLabels(agents, name)) if (isLoaded(launchctl, uid, l)) fs.writeFileSync(path.join(notes, l), sha);
+    for (const l of ownedLabels(agents, name)) if (isLoaded(launchctl, uid, l)) noteJob(l);
   };
 
   const files = full ? trackedFiles(cloneDir, full) : [];
@@ -302,12 +304,13 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
   if (!swap) step('swap', true, `${cur} already points at it`);
   else if (dry) step('swap', true, `would point ${cur} at ${dir ?? 'the new release'}`);
   else {
+    fs.utimesSync(dir, new Date(), new Date()); // the order releases were live in, which is the order they are removed in; first, so no other deploy removes it now
     noteJobs();
+    if (!fs.existsSync(path.join(dir, t.bin))) return fail('swap', `another deploy removed ${dir} just now: run this again`, true);
     const tmp = `${cur}.${process.pid}.tmp`;
     fs.rmSync(tmp, { force: true });
     fs.symlinkSync(dir, tmp);
     fs.renameSync(tmp, cur);
-    fs.utimesSync(dir, new Date(), new Date()); // the order releases were live in, which is the order they are removed in
     step('swap', true, `${cur} -> ${dir}${previous ? ` (was ${previous})` : ''}`);
   }
   const live = !swap && !placed;
@@ -330,7 +333,7 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
     try {
       plan = planJob({ label, text: fs.readFileSync(file, 'utf8'), cur, bin: t.bin, liveBinPath });
       if (plan.action === 'left') { jobs.push({ label, action: 'left', detail: 'does not run this tool from a clone, a release or an old copy' }); if (!dry) fs.rmSync(note, { force: true }); continue; }
-      if (!dry && loaded && (plan.rewrite || plan.scripts.length)) { fs.mkdirSync(notes, { recursive: true }); fs.writeFileSync(note, sha); }
+      if (!dry && loaded && (plan.rewrite || plan.scripts.length)) noteJob(label);
       if (plan.rewrite) writeAtomic(file, plan.next, dry);
       for (const s of plan.scripts) writeAtomic(s.file, s.next, dry);
     } catch (e) {
@@ -338,13 +341,18 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
       if (loaded) failing.push({ label, why: `it still runs what it ran before: ${e.message}` });
       continue;
     }
+    if (held?.includes?.(label) || offList.includes(`"${label}" => disabled`)) {
+      if (!dry) fs.rmSync(note, { force: true });
+      jobs.push({ label, action: 'off', detail: 'switched off on purpose, so it is left alone; the live release runs when it is switched on' });
+      continue;
+    }
     // Noted: it has not run on this release yet. Not loaded as well means a deploy was stopped between taking it out and putting
-    // it back, unless it was switched off since.
-    if (!loaded && offList.includes(`"${label}" => disabled`)) fs.rmSync(note, { force: true });
-    const noted = fs.existsSync(note);
+    // it back.
+    const noteText = readText(note);
+    const noted = noteText !== null || mine.has(label);
     const reload = (loaded && plan.rewrite) || (noted && (!loaded || !argsLive(launchctl, uid, label, liveBinPath, plan)));
     const kick = !reload && loaded && (plan.scripts.length > 0 || (plan.keepAlive && plan.runsLive && noted));
-    if (noted && !dry) toRun.push({ label, keepAlive: plan.keepAlive });
+    if (noted && !dry) toRun.push({ label, keepAlive: plan.keepAlive, noteText });
     if (reload) {
       if (dry) jobs.push({ label, action: 'would-reload', detail: 'its bin path is rewritten, then it is reloaded' });
       else {
@@ -368,12 +376,12 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
 
   // The proof that each loaded job runs this release: start it once, and read how that run ended from launchd's own record.
   // A job that cannot start (MODULE_NOT_FOUND) would otherwise fail in silence until somebody looked.
-  for (const { label, keepAlive } of toRun.filter((x) => !unloaded.some((u) => u.label === x.label))) {
+  for (const { label, keepAlive, noteText } of toRun.filter((x) => !unloaded.some((u) => u.label === x.label))) {
     const h = judgeAgent({ label, keepAlive, a: (keepAlive ? stays : runOnce)({ label, uid, launchctl, sleep, runWait }) });
     const row = jobs.find((x) => x.label === label);
     row.detail += `; ${h.why}`;
     if (h.state === 'failing') { row.action = 'run-failed'; failing.push({ label, why: h.why }); }
-    else if (readText(path.join(notes, label)) === sha) fs.rmSync(path.join(notes, label), { force: true });
+    else if (readText(path.join(notes, label)) === noteText) fs.rmSync(path.join(notes, label), { force: true });
   }
 
   // Keep the live release and the ones live before it, KEEP in all. The one live until now may still be running a job.
@@ -381,6 +389,7 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
   const kept = [...new Set([...first, ...releasesIn(root)])].filter((s) => s === sha || fs.existsSync(path.join(root, s))).slice(0, KEEP);
   for (const old of releasesIn(root).filter((s) => !kept.includes(s))) {
     const f = path.join(root, old);
+    if (linkState(cur).target === f) continue;
     if (!dry) {
       forget(f);
       try { fs.rmSync(f, { recursive: true, force: true }); } catch (e) { kept.push(old); step('prune', false, `kept ${old}: ${e.message}`); continue; }

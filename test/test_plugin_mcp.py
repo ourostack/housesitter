@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 
-from plugin_base import slurp, FLEET, IN, OUT, PLUGIN, ROOT, PluginCase, iso
+from plugin_base import jsonl, slurp, FLEET, IN, OUT, PLUGIN, ROOT, PluginCase, iso
 
 SERVER = os.path.join(PLUGIN, "mcp", "server.py")
 TOOLS = {"sitter_status", "sitter_look", "sitter_screenshot", "sitter_unlock", "sitter_want_desktop", "sitter_power_cycle", "sitter_power_on",
@@ -309,17 +309,25 @@ class McpTest(PluginCase):
         self.assertEqual(len(lk["recent_actions"]), 10)
         self.assertEqual(lk["recent_actions"][-1]["tool"], "sitter_type")
 
-        # Bounded rotation keeps at most 100 entries, retaining the newest.
+        # The newest entries are the ones shown.
         now = time.time()
         with open(jpath, "w") as f:
             for i in range(105):
                 f.write(json.dumps({"at": iso(now - 200 + i), "ts": now - 200 + i, "started_ts": now - 200 + i,
                                     "tool": "sitter_key", "ok": True, "summary": "key return", "note": "step-%d" % i}) + "\n")
         self.call("sitter_key", {"combo": "return", "note": "step-105"})
-        lines = [json.loads(ln) for ln in slurp(jpath).splitlines() if ln.strip()]
-        self.assertEqual(len(lines), 100)
-        self.assertEqual(lines[0]["note"], "step-6")
-        self.assertEqual(lines[-1]["note"], "step-105")
+        self.assertEqual(jsonl(jpath)[-1]["note"], "step-105")
+        lk, _ = self.call("sitter_look")
+        self.assertEqual(lk["recent_actions"][-1]["note"], "step-105")
+
+        # A full file is set aside, and what is in it is still read.
+        with open(jpath, "a") as f:
+            f.write(" " * (256 * 1024) + "\n")
+        self.call("sitter_key", {"combo": "return", "note": "step-106"})
+        self.assertFalse(os.path.exists(jpath))
+        self.call("sitter_key", {"combo": "return", "note": "step-107"})
+        lk, _ = self.call("sitter_look")
+        self.assertEqual([e["note"] for e in lk["recent_actions"][-3:]], ["step-105", "step-106", "step-107"])
 
         # Concurrent tool calls inside one server session never lose or corrupt journal entries.
         os.remove(jpath)

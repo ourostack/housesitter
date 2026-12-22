@@ -36,6 +36,14 @@ test('the allowlist is the config: bootstrap steps become `bootstrap-laptop.sh -
   assert.deepEqual(allowlist({}), {});
 });
 
+test('two passes at once run a request once', async () => {
+  const g = fakeGist(); const dir = dirFor('twice'); const calls = [];
+  await requestRun({ gh: g, gistId: 'g', dir, from: 'mini', to: 'laptop', step: 'runner', now: NOW - 60000, id: 'dddddddddddd', knownHosts: ['laptop', 'mini'] });
+  await Promise.all([serve(g, dir, calls), serve(g, dir, calls)]);
+  assert.equal(calls.length, 1);
+  assert.ok(g.files['run.dddddddddddd.res.json']);
+});
+
 test('a request for an allowlisted step runs once, with its timeout, and posts the exit code and the last lines', async () => {
   const g = fakeGist(); const dir = dirFor('ok'); const calls = [];
   const req = await requestRun({ gh: g, gistId: 'g', dir, from: 'mini', to: 'laptop', step: 'runner', now: NOW - 60000, id: 'aaaaaaaaaaaa', knownHosts: ['laptop', 'mini'] });

@@ -40,7 +40,7 @@ python3 ~/.ouro-cli/plugins/housesitter/watch.py >> /userdata/ouro/housesitter/w
 | --- | --- | --- |
 | `HOUSESITTER_SITTER_CMD` | `python3 /etc/kvmd/user/housesitter/sitter.py` | how to run the sitter |
 | `HOUSESITTER_HOME` | `/etc/kvmd/user/housesitter` | the sitter's files (its `status.json` is its heartbeat) |
-| `HOUSESITTER_STATE_DIR` | `/userdata/ouro/housesitter` | the plugin's own state: the action journal (`action-journal.jsonl`), cached heartbeat (`mini-heartbeat.json`), peer outbox (`peer-outbox.jsonl`, `peer-flush.json`), seen-set, ETags, `peer-log.jsonl`, `screens/`, `events/`, the watcher's memory |
+| `HOUSESITTER_STATE_DIR` | `/userdata/ouro/housesitter` | the plugin's own state: the action journal (`action-journal.jsonl`), cached heartbeat (`mini-heartbeat.json`), peer outbox (`peer-outbox/`, `peer-flush.json`), seen-set, ETags, `peer-log.jsonl`, `screens/`, `events/`, the watcher's memory |
 | `HOUSESITTER_TOKEN_FILE` | `/userdata/ouro/secrets/github-token` | a GitHub token with gist scope; else `GH_TOKEN` or `GITHUB_TOKEN` |
 | `HOUSESITTER_PEER_IN` | `d10a53ca03a65b26aa2a4bbb96cec03d` | the gist Ouroboros writes and Housesitter reads |
 | `HOUSESITTER_PEER_OUT` | `94a9ee97baab459bb32a37d6dbb7c52d` | the gist Housesitter writes and Ouroboros reads |

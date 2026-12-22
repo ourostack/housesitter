@@ -19,9 +19,7 @@ Env: HOUSESITTER_PEER_IN, HOUSESITTER_PEER_OUT (gist ids), HOUSESITTER_STATE_DIR
 HOUSESITTER_TOKEN_FILE or GH_TOKEN / GITHUB_TOKEN, HOUSESITTER_GITHUB_API (tests). HOUSESITTER_PEER_FLUSH_SEC and
 HOUSESITTER_PEER_MAX_PER_HOUR are no longer read. Python 3 standard library only.
 """
-import contextlib
 import datetime
-import fcntl
 import json
 import os
 import re
@@ -244,46 +242,21 @@ def new_message(text, to="ouroboros", re_id=None, sender="housesitter@comet", no
     return "%s-%s.json" % (stamp(now), mid), msg
 
 
-@contextlib.contextmanager
-def locked(name, block=True):
-    """An exclusive lock on a file in the state dir (the MCP server's copies and the watcher share the queue). Yields
-    whether it was taken: with block=False, False means another process holds it."""
-    fd = os.open(os.path.join(state_dir(), name), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
-            got = True
-        except BlockingIOError:
-            got = False
-        yield got
-    finally:
-        os.close(fd)
+def queue_dir():
+    """One file per message waiting to go, under the name it has in the gist. The MCP server's copies and the watcher share
+    it: two flushes at once write the same message to the same place, so neither has to wait for the other."""
+    d = os.path.join(state_dir(), "peer-outbox")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
 
 
 def read_queue():
     out = []
-    try:
-        with open(os.path.join(state_dir(), "peer-outbox.jsonl")) as f:
-            for ln in f:
-                try:
-                    e = json.loads(ln)
-                except ValueError:
-                    continue  # a half-written line is not a message
-                if isinstance(e, dict) and isinstance(e.get("msg"), dict) and e.get("file"):
-                    out.append(e)
-    except OSError:
-        pass
+    for n in sorted(os.listdir(queue_dir())):
+        msg = read_json(os.path.join(queue_dir(), n), None) if NAME_RE.match(n) else None
+        if isinstance(msg, dict) and msg.get("id"):
+            out.append({"file": n, "msg": msg})
     return out
-
-
-def write_queue(entries):
-    path = os.path.join(state_dir(), "peer-outbox.jsonl")
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    with open(tmp, "w") as f:
-        f.write("".join(json.dumps(e) + "\n" for e in entries))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
 
 
 def send(text, to="ouroboros", re_id=None, sender="housesitter@comet", now=False, ts=None, do=None):
@@ -293,19 +266,19 @@ def send(text, to="ouroboros", re_id=None, sender="housesitter@comet", now=False
         raise ValueError("text: a message needs some text")
     ts = clock() if ts is None else ts
     name, msg = new_message(drill_text(text, drill_label(ts)), to, re_id, sender, ts, do)
-    with locked("peer-outbox.lock"):
-        with open(os.path.join(state_dir(), "peer-outbox.jsonl"), "a") as f:
-            f.write(json.dumps({"file": name, "msg": msg}) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
+    tmp = os.path.join(queue_dir(), "." + name + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(msg, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(queue_dir(), name))
     out = {"ok": True, "id": msg["id"], "at": msg["at"], "file": name, "to": to}
     try:
         r = flush(now=now, ts=ts)
     except RuntimeError as e:
         r = {"error": str(e)}  # it stays queued; the next flush (the watcher's, within minutes) takes it
-    sent = msg["id"] in (r.get("sent") or [])
-    out["status"] = "sent" if sent else "queued"
-    for k in ("pruned", "queued", "rate_limited", "retry_at", "busy", "error"):
+    out["status"] = "queued" if os.path.exists(os.path.join(queue_dir(), name)) else "sent"
+    for k in ("pruned", "queued", "rate_limited", "retry_at", "error"):
         if k in r:
             out[k] = r[k]
     return out
@@ -322,44 +295,41 @@ def flush(now=False, ts=None, gist_id=None):
     them queued too and raises. `now` is kept for callers and changes nothing: every flush is at once."""
     gist_id = gist_id or env("HOUSESITTER_PEER_OUT", H_TO_O)
     ts = clock() if ts is None else ts
-    with locked("peer-flush.lock", block=False) as got:
-        if not got:
-            return {"ok": True, "sent": [], "queued": len(read_queue()), "busy": True}
-        with locked("peer-outbox.lock"):
-            queue = read_queue()
-        if not queue:
-            return {"ok": True, "sent": [], "queued": 0}
-        state_path = os.path.join(state_dir(), "peer-flush.json")
-        st = read_json(state_path, {})
-        st = st if isinstance(st, dict) else {}
-        retry_at = st.get("retry_at")
-        if isinstance(retry_at, (int, float)) and ts < retry_at:
-            return {"ok": True, "sent": [], "queued": len(queue), "rate_limited": True, "retry_at": iso(retry_at)}
+    queue = read_queue()
+    if not queue:
+        return {"ok": True, "sent": [], "queued": 0}
+    state_path = os.path.join(state_dir(), "peer-flush.json")
+    st = read_json(state_path, {})
+    st = st if isinstance(st, dict) else {}
+    retry_at = st.get("retry_at")
+    if isinstance(retry_at, (int, float)) and ts < retry_at:
+        return {"ok": True, "sent": [], "queued": len(queue), "rate_limited": True, "retry_at": iso(retry_at)}
+    try:
+        pruned = stale_files(get_gist(gist_id)[2], ts)
+    except RuntimeError:
+        pruned = []  # pruning is housekeeping: a failed read never stops a message
+    files = {n: None for n in pruned}
+    for e in queue:
+        files[e["file"]] = {"content": json.dumps(e["msg"])}
+    try:
+        request("PATCH", "%s/gists/%s" % (api(), gist_id), body={"files": files})
+    except RuntimeError as e:
+        until = rate_limited_until(e, ts)
+        if until is None:
+            raise
+        write_json(state_path, {"last": st.get("last"), "retry_at": until})
+        log({"at": iso(ts), "event": "peer-wait", "queued": len(queue), "retry_at": iso(until), "status": e.status, "why": str(e)[:200]})
+        return {"ok": True, "sent": [], "queued": len(queue), "rate_limited": True, "retry_at": iso(until)}
+    write_json(state_path, {"last": ts})
+    for e in queue:
         try:
-            pruned = stale_files(get_gist(gist_id)[2], ts)
-        except RuntimeError:
-            pruned = []  # pruning is housekeeping: a failed read never stops a message
-        files = {n: None for n in pruned}
-        for e in queue:
-            files[e["file"]] = {"content": json.dumps(e["msg"])}
-        try:
-            request("PATCH", "%s/gists/%s" % (api(), gist_id), body={"files": files})
-        except RuntimeError as e:
-            until = rate_limited_until(e, ts)
-            if until is None:
-                raise
-            write_json(state_path, {"last": st.get("last"), "retry_at": until})
-            log({"at": iso(ts), "event": "peer-wait", "queued": len(queue), "retry_at": iso(until), "status": e.status, "why": str(e)[:200]})
-            return {"ok": True, "sent": [], "queued": len(queue), "rate_limited": True, "retry_at": iso(until)}
-        write_json(state_path, {"last": ts})
-        done = {e["msg"]["id"] for e in queue}
-        with locked("peer-outbox.lock"):
-            left = [e for e in read_queue() if e["msg"]["id"] not in done]
-            write_queue(left)
-        for e in queue:
-            log({"dir": "sent", "gist": gist_id, "file": e["file"], "msg": e["msg"]})
-        log({"dir": "flush", "gist": gist_id, "at": iso(ts), "files": [e["file"] for e in queue], "pruned": pruned})
-        return {"ok": True, "sent": [e["msg"]["id"] for e in queue], "queued": len(left), "pruned": pruned}
+            os.unlink(os.path.join(queue_dir(), e["file"]))
+        except FileNotFoundError:
+            pass  # another flush took it at the same moment
+    for e in queue:
+        log({"dir": "sent", "gist": gist_id, "file": e["file"], "msg": e["msg"]})
+    log({"dir": "flush", "gist": gist_id, "at": iso(ts), "files": [e["file"] for e in queue], "pruned": pruned})
+    return {"ok": True, "sent": [e["msg"]["id"] for e in queue], "queued": len(read_queue()), "pruned": pruned}
 
 
 def inbox(gist_id=None, mark=True):

@@ -246,7 +246,7 @@ test('dry run is read-only and reports actionable would-kick without reserving i
   assert.equal(fs.readFileSync(path.join(f.stateDir, 'decisions.jsonl'), 'utf8'), before);
 });
 
-test('failed kick remains reserved; corrupted state and a crash lock fail closed', async (t) => {
+test('failed kick remains reserved; a corrupted state fails closed, and a lock an older version left does not block', async (t) => {
   const f = fixture(t, {}, { kickCode: 1 });
   f.touch(NOW - 120 * MIN);
   assert.equal(last(await f.check()).action, 'kick-failed');
@@ -255,9 +255,9 @@ test('failed kick remains reserved; corrupted state and a crash lock fail closed
   assert.equal(f.kicks().length, 1);
   fs.writeFileSync(path.join(f.stateDir, 'state.json'), '{');
   assert.match(last(await f.check()).reason, /cannot read state/);
+  fs.rmSync(path.join(f.stateDir, 'state.json'));
   fs.mkdirSync(path.join(f.stateDir, 'lock'));
-  assert.equal(last(await f.check()).action, 'blocked');
-  assert.equal(last(await f.check({ dryRun: true })).action, 'blocked');
+  assert.equal(last(await f.check()).action, 'kicked');
 });
 
 test('concurrent passes cannot kick the same fire', async (t) => {
@@ -269,65 +269,9 @@ test('concurrent passes cannot kick the same fire', async (t) => {
   const plutil = async () => { entered(); await wait; return { code: 0, stdout: fs.readFileSync(path.join(f.dir, 'job.plist'), 'utf8') }; };
   const a = f.check({ plutil });
   await started;
-  assert.equal(last(await f.check()).action, 'blocked');
+  assert.equal(last(await f.check()).action, 'kicked');
   release();
-  assert.equal(last(await a).action, 'kicked');
-  assert.equal(f.kicks().length, 1);
-});
-
-test('only an empty lock provably older than boot is recovered', async (t) => {
-  const f = fixture(t);
-  f.touch(NOW - 120 * MIN);
-  fs.mkdirSync(f.stateDir, { recursive: true });
-  const lock = path.join(f.stateDir, 'lock');
-  fs.mkdirSync(lock);
-  const created = fs.lstatSync(lock).ctimeMs;
-  assert.equal(last(await f.check({ bootTime: null })).action, 'blocked');
-  assert.equal(last(await f.check({ bootTime: created - 1000 })).action, 'blocked');
-  assert.equal(last(await f.check({ bootTime: NOW + 1000 })).action, 'blocked');
-  assert.equal(last(await f.check({ bootTime: created - 1000, dryRun: true })).action, 'blocked');
-  assert.equal(fs.existsSync(lock), true);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const boot = Date.now();
-  assert.ok(boot > created);
-  const rows = await f.check({ bootTime: boot });
-  assert.equal(rows[0].action, 'recovered');
-  assert.equal(last(rows).action, 'kicked');
-  assert.equal(fs.existsSync(lock), false);
-  assert.match(fs.readFileSync(path.join(f.stateDir, 'decisions.jsonl'), 'utf8'), /"action":"recovered"/);
-});
-
-test('ambiguous and nonempty pre-boot locks remain blocked', async (t) => {
-  const f = fixture(t);
-  fs.mkdirSync(f.stateDir, { recursive: true });
-  const lock = path.join(f.stateDir, 'lock');
-  fs.mkdirSync(lock);
-  fs.writeFileSync(path.join(lock, 'unexpected'), '');
-  const created = fs.lstatSync(lock).ctimeMs;
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.ok(Date.now() > created);
-  assert.equal(last(await f.check({ bootTime: Date.now() })).action, 'blocked');
-  assert.equal(fs.existsSync(path.join(lock, 'unexpected')), true);
-  assert.equal(f.kicks().length, 0);
-});
-
-test('a recovered lock remains exclusive to the active same-boot check', async (t) => {
-  const f = fixture(t);
-  f.touch(NOW - 120 * MIN);
-  fs.mkdirSync(f.stateDir, { recursive: true });
-  fs.mkdirSync(path.join(f.stateDir, 'lock'));
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const boot = Date.now();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  let release, entered;
-  const started = new Promise((resolve) => { entered = resolve; });
-  const wait = new Promise((resolve) => { release = resolve; });
-  const plutil = async () => { entered(); await wait; return { code: 0, stdout: fs.readFileSync(path.join(f.dir, 'job.plist'), 'utf8') }; };
-  const first = f.check({ bootTime: boot, plutil });
-  await started;
-  assert.equal(last(await f.check({ bootTime: boot })).action, 'blocked');
-  release();
-  assert.equal(last(await first).action, 'kicked');
+  assert.equal(last(await a).action, 'skipped');
   assert.equal(f.kicks().length, 1);
 });
 

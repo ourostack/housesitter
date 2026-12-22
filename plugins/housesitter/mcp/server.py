@@ -25,15 +25,15 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import peer  # noqa: E402
 
-VERSION = "0.6.130"
+VERSION = "0.6.131"
 PROTOCOL = "2025-06-18"
 LONG_OPS = ("type", "type_secret", "notify", "unlock", "want_desktop", "power_cycle", "power_on")
 SCREENS_KEPT = 50
 MINI_STALE_MIN = 15
 TIMEOUT_META = "ouro.bot/timeoutMs"
 JOURNAL_FILE = "action-journal.jsonl"
-JOURNAL_LOCK_FILE = "action-journal.lock"
 JOURNAL_MAX = 100
+JOURNAL_BYTES = 256 * 1024
 STATUS_RECENT_ACTIONS = 20
 LOOK_RECENT_ACTIONS = 10
 NOTE_MAX = 200
@@ -42,7 +42,6 @@ KVM_ACTION_MARGIN_SEC = 10
 HEARTBEAT_CACHE_FILE = "mini-heartbeat.json"
 HID_INPUT_TOOLS = frozenset(("sitter_click", "sitter_type", "sitter_type_secret", "sitter_key", "sitter_scroll", "sitter_unlock", "sitter_want_desktop"))
 HID_IDLE_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\d+)')
-JOURNAL_THREAD_LOCK = threading.Lock()
 CACHE_THREAD_LOCK = threading.Lock()
 clock = time.time
 
@@ -219,18 +218,20 @@ def clean_note(a):
 
 def read_journal_raw():
     out = []
-    try:
-        with open(journal_path()) as f:
-            for ln in f:
-                try:
-                    e = json.loads(ln)
-                except ValueError:
-                    continue
-                if isinstance(e, dict) and isinstance(e.get("ts"), (int, float)) and isinstance(e.get("tool"), str):
-                    out.append(e)
-    except OSError:
-        pass
-    return out
+    for path in (journal_path() + ".1", journal_path()):
+        try:
+            with open(path) as f:
+                lines = f.readlines()
+        except OSError:
+            continue
+        for ln in lines:
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and isinstance(e.get("ts"), (int, float)) and isinstance(e.get("tool"), str):
+                out.append(e)
+    return out[-JOURNAL_MAX:]
 
 
 def record_action(tool, summary, ok, started_ts, ended_ts, note=None, code=None):
@@ -248,19 +249,15 @@ def record_action(tool, summary, ok, started_ts, ended_ts, note=None, code=None)
     if not ok and code:
         entry["code"] = code
     try:
+        # One append per action, so writers at the same moment never lose each other's. A full file is set aside, not rewritten.
         path = journal_path()
-        with JOURNAL_THREAD_LOCK:
-            with peer.locked(JOURNAL_LOCK_FILE):
-                entries = read_journal_raw()
-                entries.append(entry)
-                entries = entries[-JOURNAL_MAX:]
-                tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w") as f:
-                    f.write("".join(json.dumps(e) + "\n" for e in entries))
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, path)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, (json.dumps(entry) + "\n").encode())
+            if os.fstat(fd).st_size > JOURNAL_BYTES:
+                os.replace(path, path + ".1")
+        finally:
+            os.close(fd)
     except OSError:
         pass
 

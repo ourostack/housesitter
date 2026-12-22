@@ -339,7 +339,7 @@ async function restartCopilot() {
       await tell(text);
     }
     if (json) emit({ decisions }); else if (!opt.quiet || opts.dry_run) for (const d of decisions) say(`${d.label || d.file || 'calendar jobs'}: ${d.reason}`);
-    return decisions.some((d) => ['error', 'invalid', 'scan-error', 'kick-failed', 'blocked'].includes(d.action)) ? 1 : 0;
+    return decisions.some((d) => ['error', 'invalid', 'scan-error', 'kick-failed'].includes(d.action)) ? 1 : 0;
   }
   if (opt['disk-prune']) {
     // This host's own floor and rescue rule live in its config (`disk_prune`); --floor-gib wins, and a host without either keeps the defaults.

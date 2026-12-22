@@ -227,12 +227,40 @@ test('a deploy stopped part way through its jobs is finished by the next one', a
   assert.deepEqual(lc.calls.filter((c) => c.startsWith('bootstrap')).map((c) => path.basename(c, '.plist')).sort(), [stale, taken]);
   assert.ok(lc.calls.includes(`kickstart -k gui/${UID}/${kept}`) && lc.calls.includes(`kickstart gui/${UID}/${timed}`));
   assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), [], 'nothing is left to do');
-  // One switched off on purpose since then stays off.
-  fs.writeFileSync(path.join(f.root, '.jobs', taken), 'x');
+  // A note another version left is cleared once the job has run, not found again by every deploy.
+  fs.writeFileSync(path.join(f.root, '.jobs', kept), 'another version');
+  const once = statefulLaunchctl(loaded), twice = statefulLaunchctl(loaded);
+  await run(f, { launchctl: once.fn, sleep: () => {} });
+  await run(f, { launchctl: twice.fn, sleep: () => {} });
+  assert.deepEqual([once, twice].map((x) => x.calls.filter((c) => c.startsWith('kickstart -k')).length), [1, 0]);
+  // One switched off on purpose stays off, loaded or not, and a dry run keeps its note.
+  const note = path.join(f.root, '.jobs', taken);
+  fs.writeFileSync(note, 'x');
+  loaded.delete(taken);
+  await run(f, { dry: true, launchctl: statefulLaunchctl(loaded, {}, { disabled: [taken] }).fn });
+  assert.ok(fs.existsSync(note));
+  f.publish('0.11.0');
+  const still = statefulLaunchctl(loaded, {}, { exits: { [stale]: 1 } });
+  const green = await run(f, { launchctl: still.fn, held: [stale, kept], sleep: () => {} });
+  assert.ok(green.ok, JSON.stringify(green));
+  assert.ok(!still.calls.some((c) => c.startsWith('kickstart') && (c.endsWith(stale) || c.endsWith(kept))));
+  fs.writeFileSync(note, 'x');
   loaded.delete(taken);
   const off = statefulLaunchctl(loaded, {}, { disabled: [taken] });
   assert.ok((await run(f, { launchctl: off.fn })).ok);
   assert.ok(!off.calls.some((c) => c.startsWith('bootstrap')));
+});
+
+test('a rollback is not removed by a newer deploy that finishes at the same moment', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  for (const v of ['0.9.0', '0.10.0', '0.11.0']) { if (v !== '0.9.0') f.publish(v); assert.ok((await run(f)).ok); }
+  f.publish('0.12.0');
+  writePlist(f, 'bot.ouro.housesitter.beat', plist('bot.ouro.housesitter.beat', ['/usr/bin/node', path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs')], { interval: 60 }));
+  let newer;
+  const back = await run(f, { ref: 'v0.9.0', allowDowngrade: true, launchctl: (a) => { newer ??= run(f); return { code: 1, stdout: '', stderr: '' }; } });
+  assert.ok((await newer).ok && back.ok, JSON.stringify(back));
+  assert.ok(fs.existsSync(path.join(liveTarget(f), 'bin', 'housesitter.mjs')), 'current is never left pointing at nothing');
 });
 
 test('a refused downgrade leaves no folder, and the release live until now is never removed', async (t) => {
