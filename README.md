@@ -344,6 +344,24 @@ On 15 November the app's window froze twice, it crashed once, and a macOS update
 
 A `launchctl disable` in your user domain does not survive a restart: the job comes back at the next boot, and one that keeps crashing the Mac comes back with it. List those labels under `launchd_disabled` in `~/.config/housesitter/config.json` (`{"launchd_disabled": ["com.example.job"]}`) and `housesitter hold` keeps them off: each run disables any listed job that came back on and stops a running one by its PID (a SIGTERM to a process this user owns). `housesitter hold --dry-run` says what it would do, and `--quiet` prints only what it changed. `bot.ouro.housesitter.hold` runs it every hour (and at load), with no model turns; `--install-recovery` loads it with the others. Its output goes to its log, and nothing is sent to the agent. A job that cannot be stopped is reported, and the exit code is 1.
 
+## Macs that watch each other
+
+`housesitter guard --install` runs one guard on each Mac named in `"buddies"`, the same list in every Mac's `config.json`. Every 12 seconds each guard looks at its own Mac and, over SSH, at all the others, so no Mac is the only thing keeping another alive:
+
+- **Memory.** When the GitHub Copilot app is what fills a Mac's memory, a guard closes it before the Mac freezes, and the heartbeat reopens it through its gate. A Mac's own guard goes by macOS's memory pressure alone. The others also act when memory has been written out to disk for three looks in a row, or when the app passes 24 GB. Free memory is only logged, because macOS fills it with file cache on a healthy Mac. If the app's webview alone is over 4 GB, that goes first.
+- **One act for each spike.** What was closed, when and by whom is written on the watched Mac, and guards take turns there, so two that see the same spike act once. A guard acts only on a complete reading it took in the same look: a Mac it can't see is reported, never acted on.
+- **Each other.** A Mac that hasn't answered for 3 minutes, a guard that has stopped, failing Housesitter jobs and a macOS update on its way are each told once, to the agent on the Mac that noticed and to the agent on the Mac it is about. A stopped guard is restarted from outside, twice at most, and never reinstalled.
+
+```json
+"buddies": [
+  { "host": "mini", "agent": "ouroboros" },
+  { "host": "studio", "agent": "slugger" },
+  { "host": "laptop", "agent": "ouroboros", "watch_only": true, "sleeps": true }
+]
+```
+
+`host` is both the name SSH reaches and the Mac's own name. `watch_only` is for a Mac a person works on: nothing is ever closed there. `sleeps` means its going quiet isn't news. `housesitter guard` says what this Mac's guard sees and where its log is; `status` and `doctor` print the same.
+
 ## Reach this Mac's sessions from another computer
 
 `housesitter steer` answers one question with plain checks and no model turns: can another computer see and drive this Mac's agent sessions? It reads Agency Hub's daemon (connected, tracking every session, never shutting itself down), that launchd owns the same process (so a crash or a reboot brings it back), that Hub's service lists this Mac online with its sessions, that each live app session has a record Hub can read, and whether the app starts new sessions with Remote control on.

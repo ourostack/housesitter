@@ -35,6 +35,7 @@ import * as Reins from '../src/reins-restart.mjs';
 import * as Bloat from '../src/app-bloat.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
+import * as Guard from '../src/guard.mjs';
 import * as Agents from '../src/agent-health.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
@@ -259,6 +260,35 @@ function admitDeps(state, copilotHome) {
   };
 }
 
+// Printed by status, doctor and restart-copilot --status on a Mac that has buddies: what its guard sees, and where its log is.
+const guardText = () => Guard.renderGuard(Guard.readGuard(Copilot.stateDir()), { now: Date.now(), buddies: loadConfig().buddies });
+const guardLines = () => { if (loadConfig().buddies?.length) console.log(guardText()); };
+async function guardCmd() {
+  const buddies = loadConfig().buddies || [];
+  const here = os.hostname().replace(/\.local$/, '').toLowerCase();
+  const me = buddies.find((b) => b.host.toLowerCase() === here)?.host;
+  const state = Copilot.stateDir();
+  if (opt.install || opt.uninstall) {
+    if (opt.install && !me) throw new Refusal('bad-config', `"buddies" in the config does not list this Mac (${here})`);
+    const r = opt.uninstall ? await Rec.uninstallAgent({ label: Guard.LABEL }) : await Rec.installAgent({ label: Guard.LABEL, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'guard', '--serve'], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, keepAlive: true, logName: 'housesitter-guard.log', dry: !!opt['dry-run'] });
+    if (!r.ok) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
+    if (json) emit(r); else say(Rec.recoveryLine(r, { uninstall: !!opt.uninstall }));
+    return 0;
+  }
+  if (!opt.serve) {
+    const g = Guard.readGuard(state);
+    if (json) emit({ buddies, guard: g && { at: g.at, me: g.me, seen: g.seen } }); else console.log(Guard.renderGuard(g, { now: Date.now(), buddies }));
+    return 0;
+  }
+  if (!me) throw new Refusal('bad-config', `"buddies" in the config does not list this Mac (${here})`);
+  const log = (l) => console.log(`${Rec.iso(Date.now())} ${l}`);
+  const tellHere = Rec.realTell({ state, agent: buddies.find((b) => b.host === me).agent });
+  await Guard.loop({ me, buddies, state, log, deps: {
+    probe: Guard.realProbe(), now: Date.now, sleep: (ms) => new Promise((r) => { setTimeout(r, ms); }),
+    say: Guard.realSay({ me, buddies, tellHere, log }), jobs: () => Agents.pass({ state, tell: tellHere }),
+  } });
+  return 0;
+}
 async function steerCmd() {
   const deps = Steer.realSteerDeps();
   const bin = Deploy.liveBin(fileURLToPath(import.meta.url));
@@ -324,7 +354,7 @@ async function restartCopilot() {
     const live = await Copilot.appLiveness(gd, app);
     const agents = await Agents.checkAgents();
     const gate = { ...live, keep_open: loadConfig().keep_app_open === true, ...await Copilot.openVerdict(gd, app) };
-    if (json) emit({ ...s, gate, agents, macos_update: OsUp.readOs(stateDir), recovery: rec, load_shed: load }); else say(`${Copilot.renderGate(gate)}\n${Agents.renderAgents(agents)}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
+    if (json) emit({ ...s, gate, agents, macos_update: OsUp.readOs(stateDir), recovery: rec, load_shed: load }); else say(`${Copilot.renderGate(gate)}\n${Agents.renderAgents(agents)}\n${guardText()}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}\n${Load.renderLoad(load.last, load.ledger)}\n${Mem.renderMemory(Mem.readMemory(stateDir))}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
   if (opt.cancel) {
@@ -693,6 +723,7 @@ async function main() {
     return a.hold ? Admit.AD.holdExit : 0;
   }
   if (cmd === 'steer') return steerCmd();
+  if (cmd === 'guard') return guardCmd();
   if (cmd === 'hold') return holdCmd();
   if (cmd === 'build-sweep') return buildSweepCmd();
   // The returning Mac is the `peer` in laptop-arrival.json; it has no KVM, so config.json need not list it.
@@ -711,6 +742,7 @@ async function main() {
     if (opt.plain) {
       console.log(kvm.error ? `KVM: not reached (${kvm.error})` : `KVM via ${kvm.via}: ${kvm.model || 'kvmd'}; video ${kvm.video.online ? `on, ${kvm.video.resolution}` : 'no signal'}; keyboard ${kvm.hid.keyboard_online ? 'online' : 'offline'}`);
       console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: no status (${(sit.errors || []).join('; ') || 'no route'})`);
+      guardLines();
       return 0;
     }
     // This Mac's outbox token, as GitHub sees it now: one read of the status gist.
@@ -718,6 +750,7 @@ async function main() {
     if (gh) await gh.get(mac.outbox.gist).catch(() => {});
     const model = buildDoctor({ name, mac, kvm, sit, admin, outboxToken: gh?.seen });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
+    guardLines();
     return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked) ? 3 : 0;
   }
 
