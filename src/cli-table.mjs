@@ -7,7 +7,7 @@ import { BASE_EXIT_CODES, defineExitCodes, FINDINGS_EXIT_CODE } from '../lib/our
 import { runCli } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
 import { AxError } from '../lib/ouro-ui/registry/ouro/ax/problem.ts';
 
-const mac = (description = 'the Mac, as its name in the config') => ({ name: 'mac', description });
+const mac = (description = 'the Mac: its name in the config, its hostname or its tailnet name') => ({ name: 'mac', description });
 const word = (name, description, extra = {}) => ({ name, description, ...extra });
 const cmd = (def) => defineCommand(def);
 
@@ -72,10 +72,10 @@ const COMMANDS = [
   cmd({ name: 'ls', summary: 'the Mac as state, plus the actions available now (Ouro Reins)', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter ls <mac>'] }),
   cmd({ name: 'do', summary: 'run one action the Mac offers now', effect: 'others', args: [mac(), word('action', 'an action ls names'), word('input', 'its input, as one JSON object', { required: false })], examples: ['housesitter do <mac> <action> \'<json>\''] }),
   cmd({ name: 'peer send', summary: 'send a message to Housesitter, the agent on the KVM (through a secret gist, at once)', effect: 'others', flags: { op: { type: 'string', description: 'signed peer op: root-key, seal-secret or signin' } }, args: [word('text', 'the message', { rest: true })], examples: ['housesitter peer send <text>'] }),
-  cmd({ name: 'peer authorize', summary: 'record your standing authorization for signed peer requests (root key, secret sealing, unattended sign-ins) and put it on the KVM', effect: 'others', flags: { ops: { type: 'string', description: 'comma-separated ops to authorize: root-key, seal-secret, signin (default: all)' } }, args: [word('mac', 'the Mac this is for, as its name in the config')], examples: ['housesitter peer authorize <mac> --by <you> --quote "kvm has standing auth"'] }),
+  cmd({ name: 'peer authorize', summary: 'record your standing authorization for signed peer requests (root key, secret sealing, unattended sign-ins) and put it on the KVM', effect: 'others', flags: { ops: { type: 'string', description: 'comma-separated ops to authorize: root-key, seal-secret, signin (default: all)' } }, args: [word('mac', 'the Mac this is for')], examples: ['housesitter peer authorize <mac> --by <you> --quote "kvm has standing auth"'] }),
   cmd({ name: 'peer inbox', summary: 'read Housesitter\'s new messages, oldest first, each shown once', effect: 'private', examples: ['housesitter peer inbox'] }),
-  cmd({ name: 'peer flush', summary: 'send the queued messages if they are due', effect: 'others', args: [{ ...mac('the Mac this link is for, as its name in the config; may be left out when the config has one Mac'), required: true }], examples: ['housesitter peer flush <mac> --now'] }),
-  cmd({ name: 'peer watch', summary: 'wake the agent with ouro msg when Housesitter writes, and send queued messages when due', effect: 'others', args: [mac('the Mac this link is for, as its name in the config')], examples: ['housesitter peer watch <mac> --once'] }),
+  cmd({ name: 'peer flush', summary: 'send the queued messages if they are due', effect: 'others', args: [{ ...mac('the Mac this link is for; may be left out when the config has one Mac'), required: true }], examples: ['housesitter peer flush <mac> --now'] }),
+  cmd({ name: 'peer watch', summary: 'wake the agent with ouro msg when Housesitter writes, and send queued messages when due', effect: 'others', args: [mac('the Mac this link is for')], examples: ['housesitter peer watch <mac> --once'] }),
   cmd({ name: 'peer drill', summary: 'mark a planned drill: the link labels everything sent meanwhile', effect: 'others', args: [word('label', 'what the drill is', { required: false, rest: true })], examples: ['housesitter peer drill "gist outage" --minutes 60'] }),
   cmd({ name: 'restart-copilot', summary: 'restart the GitHub Copilot app without losing any session\'s work', effect: 'others', flags: { mac: { type: 'string', description: 'with --install-recovery: the Mac whose apple-account agent to install too' } }, examples: ['housesitter restart-copilot --dry-run'] }),
   cmd({ name: 'deploy', summary: 'make a tool\'s release live in one atomic swap (housesitter or shepherd)', effect: 'others', args: [word('name', 'housesitter or shepherd')], examples: ['housesitter deploy housesitter --dry-run', 'housesitter deploy shepherd --ref v0.3.1'] }),

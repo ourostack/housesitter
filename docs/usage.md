@@ -2,6 +2,8 @@
 
 `housesitter --help` lists each command with its summary, and `housesitter help <command>` shows its examples. This page keeps the full usage, with every flag, for each command.
 
+`<mac>` is the Mac's name in the config, its hostname or its tailnet name: `studio`, `adas-mac-studio` and `adas-mac-studio.<tailnet>.ts.net` are one Mac. The hostname is the entry's `watch.by` in the config: always the Mac's own hostname, never another Mac's.
+
 ```text
 housesitter demo                         the real evening it was built for, replayed (no hardware)
 housesitter demo night                   one bad night, rehearsed: a panic, a freeze, a changed password

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configPath, loadConfig, macConfig, secretStore, saveConfig, updateMac } from '../src/config.mjs';
+import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
 import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
@@ -127,7 +127,7 @@ async function watchKvm(mac) {
     return 0;
   }
   const sh = sitterSsh(mac);
-  const by = mac.watch?.by || os.hostname().replace(/\.local$/, '');
+  const by = mac.watch?.by || Controller.hereName();
   const sshAsk = async (a) => {
     const r = await sh(onSitter(mac, `do watch_check '${JSON.stringify(a).replace(/'/g, "'\\''")}'`));
     const j = JSON.parse(String(r.stdout).trim().split('\n').at(-1) || '{}');
@@ -492,12 +492,6 @@ async function controllerBackup(name) {
 
 function sshWhy(r, what) { return `${what}: ${String(r.stderr || r.stdout).trim() || 'the KVM did not answer over SSH'}. Check that the KVM is reachable (housesitter doctor <mac>).`; }
 function need(n, usage) { if (!n) throw new Refusal('input-invalid', `usage: ${usage}`); }
-// The Mac a peer link or a return names must be one the config knows, so a wrong name never acts for another Mac.
-function requireMac(n) {
-  const known = Object.keys(loadConfig().macs || {});
-  if (known.includes(n)) return n;
-  throw new Refusal('input-invalid', `no Mac called "${n}" in ${configPath()}. Fix: ${known.length ? `name one of the Macs in the config: ${known.join(', ')}` : 'add it first: housesitter adopt <mac> --address <ip>'}.`);
-}
 
 async function main() {
   if (argv.includes('--version')) { console.log(VERSION); return 0; }
@@ -519,6 +513,7 @@ async function main() {
   opt = call.input;
   json = call.json;
   const words = call.command.name.split(' ');
+  if (opt.mac && words[0] !== 'laptop-arrival') opt.mac = macName(opt.mac);
   [cmd, name, ...rest] = [...words, ...(call.command.args ?? []).flatMap((a) => (opt[a.name] == null ? [] : [opt[a.name]]))];
   if (cmd === 'version') { if (json) emit({ version: VERSION }); else console.log(VERSION); return 0; }
   const previewed = cmd === 'deploy' && name ? null : previewOf(argv);
@@ -650,7 +645,7 @@ async function main() {
     return 0;
   }
   if (cmd === 'apple-account') return appleAccount();
-  if (cmd === 'peer' && ['flush', 'watch'].includes(name)) requireMac(rest[0]);
+  if (cmd === 'peer' && ['flush', 'watch'].includes(name)) macConfig(rest[0]); // a wrong name never acts for another Mac
   if (cmd === 'peer') return peerCmd();
   if (cmd === 'restart-copilot') return restartCopilot();
   if (cmd === 'steer') return steerCmd();

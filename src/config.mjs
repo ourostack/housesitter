@@ -14,6 +14,7 @@
 //       "health": { "kind": "json_age", "url": "https://…/heartbeat.json", "field": "at", "max_age_min": 3 },  // or { "host", "port" }
 //       "notify": { "kind": "ntfy", "url": "https://ntfy.sh/<your topic>", "email": "you@example.com" },  // or webhook; email needs an ntfy.sh account token
 //       "watched_by": { "url": "https://hc-ping.com/<uuid>" },    // a dead man's switch for the KVM, pinged every look
+//       "watch": { "by": "adas-mac-studio" },                     // the Mac's own hostname: it checks in with its KVM as this, and every command takes it as the Mac's name
 //       "outbox": { "gist": "…", "inbox": "…", "token": "keychain:housesitter/studio-outbox" },
 //       "tailscale": { "tag": "tag:kvm", "hostname": "kvm-studio", "authkey": "keychain:housesitter/tailnet-kvm" },
 //       "controllers": ["aris-mac-mini", "laptop"] } } }          // the Macs that each hold the KVM's admin password and a root key; doctor asks each one whether its key and password get in (housesitter controller add)
@@ -50,12 +51,21 @@ export function saveConfig(cfg, file = configPath()) {
   fs.renameSync(`${file}.new`, file);
 }
 
-export function macConfig(name, cfg = loadConfig()) {
-  const m = cfg.macs?.[name];
-  if (!m) {
-    const known = Object.keys(cfg.macs || {});
-    throw Object.assign(new Error(`no Mac called "${name}" in ${configPath()}${known.length ? ` (known: ${known.join(', ')})` : ' (run: housesitter adopt <name> --address <kvm ip>)'}`), { code: 'input-invalid' });
+// A Mac answers to its config name, its hostname (watch.by) and that hostname's .local and tailnet forms. Returns the
+// config name, or `name` unchanged when no Mac, or more than one, answers to it.
+export function macName(name, cfg = loadConfig()) {
+  const host = (s) => String(s).toLowerCase().replace(/\.(local|[a-z0-9-]+\.ts\.net)\.?$/, '');
+  const found = Object.hasOwn(cfg.macs, name) ? [] : Object.keys(cfg.macs).filter((k) => host(cfg.macs[k].watch?.by ?? k) === host(name));
+  return found.length === 1 ? found[0] : name;
+}
+
+export function macConfig(asked, cfg = loadConfig()) {
+  const name = macName(asked, cfg);
+  if (!Object.hasOwn(cfg.macs, name)) {
+    const known = Object.entries(cfg.macs).map(([k, m]) => `${k} (${m.watch?.by || 'to use its hostname, set its watch.by'})`);
+    throw Object.assign(new Error(`no Mac called "${asked}" in ${configPath()}. Fix: ${known.length ? `name one of the Macs in the config: ${known.join(', ')}; or ` : ''}add it: housesitter adopt <mac> --address <kvm ip>`), { code: 'input-invalid' });
   }
+  const m = cfg.macs[name];
   return { name, ...m, kvm: { user: 'admin', endpoints: [], ...(m.kvm || {}) } };
 }
 

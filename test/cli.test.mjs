@@ -110,7 +110,24 @@ test('config: secret references, never values', () => {
   assert.equal(s.get('env:PW'), 'from-env');
   assert.equal(s.get(`file:${f}`), 'from-a-file');
   assert.equal(s.get('env:NOPE'), null);
-  assert.throws(() => macConfig('ghost', { macs: { studio: {} } }), /known: studio/);
+});
+
+test('config: a Mac answers to its config name, hostname and tailnet name; an unknown one is refused with the names and the add command', () => {
+  const cfg = { macs: { studio: { watch: { by: 'Adas-Mac-Studio' } }, laptop: {} } };
+  for (const n of ['studio', 'adas-mac-studio', 'Adas-Mac-Studio.local', 'adas-mac-studio.tail-net.ts.net', 'adas-mac-studio.tail-net.ts.net.']) assert.equal(macConfig(n, cfg).name, 'studio', n);
+  assert.equal(macConfig('laptop.tail-net.ts.net', cfg).name, 'laptop');
+  for (const n of ['ghost', 'adas-mac-studio.example.com', 'constructor']) assert.throws(() => macConfig(n, cfg), /name one of the Macs in the config: studio \(Adas-Mac-Studio\), laptop \(to use its hostname, set its watch\.by\); or add it: housesitter adopt <mac> --address/, n);
+  assert.throws(() => macConfig('ghost', { macs: {} }), /Fix: add it: housesitter adopt/);
+  const shared = { macs: { a: { watch: { by: 'host' } }, b: { watch: { by: 'host' } } } };
+  assert.throws(() => macConfig('host', shared), /no Mac called "host"/, 'two Macs with one hostname: never guess');
+});
+
+test('a command given a hostname runs under the config name', () => {
+  const file = path.join(scratch, 'hostnames.json');
+  fs.writeFileSync(file, JSON.stringify({ macs: { studio: { watch: { by: 'adas-mac-studio' } } } }));
+  const r = spawnSync(process.execPath, [BIN, 'status', 'adas-mac-studio.tail-net.ts.net', '--local', '--json'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: file, HOME: scratch } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).name, 'studio');
 });
 
 test('sitter client: SSH first, the outbox when SSH times out, and a readable status', async () => {
