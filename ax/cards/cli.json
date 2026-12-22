@@ -13,7 +13,7 @@
     },
     {
       "id": "cli:doctor", "group": "mac-screen", "effect": "write",
-      "when": "When setting up or debugging: the whole picture in one screen, including who can administer the KVM. On a Mac that lacks the KVM's keys it puts back the missing ones from the agent vault, and replaces nothing.",
+      "when": "When setting up or debugging: the whole picture in one screen, with who can administer the KVM. Puts back KVM keys this Mac lacks from the agent vault; replaces nothing.",
       "errors": [
         { "code": "input-invalid", "means": "The config has no Mac by the name doctor was given; the message lists the known ones.", "fix": "Name one of the configured Macs, or run doctor with no name for this computer's own setup." }
       ]
