@@ -115,12 +115,6 @@ async function watchKvm(mac) {
   const label = Watch.agentLabel(name);
   const agent = path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`);
   const uid = process.getuid();
-  if (opt.uninstall) {
-    spawnSync('/bin/launchctl', ['bootout', `gui/${uid}/${label}`], { encoding: 'utf8' });
-    if (fs.existsSync(agent)) fs.renameSync(agent, path.join(os.homedir(), '.Trash', `${label}.plist.${Date.now()}`));
-    say(`stopped: ${name}'s KVM is no longer watched from this Mac`);
-    return 0;
-  }
   if (opt.install) {
     fs.mkdirSync(path.dirname(agent), { recursive: true });
     fs.mkdirSync(path.join(os.homedir(), 'Library', 'Logs'), { recursive: true });
@@ -132,7 +126,6 @@ async function watchKvm(mac) {
     say(`✓ this Mac now checks ${name}'s KVM every minute (${label}); one message if it's silent for ${silentMin} min, one when it's back${test ? ' (TEST messages)' : ''}`);
     return 0;
   }
-  const store = secretStore();
   const sh = sitterSsh(mac);
   const by = mac.watch?.by || os.hostname().replace(/\.local$/, '');
   const sshAsk = async (a) => {
@@ -147,6 +140,16 @@ async function watchKvm(mac) {
     if (!j.ok) throw new Error(j.result || `ssh exit ${r.status}`);
     return j.result;
   };
+  if (opt.uninstall) {
+    spawnSync('/bin/launchctl', ['bootout', `gui/${uid}/${label}`], { encoding: 'utf8' });
+    if (fs.existsSync(agent)) fs.renameSync(agent, path.join(os.homedir(), '.Trash', `${label}.plist.${Date.now()}`));
+    say(`stopped: ${name}'s KVM is no longer watched from this Mac`);
+    try { await sshAsk({ by, stop: true }); } catch {
+      throw new Refusal('action-failed', `The KVM could not confirm the stop and may warn about a missed check-in. Retry housesitter watch-kvm ${name} --uninstall when it answers.`);
+    }
+    return 0;
+  }
+  const store = secretStore();
   const routes = [{ via: 'ssh', ask: sshAsk }];
   if (mac.outbox?.gist) {
     const gh = O.gistClient({ token: () => (mac.outbox.token && store.get(mac.outbox.token)) || O.ghCliToken() });
@@ -156,7 +159,7 @@ async function watchKvm(mac) {
   const n = mac.notify || {};
   const send = (title, body, { email }) => Watch.sendNtfy(n, title, body, { email, token: email ? store.get(n.token || defaultRefs(name).ntfy) : null });
   const tick = async () => {
-    const out = await Watch.watchOnce({ name, by, notify: n, ask, send, state: Watch.loadState(sp), now: Date.now(), silentMin, test });
+    const out = await Watch.watchOnce({ name, by, notify: n, ask, send, state: Watch.loadState(sp), now: Date.now(), silentMin, test, probe: opt.once && !fs.existsSync(agent) });
     fs.mkdirSync(path.dirname(sp), { recursive: true });
     fs.writeFileSync(sp, JSON.stringify(out.state, null, 2));
     const line = `${new Date().toISOString()} ${out.ok ? `ok via ${out.state.last_via || 'ssh'}` : `silent (${out.why})`}${out.said ? `; said ${out.said}: ${out.state.last_result}` : ''}`;

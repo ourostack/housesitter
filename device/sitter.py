@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.17"
+VERSION = "0.3.18"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -197,6 +197,27 @@ def judge(mem, ledger, now, cfg=DEFAULTS):
     return m, {"kind": last["kind"], "fixed": fixed}
 
 
+def watch_notices(m, actions, at, told, now):
+    """A missing check-in changes only what we tell the owner, never the evidence for typing or power."""
+    if at is None or at > now:
+        return actions
+    quiet = m.get("watch_quiet_since")
+    age = (now - at) // 60000
+    if age >= 30 or quiet == at:
+        # A moving clock alone cannot close this gap. Keep a new fault's more specific notice.
+        actions = [a for a in actions if not a.get("recovered")]
+        if any(a["kind"] == "notify" for a in actions):
+            return actions
+        if quiet != at and (told is None or told < at):
+            actions.append({"kind": "notify", "watch": "quiet", "why": "No watch-kvm check-in for %d min." % age})
+        m["watch_quiet_since"] = at
+    elif quiet is not None and at > quiet:
+        del m["watch_quiet_since"]
+        actions = [a for a in actions if not a.get("recovered")]
+        actions.append({"kind": "notify", "watch": "back", "why": "watch-kvm is checking in again."})
+    return actions
+
+
 def tick(mem, ledger, obs, now, caps, cfg=DEFAULTS):
     was_bad = (mem or {}).get("incident") is not None
     m = advance(mem, raw_state(obs, cfg), now, cfg)
@@ -206,6 +227,9 @@ def tick(mem, ledger, obs, now, caps, cfg=DEFAULTS):
     actions = decide(m, ledger, now, caps, cfg)
     if any(a.get("recovered") for a in actions):
         m["recovered_pending"] = False
+    if caps.get("notify"):
+        told = ((mem or {}).get("incident") or {}).get("notified_at")
+        actions = watch_notices(m, actions, obs.get("watcher_at"), told, now)
     return m, actions
 
 
@@ -2527,6 +2551,12 @@ def kvm_uptime_s(read=lambda: open("/proc/uptime").read()):
 QUIET_MIN = 10
 
 
+def watch_told(st, at):
+    mem = st.get("mem") or {}
+    told = [(st.get("boot") or {}).get("told_at"), (mem.get("incident") or {}).get("notified_at")]
+    return at is not None and (mem.get("watch_quiet_since") == at or any(t is not None and t >= at for t in told))
+
+
 def quiet_restart(bw, now, watcher_at, desktop):
     """Pure: a restart this sitter saw QUIET_MIN ago after which the Mac is not back at work: its own watch (a job of the
     logged-in user) has not reported since, or, on a Mac with no watch, no desktop has shown. True once a restart."""
@@ -2537,7 +2567,7 @@ def quiet_restart(bw, now, watcher_at, desktop):
     return watcher_at < r if watcher_at else not desktop
 
 
-def tell_quiet(cfg, kvmd, log, now, run=subprocess.run):
+def tell_quiet(cfg, kvmd, log, now, run=subprocess.run, already_told=False):
     """Say what is on the screen of a Mac that restarted and did not come back, and keep the picture. Types nothing."""
     try:
         raw = frame_raw(kvmd, run=run)
@@ -2547,12 +2577,16 @@ def tell_quiet(cfg, kvmd, log, now, run=subprocess.run):
     shown = {"desktop": "a desktop", "black": "a dark screen", "prompt_like": "a password or start-up screen"}.get(what, "nothing it can read")
     path = keep_screen("quiet", now, run) if raw else None
     name = cfg.get("name", "your Mac")
+    if already_told:
+        log("boot-watch: still quiet after a restart; already reported, saved: %s" % (path or "no"))
+        return False
     try:
         sent = notify(cfg, "%s restarted and is not back at work" % name, "%s restarted %d min ago and nothing it runs after login has reported since. Its screen shows %s. %s Look: housesitter look %s" % (
             name, QUIET_MIN, shown, "The picture is on the KVM: %s." % path if path else "No picture was saved.", name))
     except Exception as e:  # noqa: BLE001
         sent = "failed: %s" % str(e)[:120]
     log("boot-watch: quiet %d min after a restart; the screen shows %s, saved: %s (%s)" % (QUIET_MIN, shown, path or "no", sent))
+    return sent.startswith("posted ")
 
 
 def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
@@ -2585,8 +2619,10 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         b2["last_note"] = note
     if b2.get("boot_at") == now:
         b2["restart_at"] = now
-    if quiet_restart(b2, now, (st.get("watcher") or {}).get("at"), act == "desktop" or (st.get("desktop_at") or 0) > (b2.get("restart_at") or now)):
-        tell_quiet(cfg, kvmd, log, now, run)
+    watcher_at = (st.get("watcher") or {}).get("at")
+    if quiet_restart(b2, now, watcher_at, act == "desktop" or (st.get("desktop_at") or 0) > (b2.get("restart_at") or now)):
+        if tell_quiet(cfg, kvmd, log, now, run, already_told=watch_told(st, watcher_at)):
+            b2["told_at"] = now
     st["boot"] = b2
     if act == "desktop":
         st["desktop_at"] = now
@@ -2617,7 +2653,8 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
             sent = notify(cfg, "%s is waiting at a password screen" % name, "%s. Seen by its housesitter just now. %s" % (why[:1].upper() + why[1:], fix))
         except Exception as e:  # noqa: BLE001
             sent = "failed: %s" % str(e)[:120]
-        b2["told_at"] = now
+        if sent.startswith("posted "):
+            b2["told_at"] = now
         log("boot-watch: told you it is waiting (%s); the screen: %s" % (sent, keep_screen("refused", now, run) or "not saved"))
     st["boot"] = b2
     save_state(st, ("boot", "desktop_at"))
@@ -3510,7 +3547,11 @@ def watch_check(a, st, now, via):
         if at and at not in seen and now - at < 86400000:
             st["ledger"].append({"id": "watcher-%d" % at, "at": at, "kind": "notify", "by": "watcher", "test": bool(e.get("test")) or None,
                                  "result": "posted by the Mac's watch%s: %s" % (" (TEST)" if e.get("test") else "", str(e.get("title") or "")[:80]) + (", emailed" if e.get("emailed") else "")})
-    st["watcher"] = {"by": by, "at": now}
+    if a.get("stop"):
+        if (st.get("watcher") or {}).get("by") == by:
+            st["watcher"] = None
+    elif not a.get("probe"):
+        st["watcher"] = {"by": by, "at": now}
     save_state(st, keys=("watcher",))
     status = load("status.json", {})
     return {"ok": True, "result": {"status": status, "emails_today": emails_today(st.get("ledger"), now), "now": now}}
@@ -4016,6 +4057,10 @@ def plain_signs(obs):
 def perform_notify(cfg, act, mem, obs, opener=urllib.request.urlopen):
     """The rules' notify action, as perform() sends it: a stuck message, or the one that says the Mac is back."""
     name = cfg.get("name", "your Mac")
+    if act.get("watch") == "quiet":
+        return notify(cfg, "%s stopped checking in" % name, "%s: %s Check the Mac and its connection to the KVM: housesitter doctor %s" % (name, act["why"], name), opener=opener)
+    if act.get("watch") == "back":
+        return notify(cfg, "%s is checking in again" % name, "%s: %s" % (name, act["why"]), opener=opener)
     if act.get("recovered"):
         return notify(cfg, "%s is back" % name, "%s is healthy again (seen by its housesitter)." % name, opener=opener)
     signs = plain_signs(obs)
@@ -4083,6 +4128,24 @@ def restamp(mem, now):
     return mem
 
 
+def watch_time(st, mem, now):
+    at = (st.get("watcher") or {}).get("at")
+    if at is not None and at < CLOCK_SET <= now:
+        # A check-in can land over SSH while the KVM clock still says 1970.
+        with _Locked():
+            disk = load("state.json", {})
+            if (disk.get("watcher") or {}).get("at") == at:
+                if watch_told(disk, at):
+                    # Move both ends of the comparison: a clock correction is not a new check-in.
+                    disk["mem"] = disk.get("mem") or {}
+                    disk["mem"]["watch_quiet_since"] = mem["watch_quiet_since"] = now
+                disk["watcher"]["at"] = now
+                save("state.json", disk)
+            st["watcher"] = disk.get("watcher")
+            at = (st["watcher"] or {}).get("at")
+    return at
+
+
 def once(cfg, kvmd, power, log, now=None, gh=None):
     now = now if now is not None else int(time.time() * 1000)
     st = load("state.json", {"mem": None, "ledger": []})
@@ -4122,20 +4185,34 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
         inc["notified_at"] = boot["told_at"]  # the boot watch already told you about this one
     # A typed secret or an agent's message is an agent's act, not the rules': it neither settles nor is judged as a fix.
     rules_ledger = [e for e in ledger if e.get("kind") not in ("type_secret", "ping")]
-    mem, actions = tick(mem or None, rules_ledger, {k: v for k, v in obs.items() if not k.endswith("_error")}, now, caps, dict(DEFAULTS, **cfg.get("rules", {})))
+    signs = {k: v for k, v in obs.items() if not k.endswith("_error")}
+    if not setup and not cfg.get("dry_run"):
+        signs["watcher_at"] = watch_time(st, mem, now)
+        if signs["watcher_at"] is not None and boot.get("told_at") and boot["told_at"] >= signs["watcher_at"]:
+            mem["watch_quiet_since"] = signs["watcher_at"]
+    previous_gap = mem.get("watch_quiet_since")
+    mem, actions = tick(mem or None, rules_ledger, signs, now, caps, dict(DEFAULTS, **cfg.get("rules", {})))
     if clock_seen is not None:
         mem["clock_seen"] = clock_seen[-4:]
     done = []
     for a in actions:
         if a["kind"] == "wait":
             continue
+        if a.get("watch") == "quiet" and (mem.get("incident") or {}).get("notified_at") == now:
+            continue  # a refused action already sent the more specific notice on this look
         try:
             res = perform(a, cfg, kvmd, power, mem, obs, log, st, now)
         except Exception as e:  # noqa: BLE001
             res = "failed: %s" % str(e)[:160]
         guarded = a["kind"] in ("unlock", "power_cycle", "power_on", "press_power")
-        if not guarded:
+        if a["kind"] == "notify" and not res.startswith("posted "):
+            # Keep failures in this look's result. Minute retries must not evict power and typing history.
+            if a.get("watch"):
+                mem["watch_quiet_since"] = previous_gap
+        elif not guarded:
             st.setdefault("ledger", []).append({"at": now, "kind": a["kind"], "state": mem["state"], "result": res})
+            if a["kind"] == "notify" and not a.get("watch") and mem.get("incident"):
+                mem["incident"]["notified_at"] = now
         elif res.startswith(("refused", "dry-run")):
             # Not done, so it counts against no budget; noted so the rules settle, and you hear why once.
             st.setdefault("ledger", []).append({"at": now, "kind": a["kind"] + "_refused", "state": mem["state"], "result": res})
@@ -4146,10 +4223,11 @@ def once(cfg, kvmd, power, log, now=None, gh=None):
                     n = perform({"kind": "notify", "why": "it won't %s: %s" % (a["kind"].replace("_", " "), res[len("refused: "):])}, cfg, kvmd, power, mem, obs, log, st, now)
                 except Exception as e:  # noqa: BLE001
                     n = "failed: %s" % str(e)[:160]
-                st["ledger"].append({"at": now, "kind": "notify", "state": mem["state"], "result": n})
-                inc["notified_at"] = now
-        if a["kind"] == "notify" and mem.get("incident"):
-            mem["incident"]["notified_at"] = now
+                if n.startswith("posted "):
+                    st["ledger"].append({"at": now, "kind": "notify", "state": mem["state"], "result": n})
+                    inc["notified_at"] = now
+                else:
+                    log("refusal notice: %s" % n)
         done.append({"kind": a["kind"], "why": a["why"], "result": res})
         log("%s %s -> %s: %s" % (mem["state"], a["kind"], a["why"], res))
     if open_incident and not mem.get("incident"):

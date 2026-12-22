@@ -2,6 +2,39 @@
   "_why": "Shared scenarios for the watchdog's rules. The tests run them against src/watchdog.mjs (Node, on agent hosts) and device/sitter.py (Python, on the KVM), so every watcher decides alike. Each step: minutes since start, what the watcher sees, then the state and the actions (kinds) it must choose. The runner performs every action except wait, appending {at, kind, state} to the ledger.",
   "scenarios": [
     {
+      "name": "the Mac stops checking in while its desktop still moves: one notice, one return and no power action",
+      "caps": { "plug": true, "unlock": true, "notify": true },
+      "steps": [
+        { "t": 0, "obs": { "answers": true }, "state": "healthy", "actions": [] },
+        { "t": 30, "obs": { "answers": true, "watcher_at": 60000 }, "state": "healthy", "actions": [] },
+        { "t": 31, "obs": { "screen": "desktop", "clock_ticking": true, "watcher_at": 60000 }, "state": "healthy", "actions": ["notify"] },
+        { "t": 661, "obs": { "screen": "desktop", "clock_ticking": false, "watcher_at": 60000 }, "state": "degraded", "actions": [] },
+        { "t": 662, "obs": { "answers": true, "watcher_at": 39720000 }, "state": "healthy", "actions": ["notify"] },
+        { "t": 663, "obs": { "answers": true, "watcher_at": 39720000 }, "state": "healthy", "actions": [] },
+        { "t": 692, "obs": { "answers": true, "watcher_at": 39720000 }, "state": "healthy", "actions": ["notify"] }
+      ]
+    },
+    {
+      "name": "the sitter already reported the outage: wait for a check-in before saying the watch is back",
+      "caps": { "notify": true },
+      "steps": [
+        { "t": 1, "obs": { "answers": false, "watcher_at": 60000 }, "state": "degraded", "actions": [] },
+        { "t": 11, "obs": { "answers": false, "watcher_at": 60000 }, "state": "down", "actions": ["notify"] },
+        { "t": 31, "obs": { "answers": false, "watcher_at": 60000 }, "state": "down", "actions": [] },
+        { "t": 32, "obs": { "answers": true, "watcher_at": 60000 }, "state": "healthy", "actions": [] },
+        { "t": 33, "obs": { "answers": true, "watcher_at": 1980000 }, "state": "healthy", "actions": ["notify"] }
+      ]
+    },
+    {
+      "name": "a separate power failure still needs attention during a gap in the watch",
+      "caps": { "notify": true },
+      "steps": [
+        { "t": 31, "obs": { "answers": true, "watcher_at": 60000 }, "state": "healthy", "actions": ["notify"] },
+        { "t": 40, "obs": { "plug_on": false, "watcher_at": 60000 }, "state": "degraded", "actions": [] },
+        { "t": 42, "obs": { "plug_on": false, "watcher_at": 60000 }, "state": "off", "actions": ["notify"] }
+      ]
+    },
+    {
       "name": "healthy Mac: nothing to do",
       "caps": {
         "unlock": true,

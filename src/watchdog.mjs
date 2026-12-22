@@ -12,6 +12,7 @@
 //
 // Observation (any field may be null: this watcher can't see it):
 //   answers: the Mac answered a health check now   beat_min: minutes since the Mac's last heartbeat
+//   watcher_at: when the KVM last heard from the Mac's watch-kvm job (epoch ms; notification only)
 //   presence: a presence service says it's online  screen: desktop|filevault|login|blank|unknown (the KVM's picture)
 //   video: the KVM sees an HDMI signal              clock_ticking: the menu-bar clock changed since the last look
 //   arp: the Mac's network stack answered           watts: the smart plug's power reading   plug_on: relay state
@@ -132,6 +133,25 @@ export function judge(mem, ledger, now, cfg = DEFAULTS) {
   return { mem: m, judged: { kind: last.kind, fixed } };
 }
 
+// A missing check-in changes only what we tell the owner, never the evidence for typing or power.
+function watchNotices(m, actions, at, told, now) {
+  if (at == null || at > now) return actions;
+  const quiet = m.watch_quiet_since;
+  const age = Math.floor(minutes(now - at));
+  if (age >= 30 || quiet === at) {
+    // A moving clock alone cannot close this gap. Keep a new fault's more specific notice.
+    actions = actions.filter((a) => !a.recovered);
+    if (actions.some((a) => a.kind === 'notify')) return actions;
+    if (quiet !== at && (told == null || told < at)) actions.push({ kind: 'notify', watch: 'quiet', why: `No watch-kvm check-in for ${age} min.` });
+    m.watch_quiet_since = at;
+  } else if (quiet != null && at > quiet) {
+    delete m.watch_quiet_since;
+    actions = actions.filter((a) => !a.recovered);
+    actions.push({ kind: 'notify', watch: 'back', why: 'watch-kvm is checking in again.' });
+  }
+  return actions;
+}
+
 // One tick: observation in, new memory and actions out. The runner performs the actions, then appends each to the
 // ledger as { at, kind, state } and, for notify, sets mem.incident.notified_at.
 export function tick(mem, ledger, obs, now, caps, cfg = DEFAULTS) {
@@ -141,8 +161,9 @@ export function tick(mem, ledger, obs, now, caps, cfg = DEFAULTS) {
   const j = judge(m, ledger, now, cfg);
   m = j.mem;
   if (j.judged) { const l = ledger.filter((a) => a.kind !== 'notify' && a.kind !== 'wait').at(-1); l.judged = true; l.fixed = j.judged.fixed; }
-  const actions = decide(m, ledger, now, caps, cfg);
+  let actions = decide(m, ledger, now, caps, cfg);
   if (actions.some((a) => a.recovered)) m.recovered_pending = false;
+  if (caps.notify) actions = watchNotices(m, actions, obs.watcher_at, mem?.incident?.notified_at, now);
   return { mem: m, actions };
 }
 
@@ -173,6 +194,8 @@ export function plainSigns(obs) {
 
 export function message(name, mem, act, obs) {
   const since = mem.since != null ? new Date(mem.since).toISOString() : '?';
+  if (act.watch === 'quiet') return { subject: `${name} stopped checking in`, body: `${name}: ${act.why} Check the Mac and its connection to the KVM: housesitter doctor ${name}` };
+  if (act.watch === 'back') return { subject: `${name} is checking in again`, body: `${name}: ${act.why}` };
   if (act.recovered) return { subject: `${name} is back`, body: `${name} is healthy again (state since ${since}).` };
   return {
     subject: `${name} ${STUCK[mem.state] || `needs you (${mem.state})`}`,

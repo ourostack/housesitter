@@ -54,6 +54,7 @@ test('a sitter that answers SSH but has stopped looking is silent too (a stale s
 test('--test marks both messages TEST in their first words', async () => {
   const w = world();
   await run(w, 12, { test: true, silentMin: 2, each: (x, i) => { x.up = !(i >= 1 && i < 6); } });
+  assert.ok(w.asked.every((request) => request.probe), 'a test must not arm a real missing-check-in alert');
   assert.deepEqual(w.sent.map((m) => m.title), ["TEST: mini's KVM is silent", "TEST: mini's KVM is back"]);
   assert.match(w.sent[0].body, /^TEST \(housesitter watch-kvm --test; nothing is wrong\)\. /);
 });
