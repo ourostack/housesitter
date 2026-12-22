@@ -20,8 +20,8 @@ export function here({ facts, shell, kvmError }) {
   return {
     where: facts.here,
     rootKey: facts.rootKey === null ? 'none' : shellState(shell),
-    password: !facts.password ? 'none' : loginState(kvmError),
-    ...(shell.status !== 0 && facts.rootKey !== null ? { why: clip(shell.stderr) } : kvmError && facts.password ? { why: clip(kvmError) } : {}),
+    password: facts.password === null ? 'unknown' : !facts.password ? 'none' : loginState(kvmError),
+    ...(facts.password === null ? { why: 'its Keychain is shut to this session: the admin password needs the desktop session' } : shell.status !== 0 && facts.rootKey !== null ? { why: clip(shell.stderr) } : kvmError && facts.password ? { why: clip(kvmError) } : {}),
   };
 }
 

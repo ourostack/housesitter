@@ -98,6 +98,14 @@ export function secretStore({ run = spawnSync, env = process.env, read = (p) => 
       return out.status === 0 ? String(out.stdout).replace(/\n$/, '') : null;
     },
     has(ref) { return this.get(ref) != null; },
+    // Whether it is there: null when this session can't tell. Over SSH macOS can keep the Keychain shut (exit 36), which is
+    // not a missing item (exit 44).
+    look(ref) {
+      if (ref && parseRef(ref).kind !== 'keychain') return this.has(ref);
+      const { service, account } = parseRef(ref);
+      const { status } = sec(['find-generic-password', '-s', service, ...(account ? ['-a', account] : []), '-w']);
+      return status === 0 ? true : status === 44 ? false : null;
+    },
     // Keychain only. `security -i` reads the command on stdin, so the value never shows in this process's argv.
     set(ref, value) {
       const r = parseRef(ref);

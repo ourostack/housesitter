@@ -54,12 +54,12 @@ export function accessSection(name, homes, { watchOnly = false } = {}) {
   return { items, todo, blocked: few.length > 0 };
 }
 
-// This Mac's own half. `has(ref)` asks the Keychain, `exists(path)` the disk; a root key works when `shell` is true:
+// This Mac's own half. `has(ref)` asks the Keychain (null: it can't tell), `exists(path)` the disk; a root key works when `shell` is true:
 // `ssh … true` with it exited 0. The sitter answering is not enough: a watch-only key answers status.
 export function adminFacts({ name, mac = {}, shell = false, has, exists, here, keyPath }) {
   const passwordRef = mac.kvm?.admin_password || `keychain:housesitter/${name}-kvm-admin`;
   const rootKey = !exists(keyPath) ? null : shell === true;
-  return { here, password: Boolean(has(passwordRef)), passwordRef, rootKey, keyPath };
+  return { here, password: has(passwordRef), passwordRef, rootKey, keyPath };
 }
 
 // One line for an outbox token, from what GitHub last said of it (`seen`: { expires, rejected }); null when nothing did.

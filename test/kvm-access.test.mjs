@@ -20,6 +20,8 @@ test('this Mac: a refusal is ✗, no file is none, and a KVM that does not answe
   assert.deepEqual(at({ shell: DENIED, kvmError: 'no KVM endpoint answered: LAN: HTTP 403' }), ['no', 'no']);
   assert.deepEqual(at({ shell: DOWN, kvmError: 'no KVM endpoint answered: LAN: connect ETIMEDOUT' }), ['unknown', 'unknown']);
   assert.deepEqual(at({ facts: { ...FACTS, rootKey: null, password: false } }), ['none', 'none']);
+  assert.deepEqual(at({ facts: { ...FACTS, password: null } }), ['yes', 'unknown'], 'a Keychain this session cannot open is not a missing password');
+  assert.match(here({ facts: { ...FACTS, password: null }, shell: OK }).why, /needs the desktop session/);
 });
 
 test('another controller answers for itself only; one that is down or too old is unknown, with why', async () => {
