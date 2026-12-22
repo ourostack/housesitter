@@ -1,5 +1,6 @@
 // Worktree hygiene: every disk-prune pass, whatever the free space and in safe mode too, finished worktrees go, merged
 // branches go and finished sessions are archived, each only when proven saved and finished; anything unknown keeps it.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

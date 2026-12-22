@@ -1,4 +1,5 @@
 // `housesitter proof` KVM log capture (syslog.log, kvmd-access.log, timeline.json kvm_log), with fakes.
+import './setup.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

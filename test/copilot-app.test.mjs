@@ -1,5 +1,6 @@
 // housesitter restart-copilot: the whole sequence against a pretend Mac (a process table, a Quit menu) and a pretend
 // Copilot app (a state folder and a local WebSocket), so the real socket, database and history code runs.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

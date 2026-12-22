@@ -1,4 +1,5 @@
 // The skills walker (ax/walkers/skills.mts, copied from Desk's), over plugin folders shaped like Desk's.
+import "../setup.mjs";
 import assert from "node:assert/strict";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";

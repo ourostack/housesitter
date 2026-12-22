@@ -1,5 +1,6 @@
 // housesitter restart-copilot --plugin-updates: a fake sessions folder, a fake plugin cache and a pretend Mac decide
 // when the app restarts for a plugin update. Nothing here needs the real app.
+import './setup.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

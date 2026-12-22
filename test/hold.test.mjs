@@ -1,5 +1,6 @@
 // Keeping chosen launchd jobs off: a job whose disable was lost is disabled again, a running one is stopped by its PID,
 // and nothing is changed by a dry run. launchctl and kill are fakes; no Mac is touched.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

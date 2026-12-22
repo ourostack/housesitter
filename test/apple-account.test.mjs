@@ -1,5 +1,6 @@
 // The Apple Account password prompt: filled only in the right dialog, in the right window of time, once, with no value in any
 // log, and never past a verification code. A pretend Setup Assistant and a pretend Keychain stand in; no real secret is used.
+import './setup.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

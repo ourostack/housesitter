@@ -1,4 +1,5 @@
 // #20: vhs-action downloads the latest ffmpeg on every run and fails when that host returns 504, so the media job installs its tools itself.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

@@ -1,4 +1,5 @@
 // The recovery jobs: the retired health-watch job is unloaded and removed, and --status points at Shepherd's watch.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

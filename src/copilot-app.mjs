@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFER, READY, RESUME_T, ShepherdError, appReady, coldHandoff, deps as shepherdDeps, lastReply, pickTargets, resume, resumeText, retireConfig, retireFile, sendTo, snapshot, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
+import { DEFER, READY, RESUME_T, ShepherdError, appReady, deps as shepherdDeps, lastReply, pickTargets, resume, resumeText, sendTo, snapshot, stateDir as shepherdStateDir, tookTurnSince } from '@ouro.bot/shepherd';
 import { Refusal } from './hands.mjs';
 import { loadConfig } from './config.mjs';
 import { which } from './peer-watch.mjs';
@@ -306,8 +306,6 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     restartState: () => readJson(path.join(state, 'status.json')),
     // Every pass is recorded. Shepherd keeps the resume record (resume-last.json) when a resume sent anything, so a later "already resumed" pass never replaces it.
     heldBack: (list) => { try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'held-back.log'), list.map((x) => `${JSON.stringify({ at: new Date().toISOString(), ...x })}\n`).join('')); } catch { /* a courtesy */ } },
-    autoHandoff: () => { try { return retireConfig(retireFile(process.env, home)).autoHandoff; } catch { return false; } },
-    handoff: (tg, why) => coldHandoff(app, tg.id, { why, name: tg.title, bytes: tg.oversize }),
     recorded: (o) => { try { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, 'resume-only.json'), JSON.stringify(o)); } catch { /* a courtesy */ } },
     appDir: (name) => ['/Applications', '/System/Applications', path.join(os.homedir(), 'Applications')].map((d) => path.join(d, `${name}.app`)).find((p) => fs.existsSync(p)) || null,
   };
@@ -786,9 +784,10 @@ export async function resumeAfter({ before, opts, startedAt, restartedAt, t, lan
   const after = await snapshot(deps, undefined, skip);
   const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => after.find((s) => s.id.startsWith(id))?.id || id);
   const targets = pickTargets({ before, after, also }).filter((x) => !appRestores(deps) || also.includes(x.id));
-  // Shepherd sends each resume, automatically hands off over-cap histories when enabled (or holds them otherwise), checks each turn and writes the record its health watch follows.
-  const useHandoff = Boolean(deps.handoff) && (deps.autoHandoff ? deps.autoHandoff() : true);
-  const handoff = useHandoff ? (tg) => deps.handoff(tg, opts.why) : null;
+  // Shepherd sends each resume, checks each turn and writes the record its health watch follows. An over-cap history is
+  // held, never resumed: Shepherd's size watch asks its coordinator for a hand-off, or hands off a giant nobody can ask.
+  // A caller may still pass deps.handoff to hand it off here.
+  const handoff = deps.handoff ? (tg) => deps.handoff(tg, opts.why) : null;
   const results = await resume({ ...deps, handoff, state: deps.shepherdState }, { targets, startedAt, restartedAt, why: opts.why, lanes, t, log, handoff });
   // Without auto-handoff Shepherd logs held histories but omits them from its results.
   if (includeHeld && !handoff) for (const { id, title, why, oversize } of targets) {

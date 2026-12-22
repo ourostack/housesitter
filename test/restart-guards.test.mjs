@@ -1,5 +1,6 @@
 // A restart of the Copilot app must lose nothing: every thing that lives only in the app's memory holds it back, and what is on
 // disk is compared before and after.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

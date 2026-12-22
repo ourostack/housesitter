@@ -1,4 +1,5 @@
 """The plugin's MCP server (plugins/housesitter/mcp/server.py) over real stdio, with a fake sitter and a fake gist API."""
+from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import base64
 import json
 import os

@@ -1,4 +1,5 @@
 // The vendored generator and claim set must be byte-for-byte the files core's release manifest pins.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

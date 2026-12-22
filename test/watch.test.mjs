@@ -1,5 +1,6 @@
 // The Mac watches its KVM (housesitter watch-kvm): one message when the sitter goes silent, one when it's back, the
 // email cap shared with the sitter. All fakes: a pretend sitter that answers or doesn't, a pretend ntfy.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { askRoutes, fresh, outboxAsk, plist, sendNtfy, stableNode, watchOnce } from '../src/watch.mjs';

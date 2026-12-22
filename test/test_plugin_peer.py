@@ -1,5 +1,6 @@
 """The peer link (plugins/housesitter/peer.py) against a fake gist API: queued sends, batched flushes, the hourly cap,
 inbox with ETags, truncation."""
+from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import json
 import os
 import subprocess

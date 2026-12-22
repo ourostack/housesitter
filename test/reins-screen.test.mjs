@@ -1,5 +1,6 @@
 // The screen `ls` returns follows the Reins protocol's section 1: focus, path, state, context and the actions accepted now,
 // each {name, title, input?, from}. Checked on a healthy KVM and on a sitter that can type the password.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as R from '../src/reins.mjs';

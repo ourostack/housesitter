@@ -1,4 +1,5 @@
 // A new linked worktree comes out lean through the clone's post-checkout hook; what the hook did before still runs.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

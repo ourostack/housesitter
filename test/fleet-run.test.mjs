@@ -1,4 +1,5 @@
 // Fleet run: one Mac asks another to run an allowlisted step through the fleet gist. The gist is a pretend in memory.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

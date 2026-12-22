@@ -1,4 +1,5 @@
 // The fleet view: one row per Mac from the health records in the fleet gist, with what is wrong with each.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

@@ -2,6 +2,7 @@
 the config allows it, an agent's want_desktop request, attended tests with their own budget, the smart plug's password
 and new address, IPv6 without ip6tables, a picture with no viewer, incidents that close, proof frames, and the one
 message while it waits to be taught. Real frames where we have them (test/fixtures/comet-grid-20261109.json)."""
+from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import base64
 import hashlib
 import io

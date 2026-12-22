@@ -1,4 +1,5 @@
 // Who can get into the KVM: each way is tried, and only getting in counts.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

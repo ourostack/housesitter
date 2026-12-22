@@ -1,4 +1,5 @@
 // Eyes and hands: the pixel driver over a pretend KVM, both transports, and Anthropic computer-use input.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { driver, directTransport, outboxTransport, outboxWaitMs, open, Refusal, SNAPSHOT_PATH, shrinkJpeg } from '../src/hands.mjs';

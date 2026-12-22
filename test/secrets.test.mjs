@@ -1,4 +1,5 @@
 // `housesitter secret <mac> <name> [--kvm]`: named secrets, from this Mac's Keychain to the KVM over SSH stdin, once.
+import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
