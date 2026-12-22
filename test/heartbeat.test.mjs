@@ -340,7 +340,7 @@ test('drill: an app that dies every time it opens is opened twice, then held dow
 test('drill: a freeze recovery that runs out of memory room says so once, and opens the app when there is room, on any Mac', { skip }, async (t) => {
   const w = await world({ sessions: sessions(), hung: true, window: 'timeout' }); w.stalled = true;
   t.after(w.done);
-  w.deps.memory = async () => ({ availableMB: 5000, pressure: 1 });
+  w.deps.memory = async () => ({ availableMB: 30000, pressure: 2 });
   await w.beat(40000);
   assert.deepEqual([(await w.beat(50000)).refused, w.opens], ['low-memory', 0]);
   assert.equal((await w.beat()).action, 'held');
@@ -367,7 +367,7 @@ test('drill: a Mac that keeps the app open opens it at login, waits for memory, 
   w.procs = [];
   assert.equal((await w.beat()).action, 'absent', 'off by default');
   w.deps.keepOpen = () => true;
-  w.deps.memory = async () => ({ availableMB: 5000, pressure: 1 });
+  w.deps.memory = async () => ({ availableMB: 30000, pressure: 2 });
   assert.deepEqual([(await w.beat()).action, (await w.beat()).action, w.opens], ['held', 'held', 0]);
   assert.equal(w.told.length, 1, 'waiting for memory is told once');
   w.deps.memory = async () => ({ availableMB: 30000, pressure: 1 });
