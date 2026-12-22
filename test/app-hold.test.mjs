@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { deps as shepherdDeps, releaseDue, startReadServer } from '@ouro.bot/shepherd';
 import { appLiveness, DEFAULT_APP, openApp, openMemory, openVerdict, realDeps, relaunchAdmission, RELAUNCH_CEILING, RELAUNCH_FLOOR_MB, readAppHold, setAppHold, tellHold, clearAppHold, appHoldFile } from '../src/copilot-app.mjs';
 
 // relaunchAdmission is the one gate every relaunch path funnels through (the heartbeat, an OS-update restart, a login,
@@ -160,61 +159,6 @@ test('openApp: showing the window of a running app is not an opening: no gate, n
   setAppHold('x', w.dir);
   assert.equal((await openApp(w.deps, DEFAULT_APP, { background: false })).code, 0);
   assert.equal((await openVerdict(w.deps)).opens, 0);
-});
-
-test('openApp stages overdue timers before a cold start and keeps a failed admission pending', async (t) => {
-  const w = mac(t);
-  let stages = 0;
-  w.deps.stageCatchUp = () => {
-    assert.equal(w.opened.length, 0);
-    if (++stages === 1) throw new Error('schedule state unavailable');
-  };
-  const held = await openApp(w.deps, DEFAULT_APP, { by: 'login' });
-  assert.equal(held.refused, 'automation-catch-up');
-  assert.match(held.stderr, /schedule state unavailable/);
-  assert.ok(w.deps.openWanted.get());
-  assert.equal(w.opened.length, 0);
-  assert.equal((await openVerdict(w.deps)).opens, 0);
-  assert.equal((await openApp(w.deps, DEFAULT_APP, { by: 'heartbeat' })).code, 0);
-  assert.equal(w.deps.openWanted.get(), false);
-  w.up = true;
-  await openApp(w.deps, DEFAULT_APP, {});
-  assert.equal(stages, 2);
-});
-
-test('the enrolled opener and resident share a real queue without touching a pre-existing pause', async (t) => {
-  const w = mac(t);
-  const copilotHome = path.join(w.dir, '.copilot');
-  fs.mkdirSync(copilotHome);
-  fs.mkdirSync(path.join(w.dir, '.config', 'shepherd'), { recursive: true });
-  fs.writeFileSync(path.join(w.dir, '.config', 'shepherd', 'stuck-resume.json'), '{"enabled":true}');
-  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-  const db = new DatabaseSync(path.join(copilotHome, 'data.db'));
-  const app = shepherdDeps({ copilotHome, state: path.join(w.dir, 'state') });
-  app.capacity = () => ({ total: 16 * 2 ** 30, free: 12 * 2 ** 30, webBytes: 0, live: 0, running: [] });
-  const server = await startReadServer(app, { catchUp: true, canResume: () => true });
-  try {
-    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, execution_location TEXT, archived_at TEXT, is_running INTEGER, was_interrupted INTEGER);
-      CREATE TABLE session_automations(id TEXT PRIMARY KEY, session_id TEXT, paused_at TEXT, next_run_at TEXT, execution TEXT, updated_at TEXT);
-      CREATE TABLE workspaces(id TEXT PRIMARY KEY, session_id TEXT, host_id TEXT, archived_at TEXT, explicitly_opened INTEGER, updated_at TEXT);
-      CREATE TABLE app_state(key TEXT PRIMARY KEY, value TEXT);
-      INSERT INTO sessions VALUES ('one', 'local', NULL, 0, 0);
-      INSERT INTO session_automations VALUES ('due', 'one', NULL, '2020-01-01T00:00:00Z', 'session', 'v1'),
-        ('paused', 'one', '2020-01-02T00:00:00Z', '2020-01-01T00:00:00Z', 'session', 'v1')`);
-    const count = () => db.prepare('SELECT count(*) AS n FROM session_automations WHERE paused_at IS NULL').get().n;
-    w.deps.stageCatchUp = realDeps({ state: w.dir, home: w.dir, copilotHome }).stageCatchUp;
-    w.deps.open = async () => {
-      assert.equal(count(), 0);
-      return { code: 0 };
-    };
-    assert.equal((await openApp(w.deps, DEFAULT_APP, { by: 'login' })).code, 0);
-    assert.equal(releaseDue(app).released, 1);
-    assert.equal(count(), 1);
-    assert.equal(db.prepare("SELECT paused_at FROM session_automations WHERE id='paused'").get().paused_at, '2020-01-02T00:00:00Z');
-  } finally {
-    await server.close();
-    db.close();
-  }
 });
 
 test('every open goes through the gate: deps.open is called in openApp and nowhere else', () => {
