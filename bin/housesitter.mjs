@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, secretStore, saveConfig, updateMac } from '../src/config.mjs';
 import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
-import { adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
+import { accessLine, adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
 import { glimpse as paintGlimpse, painter, beside } from '../src/paint.mjs';
 import { Refusal, open } from '../src/hands.mjs';
@@ -46,6 +46,8 @@ import * as Arrival from '../src/laptop-arrival.mjs';
 import * as Deploy from '../src/deploy.mjs';
 import * as Secrets from '../src/secrets.mjs';
 import * as Controller from '../src/controller.mjs';
+import * as KvmVault from '../src/kvm-vault.mjs';
+import * as Access from '../src/kvm-access.mjs';
 import { isCommand, parseCall, previewOf, refusalOf, runHelp } from '../src/cli-table.mjs';
 import { quietPipes } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
 
@@ -525,6 +527,17 @@ async function controllerAdd(mac, host) {
   return ok ? 0 : 1;
 }
 
+// `housesitter controller backup <mac>`: see src/kvm-vault.mjs.
+async function controllerBackup(name) {
+  need(name, 'housesitter controller backup <mac> [--agent <agent>] [--dry-run] [--json]');
+  const mac = macConfig(name);
+  const r = await KvmVault.backup({ name, entry: loadConfig().macs[name], vault: KvmVault.realVault({ only: opt.agent || null }), store: secretStore(), kvm: sshRunner(name, kvmHost(mac), { check: true }), login: (password) => Access.tryLogin({ ...mac.kvm, password }), dryRun: !!opt['dry-run'] });
+  if (json) emit(r);
+  else say(r.dry_run ? `would ${r.replaces ? 'replace' : 'create'} ${r.item} in ${r.agent}'s vault: ${r.kept.join(', ')}` : `✓ ${r.replaced ? 'replaced' : 'created'} ${r.item} in ${r.agent}'s vault, and read it back: ${r.kept.join(', ')}`);
+  if (r.shared_differs && !json) say(`! the login shared with ${r.agent}, ${r.item}, holds a different root key or password, and every Mac reads it first. Update it in Bitwarden, or remove it`);
+  return 0;
+}
+
 function sshWhy(r, what) { return `${what}: ${String(r.stderr || r.stdout).trim() || 'the KVM did not answer over SSH'}. Check that the KVM is reachable (housesitter doctor <mac>).`; }
 function need(n, usage) { if (!n) throw new Refusal('input-invalid', `usage: ${usage}`); }
 // The Mac a peer link or a return names must be one the config knows, so a wrong name never acts for another Mac.
@@ -641,7 +654,7 @@ async function main() {
     return results.some((r) => !r.ok && !r.decision) ? 1 : 0;
   }
 
-  if (cmd === 'controller') return controllerAdd(rest[0], rest[1]);
+  if (cmd === 'controller') return name === 'backup' ? controllerBackup(rest[0]) : controllerAdd(rest[0], rest[1]);
 
   if (cmd === 'secret') {
     const which = rest[0];
@@ -699,24 +712,40 @@ async function main() {
   if (cmd === 'laptop-arrival') return laptopArrival();
 
   need(name, `housesitter ${cmd} <mac>`);
+  // A Mac that lacks the KVM's keys gets them from the agent vault first. Said on stderr, so --json stays one object.
+  // `revive` waits for that only when this Mac has no other way to the sitter.
+  const vaultOf = KvmVault.realVault();
+  let restored = null;
+  const had = loadConfig().macs?.[name];
+  if ((cmd === 'doctor' && !opt.local) || (cmd === 'revive' && !had?.outbox && !(kvmHost(had || {}) && fs.existsSync(sshKeyPath(name))))) {
+    try {
+      const r = await KvmVault.restore({ name, cfg: loadConfig(), save: (fn) => updateMac(name, fn), store: secretStore(), vault: vaultOf });
+      restored = r;
+      if (r.restored.length) console.error(`restored from ${r.from}: ${r.restored.join(', ')}`);
+      if (r.why) console.error(`this Mac still lacks some of what reaches ${name}'s KVM (${r.why}). On a Mac that has it: housesitter controller add ${name} <this Mac>`);
+    } catch (e) { console.error(`could not restore ${name}'s KVM keys from the vault: ${e.message}`); }
+  }
   const mac = macConfig(name);
 
   if (cmd === 'watch-kvm') return watchKvm(mac);
 
   if (cmd === 'status' || cmd === 'doctor') {
     const [kvm, sit] = await Promise.all([kvmLook(mac).catch((e) => ({ error: e.message })), sitterClient(mac).status().catch((e) => ({ errors: [e.message] }))]);
-    // Doctor also asks whether this Mac can administer the KVM: its admin password here, and a root key that works.
-    const admin = cmd === 'doctor' ? adminFacts({ name, mac, shell: (await sitterSsh(mac)('true')).status === 0, has: (r) => secretStore().has(r), exists: (f) => fs.existsSync(f), here: os.hostname().replace(/\.local$/, ''), keyPath: sshKeyPath(name) }) : null;
-    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, ...(admin ? { admin } : {}) }); return 0; }
+    // Both also say who can get into the KVM right now, each way tried (src/kvm-access.mjs).
+    const shell = fs.existsSync(sshKeyPath(name)) ? await sshRunner(name, kvmHost(mac), { check: true })('true') : { status: 255, stderr: 'no root key here' };
+    const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().has(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name) });
+    const access = await Access.kvmAccess({ name, mac, mine: Access.here({ facts: admin, shell, kvmError: kvm.error }), local: Boolean(opt.local), vaultOf });
+    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
     if (opt.plain) {
       console.log(kvm.error ? `KVM: not reached (${kvm.error})` : `KVM via ${kvm.via}: ${kvm.model || 'kvmd'}; video ${kvm.video.online ? `on, ${kvm.video.resolution}` : 'no signal'}; keyboard ${kvm.hid.keyboard_online ? 'online' : 'offline'}`);
       console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: no status (${(sit.errors || []).join('; ') || 'no route'})`);
+      console.log(`KVM access: ${accessLine(access)}`);
       return 0;
     }
     // This Mac's outbox token, as GitHub sees it now: one read of the status gist.
     const gh = mac.outbox?.gist ? O.gistClient({ token: () => (mac.outbox.token && secretStore().get(mac.outbox.token)) || O.ghCliToken() }) : null;
     if (gh) await gh.get(mac.outbox.gist).catch(() => {});
-    const model = buildDoctor({ name, mac, kvm, sit, admin, outboxToken: gh?.seen });
+    const model = buildDoctor({ name, mac, kvm, sit, access, outboxToken: gh?.seen });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
     return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked) ? 3 : 0;
   }

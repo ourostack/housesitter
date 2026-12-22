@@ -120,6 +120,7 @@ const VERBS = [
   ['adopt mini --address 10.0.0.5 --heartbeat https://gist.github.com/x --notify ntfy --dry-run', 'adopt', { mac: 'mini', address: '10.0.0.5', heartbeat: 'https://gist.github.com/x', notify: 'ntfy', 'dry-run': true }],
   ['secret mini kvm-admin', 'secret', { mac: 'mini', kind: 'kvm-admin' }],
   ['controller add mini laptop --receive --dry-run', 'controller add', { mac: 'mini', host: 'laptop', receive: true, 'dry-run': true }],
+  ['controller backup mini --agent slugger --dry-run', 'controller backup', { mac: 'mini', agent: 'slugger', 'dry-run': true }],
   ['apple-account mini --watch', 'apple-account', { mac: 'mini', watch: true }],
   ['proof mini --record /tmp/proof --minutes 5 --all-frames', 'proof', { mac: 'mini', record: '/tmp/proof', minutes: '5', 'all-frames': true }],
   [`plug mini adopt 10.0.0.9 ${WHY.join(' ')}`, 'plug', { mac: 'mini', action: 'adopt', ip: '10.0.0.9' }],
