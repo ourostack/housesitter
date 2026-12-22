@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.19"
+VERSION = "0.3.20"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -4721,6 +4721,11 @@ def main(argv):
             rep["files"] = files
         print(json.dumps(rep))
         return 0 if rep.get("ok") else (2 if rep.get("code") in ("action-unavailable", "input-invalid") else 1)
+    if argv != ["run"]:
+        # Only the service's own word starts the resident loop. `sitter.py status` once fell through to here and left a
+        # second sitter watching the same Mac (2026-12-22).
+        print("housesitter: %s is not a sitter command, so nothing was started. To read the sitter's status: sitter.py do status" % json.dumps(" ".join(argv)), file=sys.stderr)
+        return 2
     bs = record_boot_start()
     boot_note = "; boot +%ds%s" % (int(bs["uptime_sec"]), " via %s" % bs["via"] if bs.get("via") else "") if bs else ""
     log("start: sitter %s watching %s every %ss; unlock %s; outbox %s%s" % (VERSION, cfg.get("name"), cfg.get("interval_sec", 60), "ready" if has_secret("mac") else "NOT provisioned", "on" if gh else "off", boot_note))
