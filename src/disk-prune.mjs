@@ -339,9 +339,8 @@ export async function pass(opts, deps, say = () => {}) {
       // One lsof of the whole machine, at most `openSnapshotAge` old at each removal, instead of one lsof per folder.
       let snap = null, snapAt = 0;
       const openNow = (s) => {
-        if (!deps.openSessionIds) return isOpen(s.dir);
-        if (!snap || Date.now() - snapAt > t.openSnapshotAge) { snap = deps.openSessionIds(); snapAt = Date.now(); }
-        return snap ? snap.has(s.id) : isOpen(s.dir);
+        if (!snap || Date.now() - snapAt > t.openSnapshotAge) { snap = deps.openSnapshot?.() || isOpen; snapAt = Date.now(); }
+        return snap(s.dir);
       };
       const minQuiet = Math.min(t.oldSessionQuiet, t.scratchSessionQuiet, t.unlistedSessionQuiet);
       let gone = 0, bytes = 0, waiting = 0;
@@ -828,14 +827,17 @@ const sizeOf = (p) => {
 // worktree git lists for the repositories under the repo roots (Orca's and plain `git worktree add` ones alike), and in the app's
 // worktrees, the lane pool and temp folders (`buildOutputsIn` says which folders count); standalone Cargo target folders under
 // ~/code; dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
-// no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open
-// in its checkout. Source, commits and the checkout itself stay; the next build makes the folder again. Returns { removed, bytes }.
+// no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open in
+// (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
+// the next build makes the folder again. Returns { removed, bytes, open }, `open` naming the processes that kept a folder.
 export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false }) {
-  const K = 'idle build output', stageEnd = Date.now() + t.buildOutputBudget, removed = [], quiet = new Map();
+  const K = 'idle build output', stageEnd = Date.now() + t.buildOutputBudget, removed = [], open = [], quiet = new Map();
   let bytes = 0, waiting = 0;
   const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
-  const take = (dir, what) => {
-    const n = deps.size(dir);
+  // Sized first, so the open-file check is the last thing before the removal.
+  const take = (dir, what, scope = dir, whose = 'it') => {
+    const n = deps.size(dir), by = isOpen(scope), pids = [by].flat().filter(Number.isInteger);
+    if (by) { keep(K, `a process has ${whose} open`); open.push({ dir, pids }); out(`kept ${what} ${dir}: ${pids.length ? `pid ${pids.join(', ')} has` : 'a process may have'} ${whose} open`); return; }
     if (!dry) { try { deps.remove(dir); } catch (e) { out(`could not remove ${what} ${dir}: ${e.message}`); return; } }
     bytes += n; removed.push({ dir, bytes: n });
     out(`${dry ? 'would remove' : 'removed'} ${what} ${dir}: ${gib(n)}`);
@@ -845,7 +847,6 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     const why = held(x.dir) || (x.alive ? 'its seeder process is still alive' : null);
     if (why) { keep(K, why); continue; }
     if (Date.now() > stageEnd) { waiting++; continue; }
-    if (isOpen(x.dir)) { keep(K, 'a process has it open'); continue; }
     take(x.dir, `stale tandem cache temp (pid ${x.pid} gone)`);
   }
   const outputs = deps.buildOutputs?.({ until: stageEnd }) || [];
@@ -853,35 +854,40 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   if (!cmds) keep(K, 'ps did not answer');
   for (const x of cmds ? outputs : []) {
     if (late()) break;
-    const scope = x.standalone ? x.dir : x.checkout, what = x.standalone ? 'it' : 'its checkout';
-    const why = held(x.dir) || (cmds.some((c) => c.includes(`${scope}/`) || c.endsWith(scope) || c.includes(`${scope} `)) ? `a build is running in ${what}` : null);
+    const root = x.standalone ? x.dir : x.checkout, scope = t.folderOnly ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
+    const why = held(x.dir) || (cmds.some((c) => c.includes(`${root}/`) || c.endsWith(root) || c.includes(`${root} `)) ? `a build is running in ${x.standalone ? 'it' : 'its checkout'}` : null);
     if (why) { keep(K, why); continue; }
     if (Date.now() > stageEnd) { waiting++; continue; }
     const quietMs = x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
     if (!quiet.has(scope)) quiet.set(scope, deps.quietSince ? deps.quietSince(scope, quietMs) : deps.quietFor(scope, quietMs) >= quietMs);
     if (!quiet.get(scope)) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
     if (!x.standalone && !deps.ignored?.(x.dir)) { keep(K, 'git does not ignore it'); continue; }
-    if (isOpen(scope)) { keep(K, `a process has ${what} open`); continue; }
-    take(x.dir, 'idle build output');
+    take(x.dir, 'idle build output', scope, what);
   }
   if (removed.length) out(`${dry ? 'would reclaim' : 'reclaimed'} ${gib(bytes)} from ${removed.length} idle build output folder(s)`);
   if (waiting) out(`build output stage ended after ${Math.round(t.buildOutputBudget / 60000)} min; ${waiting} folder(s) wait for the next run`);
-  return { removed, bytes };
+  return { removed, bytes, open };
 }
 
 // `housesitter build-sweep`: only the idle-build-output stage, for a Mac that runs no full disk prune. With `if_due` (its launchd
-// job, every ten minutes) it runs daily, and every time free space is under the floor, where `buildSweepLowQuiet` is wait enough: a
-// fresh `lsof +D` of the checkout right before each removal is what spares a live lane. Each real run appends one row to its log.
+// job, every ten minutes) it runs daily, and every time free space is under the floor. There an agent sitting in a checkout does not
+// keep a build nobody uses: each folder, package caches included, is judged by itself after `buildSweepLowQuiet`, until free space is
+// back at floor + margin. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
-  const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0, floor = floorOf(t, before.size);
+  const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0, floor = floorOf(t, before.size), sources = deps.buildOutputs;
   const low = before.free < floor, due = low ? `free space ${gib(before.free)} is under ${gib(floor)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
   if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
-  if (low) t.buildOutputQuiet = t.buildSweepLowQuiet;
+  if (low) {
+    Object.assign(t, { buildOutputQuiet: t.buildSweepLowQuiet, folderOnly: true });
+    const caches = deps.caches().filter((c) => before.free < t.urgent || !COSTLY_CACHES.some((x) => c.endsWith(x)));
+    deps = { ...deps, buildOutputs: (o) => [...sources(o), ...caches.map((dir) => ({ dir, standalone: true }))] };
+  }
+  const late = () => low && opts.if_due && deps.usage().free >= floor + marginOf(t, before.size);
   const keeps = {};
   const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
-  const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out: (m) => say(`${iso(now)} build-sweep: ${m}`), keep, isOpen: (p) => deps.openFresh(p) });
-  const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps };
+  const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out: (m) => say(`${iso(now)} build-sweep: ${m}`), keep, isOpen: deps.openFresh, late });
+  const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open };
   if (opts.dry_run) return { action: 'preview', ...row };
   deps.writeSweep({ at: now }); deps.sweepLog(row);
   return { action: 'swept', ...row };
@@ -1045,31 +1051,28 @@ export function drainTargets(home) {
   return ids;
 }
 
-// A fresh lsof for one path (a folder includes what is under it). Only "found nothing" (status 1, no output) means closed; any other result counts as open.
+// The pids that have a path open or work in it, from a fresh lsof (a folder includes what is under it); false when none. Only "found nothing" (status 1, no output) means closed; any other result counts as open.
 export function realOpenFresh(p) {
   try { p = fs.realpathSync(p); } catch { /* a missing path is judged below */ }
   let isDir;
   try { isDir = fs.statSync(p).isDirectory(); } catch (e) { return e.code !== 'ENOENT'; }
   const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout: 120000 });
   if (r.error || r.status === null) return true;
-  return !(r.status === 1 && !r.stdout.trim() && !String(r.stderr || '').trim());
+  const pids = [...r.stdout.matchAll(/^p(\d+)$/gm)].map((m) => Number(m[1]));
+  return pids.length ? pids : r.status !== 1 || Boolean(r.stdout.trim() || String(r.stderr || '').trim());
 }
-// One lsof of every open file, as a test for "is anything under p open?". A failed or empty listing counts everything as open.
-// With `ignoreHardLinks: true` (for Chromium code-sign clones, which hard-link the browser's main executable to /Applications),
-// an open regular file whose inode has nlink > 1 is ignored because removing one hard link leaves the running app's link intact,
-// while any clone-unique file (frameworks, helpers, plists, lockfiles, directories: nlink == 1) still keeps the clone.
+// One lsof of every file open and folder worked in, as a test for "is anything under p open?": each path and every folder above it, so
+// a lookup is one read. A failed or empty listing counts everything as open. With `ignoreHardLinks` (for Chromium code-sign clones,
+// which hard-link the browser's main executable to /Applications), an open file with more than one link is ignored: removing one link
+// leaves the running app's intact, while any file only the clone has (frameworks, helpers, plists, lockfiles) still keeps the clone.
 export function realOpenSnapshot({ ignoreHardLinks = false } = {}) {
-  const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024 });
-  if (r.error || r.status === null || !r.stdout) return () => true;
-  const names = r.stdout.split('\n').filter((l) => l.startsWith('n/')).map((l) => l.slice(1).replace(/ \(deleted\)$/, ''));
-  if (!names.length) return () => true;
-  const isSharedHardLink = (p) => {
-    try { const st = fs.lstatSync(p); return st.isFile() && st.nlink > 1; } catch { return false; }
-  };
-  return (p) => {
-    const roots = new Set([p]); try { roots.add(fs.realpathSync(p)); } catch { /* gone */ }
-    return names.some((n) => [...roots].some((x) => n === x || n.startsWith(`${x}/`)) && !(ignoreHardLinks && isSharedHardLink(n)));
-  };
+  const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 240000, maxBuffer: 512 * 1024 * 1024 }), open = new Set();
+  const shared = (p) => { try { const st = fs.lstatSync(p); return st.isFile() && st.nlink > 1; } catch { return false; } };
+  for (const l of r.error || r.status === null ? [] : r.stdout.split('\n')) {
+    const n = l.startsWith('n/') && l.slice(1).replace(/ \(deleted\)$/, '');
+    if (n && !(ignoreHardLinks && shared(n))) for (let f = n; f.length > 1 && !open.has(f); f = path.dirname(f)) open.add(f);
+  }
+  return (p) => { let real = p; try { real = fs.realpathSync(p); } catch { /* gone */ } return !open.size || open.has(p) || open.has(real); };
 }
 export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
@@ -1106,7 +1109,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const ghBin = ghPath || [path.join(home, '.local', 'bin', 'gh'), '/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find((p) => fs.existsSync(p)) || 'gh';
   let hygieneDeps = null;
   let loaded = false, poolPaths = null;
-  let drainIds = new Set(), idleKnown = false, runningIds = new Set(), autoIds = new Set(), appPaths = null, liveIds = null, openList, appRows = null, idleIds = null;
+  let drainIds = new Set(), idleKnown = false, runningIds = new Set(), autoIds = new Set(), appPaths = null, liveIds = null, openNow = null, appRows = null, idleIds = null;
   const LEAN = '.github/scripts/lean-worktree.sh';
   // Linked worktrees agents make inside a session's files/ (a worktree's .git is a file).
   const sessionWorktrees = () => {
@@ -1404,16 +1407,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return done && !hung.has(d);
     },
     linked: (d) => { try { return fs.statSync(path.join(d, '.git')).isFile(); } catch { return false; } },
-    // One lsof snapshot per pass; when it cannot be read, everything counts as open.
-    // One lsof per pass, indexed as the set of every open file and each folder above it, so a lookup is one hash read.
-    open: (p) => {
-      if (openList === undefined) {
-        const r = sh('/usr/sbin/lsof', ['-nP', '-w', '-Fn'], { timeout: 240000 });
-        if (r.error || r.status === null) openList = null;
-        else { openList = new Set(); for (const l of r.stdout.split('\n')) { if (!l.startsWith('n/')) continue; for (let f = l.slice(1); f.length > 1 && !openList.has(f); f = f.slice(0, f.lastIndexOf('/')) || '/') openList.add(f); } }
-      }
-      return openList === null ? true : openList.has(p) || openList.has(canon(p));
-    },
+    open: (p) => (openNow ||= realOpenSnapshot())(p), // one lsof per pass
     quietFor: (d, ms = DP.deadQuiet) => { const r = sh('/usr/bin/find', [d, '-mmin', `-${Math.ceil(ms / 60000)}`, '-print', '-quit'], { timeout: 300000 }); return r.error || r.stdout.trim() ? 0 : Infinity; },
     clonesIn: (dirs) => dirs.flatMap((d) => { const r = sh('/usr/bin/find', [d, '-maxdepth', '5', '-name', '.git', '-prune', '-print'], { timeout: 120000 }); return r.stdout.split('\n').filter(Boolean).map((g) => path.dirname(g)); }),
     // Listed sessions that are not running, own no automation and have had nothing change for days, with their files/ folder.
@@ -1569,14 +1563,6 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     openFresh,
     openSnapshot: realOpenSnapshot,
     cloneOpenSnapshot: () => realOpenSnapshot({ ignoreHardLinks: true }),
-    // Ids of the session folders a process has open now, from one lsof of the whole machine; null when lsof fails.
-    openSessionIds: () => {
-      const r = spawnSync('/usr/sbin/lsof', ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 120000, maxBuffer: 256 * 1048576 });
-      if (r.error || r.status === null || !r.stdout) return null;
-      const roots = [...new Set([sessions, canon(sessions)])].map((x) => `n${x}/`), ids = new Set();
-      for (const line of r.stdout.split('\n')) for (const root of roots) if (line.startsWith(root)) ids.add(line.slice(root.length).split('/')[0]);
-      return ids;
-    },
     ghCacheOld: (cutoff) => {
       const root = path.join(home, '.cache', 'gh'), out = [];
       const walk = (d) => {
@@ -1850,7 +1836,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     load: async () => {
       loaded = true;
-      openList = undefined; protectedPaths = null; ghLookups = 0; fetched.clear(); commons.clear(); hung.clear(); gitTimeouts.length = 0;
+      openNow = null; protectedPaths = null; ghLookups = 0; fetched.clear(); commons.clear(); hung.clear(); gitTimeouts.length = 0;
       const w = await q('SELECT w.path AS p FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
       const pool = await q('SELECT path FROM reusable_worktree_pool');
       const s = await q('SELECT id FROM sessions WHERE archived_at IS NULL');
