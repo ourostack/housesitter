@@ -5,7 +5,8 @@
 //
 // States: healthy, degraded (some signs bad, not for long enough to act), filevault (at the unlock or login screen),
 // hung (powered and not answering for hung_min), off (no power, or no signal and no network for off_min), down (not
-// answering, and this watcher has no eyes on it to say why), unknown (this watcher can see nothing).
+// answering, and this watcher has no eyes on it to say why), unknown (this watcher can see nothing), awaited (its Mac
+// has never been plugged in: nothing to do or say).
 // Actions: unlock (type the password through the KVM; only a watcher that holds it, which is the sitter), power_cycle
 // (smart plug off, then on by itself), power_on, press_power (Fingerbot), notify. A watcher that can't unlock leaves
 // the FileVault screen to the sitter for filevault_wait_min, then tells you.
@@ -16,6 +17,7 @@
 //   presence: a presence service says it's online  screen: desktop|filevault|login|blank|unknown (the KVM's picture)
 //   booting: it restarted and has not reached a desktop since, whatever its screen shows
 //   video: the KVM sees an HDMI signal              clock_ticking: the menu-bar clock changed since the last look
+//   awaited: the KVM was set up before its Mac, and has not seen that Mac's USB yet
 //   arp: the Mac's network stack answered           watts: the smart plug's power reading   plug_on: relay state
 
 export const DEFAULTS = {
@@ -49,6 +51,7 @@ export function replyState(sample, now) {
 
 // What the signs say right now, before any persistence.
 export function rawState(o, cfg = DEFAULTS) {
+  if (o.awaited === true) return 'awaited';
   const up = o.answers === true || (o.beat_min != null && o.beat_min <= 3 && o.presence !== false);
   if (up) return o.screen === 'filevault' || o.booting === true ? 'degraded' : 'healthy';
   // No health probe and no heartbeat to ask: a desktop whose clock moves (and a network stack that answers, where the
@@ -80,7 +83,7 @@ export function advance(mem, raw, now, cfg = DEFAULTS) {
   let state = raw;
   if (held < need) state = 'degraded';
   if (state !== m.state) { m.state = state; m.since = now; }
-  if (state === 'healthy') { m.incident = null; } else if (!m.incident && state !== 'degraded') m.incident = { started: now, notified_at: null, failed: {} };
+  if (state === 'healthy' || state === 'awaited') { m.incident = null; } else if (!m.incident && state !== 'degraded') m.incident = { started: now, notified_at: null, failed: {} };
   return m;
 }
 

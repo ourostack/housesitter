@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
-import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps } from '../src/adopt.mjs';
+import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps, kvmAddress } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
@@ -664,7 +664,7 @@ async function main() {
     const cfg = fake ? { macs: {} } : loadConfig();
     const mac = Object.hasOwn(cfg.macs, name) ? macConfig(name, cfg) : { name, kvm: { endpoints: [] } };
     const x = {
-      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : (mac.kvm?.endpoints?.find((e) => e.fallback) || mac.kvm?.endpoints?.[0])?.url?.replace(/^https:\/\//, '') || null),
+      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : kvmAddress(mac)),
       dryRun: !!opt['dry-run'], outbox: !!opt.outbox, notify: opt.notify, email: opt.email, watchedBy: opt['watched-by'], heartbeat: opt.heartbeat, location: opt.location, expectFingerprint: opt.fingerprint, macIfconfig: opt['this-mac'] ? hostIfconfig() : '', say,
       deps: fake ? fake.deps : { ...realDeps(name, { secrets: store, saveMac: (fn) => updateMac(name, fn) }), tell: Rec.realTell({ state: Copilot.stateDir() }) }, configFile: configPath(),
     };
@@ -708,7 +708,7 @@ async function main() {
     if (opt.kvm) {
       let receipt;
       try { receipt = await Secrets.sealOnKvm({ name, which, target, store, ssh: fake ? fake.ssh : sitterSsh(macConfig(name)), onSitter: (a) => onSitter(fake ? { name } : macConfig(name), a) }); } catch (e) { throw e.code ? new Refusal(e.code, e.message) : e; }
-      say(`sealed on ${name}'s KVM as ${receipt.stored} (bound to its ${receipt.bound_to === 'hardware' ? 'hardware ids' : receipt.bound_to})${receipt.unchanged ? '; unchanged' : ''}${target.kvmName === 'mac' && !receipt.unchanged ? '; a new Mac password starts unverified: housesitter unlock ' + name + ' --trial' : ''}`);
+      say(`sealed on ${name}'s KVM as ${receipt.stored} (bound to its ${receipt.bound_to === 'hardware' ? 'hardware ids' : receipt.bound_to})${receipt.unchanged ? '; unchanged' : ''}${target.kvmName === 'mac' && !receipt.unchanged ? '; a new Mac password starts unverified: housesitter unlock ' + name + ' --trial --why "<who asked>"' : ''}`);
       if (json) emit({ name, secret: which, ref: target.ref, kvm: receipt.stored, fake: Boolean(fake) });
     }
     return 0;
@@ -923,7 +923,7 @@ async function setUpCmd(mac) {
         const file = saveShot(mac.name, s.image);
         const lines = ScreenClear.visionText(file, { parts: SetUp.PARTS });
         if (!lines) throw new Refusal('action-failed', `macOS could not read the text in ${file}`);
-        return { lines, file, frame: s.frame, width: s.width, height: s.height };
+        return { lines, file, frame: s.frame, width: s.width, height: s.height, blueAt: (at) => ScreenClear.blueAt(file, at) };
       } catch (e) { if (i === 4) throw e; await new Promise((r) => setTimeout(r, 2000)); }
     }
   };

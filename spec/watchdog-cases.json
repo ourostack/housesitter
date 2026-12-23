@@ -10,6 +10,17 @@
   ],
   "scenarios": [
     {
+      "name": "a KVM set up before its Mac says nothing until the Mac is plugged in, then watches it as usual",
+      "caps": { "unlock": true, "plug": false, "fingerbot": false, "notify": true },
+      "steps": [
+        { "t": 0, "obs": { "awaited": true, "video": false, "screen": "blank" }, "state": "awaited", "actions": [] },
+        { "t": 400, "obs": { "awaited": true, "video": false, "screen": "blank" }, "state": "awaited", "actions": [] },
+        { "t": 401, "obs": { "video": true, "screen": "desktop", "clock_ticking": true }, "state": "healthy", "actions": [] },
+        { "t": 402, "obs": { "video": false, "screen": "blank" }, "state": "degraded", "actions": [] },
+        { "t": 405, "obs": { "video": false, "screen": "blank" }, "state": "off", "actions": ["notify"] }
+      ]
+    },
+    {
       "name": "the Mac stops checking in while its desktop still moves: one notice, one return and no power action",
       "caps": { "plug": true, "unlock": true, "notify": true },
       "steps": [

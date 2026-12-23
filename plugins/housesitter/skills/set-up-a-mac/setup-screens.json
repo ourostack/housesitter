@@ -2,7 +2,7 @@
   "about": [
     "A new Mac's setup screens and what to choose on each: the one list that `housesitter set-up` and the set-up-a-mac skill both follow.",
     "The first entry whose heading is on the screen is the one that counts, so a dialog comes before the screen it covers.",
-    "click: the words to click, or {full_name}, {short_name} or {region}. type and secret first click `into`, a field with no words of its own once it is filled, found at `at`: how far right of and below the heading's top left corner, as a share of the picture. press: a key. tick, untick: a box to leave ticked or empty; it is clicked only if it isn't so already. wait: seconds the next screen may take. stop: what to say when answering it three times didn't move it on.",
+    "click: the words to click, or {full_name}, {short_name} or {region}. type and secret first click `into`, a field with no words of its own once it is filled, found at `at`: how far right of and below the heading's top left corner, as a share of the picture. press: a key. tick, untick: a box to leave ticked or empty; it is clicked only if it isn't so already. off: a switch to turn off if it is on (blue), found at `at`. wait: seconds the next screen may take. stop: what to say when answering it three times didn't move it on.",
     "recorded: the day the screen was seen and answered this way on a real Mac. Without it, the heading and the choice come from an earlier setup's notes."
   ],
   "screens": [
@@ -34,7 +34,7 @@
     { "heading": "Analytics", "do": [{ "untick": "Share Mac Analytics with Apple" }, { "untick": "Share crash and usage data with app developers" }, { "click": "Continue" }], "recorded": "2026-12-23" },
     { "heading": "Screen Time", "do": [{ "click": "Set Up Later" }], "recorded": "2026-12-23" },
     { "heading": "Siri", "do": [{ "untick": "Enable Ask Siri" }, { "click": "Continue" }] },
-    { "heading": "Image Playground BETA", "do": [{ "click": "Next" }], "recorded": "2026-12-23" },
+    { "heading": "Image Playground BETA", "do": [{ "off": "Use your photos", "at": [0.1508, 0.0822] }, { "click": "Next" }], "recorded": "2026-12-23" },
     { "heading": "Reframe or Expand Your Shot", "do": [{ "click": "Continue" }], "recorded": "2026-12-23" },
     { "heading": "Summarize Notifications", "do": [{ "click": "Set Up Later" }], "recorded": "2026-12-23" },
     { "heading": "Your Mac is Ready for FileVault", "do": [{ "click": "Not Now" }], "recorded": "2026-12-23" },

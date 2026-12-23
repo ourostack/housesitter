@@ -53,10 +53,28 @@ const DECODER = ['bin/ffmpeg', 'bin/ustreamer-dump', 'lib/libavdevice.so.58', 'l
 export const HAS_DECODER = `${SYSTEMD} || { command -v ustreamer-dump >/dev/null && ffmpeg -version >/dev/null 2>&1; }`;
 export const READ_DECODER = `cd / && ls ${DECODER} >/dev/null && tar -chzf - ${DECODER} | python3 -c 'import base64, sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode())'`;
 export const WRITE_DECODER = `t=$(mktemp -d) && python3 -c 'import base64, sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' | tar -C "$t" -xzf - && for f in ${DECODER}; do [ -e "/$f" ] || cp -p "$t/$f" "/$f"; done; rm -rf "$t"`;
+// GL.iNet's V1.5.1 ships Tailscale switched off: its init script does nothing until this file says so (2026-12-23). Its other
+// settings are kept. Exits MISSING on a KVM without that script.
+export const TAILSCALE_ON = `[ -x /etc/init.d/S99tailscale ] || exit ${MISSING}; python3 -c 'import json, os, shutil
+p = os.path.realpath("/etc/kvmd/user/tailscale.json")
+try: c = json.load(open(p))
+except FileNotFoundError: c = {}
+c["enable"] = True
+os.makedirs(os.path.dirname(p), exist_ok=True)
+with open(p + ".new", "w") as f: json.dump(c, f)
+if os.path.exists(p): shutil.copymode(p, p + ".new")
+os.replace(p + ".new", p)' && /etc/init.d/S99tailscale start </dev/null >/dev/null 2>&1`;
 const CRON_TAG = '# housesitter-boot-heal';
 const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/S99housesitter status >/dev/null 2>&1 || HOUSESITTER_START_SOURCE=cron /etc/init.d/S99housesitter start; } ${CRON_TAG}`;
 
 export const defaultRefs = (name) => ({ admin: `keychain:housesitter/${name}-kvm-admin`, mac: `keychain:housesitter/${name}-mac-password`, outbox: `keychain:housesitter/${name}-outbox-token`, ntfy: `keychain:housesitter/${name}-ntfy-token` });
+
+// Where to run adopt again: on the KVM's own network, unless it was set up as away, where only the tailnet gets in.
+export function kvmAddress({ kvm, location } = {}) {
+  const all = kvm?.endpoints || [];
+  const e = all.find((v) => Boolean(v.fallback) === (location !== 'away')) || all[0];
+  return e?.url.replace(/^https:\/\//, '') || null;
+}
 
 const endpointHost = (url) => new URL(url).hostname.toLowerCase().replace(/\.$/, '');
 const fingerprintKey = (pin) => pin?.toUpperCase().replace(/:/g, '');
@@ -286,7 +304,7 @@ export function steps() {
         if (!x.dryRun) x.deps.saveMac((m) => {
           m.kvm = m.kvm || {};
           const e = { label: 'LAN', url: `https://${x.address}`, fallback: true };
-          m.kvm.endpoints = [...(m.kvm.endpoints || []).filter((v) => v.url !== e.url), e];
+          if (!m.kvm.endpoints?.some((v) => v.url === e.url)) m.kvm.endpoints = [...(m.kvm.endpoints || []), e];
           m.kvm.tls_sha256 = x.fingerprint; m.kvm.user = 'admin'; m.kvm.admin_password = x.refs.admin;
           if (!previous && x.mac.unlock !== false) m.mac_password = m.mac_password || x.refs.mac;
         });
@@ -297,7 +315,8 @@ export function steps() {
       id: 'keyboard', title: "The KVM's USB is the Mac's keyboard",
       async run(x) {
         const h = await x.client.hid();
-        return (h?.keyboard?.online ?? h?.online) ? { ok: true, detail: 'keyboard online' } : { ok: false, stop: true, detail: "keyboard offline: plug the KVM's USB into a port on the Mac itself, not a dock or hub (pre-boot only sees the Mac's own ports)" };
+        x.noKeyboard = !(h?.keyboard?.online ?? h?.online);
+        return x.noKeyboard ? { ok: false, decision: true, detail: "waiting for a Mac: plug the KVM's USB into a port on the Mac itself, not a dock or hub (pre-boot only sees the Mac's own ports). Adopt carries on: the KVM can be made ready first" } : { ok: true, detail: 'keyboard online' };
       },
     },
     {
@@ -313,6 +332,9 @@ export function steps() {
           }
           return { ...last, online: false };
         });
+        x.noPicture = !src.online;
+        x.noMac = x.noPicture && x.noKeyboard;
+        if (x.noMac) return { ok: false, decision: true, detail: "waiting for a Mac: plug the KVM's HDMI into the Mac itself (its HDMI port, or a USB-C-to-HDMI adapter), not a dock" };
         if (!src.online) return { ok: false, detail: "no HDMI picture (no frames). Plug the KVM's HDMI into the Mac itself (its HDMI port, or a USB-C-to-HDMI adapter), not a dock. Adopt carries on: the sitter and its secrets don't need the picture" };
         const w = src.resolution?.width || 0;
         const res = src.resolution ? `${src.resolution.width}x${src.resolution.height}` : '?';
@@ -335,6 +357,7 @@ export function steps() {
     {
       id: 'eyes', title: "The KVM reads the Mac's screen",
       async run(x) {
+        if (x.noMac) return { ok: true, skipped: true, detail: 'waiting for a Mac: there is no screen to read yet' };
         const text = await x.client.ocr().catch(() => null);
         const s = classifyScreen(text, { userNames: x.mac.user_names || [] });
         if (s.kind !== 'unknown') return { ok: true, detail: `with kvmd's OCR: the screen reads as ${s.kind} (${s.why})` };
@@ -404,6 +427,9 @@ export function steps() {
           power: null, notify: null, health: null, watched_by: null, outbox: null,
           ...had, name: x.name, kvmd_user: 'admin', mac_ips: net.ips, mac_macs: net.macs,
         };
+        // A KVM made ready before its Mac arrives stays quiet until it first sees that Mac. A Mac it already watched is just off.
+        delete config.awaiting_mac;
+        if (x.noMac && (!previous || had.awaiting_mac)) config.awaiting_mac = true;
         if (Object.hasOwn(mac, 'user_names')) config.user_names = mac.user_names || [];
         if (Object.hasOwn(mac, 'unlock')) config.unlock = mac.unlock;
         if (Object.hasOwn(mac, 'unlock_lock_screen')) config.unlock_lock_screen = mac.unlock_lock_screen === true || mac.unlock_lock_screen === 'on_request' ? mac.unlock_lock_screen : false;
@@ -475,7 +501,7 @@ export function steps() {
         if (x.dryRun) return { ok: true, detail: `would copy ${ref} to the sitter over SSH stdin (sealed, root-only)` };
         const r = await storeSecret(x, 'mac', x.deps.secrets.get(ref));
         if (r.ok && r.unchanged) return { ok: true, detail: `the same password the sitter already holds, so it keeps what it has proven (${r.trust}); sealed to the KVM's ${r.bound_to} ids` };
-        return r.ok ? { ok: true, detail: `stored, sealed to the KVM's ${r.bound_to} ids, root-only; never in argv or logs. Typing stays disarmed until one supervised trial works: housesitter unlock ${x.name} --trial` } : { ok: false, detail: r.detail };
+        return r.ok ? { ok: true, detail: `stored, sealed to the KVM's ${r.bound_to} ids, root-only; never in argv or logs. Typing stays disarmed until one supervised trial works: housesitter unlock ${x.name} --trial --why "<who asked>"` } : { ok: false, detail: r.detail };
       },
     },
     {
@@ -578,9 +604,14 @@ export function steps() {
         const hasKey = x.deps.secrets.has(t.authkey);
         if (!/^tag:[a-z0-9-]+$/.test(t.tag || '')) return { ok: false, detail: `tailscale.tag must look like tag:kvm (got ${t.tag})` };
         const hostname = String(t.hostname || `kvm-${x.name}`).toLowerCase().replace(/[^a-z0-9-]/g, '-');
-        if (x.dryRun) return !x.mac.tailscale && !hasKey ? noKey : { ok: true, detail: `would join as ${hostname} with ${t.tag}, unless it has already joined with that tag` };
+        if (x.dryRun) return !x.mac.tailscale && !hasKey ? noKey : { ok: true, detail: `would join as ${hostname} with ${t.tag}, unless it has already joined with that tag; turns Tailscale on first if the firmware has it off` };
         const status = async () => { try { return JSON.parse((await x.deps.ssh('tailscale status --json --peers=false')).stdout); } catch { return {}; } };
         let j = await status();
+        if (!j.BackendState && (x.mac.tailscale || hasKey)) {
+          const on = await x.deps.ssh(TAILSCALE_ON);
+          if (on.status !== 0 && on.status !== MISSING) return { ok: false, detail: `Tailscale is off in the KVM's firmware and did not turn on (/etc/kvmd/user/tailscale.json, /etc/init.d/S99tailscale): ${String(on.stderr).trim().split('\n').at(-1).slice(0, 160) || `exit ${on.status}`}` };
+          for (let i = 0; on.status === 0 && i < 10 && [undefined, 'NoState', 'Starting'].includes(j.BackendState); i++) { await x.deps.sleep(1000); j = await status(); }
+        }
         // One that has joined with its tag stays as it is, under the name you know it by.
         if (j.BackendState !== 'Running' || !(j.Self?.Tags || []).includes(t.tag)) {
           if (!x.mac.tailscale && !hasKey) return noKey;
@@ -613,7 +644,13 @@ export function steps() {
     {
       id: 'next', title: 'Prove it: restart the Mac and watch the sitter unlock it',
       async run(x) {
-        return { ok: true, next: true, detail: `arm one try with housesitter unlock ${x.name} --trial, start housesitter proof ${x.name} --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look ${x.name} shows the password field, teach it: housesitter learn-prompt ${x.name} --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back` };
+        const cables = [x.noPicture && 'HDMI', x.noKeyboard && 'USB'].filter(Boolean);
+        if (cables.length) return { ok: false, decision: true, detail: `waiting for a Mac. Once its ${cables.join(' and ')} ${cables.length > 1 ? 'are' : 'is'} plugged into the KVM, run housesitter adopt ${x.name} again: it checks the cables and says what comes next` };
+        const gate = x.dryRun ? {} : await x.deps.ssh(`python3 ${DIR}/sitter.py password`).then((r) => JSON.parse(r.stdout)).catch(() => ({}));
+        if (gate.trust === 'verified') return { ok: true, detail: 'already proven: the sitter has unlocked this Mac with this password' };
+        const armed = gate.trust === 'trial';
+        const start = armed ? `one try is already armed or under way (housesitter doctor ${x.name} says which): don't arm it again. If the Mac hasn't restarted since,` : `on a new Mac still at its setup screens, first run housesitter set-up ${x.name} --full-name "<name>" --short-name "<name>" --why "<who asked>". Then arm one try with housesitter unlock ${x.name} --trial --why "<who asked>",`;
+        return { ok: true, next: true, detail: `${start} start housesitter proof ${x.name} --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look ${x.name} shows the password field, teach it: housesitter learn-prompt ${x.name} --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back` };
       },
     },
   ];
@@ -669,6 +706,8 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
       async addKey() { s.rootKeys.push('ecdsa-sha2-nistp256 AAAAfake'); return { ok: true }; },
       async ssh(cmd, input) {
         s.ssh.push(cmd.replace(/tskey-[\w-]+/g, 'tskey-…'));
+        if (cmd === TAILSCALE_ON) { s.tailscaleOff = false; return { status: 0, stdout: '', stderr: '' }; }
+        if (s.tailscaleOff && cmd.startsWith('tailscale ')) return { status: 1, stdout: '', stderr: "failed to connect to local tailscaled; it doesn't appear to be running" };
         if (cmd === HAS_DECODER) return { status: s.noDecoder ? 1 : 0 };
         if (cmd === WRITE_DECODER) { s.noDecoder = input !== 'decoder'; return { status: 0 }; }
         if (!s.rootKeys.length) return { status: 255, stdout: '', stderr: 'Permission denied (publickey)' };
@@ -705,6 +744,8 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
           if (away && !s.ssh.some((c) => c.startsWith('tailscale up'))) return { status: 1, stdout: '', stderr: "harden: refusing tailnet-only SSH, HTTP and HTTPS: this KVM hasn't joined a running tailnet, so nothing could reach it" };
           return { status: 0, stdout: `{"gl_cloud": "off (read back)", "ingress": "SSH, HTTP and HTTPS: ${away ? 'the tailnet only (tailscale0)' : 'home: the LAN\'s private addresses and the tailnet, read back'}"}\n`, stderr: '' };
         }
+        if (/sitter\.py password$/.test(cmd)) return { status: 0, stdout: JSON.stringify(s.gate || { trust: 'unverified' }), stderr: '' };
+        if (cmd.includes('sitter.py eyes') && !w.st.video) return { status: 0, stdout: '{"frame": null, "frame_error": "no picture"}\n', stderr: '' };
         if (cmd.includes('sitter.py eyes')) return { status: 0, stdout: `${JSON.stringify({ mode: [2560, 1440], ocr: null, frame: 'desktop', size: [2560, 1440] })}\n`, stderr: '' };
         if (cmd.includes('/dev/rknpu')) {
           if (!comet) return { status: 1, stdout: '', stderr: '' };
@@ -748,15 +789,17 @@ export function realDeps(name, { secrets, saveMac }) {
       if (!fs.existsSync(key)) { fs.mkdirSync(path.dirname(key), { recursive: true, mode: 0o700 }); sh('/usr/bin/ssh-keygen', [...KEYGEN, '-C', `housesitter ${n}`, '-f', key]); }
       return fs.readFileSync(`${key}.pub`, 'utf8').trim();
     },
-    // Our key into root's authorized_keys through kvmd's own API (GLKVM /api/system/ssh_key), keeping any already there.
+    // Our key into root's authorized_keys through kvmd's own API (GLKVM /api/system/ssh_key), keeping any already there; over
+    // SSH with the admin password on a firmware without that call (GL.iNet's V1.5.1).
     async addKey(x) {
       const pub = this.sshPublicKey(name);
       const h = { 'X-KVMD-User': 'admin', 'X-KVMD-Passwd': secrets.get(x.refs.admin) };
-      const r0 = await httpsRequest({ url: `https://${x.address}/api/system/ssh_key`, pin: x.fingerprint, headers: h });
+      const r0 = await x.deps.request({ url: `https://${x.address}/api/system/ssh_key`, pin: x.fingerprint, headers: h });
       const existing = r0.status === 200 ? (JSON.parse(r0.body.toString('utf8')).result?.ssh_key || '') : '';
       if (!existing.includes(pub)) {
-        const r = await httpsRequest({ url: `https://${x.address}/api/system/ssh_key`, method: 'POST', pin: x.fingerprint, headers: { ...h, 'Content-Type': 'text/plain' }, body: `${[existing.trim(), pub].filter(Boolean).join('\n')}\n` });
-        if (r.status !== 200) return { ok: false, detail: `could not add our SSH key through the KVM's API (HTTP ${r.status}); on PiKVM, add ~/.ssh/housesitter-${name}-ecdsa.pub to root's authorized_keys by hand once` };
+        const r = r0.status === 404 ? r0 : await x.deps.request({ url: `https://${x.address}/api/system/ssh_key`, method: 'POST', pin: x.fingerprint, headers: { ...h, 'Content-Type': 'text/plain' }, body: `${[existing.trim(), pub].filter(Boolean).join('\n')}\n` });
+        const key = r.status === 404 ? await x.deps.sshPassword(x, authorizeKey(pub), `${pub}\n`) : null;
+        if (r.status !== 200 && key?.status !== 0) return { ok: false, detail: `could not add our SSH key through the KVM's API (HTTP ${r.status})${key ? ` or over SSH with the admin password (${key.stderr.trim().split('\n').at(-1).slice(0, 160) || `exit ${key.status}`})` : ''}; on PiKVM, add ~/.ssh/housesitter-${name}-ecdsa.pub to root's authorized_keys by hand once` };
       }
       return { ok: true };
     },

@@ -1,6 +1,6 @@
 # A new Mac: what runs by itself and what doesn't
 
-From three cables to a desktop, two commands do it: `housesitter adopt`, then `housesitter set-up` ([how](../README.md#three-cables-then-one-restart)). This page is what comes next. Housesitter stops at the desktop: apps, accounts and settings are the job of your own setup script, run in Terminal there.
+From three cables to a desktop, two commands do it: `housesitter adopt`, then `housesitter set-up` ([how](../README.md#three-cables-then-one-restart)). `adopt` can run before the Mac is there: it makes the KVM ready, says which cables wait, and the KVM sends no alerts until it first sees the Mac. Neither has yet done this on a real new Mac: the first one was set up by hand, and both are tested against its recorded screens and a pretend KVM. A KVM on GL.iNet's firmware V1.5.1 also needs a second KVM to copy its picture programs from, or a firmware update. This page is what comes next. Housesitter stops at the desktop: apps, accounts and settings are the job of your own setup script, run in Terminal there.
 
 | After the desktop | By itself? | Why not, or what does it |
 | --- | --- | --- |
