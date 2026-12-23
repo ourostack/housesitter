@@ -12,7 +12,7 @@
 //      and pushed), write the sessions that are owed a resume to owed-resume.json, arm the Apple Account re-prompt fill
 //      for this boot (`apple-account <mac> --expect-reboot`) and record that the reboot is planned. The app keeps running.
 //      "About to act" is: the enforcement deadline less 90 minutes; the quiet hours (02:00 to 05:00, Mac idle 20 minutes)
-//      while macOS has the update downloaded and installs automatically; or softwareupdated showing the install starting.
+//      once macOS has queued the update for tonight, or has it downloaded past its deadline; or softwareupdated showing the install starting.
 //   3. Hold until the reboot (the marker is refreshed so the prompt fill stays armed) or until the window is over; if the Mac
 //      did not restart, stand down: the sessions are told to carry on and nothing stays armed or owed.
 //   4. After the reboot, launchd starts every job again, the resume watcher opens the app and resumes the owed sessions, the
@@ -104,11 +104,12 @@ export function decide({ update, native = {}, enforced = null, state = {}, now, 
   if (ours && now >= ours.at - t.lead && now < ours.at + t.afterDeadline && !seen(`deadline:${update.label}`)) return { action: 'run', code: 'deadline', key: `deadline:${update.label}`, until: ours.at + t.afterDeadline, why: `the enforced install deadline is ${ours.date}` };
   const quiet = hour >= t.windowStart && hour < t.windowEnd;
   if (!ours && !native.install) return { action: 'native-off', code: 'automatic-install-off', why: 'automatic macOS installs are off and no deadline is enforced, so nothing will install the update by itself' };
-  if (native.install && native.download !== false && quiet && idleMs != null && idleMs >= t.idle && !seen(`night:${update.label}:${dayOf(now)}`)) {
+  const late = ours && now >= ours.at && state.stage === 'staged'; // macOS forces a late one at any hour, without queueing it
+  if (((native.install && state.tonight) || late) && quiet && idleMs != null && idleMs >= t.idle && !seen(`night:${update.label}:${dayOf(now)}`)) {
     const end = new Date(now); end.setHours(t.windowEnd, 0, 0, 0);
-    return { action: 'run', code: 'night', key: `night:${update.label}:${dayOf(now)}`, until: Math.min(Math.max(end.getTime(), now + t.minHold), now + t.maxHold), why: 'macOS installs downloaded updates overnight' };
+    return { action: 'run', code: 'night', key: `night:${update.label}:${dayOf(now)}`, until: Math.min(Math.max(end.getTime(), now + t.minHold), now + t.maxHold), why: late ? `the enforced install deadline ${ours.date} has passed` : 'macOS has queued the update to install tonight' };
   }
-  const when = ours && now < ours.at - t.lead ? `the safe point starts at ${hhmm(ours.at - t.lead)} on ${dayOf(ours.at - t.lead)}, before the deadline ${ours.date}` : native.install ? `waiting for the quiet hours ${String(t.windowStart).padStart(2, '0')}:00 to ${String(t.windowEnd).padStart(2, '0')}:00 with nobody at the Mac, or the install starting` : 'waiting for the install to start';
+  const when = ours && now < ours.at - t.lead ? `the safe point starts at ${hhmm(ours.at - t.lead)} on ${dayOf(ours.at - t.lead)}, before the deadline ${ours.date}` : native.install ? `waiting for the quiet hours ${String(t.windowStart).padStart(2, '0')}:00 to ${String(t.windowEnd).padStart(2, '0')}:00 with nobody at the Mac once macOS queues the update for tonight, or the install starting` : 'waiting for the install to start';
   return { action: 'hold', code: ours && now < ours.at - t.lead ? 'before-deadline' : 'waiting', why: when };
 }
 
@@ -133,6 +134,15 @@ export function updateStage(log, update) {
   if (!build) return null;
   if (String(log).includes(`AutoUpdate enabled for MSU_UPDATE_${build}_`)) return 'staged';
   return new RegExp(`Selected product to download:.*MSU_UPDATE_${build}_`).test(log) ? 'downloading' : null;
+}
+
+// Whether macOS plans to install this update tonight: true once softwareupdated queues it, false once it takes it off, null when
+// the log doesn't say. Being downloaded is not enough: the mini had 27.3 downloaded for 6 nights, never queued,
+// and it was installed at the deadline.
+export function queuedTonight(log, update) {
+  const build = (/-(\w+)$/.exec(update?.label || '') || [])[1];
+  const last = build && [...String(log).matchAll(new RegExp(`SUOSUInstallTonightManager: (Queued|Removing queued) .*\\b${build}\\b`, 'g'))].at(-1);
+  return last ? last[1] === 'Queued' : null;
 }
 
 const dueOf = ({ update, enforced, now }) => (enforced && enforced.at > now && (!update.version || enforced.version === update.version) ? enforced.date : null);
@@ -201,7 +211,7 @@ export function realOsDeps({ home = os.homedir(), copilotHome, hackamore, state 
 export async function pass(opts, deps, say = () => {}) {
   const t = { ...OS, ...(opts.os || {}) };
   const now = deps.now();
-  const out = (m) => say(`${iso(now)} os-updates${opts.dry_run ? ' (dry run)' : ''}: ${m}`);
+  const out = (m) => say(`${iso(deps.now())} os-updates${opts.dry_run ? ' (dry run)' : ''}: ${m}`);
   const st = deps.readState() || {};
   const save = (extra = {}) => { if (!opts.dry_run) deps.writeState({ ...st, ...extra }); };
 
@@ -241,6 +251,8 @@ export async function pass(opts, deps, say = () => {}) {
     const recent = logSince(log, deps.now(), 2 * 86400000);
     const e = parseEnforced(recent.text);
     if (e) st.enforced = { at: e.at, version: e.version, date: e.date }; else if (recent.whole && /softwareupdated\[/.test(recent.text)) st.enforced = null;
+    // A queue entry lapses within 2 days. A log that was just rotated keeps what the last look saw.
+    st.tonight = queuedTonight(recent.text, update) ?? (!recent.whole && st.stage_of === update.label && st.tonight === true);
     st.stage = updateStage(log, update) || (st.stage_of === update.label ? st.stage : null) || null; st.stage_of = update.label;
     save();
     const x = { update, native, enforced: st.enforced, stage: st.stage, now: deps.now() };
