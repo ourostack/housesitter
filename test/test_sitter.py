@@ -573,20 +573,41 @@ class Inbox(unittest.TestCase):
             self.assertEqual(clicks, [])
             self.assertIn("expired", result)
 
-    def test_an_expired_look_never_runs_rules_and_an_expired_desktop_request_cannot_linger(self):
+    def test_a_look_changes_nothing_where_a_pass_would_unlock_or_cut_power(self):
+        W.save("state.json", {"mem": {"state": "hung", "raw": "hung", "since": 0, "raw_since": 0}, "ledger": []})
+        W.save("status.json", {"state": "hung", "at": 1})
+        files = lambda: {n: open(os.path.join(W.HOME, n), "rb").read() for n in os.listdir(W.HOME) if os.path.isfile(os.path.join(W.HOME, n))}
+        before, now = files(), 1_800_000_000_000
+        cfg = {"name": "studio", "unlock": True, "unlock_lock_screen": True, "notify": {"url": "https://example.invalid"}}
+        for signs in ({"screen": "desktop", "answers": False, "video": True, "clock_ticking": False}, {"screen": "filevault", "answers": False}, {"screen": "login", "eyes": "frame", "prompt": {"visible": True, "kind": "lock"}}):
+            with patch.object(W, "observe", lambda *a, **k: dict(signs)), patch.object(W, "live_grid", side_effect=OSError()):
+                acts = [patch.object(W, n, side_effect=AssertionError(n)) for n in ("tick", "perform", "unlock_steps", "type_at_field", "power_action", "notify", "heartbeat", "save", "save_state")]
+                for p in acts:
+                    p.start()
+                try:
+                    rep = W.handle({"op": "look"}, cfg, None, None, self.logs.append, now, W.load("state.json", {}))
+                finally:
+                    for p in acts:
+                        p.stop()
+            self.assertEqual((rep["ok"], rep["result"]["obs"]["screen"], rep["result"]["state"], rep["result"]["looked_at"]), (True, signs["screen"], "hung", now))
+        self.assertEqual(files(), before)
+
+    def test_status_says_so_when_nothing_has_been_seen_and_why_it_is_degraded(self):
+        got = W.handle({"op": "status"}, {"name": "studio"}, None, None, self.logs.append, 1, {})["result"]
+        self.assertEqual(got["state"], "unknown")
+        self.assertIn("no pass has run yet", got["why"])
+        self.assertIn("point to hung, but not for long enough", W.degraded_why({"raw": "hung"}, {}))
+        self.assertIn("shows FileVault", W.degraded_why({"raw": "degraded"}, {"screen": "filevault"}))
+
+    def test_an_expired_desktop_request_cannot_linger(self):
         at = 1_800_000_000_000
         cfg = {"name": "studio", "unlock_lock_screen": "on_request", "outbox": {"gist": "o", "inbox": "i"}}
         with patch.object(W.time, "time", return_value=at / 1000) as clock:
             def slow_observation(*args, **kwargs):
                 clock.return_value += 301
                 return {"answers": True}
-            with patch.object(W, "observe", slow_observation), patch.object(W, "tick", side_effect=AssertionError()) as rules:
-                cmd = {"v": 1, "id": "look", "op": "look", "at": at}
-                W.poll_inbox(cfg, self.gh(cmd), None, None, self.logs.append)
-                self.assertFalse(rules.called)
-            clock.return_value = at / 1000
             with patch.object(W, "grab_frame", slow_observation), patch.object(W, "ocr_text", side_effect=OSError()):
-                cmd = dict(cmd, id="desktop", op="want_desktop")
+                cmd = {"v": 1, "id": "desktop", "op": "want_desktop", "at": at}
                 W.poll_inbox(cfg, self.gh(cmd), None, None, self.logs.append)
                 self.assertFalse(W.lock_allowed(cfg, at + 300000))
 

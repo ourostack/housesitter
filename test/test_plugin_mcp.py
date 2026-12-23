@@ -150,6 +150,15 @@ class McpTest(PluginCase):
         self.assertEqual(slurp(got["image"]["path"], "rb"), JPEG)
         self.assertTrue(got["image"]["path"].startswith(os.path.join(self.state, "screens")))
 
+    def test_an_argument_a_tool_does_not_take_is_named_and_nothing_runs(self):
+        for tool, args, said in (("sitter_look", {"mac": "studio"}, "sitter_look has no argument 'mac'; it takes width"), ("kvm_health", {"mac": "studio"}, "it takes none"),
+                                 ("sitter_look", {"width": "wide"}, 'width must be a number; got "wide"'), ("sitter_look", {"width": float("inf")}, "width must be a number"),
+                                 ("sitter_click", {"x": 1, "y": 2, "double": "false"}, "double must be a boolean"), ("sitter_look", ["mac"], "as one object")):
+            got, rep = self.call(tool, args)
+            self.assertEqual((rep["isError"], got["code"]), (True, "input-invalid"), args)
+            self.assertIn(said, got["error"])
+        self.assertEqual(self.sitter_calls(), [])
+
     def test_look_is_a_fresh_look_then_a_frame(self):
         got, rep = self.call("sitter_look")
         self.assertEqual([c["op"] for c in self.sitter_calls()], ["look", "screenshot"])

@@ -1,6 +1,7 @@
 {
   "errors": [
-    { "code": "unknown-door", "means": "The server serves no tool by that name; JSON-RPC error -32602 lists the tools it serves in data.tools.", "fix": "Call one of the names in data.tools, or read tools/list again." }
+    { "code": "unknown-door", "means": "The server serves no tool by that name; JSON-RPC error -32602 lists the tools it serves in data.tools.", "fix": "Call one of the names in data.tools, or read tools/list again." },
+    { "code": "input-invalid", "means": "An argument the tool doesn't take, or one of the wrong type; the error names it and lists what the tool takes. No tool takes a Mac to look at: the server's KVM is on one.", "fix": "Leave the named argument out, or pass the type the error asks for." }
   ],
   "doors": [
     {

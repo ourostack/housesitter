@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import peer  # noqa: E402
 
-VERSION = "0.6.139"
+VERSION = "0.6.140"
 PROTOCOL = "2025-06-18"
 LONG_OPS = ("type", "type_secret", "notify", "unlock", "want_desktop", "power_cycle", "power_on")
 SCREENS_KEPT = 50
@@ -220,8 +220,6 @@ def clean_note(a):
     note = a.get("note")
     if note is None:
         return None
-    if not isinstance(note, str):
-        raise ValueError("note: must be a string")
     text = " ".join(note.split())
     return text[:NOTE_MAX] if text else None
 
@@ -551,7 +549,7 @@ NOTE = {"type": "string", "maxLength": NOTE_MAX, "description": "Optional short 
 TOOLS = [
     ("sitter_status", "The sitter's status (state, what the screen reads as, its budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, its age, whether it's stale over 15 min, what it says), host HID presence (idle, agent-only, person-active or unknown, comparing Mac HID idle time against this agent's recent KVM input), and recent_actions from the action journal. simulate \"stale-heartbeat\" is for drills: the same answer with the Mac's heartbeat marked stale and simulated: true; it changes nothing anywhere.",
      schema({"simulate": {"type": "string", "enum": ["stale-heartbeat"]}}), 60000, True),
-    ("sitter_look", "A fresh look at the Mac's screen through the KVM: what the sitter makes of it (desktop, lock screen, FileVault, black), the full picture as it is, host HID presence, and recent_actions from the action journal. The picture is attached as an image and saved as a JPEG; its path is in the answer.",
+    ("sitter_look", "A fresh look at the Mac's screen through the KVM: what is on it now (obs.screen: desktop, login, filevault, blank), the state the sitter's last pass decided, the full picture as it is, host HID presence, and recent_actions from the action journal. Nothing is unlocked, powered, clicked or typed; if a still screen gives no picture, the pointer is moved to get one. The picture is attached as an image and saved as a JPEG; its path is in the answer.",
      schema({"width": NUM}), 70000, True),
     ("sitter_screenshot", "The Mac's screen through the KVM, the full picture as it is (default 1280 px wide). Attached as an image and saved as a JPEG; its path is in the answer. Click coordinates are in this picture's pixels with w and h set to its size.",
      schema({"width": NUM}), 40000, True),
@@ -696,9 +694,27 @@ def send(msg, out):
         out.flush()
 
 
+KINDS = {"number": (int, float), "string": str, "boolean": bool, "object": dict}
+
+
+def checked(name, args):
+    """The arguments given, or a ValueError naming the first one this tool doesn't take or can't read."""
+    if not isinstance(args or {}, dict):
+        raise ValueError("%s takes its arguments as one object" % name)
+    props = next(t[2]["properties"] for t in TOOLS if t[0] == name)
+    given = {k: v for k, v in (args or {}).items() if v is not None}
+    for k, v in given.items():
+        if k not in props:
+            raise ValueError("%s has no argument %r; it takes %s%s" % (name, k, ", ".join(props) or "none", ". There is no Mac to pick: this server's KVM is on one" if k == "mac" else ""))
+        kind = props[k]["type"]
+        if not isinstance(v, KINDS[kind]) or (kind == "number" and (isinstance(v, bool) or not math.isfinite(v))):
+            raise ValueError("%s must be a %s; got %s" % (k, kind, json.dumps(v)[:40]))
+    return given
+
+
 def tool_result(name, args):
     try:
-        obj, extra = call(name, args or {})
+        obj, extra = call(name, checked(name, args))
         return {"content": [{"type": "text", "text": json.dumps(obj)}] + extra, "isError": False}
     except Exception as e:  # noqa: BLE001
         # The Ouro AX code an agent acts on: a plain ValueError is a bad argument the agent can fix (the tools raise it

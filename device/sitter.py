@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.22"
+VERSION = "0.3.23"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3858,7 +3858,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
         return {"ok": True, "result": "dry-run: would %s" % op}
     st.setdefault("ledger", [])
     if op == "status":
-        res = dict(load("status.json", {}) or {}, setup=setup_mode(now, log))
+        res = dict(load("status.json", {}) or {"state": "unknown", "why": "no pass has run yet, so what the screen shows is unknown; look reads it now"}, setup=setup_mode(now, log))
         if cfg.get("name"):
             res["name"] = cfg["name"]
         bs = boot_status()
@@ -3872,7 +3872,11 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     if op == "notify":
         return ping(a, cfg, kvmd, st, now, via, log)
     if op == "look":
-        res = once(cfg, kvmd, power, log, now=now, expired=expired)
+        # What the last pass (`at`) decided, with the signs as they are now (`looked_at`). Only a pass acts or saves.
+        res = handle({"op": "status"}, cfg, kvmd, power, log, now, st)["result"]
+        obs = observe(cfg, kvmd, power, dict(st.get("mem") or {}), now)
+        obs.pop("desktop", None)
+        res.update({k: obs.pop(k, None) for k in ("glimpse", "prompt")}, obs=obs, looked_at=now)
         try:
             g, src = live_grid(kvmd, lambda: screen_grid(kvmd))
             res = dict(res, frame=frame_id(g, now, src))
@@ -4112,14 +4116,24 @@ def observe(cfg, kvmd, power, mem, now):
     return obs
 
 
-def perform(act, cfg, kvmd, power, mem, obs, log, st=None, now=None, expired=None):
+def degraded_why(mem, obs):
+    if mem["raw"] != "degraded":
+        return "the signs point to %s, but not for long enough yet to say so" % mem["raw"]
+    if obs.get("screen") == "filevault":
+        return "it answers, but the screen shows FileVault"
+    if obs.get("screen") == "desktop" and obs.get("clock_ticking"):
+        return "its desktop is alive, but it isn't answering its checks"
+    return "the signs in obs don't settle whether it is up"
+
+
+def perform(act, cfg, kvmd, power, mem, obs, log, st=None, now=None):
     k = act["kind"]
     st = st if st is not None else {"ledger": []}
     now = now if now is not None else int(time.time() * 1000)
     if k == "unlock":
-        return type_at_field(cfg, kvmd, st, now, act.get("why", ""), "rules", log, expired=expired)
+        return type_at_field(cfg, kvmd, st, now, act.get("why", ""), "rules", log)
     if k in ("power_cycle", "power_on", "press_power"):
-        return power_action(k, cfg, kvmd, power, st, now, "rules", log=log, expired=expired)
+        return power_action(k, cfg, kvmd, power, st, now, "rules", log=log)
     if cfg.get("dry_run"):
         return "dry-run: would %s" % k
     if k == "notify":
@@ -4341,14 +4355,12 @@ def report_replies(cfg, st, agent, now, log):
         save_state(st, ("agent_stalled",))
 
 
-def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None):
+def once(cfg, kvmd, power, log, now=None, gh=None, resident=False):
     fixed_now = now
     now = now if now is not None else int(time.time() * 1000)
     st = load("state.json", {"mem": None, "ledger": []})
     mem, ledger = restamp(st.get("mem") or {}, now), st.get("ledger") or []
     obs = observe(cfg, kvmd, power, mem, now)
-    if expired and expired():
-        raise TimeoutError("request expired while taking a look")
     seen = {"glimpse": obs.pop("glimpse", None), "prompt": obs.pop("prompt", None)}
     if obs.pop("desktop", False):
         st["desktop_at"] = now
@@ -4369,7 +4381,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
         # unlock_lock_screen allows it right now (true, or an agent's want-desktop request stands): from the lock
         # screen or the list of users to the desktop, through every gate.
         try:
-            res = unlock_steps(cfg, kvmd, st, now, "the lock screen, and %s" % ("an agent wants the desktop" if desktop_wanted(now) else "unlock_lock_screen is on"), "lock-watch", log, **({"expired": expired} if expired else {}))
+            res = unlock_steps(cfg, kvmd, st, now, "the lock screen, and %s" % ("an agent wants the desktop" if desktop_wanted(now) else "unlock_lock_screen is on"), "lock-watch", log)
         except Exception as e:  # noqa: BLE001  (a frame or a click failed: the rules below still run)
             res = "failed: %s" % str(e)[:160]
         log("lock-watch: %s" % res)
@@ -4398,10 +4410,8 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
             continue
         if a.get("watch") == "quiet" and (mem.get("incident") or {}).get("notified_at") == now:
             continue  # a refused action already sent the more specific notice on this look
-        if expired and expired():
-            raise TimeoutError("request expired before acting on the look")
         try:
-            res = perform(a, cfg, kvmd, power, mem, obs, log, st, now, expired=expired)
+            res = perform(a, cfg, kvmd, power, mem, obs, log, st, now)
         except Exception as e:  # noqa: BLE001
             res = "failed: %s" % str(e)[:160]
         guarded = a["kind"] in ("unlock", "power_cycle", "power_on", "press_power")
@@ -4418,7 +4428,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
             st.setdefault("ledger", []).append({"at": now, "kind": a["kind"] + "_refused", "state": mem["state"], "result": res})
             inc = mem.get("incident")
             remind = dict(DEFAULTS, **cfg.get("rules", {}))["remind_hours"] * 3600000
-            if res.startswith("refused") and inc and caps.get("notify") and not (expired and expired()) and (inc.get("notified_at") is None or now - inc["notified_at"] >= remind):
+            if res.startswith("refused") and inc and caps.get("notify") and (inc.get("notified_at") is None or now - inc["notified_at"] >= remind):
                 try:
                     n = perform({"kind": "notify", "why": "it won't %s: %s" % (a["kind"].replace("_", " "), res[len("refused: "):])}, cfg, kvmd, power, mem, obs, log, st, now)
                 except Exception as e:  # noqa: BLE001
@@ -4448,6 +4458,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
               "lock_policy": lock_policy(cfg), "ingress": {k: v for k, v in (load("ingress.json", {}) or {}).items() if k != "next"} or None, "desktop_wanted": desktop_wanted(checked), "lessons": lesson_counts(), "streamer_forever": streamer_forever_set() and not os.path.exists(os.path.join(HOME, "streamer-restart.pending")), "setup": setup,
               "streamer_restarts_hour": note_streamer(st, now, ustreamer_pids()),
               "probes": {"health": bool((cfg.get("health") or {}).get("port") or (cfg.get("health") or {}).get("url")), "watched_by": bool((cfg.get("watched_by") or {}).get("url")) or bool((cfg.get("heartbeat") or {}).get("url"))},
+              **({"why": degraded_why(mem, obs)} if mem["state"] == "degraded" else {}),
               **({"boot": bs} if bs is not None else {}),
               **({"agent": agent} if agent is not None else {}),
               **{k: v for k, v in seen.items() if v}}
