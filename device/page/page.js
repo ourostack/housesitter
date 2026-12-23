@@ -33,8 +33,8 @@ function button(word, cls, press) {
 }
 
 /** Asks one KVM, by its address ('' is the one this page came from). Plain text, so another KVM needs no second question first. */
-async function ask(kvm, path, body) {
-  const r = await fetch(kvm + path, { signal: AbortSignal.timeout(12000), ...(body && { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(body) }) });
+async function ask(kvm, path, body, wait = 12000) {
+  const r = await fetch(kvm + path, { signal: AbortSignal.timeout(wait), ...(body && { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(body) }) });
   const a = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(a.error || `HTTP ${r.status}`), { said: a.error, refused: r.status < 500 });
   return a;
@@ -48,15 +48,19 @@ const idOf = (m) => m.page || m.name;
 let peeks = {};
 const failed = {}; // what kept the last thing you started from reaching a KVM, until the next try
 
+// Tailscale takes a moment to wake, so a KVM is only called unreachable once it has been asked for 15 seconds.
+const silent = new Map();
+const lost = (kvm) => Date.now() - (silent.get(kvm) ?? Date.now()) >= 15000;
+
 function gather() {
   const [from, list] = [...answers].find(([, macs]) => macs) || [];
-  if (!list) return known.map((m) => ({ ...m, reach: false }));
+  if (!list) return known.map((m) => ({ ...m, reach: !lost(kvmOf(m)) }));
   return list.map((m) => {
     const kvm = m.here ? from : kvmOf(m);
     const own = answers.get(kvm)?.find((o) => o.here);
     if (kvm == null) return m;
     const page = new URL(kvm || '/', location.href).href;
-    return { ...m, housesitter: known.find((k) => k.page === page)?.housesitter, ...own && { housesitter: null, ...own }, kvm, page, reach: !!own };
+    return { ...m, housesitter: known.find((k) => k.page === page)?.housesitter, ...own && { housesitter: null, ...own }, kvm, page, reach: !!own || !lost(kvm) };
   });
 }
 
@@ -77,14 +81,18 @@ async function round() {
     await Promise.all(next.map(async (kvm) => {
       asked.add(kvm);
       if (!answers.has(kvm)) answers.set(kvm, null); // keeps this page's own first
-      answers.set(kvm, await ask(kvm, '/api/macs').then((a) => a.macs, () => null));
+      if (!silent.has(kvm)) silent.set(kvm, Date.now());
+      answers.set(kvm, await ask(kvm, '/api/macs', null, 5000).then((a) => a.macs, () => null));
+      if (answers.get(kvm)) silent.delete(kvm);
       known = gather();
       if (late) draw();
     }));
   }
   clearTimeout(wait);
   draw();
+  if ([...silent.keys()].some((kvm) => !lost(kvm))) setTimeout(() => { if (!document.hidden) refresh(); }, 1000);
   if ([...answers.values()].some(Boolean)) localStorage.setItem('macs', JSON.stringify(known.map(({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }) => ({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }))));
+  else if (![...asked].every(lost)) say('summary', 'Connecting…');
   else say('summary', "Can't reach any KVM. Check that Tailscale is on; this is what they last said.");
 }
 
@@ -517,4 +525,4 @@ navigator.serviceWorker?.addEventListener('message', answered);
 refresh().then(() => { if (location.hash === '#talk') { history.replaceState(null, '', '/'); answered(); } }).then(peek);
 if ('PushManager' in self && Notification.permission === 'granted') notify().catch(() => {}); // the phone's address for us can change
 setInterval(() => { if (!document.hidden && (!view || view.name === 'mac')) refresh(); }, 10000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && (!view || view.name === 'mac')) refresh().then(peek); });
+document.addEventListener('visibilitychange', () => { silent.clear(); if (!document.hidden && (!view || view.name === 'mac')) refresh().then(peek); });
