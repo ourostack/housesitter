@@ -8,6 +8,7 @@ import io
 import json
 import urllib.error
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -801,6 +802,26 @@ class Glkvm(unittest.TestCase):
         self.assertIsNotNone(got)
         self.assertEqual(seq, [], "it tried a second dump")
         self.assertTrue(any("send_mouse_move" in p for p, _ in k.posts), "it nudged the pointer to force a keyframe")
+
+    def test_a_dump_spans_a_keyframe_and_a_miss_is_read_for_longer_without_touching_a_passive_look(self):
+        # As a Comet sends it at 60 fps: a keyframe every 60 frames, wherever the dump starts (2026-12-23).
+        def camera(spacing, start, good, asked):
+            def run(cmd, capture_output=True, timeout=20):
+                n = int(re.search(r"--count (\d+) ", cmd[2]).group(1))
+                asked.append(n)
+                return types.SimpleNamespace(stdout=good if any((start + i) % spacing == 0 for i in range(n)) else b"")
+            return run
+        raw, jpg = bytes(1280 * 720 * 3 // 2), b"\xff\xd8\xffjpeg"
+        for start in range(60):
+            asked, k = [], FakeKvmd()
+            self.assertIsNotNone(W.frame_raw(k, run=camera(60, start, raw, asked), nudge=False), start)
+            self.assertEqual((len(asked), k.posts), (1, []))
+        asked, k = [], FakeKvmd()
+        self.assertIsNotNone(W.frame_raw(k, run=camera(200, 1, raw, asked), nudge=False))
+        self.assertEqual((asked, k.posts), ([W.KEY_DUMP, W.LONG_DUMP], []), "one longer read, and nothing pressed or moved")
+        asked = []
+        self.assertEqual(W.frame_jpeg(FakeKvmd(), run=camera(200, 1, jpg, asked)), jpg)
+        self.assertEqual(asked, [W.KEY_DUMP, W.LONG_DUMP])
 
     def test_a_grab_that_decodes_first_time_never_nudges(self):
         good = bytes(1280 * 720 * 3 // 2)
