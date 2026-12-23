@@ -357,7 +357,7 @@ class Push(PageCase):
         self.assertEqual(page.say({"phone": self.HERE})[0], 200)
         page.say({"phone": self.HERE})
         ask, = self.send()
-        self.assertEqual(ask.get_header("Topic"), "answer")
+        self.assertEqual((ask.get_header("Topic"), ask.get_header("User-agent")), ("answer", "housesitter"))
         self.assertEqual((ask.full_url, ask.data), (self.HERE, b""))
         token, key = ask.get_header("Authorization")[len("vapid t="):].split(", k=")
         words, proof = token.rsplit(".", 1)

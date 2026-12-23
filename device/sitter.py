@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.28"
+VERSION = "0.3.29"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3507,7 +3507,7 @@ def ring_app(opener=urllib.request.urlopen):
     for phone in load("push.json", []):
         if str(phone).startswith(APP_PUSH):
             try:
-                opener(urllib.request.Request(phone, data=b"", headers={"Topic": "mac"}, method="POST"), timeout=10).close()
+                opener(urllib.request.Request(phone, data=b"", headers={"User-Agent": "housesitter", "Topic": "mac"}, method="POST"), timeout=10).close()
             except Exception:  # noqa: BLE001
                 pass
 
