@@ -16,7 +16,7 @@
       "flow": "I plugged in a new KVM: is it there, and what now; and a stuck Mac on another KVM",
       "seats": {
         "a new person on a phone": "The new KVM was there but named no next step, and its button led to the KVM's own web page. It now says what to ask for, with no button.",
-        "a person with a stuck Mac on another KVM": "Its button led to another page, with its own look and its own Back. Each Mac now has its own buttons in the one list, wherever its KVM is.",
+        "a person with a stuck Mac on another KVM": "Its button led to another page, with its own look and its own Back. Each Mac now opens in the app itself, with its own buttons, wherever its KVM is.",
         "a bad actor": "A check-in with NaN in it blanked the page for everyone; it is now refused. Any signed-in device can still add a button to its own address; docs/security.md says so."
       },
       "copy": [{ "where": "the button that shows a Mac's live screen", "candidates": ["Control it", "See its screen", "Take over"], "chosen": "Take over" }],
@@ -38,10 +38,10 @@
       "flow": "ask the Housesitter on this Mac's KVM whether it is all right, and read the answer",
       "seats": {
         "a new person on a phone": "Opening the keyboard hid the newest answer, and leaving lost what was half written. The end now stays in view, and a draft is kept.",
-        "someone with text enlarged, or on a screen reader": "At 200% the title was cut short and the composer covered the last message. The Mac now has its own line, and nothing sits under the composer.",
+        "someone with text enlarged, or on a screen reader": "At 200% the composer covered the last message. Nothing sits under the composer now.",
         "a bad actor": "A message from another web page, or from anyone but the owner on a phone or tablet, got 403 and never reached the agent."
       },
-      "copy": [{ "where": "whose Housesitter this is", "candidates": ["Studio's Housesitter", "Studio, with Housesitter under it", "Housesitter, with on Studio's KVM under it"], "chosen": "Housesitter, with on Studio's KVM under it" }],
+      "copy": [{ "where": "the one Housesitter, above the Macs", "candidates": ["Message Housesitter, on each Mac", "Housesitter, with on Studio's KVM under it", "Housesitter, with Ask about your Macs under it"], "chosen": "Housesitter, with Ask about your Macs under it" }],
       "walked": ["walks/message-phone.png"]
     },
     {

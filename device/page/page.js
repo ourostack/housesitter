@@ -1,4 +1,4 @@
-// The app: the Macs, one Mac's live screen, and the conversation with the Housesitter on its KVM. It asks every KVM it
+// The app: the Macs, one Mac, its live screen, and the conversation with Housesitter. It asks every KVM it
 // knows of directly, so it works while any of them is down, the one it came from included.
 import { hands, watch } from './live.js';
 
@@ -44,16 +44,19 @@ async function ask(kvm, path, body) {
 const kvmOf = (m) => { const at = m.page?.replace(/\/$/, ''); return at === location.origin ? '' : at; };
 const answers = new Map();
 let known = JSON.parse(localStorage.getItem('macs') || '[]');
+const idOf = (m) => m.page || m.name;
 let peeks = {};
 const failed = {}; // what kept the last thing you started from reaching a KVM, until the next try
 
 function gather() {
   const [from, list] = [...answers].find(([, macs]) => macs) || [];
-  if (!list) return known;
+  if (!list) return known.map((m) => ({ ...m, reach: false }));
   return list.map((m) => {
     const kvm = m.here ? from : kvmOf(m);
     const own = answers.get(kvm)?.find((o) => o.here);
-    return kvm == null ? m : { ...m, ...own, kvm, page: new URL(kvm || '/', location.href).href, reach: !!own };
+    if (kvm == null) return m;
+    const page = new URL(kvm || '/', location.href).href;
+    return { ...m, housesitter: known.find((k) => k.page === page)?.housesitter, ...own && { housesitter: null, ...own }, kvm, page, reach: !!own };
   });
 }
 
@@ -81,7 +84,7 @@ async function round() {
   }
   clearTimeout(wait);
   draw();
-  if ([...answers.values()].some(Boolean)) localStorage.setItem('macs', JSON.stringify(known.map(({ page, name, kind, agent, word, tone, note, at, since }) => ({ page, name, kind, agent, word, tone, note, at, since }))));
+  if ([...answers.values()].some(Boolean)) localStorage.setItem('macs', JSON.stringify(known.map(({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }) => ({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }))));
   else say('summary', "Can't reach any KVM. Check that Tailscale is on; this is what they last said.");
 }
 
@@ -93,35 +96,88 @@ function draw() {
   const rest = need.length - same.length;
   const names = same.length > 2 ? `${same[0].name} and ${same.length - 1} others` : same.map((m) => m.name).join(' and ');
   say('summary', !known.length ? 'Looking for your Macs…' : !need.length ? 'All well.' : `${names}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`);
+  const chat = sitter();
+  redraw('sitter', chat ? [row(Object.assign(new Image(), { src: '/icon-180.png', alt: '' }), 'Housesitter', [el('span', 'Ask about your Macs')], () => go('talk'))] : []);
+  redraw('macs', known.map((m) => row(picture(m), m.name, [el('span', m.word, m.tone), m.since ? ` since ${when(m.since)}` : [cap(m.kind), m.agent].filter(Boolean).map((x) => ` · ${x}`).join('')], () => go('mac', idOf(m)))));
+  if (view?.name === 'mac') mac();
+}
+
+/** The one Housesitter you talk to: this page's own KVM's, whose notifications this app gets, or else the first there is. */
+const sitter = () => known.find((m) => m.housesitter && !m.kvm) || known.find((m) => m.housesitter);
+
+/** Never swaps a button under a finger for the same one. */
+function redraw(id, parts) {
   const next = el('div', '');
-  next.append(...known.map((m, i) => {
-    const box = el('section', '');
-    box.setAttribute('aria-labelledby', `mac-${i}`);
-    const facts = [cap(m.kind), m.agent, m.watts != null && `${Math.round(m.watts)} W`, ago(m.at)].filter(Boolean).join(' · ');
-    const p = el('p', '');
-    p.append(el('strong', `${m.word}${m.since ? ` since ${when(m.since)}` : ''}${m.note ? '.' : ''}`, m.tone), m.note ? ` ${m.note}` : '', el('br', ''), el('span', facts, 'quiet'));
-    box.append(Object.assign(el('h2', m.name), { id: `mac-${i}` }), p);
-    if (m.page && m.reach === false) p.append(el('br', ''), "Your phone can't reach its KVM, so this is what another one heard. If it stays this way, check the KVM's power and network.");
-    if (!m.page && !m.note?.includes('KVM')) p.append(el('br', ''), el('span', "It has no KVM, so you can't take it over from here.", 'quiet'));
-    if (!('action' in m)) return box;
-    const row = el('p', '', 'ouro-button-row');
-    const news = m.doing ? DOING[m.doing] : failed[m.kvm] || m.did && Date.now() - m.did.at < 600000 && m.did.text;
-    if (news) p.append(el('br', ''), news);
-    if (peeks[m.kvm] && !m.doing) {
-      const pic = el('p', '');
-      const img = Object.assign(el('img', ''), { src: peeks[m.kvm].src, alt: `The screen of ${m.name}` });
-      Object.assign(img.dataset, { ouroAllow: 'dark-art', ouroAllowWhy: "It is that Mac's own screen, whatever theme the phone is in." });
-      pic.append(img, el('br', ''), el('span', `Its screen at ${when(peeks[m.kvm].at)}`, 'quiet'));
-      box.append(pic);
-    }
-    if (m.action && !m.doing) row.append(button(m.action[1], '', () => start(m)));
-    row.append(button('Take over', m.action && !m.doing ? 'ouro-button-secondary' : '', () => go('screen', m)));
-    if (m.housesitter) row.append(button('Message Housesitter', 'ouro-button-secondary', () => go('talk', m)));
-    else p.append(el('br', ''), el('span', "Housesitter isn't on its KVM yet, so you can't message it from here.", 'quiet'));
-    box.append(row);
-    return box;
-  }));
-  if (next.innerHTML !== $('macs').innerHTML) $('macs').replaceChildren(...next.childNodes); // never swaps a button under a finger for the same one
+  next.append(...parts);
+  if (next.innerHTML !== $(id).innerHTML) $(id).replaceChildren(...next.childNodes);
+}
+
+const CHEVRON = '<svg viewBox="0 0 12 20" aria-hidden="true"><path d="m2 2 8 8-8 8"/></svg>';
+const DISPLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H4zM9 20h6M12 16v4"/></svg>';
+
+/** A row that opens something: its picture, a name and one line under it. */
+function row(pic, name, line, open) {
+  const b = el('button', '', 'row ouro-row ouro-focus-ring-inset');
+  b.type = 'button';
+  const words = el('span', '');
+  const under = el('span', '', 'quiet');
+  under.append(...line);
+  words.append(el('span', name), under);
+  b.append(pic, words);
+  b.insertAdjacentHTML('beforeend', CHEVRON);
+  b.addEventListener('click', open);
+  return b;
+}
+
+/** A Mac's screen as it was a moment ago, or a drawing of one where there is none to show yet. */
+function picture(m) {
+  const box = el('span', '', 'shot');
+  const got = 'action' in m && peeks[m.kvm];
+  if (!got) box.innerHTML = DISPLAY;
+  else {
+    const img = Object.assign(new Image(), { src: got.src, alt: '' });
+    Object.assign(img.dataset, { ouroAllow: 'dark-art', ouroAllowWhy: "It is that Mac's own screen, whatever theme the phone is in." });
+    box.append(img);
+  }
+  return box;
+}
+
+/** One Mac: its screen, what it needs, and the facts. */
+function mac() {
+  const m = known.find((k) => idOf(k) === view.id);
+  if (!m) return;
+  say('name', m.name);
+  const parts = [];
+  const yours = 'action' in m;
+  const got = yours && peeks[m.kvm];
+  if (yours) {
+    const shot = picture(m);
+    shot.addEventListener('click', () => go('screen', view.id));
+    parts.push(shot, el('p', got ? `Its screen at ${when(got.at)}` : m.kind === 'personal' ? 'Getting its screen…' : 'Its screen shows when you take over.', 'foot'));
+  }
+  const p = el('p', '');
+  p.append(el('strong', `${m.word}${m.since ? ` since ${when(m.since)}` : ''}${m.note ? '.' : ''}`, m.tone), m.note ? ` ${m.note}` : '');
+  const news = m.doing ? DOING[m.doing] : failed[m.kvm] || m.did && Date.now() - m.did.at < 600000 && m.did.text;
+  if (news) p.append(el('br', ''), news);
+  if (m.page && m.reach === false) p.append(el('br', ''), "Your phone can't reach its KVM, so this is the last that was heard. Check Tailscale, then the KVM's power and network.");
+  parts.push(p);
+  if (yours) {
+    const does = m.action && !m.doing;
+    const row = el('div', '', 'stack');
+    if (does) row.append(button(m.action[1], '', () => start(m)));
+    row.append(button('Take over', does ? 'ouro-button-secondary' : '', () => go('screen', view.id)));
+    parts.push(row);
+  }
+  const facts = el('dl', '', 'rows');
+  for (const [k, v] of [['Used for', cap(m.kind)], ['Agent', m.agent], ['Power', m.watts != null && `${Math.round(m.watts)} W`], ['Last seen', cap(ago(m.at).replace('seen ', ''))]]) {
+    if (!v) continue;
+    const row = el('div', '', 'row');
+    row.append(el('dt', k), el('dd', v));
+    facts.append(row);
+  }
+  parts.push(facts);
+  if (!m.page && !m.note?.includes('KVM')) parts.push(el('p', "It has no KVM, so you can't take it over from here.", 'foot'));
+  redraw('about', parts);
 }
 
 async function start(m) {
@@ -147,19 +203,39 @@ function peek() {
 }
 const wss = (kvm) => new URL(kvm || '/', location.href).origin.replace(/^http/, 'ws');
 
-// One view at a time. The phone's own Back comes back to the list.
-let view = null; // { name, mac, close }
-const VIEWS = { talk, screen };
+// One view at a time, each a step in the phone's own history, so its Back and its edge swipe work.
+let view = null; // { name, id, close }
+const VIEWS = { mac, talk: () => talk(sitter()), screen: (id) => screen(known.find((m) => idOf(m) === id)) };
+let top = 0; // how far down the list you were
 
-function show(name, mac) {
-  view?.close();
-  view = null;
-  for (const id of ['list', 'talk', 'screen']) $(id).hidden = id !== (name || 'list');
-  scrollTo(0, 0);
-  if (name) view = { name, mac, close: VIEWS[name](mac) };
+function show(to) {
+  if (!view) top = scrollY;
+  view?.close?.();
+  view = to?.name && { ...to };
+  for (const id of ['list', 'mac', 'talk', 'screen']) $(id).hidden = id !== (view?.name || 'list');
+  document.documentElement.classList.toggle('dark', view?.name === 'screen'); // whatever theme the phone is in, black around a live picture
+  scrollTo(0, view ? 0 : top);
+  if (view) view.close = VIEWS[view.name](view.id);
 }
-function go(name, mac) { history.pushState(null, ''); show(name, mac); }
-addEventListener('popstate', () => { show(); refresh().then(peek); });
+
+/** Slides the next view in from the right and back out, as iPhone apps do, unless the phone's own swipe already showed it. */
+function slide(to, way) {
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return show(to);
+  document.documentElement.dataset.way = way;
+  document.startViewTransition(() => show(to));
+}
+function go(name, id) {
+  if (history.state?.name === name) return; // a double tap opens it once
+  history.pushState({ name, id }, '');
+  slide({ name, id }, 'in');
+}
+history.scrollRestoration = 'manual';
+history.replaceState(null, '');
+addEventListener('popstate', (e) => {
+  if (e.hasUAVisualTransition) show(e.state);
+  else slide(e.state, 'out');
+  if (!view || view.name === 'mac') refresh().then(peek);
+});
 for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => history.back());
 
 // Notifications: iOS allows them only in the app on the Home Screen, and only from a tap. They come from the KVM this app came from.
@@ -179,8 +255,6 @@ const kept = JSON.parse(localStorage.getItem('words') || '{}');
 const keep = (kvm, what) => { Object.assign(kept[kvm] ||= {}, what); localStorage.setItem('words', JSON.stringify(kept)); };
 
 function talk(m) {
-  $('who').replaceChildren(el('span', 'Housesitter'), ' ', el('span', `on ${m.name}'s KVM`));
-  $('words').setAttribute('aria-label', `Message Housesitter on ${m.name}'s KVM`);
   $('said').replaceChildren(el('p', 'Getting your conversation…', 'ouro-message-note'));
   $('words').value = kept[m.kvm]?.draft || '';
   $('words').oninput = () => keep(m.kvm, { draft: $('words').value });
@@ -211,7 +285,7 @@ function talk(m) {
       row.append(s.text);
       rows.push(row);
     }
-    if (!rows.length) rows.push(el('p', `Housesitter looks after your Macs. Ask how ${m.name} is doing, or for help with it.`, 'ouro-message-note'));
+    if (!rows.length) rows.push(el('p', `Housesitter looks after your Macs. Ask how they are doing, or for help with one.`, 'ouro-message-note'));
     for (const a of had.asks) {
       const row = el('p', `${a.text}?`, 'ouro-message-note');
       const reply = el('p', '', 'ouro-button-row');
@@ -429,9 +503,9 @@ $('install').hidden = !!navigator.standalone || !/iPhone|iPad/.test(navigator.us
 navigator.serviceWorker?.register('/sw.js').catch(() => {}); // it still works, only not while this KVM is down
 draw();
 // A notification opens the conversation.
-const answered = () => { const m = known.find((k) => k.housesitter && !k.kvm); if (m && view?.name !== 'talk') go('talk', m); };
+const answered = () => { if (sitter() && view?.name !== 'talk') go('talk'); };
 navigator.serviceWorker?.addEventListener('message', answered);
 refresh().then(() => { if (location.hash === '#talk') { history.replaceState(null, '', '/'); answered(); } }).then(peek);
 if ('PushManager' in self && Notification.permission === 'granted') notify().catch(() => {}); // the phone's address for us can change
-setInterval(() => { if (!document.hidden && !view) refresh(); }, 10000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !view) refresh().then(peek); });
+setInterval(() => { if (!document.hidden && (!view || view.name === 'mac')) refresh(); }, 10000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (!view || view.name === 'mac')) refresh().then(peek); });
