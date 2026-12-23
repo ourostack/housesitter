@@ -110,7 +110,7 @@ function draw() {
     if (m.action && !m.doing) row.append(button(m.action[1], '', () => start(m)));
     row.append(button('Take over', m.action && !m.doing ? 'ouro-button-secondary' : '', () => go('screen', m)));
     if (m.housesitter) row.append(button('Message Housesitter', 'ouro-button-secondary', () => go('talk', m)));
-    else p.append(el('br', ''), el('span', 'No Housesitter to talk to on its KVM yet.', 'quiet'));
+    else p.append(el('br', ''), el('span', "Housesitter isn't on its KVM yet, so you can't message it from here.", 'quiet'));
     box.append(row);
     return box;
   }));
@@ -158,9 +158,8 @@ for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('cl
 // The conversation. It is the agent's own record, read again while the view is open.
 const drafts = {}; // what you hadn't sent yet, for each KVM
 function talk(m) {
-  const name = `${m.name}'s Housesitter`;
-  $('who').replaceChildren(el('span', m.name), ' ', el('span', 'Housesitter'));
-  $('words').setAttribute('aria-label', `Message ${name}`);
+  $('who').replaceChildren(el('span', 'Housesitter'), ' ', el('span', `on ${m.name}'s KVM`));
+  $('words').setAttribute('aria-label', `Message Housesitter on ${m.name}'s KVM`);
   $('said').replaceChildren(el('p', 'Getting your conversation…', 'ouro-message-note'));
   $('words').value = drafts[m.kvm] || '';
   // The end stays in view as answers come, the composer grows or the phone's keyboard opens, unless you scrolled up.
@@ -188,7 +187,7 @@ function talk(m) {
       row.append(s.text);
       rows.push(row);
     }
-    if (!rows.length) rows.push(el('p', `This is the agent on ${m.name}'s KVM. Ask how ${m.name} is doing, or for help with it.`, 'ouro-message-note'));
+    if (!rows.length) rows.push(el('p', `Housesitter looks after your Macs. Ask how ${m.name} is doing, or for help with it.`, 'ouro-message-note'));
     for (const a of had.asks) {
       const row = el('p', `${a.text}?`, 'ouro-message-note');
       const reply = el('p', '', 'ouro-button-row');

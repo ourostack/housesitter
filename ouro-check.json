@@ -38,10 +38,10 @@
       "flow": "ask the Housesitter on this Mac's KVM whether it is all right, and read the answer",
       "seats": {
         "a new person on a phone": "Opening the keyboard hid the newest answer, and leaving lost what was half written. The end now stays in view, and a draft is kept.",
-        "someone with text enlarged, or on a screen reader": "At 200% the Mac's name was cut from the title and the composer covered the last message. The name has its own line, and nothing sits under the composer.",
+        "someone with text enlarged, or on a screen reader": "At 200% the title was cut short and the composer covered the last message. The Mac now has its own line, and nothing sits under the composer.",
         "a bad actor": "A message from another web page, or from anyone but the owner on a phone or tablet, got 403 and never reached the agent."
       },
-      "copy": [{ "where": "whose Housesitter this is", "candidates": ["Housesitter", "Studio's Housesitter", "Studio, with Housesitter under it"], "chosen": "Studio, with Housesitter under it" }],
+      "copy": [{ "where": "whose Housesitter this is", "candidates": ["Studio's Housesitter", "Studio, with Housesitter under it", "Housesitter, with on Studio's KVM under it"], "chosen": "Housesitter, with on Studio's KVM under it" }],
       "walked": ["walks/message-phone.png"]
     },
     {

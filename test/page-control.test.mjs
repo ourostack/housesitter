@@ -2,7 +2,7 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -157,4 +157,8 @@ test('the owner is the person this Mac is signed in to Tailscale as, never a tag
   assert.equal(ownerOf({ Self: { UserID: 7 }, User }), 'ada@example.com');
   assert.equal(ownerOf({ Self: { UserID: 7, Tags: ['tag:kvm'] }, User }), null);
   assert.equal(ownerOf({}), null);
+});
+
+test('every script the phone loads parses', () => {
+  for (const f of ['page.js', 'live.js', 'sw.js']) assert.equal(spawnSync(process.execPath, ['--check', new URL(`../device/page/${f}`, import.meta.url).pathname], { encoding: 'utf8' }).stderr, '');
 });

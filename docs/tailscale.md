@@ -14,4 +14,4 @@ Once it has joined, the sitter serves the [app for your phone](../README.md#ever
 
 GL.iNet's Comet also has Tailscale in its Apps Center; either way works. An agent host that can't join your tailnet (a managed laptop, a CI runner) can use the [GitHub outbox](../README.md#reach-it-from-anywhere) instead.
 
-For two pairs, adopt each KVM at its own LAN address and certificate. Both can keep the same `tag:kvm`; the tag is network policy, not device identity. Keep endpoints and outbox/inbox gists separate. See [A second Mac gets a second Housesitter](agent-setup.md#a-second-mac-gets-a-second-housesitter).
+For two pairs, adopt each KVM at its own LAN address and certificate. Both can keep the same `tag:kvm`; the tag is network policy, not device identity. Keep endpoints and outbox/inbox gists separate. See [A second Mac](agent-setup.md#a-second-mac-one-housesitter-with-a-strand-on-each-kvm).

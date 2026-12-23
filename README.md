@@ -266,7 +266,7 @@ Housesitter and the agent on the Mac (Ouroboros) talk in free text through two s
 
 **Take over** shows the Mac's screen live. Slide a finger on the pad to move the pointer, tap to click, hold for a right click, slide two fingers to scroll; tapping the picture clicks right there. **Keyboard** opens the phone's own, with Esc, Tab, ⌘ and the arrows in a row above it. It works on any screen, FileVault's too. A personal Mac's screen is also on the list; a work Mac's opens only when you ask.
 
-**Message Housesitter** is a conversation with the agent that lives on that Mac's KVM, named at the top. It reaches only that one. A KVM with no agent says so.
+**Message Housesitter** talks to Housesitter on that Mac's KVM, named at the top. There is one Housesitter, with a strand on each KVM; for now each KVM keeps a conversation of its own. A KVM without Housesitter says so.
 
 **Unlock, Restart or Turn on** is there when the Mac waits for its password, is frozen or is off. Restart and Turn on need a smart plug or a Fingerbot, and Restart first makes sure the Mac is really frozen, about two minutes. You can put the phone away meanwhile; the app says how it ended when you come back.
 
