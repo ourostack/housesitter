@@ -898,7 +898,6 @@ async function main() {
 
 async function setUpCmd(mac) {
   if (process.platform !== 'darwin') throw new Refusal('action-unavailable', 'set-up reads the picture with macOS Vision: run it on a Mac');
-  const dry = !!opt['dry-run'];
   const sitter = sitterClient(mac);
   const st = await SetUp.ready({ mac, status: () => sitter.status() });
   const begin = async () => {
@@ -921,13 +920,6 @@ async function setUpCmd(mac) {
     }
   };
   const values = { full_name: opt['full-name'], short_name: opt['short-name'], region: opt.region || SetUp.hereRegion() };
-  if (dry) {
-    const s = await look();
-    const { screen, desktop } = SetUp.where(s.lines);
-    const next = desktop ? 'at a desktop: nothing to do' : !screen ? 'not a screen in the list: it would wait 30 s, then stop' : `${screen.heading}: would ${screen.do.map(SetUp.said).join(', ')}`;
-    if (json) emit({ ok: true, dry_run: true, at: desktop ? 'desktop' : screen?.heading || null, next, file: s.file }); else say(`${next}\n  ${s.file}`);
-    return 0;
-  }
   othersActing(mac);
   const r = await SetUp.setUp({ look, hands: h, values, begin, say: (t) => say(`✓ ${t}`), typeSecret: async (secret, prompt, seen) => {
     const x = await sitter.op('type_secret', { name: secret, prompt, seen });

@@ -60,7 +60,7 @@ export function where(lines, screens = SCREENS) {
 // VoiceOver writes what it says in a panel at the bottom left, where Setup Assistant itself writes nothing.
 const voiceOver = (lines) => lines.some((l) => l.y > 0.8 && l.x < 0.25 && /voiceover|heading|button|you are currently/i.test(l.text));
 
-export const said = (step) => {
+const said = (step) => {
   const [verb, what] = Object.entries(step)[0];
   return verb === 'type' ? `type the ${what.replace('_', ' ')}` : verb === 'secret' ? `have the KVM type the sealed ${what} password` : `${verb} ${what}${step.times ? ` ×${step.times}` : ''}`;
 };
