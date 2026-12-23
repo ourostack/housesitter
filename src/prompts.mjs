@@ -1,0 +1,253 @@
+// Is the screen filling with sign-ins and prompts, and what opens them? On 23 December one Mac held 39 leftover sign-in tabs:
+// every session the Copilot app started asked for a sign-in that could not finish, and only a person noticed.
+// The heartbeat calls this: the process list every beat, the windows every 2 minutes, and the system log (slow) only for a
+// report. A browser's own tabs are not read. A sign-in is counted when its command waits for it, so one that ends between
+// two beats is missed; the rule needs only a few of them.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { atomicState } from './calendar-jobs.mjs';
+import { readOs } from './os-update.mjs';
+import { hhmm, iso, readJson, recordIncident, run } from './recovery.mjs';
+
+const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+export const T = { waiting: 10000, windowsEvery: 110000, inHour: 3, inDay: 6, up: 3, quiet: DAY, resend: 5 * MIN };
+const LOGGED = { SecurityAgent: 1, universalAccessAuthWarn: 1 };
+export const fileOf = (state) => path.join(state, 'prompts.json');
+
+// ---------- who opened it ----------
+
+// "[[dd-]hh:]mm:ss" as ms.
+const elapsed = (s) => { const [t, d] = s.split('-').reverse(); return (t.split(':').reduce((n, x) => n * 60 + Number(x), 0) + Number(d || 0) * 86400) * 1000; };
+export function parsePs(text) {
+  const all = new Map();
+  for (const line of String(text).split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+([\d:-]+)\s+(.+)$/.exec(line);
+    if (m) all.set(Number(m[1]), { pid: Number(m[1]), ppid: Number(m[2]), age: elapsed(m[3]), command: m[4] });
+  }
+  return all;
+}
+
+// A command that is waiting for a sign-in in the browser: { tool, what }. Nothing else of its arguments is kept.
+export function signIn(command) {
+  if (/^\S*\/?azureauth\s/.test(command) && /\s--mode[ =]web\b/.test(command)) return { tool: 'azureauth', what: (/\s--scope[ =]\S*\/([A-Za-z][\w.]{1,40})(?:\s|$)/.exec(command) || [])[1] || null };
+  if (/(?:^|\/)(?:az|python[\d.]*\s.*-\w*m azure\.cli)\s+login\b/i.test(command) && !/--(?:service-principal|identity)\b/.test(command)) return { tool: 'az login', what: null };
+  return null;
+}
+
+const PLUMBING = /^-?(?:node|bun|deno|python[\d.]*|bash|zsh|sh|fish|env|sudo|login|copilot-runtime|azureauth|az)$/i;
+// A name that stays the same from run to run and holds no argument that could be private: an app's name, a program's, and
+// for `agency` the words that say which part of it is running.
+export function nameOf(full) {
+  // Python and Xcode's tools live inside an .app but are programs, and a folder with a space must not end the program's path.
+  const command = full.replace(/^\/(?:(?! [-/]).)*?\/Python\.app\/Contents\/MacOS\/Python(?=\s|$)/, 'python3')
+    .replace(/^\/(?:(?! [-/]).)*?\.app\/Contents\/Developer\//, '/').replaceAll('Application Support', 'Application-Support');
+  const app = /^\/(?:(?! [-/]).)*?([^/]+)\.app\/Contents\//.exec(command);
+  if (app) return { app: app[1], name: app[1] };
+  const [bin, ...rest] = command.split(/\s+/), name = bin.split('/').pop();
+  if (name === 'agency') {
+    const words = [];
+    for (const w of rest) { if (words.length === 2 || !/^[a-z]{2,12}$/.test(w)) break; words.push(w); }
+    return { name: [name, ...words].join(' ') };
+  }
+  const script = PLUMBING.test(name) && rest.find((w) => !w.startsWith('-'));
+  if (script && /\.(?:[cm]?js|py|sh)$/.test(script)) return { name: script.split('/').pop() };
+  return { name, plumbing: PLUMBING.test(name) };
+}
+
+// From a process up to what launchd started: { key, by, app, job }. `jobs` maps a pid to its launchd label.
+export function openerOf(pid, procs, jobs = new Map()) {
+  let doer = null, top = null, p = procs.get(procs.get(pid)?.ppid);
+  for (let i = 0; p && p.pid > 1 && i < 30; i += 1, p = procs.get(p.ppid)) {
+    const n = nameOf(p.command);
+    if (!n.plumbing) doer ||= n;
+    top = { ...n, job: jobs.get(p.pid) || null };
+  }
+  if (!top) return { key: 'unknown', by: null, app: null, job: null };
+  const job = top.app ? null : top.job;
+  const by = (doer || top).name;
+  return { key: `${by}|${top.app || job || top.name}`, by, app: top.app || null, job, top: top.name };
+}
+export const openerText = (o) => (o.key === 'unknown' ? 'a program that has since ended' : `\`${o.by}\`${o.app && o.app !== o.by ? `, started by the app ${o.app}` : o.job ? `, started by the launchd job ${o.job}` : o.top !== o.by && !PLUMBING.test(o.top) ? `, started by ${o.top}` : ''}`);
+
+// ---------- windows ----------
+
+// The programs macOS draws its prompts with, and what each one is.
+export const PROMPTS = {
+  SecurityAgent: 'a password or keychain prompt',
+  universalAccessAuthWarn: 'a privacy permission prompt',
+  UserNotificationCenter: 'a system prompt',
+  CoreServicesUIAgent: 'a "do you want to open this" prompt',
+  'Single Sign-On': 'a single sign-on window',
+  'Problem Reporter': 'a crash report window',
+};
+
+// What asked for each kind, from the system log and the crash reports: { owner: [text] }.
+export function askers({ log, crashes = [], procs = new Map(), jobs }) {
+  const out = {}, add = (k, v) => { out[k] ||= []; if (!out[k].includes(v)) out[k].push(v); };
+  const who = (pid, file) => {
+    const n = nameOf(file || procs.get(pid)?.command || '');
+    const o = n.app || !procs.has(pid) ? null : openerOf(pid, procs, jobs);
+    return `${n.name || 'a program that has since ended'}${o && o.key !== 'unknown' && o.by !== n.name ? ` (run by ${openerText(o)})` : ''}`;
+  };
+  for (const line of (log || '').split('\n')) {
+    let m = /displaying keychain prompt for (\/[^;]+?)\((\d+)\)/.exec(line);
+    if (m) add('SecurityAgent', who(Number(m[2]), m[1]));
+    m = /event=intake .*?\bsvc=(\w+).*?\bsrc=(\d+)/.exec(line);
+    if (m) add('universalAccessAuthWarn', `${who(Number(m[2]))}, for ${m[1]}`);
+  }
+  for (const c of crashes) add('Problem Reporter', c);
+  return out;
+}
+
+// ---------- the pass ----------
+
+export function realDeps({ state, home = os.homedir(), uid = process.getuid() }) {
+  const JXA = 'ObjC.import("CoreGraphics"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).map((w) => ({ id: w.kCGWindowNumber, owner: w.kCGWindowOwnerName, width: w.kCGWindowBounds.Width })))';
+  const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${String(r.stderr || r.code).trim().slice(0, 200)}`); return r.stdout; };
+  return {
+    host: os.hostname().replace(/\.local$/, ''), uid,
+    ps: async () => must(await run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,etime=,command=']), 'ps'),
+    jobs: async () => new Map(String((await run('/bin/launchctl', ['list'])).stdout || '').split('\n').map((l) => l.split('\t')).filter((c) => Number(c[0])).map((c) => [Number(c[0]), c[2]])),
+    windows: async () => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA], { timeoutMs: 10000 }), 'the window list')),
+    log: async () => { const r = await run('/usr/bin/log', ['show', '--last', '1h', '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs: 15000 }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
+    crashes: async (since) => [path.join(home, 'Library', 'Logs', 'DiagnosticReports'), '/Library/Logs/DiagnosticReports'].flatMap((dir) => {
+      try { return fs.readdirSync(dir).filter((f) => f.endsWith('.ips') && !/^(?:ExcUserFault_|JetsamEvent)/.test(f) && fs.statSync(path.join(dir, f)).mtimeMs > since).map((f) => f.replace(/-\d{4}-\d\d-\d\d-.*$/, '')); } catch { return []; }
+    }),
+    compliance: () => readOs(state)?.compliance || null,
+  };
+}
+
+// What to do about each kind of prompt.
+const HANDLE = {
+  SecurityAgent: 'Password or keychain prompt: read which program and which saved item it names, cancel it, then fix that program so it stops asking.',
+  universalAccessAuthWarn: 'Privacy prompt: read which app it names, and deny it unless you know why that app needs the access.',
+  UserNotificationCenter: 'System prompt: read it and answer it, or close it.',
+  CoreServicesUIAgent: '"Do you want to open this" prompt: cancel it unless you started that file or app.',
+  'Single Sign-On': 'Single sign-on window: cancel it, and stop what keeps asking for a sign-in.',
+  'Problem Reporter': 'Crash report window: close it, then read the newest report in ~/Library/Logs/DiagnosticReports or /Library/Logs/DiagnosticReports.',
+};
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+const within = (list, now, ms) => list.filter((e) => now - Date.parse(e.at) <= ms);
+
+// `hold`: the app may be freezing, so count only; the slow parts wait, and the next beat comes on time.
+export async function pass({ state, now = Date.now(), dryRun = false, tell, deps: d, log = () => {}, hold = false }) {
+  const file = fileOf(state);
+  const st = { events: [], windows: [], told: {}, unsent: [], ...readJson(file, {}) };
+  const before = JSON.stringify(st);
+  const save = () => { if (!dryRun && JSON.stringify(st) !== before) { fs.mkdirSync(state, { recursive: true }); atomicState(file, st); } };
+  const problems = [];
+
+  const procs = parsePs(await d.ps());
+  let jobs;
+  st.waiting = 0;
+  for (const p of procs.values()) {
+    const s = signIn(p.command);
+    // az runs as a shell script and a Python program: one sign-in, counted at the parent.
+    if (!s || p.age < T.waiting || signIn(procs.get(p.ppid)?.command || '')) continue;
+    st.waiting += 1;
+    const start = now - p.age;
+    if (st.events.some((e) => e.pid === p.pid && Math.abs(Date.parse(e.at) - start) < 5000)) continue;
+    jobs ||= await d.jobs();
+    st.events.push({ at: iso(start), pid: p.pid, ...s, opener: openerOf(p.pid, procs, jobs) });
+  }
+  st.events = within(st.events, now, DAY);
+
+  if (!st.windows_at || now - Date.parse(st.windows_at) >= T.windowsEvery || now < Date.parse(st.windows_at)) {
+    try {
+      const up = (await d.windows()).filter((w) => Object.hasOwn(PROMPTS, w.owner) && w.width >= 200);
+      for (const w of st.windows) w.up = false;
+      for (const w of up) {
+        const known = st.windows.find((x) => x.id === w.id && x.owner === w.owner);
+        if (known) Object.assign(known, { up: true, seen: iso(now) }); else st.windows.push({ id: w.id, owner: w.owner, at: iso(now), seen: iso(now), up: true });
+      }
+      delete st.windows_failed;
+      st.windows = st.windows.filter((w) => w.up || now - Date.parse(w.seen) <= HOUR);
+    } catch (e) { problems.push(e.message); st.windows_failed ||= { since: iso(now), why: e.message }; for (const w of st.windows) w.up = false; }
+    st.windows_at = iso(now);
+  }
+
+  // What is wrong now, by cause.
+  const causes = [];
+  for (const key of new Set(st.events.map((e) => e.opener.key))) {
+    const all = st.events.filter((e) => e.opener.key === key);
+    causes.push({ key: `sign-in:${key}`, bad: within(all, now, HOUR).length >= T.inHour || all.length >= T.inDay, last: Math.max(...all.map((e) => Date.parse(e.at))), events: all });
+  }
+  for (const owner of new Set(st.windows.map((w) => w.owner))) {
+    const all = st.windows.filter((w) => w.owner === owner);
+    // New ones only: three that have stood since yesterday were told about when they came.
+    causes.push({ key: `window:${owner}`, bad: within(all, now, HOUR).length >= T.inHour, last: Math.max(...all.map((w) => Date.parse(w.seen))), windows: all });
+  }
+  const up = st.windows.filter((w) => w.up);
+  const fresh = up.filter((w) => !st.told[`window:${w.owner}`]);
+  if (st.told.pile || fresh.length) causes.push({ key: 'pile', bad: fresh.filter((w) => w.seen !== w.at).length >= T.up && !causes.some((c) => c.bad && c.windows && !st.told[c.key]), last: up.length >= T.up ? now : 0, windows: fresh });
+
+  // A cause is told once, and again only after a whole day without it.
+  for (const c of causes) if (st.told[c.key] && c.last > Date.parse(st.told[c.key])) st.told[c.key] = iso(c.last);
+  for (const [k, at] of Object.entries(st.told)) if (now - Date.parse(at) > T.quiet) delete st.told[k];
+  const news = causes.filter((c) => c.bad && !st.told[c.key]);
+  if (news.length && !hold) {
+    let logText = '';
+    const asked = news.some((c) => c.windows) ? askers({ log: (logText = await d.log()), crashes: await d.crashes(now - DAY), procs, jobs: jobs || await d.jobs() }) : {};
+    const text = report({ news, st, now, asked, logRead: logText !== null, compliance: d.compliance(), d });
+    log(text);
+    if (dryRun) return { action: 'would-tell', causes: news.map((c) => c.key), text };
+    for (const c of news) st.told[c.key] = iso(now);
+    st.unsent.push(text);
+    delete st.tried_at;
+    recordIncident(state, { at: iso(now), kind: 'prompts', evidence: text.split('\n')[0] });
+  }
+  st.checked_at = iso(now - (now % (5 * MIN))); // to 5 minutes, so that a quiet beat writes nothing
+  save(); // before the message, which can take a minute
+  // One a beat, and never on the beat that read the log: the app's own check is due every 30 seconds.
+  if (!dryRun && !hold && !news.some((c) => c.windows) && st.unsent.length && !(now - Date.parse(st.tried_at || 0) < T.resend)) {
+    if ((await tell(st.unsent[0])).ok) { st.unsent.shift(); delete st.tried_at; } else st.tried_at = iso(now);
+    save();
+  }
+  if (hold) return { action: 'held', causes: news.map((c) => c.key), problems };
+  return { action: news.length ? 'told' : 'checked', causes: news.map((c) => c.key), problems };
+}
+
+// One message for everything new in this pass.
+export function report({ news, st, now, asked, logRead = true, compliance, d }) {
+  const L = [], fixes = [];
+  const signIns = news.filter((c) => c.events);
+  for (const c of signIns) {
+    const o = c.events[0].opener, what = [...new Set(c.events.map((e) => e.what).filter(Boolean))], tools = [...new Set(c.events.map((e) => e.tool))];
+    L.push(`${openerText(o)}${openerText(o).includes(', started by') ? ',' : ''} opened ${plural(c.events.length, 'sign-in')} in the browser between ${hhmm(Math.min(...c.events.map((e) => Date.parse(e.at))))} and ${hhmm(Math.max(...c.events.map((e) => Date.parse(e.at))))}${what.length ? `, to get access to ${what.join(', ')}` : ''} (with ${tools.join(' and ')}). Each one waited ${T.waiting / 1000} seconds or more to be finished, and leaves a tab behind when it is not.`);
+    fixes.push(o.job ? `Stop ${o.job} until a sign-in works: launchctl bootout gui/${d.uid}/${o.job}. To keep it off after a restart too, add it to launchd_disabled in Housesitter's config.json.`
+      : o.key === 'unknown' ? 'Find what runs that command; it had ended before Housesitter looked.'
+        : `Until a sign-in works, turn off the part of \`${o.by}\` that asks${what.length ? ` for ${what.join(', ')}` : ''}, most likely one of its MCP servers or plugins${o.app ? `, and start nothing new in ${o.app}` : ''}. Turn it back on afterwards.`);
+  }
+  if (signIns.length) {
+    if (compliance && !compliance.ok) L.push(`A likely reason they don't finish: this Mac's management said at ${hhmm(compliance.at)} on ${new Date(compliance.at).toDateString()} that it is not compliant${compliance.items.length ? `: ${compliance.items.join('; ')}` : ''}.`);
+    fixes.push(compliance && !compliance.ok ? 'Put right what management said (for a macOS update: housesitter restart-copilot --os-updates --now, which first gets the working sessions to a safe point), press Check Status in Company Portal, then finish one sign-in.' : 'Finish one sign-in, or read on its page why it cannot be finished.', 'Close the leftover sign-in tabs in the browser.');
+  }
+  const windows = [...new Map(news.flatMap((c) => c.windows || []).map((w) => [w.id, w])).values()];
+  if (windows.length) {
+    const standing = windows.filter((w) => w.up).length;
+    L.push(standing === windows.length ? `${plural(standing, 'prompt')} ${standing === 1 ? 'is' : 'are'} open:` : `${plural(windows.length, 'prompt')} came up; ${standing || 'none'} ${standing === 1 ? 'is' : 'are'} open now:`);
+    for (const owner of new Set(windows.map((w) => w.owner))) {
+      const n = windows.filter((w) => w.owner === owner).length, by = asked[owner];
+      const recent = owner === 'Single Sign-On' ? [...new Set(within(st.events, now, HOUR).map((e) => openerText(e.opener)))] : [];
+      L.push(`- ${PROMPTS[owner]} (${owner})${n > 1 ? ` x${n}` : ''}, first seen ${hhmm(Math.min(...windows.filter((w) => w.owner === owner).map((w) => Date.parse(w.at))))}: ${by ? (owner === 'Problem Reporter' ? `crashed in the last day: ${by.join(', ')}` : `asked for in the last hour by ${by.join('; ')}`) : `${owner in LOGGED ? (logRead ? "macOS's log of the last hour does not say who asked" : "macOS's log could not be read in time, so who asked is not known") : 'macOS does not record who asked'}${recent.length ? `; sign-ins in the last hour came from ${recent.join(' and ')}` : ''}`}`);
+      fixes.push(HANDLE[owner]);
+    }
+  }
+  return [`${d.host}: ${signIns.length ? 'sign-ins keep opening' : 'prompts are piling up'}${signIns.length && windows.length ? ' and prompts are piling up' : ''} on this Mac's screen.`, ...L, 'This is yours to fix. Ask a person only for what you cannot do yourself: a password, a fingerprint or an approval on a phone. Never type a password into a prompt. Housesitter has changed nothing, and tells you once: again only if this stops for a day and comes back.', ...fixes.map((f, i) => `${i + 1}. ${f}`), 'To see if it goes on (this only reads): housesitter restart-copilot --status'].join('\n');
+}
+
+export function readPrompts(state, now = Date.now()) {
+  const st = readJson(fileOf(state), null);
+  if (!st?.checked_at) return null;
+  const by = {};
+  for (const e of within(st.events, now, DAY)) { const k = openerText(e.opener); by[k] ||= { opener: k, day: 0, hour: 0 }; by[k].day += 1; if (now - Date.parse(e.at) <= HOUR) by[k].hour += 1; }
+  return { checked_at: st.checked_at, waiting: st.waiting || 0, sign_ins: Object.values(by), up: st.windows.filter((w) => w.up).map((w) => ({ owner: w.owner, what: PROMPTS[w.owner], since: w.at })), unsent: st.unsent.length, windows_failed: st.windows_failed || null };
+}
+
+export function renderPrompts(r) {
+  if (!r) return 'prompts: not checked yet (the heartbeat does it)';
+  const L = [`prompts: ${r.windows_failed ? `the windows could not be read since ${hhmm(Date.parse(r.windows_failed.since))} (${r.windows_failed.why})` : `${r.up.length || 'none'} on the screen`}${r.up.length ? ` (${r.up.map((w) => `${w.owner} since ${hhmm(Date.parse(w.since))}`).join(', ')})` : ''}; ${r.waiting || 'no'} sign-in${r.waiting === 1 ? '' : 's'} waiting${r.unsent ? '; the report has not reached the agent yet and is sent again every 5 minutes' : ''}`];
+  for (const s of r.sign_ins) L.push(`  sign-ins opened by ${s.opener}: ${s.hour} in the last hour, ${s.day} in the last day`);
+  return L.join('\n');
+}
