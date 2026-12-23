@@ -22,6 +22,7 @@ const PANE = 0.43;         // a pane's heading starts left of this, a dialog's r
 const FIELD = 0.012;       // how far a typed line's middle can be from its field's: half the way to the next field
 const BOX = 0.004;         // from the heading's left edge to the middle of a tick box
 const TICKED = 0.05;       // how much of the space before a line is blue when a ticked box is there (seen: 0.12, and 0)
+const SWITCHED_ON = 0.2;   // how much of a switch is blue when it is on (seen: 0.4)
 const VOICEOVER_KEY = 'cmd+f5';
 
 const plain = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}→]+/gu, '');
@@ -62,11 +63,11 @@ const voiceOver = (lines) => lines.some((l) => l.y > 0.8 && l.x < 0.25 && /voice
 
 const said = (step) => {
   const [verb, what] = Object.entries(step)[0];
-  return verb === 'type' ? `type the ${what.replace('_', ' ')}` : verb === 'secret' ? `have the KVM type the sealed ${what} password` : `${verb} ${what}${step.times ? ` ×${step.times}` : ''}`;
+  return verb === 'off' ? `turn off ${what}` : verb === 'type' ? `type the ${what.replace('_', ' ')}` : verb === 'secret' ? `have the KVM type the sealed ${what} password` : `${verb} ${what}${step.times ? ` ×${step.times}` : ''}`;
 };
 
 /**
- * look() -> { lines, frame, file, width, height }; hands is a driver (src/hands.mjs) in that picture's pixels;
+ * look() -> { lines, frame, file, width, height, blueAt([x, y]) }; hands is a driver (src/hands.mjs) in that picture's pixels;
  * typeSecret(name, prompt, frame) has the sitter type its sealed copy, and returns why not if it didn't; begin() runs once,
  * before anything is touched. Returns { ok, did, at, why, file, text }.
  */
@@ -135,6 +136,11 @@ export async function setUp({ look, hands, typeSecret, begin = async () => {}, v
         }
         if (step.press) break;
         target = spot(here, step, t === 3);
+        if (step.off) {
+          const on = await seen.blueAt(target);
+          if (on === null) return stop(`could not tell whether "${step.off}" is on`, heading);
+          if (on < SWITCHED_ON) target = false;
+        }
         if (target !== null) break;
         if (t === 3) return stop(`no "${fill(words(step))}" in sight on it (nothing here scrolls a list)`, heading);
       }

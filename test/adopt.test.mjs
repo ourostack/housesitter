@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_STANDING_OPS, loadKey, signMac } from '../src/peer-sign.mjs';
 import { spawnSync } from 'node:child_process';
-import { adopt, defaultRefs, fakeDeps, INSTALL_SITTER, newPassword, parseIfconfig } from '../src/adopt.mjs';
+import { adopt, defaultRefs, authorizeKey, fakeDeps, INSTALL_SITTER, kvmAddress, newPassword, parseIfconfig, realDeps, TAILSCALE_ON } from '../src/adopt.mjs';
 
 const run = async (opts = {}, extra = {}, flags = { notify: 'ntfy' }) => {
   const f = fakeDeps(opts);
@@ -387,15 +387,15 @@ test('a host verification failure or denied config read never falls back to pass
 
 test('an interrupted first adoption resumes with the local password and never replaces it on the next update', async () => {
   const name = 'test', refs = defaultRefs(name);
-  for (const apiClosed of [false, true]) for (const missing of ['keyboard', 'password']) {
+  for (const apiClosed of [false, true]) for (const missing of ['sitter', 'password']) {
     const f = fakeDeps({ apiClosed });
     const again = () => adopt({ name, refs, mac: structuredClone(f.s.saved), deps: f.deps, notify: 'https://example.invalid/push', say: () => {} });
-    f.world.st.keyboard = missing !== 'keyboard';
+    if (missing === 'sitter') f.deps.owner = () => { throw new Error('interrupted'); };
     if (missing !== 'password') f.deps.secrets.set(refs.mac, 'first');
     const first = await again();
-    assert.equal(first.find((r) => !r.ok).id, missing === 'keyboard' ? 'keyboard' : 'mac-password');
+    assert.equal(first.find((r) => !r.ok).id, missing === 'sitter' ? 'sitter' : 'mac-password');
     assert.equal(f.s.secretsOnKvm.mac, undefined);
-    f.world.st.keyboard = true;
+    f.deps.owner = () => null;
     f.deps.secrets.set(refs.mac, 'first');
     const retried = await again();
     assert.ok(retried.every((r) => r.ok), JSON.stringify(retried.filter((r) => !r.ok)));
@@ -616,4 +616,90 @@ test('an update keeps the sitter and settings it replaces, and running it again 
   fs.writeFileSync(path.join(dir, 'config.json'), '{"a":1}');
   install('two'); fs.writeFileSync(path.join(dir, 'config.json'), '{"a":2}'); install('two');
   assert.deepEqual([read('sitter.py'), read('sitter.py.previous'), read('config.json.previous')], ['two', 'one', '{"a":1}']);
+});
+
+test('with no Mac plugged in, the KVM is made ready and only the cables wait', async () => {
+  const f = fakeDeps({ apiClosed: false });
+  Object.assign(f.world.st, { keyboard: false, video: false });
+  const x = { name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] } }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' };
+  const results = await adopt(x);
+  assert.deepEqual(results.filter((r) => !r.ok).map((r) => [r.id, r.decision]), [['keyboard', true], ['video', true], ['next', true]]);
+  assert.equal(f.s.secretsOnKvm.mac, 'correct horse');
+  assert.match(results.at(-1).detail, /run housesitter adopt studio again/);
+  assert.doesNotMatch(results.at(-1).detail, /restart|--trial/, 'nothing to restart yet');
+  Object.assign(f.world.st, { keyboard: true, video: true });
+  const again = await adopt({ ...x, mac: { ...x.mac, ...f.s.saved } });
+  assert.ok(again.every((r) => r.ok), JSON.stringify(again.filter((r) => !r.ok)));
+  assert.match(again.at(-1).detail, /--trial/);
+});
+
+test('a picture with no keyboard is a cable to move: the picture is still checked', async () => {
+  const f = fakeDeps({ apiClosed: false });
+  f.world.st.keyboard = false;
+  const results = await adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] } }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' });
+  assert.deepEqual(results.filter((r) => !r.ok).map((r) => r.id), ['keyboard', 'next']);
+  assert.match(results.find((r) => r.id === 'start').detail, /eyes: frames decoded/);
+});
+
+test('adopt is run again over the tailnet once the KVM is away, and keeps its addresses as they are', async () => {
+  const lan = { label: 'LAN', url: 'https://192.168.1.50', fallback: true }, net = { label: 'tailnet', url: 'https://kvm-studio.example.ts.net' };
+  assert.equal(kvmAddress({ kvm: { endpoints: [net, lan] } }), '192.168.1.50');
+  assert.equal(kvmAddress({ kvm: { endpoints: [net, lan] }, location: 'away' }), 'kvm-studio.example.ts.net');
+  assert.equal(kvmAddress({ kvm: { endpoints: [lan] }, location: 'away' }), '192.168.1.50');
+  assert.equal(kvmAddress({ kvm: { endpoints: [] } }), null);
+  const f = fakeDeps({ apiClosed: false });
+  f.s.saved = { kvm: { endpoints: [net, lan] } };
+  await adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [net, lan] } }, address: 'kvm-studio.example.ts.net', refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' });
+  assert.deepEqual(f.s.saved.kvm.endpoints, [net, lan]);
+});
+
+test("a firmware without the ssh_key call gets our key over SSH with the admin password; any other refusal doesn't", async () => {
+  const add = async (status, ssh = 0) => {
+    const sent = [];
+    const deps = { ...realDeps('studio', { secrets: { get: () => 'pw' } }), sshPublicKey: () => 'ecdsa-sha2-nistp256 AAAAfake housesitter studio', request: async () => ({ status, body: Buffer.from('{}') }), sshPassword: async (_, cmd, input) => { sent.push([cmd, input]); return { status: ssh, stdout: '', stderr: 'Permission denied (password)' }; } };
+    return { r: await deps.addKey({ address: '192.168.1.50', refs: defaultRefs('studio'), deps }), sent };
+  };
+  const old = await add(404);
+  assert.deepEqual([old.r.ok, old.sent], [true, [[authorizeKey('ecdsa-sha2-nistp256 AAAAfake housesitter studio'), 'ecdsa-sha2-nistp256 AAAAfake housesitter studio\n']]]);
+  assert.match((await add(404, 255)).r.detail, /HTTP 404.*over SSH.*Permission denied.*PiKVM/);
+  const refused = await add(403);
+  assert.deepEqual([refused.r.ok, refused.sent.length], [false, 0]);
+});
+
+test('Tailscale that the firmware ships off is turned on before the KVM joins, and left alone when nothing is to join', async () => {
+  const go = async (key) => {
+    const f = fakeDeps({ apiClosed: false });
+    f.s.tailscaleOff = true;
+    if (key) f.deps.secrets.set('keychain:housesitter/tailnet-kvm', 'tskey-auth-x');
+    const results = await adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] } }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' });
+    return { r: results.find((s) => s.id === 'tailnet'), off: f.s.tailscaleOff };
+  };
+  const on = await go(true);
+  assert.deepEqual([on.r.ok, on.off], [true, false]);
+  assert.match(on.r.detail, /^kvm-studio/);
+  const none = await go(false);
+  assert.deepEqual([none.r.skipped, none.off], [true, true]);
+});
+
+test("turning Tailscale on keeps the file's other settings, and says when the KVM has no such switch", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tailscale-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'kvmd/user/tailscale.json');
+  const go = () => spawnSync('/bin/sh', ['-c', TAILSCALE_ON.replaceAll('/etc/', `${dir}/`)], { encoding: 'utf8' });
+  assert.equal(go().status, 44);
+  fs.mkdirSync(path.join(dir, 'init.d'));
+  fs.writeFileSync(path.join(dir, 'init.d/S99tailscale'), `#!/bin/sh\necho "$1" > '${dir}/started'\n`, { mode: 0o755 });
+  assert.equal(go().status, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { enable: true });
+  fs.writeFileSync(file, '{"enable": false, "port": 41641}', { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+  assert.equal(go().status, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { enable: true, port: 41641 });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(path.join(dir, 'started'), 'utf8'), 'start\n');
+  fs.rmSync(path.join(dir, 'started'));
+  fs.writeFileSync(file, 'not json');
+  assert.notEqual(go().status, 0);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'not json', 'a file it cannot read is left as it is');
+  assert.ok(!fs.existsSync(path.join(dir, 'started')));
 });

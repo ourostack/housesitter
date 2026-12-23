@@ -136,13 +136,18 @@ const VISION_JXA = `ObjC.import('Foundation'); ObjC.import('Vision'); ObjC.impor
 function run(argv) {
   const img = $.CGImageSourceCreateImageAtIndex($.CGImageSourceCreateWithURL($.NSURL.fileURLWithPath(argv[0]), $()), 0, $());
   const W = $.CGImageGetWidth(img), H = $.CGImageGetHeight(img), scale = Math.max(1, 3840 / W), out = [], rep = $.NSBitmapImageRep.alloc.initWithCGImage(img);
+  const isBlue = (x, y) => { const c = rep.colorAtXY(Math.max(0, Math.round(x)), Math.round(y)); return c.blueComponent > c.redComponent + 0.25; };
+  // How blue a switch is, given its middle: 0 when it is off.
+  if (argv[2]) {
+    const [x, y] = JSON.parse(argv[2]);
+    let n = 0;
+    for (let i = 0; i < 14; i++) for (let j = 0; j < 6; j++) if (isBlue((x + (i / 13 - 0.5) * 0.02) * W, (y + (j / 5 - 0.5) * 0.01) * H)) n++;
+    return Math.round(100 * n / 84) / 100;
+  }
   // How blue the space before a line is, which is what a ticked box there looks like: 0 to 1 of a grid of points.
   const blue = (x, y, h) => {
     let n = 0;
-    for (let i = 0; i < 14; i++) for (let j = 0; j < 6; j++) {
-      const c = rep.colorAtXY(Math.max(0, Math.round(x * W + (i / 5 - 1.6) * h * H)), Math.round((y + h * (j + 0.5) / 6) * H));
-      if (c.blueComponent > c.redComponent + 0.25) n++;
-    }
+    for (let i = 0; i < 14; i++) for (let j = 0; j < 6; j++) if (isBlue(x * W + (i / 5 - 1.6) * h * H, (y + h * (j + 0.5) / 6) * H)) n++;
     return Math.round(100 * n / 84) / 100;
   };
   for (const [rx, ry, rw, rh] of JSON.parse(argv[1])) {
@@ -181,6 +186,12 @@ export function visionText(file, { run = spawnSync, platform = process.platform,
   if (platform !== 'darwin') return null;
   const r = run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', VISION_JXA, file, JSON.stringify(parts)], { encoding: 'utf8', timeout: 180000, maxBuffer: 8 << 20 });
   try { return r.status === 0 ? mergeReadings(JSON.parse(r.stdout)) : null; } catch { return null; }
+}
+
+// How blue the switch around a point of the picture is ([x, y], in fractions of it): 0 when it is off; null when unreadable.
+export function blueAt(file, at, { run = spawnSync } = {}) {
+  const r = run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', VISION_JXA, file, '[]', JSON.stringify(at)], { encoding: 'utf8', timeout: 60000 });
+  return r.status === 0 && r.stdout.trim() ? Number(r.stdout) : null;
 }
 
 export function renderClear(v, { file, via } = {}) {
