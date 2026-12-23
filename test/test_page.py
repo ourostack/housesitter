@@ -122,6 +122,27 @@ class OtherKvms(PageCase):
         self.assertIsNone(page.check_in({"name": "Air", "kvms": list(kvms)}, "air", now, here=self.HERE))
         return {m["name"]: m for m in page.macs(now)}
 
+    def test_a_silent_kvm_rings_the_app_once_and_a_mac_that_slept_rings_nothing(self):
+        said, silent = {"kvm": "kvm-b.example.ts.net", "online": True, "mac": dict(self.MAC, name="Studio")}, {"kvm": "kvm-b.example.ts.net", "online": False}
+        rung, minute = [], [0]
+
+        class Now:
+            def __init__(self, target, args, daemon):
+                self.start = lambda: rung.append((minute[0],) + args)
+
+        def minutes(start, count, kvm):
+            for minute[0] in range(start, start + count):
+                self.hear(kvm, now=NOW + minute[0] * 60000)
+        with patch.object(page.threading, "Thread", Now):
+            minutes(0, 2, said)
+            minutes(2, 20, silent)
+            self.assertEqual(rung, [(8, "mac")], "after five minutes of no answer, once")
+            minutes(22, 1, said)
+            minutes(60, 4, silent)
+            self.assertEqual(len(rung), 1, "the Mac that asks was asleep; a few misses after it wakes are no silence")
+            minutes(64, 4, silent)
+            self.assertEqual(len(rung), 2)
+
     def test_a_kvm_that_joins_the_tailnet_is_on_the_page_then_its_mac_is(self):
         new = {"kvm": "kvm-studio.example.ts.net", "online": True, "mac": None}
         got = self.hear(new, {"kvm": self.HERE, "online": True, "mac": self.MAC})
@@ -196,6 +217,13 @@ class Served(ServerCase):
         self.assertEqual(set(asked) - set(kept) - {"/app.webmanifest", "/icon-180.png", "/favicon.svg"}, set())
         for path in ("/config.json", "/../page.py", "/page/../../config.json", "/%2e%2e/page.py"):
             self.assertEqual(self.ask("GET", path)[0], 404, path)
+
+    def test_a_silent_kvm_rings_only_the_app(self):
+        app = "https://%s/sealed" % page.APP
+        self.put("push.json", ["https://web.push.apple.com/abc", app])
+        sent = []
+        page.push("mac", lambda ask, timeout: sent.append(ask.full_url) or io.BytesIO())
+        self.assertEqual(sent, [app])
 
     def test_only_the_kvms_of_this_tailnet_may_read_from_another_address(self):
         self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": None, "read": 0, "listed": NOW, "online": True}})

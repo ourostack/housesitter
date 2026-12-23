@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.27"
+VERSION = "0.3.28"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3743,7 +3743,7 @@ def watch_check(a, st, now, via):
         st["watcher"] = {"by": by, "at": now}
     save_state(st, keys=("watcher",))
     status = load("status.json", {})
-    return {"ok": True, "result": {"status": status, "emails_today": emails_today(st.get("ledger"), now), "phones": [p for p in load("push.json", []) if str(p).startswith(APP_PUSH)], "now": now}}
+    return {"ok": True, "result": {"status": status, "emails_today": emails_today(st.get("ledger"), now), "now": now}}
 
 
 def type_secret(a, cfg, kvmd, st, now, via, log=lambda m: None):
