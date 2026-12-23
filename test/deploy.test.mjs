@@ -219,6 +219,23 @@ test('a Mac without a clone gets one, and a deploy that finds nothing to do leav
   assert.equal(lines(), 2);
 });
 
+test('deploy --install needs a live release, and its dry run writes no job', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-deploy-install-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const cli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'deploy', 'housesitter', ...args, '--dry-run', '--why', 'a test'], { encoding: 'utf8', env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: path.join(home, 'config.json') } });
+  const none = cli('--install');
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr, /there is none yet/);
+  const bin = path.join(currentLink('housesitter', home), 'bin', 'housesitter.mjs');
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.writeFileSync(bin, '');
+  const preview = cli('--install');
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /would write and load .*bot\.ouro\.housesitter\.deploy-housesitter\.plist/);
+  assert.match(cli('--uninstall').stdout, /would unload and remove/);
+  assert.ok(!fs.existsSync(path.join(home, 'Library', 'LaunchAgents')));
+});
+
 test('a deploy stopped part way through its jobs is finished by the next one', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
