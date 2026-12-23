@@ -10,12 +10,12 @@ const MIN = 60000;
 const notify = { kind: 'ntfy', url: 'https://ntfy.sh/topic', email: 'ada@example.com' };
 
 function world() {
-  const w = { up: true, frozen: false, statusAt: T0, sent: [], asked: [], emailsToday: 0, merged: new Set() };
+  const w = { rung: [], up: true, frozen: false, statusAt: T0, sent: [], asked: [], emailsToday: 0, merged: new Set() };
   w.ask = async (a) => {
     w.asked.push(a);
     if (!w.up) throw new Error('ssh: connect to host 192.168.1.50 port 22: Operation timed out');
     for (const e of a.sent) if (!w.merged.has(e.at)) { w.merged.add(e.at); if (e.emailed) w.emailsToday++; }
-    return { status: { at: w.statusAt, interval_sec: 60, state: 'healthy' }, emails_today: w.emailsToday }; };
+    return { status: { at: w.statusAt, interval_sec: 60, state: 'healthy' }, emails_today: w.emailsToday, phones: ['https://push.example/sealed'] }; };
   w.send = async (title, body, { email }) => { w.sent.push({ title, body, email }); return { result: `posted 200${email ? ', emailed' : ''}`, emailed: Boolean(email) }; };
   return w;
 }
@@ -26,7 +26,7 @@ async function run(w, minutes, opts = {}) {
     const now = (opts.start || T0) + i * MIN;
     if (opts.each) opts.each(w, i, now);
     if (w.up && !w.frozen) w.statusAt = now - 20000;
-    const out = await watchOnce({ name: 'mini', by: 'aris-mac-mini', notify, ask: w.ask, send: w.send, state, now, silentMin: opts.silentMin ?? 5, test: opts.test });
+    const out = await watchOnce({ name: 'mini', by: 'aris-mac-mini', notify, ask: w.ask, send: w.send, ring: async (phones) => w.rung.push(...phones), state, now, silentMin: opts.silentMin ?? 5, test: opts.test });
     state = out.state;
     if (out.said) said.push([i, out.said]);
   }
@@ -43,6 +43,7 @@ test('a quiet KVM gets one message after 5 minutes, and one when it is back; nev
   assert.match(w.sent[1].title, /^mini's KVM is back$/);
   assert.match(w.sent[1].body, /answers again, after about 17 min/);
   assert.equal(state.alerted_at, null);
+  assert.deepEqual(w.rung, ['https://push.example/sealed'], 'the app too, once, for the silence and not for the good news');
 });
 
 test('a sitter that answers SSH but has stopped looking is silent too (a stale status)', async () => {

@@ -1006,7 +1006,7 @@ def ingress_step(cfg, ing, now, log, apply=None, drift=None, tell=None, keep=Non
     every 5 minutes and put them back if they changed, and tell you once if the KVM goes 5 minutes unfiltered. Its state
     goes to ingress.json, and from there into status.json, so `housesitter status` shows it. Returns the new state."""
     apply, drift = apply or apply_ingress, drift or ingress_drift
-    tell = tell or (lambda subject, body: notify(cfg, subject, body))
+    tell = tell or (lambda subject, body, **how: notify(cfg, subject, body, **how))
     keep = keep or (lambda v: save("ingress.json", v))
     mode, ing = ingress_mode(cfg), dict(ing)
     if ing.get("ok"):
@@ -1025,7 +1025,7 @@ def ingress_step(cfg, ing, now, log, apply=None, drift=None, tell=None, keep=Non
         log("ingress: %s" % detail)
         if ing.get("alerted_at"):
             try:
-                tell("%s's KVM filters again" % cfg.get("name", "the Mac"), "housesitter on the KVM has its rules for who may reach SSH, HTTP and HTTPS back in place, read back: %s." % detail)
+                tell("%s's KVM filters again" % cfg.get("name", "the Mac"), "housesitter on the KVM has its rules for who may reach SSH, HTTP and HTTPS back in place, read back: %s." % detail, needs=False)
             except Exception as e:  # noqa: BLE001
                 log("ingress: couldn't say it's back: %s" % str(e)[:120])
         ing = {"ok": True, "mode": mode, "detail": detail, "at": now, "checked_at": now, "next": now / 1000 + INGRESS_RECHECK_SEC}
