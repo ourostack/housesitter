@@ -42,13 +42,13 @@ struct TalkView: View {
                 }
                 if talk.working, talk.asks.isEmpty {
                     // About ten seconds, most times, so it moves.
-                    OuroMessage(role: .assistant, imageURL: Self.face, streaming: true) {
+                    OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, streaming: true) {
                         Text(talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                     }
                 }
                 if alerts.allowed == false {
                     note("Notifications are off, so you’ll see answers only here.")
-                    OuroButton("Open Settings", variant: .outline) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.frame(maxWidth: .infinity)
+                    OuroButton("Open Settings", variant: .outline) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.frame(maxWidth: .infinity).padding(.top, 8)
                 }
             }
             .padding(.horizontal)
@@ -101,7 +101,7 @@ struct TalkView: View {
     @ViewBuilder private func message(_ said: Talk.Said, continued: Bool) -> some View {
         switch said.from {
         case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) }
-        case .agent: OuroMessage(role: .assistant, imageURL: Self.face, continued: continued) { Text(said.text) }
+        case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { Text(said.text) }
         case .app: note(said.text)
         }
     }
