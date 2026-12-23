@@ -115,7 +115,8 @@ housesitter restart-copilot --install-recovery [--mac <mac>] [--dry-run]   write
                                          caffeinate that keeps the Mac awake; --mac also installs that Mac's apple-account agent; --uninstall-recovery removes them;
                                          name jobs to install or remove only those: --install-recovery --calendar-jobs
 housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start what login should have started and did not, and tell this Mac's agent
-                                         what still is not right; then check for missed calendar runs and overdue interval jobs;
+                                         what still is not right; on a Mac without the heartbeat, look for piled-up sign-ins and prompts;
+                                         then check for missed calendar runs and overdue interval jobs;
                                          installed by --install-recovery at login and every 5 min. Output mtime is a proxy, not proof of a run.
 housesitter restart-copilot --cancel   call off the restart that is running (before the quit it touches nothing and tells the sessions it asked to carry on)
 housesitter restart-copilot --install-keeper [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.copilot-resume)
