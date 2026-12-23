@@ -35,7 +35,6 @@ for name, value in {
         {"at": ago(24), "kind": "notify", "state": "hung", "result": "posted 200"},
     ]},
     "config.json": {"name": "studio", "about": {"name": "Studio", "kind": "personal", "agent": "Ada's agent"}, **config},
-    "status.json": {"state": "hung", "at": now, "since": now - 25 * 60000, "obs": {"watts": 11.6}, "can": {"plug": True}},
 }.items():
     with open(os.path.join(page.HOME, name), "w") as f:
         json.dump(value, f)
@@ -45,12 +44,25 @@ page.JOURNAL = os.path.join(page.HOME, "action-journal.jsonl")
 with open(page.JOURNAL, "w") as f:
     for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
         f.write(json.dumps({"ts": ago(minutes) / 1000, "started_ts": ago(minutes) / 1000 - 2, "tool": "sitter_click", "ok": True, "note": why}) + "\n")
-page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
-page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
 page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
 frozen = {"name": "Garage mini", "kind": "personal", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
-page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
 
+
+def report():
+    """Each says how it is every half minute, as real ones do, so they don't all go quiet a few minutes in."""
+    while True:
+        now = frozen["at"] = int(time.time() * 1000)
+        page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6}, "can": {"plug": True}})
+        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
+        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+        page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
+        reported.set()
+        time.sleep(30)
+
+
+reported = threading.Event()
+threading.Thread(target=report, daemon=True).start()
+reported.wait()
 
 
 def listen(name, handler):
