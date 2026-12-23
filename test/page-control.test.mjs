@@ -69,6 +69,16 @@ async function open(t, options, config = {}) {
 const until = async (what) => { for (;;) { const got = await what(); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } };
 const EVIL = { origin: 'https://evil.example', 'x-forwarded-host': 'kvm.example.ts.net' };
 
+test('looking at a Mac sends it nothing', async (t) => {
+  const { hands, line } = await open(t);
+  const screen = line('/api/screen');
+  await once(screen, 'message');
+  screen.send(JSON.stringify({ event_type: 'key', event: { key: 'KeyA', state: true } })); // only the video hears it, and that has no keys
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(hands.length, 0, 'the keyboard and mouse were never opened');
+  screen.close();
+});
+
 test('the phone sees the live video, and its pointer and keys reach the KVM, which hears when it leaves', async (t) => {
   const { hands, line } = await open(t);
   const screen = line('/api/screen');

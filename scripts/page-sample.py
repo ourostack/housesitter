@@ -27,7 +27,13 @@ page.Handler.from_app = lambda self: self.headers.get("Origin", "").startswith("
 config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args else {}
 
 now = int(time.time() * 1000)
+ago = lambda minutes: now - minutes * 60000
 for name, value in {
+    "state.json": {"ledger": [
+        {"at": ago(3 * 1440), "kind": "type_secret", "by": "ssh:builder", "prompt": "Allow the screen recorder in Privacy & Security", "result": "typed mac and Return"},
+        {"at": ago(26 * 60), "kind": "unlock", "by": "boot-watch", "result": "typed the password"},
+        {"at": ago(24), "kind": "notify", "state": "hung", "result": "posted 200"},
+    ]},
     "config.json": {"name": "studio", "about": {"name": "Studio", "kind": "personal", "agent": "Ada's agent"}, **config},
     "status.json": {"state": "hung", "at": now, "since": now - 25 * 60000, "obs": {"watts": 11.6}, "can": {"plug": True}},
 }.items():
@@ -35,6 +41,10 @@ for name, value in {
         json.dump(value, f)
 if config:
     os.environ["HOUSESITTER_HOME"] = page.HOME
+page.JOURNAL = os.path.join(page.HOME, "action-journal.jsonl")
+with open(page.JOURNAL, "w") as f:
+    for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
+        f.write(json.dumps({"ts": ago(minutes) / 1000, "started_ts": ago(minutes) / 1000 - 2, "tool": "sitter_click", "ok": True, "note": why}) + "\n")
 page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
 page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
 page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
