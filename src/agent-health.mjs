@@ -16,7 +16,8 @@ const fileOf = (dir) => path.join(dir, 'agents.json');
 export function parseAgent(text) {
   const s = String(text || '');
   const num = (k) => { const m = s.match(new RegExp(`^\\t${k} = (-?\\d+)`, 'm')); return m ? Number(m[1]) : null; };
-  return { loaded: /^\tstate = /m.test(s), running: /^\tstate = running/m.test(s), pid: num('pid'), runs: num('runs') ?? 0, exit: num('last exit code') };
+  return { loaded: /^\tstate = /m.test(s), running: /^\tstate = running/m.test(s), pid: num('pid'), runs: num('runs') ?? 0, exit: num('last exit code'),
+    held_start: s.match(/^\s*pended nondemand spawn = (.+)$/m)?.[1] ?? null }; // launchd owes it a start and is holding it until the login finishes
 }
 
 // One agent's answer: { label, state: ok | off | failing, why, runs }. Off is switched off in the config or with launchctl:

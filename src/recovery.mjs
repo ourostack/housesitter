@@ -71,7 +71,12 @@ export function startTurn({ agent, text, state, notice = NOTICE, home = os.homed
 
 export const ON_V2 = (r) => r.code !== 0 && /runs on ouro-v2/.test(r.stderr);
 
-export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || 'ouroboros', notice } = {}) {
+// The agent this Mac's messages go to. A config that cannot be read must not stop the job that has something to say.
+function configuredAgent() {
+  try { return loadConfig().agent; } catch { return null; }
+}
+
+export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice } = {}) {
   return async (text) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
@@ -87,7 +92,7 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
 
 const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
-export function agentPlist({ label, program, env = {}, log, every = null, keepAlive = false, interactive = false }) {
+export function agentPlist({ label, program, env = {}, log, every = null, minutes = null, keepAlive = false, interactive = false }) {
   const envs = Object.entries(env).map(([k, v]) => `    <key>${esc(k)}</key><string>${esc(v)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -99,7 +104,7 @@ export function agentPlist({ label, program, env = {}, log, every = null, keepAl
 ${program.map((a) => `    <string>${esc(a)}</string>`).join('\n')}
   </array>
   <key>RunAtLoad</key><true/>
-${every ? `  <key>StartInterval</key><integer>${every}</integer>\n` : ''}${keepAlive ? '  <key>KeepAlive</key><true/>\n  <key>ThrottleInterval</key><integer>10</integer>\n' : ''}${interactive ? '  <key>ProcessType</key><string>Interactive</string>\n' : ''}  <key>LimitLoadToSessionType</key><string>Aqua</string>
+${every ? `  <key>StartInterval</key><integer>${every}</integer>\n` : ''}${minutes ? `  <key>StartCalendarInterval</key>\n  <array>\n${minutes.map((m) => `    <dict><key>Minute</key><integer>${m}</integer></dict>`).join('\n')}\n  </array>\n` : ''}${keepAlive ? '  <key>KeepAlive</key><true/>\n  <key>ThrottleInterval</key><integer>10</integer>\n' : ''}${interactive ? '  <key>ProcessType</key><string>Interactive</string>\n' : ''}  <key>LimitLoadToSessionType</key><string>Aqua</string>
   <key>EnvironmentVariables</key>
   <dict>
 ${envs}
@@ -121,12 +126,12 @@ export async function jobOff(label, { launchctl, uid, held = loadConfig().launch
 
 // Write (and, unless dry, load) one agent. Loading replaces a running copy of the same label. Every installer comes through here,
 // so none loads a job that is off on purpose. `before` runs once the agent is written and before it loads.
-export async function installAgent({ label, program, env, every, keepAlive, interactive, logName, before = async () => {}, home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), held }) {
+export async function installAgent({ label, program, env, every, minutes, keepAlive, interactive, logName, before = async () => {}, home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), held }) {
   const off = await jobOff(label, { launchctl, uid, held });
   if (off) return { ok: true, held: true, label, plist: agentPath(label, home), skipped: `${label} is off on purpose (${off === 'config' ? 'launchd_disabled' : 'launchctl disable'})` };
   const file = agentPath(label, home);
   const log = path.join(home, 'Library', 'Logs', logName);
-  const text = agentPlist({ label, program, env, log, every, keepAlive, interactive });
+  const text = agentPlist({ label, program, env, log, every, minutes, keepAlive, interactive });
   if (dry) return { ok: true, dry_run: true, label, plist: file, log, text };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.mkdirSync(path.dirname(log), { recursive: true });
@@ -151,7 +156,8 @@ export const AGENTS = {
   disk: { label: 'bot.ouro.housesitter.disk-prune', args: ['restart-copilot', '--disk-prune', '--quiet'], every: 600, logName: 'housesitter-disk-prune.launchd.log' },
   fleet: { label: 'bot.ouro.housesitter.fleet-run', args: ['fleet', 'run', '--serve', '--quiet'], every: 60, logName: 'housesitter-fleet-run.launchd.log' },
   hold: { label: 'bot.ouro.housesitter.hold', args: ['hold', '--quiet'], every: 3600, logName: 'housesitter-hold.launchd.log' },
-  calendar: { label: 'bot.ouro.housesitter.calendar-jobs', args: ['restart-copilot', '--calendar-jobs', '--quiet'], every: 900, logName: 'housesitter-calendar-jobs.launchd.log' },
+  // By the clock, not every so often: launchd holds interval jobs until a login finishes, and this one checks for that (after-boot.mjs).
+  calendar: { label: 'bot.ouro.housesitter.calendar-jobs', args: ['restart-copilot', '--calendar-jobs', '--quiet'], minutes: [2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57], logName: 'housesitter-calendar-jobs.launchd.log' },
 };
 
 // Jobs an older version installed and this one retired (the health watch is Shepherd's; load-shed is gone): unloaded and removed, so no

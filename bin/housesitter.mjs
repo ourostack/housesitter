@@ -32,6 +32,7 @@ import * as Reins from '../src/reins-restart.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
+import * as AfterBoot from '../src/after-boot.mjs';
 import * as CalendarJobs from '../src/calendar-jobs.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
@@ -275,7 +276,7 @@ async function steerCmd() {
   const bin = Deploy.liveBin(fileURLToPath(import.meta.url));
   if (!!opt.install || !!opt.uninstall) {
     const a = Rec.AGENTS.steer;
-    const r = opt.uninstall ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [Watch.stableNode(process.execPath), bin, ...a.args], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, every: a.every, logName: a.logName, dry: !!opt['dry-run'] });
+    const r = opt.uninstall ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [Watch.stableNode(process.execPath), bin, ...a.args], env: { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() }, every: a.every, minutes: a.minutes, logName: a.logName, dry: !!opt['dry-run'] });
     if (json) { if (!(!r.ok && !r.dry_run && !opt.uninstall)) emit(r); } else say(opt.uninstall ? `removed ${r.plist}` : r.dry_run ? `would write ${r.plist} and load it` : r.ok ? `installed ${r.plist} and loaded it (${a.label})` : `✗ launchctl would not load it: ${r.error}`);
     if (!r.ok && !r.dry_run && !opt.uninstall) throw new Refusal('action-failed', `launchctl would not load it: ${r.error}`);
     return 0;
@@ -334,7 +335,7 @@ async function restartCopilot() {
     const live = await Copilot.appLiveness(gd, app);
     const agents = await Agents.checkAgents();
     const up = { ...live, keep_open: loadConfig().keep_app_open === true };
-    if (json) emit({ ...s, live: up, agents, macos_update: OsUp.readOs(stateDir), recovery: rec }); else say(`${Copilot.renderLive(up)}\n${Agents.renderAgents(agents)}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}`);
+    if (json) emit({ ...s, live: up, agents, login_jobs: AfterBoot.readAfterBoot(stateDir), macos_update: OsUp.readOs(stateDir), recovery: rec }); else say(`${Copilot.renderLive(up)}\n${Agents.renderAgents(agents)}\n${AfterBoot.renderAfterBoot(AfterBoot.readAfterBoot(stateDir))}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
   if (opt.cancel) {
@@ -349,7 +350,7 @@ async function restartCopilot() {
     const env = { PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin', HOME: os.homedir() };
     const node = Watch.stableNode(process.execPath), bin = Deploy.liveBin(fileURLToPath(import.meta.url));
     const rs = [];
-    for (const a of Object.values(Rec.AGENTS)) rs.push(opt['uninstall-recovery'] ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [node, bin, ...a.args], env, every: a.every, logName: a.logName, dry: !!opt['dry-run'] }));
+    for (const a of Object.values(Rec.AGENTS)) rs.push(opt['uninstall-recovery'] ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [node, bin, ...a.args], env, every: a.every, minutes: a.minutes, logName: a.logName, dry: !!opt['dry-run'] }));
     const retired = await Rec.retireAgents({ dry: !!opt['dry-run'] });
     // The Apple Account prompt after a coordinated reboot is filled by its own agent; it is part of the same setup.
     if (!opt['uninstall-recovery'] && opt.mac) { const r = await Apple.installAgent({ node, bin, mac: opt.mac, env, dry: !!opt['dry-run'] }); rs.push({ ...r, ok: r.ok, label: Apple.LABEL }); }
@@ -361,6 +362,11 @@ async function restartCopilot() {
     return rs.every((r) => r.ok) ? 0 : 1;
   }
   if (opt['calendar-jobs']) {
+    // First, so that what the login left unstarted is started before anything is judged late. Its failure must not cost the schedule check.
+    let login;
+    try { login = await AfterBoot.pass({ state: stateDir, dryRun: opts.dry_run, deps: AfterBoot.realDeps({ loginStartedAt: Beat.loginStartedAt }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } }); }
+    catch (e) { login = { action: 'error', why: e.message }; console.error(`housesitter: could not check the login jobs: ${e.message}`); }
+    if (!opts.dry_run) await agentsPass();
     const decisions = await CalendarJobs.checkCalendarJobs({ stateDir: path.join(stateDir, 'calendar-jobs'), dryRun: opts.dry_run });
     const tell = Rec.realTell({ state: stateDir });
     for (const d of decisions) {
@@ -370,8 +376,8 @@ async function restartCopilot() {
       Rec.recordIncident(stateDir, { at: d.at, kind: 'missed-job', evidence: text });
       await tell(text);
     }
-    if (json) emit({ decisions }); else if (!opt.quiet || opts.dry_run) for (const d of decisions) say(`${d.label || d.file || 'calendar jobs'}: ${d.reason}`);
-    return decisions.some((d) => ['error', 'invalid', 'scan-error', 'kick-failed'].includes(d.action)) ? 1 : 0;
+    if (json) emit({ login, decisions }); else if (!opt.quiet || opts.dry_run) for (const d of decisions) say(`${d.label || d.file || 'calendar jobs'}: ${d.reason}`);
+    return login.action === 'error' || decisions.some((d) => ['error', 'invalid', 'scan-error', 'kick-failed'].includes(d.action)) ? 1 : 0;
   }
   if (opt['disk-prune']) {
     // This host's own floor and rescue rule live in its config (`disk_prune`); --floor-gib wins, and a host without either keeps the defaults.

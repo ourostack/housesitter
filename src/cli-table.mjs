@@ -30,7 +30,7 @@ const VALUE_FLAGS = {
 const SWITCH_FLAGS = {
   again: 'allow another test', 'all-frames': 'record desktop frames too', 'allow-downgrade': 'allow an older release',
   'api-open': 'use an open API in the rehearsal', attended: 'confirm someone is watching', 'attended-test': 'run the attended unlock test',
-  base64: 'include image data in the result', 'calendar-jobs': 'check calendar jobs', cancel: 'cancel the running restart',
+  base64: 'include image data in the result', 'calendar-jobs': 'start and check the jobs login and the calendar should have started', cancel: 'cancel the running restart',
   detach: 'run as a background job', serve: 'serve allowlisted requests', 'disk-prune': 'run the disk maintenance pass',
   double: 'double-click', end: 'end the drill', 'expect-reboot': 'mark an expected reboot', fake: 'use a pretend KVM',
   fast: 'show the replay without delays', filevault: 'teach a FileVault prompt', grid: 'teach the account selection grid',
