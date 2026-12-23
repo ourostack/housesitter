@@ -32,7 +32,7 @@ import XCTest
         picture("first run")
         field.tap()
         field.typeText("nowhere")
-        app.buttons["Add"].firstMatch.tap()
+        app.buttons["Connect"].firstMatch.tap()
         _ = see("No answer from it", 30)
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10) + sample + "\n")
@@ -45,7 +45,7 @@ import XCTest
     func testAFrozenMacAsksBeforeItRestarts() {
         launch()
         see("Garage mini").tap()
-        let restart = app.buttons["Restart"].firstMatch
+        let restart = app.buttons["Restart Garage mini"].firstMatch
         XCTAssertTrue(restart.waitForExistence(timeout: 20))
         picture("mac")
         restart.tap()
@@ -54,16 +54,19 @@ import XCTest
         app.buttons["Cancel"].firstMatch.tap()
     }
 
-    func testTakesAMacOver() {
+    func testLooksFirstAndControlsWhenAsked() {
         launch()
         see("Studio").tap()
-        let take = app.buttons["Take over"].firstMatch
-        XCTAssertTrue(take.waitForExistence(timeout: 20))
-        take.tap()
-        let pad = see("Trackpad")
-        _ = see("Studio, live")
+        let control = app.buttons["Control Studio"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.descendants(matching: .any)["Trackpad"].exists, "looking sends it nothing")
         sleep(3)
-        picture("take over")
+        picture("looking")
+        control.tap()
+        let pad = see("Trackpad")
+        _ = see("The screen of Studio, live")
+        sleep(3)
+        picture("controlling")
         pad.tap()
         app.buttons["Command"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Command"].firstMatch.isSelected)
@@ -77,18 +80,22 @@ import XCTest
         sleep(2)
         picture("sideways")
         XCUIDevice.shared.orientation = .portrait
-        app.buttons["Done"].firstMatch.tap()
-        _ = see("Used for")
+        app.buttons["Stop controlling"].firstMatch.tap()
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
     }
 
     func testHousesitterAnswers() {
         launch()
-        see("Housesitter").tap()
+        see("Ask Housesitter").tap()
         let words = app.textViews["Message Housesitter"].exists ? app.textViews["Message Housesitter"] : app.textFields["Message Housesitter"]
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
         words.typeText("How is Studio?")
         app.buttons["Send"].firstMatch.tap()
+        // No, so a simulator never signs up for real notifications.
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        XCTAssertTrue(no.waitForExistence(timeout: 20), "it asks whether it may tell you, once there is something to tell")
+        no.tap()
         _ = see("How is Studio?")
         picture("sent")
         _ = see("Studio froze at 9:16")
