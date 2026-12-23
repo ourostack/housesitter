@@ -9,7 +9,7 @@ struct TalkView: View {
 
     init(sitter: Fleet.Sitter) {
         // The address came from a KVM that answered.
-        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, mac: sitter.mac))
+        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!))
     }
 
     var body: some View {

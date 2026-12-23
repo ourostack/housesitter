@@ -45,6 +45,25 @@ import Testing
         #expect(Fleet.merge([studio], [:]) == nil)
     }
 
+    /// Tailscale waking up is not a fault.
+    @Test func aFirstOpenIsConnectingAndNotAFault() async throws {
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        store.set(["http://127.0.0.1:9"], forKey: "kvms")
+        store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
+        let fleet = Fleet(store: store)
+        await fleet.refresh()
+        #expect(fleet.reachedAny == nil)
+        #expect(fleet.macs.map(\.lost) == [false])
+        #expect(fleet.macs.map(\.word) == ["Up"], "what was last seen stays")
+    }
+
+    @Test func readsWhatWasDoneAndByWhom() throws {
+        let work = try JSONDecoder().decode(Work.self, from: Data(#"{"looked":1000,"every":60,"now":null,"past":[{"at":1000,"text":"Unlocked it","why":null,"by":"watchdog","ok":true},{"at":0,"text":"Used its screen","why":"Closing windows","by":"builder","ok":false}]}"#.utf8))
+        #expect(work.past.map(\.by) == [.watchdog, .other("builder")])
+        #expect(work.lookedAt == Date(timeIntervalSince1970: 1))
+        #expect(Self.macs(#"[{"name":"A","word":"Up","tone":"good","work":{"now":{"text":"Restarting it","why":"You asked for it.","since":1,"by":"you"},"last":null}}]"#)[0].work?.now?.by == .you)
+    }
+
     /// A tone a later KVM adds must not empty the list.
     @Test func readsWhatALaterKVMSays() {
         #expect(Self.macs(#"[{"name":"A","word":"New","tone":"sparkling","extra":{"a":1}}]"#)[0].tone == .quiet)

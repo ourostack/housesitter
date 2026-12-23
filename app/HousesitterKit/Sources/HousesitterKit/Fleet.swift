@@ -6,8 +6,11 @@ import Observation
     public private(set) var macs: [Mac]
     /// The KVMs someone added here. The rest come from what these say.
     public private(set) var added: [KVM]
-    /// Nil until the first round ends.
+    /// Nil while connecting: Tailscale takes a moment to wake, so it is false only once none has answered for ``patience``.
     public private(set) var reachedAny: Bool?
+    /// Since when each KVM has been asked without an answer.
+    private var silent: [URL: Date] = [:]
+    static let patience: TimeInterval = 15
     /// What kept the last thing you started from reaching a KVM, until the next try.
     public private(set) var failed: [Mac.ID: String] = [:]
     /// Where the one Housesitter you talk to is: on the KVM you added first, if it has one, or else the first there is. It stays
@@ -36,6 +39,18 @@ import Observation
         await refresh()
     }
 
+    /// Asks again and again while someone looks: often until every one has answered, then now and then. Coming back to the
+    /// app starts it over, so what went quiet while the phone slept gets a moment before anything is called unreachable.
+    public func follow() async {
+        silent = [:]
+        settle([], [:])
+        while !Task.isCancelled {
+            await refresh()
+            let waiting = reachedAny == nil || macs.contains { !$0.reached && !$0.lost && $0.kvm != nil }
+            try? await Task.sleep(for: .seconds(waiting ? 1 : macs.contains { $0.doing != nil || $0.work?.now != nil } ? 4 : 10))
+        }
+    }
+
     public func refresh() async {
         let round = asking ?? Task { await round() }
         asking = round
@@ -54,20 +69,43 @@ import Observation
             if next.isEmpty { break }
             asked += next
             await withTaskGroup(of: (KVM, [Mac]?).self) { group in
-                for kvm in next { group.addTask { (kvm, try? await kvm.ask("/api/macs", as: Answer.self).macs) } }
-                for await (kvm, said) in group { answers[kvm] = said }
+                for kvm in next {
+                    silent[kvm.url] = silent[kvm.url] ?? .now
+                    group.addTask { (kvm, try? await kvm.ask("/api/macs", timeout: 5, as: Answer.self).macs) }
+                }
+                for await (kvm, said) in group {
+                    answers[kvm] = said
+                    if said != nil { silent[kvm.url] = nil; settle(asked, answers) } // one that is slow holds up no other
+                }
             }
         }
-        reachedAny = !answers.isEmpty
-        guard let merged = Self.merge(asked, answers) else {
-            for i in macs.indices { macs[i].reached = false }
-            return
-        }
-        // Those that need a person come first; the rest keep their order.
-        macs = merged.filter(\.needsYou) + merged.filter { !$0.needsYou }
-        sitter = Self.sitter(added, merged, was: sitter)
+        settle(asked, answers)
+        guard !answers.isEmpty else { return }
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
         store.set(try? JSONEncoder().encode(macs), forKey: "macs")
+    }
+
+    private func settle(_ asked: [KVM], _ answers: [KVM: [Mac]]) {
+        let old = silent.filter { -$0.value.timeIntervalSinceNow >= Self.patience }
+        guard let merged = Self.merge(asked, answers) else {
+            for i in macs.indices {
+                macs[i].reached = false
+                macs[i].lost = macs[i].kvm.map { old[$0] != nil } ?? false
+            }
+            reachedAny = !old.isEmpty && old.count == silent.count ? false : nil
+            return
+        }
+        reachedAny = true
+        // One that hasn't answered this time keeps what it said of itself; only `lost` says it has been too long.
+        let list = merged.map { mac in
+            guard !mac.reached, let kvm = mac.kvm else { return mac }
+            var mac = old[kvm] == nil ? macs.first { $0.kvm == kvm } ?? mac : mac
+            (mac.reached, mac.lost) = (false, old[kvm] != nil)
+            return mac
+        }
+        // Those that need a person come first; the rest keep their order.
+        macs = list.filter(\.needsYou) + list.filter { !$0.needsYou }
+        sitter = Self.sitter(added, list, was: sitter)
     }
 
     static func sitter(_ added: [KVM], _ macs: [Mac], was: Sitter?) -> Sitter? {
@@ -96,7 +134,7 @@ import Observation
         guard let action = mac.action, let kvm = mac.address else { return }
         failed[mac.id] = nil
         do { _ = try await kvm.ask("/api/do", ["op": action.op], as: Nothing.self) } catch {
-            failed[mac.id] = (error as? KVMError)?.said ?? "\(mac.name)'s KVM didn't answer. Look again in a moment, before you try once more."
+            failed[mac.id] = (error as? KVMError)?.said ?? "\(mac.name) didn't answer. Look again in a moment, before you try once more."
         }
         await refresh()
     }

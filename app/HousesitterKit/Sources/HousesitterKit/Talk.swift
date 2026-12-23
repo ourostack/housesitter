@@ -44,13 +44,12 @@ import Observation
     public private(set) var read = false
     public var draft: String { didSet { store.set(draft, forKey: "draft \(kvm.url)") } }
     private let kvm: KVM
-    private let mac: String
     private let store: UserDefaults
     private var posting = false
+    private var silent: Date?
 
-    public init(kvm: KVM, mac: String, store: UserDefaults = .standard) {
+    public init(kvm: KVM, store: UserDefaults = .standard) {
         self.kvm = kvm
-        self.mac = mac
         self.store = store
         draft = store.string(forKey: "draft \(kvm.url)") ?? ""
         outgoing = store.data(forKey: "outgoing \(kvm.url)").flatMap { try? JSONDecoder().decode(Outgoing.self, from: $0) }
@@ -105,12 +104,12 @@ import Observation
         } catch { trouble = "Not sent. \((error as? KVMError)?.said ?? unreachable)" }
     }
 
-    private var unreachable: String { "Can't reach \(mac)'s KVM. Check that Tailscale is on." }
+    private var unreachable: String { "Can't reach Housesitter right now. Check that Tailscale is on." }
 
     public func refresh() async {
         do {
             let got = try await kvm.ask("/api/talk", as: Record.self)
-            (said, working, asks, trouble, read) = (got.said, got.working, got.asks, nil, true)
+            (said, working, asks, trouble, read, silent) = (got.said, got.working, got.asks, nil, true, nil)
             guard let it = outgoing, it.state != .failed, !posting else { return }
             if got.said.contains(where: { $0.id == it.id }) { outgoing = nil; return }
             struct Settled: Decodable, Sendable { var sent: Bool }
@@ -118,14 +117,18 @@ import Observation
             let sent = try await kvm.ask("/api/talk", ["cancel": it.id], as: Settled.self).sent
             guard outgoing?.id == it.id else { return }
             if sent { outgoing?.state = .sending } else { fail(nil) }
-        } catch { trouble = (error as? KVMError)?.said ?? unreachable }
+        } catch {
+            silent = silent ?? .now
+            if -(silent?.timeIntervalSinceNow ?? 0) >= Fleet.patience { trouble = (error as? KVMError)?.said ?? unreachable }
+        }
     }
 
     /// Reads it again and again while someone looks.
     public func follow() async {
+        silent = nil
         while !Task.isCancelled {
             await refresh()
-            let soon = working || outgoing.map { $0.state != .failed } ?? false
+            let soon = working || silent != nil && trouble == nil || outgoing.map { $0.state != .failed } ?? false
             try? await Task.sleep(for: .seconds(soon ? 1.5 : 8))
         }
     }

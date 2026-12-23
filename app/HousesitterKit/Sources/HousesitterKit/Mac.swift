@@ -15,6 +15,12 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
         public var at: Double
     }
 
+    /// What Housesitter is doing on this Mac, and the last thing it did. See ``Work``.
+    public struct Glance: Decodable, Equatable, Sendable {
+        public var now: Work.Now?
+        public var last: Work.Deed?
+    }
+
     public var name: String
     public var kind: String?
     public var agent: String?
@@ -27,21 +33,24 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     public var page: URL?
     public var here: Bool
     public var action: Action?
-    /// Whether the person looking may take this Mac over. Its own KVM says so, and only to its owner.
+    /// Whether the person looking may control this Mac. Its own KVM says so, and only to its owner.
     public var mayControl: Bool
     public var housesitter: String?
     public var doing: String?
     public var did: Did?
+    public var work: Glance?
     /// The KVM to ask about this Mac, and whether it answered just now. Filled in by ``Fleet``.
     public var kvm: URL?
     public var reached = true
+    /// It hasn't answered for long enough to say so. Until then, not answering is only connecting.
+    public var lost = false
 
     public var id: String { kvm?.absoluteString ?? name }
 
     public var needsYou: Bool { tone == .bad || tone == .warn }
     public var address: KVM? { kvm.flatMap { KVM($0.absoluteString) } }
 
-    enum CodingKeys: String, CodingKey { case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, kvm }
+    enum CodingKeys: String, CodingKey { case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, work, kvm }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -61,6 +70,7 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
         housesitter = try c.decodeIfPresent(String.self, forKey: .housesitter)
         doing = try c.decodeIfPresent(String.self, forKey: .doing)
         did = try c.decodeIfPresent(Did.self, forKey: .did)
+        work = try? c.decodeIfPresent(Glance.self, forKey: .work)
         kvm = try c.decodeIfPresent(URL.self, forKey: .kvm)
     }
 

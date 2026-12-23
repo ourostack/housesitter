@@ -48,8 +48,9 @@ public struct KVM: Sendable, Hashable {
         return URLSession(configuration: config)
     }()
 
-    public func ask<Answer: Decodable>(_ path: String, _ body: [String: any Sendable]? = nil, as: Answer.Type = Answer.self) async throws -> Answer {
+    public func ask<Answer: Decodable>(_ path: String, _ body: [String: any Sendable]? = nil, timeout: TimeInterval = 12, as: Answer.Type = Answer.self) async throws -> Answer {
         var request = request(path)
+        request.timeoutInterval = timeout
         if let body {
             request.httpMethod = "POST"
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
