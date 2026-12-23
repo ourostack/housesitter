@@ -107,12 +107,13 @@ housesitter restart-copilot --os-updates [--now] [--window 2-5] [--dry-run]   on
                                          asks the Mac's agent at once, and again each day, to install the update and fix each failing item; it never waits
                                          for the enforced deadline. --now, which the agent runs: gets every working session to a safe point, arms the Apple
                                          Account prompt fill (apple-account --expect-reboot), tells the agent to restart the Mac and waits 20 min, then launchd
-                                         and the resume watcher bring everything back; if the Mac did not restart it stands down. If macOS is about to act by
+                                         and the resume watcher bring everything back (where the app reopens its own sessions, the agent is told which did nothing); if the Mac did not restart it stands down. If macOS is about to act by
                                          itself (the deadline less 90 min, the quiet hours once it is queued for tonight or past the deadline, or the install
                                          starting) the same safe point runs by itself
     [--listing <file>]                   with --os-updates: read a saved softwareupdate -l (rehearse with --dry-run)
 housesitter restart-copilot --install-recovery [--mac <mac>] [--dry-run]   write and load the launchd agents for the above (the heartbeat every 30 s, the OS-update check every 5 min, and the rest) and a
-                                         caffeinate that keeps the Mac awake; --mac also installs that Mac's apple-account agent; --uninstall-recovery removes them
+                                         caffeinate that keeps the Mac awake; --mac also installs that Mac's apple-account agent; --uninstall-recovery removes them;
+                                         name jobs to install or remove only those: --install-recovery --calendar-jobs
 housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start what login should have started and did not, and tell this Mac's agent
                                          what still is not right; then check for missed calendar runs and overdue interval jobs;
                                          installed by --install-recovery at login and every 5 min. Output mtime is a proxy, not proof of a run.

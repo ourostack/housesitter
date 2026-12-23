@@ -281,7 +281,7 @@ class Io(unittest.TestCase):
         finally:
             W.notify = orig
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][0], "studio is stuck at FileVault")
+        self.assertEqual(sent[0][0], "studio is waiting to be unlocked")
         self.assertNotIn("hid", " ".join(kvmd.calls))
 
     def test_unlocks_with_its_own_password_only_at_the_prompt(self):
@@ -1766,10 +1766,12 @@ class EyesWithoutOcr(unittest.TestCase):
     def lock(self):
         return bytes([90]) * (self.w * self.h), self.w, self.h
 
-    def test_after_a_boot_the_steady_prompt_is_filevault_and_the_rules_dont_type(self):
-        o = W.eyes_without_ocr({"name": "studio"}, {}, self.lock(), {"pending": int(time.time() * 1000)})
-        self.assertEqual(o["screen"], "filevault")
-        self.assertEqual(W.raw_state(dict(o, answers=False, video=True)), "filevault")
+    def test_after_a_boot_the_screen_is_named_as_it_is_and_the_rules_wait(self):
+        for frame, shows in ((self.lock(), "unknown"), ((bytes([16]) * (320 * 180), 320, 180), "blank")):
+            o = W.eyes_without_ocr({"name": "studio"}, {}, frame, {"pending": int(time.time() * 1000)})
+            self.assertEqual((o["screen"], o["booting"]), (shows, True))
+            self.assertEqual(W.raw_state(dict(o, answers=False, video=True)), "filevault", "waiting, never frozen")
+            self.assertNotIn("FileVault", W.plain_signs(o))
 
     def test_stuck_at_the_prompt_says_why_in_the_message_signs(self):
         o = W.eyes_without_ocr({"name": "studio"}, {}, self.lock(), {"pending": int(time.time() * 1000), "stuck": "the password didn't take, 2 tries this boot. Fix: housesitter secret <mac> mac-password"})
@@ -2781,10 +2783,10 @@ class AlertTest(unittest.TestCase):
         self.assertEqual(len(self.reqs), 1)
         title = self.reqs[0].get_header("Title")
         title = title.decode() if isinstance(title, bytes) else title
-        self.assertEqual(title, "TEST: mini is stuck at FileVault")
+        self.assertEqual(title, "TEST: mini is waiting to be unlocked")
         body = self.reqs[0].data.decode()
         self.assertTrue(body.startswith("TEST (housesitter alert-test; nothing is wrong). Seen by the housesitter on its KVM."))
-        self.assertIn("at the FileVault screen for 10+ min and the sitter has not unlocked it", body)
+        self.assertIn("waiting to be unlocked for 10+ min and the sitter has not unlocked it", body)
         self.assertEqual(r["sent"]["title"], title)
         st = W.load("state.json", {})
         self.assertEqual(st["mem"], {"state": "healthy"}, "the real memory is untouched")

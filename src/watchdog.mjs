@@ -14,6 +14,7 @@
 //   answers: the Mac answered a health check now   beat_min: minutes since the Mac's last heartbeat
 //   watcher_at: when the KVM last heard from the Mac's watch-kvm job (epoch ms; notification only)
 //   presence: a presence service says it's online  screen: desktop|filevault|login|blank|unknown (the KVM's picture)
+//   booting: it restarted and has not reached a desktop since, whatever its screen shows
 //   video: the KVM sees an HDMI signal              clock_ticking: the menu-bar clock changed since the last look
 //   arp: the Mac's network stack answered           watts: the smart plug's power reading   plug_on: relay state
 
@@ -49,11 +50,11 @@ export function replyState(sample, now) {
 // What the signs say right now, before any persistence.
 export function rawState(o, cfg = DEFAULTS) {
   const up = o.answers === true || (o.beat_min != null && o.beat_min <= 3 && o.presence !== false);
-  if (up) return o.screen === 'filevault' ? 'degraded' : 'healthy';
+  if (up) return o.screen === 'filevault' || o.booting === true ? 'degraded' : 'healthy';
   // No health probe and no heartbeat to ask: a desktop whose clock moves (and a network stack that answers, where the
   // KVM can see it) is as up as this watcher can know. Without this an incident would never close.
   if (o.answers == null && o.beat_min == null && o.presence == null && o.screen === 'desktop' && o.clock_ticking === true && o.arp !== false) return 'healthy';
-  if (o.screen === 'filevault' || o.screen === 'login') return 'filevault';
+  if (o.screen === 'filevault' || o.screen === 'login' || o.booting === true) return 'filevault';
   const powered = (o.watts != null && o.watts >= cfg.idle_watts) || o.video === true || o.arp === true;
   const unpowered = o.plug_on === false || (o.watts != null && o.watts < cfg.idle_watts);
   if (unpowered) return 'off';
@@ -107,9 +108,9 @@ export function decide(mem, ledger, now, caps, cfg = DEFAULTS) {
   if (settling && s !== 'degraded') return [{ kind: 'wait', why: `settling after ${last.kind} (${Math.round(minutes(now - last.at))} of ${cfg.settle_min} min)` }];
   if (s === 'filevault') {
     if (caps.unlock) {
-      if (recent(ledger, 'unlock', now, 60).length >= cfg.unlocks_per_hour) stuck = `unlock budget used (${cfg.unlocks_per_hour} in the last hour): it keeps coming back to FileVault`;
+      if (recent(ledger, 'unlock', now, 60).length >= cfg.unlocks_per_hour) stuck = `unlock budget used (${cfg.unlocks_per_hour} in the last hour): it keeps locking again`;
       else if (!want('unlock', 'at the FileVault/login screen')) stuck = 'the password was wrong twice. Fix: housesitter secret <mac> mac-password, then housesitter adopt <mac>';
-    } else if (minutes(now - mem.since) >= cfg.filevault_wait_min) stuck = `at the FileVault screen for ${cfg.filevault_wait_min}+ min and the sitter has not unlocked it. Look: housesitter status <mac>`;
+    } else if (minutes(now - mem.since) >= cfg.filevault_wait_min) stuck = `waiting to be unlocked for ${cfg.filevault_wait_min}+ min and the sitter has not unlocked it. Look: housesitter status <mac>`;
   } else if (s === 'hung') {
     const cycles = recent(ledger, 'power_cycle', now, 24 * 60).length;
     const gapOk = !recent(ledger, 'power_cycle', now, cfg.cycle_gap_min).length;
@@ -178,7 +179,7 @@ export function tick(mem, ledger, obs, now, caps, cfg = DEFAULTS) {
 }
 
 // The message a watcher sends when it's stuck (or when the Mac is back). Never carries a secret: only signs.
-const STUCK = { filevault: 'is stuck at FileVault', hung: 'is frozen', off: 'is off', down: 'is not answering', unknown: 'is out of sight', degraded: 'needs a look' };
+const STUCK = { filevault: 'is waiting to be unlocked', hung: 'is frozen', off: 'is off', down: 'is not answering', unknown: 'is out of sight', degraded: 'needs a look' };
 
 const SCREEN_WORDS = { filevault: 'FileVault', desktop: 'a desktop', lock: 'a lock screen', login: 'a login window', blank: 'black', black: 'black', unknown: 'nothing it knows' };
 
@@ -197,6 +198,7 @@ export function plainSigns(obs) {
     else if (k === 'heartbeat_age_min') out.push(`its heartbeat is ${v} min old`);
     else if (k === 'beat_min') out.push(`last heartbeat ${v} min ago`);
     else if (k === 'presence') out.push(v ? 'someone is logged in' : 'nobody is logged in');
+    else if (k === 'booting') out.push(v ? 'it restarted and has not reached a desktop' : 'it is not starting up');
     else out.push(`${k}=${v}`);
   }
   return out.join('; ') || 'none';

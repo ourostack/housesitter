@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { INSTALLING, OS, askText, decide, logSince, parseCompliance, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, queuedTonight, readOs, realOsDeps, renderOs, updateStage } from '../src/os-update.mjs';
+import { readState as readRun } from '../src/copilot-app.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
@@ -136,8 +137,6 @@ async function world({ hour = 12, idle = 3600000, native = { install: true, down
     hour: () => hour,
     expectReboot: (why) => { w.armed.push(why); w.owedWhileArmed = d.owed.get(); w.stateWhileArmed = d.readState(); },
     bootTime: async () => w.boot,
-    loaded: async () => w.loaded,
-    wantedJobs: () => ['bot.ouro.housesitter.heartbeat', 'bot.ouro.housesitter.copilot-resume'],
     lastWrite: () => {},
   });
   w.deps = d;
@@ -231,26 +230,41 @@ test('--now: the safe point at once, one message to restart the Mac, then it sta
   await w.done();
 });
 
-test('after a planned reboot it checks that our jobs came back, and tells only about the ones that did not', { skip }, async () => {
+const restarted = async ({ app = 15, keepOpen = true } = {}) => {
   const w = await world();
   w.listing = 'No new software available.';
-  w.deps.writeState({ reboot: { at: new Date(Date.now() - 600000).toISOString(), label: 'macOS 27.2.2-26B140', planned: true }, checked_at: new Date().toISOString() });
-  w.boot = Date.now() - 300000;
-  w.loaded = new Set(['bot.ouro.housesitter.heartbeat']);
+  w.deps.writeState({ reboot: { at: iso(-40), label: 'macOS 27.2.2-26B140', planned: true }, checked_at: iso(0) });
+  w.deps.status({ state: 'running', step: 'settle ended', started: iso(-50), updated: iso(-40) });
+  w.deps.owed.set([A, B], 'the reboot');
+  w.deps.keepOpen = () => keepOpen;
+  w.boot = Date.now() - 20 * 60000;
+  w.startedAt = Date.now() - app * 60000;
+  return w;
+};
+const iso = (min) => new Date(Date.now() + min * 60000).toISOString();
+
+test('after a planned restart the status says so, and where the app reopens its own sessions the agent is told once which ones did nothing since', { skip }, async () => {
+  const w = await restarted();
+  w.deps.history = (id) => ({ mtime: 0, lines: [JSON.stringify({ type: 'assistant.turn_start', timestamp: iso(id === B ? 0 : -45), data: {} })] });
   await pass(w.opts, w.deps);
-  assert.equal(w.told.length, 1);
-  assert.match(w.told[0], /did not come back by themselves: bot\.ouro\.housesitter\.copilot-resume/);
   assert.equal(w.deps.readState().completed.label, 'macOS 27.2.2-26B140');
+  const s = readRun(w.deps.state);
+  assert.deepEqual([s.state, s.stale, s.step], ['done', false, 'the Mac restarted for macOS 27.2.2-26B140'], 'not a job that may have died');
+  assert.equal(w.told.length, 1);
+  assert.match(w.told[0], new RegExp(`^This session was working before .*: ${A}\\..*--resume-only --also ${A}$`));
   await pass(w.opts, w.deps);
   assert.equal(w.told.length, 1, 'once');
-  const ok = await world();
-  ok.listing = 'No new software available.';
-  ok.deps.writeState({ reboot: { at: new Date(Date.now() - 600000).toISOString(), label: 'x', planned: true }, checked_at: new Date().toISOString() });
-  ok.boot = Date.now() - 300000;
-  ok.loaded = new Set(['bot.ouro.housesitter.heartbeat', 'bot.ouro.housesitter.copilot-resume']);
-  await pass(ok.opts, ok.deps);
-  assert.deepEqual(ok.told, [], 'when everything came back it says nothing');
-  await w.done(); await ok.done();
+  await w.done();
+});
+
+test('sessions are not called left behind while the app is still opening them, or where the resume watcher sends them', { skip }, async () => {
+  for (const o of [{ app: 3 }, { keepOpen: false }]) {
+    const w = await restarted(o);
+    await pass(w.opts, w.deps);
+    assert.deepEqual(w.told, []);
+    assert.deepEqual(w.deps.owed.get(), [A, B], 'still owed');
+    await w.done();
+  }
 });
 
 test('two successive nights: each stand-down keeps that night\'s safe-point time, never the previous night\'s', { skip }, async () => {

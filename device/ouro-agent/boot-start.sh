@@ -22,6 +22,13 @@ if [ "$(free_kb)" -lt 65536 ]; then
     echo "$(date -u +%FT%TZ) $DATA nearly full: cleared $f (${kb} KB)" >>"$LOG"
   done
 fi
+# Node's compile cache keeps every version's files and is never cleaned: 90 MB by 2026-12-23. Once a day, drop what no start
+# has read for 20 days; Node writes again what it needs.
+S=$DATA/ouro/samples/compile-cache-cleaned
+if [ -z "$(find "$S" -mtime -1 2>/dev/null)" ]; then
+  touch "$S"
+  find "$DATA/ouro/home/.ouro-cli/cache/node-compile" -type f -atime +20 -exec rm -f {} + 2>/dev/null || :
+fi
 /etc/init.d/S99housesitter status >/dev/null 2>&1 || { /etc/init.d/S99housesitter start; echo "$(date -u +%FT%TZ) started the sitter" >>$LOG; }
 # kvmd's streamer needs 64 KB (order-4) contiguous kernel blocks to start its encoder. This kernel has no compaction,
 # so when free memory fragments the encoder fails ("open valloc failed", "page allocation failure: order:4") and the
