@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { currentLink, defaultLaunchctl, deploy, liveBin, programArgs, releasesRoot, renderDeploy, shimPath } from '../src/deploy.mjs';
+import { currentLink, defaultLaunchctl, deploy, liveBin, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
 
 const UID = 501;
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -219,6 +219,40 @@ test('a Mac without a clone gets one, and a deploy that finds nothing to do leav
   assert.equal(lines(), 2);
 });
 
+test('the hourly job is never started by a deploy, and one picked by hand stops it and says how to add it again', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const label = updaterLabel('housesitter');
+  const install = () => writePlist(f, label, plist(label, ['/usr/local/bin/node', path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs'), 'deploy', 'housesitter'], { interval: 3600 }));
+  install();
+  f.publish('0.10.0');
+  const lc = fakeLaunchctl(new Set([label]));
+  assert.ok((await run(f, { launchctl: lc.fn })).ok);
+  assert.ok(!lc.calls.some((c) => c.includes(label) && !c.startsWith('print')), 'a newest-release deploy leaves the job alone');
+
+  const plan = await run(f, { ref: 'v0.9.0', allowDowngrade: true, dry: true, launchctl: lc.fn });
+  assert.match(plan.steps.find((s) => s.step === 'updater').detail, /would stop/);
+  assert.ok(fs.existsSync(path.join(f.agents, `${label}.plist`)));
+  const back = await run(f, { ref: 'v0.9.0', allowDowngrade: true, launchctl: lc.fn });
+  assert.equal(back.version, '0.9.0');
+  assert.match(back.steps.find((s) => s.step === 'updater').detail, /To start again: housesitter deploy housesitter --install/);
+  assert.ok(lc.calls.includes(`bootout gui/${UID}/${label}`));
+  assert.ok(!fs.existsSync(path.join(f.agents, `${label}.plist`)));
+});
+
+test('a newer live build is kept without building the older release first', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  f.publish('0.10.0');
+  assert.ok((await run(f)).ok);
+  const log = fs.readFileSync(path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl'), 'utf8');
+  const r = await run(f, { ref: 'v0.9.0' });
+  assert.equal(r.failed, 'downgrade');
+  assert.ok(!r.steps.some((s) => s.step === 'build'));
+  assert.equal(fs.readFileSync(path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl'), 'utf8'), log);
+});
+
 test('deploy --install needs a live release, and its dry run writes no job', (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-deploy-install-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -232,6 +266,7 @@ test('deploy --install needs a live release, and its dry run writes no job', (t)
   const preview = cli('--install');
   assert.equal(preview.status, 0, preview.stderr);
   assert.match(preview.stdout, /would write and load .*bot\.ouro\.housesitter\.deploy-housesitter\.plist/);
+  assert.match(cli('--install', '--ref', 'main').stderr, /takes no --ref/);
   assert.match(cli('--uninstall').stdout, /would unload and remove/);
   assert.ok(!fs.existsSync(path.join(home, 'Library', 'LaunchAgents')));
 });

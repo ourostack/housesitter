@@ -44,11 +44,12 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
   const out = [];
   for (const label of labels) {
     const r = await launchctl(['print', `gui/${uid}/${label}`]);
-    out.push(judgeAgent({
+    const text = fs.readFileSync(path.join(dir, `${label}.plist`), 'utf8');
+    out.push({ log: text.match(/<key>StandardErrorPath<\/key>\s*<string>([^<]+)/)?.[1] ?? null, ...judgeAgent({
       label, held: Array.isArray(held) && held.includes(label), disabled: off.includes(`"${label}" => disabled`),
-      keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(fs.readFileSync(path.join(dir, `${label}.plist`), 'utf8')),
+      keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text),
       a: r.code === 0 ? parseAgent(r.stdout) : { loaded: false },
-    }));
+    }) });
   }
   return out;
 }
@@ -66,7 +67,7 @@ export async function pass({ state, now = Date.now(), tell, check = checkAgents,
   writeJson(fileOf(state), next); // before the message, which can take a minute: the other job must not send it too
   const key = again.map((a) => a.label).join(',');
   let text = null;
-  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}`).join('; ')}. See all of them: housesitter restart-copilot --status`;
+  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. See all of them: housesitter restart-copilot --status`;
   else if (!bad.length && next.told) text = `Every Housesitter job on ${host} is healthy again.`;
   if (text && (await tell(text)).ok) writeJson(fileOf(state), { ...next, told: bad.length ? key : '' });
   return next;

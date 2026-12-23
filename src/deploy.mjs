@@ -24,6 +24,10 @@ export const TARGETS = {
   shepherd: { repo: 'https://github.com/ourostack/shepherd.git', bin: 'bin/shepherd.mjs', owns: (label) => label === 'bot.ouro.shepherd' },
 };
 
+// The job `deploy <name> --install` loads. A deploy never starts or rewrites one: it would deploy the newest release again.
+export const updaterLabel = (name) => `bot.ouro.housesitter.deploy-${name}`;
+const UPDATERS = Object.keys(TARGETS).map(updaterLabel);
+
 export const releasesRoot = (home = os.homedir()) => path.join(home, 'Library', 'Application Support', 'housesitter', 'releases');
 export const currentLink = (name, home = os.homedir()) => path.join(releasesRoot(home), name, 'current');
 export const defaultClone = (name, home = os.homedir()) => path.join(home, 'code', name);
@@ -83,8 +87,8 @@ const versionOf = (dir) => readJson(path.join(dir, 'package.json'))?.version || 
 export const newestTag = (tags) => tags.filter((t) => /^v\d/.test(t)).sort((a, b) => (versionLess(a, b) ? -1 : versionLess(b, a) ? 1 : 0)).at(-1) ?? null;
 
 const git = (cwd, args) => {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
-  return { ok: r.status === 0, out: String(r.stdout || '').trim(), err: String(r.stderr || '').trim() };
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 10 * 60_000 }); // a hung one would stop the hourly job for good
+  return { ok: r.status === 0, out: String(r.stdout || '').trim(), err: String(r.stderr || r.error?.message || '').trim() };
 };
 
 export const defaultLaunchctl = (a) => {
@@ -125,7 +129,7 @@ function build({ dir, full, files, cloneDir, home, bin }) {
   if (x.status !== 0) return { failed: 'build', detail: String(x.error?.message || x.stderr).trim().slice(0, 300) };
   fs.rmSync(tar);
   // Over SSH, npm may only be on PATH beside the running node.
-  const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', env: { ...process.env, npm_config_cache: path.join(releasesRoot(home), '.npm-cache'), PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
+  const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', timeout: 20 * 60_000, env: { ...process.env, npm_config_cache: path.join(releasesRoot(home), '.npm-cache'), PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
   if (n.status !== 0) return { failed: 'npm install', detail: String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300) };
   const c = checkRelease(dir, bin, files.filter((f) => f.endsWith('.mjs')));
   if (!c.ok) return { failed: 'check', detail: c.detail };
@@ -162,7 +166,7 @@ function sweep(root) {
 // The LaunchAgents this tool owns: the files on disk with its label prefix.
 function ownedLabels(agents, name) {
   if (!fs.existsSync(agents)) return [];
-  return fs.readdirSync(agents).filter((f) => f.endsWith('.plist')).map((f) => f.slice(0, -'.plist'.length)).filter(TARGETS[name].owns).sort();
+  return fs.readdirSync(agents).filter((f) => f.endsWith('.plist')).map((f) => f.slice(0, -'.plist'.length)).filter((l) => TARGETS[name].owns(l) && !UPDATERS.includes(l)).sort();
 }
 
 // Decides what one job needs. Any copy of this tool's bin (the clone, an old copy, or the release) in its ProgramArguments is
@@ -250,14 +254,27 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   const sha = full ? full.slice(0, SHA_LEN) : null;
   const dir = sha ? path.join(root, sha) : null;
 
+  const updater = path.join(agents, `${updaterLabel(name)}.plist`);
   const jobs = [];
   const pruned = [];
   const base = { name, ref: want, sha, release: dir, previous, why, dry_run: dry };
   const fail = (failed, detail, removed) => {
     const out = { ...base, ok: false, failed, detail, removed, steps, jobs, pruned };
-    if (!dry) appendLog(home, { at: new Date().toISOString(), ...out });
+    if (!dry && failed !== 'downgrade') appendLog(home, { at: new Date().toISOString(), ...out }); // a refusal did nothing, and the hourly job meets it every hour
     return out;
   };
+  // A release older than the live one is a downgrade: it silently reverts shipped fixes (2026-11-25: a fleet sync that misread
+  // the version put v0.6.50 over a build with the restart cap). It takes --allow-downgrade, so a caller cannot do it by mistake.
+  // The link is read each time: another deploy may have finished meanwhile. A live folder that is gone has its version in the log.
+  const olderThanLive = (version) => {
+    const at = linkState(cur).target;
+    if (dry || allowDowngrade || !at || at === dir || !version) return null;
+    const liveV = versionOf(at) || lastLive(home, name);
+    return liveV && versionLess(version, liveV) ? `${want} is ${version} and the live release is ${liveV}: not replaced. Pass --allow-downgrade to go back on purpose` : null;
+  };
+  let version; try { version = JSON.parse(git(cloneDir, ['show', `${full}:package.json`]).out).version; } catch { /* the build says it */ }
+  const refused = olderThanLive(version);
+  if (refused) return fail('downgrade', refused, false);
 
   // A note for each loaded job, written before the release it runs can change and removed once that job has run on it. A deploy
   // that was stopped or ended red leaves its notes, so the next one finishes those jobs, and only those.
@@ -291,18 +308,17 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     } finally { for (const f of [tmp, `${tmp}.old`]) fs.rmSync(f, { recursive: true, force: true }); }
   }
 
-  // A release older than the live one is a downgrade: it silently reverts shipped fixes (2026-11-25: a fleet sync that misread
-  // the version put v0.6.50 over a build with the restart cap). It takes --allow-downgrade, so a caller cannot do it by mistake.
-  // The link is read again here: another deploy may have finished during the build. A live folder that is gone has its version
-  // in the log.
-  const liveNow = linkState(cur).target;
-  const swap = !dir || liveNow !== dir;
-  if (!dry && swap && !allowDowngrade && liveNow && base.version) {
-    const liveV = versionOf(liveNow) || lastLive(home, name);
-    if (liveV && versionLess(base.version, liveV)) {
-      if (placed) fs.rmSync(dir, { recursive: true, force: true });
-      return fail('downgrade', `${want} is ${base.version} and the live release is ${liveV}: not replaced. Pass --allow-downgrade to go back on purpose`, placed);
-    }
+  const swap = !dir || linkState(cur).target !== dir;
+  const refusedNow = olderThanLive(base.version);
+  if (refusedNow) {
+    if (placed) fs.rmSync(dir, { recursive: true, force: true });
+    return fail('downgrade', refusedNow, placed);
+  }
+
+  // Anything but the newest release was picked by hand, and the hourly job would replace it within the hour.
+  if (fs.existsSync(updater) && full && full !== resolve(newestTag(tags) || want)) {
+    if (!dry) { launchctl(['bootout', `gui/${uid}/${updaterLabel(name)}`]); fs.rmSync(updater, { force: true }); }
+    step('updater', true, `${dry ? 'would stop' : 'stopped'} looking for newer releases every hour, so ${want} stays live. To start again: housesitter deploy ${name} --install`);
   }
 
   // The swap: a temporary link next to `current`, renamed over it. A rename replaces the old link in one step.
@@ -421,8 +437,7 @@ const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gu
 // that is still busy after runWait is left alone and said so: the regular check judges it when it ends.
 function runOnce({ label, uid, launchctl, sleep, runWait }) {
   const until = (done) => { let a = readAgent(launchctl, uid, label); for (let ms = 0; !done(a) && ms < runWait; ms += 500) { sleep(500); a = readAgent(launchctl, uid, label); } return a; };
-  // The job that runs this deploy cannot end first.
-  const before = until((a) => !a.running || a.pid === process.pid);
+  const before = until((a) => !a.running);
   if (before.running) return { ...before, busy: true };
   launchctl(['kickstart', `gui/${uid}/${label}`]);
   const a = until((x) => !x.loaded || (x.runs > before.runs && !x.running));
