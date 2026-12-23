@@ -1873,6 +1873,25 @@ class Safety(unittest.TestCase):
             W.load_secret = old
         self.assertEqual(W.password_gate()["trust"], "unverified")
 
+    def test_scoped_password_store_refuses_another_mac_before_reading_stdin(self):
+        from unittest.mock import patch
+        W.save("config.json", {"name": "target"})
+        with patch.object(sys, "stdin") as stdin, patch.object(W, "store_secret") as store:
+            self.assertEqual(W.main(["store-secret", "mac", "--for-mac", "other"]), 2)
+            stdin.read.assert_not_called()
+            store.assert_not_called()
+
+    def test_dedicated_agent_requests_refuse_the_wrong_sitter_before_any_action(self):
+        state = {}
+        for op in ("look", "unlock", "power_cycle", "click", "type_secret", "status"):
+            r = W.handle({"op": op, "args": {"expected_mac": "other"}}, {"name": "target"}, None, None, print, 0, state)
+            self.assertEqual(r["code"], "action-unavailable", op)
+            self.assertIn("not configured for the requested Mac", r["result"])
+        self.assertEqual(state, {})
+        r = W.handle({"op": "status", "args": {"expected_mac": "target"}}, {"name": "target"}, None, None, print, 0, {})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["result"]["name"], "target")
+
     def test_trial_is_only_armed_by_an_operator_command_never_from_the_inbox(self):
         self.assertNotIn("password_trial", W.OPS)
         r = W.handle({"op": "password_trial"}, {"name": "studio"}, self.kvmd, None, print, 0, {"ledger": []})

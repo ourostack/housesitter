@@ -3831,12 +3831,16 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     name = cfg.get("name", "mac")
     if op not in OPS:
         return {"ok": False, "code": "action-unavailable", "result": "unknown op %r; available: %s" % (op, ", ".join(OPS))}
+    a = cmd.get("args") or {}
+    if "expected_mac" in a and a["expected_mac"] != cfg.get("name"):
+        return {"ok": False, "code": "action-unavailable", "result": "this KVM is not configured for the requested Mac; check the KVM pairing"}
     if cfg.get("dry_run") and op in ("unlock", "want_desktop", "power_cycle", "power_on"):
         return {"ok": True, "result": "dry-run: would %s" % op}
     st.setdefault("ledger", [])
-    a = cmd.get("args") or {}
     if op == "status":
         res = dict(load("status.json", {}) or {}, setup=setup_mode(now, log))
+        if cfg.get("name"):
+            res["name"] = cfg["name"]
         bs = boot_status()
         if bs is not None:
             res["boot"] = bs
@@ -4485,7 +4489,10 @@ def main(argv):
     if argv[:1] == ["version"]:
         print(json.dumps({"sitter": VERSION}))
         return 0
-    if argv[:1] == ["store-secret"] and len(argv) == 2:
+    if argv[:1] == ["store-secret"] and (len(argv) == 2 or (len(argv) == 4 and argv[1:3] == ["mac", "--for-mac"])):
+        if len(argv) == 4 and load("config.json", {}).get("name") != argv[3]:
+            print("store-secret: this KVM is not configured for the requested Mac; no password stored", file=sys.stderr)
+            return 2
         os.makedirs(HOME, mode=0o700, exist_ok=True)
         value = sys.stdin.read()
         if value.endswith("\n"):
