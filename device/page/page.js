@@ -216,7 +216,16 @@ function show(to) {
   document.documentElement.classList.toggle('dark', view?.name === 'screen'); // whatever theme the phone is in, black around a live picture
   scrollTo(0, view ? 0 : top);
   if (view) view.close = VIEWS[view.name](view.id);
+  bar();
 }
+
+/** The phone's status bar, above the app, takes the colour of the view under it. */
+function bar() {
+  const under = ['talk', 'screen'].includes(view?.name) ? $(view.name) : document.body;
+  document.querySelector('[name=theme-color]').content = getComputedStyle(under).backgroundColor;
+}
+bar();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', bar);
 
 /** Slides the next view in from the right and back out, as iPhone apps do, unless the phone's own swipe already showed it. */
 function slide(to, way) {

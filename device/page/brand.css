@@ -156,6 +156,10 @@ main.ouro-full-view {
 }
 
 /* One Mac. */
+#mac > header {
+  background-color: color-mix(in oklab, var(--sidebar) 72%, transparent);
+}
+
 #about {
   position: absolute;
   inset: 0;
