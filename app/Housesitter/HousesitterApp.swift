@@ -3,7 +3,9 @@ import OuroHX
 import SwiftUI
 
 @main struct HousesitterApp: App {
+    @UIApplicationDelegateAdaptor(Doorbell.self) private var doorbell
     @State private var fleet: Fleet
+    @State private var screens = Screens()
 
     init() {
         // A UI test starts with nothing kept, and may name the KVM to begin with.
@@ -13,6 +15,6 @@ import SwiftUI
     }
 
     var body: some Scene {
-        WindowGroup { HomeView().environment(fleet).ouroTheme(.pearl) }
+        WindowGroup { HomeView().environment(fleet).environment(screens).environment(doorbell.alerts).ouroTheme(House.theme) }
     }
 }

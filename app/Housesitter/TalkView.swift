@@ -5,15 +5,22 @@ import SwiftUI
 /// The conversation with Housesitter.
 struct TalkView: View {
     @State private var talk: Talk
+    @Environment(Alerts.self) private var alerts
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    /// Written for you when you ask from a Mac's page, since Housesitter can't tell which one you were looking at.
+    private let opening: String
 
-    init(sitter: Fleet.Sitter) {
+    init(sitter: Fleet.Sitter, about: String? = nil) {
+        opening = about.map { "About \($0): " } ?? ""
         // The address came from a KVM that answered.
         _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!))
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        NavigationStack {
             OuroMessageList("Conversation with Housesitter") {
                 if !talk.read, talk.trouble == nil {
                     note("Getting your conversation…")
@@ -35,14 +42,34 @@ struct TalkView: View {
                 }
                 if talk.working, talk.asks.isEmpty { note("Housesitter is working on it…") }
                 if let trouble = talk.trouble { note(trouble) }
+                if alerts.allowed == false {
+                    note("Notifications are off, so you’ll see answers only here.")
+                    OuroButton("Open Settings", variant: .outline) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.frame(maxWidth: .infinity)
+                }
             }
-            OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: talk.canSend ? nil : "Housesitter is still on your last message") { text in
-                Task { await talk.send(text) }
+            .padding(.horizontal)
+            .background { House(scheme).wall.ignoresSafeArea() }
+            .safeAreaInset(edge: .bottom) {
+                OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: talk.canSend ? nil : "Housesitter is still on your last message") { text in
+                    Task {
+                        await talk.send(text)
+                        await alerts.ask()
+                    }
+                }
+                .padding(.horizontal, 24).padding(.vertical, 8)
             }
-            .padding()
+            .navigationTitle("Housesitter")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
         }
-        .navigationTitle("Housesitter")
-        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            alerts.talking = true
+            if talk.draft.isEmpty { talk.draft = opening }
+        }
+        .onDisappear {
+            alerts.talking = false
+            if talk.draft == opening { talk.draft = "" }
+        }
         .task(id: phase) { if phase == .active { await talk.follow() } }
     }
 
