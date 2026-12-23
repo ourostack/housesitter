@@ -20,6 +20,9 @@ export function tailnetStatus(run = spawnSync) {
 /** The tailnet's KVMs that are up, as this Mac sees them. */
 export const kvmsOf = (status) => Object.values(status.Peer || {}).filter((p) => p.Online && p.Tags?.includes(TAG)).map((p) => p.DNSName.replace(/\.$/, '')).sort();
 
+/** Whose tailnet sign-in this Mac has, or null on a tagged one: the person who may control a KVM from their phone. */
+export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
+
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
 export function record({ fleet = {}, hostname = os.hostname(), freeGb, laptop = false, gone = false }) {
   return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, laptop, gone, problems: problems({ disk: { free_gb: freeGb } }) };

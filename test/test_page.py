@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
@@ -62,7 +63,7 @@ class Words(PageCase):
 
     def test_the_page_never_carries_the_screen_or_what_the_sitter_holds(self):
         self.see("healthy", glimpse="SCREEN", secrets={"mac": True}, recent=[{"kind": "unlock"}])
-        self.assertEqual(set(page.own_mac(NOW)), {"name", "kind", "agent", "word", "tone", "note", "at", "watts"})
+        self.assertEqual(set(page.own_mac(NOW)), {"name", "kind", "agent", "word", "tone", "note", "at", "watts", "action"})
 
 
 class CheckIn(PageCase):
@@ -107,7 +108,7 @@ class CheckIn(PageCase):
         self.assertEqual(page.other_macs(NOW), [])
 
 
-class Served(PageCase):
+class ServerCase(PageCase):
     def setUp(self):
         super().setUp()
         self.see("healthy", at=int(time.time() * 1000))
@@ -124,6 +125,8 @@ class Served(PageCase):
         c.close()
         return out
 
+
+class Served(ServerCase):
     def test_it_listens_on_loopback_only(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
 
@@ -153,6 +156,57 @@ class Served(PageCase):
         self.assertEqual(self.ask("POST", "/api/check-in", "[" * 60000)[0], 400)
         self.assertEqual(self.ask("POST", "/api/check-in", body)[0], 200)
         self.assertEqual(sorted(m["name"] for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"]), ["Mac mini", "Studio"])
+
+
+class Control(ServerCase):
+    """Who may control the Mac, and what the page then offers. The controls themselves run on the fake KVM in
+    test/page-control.test.mjs."""
+    def whois(self, login="ada@example.com", system="iOS"):
+        self.put("config.json", {"name": "mini", "owner": "ada@example.com"})
+        return lambda *a, **k: page.subprocess.CompletedProcess([], 0, json.dumps({"Node": {"Hostinfo": {"OS": system}}, "UserProfile": {"LoginName": login}}).encode())
+
+    def test_only_the_owner_on_a_phone_may_control(self):
+        self.assertTrue(page.may_control("ada@example.com", "100.64.0.2", self.whois()))
+        self.assertTrue(page.may_control("ada@example.com", "100.64.0.2", self.whois(system="android")))
+        self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", self.whois(system="macOS")), "a Mac's agents have the owner's sign-in too")
+        self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", self.whois(login="bob@example.com")))
+        self.assertFalse(page.may_control("bob@example.com", "100.64.0.2", self.whois()))
+        self.assertFalse(page.may_control("ada@example.com", "--help", self.whois()))
+        self.assertFalse(page.may_control("ada@example.com", None, self.whois()))
+        ok = self.whois()
+        self.put("config.json", {"name": "mini"})
+        self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", ok), "no owner on record: nobody")
+
+    def test_anyone_else_sees_no_controls_and_cannot_use_them(self):
+        self.assertNotIn("action", json.loads(self.ask("GET", "/api/macs")[1])["macs"][0])
+        mine = dict(ME, Origin="https://kvm", **{"X-Forwarded-Host": "kvm"})
+        self.assertEqual(self.ask("POST", "/api/do", "{}", mine)[0], 403)
+
+    def test_each_state_offers_the_one_thing_it_needs(self):
+        plug, key = {"can": {"plug": True}}, {"secrets": {"mac": True}}
+        for state, more, want in (("healthy", plug, None), ("filevault", key, "unlock"), ("filevault", {}, None), ("healthy", dict(key, obs={"screen": "login"}), "unlock"),
+                                  ("hung", plug, "power_cycle"), ("hung", {}, None), ("off", plug, "power_on"), ("off", dict(plug, setup={"mac": "new"}), None)):
+            self.see(state, **more)
+            got = page.own_mac(NOW)["action"]
+            self.assertEqual(got and got[0], want, (state, more))
+
+
+class FromPage(PageCase):
+    def ask(self, cmd, answer="typed the password"):
+        seen = []
+        with patch.object(sitter, "unlock_steps", lambda *a, **k: seen.append(a[5]) or answer), patch.object(sitter, "SLEEP", lambda s: None), \
+                patch.object(sitter, "power_action", lambda kind, *a, **k: seen.append((kind, k["attended"])) or "refused: the Mac is booting"), \
+                patch.object(sitter, "frame_jpeg", side_effect=RuntimeError("no picture")), patch.object(sitter, "snapshot_jpeg", side_effect=RuntimeError("no picture")):
+            return sitter.from_page(cmd, {"name": "mini"}, None, object(), print, NOW, {}), seen
+
+    def test_an_unlock_from_the_page_is_the_owners_own_request(self):
+        rep, seen = self.ask({"op": "unlock"})
+        self.assertEqual((rep["ok"], rep["picture"], seen), (True, None, ["request"]))
+
+    def test_a_restart_keeps_every_check_and_takes_no_override(self):
+        rep, seen = self.ask({"op": "power_cycle"})
+        self.assertEqual((rep["ok"], rep["result"], seen), (False, "refused: the Mac is booting", [("power_cycle", False)]))
+        self.assertEqual(self.ask({"op": "power_cycle", "args": {"attended": True}})[1], [])
 
 
 class Shared(unittest.TestCase):

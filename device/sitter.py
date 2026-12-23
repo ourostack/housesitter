@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.21"
+VERSION = "0.3.22"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3880,7 +3880,8 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
             return {"ok": False, "code": "input-invalid", "result": "args.text: 1-2000 characters"}
     if op in ("click", "key", "type"):
         escape = op == "key" and "Escape" in names
-        why = hands_refusal(cfg, kvmd, st, via, escape=escape)
+        # On the fleet page a person looks at the picture and taps it, so any screen goes, like a mouse on the desk.
+        why = hands_refusal(cfg, kvmd, st, via, escape=escape) if escape or via != "page" else None
         if why:
             if escape:
                 why += ". And never Escape there: at a login window it switches to the list of users, where no password field has focus (2026-11-08)"
@@ -3926,7 +3927,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
         test = a.get("attended_test") is True
         if test and via != "ssh":
             return {"ok": False, "code": "action-unavailable", "result": "attended tests are an operator's, over SSH only"}
-        res = unlock_steps(cfg, kvmd, st, now, "asked for", ("attended-test" if test else "request") if via == "ssh" else "outbox", log, expired=expired)
+        res = unlock_steps(cfg, kvmd, st, now, "asked for", ("attended-test" if test else "request") if via in ("ssh", "page") else "outbox", log, expired=expired)
         # Done means it typed. "Already at the desktop" is one look, and a Mac on its way in can pass for a desktop
         # (2026-12-21: it read as done while a person was still logging in).
         ok = "desktop is back" in res or (res.startswith("typed") and "no desktop" not in res)
@@ -3950,6 +3951,31 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     res = power_action(op, cfg, kvmd, power, st, now, "request", attended=a.get("attended") is True, log=log, expired=expired)
     ok = not res.startswith(("refused", "failed"))
     return {"ok": ok, "code": None if ok else "action-failed", "result": res}
+
+
+PAGE_OPS = ("click", "type", "key", "unlock", "power_cycle", "power_on")
+
+
+def from_page(cmd, cfg, kvmd, power, log, now, st):
+    """What a person did on the fleet page (page.py has checked who, and on what), then the picture as it is after that.
+    No op is a plain look. The sitter's own checks and budgets hold here as everywhere; no override is taken."""
+    op, args = cmd.get("op"), cmd.get("args") or {}
+    if op is None:
+        rep = {"ok": True, "result": None}
+    elif op not in PAGE_OPS or any(str(k).startswith("attended") for k in args):
+        return {"ok": False, "code": "action-unavailable", "result": "not something the page can ask for"}
+    else:
+        rep = handle({"op": op, "args": args}, cfg, kvmd, power, log, now, st, via="page")
+        SLEEP(0.4)  # let the Mac draw what it did
+    jpg = None
+    for take in (lambda: frame_jpeg(kvmd, width=1280), lambda: snapshot_jpeg(kvmd)):
+        try:
+            jpg = take()
+            break
+        except Exception:  # noqa: BLE001  (no picture is an answer too: the Mac may be off)
+            pass
+    w, h = jpeg_size(jpg) if jpg else (None, None)
+    return dict(rep, picture=base64.b64encode(jpg).decode("ascii") if jpg else None, w=w, h=h)
 
 
 def poll_inbox(cfg, gh, kvmd, power, log, now=None):
@@ -4715,16 +4741,17 @@ def main(argv):
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"sent": False, "error": str(e)[:200]}))
             return 1
-    if argv[:1] == ["do"] and len(argv) >= 2:
-        # The same handler as the inbox, for a client that reaches this KVM over SSH (LAN or tailnet).
+    if argv == ["page"] or (argv[:1] == ["do"] and len(argv) >= 2):
+        # The same handler as the inbox, for a client that reaches this KVM over SSH (LAN or tailnet), and for the fleet
+        # page, which sends its command on stdin: what a person types never shows in the process list.
         st = load("state.json", {"mem": None, "ledger": []})
         now = int(time.time() * 1000)
-        args = json.loads(argv[2]) if len(argv) > 2 else {}
+        cmd = json.load(sys.stdin) if argv == ["page"] else {"op": argv[1], "args": json.loads(argv[2]) if len(argv) > 2 else {}}
         try:
-            rep = handle({"op": argv[1], "args": args}, cfg, kvmd, power, log, now, st)
+            rep = (from_page if argv == ["page"] else handle)(cmd, cfg, kvmd, power, log, now, st)
         except Exception as e:  # noqa: BLE001
             rep = {"ok": False, "code": "action-failed", "result": "failed: %s" % str(e)[:200]}
-        if argv[1] in ("unlock", "want_desktop", "power_cycle", "power_on"):
+        if cmd.get("op") in ("unlock", "want_desktop", "power_cycle", "power_on"):
             save_state(st, ("desktop_at",))
         files = rep.pop("_files", {})
         if files:
