@@ -29,6 +29,7 @@
 
 /* The live screen: the picture, the pad that is its trackpad, and the keys, where a thumb reaches. */
 #screen {
+  container-type: size;
   gap: 0.75rem;
 }
 
@@ -52,7 +53,7 @@
 #picture {
   display: inline-block;
   max-width: 100%;
-  max-height: 60vh;
+  max-height: calc(100cqh - 8.5rem);
   vertical-align: top;
   aspect-ratio: 16 / 9;
   touch-action: manipulation;
@@ -104,11 +105,29 @@
   font-size: 16px;
 }
 
+/* With no height to spare, as with the keyboard up on a small or sideways phone, the picture and the pad take the title's. */
+@container (max-height: 15rem) {
+  #screen > header, #state {
+    display: none;
+  }
+
+  #stage {
+    margin-block-start: calc(0.5rem - var(--ouro-full-view-head));
+  }
+
+  #picture {
+    max-height: calc(100cqh - 5rem);
+  }
+
+  #pad {
+    font-size: 0;
+  }
+}
+
 /* On its side, a phone has the pad beside the picture. */
 @media (orientation: landscape) and (max-height: 30rem) {
   #screen {
     display: grid;
-    container-type: size;
     grid-template-columns: auto minmax(8rem, 1fr);
     grid-template-rows: minmax(0, 1fr) auto auto;
   }
@@ -138,18 +157,9 @@
     grid-column: 1 / -1;
   }
 
-  /* With the keyboard up there is no height to spare: the picture and the pad take the title's. */
   @container (max-height: 15rem) {
-    #screen > header, #state {
-      display: none;
-    }
-
-    #stage, #screen #pad {
+    #screen #pad {
       margin-block-start: calc(0.5rem - var(--ouro-full-view-head));
-    }
-
-    #pad {
-      font-size: 0;
     }
   }
 }

@@ -156,11 +156,19 @@ addEventListener('popstate', () => { show(); refresh().then(peek); });
 for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => history.back());
 
 // The conversation. It is the agent's own record, read again while the view is open.
+const drafts = {}; // what you hadn't sent yet, for each KVM
 function talk(m) {
   const name = `${m.name}'s Housesitter`;
   $('who').replaceChildren(el('span', m.name), ' ', el('span', 'Housesitter'));
   $('words').setAttribute('aria-label', `Message ${name}`);
   $('said').replaceChildren(el('p', 'Getting your conversation…', 'ouro-message-note'));
+  $('words').value = drafts[m.kvm] || '';
+  // The end stays in view as answers come, the composer grows or the phone's keyboard opens, unless you scrolled up.
+  const box = $('said').parentElement;
+  let atEnd = true;
+  box.onscroll = () => { atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80; };
+  const grows = new ResizeObserver(() => { if (atEnd) box.scrollTop = box.scrollHeight; });
+  for (const part of [box, $('said'), $('write')]) grows.observe(part);
   let over = false;
   let timer;
   let sending = null; // shown at once, until the agent's record has it
@@ -192,10 +200,8 @@ function talk(m) {
     const next = el('div', '');
     next.append(...rows);
     if (next.innerHTML === $('said').innerHTML) return;
-    const box = $('said').parentElement;
-    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    atEnd ||= !!sending;
     $('said').replaceChildren(...rows);
-    if (atEnd || sending) box.scrollTop = box.scrollHeight;
   };
   const read = async () => {
     clearTimeout(timer);
@@ -235,7 +241,7 @@ function talk(m) {
     send({ text: sending });
   };
   read();
-  return () => { over = true; clearTimeout(timer); $('words').value = ''; };
+  return () => { over = true; clearTimeout(timer); grows.disconnect(); drafts[m.kvm] = $('words').value; $('words').value = ''; };
 }
 
 // The live screen. The pad under it is a trackpad, so one thumb does it all; tapping the picture clicks right there.
@@ -273,13 +279,14 @@ function screen(m) {
   const held = () => [...document.querySelectorAll('[data-hold][aria-pressed="true"]')];
   const letGo = () => { for (const b of held()) b.setAttribute('aria-pressed', 'false'); };
   const press = (code) => { mouse.press(code, held().map((b) => b.dataset.hold)); letGo(); };
+  const click = (button) => { mouse.click(button, held().map((b) => b.dataset.hold)); letGo(); };
   const type = (text) => {
     const missing = mouse.type(text, held().map((b) => b.dataset.hold));
     letGo();
     if (missing) say('state', `The KVM can't type ${missing}`);
   };
 
-  on(picture, 'click', (e) => { const r = picture.getBoundingClientRect(); move((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); mouse.click(); });
+  on(picture, 'click', (e) => { const r = picture.getBoundingClientRect(); placed = true; mouse.move((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); click(); }); // no aim(): a second tap has to land on the same spot
 
   // The pad: slide, tap, hold, two fingers, and tap then slide to drag.
   const fingers = new Map();
@@ -291,15 +298,15 @@ function screen(m) {
   let wheel = 0;
   on($('pad'), 'pointerdown', (e) => {
     $('pad').setPointerCapture(e.pointerId);
-    $('pad').textContent = '';
     const first = !placed;
     if (first) move(0.5, 0.5);
+    $('pad').textContent = first ? 'The pointer is in the middle now. Slide to move it, tap to click.' : '';
     if (!fingers.size) {
       moved = 0;
       many = first ? 0 : 1;
       dragging = !first && Date.now() - tapped < 300;
       if (dragging) mouse.button('left', true);
-      else if (!first) hold = setTimeout(() => { hold = 0; many = 0; mouse.click('right'); }, 600);
+      else if (!first) hold = setTimeout(() => { hold = 0; many = 0; click('right'); }, 600);
     } else { many = 2; wheel = 0; clearTimeout(hold); }
     fingers.set(e.pointerId, [e.clientX, e.clientY]);
   });
@@ -325,7 +332,7 @@ function screen(m) {
     if (!fingers.delete(e.pointerId) || fingers.size) return;
     clearTimeout(hold);
     if (dragging) mouse.button('left', false);
-    else if (many === 1 && moved < 6 && e.type === 'pointerup') { mouse.click(); tapped = Date.now(); }
+    else if (many === 1 && moved < 6 && e.type === 'pointerup') { click(); tapped = Date.now(); }
     dragging = false;
   };
   on($('pad'), 'pointerup', up);
@@ -346,9 +353,8 @@ function screen(m) {
   on(typed, 'keydown', (e) => { if (/^(Arrow\w+|Tab|Escape)$/.test(e.key)) { e.preventDefault(); press(e.code); } });
   on(typed, 'focus', () => $('keyboard').setAttribute('aria-pressed', 'true'));
   on(typed, 'blur', () => $('keyboard').setAttribute('aria-pressed', 'false'));
-  // A tap on a key must not close the phone's keyboard.
-  on($('keys'), 'pointerdown', (e) => { if (document.activeElement === typed) e.preventDefault(); });
-  on($('keys'), 'mousedown', (e) => { if (document.activeElement === typed) e.preventDefault(); });
+  // A tap on a key or the picture must not close the phone's keyboard.
+  for (const type of ['pointerdown', 'mousedown']) for (const part of [$('keys'), picture]) on(part, type, (e) => { if (document.activeElement === typed) e.preventDefault(); });
   on($('keys'), 'click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;

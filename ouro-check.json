@@ -16,11 +16,33 @@
       "flow": "I plugged in a new KVM: is it there, and what now; and a stuck Mac on another KVM",
       "seats": {
         "a new person on a phone": "The new KVM was there but named no next step, and its button led to the KVM's own web page. It now says what to ask for, with no button.",
-        "a person with a stuck Mac on another KVM": "Open its page sounded like details, and the blue Restart one Mac down nearly got pressed instead. The button now says it goes to that Mac's controls.",
+        "a person with a stuck Mac on another KVM": "Its button led to another page, with its own look and its own Back. Each Mac now has its own buttons in the one list, wherever its KVM is.",
         "a bad actor": "A check-in with NaN in it blanked the page for everyone; it is now refused. Any signed-in device can still add a button to its own address; docs/security.md says so."
       },
-      "copy": [{ "where": "the button to a Mac on another KVM", "candidates": ["Open its page", "Control it", "Go to its controls"], "chosen": "Go to its controls" }],
+      "copy": [{ "where": "the button that shows a Mac's live screen", "candidates": ["Control it", "See its screen", "Take over"], "chosen": "Take over" }],
       "walked": ["walks/fleet-page-phone-light.png", "walks/fleet-page-phone-dark.png"]
+    },
+    {
+      "surface": "site",
+      "flow": "a Mac is stuck: see its screen live, click, type and leave, with one thumb",
+      "seats": {
+        "a new person on a phone": "The first tap on the pad did nothing and the instructions went away. It now says the pointer is in the middle, and how to go on. Command with a click sent a plain click; it now sends both.",
+        "someone with text enlarged, or on its side": "With the keyboard up at 200% the keys were out of view, and on its side the pad was gone. The picture and the pad now take the title's place when there is no height to spare.",
+        "a bad actor": "Another web page, and a Mac's agent on the owner's own sign-in, got no picture and no pointer: only the owner's phone or tablet does."
+      },
+      "copy": [{ "where": "the pad, before the first touch", "candidates": ["Trackpad", "Slide to move, tap to click.", "Slide to move, tap to click, hold to right-click. Two fingers scroll. Tap, then slide, to drag."], "chosen": "Slide to move, tap to click, hold to right-click. Two fingers scroll. Tap, then slide, to drag." }],
+      "walked": ["walks/take-over-phone.png"]
+    },
+    {
+      "surface": "site",
+      "flow": "ask the Housesitter on this Mac's KVM whether it is all right, and read the answer",
+      "seats": {
+        "a new person on a phone": "Opening the keyboard hid the newest answer, and leaving lost what was half written. The end now stays in view, and a draft is kept.",
+        "someone with text enlarged, or on a screen reader": "At 200% the Mac's name was cut from the title and the composer covered the last message. The name has its own line, and nothing sits under the composer.",
+        "a bad actor": "A message from another web page, or from anyone but the owner on a phone or tablet, got 403 and never reached the agent."
+      },
+      "copy": [{ "where": "whose Housesitter this is", "candidates": ["Housesitter", "Studio's Housesitter", "Studio, with Housesitter under it"], "chosen": "Studio, with Housesitter under it" }],
+      "walked": ["walks/message-phone.png"]
     },
     {
       "surface": "cli",

@@ -264,7 +264,7 @@ Housesitter and the agent on the Mac (Ouroboros) talk in free text through two s
 
 **A new KVM shows up by itself** once it joins your tailnet with the `tag:kvm` tag, with nothing to edit ([Tailscale](docs/tailscale.md)). A Mac shows up when it checks in: `housesitter adopt --this-mac` sets that up on the Mac it runs on, and on any other Mac you run `housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger` once. Each minute it tells every KVM that it's here and what the other KVMs see. A KVM can't reach another device, so at least one Mac has to be checking in for KVMs to show up on each other's pages.
 
-**Take over** shows the Mac's screen live. Slide a finger on the pad to move the pointer, tap to click, hold for a right click, slide two fingers to scroll. **Keyboard** opens the phone's own, with Esc, Tab, ⌘ and the arrows in a row above it. It works on any screen, FileVault's too. A personal Mac's screen is also on the list; a work Mac's opens only when you ask.
+**Take over** shows the Mac's screen live. Slide a finger on the pad to move the pointer, tap to click, hold for a right click, slide two fingers to scroll; tapping the picture clicks right there. **Keyboard** opens the phone's own, with Esc, Tab, ⌘ and the arrows in a row above it. It works on any screen, FileVault's too. A personal Mac's screen is also on the list; a work Mac's opens only when you ask.
 
 **Message Housesitter** is a conversation with the agent that lives on that Mac's KVM, named at the top. It reaches only that one. A KVM with no agent says so.
 

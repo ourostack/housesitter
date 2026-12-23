@@ -99,13 +99,14 @@ export function hands(url, lost) {
   const wire = line(`${url}/api/hands`, { lost });
   const at = { x: 0.5, y: 0.5 };
   let turn = Promise.resolve();
+  const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
   const key = (code, state, finish) => wire.send('key', { key: code, state, finish });
   const press = (code, held = []) => {
     turn = turn.then(async () => {
       for (const h of held) key(h, true);
       key(code, true, true);
       for (const h of [...held].reverse()) key(h, false);
-      await new Promise((r) => { setTimeout(r, 15); }); // pasted text comes in no faster than a Mac takes it
+      await wait(15); // pasted text comes in no faster than a Mac takes it
     });
   };
   const place = (v) => Math.round(Math.min(1, Math.max(0, v)) * 65534 - 32767);
@@ -116,7 +117,12 @@ export function hands(url, lost) {
       wire.send('mouse_move', { to: { x: place(at.x), y: place(at.y) } });
     },
     button: (button, state) => wire.send('mouse_button', { button, state }),
-    click(button = 'left') { this.button(button, true); this.button(button, false); },
+    click(button = 'left', held = []) {
+      const click = () => { this.button(button, true); this.button(button, false); };
+      if (!held.length) click();
+      // The KVM sends keys and the mouse apart, so a held key gets a moment to arrive first and to outlast the click.
+      else turn = turn.then(async () => { for (const h of held) key(h, true); await wait(50); click(); await wait(50); for (const h of held) key(h, false); });
+    },
     scroll: (x, y) => wire.send('mouse_wheel', { delta: { x, y } }),
     press,
     /** Types it, and returns the characters a US keyboard hasn't got. */
