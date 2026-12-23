@@ -66,7 +66,8 @@ start_source() {
 do_start() {
   running && return 0
   src=$(start_source)
-  HOUSESITTER_START_SOURCE="$src" setsid sh -c 'while true; do nice -n 10 python3 "$1/sitter.py" run >>"$1/stdout.log" 2>&1; sleep 10; done' _ "$DIR" </dev/null >/dev/null 2>&1 &
+  # By its full path: turning GL.iNet's cloud off (`sitter.py harden`) kills everything whose name is just "sh".
+  HOUSESITTER_START_SOURCE="$src" setsid /bin/sh -c 'while true; do nice -n 10 python3 "$1/sitter.py" run >>"$1/stdout.log" 2>&1; sleep 10; done' _ "$DIR" </dev/null >/dev/null 2>&1 &
   echo $! > "$PIDF"
 }
 
