@@ -175,6 +175,26 @@ test('harden must succeed (GL cloud read back as off), or adopt stops', async ()
   assert.ok(r.findIndex((s) => s.id === 'tailnet') < r.findIndex((s) => s.id === 'harden'), 'the tailnet is joined before ingress can be narrowed to it');
 });
 
+test('with one stored key, a KVM joins the tailnet with nothing in its config; one that has joined keeps its name', async () => {
+  const join = async (key, joined) => {
+    const f = fakeDeps();
+    if (key) f.deps.secrets.set('keychain:housesitter/tailnet-kvm', 'tskey-auth-x');
+    if (joined) f.s.tailnet = { BackendState: 'Running', Self: { DNSName: 'comet-studio.example.ts.net.', Tags: ['tag:kvm'], TailscaleIPs: ['100.64.0.8'] } };
+    const x = { name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, user_names: ['Ada'] }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' };
+    return { r: (await adopt(x)).find((s) => s.id === 'tailnet'), ups: f.s.ssh.filter((c) => c.startsWith('tailscale up')) };
+  };
+  const none = await join(false, false);
+  assert.deepEqual([none.r.skipped, none.ups.length], [true, 0]);
+  const fresh = await join(true, false);
+  assert.match(fresh.r.detail, /on your phone: https:\/\/kvm-studio\.example\.ts\.net:8443/);
+  assert.ok(fresh.ups.length === 1 && !fresh.ups[0].includes('tskey'));
+  for (const key of [true, false]) {
+    const there = await join(key, true);
+    assert.match(there.r.detail, /^comet-studio\.example\.ts\.net/);
+    assert.equal(there.ups.length, 0);
+  }
+});
+
 test('location: away makes the sitter tailnet-only; anything but home or away is refused', async () => {
   const away = await run({}, {}, { notify: 'ntfy', location: 'away' });
   assert.equal(JSON.parse(away.f.s.files['/etc/kvmd/user/housesitter/config.json']).location, 'away');

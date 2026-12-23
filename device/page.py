@@ -9,7 +9,8 @@ Reading is for anyone signed in to the tailnet. The screen and the controls are 
 "owner"), on a phone or tablet: every Mac's agents carry the same sign-in as the person, on a Mac.
 
 What it knows: this KVM's own Mac, from the sitter's status.json, and the Macs that check in (`housesitter fleet
-check-in`, every minute), one record for each tailnet device, kept in macs.json. A KVM never asks another device for anything."""
+check-in`, every minute), one record for each tailnet device, kept in macs.json. A KVM never asks another device for
+anything: each Mac also says which KVMs it sees on the tailnet and what their pages say, kept in kvms.json."""
 import http.server
 import json
 import os
@@ -40,6 +41,9 @@ WORDS = {
     "down": ("Not answering", "bad", None),
     "unknown": ("Can't tell", "warn", "Its KVM can't see it right now."),
 }
+
+NO_KVM = "Its KVM isn't answering."
+FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "since")  # what one KVM's page passes on about its Mac
 
 
 def load(name, default):
@@ -97,26 +101,70 @@ def other_macs(now):
     return out
 
 
+def kvm_macs(now):
+    """The other KVMs on the tailnet, each as the Mac on it. `page` is where that Mac's own controls are."""
+    out, heard = [], load("kvms.json", {"at": 0, "kvms": {}})
+    for kvm, k in heard["kvms"].items():
+        m, page = k.get("mac"), "https://%s:%d/" % (kvm, HTTPS_PORT)
+        if not m:
+            if k["online"]:  # its own web page, until a Mac is set up on it
+                out.append({"name": kvm.split(".")[0], "word": "New KVM", "tone": "warn", "note": "It has joined your tailnet. No Mac is set up on it yet.", "at": heard["at"], "page": "https://%s/" % kvm})
+        elif k["up"] and now - heard["at"] <= QUIET_MS:
+            out.append(dict(m, page=page))
+        else:
+            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if not k["up"] else "No Mac has passed on what its KVM sees.", since=None, watts=None, page=page))
+    return out
+
+
 def macs(now=None):
     """Every Mac this KVM knows of, the ones that need a person first."""
     now = now or int(time.time() * 1000)
     order = {"bad": 0, "warn": 1, "good": 2, "quiet": 3}
-    own, others = own_mac(now), []
+    out = [own_mac(now)]
+    out += [m for m in kvm_macs(now) if m["name"] != out[0]["name"]]
+    seen = {m["name"]: m for m in out}
     for m in other_macs(now):
         problems = m.pop("problems")
-        if m["name"] != own["name"]:
-            others.append(m)
-        elif problems and own["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
-            own.update(word="Needs a look", tone="warn", note=sentences(problems))
-    return sorted([own] + others, key=lambda m: (order[m["tone"]], m["name"].lower()))
+        kvm = seen.get(m["name"])
+        if not kvm:
+            out.append(m)
+        elif problems and kvm["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
+            kvm.update(word="Needs a look", tone="warn", note=sentences(problems))
+        elif kvm["note"] == NO_KVM and m["word"] in ("Awake", "Needs a look"):  # the Mac is fine without its KVM
+            kvm.update(word=m["word"], tone="warn", at=m["at"], note=sentences(problems + [NO_KVM[:-1]]))
+    return sorted(out, key=lambda m: (order[m["tone"]], m["name"].lower()))
 
 
-def check_in(body, device, now=None):
+def line(v, most):
+    return isinstance(v, str) and 0 < len(v) <= most and v.isprintable()
+
+
+def hear(kvms, here, now):
+    """The KVMs a Mac sees on this tailnet, all of them each time, so one removed from the tailnet leaves the page. What
+    was last said of a Mac is kept while its KVM is silent. `here` is this KVM's own address, left out."""
+    tailnet = here.partition(".")[2]
+    before, out = load("kvms.json", {"kvms": {}})["kvms"], {}
+    for k in kvms if isinstance(kvms, list) else []:
+        kvm = k.get("kvm") if isinstance(k, dict) else None
+        if not tailnet or not isinstance(kvm, str) or not re.fullmatch(r"[a-z0-9-]+\." + re.escape(tailnet), kvm) or kvm == here:
+            continue
+        m = k.get("mac")
+        good = isinstance(m, dict) and line(m.get("name"), 64) and m.get("kind") in (None, "personal", "work") and m.get("tone") in ("good", "warn", "bad") and line(m.get("word"), 64) \
+            and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and all(type(m.get(f)) in (type(None), int, float) for f in ("watts", "since")) and type(m.get("at")) is int
+        out[kvm] = {"online": k.get("online") is True, "up": good, "mac": {f: m.get(f) for f in FACTS} if good else before.get(kvm, {}).get("mac")}
+    save("kvms.json", {"at": now, "kvms": out})
+
+
+def save(name, value):
+    path = os.path.join(HOME, name)
+    with open(path + ".new", "w") as f:
+        json.dump(value, f)
+    os.replace(path + ".new", path)
+
+
+def check_in(body, device, now=None, here=""):
     """The Mac at this tailnet address says it's here, or that it's leaving. Returns None, or what is wrong with what it sent."""
     now = now or int(time.time() * 1000)
-
-    def line(v, most):
-        return isinstance(v, str) and 0 < len(v) <= most and v.isprintable()
     if not isinstance(body, dict) or not line(body.get("name"), 64):
         return "name: the Mac's name, one line up to 64 characters"
     if body.get("kind") not in (None, "personal", "work"):
@@ -131,10 +179,9 @@ def check_in(body, device, now=None):
         known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "problems": problems}
         if body.get("gone") is True:
             del known[device]
-        path = os.path.join(HOME, "macs.json")
-        with open(path + ".new", "w") as f:
-            json.dump(known, f)
-        os.replace(path + ".new", path)
+        save("macs.json", known)
+        if "kvms" in body:
+            hear(body["kvms"], here, now)
     return None
 
 
@@ -261,7 +308,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         path = self.path.split("?")[0]
         if path == "/api/macs":
-            return self.answer(200, self.seen())
+            return self.answer(200, dict(self.seen(), own={f: v for f, v in own_mac(int(time.time() * 1000)).items() if f in FACTS}))
         file = self.server.files.get(path)
         if not file:
             return self.answer(404, {"error": "no such page"})
@@ -291,7 +338,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/api/do" and isinstance(body, dict):
                 return self.answer(200, do(body))
             # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
-            wrong = check_in(body, self.headers.get("X-Forwarded-For", ""))
+            wrong = check_in(body, self.headers.get("X-Forwarded-For", ""), here=self.headers.get("X-Forwarded-Host", "").partition(":")[0])
         except (ValueError, RecursionError):
             wrong = "the body must be JSON"
         self.answer(400 if wrong else 200, {"error": wrong} if wrong else {"ok": True})

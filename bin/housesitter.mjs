@@ -222,7 +222,7 @@ async function holdCmd() {
 }
 
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
-async function fleetCheckIn() {
+async function fleetCheckIn(opt, json) {
   const label = 'bot.ouro.housesitter.check-in';
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
@@ -233,7 +233,7 @@ async function fleetCheckIn() {
   const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
   let kvms;
-  try { kvms = CheckIn.kvmsOf(CheckIn.tailnetStatus()); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  try { kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(CheckIn.tailnetStatus())); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
   const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall }), kvms);
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
@@ -568,7 +568,7 @@ async function main() {
 
   if (cmd === 'fleet' && name === 'run') return fleetRun();
 
-  if (cmd === 'fleet' && name === 'check-in') return fleetCheckIn();
+  if (cmd === 'fleet' && name === 'check-in') return fleetCheckIn(opt, json);
 
   if (cmd === 'fleet') {
     let beats;
@@ -630,6 +630,11 @@ async function main() {
     if (fake) x.mac = { name, kvm: { endpoints: [] }, user_names: ['Ada'] };
     say(`${fake ? 'REHEARSAL (a pretend KVM; nothing leaves this computer): ' : ''}adopting the KVM for ${name}${x.dryRun ? ' (dry run: nothing changes)' : ''}\n`);
     const results = await adopt(x);
+    // Run on the Mac itself, adopt also puts it on the fleet page, under the name its KVM gives it.
+    if (opt['this-mac'] && !fake && !x.dryRun && results.every((r) => r.ok || r.decision)) {
+      const about = mac.about || {};
+      try { await fleetCheckIn({ install: true, quiet: true, as: about.name || name, kind: about.kind, agent: about.agent }, false); } catch (e) { say(`○ not on the fleet page yet: ${e.message}`); }
+    }
     if (json) emit({ name, fake: Boolean(fake), results });
     return results.some((r) => !r.ok && !r.decision) ? 1 : 0;
   }

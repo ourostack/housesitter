@@ -19,9 +19,11 @@ import { classifyScreen } from './screen.mjs';
 import { DIR, knownHostsPath, sshKeyPath, sshRunner } from './sitter.mjs';
 import { fakeWorld } from './fake.mjs';
 import * as O from './outbox.mjs';
-import { ownerOf, tailnetStatus } from './check-in.mjs';
+import { ownerOf, PAGE_PORT, TAG, tailnetStatus } from './check-in.mjs';
 import * as PS from './peer-sign.mjs';
 import os from 'node:os';
+
+const TAILNET_KEY = 'keychain:housesitter/tailnet-kvm'; // one key for every KVM; docs/tailscale.md
 
 export const DEVICE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'device');
 const GL_OUIS = ['94:83:c4', 'e4:95:6e'];
@@ -548,24 +550,29 @@ export function steps() {
     {
       id: 'tailnet', title: 'Join your tailnet, tagged, so it reaches nothing and you reach it from anywhere',
       async run(x) {
-        const t = x.mac.tailscale;
-        if (!t?.authkey) return { ok: true, skipped: true, detail: `skipped: to reach it from anywhere, add "tailscale": {"tag": "tag:kvm", "authkey": "keychain:…"} to ${x.name} in ${x.configFile || '~/.config/housesitter/config.json'} (docs/tailscale.md)` };
+        const t = { tag: TAG, authkey: TAILNET_KEY, ...x.mac.tailscale };
+        const noKey = { ok: true, skipped: true, detail: `skipped: store one Tailscale auth key tagged ${TAG} at ${TAILNET_KEY}, and this and every later KVM joins by itself (docs/tailscale.md)` };
+        const hasKey = x.deps.secrets.has(t.authkey);
         if (!/^tag:[a-z0-9-]+$/.test(t.tag || '')) return { ok: false, detail: `tailscale.tag must look like tag:kvm (got ${t.tag})` };
-        if (!x.deps.secrets.has(t.authkey)) return { ok: false, decision: true, detail: `no auth key at ${t.authkey} (make a tagged, pre-approved key in the Tailscale admin console)` };
         const hostname = String(t.hostname || `kvm-${x.name}`).toLowerCase().replace(/[^a-z0-9-]/g, '-');
-        if (x.dryRun) return { ok: true, detail: `would join as ${hostname} with ${t.tag}` };
-        let r = await x.deps.ssh(`umask 077; cat > ${DIR}/ts.key`, x.deps.secrets.get(t.authkey));
-        if (r.status !== 0) return { ok: false, detail: `could not stage the key: ${String(r.stderr).slice(0, 160)}` };
-        r = await x.deps.ssh(`tailscale up --auth-key=file:${DIR}/ts.key --hostname=${hostname} --advertise-tags=${t.tag} --accept-dns=false --accept-routes=false; rc=$?; : > ${DIR}/ts.key; exit $rc`);
-        if (r.status !== 0) return { ok: false, detail: `tailscale up failed: ${String(r.stderr || r.stdout).replace(/tskey-[\w-]+/g, 'tskey-…').slice(0, 200)}` };
-        r = await x.deps.ssh('tailscale status --json --peers=false');
-        let j = {};
-        try { j = JSON.parse(r.stdout); } catch { /* below */ }
+        if (x.dryRun) return !x.mac.tailscale && !hasKey ? noKey : { ok: true, detail: `would join as ${hostname} with ${t.tag}` };
+        const status = async () => { try { return JSON.parse((await x.deps.ssh('tailscale status --json --peers=false')).stdout); } catch { return {}; } };
+        let j = await status();
+        // One that has joined with its tag stays as it is, under the name you know it by.
+        if (j.BackendState !== 'Running' || !(j.Self?.Tags || []).includes(t.tag)) {
+          if (!x.mac.tailscale && !hasKey) return noKey;
+          if (!hasKey) return { ok: false, decision: true, detail: `no auth key at ${t.authkey} (make a tagged, pre-approved key in the Tailscale admin console)` };
+          let r = await x.deps.ssh(`umask 077; cat > ${DIR}/ts.key`, x.deps.secrets.get(t.authkey));
+          if (r.status !== 0) return { ok: false, detail: `could not stage the key: ${String(r.stderr).slice(0, 160)}` };
+          r = await x.deps.ssh(`tailscale up --auth-key=file:${DIR}/ts.key --hostname=${hostname} --advertise-tags=${t.tag} --accept-dns=false --accept-routes=false; rc=$?; : > ${DIR}/ts.key; exit $rc`);
+          if (r.status !== 0) return { ok: false, detail: `tailscale up failed: ${String(r.stderr || r.stdout).replace(/tskey-[\w-]+/g, 'tskey-…').slice(0, 200)}` };
+          j = await status();
+        }
         const dns = String(j.Self?.DNSName || '').replace(/\.$/, '');
         if (!dns) return { ok: false, detail: `joined, but tailscale has no name yet (${j.BackendState || 'no status'})` };
         if (!(j.Self?.Tags || []).includes(t.tag)) return { ok: false, detail: `joined as ${dns} but without ${t.tag}: the auth key must be tagged` };
         x.deps.saveMac((m) => { const e = { label: 'tailnet', url: `https://${dns}` }; m.kvm.endpoints = [e, ...(m.kvm.endpoints || []).filter((v) => v.url !== e.url)]; });
-        return { ok: true, detail: `${dns} (${(j.Self?.TailscaleIPs || []).join(', ')}), ${t.tag}; recorded as the first endpoint` };
+        return { ok: true, detail: `${dns} (${(j.Self?.TailscaleIPs || []).join(', ')}), ${t.tag}; recorded as the first endpoint. Your Macs, on your phone: https://${dns}:${PAGE_PORT}` };
       },
     },
     {
@@ -654,6 +661,8 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
           const cfg = JSON.parse(Object.entries(s.files).find(([f]) => f.endsWith('/config.json'))?.[1] || '{}');
           return { status: 0, stdout: `${JSON.stringify({ mac: Boolean(s.secretsOnKvm.mac), kvmd: Boolean(s.secretsOnKvm.kvmd), outbox: Boolean(s.secretsOnKvm.outbox) })}\n${JSON.stringify({ state: 'healthy', can: { unlock: false, plug: Boolean(cfg.power), notify: Boolean(cfg.notify?.url) } })}\n`, stderr: '' };
         }
+        if (cmd.startsWith('tailscale up')) s.tailnet = { BackendState: 'Running', Self: { DNSName: `${cmd.match(/--hostname=(\S+)/)[1]}.example.ts.net.`, Tags: [cmd.match(/--advertise-tags=(\S+)/)[1]], TailscaleIPs: ['100.64.0.9'] } };
+        if (cmd.startsWith('tailscale status')) return { status: 0, stdout: JSON.stringify(s.tailnet || { BackendState: 'NeedsLogin' }), stderr: '' };
         if (cmd.includes('sitter.py fingerprint')) return { status: 0, stdout: `${JSON.stringify({ path: '/etc/kvmd/nginx/ssl/server.crt', sha256: w.pin })}\n`, stderr: '' };
         if (cmd.includes('sitter.py cron-heal install')) {
           if (s.cronAvailable === false) return { status: 0, stdout: `${JSON.stringify({ installed: false, available: false, changed: false, detail: 'no crontab command on this KVM' })}\n`, stderr: '' };
