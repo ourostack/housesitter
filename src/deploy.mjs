@@ -20,8 +20,8 @@ export const KEEP = 3;
 export const SHA_LEN = 12;
 
 export const TARGETS = {
-  housesitter: { bin: 'bin/housesitter.mjs', owns: (label) => label.startsWith('bot.ouro.housesitter') },
-  shepherd: { bin: 'bin/shepherd.mjs', owns: (label) => label === 'bot.ouro.shepherd' },
+  housesitter: { repo: 'https://github.com/ourostack/housesitter.git', bin: 'bin/housesitter.mjs', owns: (label) => label.startsWith('bot.ouro.housesitter') },
+  shepherd: { repo: 'https://github.com/ourostack/shepherd.git', bin: 'bin/shepherd.mjs', owns: (label) => label === 'bot.ouro.shepherd' },
 };
 
 export const releasesRoot = (home = os.homedir()) => path.join(home, 'Library', 'Application Support', 'housesitter', 'releases');
@@ -206,7 +206,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, held = loadConfig().launchd_disabled } = {}) {
+export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, held = loadConfig().launchd_disabled } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -216,6 +216,12 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
   const steps = [];
   const step = (s, ok, detail) => steps.push({ step: s, ok, detail });
 
+  if (!clone && !dry && !fs.existsSync(cloneDir)) {
+    fs.mkdirSync(path.dirname(cloneDir), { recursive: true });
+    const c = git(home, ['clone', '--quiet', repo, cloneDir]);
+    if (!c.ok) throw new Refusal('action-failed', `git clone of ${repo} failed: ${c.err}`);
+    step('clone', true, `${cloneDir} from ${repo}`);
+  }
   if (!git(cloneDir, ['rev-parse', '--git-dir']).ok) throw new Refusal('input-invalid', `no git clone at ${cloneDir}: pass --clone <dir>`);
   const link = linkState(cur);
   if (link.isDir) throw new Refusal('action-failed', `${cur} is a folder, not the link deploy keeps: move it aside first`);
@@ -399,7 +405,8 @@ export async function deploy({ name, ref = null, clone = null, why = null, home 
   step('prune', true, `keeping ${kept.length} release${kept.length === 1 ? '' : 's'}; ${pruned.length} older ${pruned.length === 1 ? 'folder' : 'folders'} ${dry ? 'would be ' : ''}removed`);
 
   const out = { ...base, ok: !unloaded.length && !failing.length, ...(unloaded.length ? { failed: 'reload', unloaded } : failing.length ? { failed: 'run', failing } : {}), previous, steps, jobs, pruned, kept, ...(live ? { already_live: true } : {}) };
-  if (!dry) appendLog(home, { at: new Date().toISOString(), ...out });
+  // The hourly job mostly finds nothing to do, and a deploy that did nothing is not news.
+  if (!dry && !(live && out.ok && jobs.every((j) => ['left', 'off', 'unchanged'].includes(j.action)))) appendLog(home, { at: new Date().toISOString(), ...out });
   return dry ? { ...out, nothing_done: true, message: DRY_MESSAGE } : out;
 }
 
@@ -414,7 +421,8 @@ const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gu
 // that is still busy after runWait is left alone and said so: the regular check judges it when it ends.
 function runOnce({ label, uid, launchctl, sleep, runWait }) {
   const until = (done) => { let a = readAgent(launchctl, uid, label); for (let ms = 0; !done(a) && ms < runWait; ms += 500) { sleep(500); a = readAgent(launchctl, uid, label); } return a; };
-  const before = until((a) => !a.running);
+  // The job that runs this deploy cannot end first.
+  const before = until((a) => !a.running || a.pid === process.pid);
   if (before.running) return { ...before, busy: true };
   launchctl(['kickstart', `gui/${uid}/${label}`]);
   const a = until((x) => !x.loaded || (x.runs > before.runs && !x.running));

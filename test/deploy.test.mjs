@@ -203,6 +203,22 @@ test('deploying the live release again changes nothing; one stopped after the sw
   assert.equal(fs.lstatSync(currentLink('housesitter', f.home)).ino, inode);
 });
 
+test('a Mac without a clone gets one, and a deploy that finds nothing to do leaves no line in the log', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  fs.rmSync(f.clone, { recursive: true });
+  await assert.rejects(run(f, { dry: true, repo: f.remote }), /no git clone at/, 'a dry run makes none');
+  assert.ok((await run(f, { repo: f.remote })).ok);
+  const log = path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl');
+  const lines = () => fs.readFileSync(log, 'utf8').trim().split('\n').length;
+  assert.equal(lines(), 1);
+  assert.equal((await run(f)).already_live, true);
+  assert.equal(lines(), 1);
+  f.publish('0.9.1');
+  assert.equal((await run(f)).version, '0.9.1');
+  assert.equal(lines(), 2);
+});
+
 test('a deploy stopped part way through its jobs is finished by the next one', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
