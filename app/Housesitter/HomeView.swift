@@ -2,125 +2,194 @@ import HousesitterKit
 import OuroHX
 import SwiftUI
 
-enum Place: Hashable { case mac(Mac.ID), talk(Fleet.Sitter) }
-
-/// Every Mac, and the one Housesitter to ask about them.
+/// The house: every Mac a window, and Housesitter to ask.
 struct HomeView: View {
     @Environment(Fleet.self) private var fleet
     @Environment(\.scenePhase) private var phase
-    @State private var path: [Place] = []
-    @State private var adding = ""
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var path: [Mac.ID] = []
+    @State private var asking: Asking?
+    @State private var controlling: Mac.ID?
+    @State private var address = ""
+    @Namespace private var windows
 
     var body: some View {
-        NavigationStack(path: $path) {
-            Group {
-                if fleet.added.isEmpty { AddView(address: $adding) } else { list }
+        ZStack {
+            NavigationStack(path: $path) {
+                Group { if fleet.added.isEmpty { Arrival(address: $address) } else { front } }
+                    .toolbarVisibility(.hidden, for: .navigationBar)
+                    .navigationDestination(for: Mac.ID.self) { id in
+                        MacView(id: id, asking: $asking, controlling: $controlling)
+                            .navigationTransition(.zoom(sourceID: id, in: windows))
+                    }
             }
-            .navigationTitle("Macs")
-            .navigationDestination(for: Place.self) { place in
-                switch place {
-                case .mac(let id): MacView(id: id)
-                case .talk(let sitter): TalkView(sitter: sitter)
-                }
+            .accessibilityHidden(controlling != nil)
+            if let controlling, let mac = fleet.macs.first(where: { $0.id == controlling }), let kvm = mac.address {
+                ControlView(mac: mac, kvm: kvm) { withOuroAnimation(.base, reduceMotion: still) { self.controlling = nil } }
+                    .transition(.opacity)
             }
         }
+        .sheet(item: $asking) { TalkView(sitter: $0.sitter, about: $0.about) }
         .onOpenURL { url in
             guard let kvm = KVM(link: url) else { return }
-            adding = kvm.url.absoluteString
+            address = kvm.url.absoluteString
             Task { try? await fleet.add(kvm) }
         }
-        .task(id: phase) {
-            guard phase == .active else { return }
-            while !Task.isCancelled {
-                await fleet.refresh()
-                try? await Task.sleep(for: .seconds(fleet.macs.contains { $0.doing != nil } ? 4 : 30))
-            }
-        }
+        .task(id: phase) { if phase == .active { await fleet.follow() } }
     }
 
-    private var list: some View {
+    private var front: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(spacing: 18) {
+                Housefront(words: words) { Floors(macs: fleet.macs, windows: windows, looks: phase == .active && path.isEmpty) { path.append($0) } }
                 if fleet.reachedAny == false {
-                    OuroBanner("Can't reach any KVM", description: "Check that Tailscale is on. This is what they last said.", tone: .warning)
-                } else {
-                    Text(Fleet.summary(fleet.macs)).font(.body).foregroundStyle(.secondary)
-                }
-                if let sitter = fleet.sitter {
-                    OuroItemGroup(variant: .outline) {
-                        OuroItem("Housesitter", description: "Ask about your Macs", onPress: { path.append(.talk(sitter)) }) {
-                            Image(systemName: "bubble.left.and.text.bubble.right").font(.title3).accessibilityHidden(true)
-                        } actions: { Chevron() }
-                    }
-                }
-                if !fleet.macs.isEmpty {
-                    OuroItemGroup(variant: .outline) {
-                        ForEach(fleet.macs) { mac in
-                            OuroItem(mac.name, description: mac.line, mediaSize: .md, onPress: { path.append(.mac(mac.id)) }) {
-                                Peek(mac: mac)
-                            } actions: { Chevron() }
-                        }
-                    }
+                    Text("Check that Tailscale is on. This is how things last looked.")
+                        .font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 40)
                 }
             }
-            .padding()
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .refreshable { await fleet.refresh() }
+        .modifier(Sky())
+        .safeAreaInset(edge: .bottom) {
+            if let sitter = fleet.sitter {
+                AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
+            }
+        }
+    }
+
+    /// How they all are, short enough for the gable.
+    private var words: String {
+        if fleet.reachedAny == false { return "Can’t reach home" }
+        let need = fleet.macs.filter { $0.needsYou || $0.lost }
+        if need.count > 1 { return "\(need.count) Macs need a look" }
+        if let one = need.first { return one.lost ? "Can’t reach \(one.name)" : "\(one.name): \(one.word.lowercased())" }
+        if fleet.reachedAny == nil || fleet.macs.contains(where: { !$0.reached }) { return "Connecting…" }
+        if let busy = fleet.macs.first(where: { $0.work?.now != nil }) { return "Busy with \(busy.name)" }
+        return "All is well"
     }
 }
 
-struct Chevron: View {
+/// What the conversation was opened from.
+struct Asking: Identifiable {
+    var sitter: Fleet.Sitter
+    var about: String?
+    var id: String { about ?? "" }
+}
+
+struct Sky: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View { content.background { House(scheme).sky.ignoresSafeArea() } }
+}
+
+/// Looks like the box you write in, and opens it.
+struct AskField: View {
+    let words: String
+    let open: () -> Void
+    init(_ words: String, open: @escaping () -> Void) { (self.words, self.open) = (words, open) }
+
     var body: some View {
-        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+        Button(action: open) {
+            Label(words, systemImage: "bubble.left.fill").labelStyle(.titleAndIcon).lineLimit(1).foregroundStyle(.primary)
+                .padding(.horizontal, 20).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.ouroPress)
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 
-/// The first KVM. The rest are found from it.
-struct AddView: View {
+/// The windows: a large one for each Mac whose screen shows or that you can help from here, the rest side by side.
+private struct Floors: View {
+    let macs: [Mac]
+    let windows: Namespace.ID
+    let looks: Bool
+    let open: (Mac.ID) -> Void
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        let large = macs.filter { type.isAccessibilitySize || $0.showsPicture || $0.action != nil }
+        let small = macs.filter { mac in !large.contains { $0.id == mac.id } }
+        VStack(alignment: .leading, spacing: 20) {
+            ForEach(large) { window($0, large: true) }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 20) {
+                ForEach(small) { window($0, large: false) }
+            }
+        }
+    }
+
+    private func window(_ mac: Mac, large: Bool) -> some View {
+        Button { open(mac.id) } label: { Sill(mac: mac, large: large, windows: windows, looks: looks) }
+            .buttonStyle(.ouroPress)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([mac.name, mac.line, mac.whose].compactMap(\.self).joined(separator: ", "))
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// A window with its Mac's name under it.
+private struct Sill: View {
+    let mac: Mac
+    let large: Bool
+    let windows: Namespace.ID
+    let looks: Bool
+    @Environment(Screens.self) private var screens
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let house = House(scheme)
+        VStack(alignment: .leading, spacing: 9) {
+            Window(mac: mac, corner: large ? 12 : 9, screen: mac.showsPicture ? screens[mac.id] : nil)
+                .matchedTransitionSource(id: mac.id, in: windows) { $0.clipShape(.rect(cornerRadius: large ? 17 : 14, style: .continuous)) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(house.ink)
+                Text(mac.line).foregroundStyle(mac.needsYou || mac.lost ? house.alarm : house.ink)
+                if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
+            }
+            .font(.subheadline)
+            .multilineTextAlignment(.leading)
+            .padding(.leading, 5)
+        }
+        .contentShape(.rect)
+        .task(id: looks && mac.showsPicture) {
+            if looks, mac.showsPicture, let kvm = mac.address { await screens[mac.id].glance(kvm) }
+        }
+    }
+}
+
+/// The first time: where Housesitter lives. The Macs are found from there.
+private struct Arrival: View {
     @Environment(Fleet.self) private var fleet
+    @Environment(\.colorScheme) private var scheme
     @Binding var address: String
     @State private var error: String?
     @State private var trying = false
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Paste the address of one KVM's page. The others are found from it.")
-                OuroTextField("KVM address", text: $address, placeholder: "kvm-name.tailnet.ts.net", error: error, type: .url, onSubmit: add)
-                OuroButton("Add", fullWidth: true, loading: trying, loadingLabel: "Looking for it", action: add)
-                    .disabled(address.isEmpty)
-                Text("This phone needs Tailscale on, signed in to the same tailnet as your KVMs.").font(.footnote).foregroundStyle(.secondary)
+            Housefront(words: "Welcome home") {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Paste the address of your Housesitter page. Your Macs are found from it.").foregroundStyle(House(scheme).ink)
+                    OuroTextField("Address", text: $address, placeholder: "name.tailnet.ts.net", error: error, type: .url, onSubmit: add)
+                    OuroButton("Connect", fullWidth: true, loading: trying, loadingLabel: "Knocking…", action: add).disabled(address.isEmpty)
+                    Text("Tailscale must be on, on this phone.").font(.subheadline).foregroundStyle(House(scheme).soft)
+                }
             }
-            .padding()
+            .frame(maxWidth: .infinity).padding(.top, 60)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .modifier(Sky())
     }
 
     private func add() {
         guard !trying else { return }
-        guard let kvm = KVM(address) else { error = "That isn't an address. It looks like kvm-name.tailnet.ts.net"; return }
-        trying = true
-        error = nil
+        guard let kvm = KVM(address) else { error = "That isn’t an address. It looks like name.tailnet.ts.net"; return }
+        (trying, error) = (true, nil)
         Task {
             do { try await fleet.add(kvm) } catch { self.error = "No answer from it. Check the address, and that Tailscale is on." }
             trying = false
         }
-    }
-}
-
-extension Mac {
-    /// How it is, in the one line a row has.
-    var line: String {
-        if let since { return "\(word) since \(Date(milliseconds: since).short)" }
-        return ([word, kind?.capitalized, agent] as [String?]).compactMap(\.self).joined(separator: " · ")
-    }
-}
-
-extension Date {
-    init(milliseconds: Double) { self.init(timeIntervalSince1970: milliseconds / 1000) }
-
-    /// A time today, else the day too.
-    var short: String {
-        Calendar.current.isDateInToday(self) ? formatted(date: .omitted, time: .shortened)
-            : formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
     }
 }

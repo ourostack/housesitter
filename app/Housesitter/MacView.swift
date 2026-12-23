@@ -2,97 +2,171 @@ import HousesitterKit
 import OuroHX
 import SwiftUI
 
-/// One Mac: its screen, what it needs, and the facts.
+/// At one Mac's window: its screen, live, and what Housesitter is doing there and why. Looking never reaches the Mac.
 struct MacView: View {
-    @Environment(Fleet.self) private var fleet
     let id: Mac.ID
-    @State private var takingOver = false
-    @State private var asking = false
+    @Binding var asking: Asking?
+    @Binding var controlling: Mac.ID?
+    @Environment(Fleet.self) private var fleet
+    @Environment(Screens.self) private var screens
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.verticalSizeClass) private var height
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var work: Work?
+    @State private var raised = 0.0
+    @State private var restarting = false
 
     private var mac: Mac? { fleet.macs.first { $0.id == id } }
+    private var house: House { House(scheme) }
 
     var body: some View {
-        ScrollView {
-            if let mac { content(mac).padding() }
+        Group {
+            if let mac {
+                if height == .compact { window(mac).padding(8).frame(maxWidth: .infinity) } else {
+                    ScrollView { page(mac) }.scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
+                }
+            }
         }
-        .navigationTitle(mac?.name ?? "")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { house.wall.ignoresSafeArea() }
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await fleet.refresh() }
-        .fullScreenCover(isPresented: $takingOver) {
-            if let mac, let kvm = mac.address { TakeOverView(name: mac.name, kvm: kvm) }
+        .task(id: watching) {
+            guard watching, let kvm = mac?.address else { return }
+            screens[id].watch(kvm)
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+            screens[id].stop()
         }
-        .ouroConfirmDialog("Restart \(mac?.name ?? "this Mac")?", isPresented: $asking, description: "Anything unsaved on it is lost.", confirmLabel: "Restart", tone: .destructive) {
+        .onChange(of: screens[id].seen != nil && watching, initial: true) { _, there in
+            // The blinds go up once there is something behind them.
+            if there { withAnimation(still ? nil : .spring(duration: 0.9, bounce: 0.12)) { raised = 1 } }
+        }
+        .task(id: phase) {
+            guard phase == .active, let mac, mac.mayControl, let kvm = mac.address else { return }
+            while !Task.isCancelled {
+                if let now = try? await Work.of(kvm) { withOuroAnimation(.base, reduceMotion: still) { work = now } }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        .ouroConfirmDialog("Restart \(mac?.name ?? "this Mac")?", isPresented: $restarting, description: "Anything unsaved on it is lost.", confirmLabel: "Restart", tone: .destructive) {
             if let mac { await fleet.start(mac) }
         }
     }
 
-    @ViewBuilder private func content(_ mac: Mac) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if mac.mayControl {
-                Button { takingOver = true } label: { Peek(mac: mac, large: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Take over \(mac.name)")
+    private var watching: Bool { phase == .active && controlling == nil && mac.map { $0.mayControl } ?? false }
+
+    private func window(_ mac: Mac) -> some View {
+        Window(mac: mac, corner: 14, raised: raised, screen: mac.mayControl ? screens[id] : nil)
+    }
+
+    private func page(_ mac: Mac) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            window(mac).padding(.horizontal, 8)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(mac.name).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
+                if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
+                if let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
             }
-            VStack(alignment: .leading, spacing: 6) {
-                OuroBadge(mac.word, tone: mac.badge, variant: .soft)
-                if let since = mac.since { Text("Since \(Date(milliseconds: since).short)").foregroundStyle(.secondary) }
-                if let note = mac.note { Text(note) }
-                if let news = news(mac) { Text(news) }
-                if mac.kvm != nil, !mac.reached {
-                    Text("Your phone can't reach its KVM, so this is the last that was heard. Check Tailscale, then the KVM's power and network.")
-                }
-            }
-            if mac.mayControl {
-                let action = mac.doing == nil ? mac.action : nil
-                if let action {
-                    OuroButton(action.word, fullWidth: true) {
-                        if action.op == "power_cycle" { asking = true } else { Task { await fleet.start(mac) } }
+            .font(.subheadline)
+            .padding(.horizontal, 24).padding(.top, 16)
+            VStack(alignment: .leading, spacing: 22) {
+                if mac.needsYou || mac.lost { Entry(text: mac.line, why: mac.note, alarm: true) }
+                if let news = news(mac) { Entry(text: news) }
+                if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true) }
+                ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
+                if work?.now == nil, let looked = work?.lookedAt {
+                    TimelineView(.periodic(from: .now, by: 10)) { _ in
+                        Text("Housesitter last looked \(looked.formatted(.relative(presentation: .named))).").font(.subheadline).foregroundStyle(house.soft)
                     }
                 }
-                OuroButton("Take over", variant: action == nil ? .solid : .outline, fullWidth: true) { takingOver = true }
+                if mac.kvm == nil { Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft) }
             }
-            OuroItemGroup("About it", variant: .outline) {
-                ForEach(facts(mac), id: \.0) { fact in
-                    OuroItem(fact.0, size: .sm) { Text(fact.1).foregroundStyle(.secondary) }
-                }
-            }
-            if mac.kvm == nil, mac.note?.contains("KVM") != true {
-                Text("It has no KVM, so you can't take it over from here.").font(.footnote).foregroundStyle(.secondary)
-            }
+            .padding(.horizontal, 24).padding(.vertical, 24)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: 560).frame(maxWidth: .infinity)
+    }
+
+    private func looking(_ mac: Mac) -> String? {
+        guard watching else { return nil }
+        switch screens[id].live.state {
+        case .waiting: return "Getting its screen…"
+        case .live: return "Live. You’re only watching."
+        case .dark: return "No picture. It may be off, or its display asleep."
+        case .lost: return "Lost its picture. Trying again…"
+        }
     }
 
     private func news(_ mac: Mac) -> String? {
+        if let failed = fleet.failed[mac.id] { return failed }
         switch mac.doing {
         case "unlock": return "Unlocking it…"
-        case "power_cycle": return "Making sure it's really frozen. This takes about two minutes, then it restarts."
+        case "power_cycle": return "Making sure it’s really frozen. That takes about two minutes, then it restarts."
         case "power_on": return "Turning it on…"
         case let other?: return other
         case nil: break
         }
-        if let failed = fleet.failed[mac.id] { return failed }
         guard let did = mac.did, Date.now.timeIntervalSince(Date(milliseconds: did.at)) < 600 else { return nil }
         return did.text
     }
 
-    private func facts(_ mac: Mac) -> [(String, String)] {
-        let seen = mac.at.map { at in
-            let date = Date(milliseconds: at)
-            return Date.now.timeIntervalSince(date) < 90 ? "Just now" : date.formatted(.relative(presentation: .named)).capitalized(with: nil)
+    private func actions(_ mac: Mac) -> some View {
+        VStack(spacing: 10) {
+            if mac.mayControl, mac.doing == nil, let action = mac.action {
+                OuroButton("\(action.word) \(mac.name)", size: .lg, shape: .pill, fullWidth: true) {
+                    if action.op == "power_cycle" { restarting = true } else { Task { await fleet.start(mac) } }
+                }
+            }
+            HStack(spacing: 10) {
+                if let sitter = fleet.sitter { AskField("Ask about it") { asking = Asking(sitter: sitter, about: mac.name) } }
+                if mac.mayControl {
+                    OuroButton(name: "Control \(mac.name)", variant: mac.action == nil ? .solid : .glass, size: .lg, shape: .pill) {
+                        withOuroAnimation(.base, reduceMotion: still) { controlling = mac.id }
+                    } label: { Text("Control") }
+                }
+            }
         }
-        let all: [(String, String?)] = [("Used for", mac.kind?.capitalized), ("Agent", mac.agent), ("Power", mac.watts.map { "\(Int($0.rounded())) W" }), ("Last seen", seen ?? "Never")]
-        return all.compactMap { name, value in value.map { (name, $0) } }
+        .frame(maxWidth: 512).padding(.horizontal, 24).padding(.bottom, 4)
     }
 }
 
-extension Mac {
-    var badge: OuroTone {
-        switch tone {
-        case .good: .success
-        case .warn: .warning
-        case .bad: .destructive
-        case .quiet: .secondary
+/// One thing that was done, or is, and why.
+private struct Entry: View {
+    let text: String
+    var why: String?
+    var when: String?
+    var by: Work.By?
+    var current = false
+    var alarm = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let house = House(scheme)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(text).font(.headline).foregroundStyle(alarm ? house.alarm : house.ink)
+                Spacer(minLength: 12)
+                if let when { Text(when).font(.subheadline.weight(current ? .semibold : .regular)).foregroundStyle(current ? house.ink : house.soft) }
+            }
+            if let why { Text(why) }
+            if let asker { Text(asker) }
+        }
+        .font(.subheadline).foregroundStyle(house.soft)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(current ? 14 : 0)
+        .background { if current { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(House.lamp.opacity(house.night ? 0.16 : 0.24)) } }
+        .padding(.horizontal, current ? -14 : 0)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var asker: String? {
+        switch by {
+        case .you: "You asked for it."
+        case .other(let name): "\(name.capitalizedFirst) asked for it."
+        default: nil
         }
     }
+}
+
+extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

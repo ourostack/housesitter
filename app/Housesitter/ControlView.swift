@@ -2,14 +2,15 @@ import HousesitterKit
 import OuroHX
 import SwiftUI
 
-/// A Mac's screen, live, and your thumbs on it. Upright, the pad is under the picture; sideways, the picture is the pad.
-struct TakeOverView: View {
-    let name: String
+/// Your hands on a Mac: the room goes dark and its frame lights up, for as long as you have it. Upright, the pad is under
+/// the picture; sideways, the picture is the pad. Only here does anything reach the Mac.
+struct ControlView: View {
+    let mac: Mac
     let kvm: KVM
-    @Environment(\.dismiss) private var dismiss
+    let stop: () -> Void
+    @Environment(Screens.self) private var screens
     @Environment(\.scenePhase) private var phase
     @Environment(\.verticalSizeClass) private var height
-    @State private var screen = LiveScreen()
     @State private var hands: Hands?
     @State private var pad: Trackpad?
     @State private var held: Set<String> = []
@@ -19,10 +20,24 @@ struct TakeOverView: View {
     @State private var missing: String?
     @State private var touched = false
 
+    private var screen: LiveScreen { screens[mac.id].live }
     private var sideways: Bool { height == .compact }
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack {
+                Label("You’re controlling \(mac.name)", systemImage: "hand.point.up.left.fill").font(.subheadline.weight(.semibold)).foregroundStyle(House.lamp).lineLimit(1)
+                Spacer()
+                Button(action: stop) {
+                    Text("Stop").font(.headline).foregroundStyle(.black).padding(.horizontal, 22).frame(minHeight: 44).background(House.lamp, in: .capsule)
+                }
+                .buttonStyle(.ouroPress).accessibilityLabel("Stop controlling")
+            }
+            .padding(.horizontal, 20).padding(.vertical, sideways ? 4 : 8)
+            if let now = mac.work?.now, now.by != .you {
+                Text("Housesitter, now: \(now.text)").font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 8)
+            }
             GeometryReader { space in
                 let fit = fitted(in: space.size)
                 if sideways {
@@ -31,7 +46,7 @@ struct TakeOverView: View {
                     VStack(spacing: 0) {
                         picture(fit)
                         ZStack {
-                            Color(white: 0.09)
+                            Color.clear
                             Text(words).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).padding(24)
                             touches()
                         }
@@ -40,32 +55,33 @@ struct TakeOverView: View {
             }
             bar
         }
-        .background(.black)
+        .background { Color.hex(0x05100B).ignoresSafeArea() }
         .background { TypedText(active: $typing, type: type, press: press).frame(width: 1, height: 1).opacity(0.01) }
         .environment(\.colorScheme, .dark)
         .statusBarHidden(sideways)
         .persistentSystemOverlays(sideways ? .hidden : .automatic)
         .onChange(of: phase, initial: true) { _, now in now == .active ? open() : close() }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true; OuroHaptics.play(.started) }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; close() }
     }
 
     private func open() {
         guard hands == nil else { return }
-        screen.open(kvm)
+        screens[mac.id].watch(kvm)
         let hands = Hands(kvm)
         self.hands = hands
         pad = Trackpad(hands) { defer { held = [] }; return Array(held) }
     }
 
     private func close() {
-        screen.close()
+        guard hands != nil else { return }
+        screens[mac.id].stop()
         hands?.close()
         (hands, pad) = (nil, nil)
     }
 
     private func fitted(in size: CGSize) -> CGSize {
-        let scale = min(size.width / screen.size.width, size.height * (sideways ? 1 : 0.6) / screen.size.height)
+        let scale = min((size.width - 12) / screen.size.width, (size.height - 12) * (sideways ? 1 : 0.6) / screen.size.height)
         return CGSize(width: screen.size.width * scale, height: screen.size.height * scale)
     }
 
@@ -73,12 +89,13 @@ struct TakeOverView: View {
     private func picture(_ size: CGSize) -> some View {
         let scale = zoomed ? 2.5 : 1
         let shift = { (v: Double) in 0.5 - min(1 - 0.5 / scale, max(0.5 / scale, v)) }
-        return Picture(screen: screen)
+        return Picture(screen: screens[mac.id])
             .frame(width: size.width, height: size.height)
             .scaleEffect(scale)
             .offset(x: shift(at.x) * size.width * scale, y: shift(at.y) * size.height * scale)
             .frame(width: size.width, height: size.height)
-            .clipped()
+            .clipShape(.rect(cornerRadius: 10, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(House.lamp, lineWidth: 3).padding(-3).shadow(color: House.lamp.opacity(0.5), radius: 18) }
             .contentShape(.rect)
             .overlay { if sideways, screen.state != .live { Text(words).font(.footnote).foregroundStyle(.white).padding(8).background(.black.opacity(0.7), in: .capsule) } }
             .onTapGesture { point in
@@ -92,7 +109,7 @@ struct TakeOverView: View {
             .onChange(of: size, initial: true) { _, now in pad?.picture = now }
             .onChange(of: pad == nil) { pad?.picture = size }
             .accessibilityElement()
-            .accessibilityLabel("The screen of \(name), live")
+            .accessibilityLabel("The screen of \(mac.name), live")
     }
 
     private func touches() -> some View {
@@ -110,18 +127,18 @@ struct TakeOverView: View {
     }
 
     private var words: String {
-        if let missing { return "The KVM can't type \(missing)" }
+        if let missing { return "It can’t type \(missing)" }
         switch screen.state {
         case .waiting: return "Getting its screen…"
         case .dark: return "No picture. The Mac may be off, or its display asleep. Return wakes it."
-        case .lost: return "Lost touch with its KVM. Trying again…"
+        case .lost: return "Lost touch with it. Trying again…"
         case .live: return touched ? "" : "Slide to move, tap to click, hold to right-click. Two fingers scroll. Tap, then slide, to drag."
         }
     }
 
-    private static let keys: [(String, String, String)] = [("Escape", "Esc", "Escape"), ("Tab", "Tab", "Tab")]
-    private static let holds: [(String, String, String)] = [("MetaLeft", "⌘", "Command"), ("AltLeft", "⌥", "Option"), ("ControlLeft", "⌃", "Control"), ("ShiftLeft", "⇧", "Shift")]
-    private static let more: [(String, String, String)] = [("ArrowLeft", "←", "Left arrow"), ("ArrowDown", "↓", "Down arrow"), ("ArrowUp", "↑", "Up arrow"), ("ArrowRight", "→", "Right arrow"), ("Enter", "Return", "Return")]
+    private static let keys: [(String, String, String)] = [("Escape", "esc", "Escape"), ("Tab", "tab", "Tab")]
+    private static let holds: [(String, String, String)] = [("MetaLeft", "command", "Command"), ("AltLeft", "option", "Option"), ("ControlLeft", "control", "Control"), ("ShiftLeft", "shift", "Shift")]
+    private static let more: [(String, String, String)] = [("ArrowLeft", "←", "Left arrow"), ("ArrowDown", "↓", "Down arrow"), ("ArrowUp", "↑", "Up arrow"), ("ArrowRight", "→", "Right arrow"), ("Enter", "return", "Return")]
 
     private var bar: some View {
         HStack(spacing: 8) {
@@ -135,12 +152,10 @@ struct TakeOverView: View {
                     }
                     ForEach(Self.more, id: \.0) { code, word, name in key(word, name) { press(code) } }
                 }
-                .padding(.leading, 12)
+                .padding(.horizontal, 12)
             }
-            OuroButton("Done") { dismiss() }.padding(.trailing, 12)
         }
         .padding(.vertical, 8)
-        .background(.black)
     }
 
     private func key(_ word: String, _ name: String, on: Bool = false, press: @escaping () -> Void) -> some View {
