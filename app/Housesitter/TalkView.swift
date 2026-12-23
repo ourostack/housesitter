@@ -8,7 +8,7 @@ struct TalkView: View {
     @Environment(Alerts.self) private var alerts
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.ouroFoldSheetClose) private var close
     @Environment(\.colorScheme) private var scheme
     /// Written for you when you ask from a Mac's page, since Housesitter can't tell which one you were looking at.
     private let opening: String
@@ -60,7 +60,7 @@ struct TalkView: View {
             }
             .navigationTitle("Housesitter")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
         .onAppear {
             alerts.talking = true

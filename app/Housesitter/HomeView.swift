@@ -7,6 +7,7 @@ struct HomeView: View {
     @Environment(Fleet.self) private var fleet
     @Environment(Alerts.self) private var alerts
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var path: [Mac.ID] = []
     @State private var asking: Asking?
@@ -15,23 +16,11 @@ struct HomeView: View {
     @Namespace private var windows
 
     var body: some View {
-        ZStack {
-            NavigationStack(path: $path) {
-                Group { if fleet.added.isEmpty { Arrival(address: $address) } else { front } }
-                    .toolbarVisibility(.hidden, for: .navigationBar)
-                    .navigationDestination(for: Mac.ID.self) { id in
-                        MacView(id: id, asking: $asking, controlling: $controlling)
-                            .navigationTransition(.zoom(sourceID: id, in: windows))
-                    }
-            }
-            .accessibilityHidden(controlling != nil)
-            if let controlling, let mac = fleet.macs.first(where: { $0.id == controlling }), let kvm = mac.address {
-                ControlView(mac: mac, kvm: kvm) { withOuroAnimation(.base, reduceMotion: still) { self.controlling = nil } }
-                    .transition(.opacity)
-            }
+        OuroFoldReader { posture, _ in
+            rooms(posture)
+                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
         }
         .preferredColorScheme(controlling == nil ? nil : .dark) // the room goes dark, the clock with it
-        .sheet(item: $asking) { TalkView(sitter: $0.sitter, about: $0.about) }
         .onOpenURL { url in
             guard let kvm = KVM(link: url) else { return }
             address = kvm.url.absoluteString
@@ -47,6 +36,43 @@ struct HomeView: View {
         .onChange(of: fleet.sitter == nil) { follow() }
     }
 
+    /// Open like a book, a foldable has the house on one page and the Mac you are at on the other.
+    private func rooms(_ posture: OuroFoldPosture) -> some View {
+        ZStack {
+            Group {
+                if let book = posture.book, !fleet.added.isEmpty {
+                    HStack(spacing: book.fold.width) {
+                        front(beside: true) { path = [$0] }.frame(width: book.first.width)
+                        ZStack {
+                            House(scheme).wall.ignoresSafeArea()
+                            if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling).id(id) }
+                        }
+                    }
+                    .modifier(Sky())
+                } else {
+                    NavigationStack(path: $path) {
+                        Group { if fleet.added.isEmpty { Arrival(address: $address) } else { front { path.append($0) } } }
+                            .toolbarVisibility(.hidden, for: .navigationBar)
+                            .navigationDestination(for: Mac.ID.self) { id in
+                                MacView(id: id, asking: $asking, controlling: $controlling)
+                                    .navigationTransition(.zoom(sourceID: id, in: windows))
+                            }
+                    }
+                }
+            }
+            .accessibilityHidden(controlling != nil)
+            if let controlling, let mac = fleet.macs.first(where: { $0.id == controlling }), let kvm = mac.address {
+                ControlView(mac: mac, kvm: kvm) { withOuroAnimation(.base, reduceMotion: still) { self.controlling = nil } }
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// The Mac beside the house before you pick one: one that needs you, else one whose screen isn't private.
+    private var facing: Mac.ID? {
+        (fleet.macs.first { $0.needsYou && !($0.kvm != nil && $0.isPrivate) } ?? fleet.macs.first(where: \.showsPicture))?.id
+    }
+
     /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
     private func follow() {
         guard let tapped = alerts.tapped else { return }
@@ -57,10 +83,10 @@ struct HomeView: View {
         (controlling, alerts.tapped) = (nil, nil)
     }
 
-    private var front: some View {
+    private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Housefront(words: words) { Floors(macs: fleet.macs, windows: windows, looks: phase == .active && path.isEmpty) { path.append($0) } }
+                Housefront(words: words) { Floors(macs: fleet.macs, windows: windows, looks: phase == .active && (beside || path.isEmpty), open: open) }
                 if fleet.reachedAny == false {
                     Text("Check that Tailscale is on. This is how things last looked.")
                         .font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 40)

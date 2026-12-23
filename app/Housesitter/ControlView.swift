@@ -11,6 +11,7 @@ struct ControlView: View {
     @Environment(Screens.self) private var screens
     @Environment(\.scenePhase) private var phase
     @Environment(\.verticalSizeClass) private var height
+    @Environment(\.ouroFoldPosture) private var posture
     @State private var hands: Hands?
     @State private var pad: Trackpad?
     @State private var held: Set<String> = []
@@ -41,20 +42,28 @@ struct ControlView: View {
                 }
                 .padding(.vertical, 6)
             } else {
-                VStack(spacing: 0) {
-                    HStack { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
-                    GeometryReader { space in
-                        VStack(spacing: 14) {
-                            picture(fitted(in: space.size))
+                GeometryReader { space in
+                    // On a foldable the picture has one half and your hands the other, with nothing on the fold.
+                    let split = posture.tabletop ?? posture.book
+                    let layout = posture.book != nil ? AnyLayout(HStackLayout(spacing: split?.fold.width)) : AnyLayout(VStackLayout(spacing: split?.fold.height ?? 14))
+                    layout {
+                        VStack(spacing: 0) {
+                            HStack { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
+                            if split == nil { picture(fitted(in: CGSize(width: space.size.width, height: space.size.height * 0.5))) } else {
+                                GeometryReader { half in picture(fitted(in: half.size)).frame(maxHeight: .infinity) }
+                            }
+                        }
+                        .frame(width: posture.book?.first.width, height: posture.tabletop?.first.height)
+                        VStack(spacing: 0) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.06))
                                 Text(words).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).padding(24)
                                 touches()
                             }
                             .padding(.horizontal, 12)
+                            ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keys }.padding(.horizontal, 12) }.padding(.vertical, 8)
                         }
                     }
-                    ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keys }.padding(.horizontal, 12) }.padding(.vertical, 8)
                 }
             }
         }
@@ -84,7 +93,7 @@ struct ControlView: View {
     }
 
     private func fitted(in size: CGSize) -> CGSize {
-        let scale = min((size.width - 12) / screen.size.width, (size.height - 12) * (sideways ? 1 : 0.6) / screen.size.height)
+        let scale = min((size.width - 12) / screen.size.width, (size.height - 12) / screen.size.height)
         return CGSize(width: screen.size.width * scale, height: screen.size.height * scale)
     }
 

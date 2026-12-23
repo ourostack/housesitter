@@ -12,6 +12,7 @@ struct MacView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var scheme
     @Environment(\.verticalSizeClass) private var height
+    @Environment(\.ouroFoldPosture) private var posture
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var work: Work?
     @State private var raised = 0.0
@@ -23,7 +24,16 @@ struct MacView: View {
     var body: some View {
         Group {
             if let mac {
-                if height == .compact { window(mac).padding(8).frame(maxWidth: .infinity) } else {
+                if posture.tabletop != nil {
+                    // Half folded, the window stands above the fold and the rest lies below it.
+                    OuroFoldReader { half, _ in
+                        let split = half.tabletop
+                        VStack(spacing: split?.fold.height ?? 0) {
+                            window(mac).padding(8).frame(maxWidth: .infinity).frame(height: split?.first.height)
+                            ScrollView { story(mac) }.scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
+                        }
+                    }
+                } else if height == .compact { window(mac).padding(8).frame(maxWidth: .infinity) } else {
                     ScrollView { page(mac) }.scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
                 }
             }
@@ -62,6 +72,13 @@ struct MacView: View {
     private func page(_ mac: Mac) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             window(mac).padding(.horizontal, 8)
+            story(mac)
+        }
+        .frame(maxWidth: 560).frame(maxWidth: .infinity)
+    }
+
+    private func story(_ mac: Mac) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(mac.name).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
                 if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
