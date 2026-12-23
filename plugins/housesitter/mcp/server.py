@@ -612,8 +612,6 @@ def acted(tool, a, fn):
 def call(name, a):
     """Run one tool: (answer object, extra content items)."""
     if name == "sitter_status":
-        if a.get("simulate") not in (None, "stale-heartbeat"):
-            raise ValueError("simulate: only \"stale-heartbeat\"")
         now = clock()
         sres = sitter("status")
         mini = mini_heartbeat(now)
@@ -697,24 +695,28 @@ def send(msg, out):
 KINDS = {"number": (int, float), "string": str, "boolean": bool, "object": dict}
 
 
-def checked(name, args):
-    """The arguments given, or a ValueError naming the first one this tool doesn't take or can't read."""
-    if not isinstance(args or {}, dict):
-        raise ValueError("%s takes its arguments as one object" % name)
-    props = next(t[2]["properties"] for t in TOOLS if t[0] == name)
-    given = {k: v for k, v in (args or {}).items() if v is not None}
+def checked(name, spec, args):
+    """The arguments given, or a ValueError naming the first one that doesn't fit the schema."""
+    if not isinstance(args, dict):
+        raise ValueError("%s must be an object" % name)
+    props, given = spec["properties"], {k: v for k, v in args.items() if v is not None}
     for k, v in given.items():
         if k not in props:
             raise ValueError("%s has no argument %r; it takes %s%s" % (name, k, ", ".join(props) or "none", ". There is no Mac to pick: this server's KVM is on one" if k == "mac" else ""))
-        kind = props[k]["type"]
-        if not isinstance(v, KINDS[kind]) or (kind == "number" and (isinstance(v, bool) or not math.isfinite(v))):
-            raise ValueError("%s must be a %s; got %s" % (k, kind, json.dumps(v)[:40]))
+        kind, enum = props[k]["type"], props[k].get("enum")
+        if not isinstance(v, KINDS[kind]) or (kind == "number" and (isinstance(v, bool) or (isinstance(v, float) and not math.isfinite(v)))) or (enum and v not in enum):
+            raise ValueError("%s must be %s; got %s" % (k, " or ".join(enum) if enum else "of type " + kind, json.dumps(v)[:40]))
+        if kind == "object":
+            checked(k, props[k], v)
+    missing = [k for k in spec.get("required", ()) if k not in given]
+    if missing:
+        raise ValueError("%s needs %s" % (name, ", ".join(missing)))
     return given
 
 
 def tool_result(name, args):
     try:
-        obj, extra = call(name, checked(name, args))
+        obj, extra = call(name, checked(name, next(t[2] for t in TOOLS if t[0] == name), args or {}))
         return {"content": [{"type": "text", "text": json.dumps(obj)}] + extra, "isError": False}
     except Exception as e:  # noqa: BLE001
         # The Ouro AX code an agent acts on: a plain ValueError is a bad argument the agent can fix (the tools raise it

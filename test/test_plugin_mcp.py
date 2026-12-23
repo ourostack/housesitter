@@ -152,8 +152,10 @@ class McpTest(PluginCase):
 
     def test_an_argument_a_tool_does_not_take_is_named_and_nothing_runs(self):
         for tool, args, said in (("sitter_look", {"mac": "studio"}, "sitter_look has no argument 'mac'; it takes width"), ("kvm_health", {"mac": "studio"}, "it takes none"),
-                                 ("sitter_look", {"width": "wide"}, 'width must be a number; got "wide"'), ("sitter_look", {"width": float("inf")}, "width must be a number"),
-                                 ("sitter_click", {"x": 1, "y": 2, "double": "false"}, "double must be a boolean"), ("sitter_look", ["mac"], "as one object")):
+                                 ("sitter_look", {"width": "wide"}, 'width must be of type number; got "wide"'), ("sitter_look", {"width": float("inf")}, "width must be of type number"),
+                                 ("sitter_click", {"x": 1, "y": 2, "double": "false"}, "double must be of type boolean"), ("sitter_look", ["mac"], "sitter_look must be an object"),
+                                 ("sitter_click", {"x": 1, "y": 2, "button": "centre"}, 'button must be left or right or middle; got "centre"'), ("sitter_click", {"x": 1}, "sitter_click needs y"),
+                                 ("sitter_type_secret", {"name": "a", "prompt": "b", "seen": "c", "region": {"left": 1}}, "region needs top")):
             got, rep = self.call(tool, args)
             self.assertEqual((rep["isError"], got["code"]), (True, "input-invalid"), args)
             self.assertIn(said, got["error"])

@@ -590,12 +590,20 @@ class Inbox(unittest.TestCase):
                     for p in acts:
                         p.stop()
             self.assertEqual((rep["ok"], rep["result"]["obs"]["screen"], rep["result"]["state"], rep["result"]["looked_at"]), (True, signs["screen"], "hung", now))
+            self.assertFalse({"why", "actions"} & set(rep["result"]))
         self.assertEqual(files(), before)
+
+    def test_a_desktop_on_the_screen_now_outranks_the_last_pass_but_not_a_boot_in_progress(self):
+        W.save("status.json", {"obs": {"screen": "login"}})
+        for kind, st, said in (("desktop", {}, None), ("unknown", {}, "password screen"), ("filevault", {}, "password screen"), ("desktop", {"boot": {"pending": True}}, "password screen")):
+            with patch.object(W, "screen_read", return_value=(kind, None)):
+                why = W.hands_refusal({}, None, st, via="outbox")
+            self.assertEqual(why if said is None else said in why, None if said is None else True, (kind, st))
 
     def test_status_says_so_when_nothing_has_been_seen_and_why_it_is_degraded(self):
         got = W.handle({"op": "status"}, {"name": "studio"}, None, None, self.logs.append, 1, {})["result"]
         self.assertEqual(got["state"], "unknown")
-        self.assertIn("no pass has run yet", got["why"])
+        self.assertIn("no pass on record", got["why"])
         self.assertIn("point to hung, but not for long enough", W.degraded_why({"raw": "hung"}, {}))
         self.assertIn("shows FileVault", W.degraded_why({"raw": "degraded"}, {"screen": "filevault"}))
 
@@ -2495,10 +2503,9 @@ class LiveFindings(unittest.TestCase):
     def test_no_escape_and_no_typing_from_agents_at_a_password_screen(self):
         W.save("status.json", {"obs": {"screen": "login"}})
         k = FakeKvmd()
-        r = W.handle({"op": "key", "args": {"combo": "esc"}}, {"name": "studio"}, k, None, lambda m: None, 10**6, {"ledger": []})
-        self.assertEqual(r["code"], "action-unavailable")
-        r = W.handle({"op": "type", "args": {"text": "hunter2"}}, {"name": "studio"}, k, None, lambda m: None, 10**6, {"ledger": []})
-        self.assertEqual(r["code"], "action-unavailable")
+        with patch.object(W, "screen_read", return_value=("unknown", None)):
+            for cmd in ({"op": "key", "args": {"combo": "esc"}}, {"op": "type", "args": {"text": "hunter2"}}):
+                self.assertEqual(W.handle(cmd, {"name": "studio"}, k, None, lambda m: None, 10**6, {"ledger": []})["code"], "action-unavailable")
         self.assertEqual(k.posts, [])
         W.save("status.json", {"obs": {"screen": "desktop"}})
         self.assertTrue(W.handle({"op": "key", "args": {"combo": "esc"}}, {"name": "studio"}, k, None, lambda m: None, 10**6, {"ledger": []})["ok"])
@@ -2864,7 +2871,8 @@ class NamedSecrets(unittest.TestCase):
     def test_the_macs_own_password_is_unlocks_at_a_password_screen(self):
         W.store_secret("mac", "synthetic-mac-password")
         W.save("status.json", {"obs": {"screen": "filevault"}})
-        r = self.ask({"name": "mac", "prompt": "FileVault"})
+        with patch.object(W, "screen_read", return_value=("unknown", None)):
+            r = self.ask({"name": "mac", "prompt": "FileVault"})
         self.assertEqual(r["code"], "action-unavailable")
         self.assertIn("use unlock", r["result"])
         W.save("status.json", {"obs": {"screen": "desktop"}})

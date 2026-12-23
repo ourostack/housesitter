@@ -3559,13 +3559,6 @@ PING_WIDTH = 640
 CHECK_PICTURE_TRIES = 3
 
 
-def at_password_screen(st=None):
-    """Does the sitter's last look, or a boot still in progress, say the Mac is at a login, lock or FileVault screen?"""
-    last = (load("status.json", {}) or {}).get("obs") or {}
-    boot = ((st or {}).get("boot") or load("state.json", {}).get("boot") or {})
-    return last.get("screen") in ("filevault", "login") or bool(boot.get("pending"))
-
-
 # ---------- setup mode: the KVM's cables are on another Mac, being set up ----------
 # Set and cleared only by root on the KVM (`sitter.py setup-mode on --mac <label> [--hours N]` / `off`, or the plugin's
 # sitter_setup_mode tool). While on, the sitter acts on nothing by itself (no unlock, power or hang action, no typing at
@@ -3630,12 +3623,14 @@ def hands_refusal(cfg, kvmd, st, via="ssh", escape=False):
     except Escape off a desktop (at a login window it switches to the list of users)."""
     if via == "ssh" and not escape and setup_mode():
         return None
-    if at_password_screen(st):
-        return "the Mac is at a password screen; only the sitter types there, its own copy, at a field it can see: use unlock"
     try:
         kind = screen_read(cfg, kvmd)[0]
     except Exception:  # noqa: BLE001
         kind = "unknown"
+    # A desktop on the screen now outranks what the last pass saw, but not a boot that hasn't reached one.
+    last = ((load("status.json", {}) or {}).get("obs") or {}).get("screen")
+    if (st.get("boot") or load("state.json", {}).get("boot") or {}).get("pending") or (kind != "desktop" and {kind, last} & {"filevault", "login"}):
+        return "the Mac is at a password screen; only the sitter types there, its own copy, at a field it can see: use unlock"
     if kind != "desktop":
         return "the KVM's picture reads as %s right now, not a desktop with its menu bar; agents type only on a desktop (a full-screen app: show its menu bar first)" % kind
     return None
@@ -3858,7 +3853,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
         return {"ok": True, "result": "dry-run: would %s" % op}
     st.setdefault("ledger", [])
     if op == "status":
-        res = dict(load("status.json", {}) or {"state": "unknown", "why": "no pass has run yet, so what the screen shows is unknown; look reads it now"}, setup=setup_mode(now, log))
+        res = dict(load("status.json", {}) or {"state": "unknown", "why": "no pass on record, so what the screen shows is unknown; look reads it now"}, setup=setup_mode(now, log))
         if cfg.get("name"):
             res["name"] = cfg["name"]
         bs = boot_status()
@@ -3872,9 +3867,11 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     if op == "notify":
         return ping(a, cfg, kvmd, st, now, via, log)
     if op == "look":
-        # What the last pass (`at`) decided, with the signs as they are now (`looked_at`). Only a pass acts or saves.
+        # What the last pass (`at`) decided, with the signs as they are now (`looked_at`). Only a pass acts on the Mac.
         res = handle({"op": "status"}, cfg, kvmd, power, log, now, st)["result"]
         obs = observe(cfg, kvmd, power, dict(st.get("mem") or {}), now)
+        for k in ("why", "actions"):
+            res.pop(k, None)  # the last pass's, and they could contradict what is on the screen now
         obs.pop("desktop", None)
         res.update({k: obs.pop(k, None) for k in ("glimpse", "prompt")}, obs=obs, looked_at=now)
         try:
@@ -4122,7 +4119,7 @@ def degraded_why(mem, obs):
     if obs.get("screen") == "filevault":
         return "it answers, but the screen shows FileVault"
     if obs.get("screen") == "desktop" and obs.get("clock_ticking"):
-        return "its desktop is alive, but it isn't answering its checks"
+        return "its desktop is alive, but the Mac doesn't answer over the network"
     return "the signs in obs don't settle whether it is up"
 
 

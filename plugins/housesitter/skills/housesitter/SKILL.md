@@ -12,7 +12,7 @@ I live on the IP-KVM next to the Mac (a GL.iNet Comet beside `aris-mac-mini`). T
 | Tool | What it does |
 | --- | --- |
 | `sitter_status` | The sitter's status (its state, what the screen reads as, budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, how old, stale over 15 minutes, what it says), host HID `presence`, and `recent_actions` from my action journal. `simulate: "stale-heartbeat"` is only for drills: the same answer with the heartbeat marked stale and `simulated: true`; it changes nothing. |
-| `sitter_look` | A fresh look: what the sitter makes of the screen (desktop, lock screen, FileVault, black), the full picture, host HID `presence`, and `recent_actions`. |
+| `sitter_look` | A fresh look that acts on nothing: `obs` is what the screen shows now (desktop, login, FileVault, blank), `state` is what the sitter's last pass decided. With the full picture, host HID `presence`, and `recent_actions`. |
 | `sitter_screenshot` | The full picture, default 1280 px wide. |
 | `sitter_unlock` | The sitter unlocks FileVault or the lock screen with its own copy of the password. I never see or type the password. |
 | `sitter_want_desktop` | The desktop for some minutes (default 10): unlocked now, and again if it locks meanwhile. |
