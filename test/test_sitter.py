@@ -3696,6 +3696,9 @@ class BootStartAndCronHeal(unittest.TestCase):
             lines = open(starts_log).read().strip().splitlines()
             self.assertEqual(len(lines), 1, "concurrent start spawned more than one sitter: %r" % (lines,))
             self.assertTrue(lines[0].endswith(":cron"), lines)
+            # GL.iNet's `S99gl-cloud stop` kills every process whose name is exactly "sh"; the loop's must not be.
+            loop = subprocess.run(["ps", "-o", "args=", "-p", open(pidf).read().strip()], capture_output=True, text=True).stdout
+            self.assertTrue(loop.startswith("/bin/sh -c "), loop)
             # Second idempotent start does not spawn another.
             self.assertEqual(subprocess.run(["sh", script, "start"], env=cron_env, capture_output=True).returncode, 0)
             time.sleep(0.2)
