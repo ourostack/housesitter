@@ -2100,8 +2100,11 @@ FRAME_RAW = H264_DUMP + " | ffmpeg -hide_banner -loglevel quiet -f h264 -i - -fr
 FRAME_JPEG = H264_DUMP + " | ffmpeg -hide_banner -loglevel quiet -f h264 -i - -frames:v 1 -c:v mjpeg -strict -1 -q:v 5 -f image2pipe -"
 SIZES = {w * h * 3 // 2: (w, h) for w, h in ((2560, 1440), (1920, 1080), (1920, 1200), (3840, 2160), (1280, 720), (1680, 1050), (1440, 900), (2560, 1600), (3008, 1692))}
 
-BOOT = {"tick_sec": 2, "frame_every_sec": 3, "armed_min": 15, "settle_sec": 20, "black_settle_sec": 60, "stable_frames": 2,
-        "retry_sec": 40, "per_boot": 2, "desktop_edges": 40, "black_mean": 10, "same_diff": 6}
+BOOT = {"tick_sec": 2, "frame_every_sec": 3, "armed_min": 15, "settle_sec": 20, "stable_frames": 2,
+        "retry_sec": 40, "per_boot": 2, "desktop_edges": 40, "black_mean": 10, "video_black_mean": 20, "same_diff": 6}
+# Many Macs send HDMI in the video range, where black is luma 16 and not 0. A pixel this bright is something drawn.
+LIT_LUMA = 40
+UNLIT = bytes(range(LIT_LUMA))
 
 
 def hdmi_mode(read=lambda p: open(p).read(), kvmd=None):
@@ -2267,7 +2270,7 @@ def frame_features(y, w, h):
             yy, xx = int((ty + 0.5) * h / 18), int((tx + 0.5) * w / 32)
             thumb.append(y[yy * w + xx])
     return {"mean": round(mean, 1), "top_edges": edges, "thumb": thumb, "size": [w, h],
-            "_lum": lum_grid(y, w, h), "_lock": y}
+            "lit": len(y.translate(None, UNLIT)), "_lum": lum_grid(y, w, h), "_lock": y}
 
 
 # The password prompt's own pixels: the avatar, the name and "Enter Password" are white and never move; an aerial
@@ -2423,7 +2426,8 @@ def clock_sig(y, w, h):
 def classify_frame(f, cfg=BOOT):
     if not f:
         return "none"
-    if f["mean"] < cfg["black_mean"]:
+    # Near-black is black only with nothing drawn anywhere: one line of text or a logo hardly moves the mean.
+    if f["mean"] < cfg["black_mean"] or (f["mean"] < cfg["video_black_mean"] and f.get("lit") == 0):
         return "black"
     if f["top_edges"] >= cfg["desktop_edges"]:
         return "desktop"
@@ -2562,7 +2566,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         # a lock screen. Only a dark screen this KVM saw shortly before counts.
         dark = bw.get("dark_at")
         if dark is not None and now - dark <= cfg.get("boot_dark_sec", 180) * 1000:
-            bw.update(usb_seen=obs["usb"], boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None)
+            bw.update(usb_seen=obs["usb"], boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None)
             note = "boot seen (a restart, or a wake): the screen went dark, then the Mac enumerated the KVM's keyboard again"
         else:
             # A wake from sleep or a reseated cable re-enumerates too. A restart always darkens HDMI first.
@@ -2582,7 +2586,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
             and f is not None and classify_frame(f, cfg) == "prompt_like"):
         # The KVM has just started (a power cut takes both down) and missed the Mac's dark screen, but the prompt it
         # was taught at a boot, the FileVault screen, is on its picture: only a boot shows that screen.
-        bw.update(boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None)
+        bw.update(boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None)
         note = "boot seen: the KVM just started, and the FileVault prompt it was taught at a boot is on its picture"
     if f is not None and classify_frame(f, cfg) == "desktop":
         was = bw.get("pending")
@@ -2599,8 +2603,9 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     same = thumb_diff(f.get("thumb"), bw.get("last_thumb")) <= cfg["same_diff"] or bool(obs.get("prompt_visible"))
     bw["stable"] = bw.get("stable", 0) + 1 if same else 0
     bw["last_thumb"] = f.get("thumb")
-    wait = cfg["black_settle_sec"] if kind == "black" else cfg["settle_sec"]
-    if now - boot_at < wait * 1000 or bw["stable"] < cfg["stable_frames"]:
+    if kind == "black":
+        return bw, None, note  # between two screens, or asleep: nothing to type at or name. quiet_restart tells if it stays
+    if now - boot_at < cfg["settle_sec"] * 1000 or bw["stable"] < cfg["stable_frames"]:
         return bw, None, note
     if obs.get("prompt_visible") and obs.get("prompt_kind") != "boot" and not obs.get("lock_ok"):
         bw["stuck"] = "the prompt on the KVM's picture is the lock screen it was taught, not the FileVault screen taught at a boot; it types there only when you ask (housesitter unlock <mac>)"
@@ -2618,10 +2623,13 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         return bw, "blind", bw["stuck"]
     if not obs.get("prompt_visible"):
         bw["stuck"] = "no password prompt it was taught is on the KVM's own picture after the boot (it reads as %s); blind unlock is unsupported, so it never types" % kind
-        if bw.get("blind_noted"):
+        if bw.get("blind_noted") or bw.get("unknown_noted"):
             return bw, None, note
-        bw["blind_noted"] = now
-        return bw, "blind", bw["stuck"]
+        # Taught this Mac's FileVault screen, it knows this isn't it: an update's logo or progress bar, most likely. Then
+        # quiet_restart tells, if the Mac isn't back QUIET_MIN after its last restart. Untaught, this may be FileVault.
+        # It has its own mark, so a prompt it does know, later in this boot, is still told at once.
+        bw["unknown_noted" if obs.get("filevault_taught") else "blind_noted"] = now
+        return bw, "unknown" if obs.get("filevault_taught") else "blind", bw["stuck"]
     return bw, "type", "the Mac booted and the %s prompt it was taught is on the KVM's picture (steady for %d frames)" % (LESSON.get(obs.get("prompt_kind"), "FileVault"), bw["stable"])
 
 
@@ -2704,6 +2712,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         obs["prompt_visible"], obs["prompt_kind"] = seen[0], seen[3]
         obs["grid"] = grid_seen(obs["frame"]) is not None
         obs["lock_ok"] = lock_allowed(cfg, now)
+        obs["filevault_taught"] = lesson_counts()["boot"] > 0
     b2, act, note = boot_tick(bw, now, obs, bcfg, kvm_uptime_s())
     if note and note != bw.get("last_note"):
         log("boot-watch: %s" % note)
@@ -2729,6 +2738,8 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         if res.startswith("refused"):
             b2["stuck"] = res[len("refused: "):]
         b2["stable"] = 0
+    if act == "unknown":
+        log("boot-watch: not told yet; the screen: %s" % (keep_screen("refused", now, run) or "not saved"))
     if act == "blind":
         # Once a boot: it is waiting at a password screen it may not type at, so it tells you now rather than after
         # the rules' FileVault wait. The rules then count this message as the incident's first.
@@ -4414,6 +4425,8 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
             continue
         if a.get("watch") == "quiet" and (mem.get("incident") or {}).get("notified_at") == now:
             continue  # a refused action already sent the more specific notice on this look
+        if a["kind"] == "notify" and mem["state"] == "filevault" and not caps["unlock"] and boot.get("restart_at") and 0 <= now - boot["restart_at"] < QUIET_MIN * 60000:
+            continue  # it restarted again within QUIET_MIN: the boot watch tells, once, if it isn't back by then
         if expired and expired():
             raise TimeoutError("request expired before acting on the look")
         try:

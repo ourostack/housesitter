@@ -14,7 +14,7 @@ export function frameSource(fid) {
   return { source: p[3], live: p[3] === 'live', at: Number.isInteger(at) && at > 0 ? at : null };
 }
 
-export const BOOT = { desktop_edges: 40, black_mean: 10 };
+export const BOOT = { desktop_edges: 40, black_mean: 10, video_black_mean: 20 };
 export const PROMPT_SEEN_LUMA = 160;
 export const PROMPT_RECALL = 0.9;
 export const PROMPT_MIN_POINTS = 12;
@@ -22,10 +22,10 @@ export const PROMPT_MIN_POINTS = 12;
 export const PROMPT_MAX_BRIGHT = 0.15;
 const LOCK_SHIFT = [0.012, 0.0456];
 
-// A frame's features: { mean, top_edges } (and lum, a Buffer of the prompt grid, when there is one).
+// A frame's features: { mean, top_edges, lit } (and lum, a Buffer of the prompt grid, when there is one).
 export function classifyFrame(f, cfg = BOOT) {
   if (!f) return 'none';
-  if (f.mean < cfg.black_mean) return 'black';
+  if (f.mean < cfg.black_mean || (f.mean < cfg.video_black_mean && f.lit === 0)) return 'black';
   if (f.top_edges >= cfg.desktop_edges) return 'desktop';
   return 'prompt_like';
 }
