@@ -70,26 +70,19 @@ test('two readings of one line keep the longer', () => {
   assert.deepEqual(m.map((l) => l.text), ['MacTunnelExtension wants to use your', 'Deny']);
 });
 
-test('visionText: a tile sips hands back whole is retried one pixel in, then left out, never read as the tile', () => {
-  const sizes = new Map();
-  const offsets = [];
-  let osa;
-  const run = (cmd, args) => {
-    if (cmd === '/usr/bin/osascript') { osa = args; return { status: 0, stdout: '' }; }
-    if (args[0] === '-g') { const [w, h] = sizes.get(args.at(-1)) || [1280, 720]; return { status: 0, stdout: `pixelWidth: ${w}\npixelHeight: ${h}\n` }; }
-    if (args.includes('--cropOffset')) {
-      const [h, w] = [Number(args[args.indexOf('-c') + 1]), Number(args[args.indexOf('-c') + 2])];
-      const [oy, ox] = [args[args.indexOf('--cropOffset') + 1], args[args.indexOf('--cropOffset') + 2]];
-      const whole = oy === '360' && (ox === '0' || ox === '1');
-      offsets.push(`${oy},${ox}`);
-      sizes.set(args.at(-1), whole ? [1280, 720] : [w, h]);
-    }
-    return { status: 0, stdout: '' };
-  };
-  visionText('/shot.jpg', { run, platform: 'darwin' });
-  const tiles = [];
-  for (let k = 9; k + 4 < osa.length; k += 5) tiles.push(osa.slice(k + 1, k + 3).join(','));
-  assert.ok(offsets.includes('360,1'), 'retried one pixel in');
-  assert.equal(tiles.length, 8, 'the whole frame is not read as the bottom-left tile');
-  assert.ok(!tiles.includes('0,0.5'));
+test('visionText asks macOS for each part of the picture once, and is null when it cannot read', () => {
+  let asked;
+  const run = (_cmd, args) => { asked = args; return { status: 0, stdout: JSON.stringify([at('Deny', 0.52, 0.35), at('Deny', 0.52, 0.35)]) }; };
+  assert.deepEqual(visionText('/shot.jpg', { run, platform: 'darwin' }).map((l) => l.text), ['Deny']);
+  assert.equal(asked.at(-2), '/shot.jpg');
+  assert.equal(JSON.parse(asked.at(-1)).length, 10);
+  assert.equal(visionText('/shot.jpg', { run: () => ({ status: 1, stdout: '' }), platform: 'darwin' }), null);
+  assert.equal(visionText('/shot.jpg', { run, platform: 'linux' }), null);
+});
+
+// A picture with one word in its top left corner: read for real, on a Mac, and found where it is.
+test('visionText finds a word where it is', { skip: process.platform !== 'darwin' }, () => {
+  const [word] = visionText(new URL('./fixtures/top-left-word.png', import.meta.url).pathname);
+  assert.equal(word.text, 'Continue');
+  assert.ok(word.x < 0.1 && word.y < 0.1, JSON.stringify(word));
 });
