@@ -1,0 +1,33 @@
+# The iPhone app
+
+Every Mac with its real screen, what Housesitter is doing there and why, your hands on it when you ask for control, and one conversation with Housesitter.
+
+**Why a native app.** We looked at three routes:
+
+- **The page every KVM serves, on the Home Screen.** It works, and stays the way in from any other device. But it is served by one KVM, so it opens only while that one is up, and it can't have the phone's own feel.
+- **GL.iNet's app, or an open-source KVM client.** They show and drive one KVM. They know nothing of Housesitter: not what it is doing, not how to ask it, not that a Mac needs you. ([What we borrowed](../docs/prior-art.md))
+- **A native app on the page's own API.** The KVM side was already there: the list, the live picture, the pointer and keys, the conversation. The app opens with everything down, and Apple can wake it when something needs you. This one.
+
+**The parts.**
+
+| | |
+| --- | --- |
+| `Housesitter/` | The screens, on [Ouro HX](https://github.com/ourostack/ouro-ui-apple) |
+| `HousesitterKit/` | Everything else, with no screens in it: the list from every KVM, the live picture, the pointer and keys, the conversation, notifications |
+| `UITests/` | The app in a simulator against `scripts/page-sample.py`'s made-up Macs, and folded on an iPhone Duo |
+| [`../push/`](../push/README.md) | The Worker that passes a KVM's "wake the phone" to Apple |
+
+**How it finds your Macs.** You give it one KVM's address. That KVM names the others, the app asks each of them directly, and it remembers them all. So a new KVM turns up by itself, and any one can be down. Tailscale carries everything but notifications.
+
+**Who may do what.** The KVM decides, not the app: only the owner's own iPhone or iPad, by its Tailscale identity, sees a screen, sends a key or reads the conversation (`may_control` in `device/page.py`). There is no password or key in the app.
+
+**Looking never touches the Mac.** The live picture is its own connection. The one that carries the pointer and keys opens when you ask for control, and closes when you stop.
+
+**A message is sent once.** It has an ID, saved with its words before the first try, and the KVM ignores a repeat. When the phone loses touch midway, the app says it may not have been sent and asks the KVM, which either has the message or makes sure it can never arrive. Only then can you send it again.
+
+## Run it
+
+```sh
+python3 scripts/page-sample.py 4173   # made-up Macs
+cd app && xcodegen && open Housesitter.xcodeproj   # then connect to http://127.0.0.1:4173
+```
