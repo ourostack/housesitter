@@ -80,7 +80,7 @@ test('doctor: honest timers and unreachable parts', () => {
 
 test('doctor: an open incident, the last one, and a stopped budget', () => {
   const out = plain(buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status({ state: 'filevault', incident: { started: NOW - 300000, notified_at: NOW - 200000 }, last_incident: { started: NOW - 86400000, ended: NOW - 86000000, actions: ['unlock'], told_you: false }, budgets: { unlock_since_desktop: [2, 2], unlock_hour: [2, 3], cycles_day: [0, 3], blocked: '2 tries since the Mac was last at its desktop, so it stops' } }) }, now: NOW }));
-  assert.match(out, /at the FileVault or login screen/);
+  assert.match(out, /waiting to be unlocked, or still starting up/);
   assert.match(out, /open since .* \(5 min\), and it told you/);
   assert.match(out, /unlock; nobody was woken/);
   assert.match(out, /stopped: 2 tries since the Mac was last at its desktop/);

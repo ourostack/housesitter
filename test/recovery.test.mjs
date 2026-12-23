@@ -60,6 +60,13 @@ test('installAgent leaves a label in launchd_disabled alone', async () => {
   assert.equal(r.held, true); assert.equal(calls.length, 0); assert.equal(fs.existsSync(r.plist), false);
 });
 
+test('installAgent loads a job that was mid-run once launchd has let go of it', async () => {
+  let refusals = 3;
+  const launchctl = async (a) => (a[0] === 'bootstrap' && refusals-- > 0 ? { code: 5, stderr: 'Bootstrap failed: 5: Input/output error' } : { code: 0, stdout: '', stderr: '' });
+  const r = await installAgent({ label: 'x.busy', program: ['n'], env: {}, every: 60, logName: 'x.log', home: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-busy-')), uid: 1, launchctl, held: [], sleep: async () => {} });
+  assert.deepEqual([r.ok, refusals], [true, -1]);
+});
+
 test('installAgent leaves a job switched off with launchctl alone, and any other installer inherits that', async () => {
   const calls = [];
   const launchctl = async (a) => { calls.push(a[0]); return { code: 0, stdout: '\t"x.off" => disabled\n\t"x.on" => enabled\n', stderr: '' }; };

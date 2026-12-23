@@ -775,6 +775,99 @@ class ProofFrames(unittest.TestCase):
         self.assertIsNone(W.proof_withhold("prompt_like", True, None, 0))
 
 
+class ARestartInTheDark(unittest.TestCase):
+    """A macOS update on 2026-12-23 restarted a Mac twice behind a black screen, and its owner was told twice that it was
+    waiting at a password screen. HDMI's video range makes black luma 16. Every picture here is drawn, not recorded."""
+
+    W_, H_ = 1280, 720
+
+    def setUp(self):
+        W.HOME = scratch()
+        self.sent, self.log = [], []
+
+    def shot(self, *lit, black=16):
+        """A black picture with (x0, y0, x1, y1) blocks drawn on it, bright enough to read."""
+        y = bytearray([black]) * (self.W_ * self.H_)
+        for x0, y0, x1, y1 in lit:
+            for row in range(y0, y1):
+                y[row * self.W_ + x0:row * self.W_ + x1] = bytes([235]) * (x1 - x0)
+        return W.frame_features(bytes(y), self.W_, self.H_)
+
+    def teach(self):
+        W.learn_prompt([v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
+
+    def run_mac(self, minutes, frame, boots=(0,)):
+        """Every 3 s the boot watch looks, and every minute the rules do. `boots`: the minutes at which it restarts;
+        `frame`: minute -> what is on the screen."""
+        start = W.CLOCK_SET + 86400000
+        cfg = {"name": "mini", "notify": {"url": "https://example.invalid"}}
+        now = [start - 6000]
+        usb = lambda **kw: 900.0 + sum(now[0] >= start + b * 60000 for b in boots)  # noqa: E731
+        mode = lambda **kw: None if any(-3000 <= now[0] - start - b * 60000 < 0 for b in boots) else (1280, 720)  # noqa: E731
+        with patch.multiple(W, usb_last_enum=usb, hdmi_mode=mode, frame_raw=lambda *a, **kw: (b"", 1280, 720),
+                            frame_features=lambda *a: frame((now[0] - start) / 60000), kvm_uptime_s=lambda: 40000, kvm_boot_id=lambda: "b1",
+                            notify=lambda cfg, title, body, **kw: self.sent.append(((now[0] - start) / 60000, title, body)) or "posted 200",
+                            observe=lambda cfg, kvmd, power, mem, at: {"eyes": "frame", "video": True, "screen": "desktop" if frame((at - start) / 60000) is LUM["desktop"] else "filevault" if W.boot_recent(W.load("state.json", {}).get("boot"), at) else "unknown", "clock_ticking": True},
+                            boot_status=lambda: None, ustreamer_pids=lambda: [], streamer_forever_set=lambda: False):
+            while now[0] <= start + minutes * 60000:
+                W.boot_watch(cfg, Keys(), self.log.append, now=now[0])
+                if (now[0] - start) % 60000 == 0:
+                    W.once(cfg, Keys(), None, self.log.append, now=now[0])
+                now[0] += 3000
+
+    def test_black_is_black_in_either_range_and_anything_drawn_on_it_is_not(self):
+        for black in (0, 16):
+            self.assertEqual(W.classify_frame(self.shot(black=black)), "black", black)
+        for name, lit in (("a line of text", (600, 640, 680, 650)), ("a pointer", (640, 360, 650, 376)), ("a progress bar", (540, 500, 740, 504))):
+            f = self.shot(lit)
+            self.assertLess(f["mean"], W.BOOT["video_black_mean"], name)
+            self.assertEqual(W.classify_frame(f), "prompt_like", name)
+
+    def test_a_sparse_prompt_on_black_is_still_recognised(self):
+        prompt = self.shot((610, 560, 670, 600), (560, 630, 720, 640))
+        self.assertLess(prompt["mean"], W.BOOT["video_black_mean"])
+        W.learn_prompt([prompt] * 3, "synthetic", kind="boot")
+        self.assertEqual(W.prompt_seen(prompt)[0::3], (True, "boot"))
+        self.assertFalse(W.prompt_seen(self.shot())[0])
+
+    def test_real_prompts_are_never_black(self):
+        for name, f in [*FV.items(), *G.items(), *LUM.items()]:
+            self.assertNotEqual(W.classify_frame(dict(f, lit=0)), "black", name)
+
+    def test_an_update_that_restarts_twice_and_comes_back_says_nothing(self):
+        self.teach()
+        dark, logo = self.shot(), self.shot((620, 300, 660, 340), (540, 500, 740, 504))
+        self.run_mac(25, lambda m: LUM["desktop"] if m >= 13 else logo if m >= 7 else dark, boots=(0, 5))
+        self.assertEqual(self.sent, [])
+
+    def test_a_lock_screen_it_knows_is_told_at_once_even_after_an_updates_logo(self):
+        self.teach()
+        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
+        logo = self.shot((620, 300, 660, 340), (540, 500, 740, 504))
+        self.run_mac(5, lambda m: LUM["lock-later"] if m >= 2 else logo)
+        self.assertEqual([title for _, title, _ in self.sent], ["mini is waiting at a password screen"])
+        self.assertLess(self.sent[0][0], 2.5)
+        self.assertEqual(len([line for line in self.log if "not told yet" in line]), 1, "the unknown screen is kept once")
+
+    def test_a_mac_that_stays_dark_is_told_once_ten_minutes_after_its_last_restart(self):
+        self.teach()
+        dark = self.shot()
+        self.run_mac(40, lambda m: dark, boots=(0, 5))
+        self.assertEqual([(round(at), title) for at, title, _ in self.sent], [(15, "mini restarted and is not back at work")])
+        self.assertIn("a dark screen", self.sent[0][2])
+
+    def test_an_untaught_mac_is_told_of_the_screen_after_the_dark_and_never_of_the_dark(self):
+        dark = self.shot()
+        self.run_mac(8, lambda m: FV["filevault-023232"] if m >= 3 else dark)
+        self.assertEqual([title for _, title, _ in self.sent], ["mini is waiting at a password screen"])
+        self.assertGreaterEqual(self.sent[0][0], 3)
+
+    def test_a_black_picture_is_the_dark_that_a_restart_needs(self):
+        bw, _, _ = W.boot_tick(None, 0, {"usb": 1.0, "mode": (1280, 720), "frame": self.shot()}, W.BOOT, 40000)
+        bw, _, note = W.boot_tick(bw, 3000, {"usb": 2.0, "mode": (1280, 720), "frame": None}, W.BOOT, 40000)
+        self.assertIn("boot seen", note)
+
+
 class WaitingToBeTaught(unittest.TestCase):
     """#16: one message while it waits at a password screen it can't type at, and the log names the lesson."""
 

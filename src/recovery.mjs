@@ -126,7 +126,7 @@ export async function jobOff(label, { launchctl, uid, held = loadConfig().launch
 
 // Write (and, unless dry, load) one agent. Loading replaces a running copy of the same label. Every installer comes through here,
 // so none loads a job that is off on purpose. `before` runs once the agent is written and before it loads.
-export async function installAgent({ label, program, env, every, minutes, keepAlive, interactive, logName, before = async () => {}, home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), held }) {
+export async function installAgent({ label, program, env, every, minutes, keepAlive, interactive, logName, before = async () => {}, home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), held, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const off = await jobOff(label, { launchctl, uid, held });
   if (off) return { ok: true, held: true, label, plist: agentPath(label, home), skipped: `${label} is off on purpose (${off === 'config' ? 'launchd_disabled' : 'launchctl disable'})` };
   const file = agentPath(label, home);
@@ -138,7 +138,9 @@ export async function installAgent({ label, program, env, every, minutes, keepAl
   fs.writeFileSync(file, text);
   await before();
   await launchctl(['bootout', `gui/${uid}/${label}`]);
-  const r = await launchctl(['bootstrap', `gui/${uid}`, file]);
+  // One that was mid-run is let go only once it has ended, and until then launchd refuses to load it again.
+  let r;
+  for (let i = 0; i < 15 && (r = await launchctl(['bootstrap', `gui/${uid}`, file])).code !== 0; i++) await sleep(1000);
   return { ok: r.code === 0, label, plist: file, log, error: r.stderr.trim() };
 }
 

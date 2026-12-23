@@ -41,7 +41,7 @@ for (const sc of CASES.scenarios) {
 
 test('message: says what, since when, why it is stuck and where to look; no nulls', () => {
   const m = W.message('studio', { state: 'filevault', since: 0 }, { kind: 'notify', why: 'unlock failed twice (housesitter adopt <mac>)' }, { screen: 'filevault', video: true, answers: null });
-  assert.equal(m.subject, 'studio is stuck at FileVault');
+  assert.equal(m.subject, 'studio is waiting to be unlocked');
   assert.match(m.body, /housesitter adopt studio/);
   assert.match(m.body, /Signs: the screen shows FileVault; picture on HDMI./);
   assert.doesNotMatch(m.body, /answers|null|=/);

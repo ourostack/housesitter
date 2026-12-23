@@ -3,7 +3,7 @@
 //
 // The Mac's agent is asked to put it right as soon as it shows, never at the install deadline: management can mark a Mac
 // non-compliant days before that. The agent installs it, because `softwareupdate --install` on Apple
-// silicon needs the volume owner's password in every run. The agent uses System Settings instead; if that asks for it, the sitter types its copy.
+// silicon needs the volume owner's password in every run. The agent uses System Settings instead, which asks for it too; the sitter types its copy.
 //
 //   1. Look, read-only: `softwareupdate -l` (at most every hour), the automatic-update settings, the enforcement declaration
 //      softwareupdated logs (its deadline and version), and Company Portal's own log (its verdict and each failing item).
@@ -16,15 +16,16 @@
 //      or when softwareupdated shows the install starting.
 //   4. Hold until the reboot (the marker is refreshed so the prompt fill stays armed) or until the window is over; if the Mac
 //      did not restart, stand down: the sessions are told to carry on and nothing stays armed or owed.
-//   5. After the reboot, launchd starts every job again, the resume watcher opens the app and resumes the owed sessions, the
-//      heartbeat tells the agent once why the Mac was away, and this pass checks that our own jobs are loaded.
+//   5. After the reboot, launchd starts every job again, the heartbeat tells the agent once why the Mac was away, and the resume
+//      watcher opens the app and resumes the owed sessions. Where the app reopens its own (keep_app_open), this pass tells the
+//      agent which of them did nothing since.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { KEEPER_LABEL, appGeneration, appRestores, cancelText, plan, realDeps, restart, sendTo, stateDir } from './copilot-app.mjs';
+import { appGeneration, appRestores, cancelText, plan, realDeps, restart, sendTo, stateDir, tookTurnSince } from './copilot-app.mjs';
 import * as Apple from './apple-account.mjs';
-import { AGENTS, agentPath, hhmm, iso, readJson, realTell, run, writeJson } from './recovery.mjs';
+import { hhmm, iso, readJson, realTell, run, writeJson } from './recovery.mjs';
 
 export const OS = {
   windowStart: 2, windowEnd: 5, // local hours: 02:00 up to 05:00
@@ -39,9 +40,14 @@ export const OS = {
   imminentWithin: 12 * 60000, // an install seen starting in the log this recently counts
   reask: 24 * 3600000, // what is still wrong is asked about again after this long
   verdict: 6 * 3600000, // how old Company Portal's last answer may be before it is opened for a new one
+  reopen: 10 * 60000, // after a restart, or the app's start, leave Company Portal and the app's own sessions this long
   relook: 60000, // while holding, read the install log this often
   rearm: 30 * 60000, // refresh the Apple Account marker this often while holding
 };
+
+const PORTAL = 'com.microsoft.CompanyPortalMac';
+// Hides Company Portal whenever it shows itself in its first 20 seconds. It asks AppKit, not the app, so macOS asks nobody to allow it.
+const HIDE = `ObjC.import('AppKit'); for (let i = 0; i < 200; i++) { const a = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('${PORTAL}'); for (let j = 0; j < a.count; j++) if (!a.objectAtIndex(j).hidden) a.objectAtIndex(j).hide; delay(0.1); }`;
 
 // ---------- pure ----------
 
@@ -134,7 +140,7 @@ export function askText({ update, enforced, compliance, version, now }) {
   if (!install && !bad) return null;
   return [
     bad && `This Mac's management says it is not compliant (Company Portal, ${iso(bad.at)}):\n${bad.items.map((i) => `- ${i}`).join('\n') || '- it gives no reason'}`,
-    install && `${update.title} is waiting${due ? `, and this Mac's management requires it (${enforced.at <= now ? `the deadline, ${due} local time, has passed` : `it restarts the Mac itself at ${due}, local time`})` : ''}. Install it now, unless a person is using the Mac: don't wait for a deadline, because the Mac can be marked non-compliant before it.\n1. Run: housesitter restart-copilot --os-updates --now --why "install ${update.title}". It brings every working session to a safe point, which can take an hour, and tells you when to restart.\n2. Then press Restart Now (or Update Now) in System Settings > General > Software Update. If that asks for the Mac's password, have the sitter type its copy (sitter_type_secret, name "mac"); never type it yourself.\n3. The sitter unlocks the Mac afterwards, and the sessions resume by themselves.`,
+    install && `${update.title} is waiting${due ? `, and this Mac's management requires it (${enforced.at <= now ? `the deadline, ${due} local time, has passed` : `it restarts the Mac itself at ${due}, local time`})` : ''}. Install it now, unless a person is using the Mac: don't wait for a deadline, because the Mac can be marked non-compliant before it.\n1. Run: housesitter restart-copilot --os-updates --now --why "install ${update.title}". It brings every working session to a safe point, which can take an hour, and tells you when to restart.\n2. Then press Restart Now (or Update Now) in System Settings > General > Software Update. macOS asks for the Mac's password: have the sitter type its copy (sitter_type_secret, name "mac"); never type it yourself.\n3. The Mac can restart more than once and come back locked. The sitter unlocks it if it was taught that lock screen; if it stays locked, read the screen with housesitter look.`,
     bad && `Put each item right${install ? ' (the update may clear only its own)' : ''}, then press Check Status in Company Portal and read every item again: it is done when Company Portal says compliant. Then quit Company Portal. If only IT can change an item, tell the person who looks after this Mac, in the item's exact words.`,
   ].filter(Boolean).join('\n\n');
 }
@@ -211,23 +217,21 @@ export function realOsDeps({ home = os.homedir(), copilotHome, hackamore, state 
     },
     native: async () => parseNative(parseDefaults((await run('/usr/bin/defaults', ['read', '/Library/Preferences/com.apple.SoftwareUpdate'])).stdout)),
     version: async () => (await run('/usr/bin/sw_vers', ['-productVersion'])).stdout.trim(),
-    // Company Portal's last answer; given `since`, a newer one. It asks management when it starts, so it is started hidden and closed again.
-    // One left open is started afresh, unless somebody is at the Mac (they may be signing in to it). Undefined: it was not started.
+    // Company Portal's last answer; given `since`, a newer one. It asks management when it starts, so it is started and closed again,
+    // only while nobody is at the Mac, and kept hidden: it shows its window by itself however it is opened. Undefined: it was not started.
     compliance: async (since) => {
       const dir = path.join(home, 'Library', 'Logs', 'Company Portal');
       const serial = ((await run('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'])).stdout.match(/"IOPlatformSerialNumber" = "([^"]+)"/) || [])[1];
       const read = () => { try { return parseCompliance(fs.readdirSync(dir).sort().slice(-2).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n'), serial); } catch { return null; } };
       let c = read();
       if (!since) return c;
-      if (!fs.existsSync('/Applications/Company Portal.app')) return undefined;
+      if (!fs.existsSync('/Applications/Company Portal.app') || !(await d.idleMs() >= OS.idle)) return undefined;
       const quit = () => run('/usr/bin/pkill', ['-x', 'Company Portal']);
-      if ((await run('/usr/bin/pgrep', ['-x', 'Company Portal'])).code === 0) {
-        if (!(await base.idleMs() >= OS.idle)) return undefined;
-        await quit(); await base.sleep(2000);
-      }
-      await run('/usr/bin/open', ['-gj', '-b', 'com.microsoft.CompanyPortalMac']);
-      for (let i = 0; i < 15 && !(c?.at >= since); i++) { await base.sleep(2000); c = read(); }
-      await quit();
+      if ((await quit()).code === 0) await base.sleep(2000);
+      const hidden = run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', HIDE], { timeoutMs: 30000 });
+      await run('/usr/bin/open', ['-gj', '-b', PORTAL]);
+      for (let i = 0; i < 60 && !(c?.at >= since); i++) { await base.sleep(2000); c = read(); }
+      await quit(); await hidden;
       return c;
     },
     installLog: () => { try { return fs.readFileSync('/var/log/install.log', 'utf8'); } catch { return ''; } },
@@ -235,8 +239,6 @@ export function realOsDeps({ home = os.homedir(), copilotHome, hackamore, state 
     idleMs: async () => { const m = (await run('/usr/sbin/ioreg', ['-c', 'IOHIDSystem', '-d', '4'], { timeoutMs: 10000 })).stdout.match(/"HIDIdleTime" = (\d+)/); return m ? Math.round(Number(m[1]) / 1e6) : null; },
     expectReboot: (why) => Apple.expectReboot({ why, home }),
     bootTime: async () => { const m = (await run('/usr/sbin/sysctl', ['-n', 'kern.boottime'])).stdout.match(/sec = (\d+)/); return m ? Number(m[1]) * 1000 : null; },
-    loaded: async () => new Set((await run('/bin/launchctl', ['list'])).stdout.split('\n').map((l) => l.split(/\s+/)[2]).filter(Boolean)),
-    wantedJobs: () => [...Object.values(AGENTS).map((a) => a.label), KEEPER_LABEL, 'bot.ouro.housesitter.apple-account', 'bot.ouro.housesitter.keep-awake'].filter((l) => fs.existsSync(agentPath(l, home))),
   };
   return d;
 }
@@ -252,17 +254,21 @@ export async function pass(opts, deps, say = () => {}) {
 
   const boot = opts.force ? null : await deps.bootTime();
 
-  // After a planned reboot: did our own jobs come back?
-  if (st.reboot && !st.verified) {
-    if (boot && boot > Date.parse(st.reboot.at)) {
-      const up = await deps.loaded();
-      const missing = deps.wantedJobs().filter((l) => !up.has(l));
-      const rec = { at: iso(boot), label: st.reboot.label, missing };
-      out(`the Mac restarted at ${hhmm(boot)} for ${st.reboot.label}; jobs ${missing.length ? `NOT loaded: ${missing.join(', ')}` : 'all loaded'}`);
-      if (!opts.dry_run && missing.length) await deps.tell(`After the macOS update (${st.reboot.label}) these of my launchd jobs did not come back by themselves: ${missing.join(', ')}. Everything else did. Reload with: ${deps.node} ${deps.bin} restart-copilot --install-recovery`);
-      st.completed = { label: st.reboot.label, at: iso(boot) }; st.pending = null; st.verified = rec;
-      save();
-    }
+  // After a planned reboot. (Whether every job came back is after-boot.mjs's to say.)
+  if (st.reboot && !st.verified && boot > Date.parse(st.reboot.at)) {
+    out(`the Mac restarted at ${hhmm(boot)} for ${st.reboot.label}`);
+    st.completed = { label: st.reboot.label, at: iso(boot) }; st.pending = null; st.verified = { at: iso(boot), label: st.reboot.label };
+    save();
+    // The run that waited for this ended with the Mac.
+    if (!opts.dry_run) deps.status({ state: 'done', step: `the Mac restarted for ${st.reboot.label}`, started: st.reboot.at, updated: iso(now) });
+  }
+  // The resume watcher is off where the app reopens its own sessions, and the app does not start a turn that was stopped.
+  const owed = !(st.reboot && !st.verified) && appRestores(deps) ? deps.owed?.get() || [] : [];
+  const app = owed.length ? await appGeneration(opts, deps) : {};
+  if (app.main && now - (app.startedAt || now) >= t.reopen) {
+    const idle = owed.filter((id) => !tookTurnSince(deps.history(id).lines, app.startedAt));
+    const ask = idle.length ? `${idle.length === 1 ? 'This session was' : 'These sessions were'} working before the GitHub Copilot app last stopped, and did nothing since it opened again at ${hhmm(app.startedAt)}: ${idle.join(', ')}. Read how each one ended. For those with work left, run this once, with one --also for each: housesitter restart-copilot --resume-only ${idle.map((id) => `--also ${id}`).join(' ')}` : null;
+    if (opts.dry_run) { if (ask) out(`would tell the agent:\n${ask}`); } else if (!ask || (await deps.tell(ask))?.ok !== false) deps.owed.clear();
   }
 
   // Look, read-only, and again after any restart: what is pending, what macOS will do by itself, and the deadline a management server enforces.
@@ -276,16 +282,17 @@ export async function pass(opts, deps, say = () => {}) {
       st.pending = found.find((u) => sameMajor(u.version, version)) || found[0] || null; st.checked_at = iso(now);
       out(found.length ? `pending: ${found.map((u) => u.label).join(', ')}` : 'no update that restarts the Mac is pending');
     } else out(`softwareupdate -l failed: ${r.text.slice(0, 160)}`);
-    if (!opts.force) {
-      // An answer from before the last restart may be about what that restart fixed. Company Portal is started once for each new answer wanted.
-      const from = Math.max(now - t.verdict, boot || 0);
-      let c = await deps.compliance();
-      if (!(c?.at >= from) && !opts.dry_run && !(Date.parse(st.verdict_tried) >= from)) {
-        const fresh = await deps.compliance(from);
-        if (fresh !== undefined) { c = fresh; st.verdict_tried = iso(now); }
-      }
-      st.compliance = c?.at >= from ? c : null;
+    save();
+  }
+  if (!opts.force) {
+    // An answer from before the last restart may be about what that restart fixed. Just after one the Mac is too busy for Company Portal to sign in.
+    const from = Math.max(now - t.verdict, boot || 0);
+    let c = await deps.compliance();
+    if (!(c?.at >= from) && !opts.dry_run && !(Date.parse(st.verdict_tried) >= from) && now - (boot || 0) >= t.reopen) {
+      const fresh = await deps.compliance(from);
+      if (fresh !== undefined) { c = fresh; st.verdict_tried = iso(now); }
     }
+    st.compliance = c?.at >= from ? c : null;
     save();
   }
   const update = st.pending || null;
@@ -341,7 +348,7 @@ export async function pass(opts, deps, say = () => {}) {
     Object.assign(st, { reboot: { at: safeAt, label: update.label, planned: true, trigger: d.code }, verified: null, safe: { key: d.key, label: update.label, at: safeAt, outcome: 'holding' } });
     save(); // into st too: the looks taken while holding save it again
     deps.expectReboot?.(`the ${why} reboot`);
-    if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Install ${update.title || update.label} now: press Restart Now (or Update Now) in System Settings > General > Software Update. The Mac restarts, the app and every job come back and the sessions resume by themselves. If it has not restarted within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
+    if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Install ${update.title || update.label} now: press Restart Now (or Update Now) in System Settings > General > Software Update. macOS asks for the Mac's password there: the sitter types its copy (sitter_type_secret, name "mac"). ${appRestores(deps) ? 'Ten minutes after the app is back I name any session that did not carry on' : 'The sessions resume by themselves afterwards'}. If it has not restarted within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
     const until = Math.max(d.until, deps.now() + (d.hold || 0));
     out(`safe point reached (${d.code}); holding until ${hhmm(until)} for the Mac to restart`);
     for (let armed = deps.now(), looked = armed; deps.now() < until;) {

@@ -68,3 +68,23 @@ print(json.dumps({"ref": ref, "cases": out}))`;
   assert.deepEqual(results.map((r) => r.visible), [true, true, true, false, false, false, false, true]);
   assert.deepEqual(results.map((r) => r.match), data.cases.map((r) => r.match));
 });
+
+test('a black HDMI picture reads as black, and a few lit pixels on it do not, in Node and on the KVM', async () => {
+  const { classifyFrame } = await import('../src/frames.mjs');
+  const py = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(DEVICE)})
+import sitter as S
+out = []
+for base, lit in ((0, 0), (16, 0), (16, 40), (30, 0)):
+    y = bytearray([base]) * (320 * 180)
+    y[30000:30000 + lit] = bytes([235]) * lit
+    f = S.frame_features(bytes(y), 320, 180)
+    out.append({"mean": f["mean"], "top_edges": f["top_edges"], "lit": f["lit"], "reads": S.classify_frame(f)})
+print(json.dumps(out))`;
+  const r = spawnSync('python3', ['-c', py], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(r.stdout);
+  assert.deepEqual(got.map((f) => f.reads), ['black', 'black', 'prompt_like', 'prompt_like']);
+  assert.deepEqual(got.map((f) => classifyFrame(f)), got.map((f) => f.reads));
+});
