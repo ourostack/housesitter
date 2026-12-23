@@ -17,10 +17,12 @@ addEventListener('fetch', (e) => {
   e.respondWith(Promise.race([live, late]).catch(async () => (await copy()) || Response.error()));
 });
 
-// Housesitter answered. The push carries no words; they come from the KVM, when Tailscale is on.
+// Housesitter answered, or waits for your leave. The push carries no words; they come from the KVM, when Tailscale is on.
 addEventListener('push', (e) => e.waitUntil((async () => {
-  const said = await fetch('/api/talk', { signal: AbortSignal.timeout(8000) }).then((r) => r.json()).then((a) => a.said.findLast((s) => s.from !== 'me').text).catch(() => null);
-  await registration.showNotification('Housesitter', { body: said || 'Answered you. Turn on Tailscale to read it.', tag: 'housesitter', icon: '/icon-180.png' });
+  const [title, body] = await fetch('/api/talk', { signal: AbortSignal.timeout(8000) }).then((r) => r.json())
+    .then(({ asks, said }) => (asks.length ? ['Housesitter needs your OK', asks[0].text] : ['Housesitter', said.findLast((s) => s.from !== 'me').text]))
+    .catch(() => ['Housesitter', 'Has something for you. Turn on Tailscale to read it.']);
+  await registration.showNotification(title, { body, tag: 'housesitter', icon: '/icon-180.png' });
 })()));
 addEventListener('notificationclick', (e) => {
   e.notification.close();

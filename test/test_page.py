@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -327,6 +328,34 @@ class Push(PageCase):
         for bad in ("http://web.push.apple.com/a", "https://web.push.apple.com.evil.example/a", "https://web.push.apple.com@evil.example/a", "https://192.168.0.1/a", 7, ""):
             self.assertEqual(page.say({"phone": bad})[0], 400, bad)
         self.assertEqual(page.load("push.json", []), [])
+
+    def test_the_phone_is_told_when_the_agent_needs_leave_and_when_the_turn_ends(self):
+        events, told = queue.Queue(), queue.Queue()
+
+        class Line:
+            sock = type("S", (), {"settimeout": lambda self, s: None})()
+
+            def ask(self, method, **more):
+                self.turn = more.get("turnId")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def __iter__(self):
+                return ({"event": e, "turnId": t or self.turn} for e, t in iter(events.get, None))
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda: told.put(1)):
+            page.tell("restart it?")
+            events.put(("permission.requested", "someone else's"))
+            events.put(("text.delta", None))
+            events.put(("permission.requested", None))
+            told.get(timeout=5)
+            self.assertEqual((len(page.TALKING), told.qsize()), (1, 0), "told once, while the turn waits")
+            events.put(("turn.completed", None))
+            told.get(timeout=5)
+        self.assertFalse(page.TALKING)
 
     def test_an_open_app_is_not_told_what_it_already_read(self):
         told = []

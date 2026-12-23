@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+import vm from 'node:vm';
 import path from 'node:path';
 import { fakeWorld } from '../src/fake.mjs';
 import { checkIn, heardFrom, kvmsOf, ownerOf, record } from '../src/check-in.mjs';
@@ -161,4 +162,15 @@ test('the owner is the person this Mac is signed in to Tailscale as, never a tag
 
 test('every script the phone loads parses', () => {
   for (const f of ['page.js', 'live.js', 'sw.js']) assert.equal(spawnSync(process.execPath, ['--check', new URL(`../device/page/${f}`, import.meta.url).pathname], { encoding: 'utf8' }).stderr, '');
+});
+
+test('a notification says what Housesitter said, that it needs your OK, or that Tailscale is off', async () => {
+  const on = {}, shown = [];
+  const world = { addEventListener: (n, f) => { on[n] = f; }, caches: { open: async () => ({}) }, location: { origin: 'https://kvm' }, AbortSignal, registration: { showNotification: async (title, o) => shown.push([title, o.body]) } };
+  vm.runInNewContext(fs.readFileSync(new URL('../device/page/sw.js', import.meta.url), 'utf8'), world);
+  const push = async (answer) => { world.fetch = async () => { if (!answer) throw new TypeError('no route'); return { json: async () => answer }; }; await new Promise((done) => on.push({ waitUntil: (p) => p.then(done) })); return shown.pop(); };
+  const said = [{ from: 'agent', text: 'All well.' }, { from: 'me', text: 'And now?' }];
+  assert.deepEqual(await push({ said, asks: [] }), ['Housesitter', 'All well.']);
+  assert.deepEqual(await push({ said, asks: [{ id: '1', text: 'Approve restart' }] }), ['Housesitter needs your OK', 'Approve restart']);
+  assert.deepEqual(await push(null), ['Housesitter', 'Has something for you. Turn on Tailscale to read it.']);
 });

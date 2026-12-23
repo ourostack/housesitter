@@ -345,7 +345,7 @@ def push_key(run=subprocess.run):
 
 
 def push(opener=urllib.request.urlopen, run=subprocess.run):
-    """Wake the owner's phones: Housesitter answered. It carries no words, so Apple and Google never see any: the phone
+    """Wake the owner's phones. It carries no words, so Apple and Google never see any: the phone
     reads them from this KVM. A phone that took the app off is forgotten."""
     phones = load("push.json", [])
     if not phones:
@@ -371,7 +371,7 @@ def push(opener=urllib.request.urlopen, run=subprocess.run):
 
 
 def tell_phones(wait=5):
-    """An answer is in. If the app is open it reads the answer by itself; otherwise the phone gets a notification."""
+    """An answer is in, or the agent waits for the owner's leave. If the app is open it shows that by itself; otherwise the phone gets a notification."""
     ended = time.monotonic()
     time.sleep(wait)
     if READ[0] < ended:
@@ -394,7 +394,12 @@ def tell(text):
         try:
             with line:
                 line.sock.settimeout(None)
-                any(e.get("turnId") == turn and str(e.get("event")).replace(".", "_") in ENDS for e in line)
+                for e in line:
+                    kind = str(e.get("event")).replace(".", "_") if e.get("turnId") == turn else None
+                    if kind == "permission_requested":
+                        threading.Thread(target=tell_phones, daemon=True).start()
+                    elif kind in ENDS:
+                        break
         except (OSError, ValueError):
             pass
         TALKING.discard(turn)
