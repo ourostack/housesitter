@@ -401,6 +401,7 @@ test('Company Portal is started once for each answer wanted, an old answer is un
   const next = async (a) => { answer = a; clock += OS.recheck; await pass(w.opts, w.deps); };
   await next(answer); await next(answer);
   assert.deepEqual([starts.length, w.told.length, w.deps.readState().compliance], [1, 0, null]);
+  assert.match(renderOs(readOs(path.join(w.root, 'state'), clock)), /management: unknown; Company Portal gave no new answer/);
   await next({ at: clock, ok: false, items: ['a: x'] }); await next(null); await next({ at: clock, ok: false, items: ['a: x'] });
   assert.equal(w.told.length, 1);
   await next({ at: clock, ok: false, items: ['a: x', 'b: y'] });
@@ -455,10 +456,10 @@ test('the mini, 2026-12-21: the agent is asked to install 27.3.1 the hour it was
   w.boot = clock + 600000; clock += 1200000;
   await pass(w.opts, w.deps);
   assert.deepEqual([w.told.length, w.deps.readState().compliance], [2, null]);
-  w.compliance = { at: clock, ok: false, items: ['Example setting is off: x'] };
+  w.compliance = { at: clock, ok: false, items: ['Example setting is off: Contact your help desk.'] };
   clock += OS.recheck;
   await pass(w.opts, w.deps);
-  assert.match(w.told[2], /- Example setting is off: x\n\nPut each item right, then/);
+  assert.match(w.told[2], /- Example setting is off: Contact your help desk\.\n\nPut each item right, then/);
   await w.done();
 });
 
