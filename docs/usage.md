@@ -100,6 +100,7 @@ housesitter restart-copilot --heartbeat [--dry-run]   one probe of the app with 
                                          quits the app (SIGTERM, then SIGKILL to exact pids), relaunches it, resumes the working
                                          sessions and tells the agent once. A crash report and no app is relaunched the same way;
                                          a gap of 5+ minutes between its own runs is the Mac stopping, recorded with its cause
+                                         it also counts waiting sign-ins and prompts on the screen, and tells the agent once what keeps opening them
                                          turns: for each resumed session, did it take a turn, is it erroring, is it stuck busy; asks
                                          again once, and tells the agent by name only about what stays broken; --status shows it
 housesitter restart-copilot --os-updates [--now] [--window 2-5] [--dry-run]   one pass for a pending macOS update and for what Company Portal says is wrong with this Mac (no admin rights here):

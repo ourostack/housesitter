@@ -33,6 +33,7 @@ import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
 import * as AfterBoot from '../src/after-boot.mjs';
+import * as Prompts from '../src/prompts.mjs';
 import * as CalendarJobs from '../src/calendar-jobs.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
@@ -335,7 +336,7 @@ async function restartCopilot() {
     const live = await Copilot.appLiveness(gd, app);
     const agents = await Agents.checkAgents();
     const up = { ...live, keep_open: loadConfig().keep_app_open === true };
-    if (json) emit({ ...s, live: up, agents, login_jobs: AfterBoot.readAfterBoot(stateDir), macos_update: OsUp.readOs(stateDir), recovery: rec }); else say(`${Copilot.renderLive(up)}\n${Agents.renderAgents(agents)}\n${AfterBoot.renderAfterBoot(AfterBoot.readAfterBoot(stateDir))}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}`);
+    if (json) emit({ ...s, live: up, agents, login_jobs: AfterBoot.readAfterBoot(stateDir), prompts: Prompts.readPrompts(stateDir), macos_update: OsUp.readOs(stateDir), recovery: rec }); else say(`${Copilot.renderLive(up)}\n${Agents.renderAgents(agents)}\n${AfterBoot.renderAfterBoot(AfterBoot.readAfterBoot(stateDir))}\n${Prompts.renderPrompts(Prompts.readPrompts(stateDir))}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
   if (opt.cancel) {
@@ -410,6 +411,9 @@ async function restartCopilot() {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
+    // After the app's own check, and never able to fail it.
+    try { const p = await Prompts.pass({ state: stateDir, hold: r.action === 'watching', dryRun: opts.dry_run, deps: Prompts.realDeps({ state: stateDir }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } }); for (const why of p.problems || []) console.error(`housesitter: could not read the windows: ${why}`); }
+    catch (e) { console.error(`housesitter: could not check for prompts: ${e.message}`); }
     if (json) emit({ action: r.action, socket: r.socket, window: r.window, failures: r.failures, evidence: r.evidence || null }); else if (!opt.quiet) say(Beat.renderPass(r));
     return r.ok === false ? 1 : 0;
   }

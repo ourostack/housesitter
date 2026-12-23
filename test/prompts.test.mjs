@@ -1,0 +1,153 @@
+import './setup.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { askers, nameOf, openerOf, parsePs, pass, readPrompts, renderPrompts, signIn } from '../src/prompts.mjs';
+
+const MIN = 60000, T0 = Date.parse('2026-12-23T17:00:00Z');
+const AUTH = '/Users/a/.azureauth/0.9.5/azureauth aad --client 11111111-2222 --tenant organizations --output token --mode web --scope api://secret-app-id/WorkIQAgent.Ask';
+const APP = '1031 1 01-17:24:06 /Applications/GitHub Copilot.app/Contents/MacOS/github';
+// One session of the app, waiting for its sign-in, as `ps` showed it on 23 December.
+const session = (n, age = '00:23') => `${2000 + n} 1031 01:00 /Users/a/.config/agency/CurrentVersion/agency copilot --no-auto-update --copilot-path /x/copilot-runtime --token hunter2\n${6000 + n} ${2000 + n} ${age} ${AUTH}`;
+
+function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null, told = true } = {}) {
+  const m = { ps, windows, log, crashes, compliance, told, sent: [], logReads: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-prompts-')) };
+  const deps = { host: 'mini', uid: 501, ps: async () => m.ps, jobs: async () => new Map([[700, 'com.microsoft.agency.session-manager'], [1031, 'application.com.github.githubapp.1']]), windows: async () => { if (m.windows instanceof Error) throw m.windows; return m.windows; }, log: async () => { m.logReads += 1; return m.log; }, crashes: async () => m.crashes, compliance: () => m.compliance };
+  m.pass = (min, o = {}) => pass({ state: m.state, now: T0 + min * MIN, deps, tell: async (t) => { m.sent.push(t); return { ok: m.told }; }, ...o });
+  return m;
+}
+const win = (id, owner, width = 460) => ({ id, owner, width });
+
+test('sign-ins that one app keeps opening are told once, with what opens them and why they cannot finish', async () => {
+  const m = mac({ compliance: { at: T0 - 60 * MIN, ok: false, items: ['Update macOS: 27.3.1 is required'] } });
+  for (let i = 0; i < 12; i += 1) { m.ps = `${APP}\n${session(i)}`; await m.pass(i * 4); m.ps = m.ps.replace('00:23', '00:53'); await m.pass(i * 4 + 0.5); }
+  assert.equal(m.sent.length, 1);
+  const [text] = m.sent;
+  assert.match(text, /^mini: sign-ins keep opening on this Mac's screen\.\n`agency copilot`, started by the app GitHub Copilot, opened 3 sign-ins/);
+  assert.match(text, /WorkIQAgent\.Ask/);
+  assert.match(text, /not compliant: Update macOS: 27\.3\.1 is required/);
+  assert.doesNotMatch(text, /hunter2|secret-app-id|1111/);
+  assert.doesNotMatch(fs.readFileSync(path.join(m.state, 'prompts.json'), 'utf8'), /hunter2|secret-app-id|1111/);
+  assert.equal(readPrompts(m.state, T0 + 45 * MIN).sign_ins[0].hour, 12);
+  assert.match(renderPrompts(readPrompts(m.state, T0 + 45 * MIN)), /agency copilot.*12 in the last hour/);
+});
+
+test('a job that launchd restarts is one opener, by its label, and the message says how to stop it', async () => {
+  const m = mac();
+  for (let i = 0; i < 3; i += 1) { m.ps = `700 1 02:00 /Users/a/agency hub run\n${800 + i} 700 00:30 ${AUTH}`; await m.pass(i * 5); }
+  assert.equal(m.sent.length, 1);
+  assert.match(m.sent[0], /`agency hub run`, started by the launchd job com\.microsoft\.agency\.session-manager/);
+  assert.match(m.sent[0], /launchctl bootout gui\/501\/com\.microsoft\.agency\.session-manager/);
+});
+
+test('one long sign-in, quick ones and two an hour are nothing to report; a slow pile over a day is', async () => {
+  const m = mac({ ps: `${APP}\n${session(1)}` });
+  for (let i = 0; i < 5; i += 1) { m.ps = `${APP}\n${session(1, `0${i}:23`)}`; await m.pass(i); }
+  m.ps = `${APP}\n${session(2, '00:03')}\n${session(3, '00:04')}`; await m.pass(6);
+  assert.equal(m.sent.length, 0);
+  assert.equal(readPrompts(m.state, T0 + 6 * MIN).sign_ins[0].day, 1);
+  for (let i = 1; i < 6; i += 1) { m.ps = `${APP}\n${session(10 + i)}`; await m.pass(i * 100); assert.equal(m.sent.length, i === 5 ? 1 : 0); }
+});
+
+test('the same cause is told again only after a day without it', async () => {
+  const m = mac();
+  let n = 0;
+  const burst = async (at) => { for (let i = 0; i < 3; i += 1) { m.ps = `${APP}\n${session(n += 1)}`; await m.pass(at + i); } m.ps = ''; };
+  await burst(0); await burst(20 * 60); await burst(40 * 60);
+  assert.equal(m.sent.length, 1);
+  await m.pass(66 * 60); await burst(67 * 60);
+  assert.equal(m.sent.length, 2);
+});
+
+test('a report that did not reach the agent is kept and sent again, not on every beat', async () => {
+  const m = mac({ told: false, ps: `${APP}\n${session(1)}\n${session(2)}\n${session(3)}` });
+  await m.pass(0); await m.pass(1); await m.pass(2);
+  assert.equal(m.sent.length, 1);
+  m.told = true; await m.pass(6); await m.pass(12);
+  assert.equal(m.sent.length, 2);
+  assert.equal(m.sent[0], m.sent[1]);
+});
+
+test('three different prompts standing together are one report, each with what asked; two are none', async () => {
+  const m = mac({ windows: [win(1, 'Single Sign-On', 809), win(2, 'universalAccessAuthWarn'), win(9, 'Microsoft Edge', 2000), win(8, 'SecurityAgent', 40)], crashes: ['agency', 'agency'], ps: '60118 1 03:00 /usr/libexec/replayd', log: 'x event=intake v=1 req=3a origin=tccd svc=screenCapture display=forceShow src=60118 dst=-' });
+  await m.pass(0); await m.pass(2); await m.pass(4);
+  assert.equal(m.sent.length, 0);
+  m.windows.push(win(3, 'Problem Reporter'));
+  await m.pass(6);
+  assert.equal(m.sent.length, 0);
+  assert.equal(m.logReads, 0); // the slow log is read only for a report
+  for (let i = 4; i < 10; i += 1) await m.pass(i * 2);
+  assert.equal(m.sent.length, 1);
+  assert.match(m.sent[0], /\n3 prompts are open:\n/);
+  assert.match(m.sent[0], /universalAccessAuthWarn\), first seen \d\d:\d\d: asked for in the last hour by replayd, for screenCapture/);
+  assert.match(m.sent[0], /Problem Reporter\), first seen \d\d:\d\d: crashed in the last day: agency\n/);
+  assert.match(m.sent[0], /Single Sign-On\), first seen \d\d:\d\d: macOS does not record who asked/);
+});
+
+test('one prompt that keeps coming back is told once, by who asks', async () => {
+  const m = mac({ log: 'securityd[1] displaying keychain prompt for /Applications/Azure VPN Client.app/Contents/PlugIns/MacTunnelExtension.appex(43844)' });
+  for (let i = 0; i < 8; i += 1) { m.windows = i % 2 ? [] : [win(100 + i, 'SecurityAgent')]; await m.pass(i * 3); }
+  assert.equal(m.sent.length, 1);
+  assert.match(m.sent[0], /SecurityAgent\) x3, first seen \d\d:\d\d: asked for in the last hour by Azure VPN Client/);
+});
+
+test('when the windows cannot be read, sign-ins are still counted', async () => {
+  const m = mac({ ps: `${APP}\n${session(1)}\n${session(2)}\n${session(3)}`, windows: new Error('no window server') });
+  assert.deepEqual((await m.pass(0)).problems, ['no window server']);
+  assert.equal(m.sent.length, 1);
+});
+
+test('a dry run writes nothing and tells no one', async () => {
+  const m = mac({ ps: `${APP}\n${session(1)}\n${session(2)}\n${session(3)}` });
+  assert.equal((await m.pass(0, { dryRun: true })).action, 'would-tell');
+  assert.deepEqual([m.sent.length, fs.readdirSync(m.state)], [0, []]);
+});
+
+test('names hold no argument, and an opener that has ended is said to have', () => {
+  assert.equal(nameOf('/opt/bin/agency mcp kusto --service-uri https://x').name, 'agency mcp kusto');
+  assert.equal(nameOf('node /Users/a/secret-place/sync.mjs --key abc').name, 'sync.mjs');
+  const ps = parsePs(`50 1 00:20 ${AUTH}\n60 1 01:00 node --token abc\n61 60 00:20 ${AUTH}`);
+  assert.equal(openerOf(50, ps).key, 'unknown');
+  assert.equal(openerOf(61, ps).by, 'node');
+  assert.equal(signIn(AUTH.replace('--mode web', '--mode iwa')), null);
+  assert.equal(signIn('az login --service-principal -u x -p y'), null);
+  assert.equal(signIn('/opt/az/bin/python3 -Im azure.cli login').tool, 'az login');
+  assert.match(askers({ log: 'displaying keychain prompt for /usr/bin/security(61)', procs: parsePs('70 1 01:00 /Applications/Foo.app/Contents/MacOS/foo\n61 70 00:01 /usr/bin/security find') }).SecurityAgent[0], /^security \(run by `Foo`\)$/);
+});
+
+test('a Python job is named by its script and its launchd job, not as an app; a folder with a space keeps the name', () => {
+  const jobs = new Map([[700, 'com.me.sync']]);
+  for (const py of ['/opt/homebrew/Cellar/python@3.14/3.14.0/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python', '/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python']) {
+    const o = openerOf(800, parsePs(`700 1 02:00 ${py} /Users/a/Library/Application Support/x/sync.py --token abc\n800 700 00:30 ${AUTH}`), jobs);
+    assert.deepEqual([o.by, o.app, o.job], ['sync.py', null, 'com.me.sync']);
+  }
+  assert.equal(nameOf('/Users/a/Library/Application Support/Foo/bin/foo-agent --k v').name, 'foo-agent');
+  assert.equal(nameOf('/Applications/GitHub Copilot.app/Contents/MacOS/github').app, 'GitHub Copilot');
+  assert.equal(nameOf('/x/agency copilot --copilot-path=/Applications/Foo.app/Contents/x').name, 'agency copilot');
+});
+
+test('windows that cannot be read are said so in the status, not shown as none', async () => {
+  const m = mac({ windows: new Error('no window server') });
+  await m.pass(0); await m.pass(5);
+  assert.match(renderPrompts(readPrompts(m.state, T0 + 5 * MIN)), /could not be read since .*no window server/);
+  m.windows = []; await m.pass(10);
+  assert.match(renderPrompts(readPrompts(m.state, T0 + 10 * MIN)), /none on the screen/);
+});
+
+test('while the app may be freezing, sign-ins are counted but nothing slow runs; the report follows', async () => {
+  const m = mac({ ps: `${APP}\n${session(1)}\n${session(2)}\n${session(3)}` });
+  assert.equal((await m.pass(0, { hold: true })).action, 'held');
+  assert.deepEqual([m.sent.length, m.logReads], [0, 0]);
+  m.ps = ''; await m.pass(0.5);
+  assert.equal(m.sent.length, 1);
+});
+
+test('one message a beat, and none on the beat that reads the log', async () => {
+  const m = mac({ windows: [win(1, 'SecurityAgent'), win(2, 'Single Sign-On'), win(3, 'Problem Reporter')] });
+  await m.pass(0); await m.pass(2);
+  assert.deepEqual([m.logReads, m.sent.length], [1, 0]);
+  await m.pass(2.5);
+  assert.deepEqual([m.logReads, m.sent.length], [1, 1]);
+});
