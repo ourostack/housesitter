@@ -36,9 +36,19 @@ function draw(macs) {
     box.append(Object.assign(el('h2', m.name), { id: `mac-${i}` }), p);
     if ('action' in m) {
       const row = el('p', '', 'row');
+      if (peek && m.kind === 'personal' && !m.doing) {
+        const pic = el('p', '');
+        pic.append(Object.assign(el('img', ''), { src: peek, alt: `The screen of ${m.name} when you opened this page`, onclick: () => open(m) }));
+        box.append(pic);
+      }
       if (m.doing) p.append(el('br', ''), DOING[m.doing]);
       else if (m.action) row.append(button(m.action[1], '', () => { if (m.action[0] !== 'power_cycle' || confirm(`Restart ${m.name}? Anything unsaved on it is lost.`)) open(m, m.action[0]); }));
       row.append(button('See its screen', m.action && !m.doing ? 'plain' : '', () => open(m)));
+      box.append(row);
+    }
+    if (m.page) {
+      const row = el('p', '', 'row');
+      row.append(Object.assign(el('a', 'Go to its controls', 'ouro-button plain'), { href: m.page }));
       box.append(row);
     }
     return box;
@@ -136,8 +146,20 @@ $('typing').addEventListener('submit', (e) => {
 for (const b of document.querySelectorAll('[data-key]')) b.addEventListener('click', () => ask('key', { combo: b.dataset.key }));
 setInterval(() => { if (shown && !waiting && !document.hidden) ask(); }, 4000);
 
+/** A personal Mac's screen is on the list from the start, for the person who may control it. A work Mac's opens only on tap. */
+let peek = null;
+async function look() {
+  if (!known.some((m) => 'action' in m && m.kind === 'personal')) return;
+  try {
+    const a = await (await fetch('/api/do', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
+    peek = a.picture ? `data:image/jpeg;base64,${a.picture}` : null;
+    draw(known);
+  } catch { /* the list is enough */ }
+}
+
 let known = JSON.parse($('data').textContent).macs;
 draw(known);
+look();
 
 async function refresh() {
   try {
@@ -151,4 +173,4 @@ async function refresh() {
   }
 }
 setInterval(refresh, 10000);
-document.addEventListener('visibilitychange', () => { if (document.hidden) return; refresh(); if (shown) fresh(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; refresh(); if (shown) fresh(); else look(); });

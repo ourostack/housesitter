@@ -17,8 +17,17 @@ export function tailnetStatus(run = spawnSync) {
   throw new Error('Tailscale is not answering on this Mac. Open Tailscale and sign in');
 }
 
-/** The tailnet's KVMs that are up, as this Mac sees them. */
-export const kvmsOf = (status) => Object.values(status.Peer || {}).filter((p) => p.Online && p.Tags?.includes(TAG)).map((p) => p.DNSName.replace(/\.$/, '')).sort();
+/** The tailnet's KVMs, as this Mac sees them: { kvm: its address, online }. */
+export const kvmsOf = (status) => Object.values(status.Peer || {}).filter((p) => p.Tags?.includes(TAG)).map((p) => ({ kvm: p.DNSName.replace(/\.$/, ''), online: !!p.Online })).sort((a, b) => a.kvm.localeCompare(b.kvm));
+
+/** What each KVM's page says of its own Mac: { kvm, online, mac }, with mac null where no page answers. A KVM reaches no
+ *  other device, so the Macs carry this from one to the next: that is how a KVM that joins the tailnet gets on every page. */
+export async function heardFrom(kvms, { fetchFn = fetch } = {}) {
+  return Promise.all(kvms.map(async (k) => {
+    if (!k.online) return { ...k, mac: null };
+    try { return { ...k, mac: (await (await fetchFn(`https://${k.kvm}:${PAGE_PORT}/api/macs`, { signal: AbortSignal.timeout(20000) })).json()).own ?? null }; } catch { return { ...k, mac: null }; }
+  }));
+}
 
 /** Whose tailnet sign-in this Mac has, or null on a tagged one: the person who may control a KVM from their phone. */
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
@@ -36,11 +45,11 @@ export function maySleep(run = spawnSync) {
 
 export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir); return Math.round((s.bavail * s.bsize) / 1e9); };
 
-/** Tells each KVM; one row each: { kvm, ok, why }. One that fails never keeps the others from hearing. */
+/** Tells each KVM that is online; one row each: { kvm, ok, why }. One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
-  return Promise.all(kvms.map(async (kvm) => {
+  return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rec), signal: AbortSignal.timeout(20000) });
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms }), signal: AbortSignal.timeout(20000) });
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));

@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fakeWorld } from '../src/fake.mjs';
-import { ownerOf } from '../src/check-in.mjs';
+import { checkIn, heardFrom, kvmsOf, ownerOf, record } from '../src/check-in.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 
@@ -41,7 +41,7 @@ async function open(t, options, config = {}) {
     const r = await fetch(`${url}/api/do`, { method: 'POST', headers, body: JSON.stringify(body) });
     return { status: r.status, ...(await r.json()) };
   };
-  return { world, press };
+  return { world, press, url };
 }
 
 test('a tap, words and a key on the phone reach the fake Mac, each with a fresh picture; nothing else gets through', async (t) => {
@@ -88,6 +88,29 @@ test('a restart and a turn-on run on whoever is looking, happen once, and say ho
   await press({ op: 'power_on' });
   assert.match(await ended(), /power is on/);
   assert.deepEqual(did(), ['cycle', 'on']);
+});
+
+test('a KVM that joins the tailnet is on the other KVM\'s page at the next check-in, then its Mac is', async (t) => {
+  const a = await open(t);
+  const b = await open(t, {}, { about: { name: 'New mini', kind: 'personal' } });
+  const at = { 'kvm-a.home.ts.net': a.url, 'kvm-b.home.ts.net': null };
+  const fetchFn = (url, o = {}) => {
+    const { hostname, pathname } = new URL(url);
+    if (!at[hostname]) throw new Error('no page there yet');
+    return fetch(at[hostname] + pathname, { ...o, headers: { ...o.headers, 'x-forwarded-host': `${hostname}:8443`, 'x-forwarded-for': '100.64.0.7' } });
+  };
+  const peer = (n) => ({ DNSName: `${n}.home.ts.net.`, Tags: ['tag:kvm'], Online: true });
+  const minute = async (...on) => {
+    const told = await checkIn(record({ hostname: 'air', freeGb: 200 }), await heardFrom(kvmsOf({ Peer: on.map(peer) }), { fetchFn }), { fetchFn });
+    const { macs } = await (await fetch(`${a.url}/api/macs`)).json();
+    return { told, words: Object.fromEntries(macs.map((m) => [m.name, m.word])), macs };
+  };
+  assert.equal((await minute('kvm-a')).words['kvm-b'], undefined);
+  assert.equal((await minute('kvm-a', 'kvm-b')).words['kvm-b'], 'No Mac yet');
+  at['kvm-b.home.ts.net'] = b.url;
+  const set = await minute('kvm-a', 'kvm-b');
+  assert.deepEqual([set.words['New mini'], set.words['kvm-b'], set.told.every((k) => k.ok)], ['Frozen', undefined, true]);
+  assert.equal(set.macs.find((m) => m.name === 'New mini').page, 'https://kvm-b.home.ts.net:8443/');
 });
 
 test('the owner is the person this Mac is signed in to Tailscale as, never a tag', () => {

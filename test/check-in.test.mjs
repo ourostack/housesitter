@@ -2,7 +2,7 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkIn, kvmsOf, maySleep, record } from '../src/check-in.mjs';
+import { checkIn, heardFrom, kvmsOf, maySleep, record } from '../src/check-in.mjs';
 import { installPage } from '../src/adopt.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
@@ -13,7 +13,7 @@ test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing e
     d: { DNSName: 'server.example.ts.net.', Tags: ['tag:server'], Online: true },
     e: { DNSName: 'phone.example.ts.net.', Online: true },
   };
-  assert.deepEqual(kvmsOf({ Peer }), ['kvm-a.example.ts.net', 'kvm-b.example.ts.net']);
+  assert.deepEqual(kvmsOf({ Peer }).filter((k) => k.online).map((k) => k.kvm), ['kvm-a.example.ts.net', 'kvm-b.example.ts.net']);
   assert.deepEqual(kvmsOf({ Peer: null }), []);
 });
 
@@ -30,6 +30,15 @@ test('only a laptop that is let sleep may go silent', () => {
   assert.equal(maySleep(mac("Now drawing from 'AC Power'", ' sleep 0')), false);
 });
 
+test('each KVM passes on its own Mac; a new one, one that is down and one that is off have none', async () => {
+  const fetchFn = async (url) => {
+    if (url.includes('down')) throw new Error('fetch failed');
+    return { json: async () => (url.includes('new') ? JSON.parse('<html>') : { own: { name: 'Studio' } }) };
+  };
+  const said = await heardFrom([{ kvm: 'a', online: true }, { kvm: 'new', online: true }, { kvm: 'down', online: true }, { kvm: 'off', online: false }], { fetchFn });
+  assert.deepEqual(said.map((k) => [k.kvm, k.online, k.mac?.name ?? null]), [['a', true, 'Studio'], ['new', true, null], ['down', true, null], ['off', false, null]]);
+});
+
 test('every KVM is told, and one that fails says why', async () => {
   const seen = [];
   const fetchFn = async (url, o) => {
@@ -37,7 +46,7 @@ test('every KVM is told, and one that fails says why', async () => {
     if (url.includes('down')) throw Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
     return url.includes('old') ? { ok: false, status: 400, json: async () => ({ error: 'kind: personal or work' }) } : { ok: true };
   };
-  assert.deepEqual(await checkIn({ name: 'Studio' }, ['up', 'down', 'old'], { fetchFn }), [{ kvm: 'up', ok: true }, { kvm: 'down', ok: false, why: 'ECONNREFUSED' }, { kvm: 'old', ok: false, why: 'kind: personal or work' }]);
+  assert.deepEqual(await checkIn({ name: 'Studio' }, [...['up', 'down', 'old'].map((kvm) => ({ kvm, online: true })), { kvm: 'gone', online: false }], { fetchFn }), [{ kvm: 'up', ok: true }, { kvm: 'down', ok: false, why: 'ECONNREFUSED' }, { kvm: 'old', ok: false, why: 'kind: personal or work' }]);
   assert.deepEqual(seen[0], ['https://up:8443/api/check-in', 'Studio']);
 });
 
