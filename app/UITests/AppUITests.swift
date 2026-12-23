@@ -89,7 +89,8 @@ import XCTest
     func testHousesitterAnswers() {
         launch()
         see("Ask Housesitter").tap()
-        let words = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Message Housesitter' AND elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
+        // Not by its name: iOS 26 drops it until the app's Ouro has the fix (e204b1a in ouro-ui-apple).
+        let words = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
         words.typeText("How is Studio?")
