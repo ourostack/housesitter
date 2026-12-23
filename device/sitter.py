@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.24"
+VERSION = "0.3.25"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -2118,7 +2118,12 @@ def unlock(cfg, kvmd, st=None, now=None, by="rules", log=lambda m: None, secret=
 # hung it (2026-11-08). The sitter adapts to whatever arrives. Built and first armed on a real Comet by our own fleet
 # tooling, from real frames of that day.
 
-H264_DUMP = "ustreamer-dump --sink kvmd::ustreamer::h264 --key-required --count 30 --sink-timeout 3 --output - 2>/dev/null"
+# A dump holds a picture only if a keyframe falls inside it, and --key-required doesn't make the Comet send one: at 60 fps
+# they came every 60 frames, so dumps of 30 were blind half the time (2026-12-23, 4 of 16 decoded; 240 frames, 16 of 16).
+# 90 always spans one there, in about 1.5 s. A dump with none is taken once more with LONG_DUMP, for a stream that spaces
+# them wider.
+KEY_DUMP, LONG_DUMP = 90, 240
+H264_DUMP = "ustreamer-dump --sink kvmd::ustreamer::h264 --key-required --count %d --sink-timeout 3 --output - 2>/dev/null" % KEY_DUMP
 FRAME_RAW = H264_DUMP + " | ffmpeg -hide_banner -loglevel quiet -f h264 -i - -frames:v 1 -f rawvideo -pix_fmt yuv420p -"
 FRAME_JPEG = H264_DUMP + " | ffmpeg -hide_banner -loglevel quiet -f h264 -i - -frames:v 1 -c:v mjpeg -strict -1 -q:v 5 -f image2pipe -"
 SIZES = {w * h * 3 // 2: (w, h) for w, h in ((2560, 1440), (1920, 1080), (1920, 1200), (3840, 2160), (1280, 720), (1680, 1050), (1440, 900), (2560, 1600), (3008, 1692))}
@@ -2169,17 +2174,23 @@ def nudge_pointer(kvmd):
         pass
 
 
-def _dump_frame(kvmd, run):
+def longer(cmd):
+    return cmd.replace("--count %d " % KEY_DUMP, "--count %d " % LONG_DUMP)
+
+
+def _dump_frame(kvmd, run, cmd=FRAME_RAW):
     with StreamWarm(kvmd):
-        return run(["sh", "-c", FRAME_RAW], capture_output=True, timeout=20).stdout
+        return run(["sh", "-c", cmd], capture_output=True, timeout=20).stdout
 
 
 def frame_raw(kvmd, run=subprocess.run, nudge=True):
     out = _dump_frame(kvmd, run)
-    if nudge and not SIZES.get(len(out)):
-        # No keyframe from a motionless screen: nudge the pointer to force one, then try once more.
-        nudge_pointer(kvmd)
-        out = _dump_frame(kvmd, run)
+    if not SIZES.get(len(out)):
+        # No keyframe in that dump: read for longer, once. Unless this look must be passive, jog the pointer first, in case
+        # a motionless screen is why.
+        if nudge:
+            nudge_pointer(kvmd)
+        out = _dump_frame(kvmd, run, longer(FRAME_RAW))
     wh = SIZES.get(len(out))
     if not wh:
         return None
@@ -2269,8 +2280,11 @@ def frame_jpeg(kvmd, run=subprocess.run, width=None, nudge=True):
                       input=yuv, capture_output=True, timeout=20).stdout
             if is_jpeg(out):
                 return out
-    with StreamWarm(kvmd):
-        out = run(["sh", "-c", FRAME_JPEG], capture_output=True, timeout=20).stdout
+    for cmd in (FRAME_JPEG, longer(FRAME_JPEG)):
+        with StreamWarm(kvmd):
+            out = run(["sh", "-c", cmd], capture_output=True, timeout=20).stdout
+        if is_jpeg(out):
+            break
     if not is_jpeg(out):
         raise RuntimeError("no picture: kvmd gave no JPEG and the KVM couldn't decode a frame itself (is ffmpeg there?)")
     return out
