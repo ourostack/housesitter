@@ -45,7 +45,8 @@ housesitter doctor <mac> [--private]     everything in one screen: what the KVM 
                                          (--private hides the picture, for a screenshot or a screen share)
                                          KVM ACCESS says whose root key and password get into the KVM right now, each one
                                          tried; housesitter status says it too
-housesitter look <mac>                   one read-only look at the screen   (--picture <file>: a saved one)
+housesitter look <mac>                   one read-only look at the screen   (--picture <file>: a saved one). A sitter older than 0.6.140
+                                         gives only its picture, and may nudge the pointer to take it
 housesitter screenshot <mac> [--out f.jpg] [--max-width 1280]
 housesitter screen-clear <mac> [--json]              before reading the screen: any sheet, dialog or notification
                                                      on it, and who clicked or typed on it in the last 5 minutes

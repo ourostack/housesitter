@@ -195,7 +195,7 @@
 ,
     {
       "id": "cli:look", "group": "mac-screen", "effect": "read",
-      "when": "One read-only look over SSH: what the sitter makes of the screen, then the picture.",
+      "when": "One read-only look: what the sitter makes of the screen, then the picture. A sitter older than 0.6.140 gives only its picture, and may nudge the pointer to take it.",
       "errors": [
         { "code": "input-invalid", "means": "The config has no Mac by the name look was given; the message lists the known ones.", "fix": "Name one of the Macs in the config." },
         { "code": "action-failed", "means": "The sitter's look over SSH failed; the message carries the KVM's own answer, or says it did not answer.", "fix": "Check that the KVM is reachable with housesitter doctor <mac>, then run it again." }

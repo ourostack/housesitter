@@ -2,7 +2,7 @@
 // one pass every 5 minutes, with no administrator rights and no model turns.
 //
 // The Mac's agent is asked to put it right as soon as it shows, never at the install deadline: management can mark a Mac
-// non-compliant days before that (the mini, 2026-12-23). The agent installs it, because `softwareupdate --install` on Apple
+// non-compliant days before that. The agent installs it, because `softwareupdate --install` on Apple
 // silicon needs the volume owner's password in every run; System Settings doesn't when macOS has it staged, and the sitter types it when asked.
 //
 //   1. Look, read-only: `softwareupdate -l` (at most every hour), the automatic-update settings, the enforcement declaration
@@ -91,20 +91,21 @@ export const INSTALLING = /SUMacControllerProgressState(?:Apply|Install|Restart|
 export const dayOf = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 // What to do now about the pending update. `x`: { update, native, enforced, state, now, hour, idleMs, imminent, force }.
-// run: { action: 'run', code, key, until, why }: the safe point, held until `until` (ms).
+// run: { action: 'run', code, key, until, hold, why }: the safe point, held until `until` (ms), and at least `hold` after the
+// sessions settle, which can take longer than the whole window.
 export function decide({ update, native = {}, enforced = null, state = {}, now, hour, idleMs = null, imminent = false, force = false, t = OS }) {
   if (!update) return { action: 'none', code: 'nothing-pending', why: 'no update that restarts the Mac is waiting' };
   if (state.completed?.label === update.label) return { action: 'none', code: 'done', why: `${update.label} was installed at ${state.completed.at}` };
   const ours = enforced && (!update.version || enforced.version === update.version) ? enforced : null;
   const seen = (key) => state.safe?.key === key;
-  if (force) return { action: 'run', code: 'manual', key: `manual:${now}`, until: now + t.manualWait, why: 'asked to' };
-  if (imminent && !(state.safe && now - Date.parse(state.safe.at) < t.imminentWithin)) return { action: 'run', code: 'imminent', key: `imminent:${update.label}`, until: now + t.imminentWithin, why: 'softwareupdated shows the install starting' };
+  if (force) return { action: 'run', code: 'manual', key: `manual:${now}`, until: now + t.manualWait, hold: t.manualWait, why: 'asked to' };
+  if (imminent && !(state.safe && now - Date.parse(state.safe.at) < t.imminentWithin)) return { action: 'run', code: 'imminent', key: `imminent:${update.label}`, until: now + t.imminentWithin, hold: t.imminentWithin, why: 'softwareupdated shows the install starting' };
   if (ours && now >= ours.at - t.lead && now < ours.at + t.afterDeadline && !seen(`deadline:${update.label}`)) return { action: 'run', code: 'deadline', key: `deadline:${update.label}`, until: ours.at + t.afterDeadline, why: `the enforced install deadline is ${ours.date}` };
   const quiet = hour >= t.windowStart && hour < t.windowEnd;
   const late = ours && now >= ours.at && state.stage === 'staged'; // macOS forces a late one at any hour, without queueing it
   if (((native.install && state.tonight) || late) && quiet && idleMs != null && idleMs >= t.idle && !seen(`night:${update.label}:${dayOf(now)}`)) {
     const end = new Date(now); end.setHours(t.windowEnd, 0, 0, 0);
-    return { action: 'run', code: 'night', key: `night:${update.label}:${dayOf(now)}`, until: Math.min(Math.max(end.getTime(), now + t.minHold), now + t.maxHold), why: late ? `the enforced install deadline ${ours.date} has passed` : 'macOS has queued the update to install tonight' };
+    return { action: 'run', code: 'night', key: `night:${update.label}:${dayOf(now)}`, until: Math.min(Math.max(end.getTime(), now + t.minHold), now + t.maxHold), hold: t.minHold, why: late ? `the enforced install deadline ${ours.date} has passed` : 'macOS has queued the update to install tonight' };
   }
   const early = ours && now < ours.at - t.lead;
   return { action: 'hold', code: early ? 'before-deadline' : 'waiting', why: `the agent is asked to install it; ${early ? `if it is still here at ${hhmm(ours.at - t.lead)} on ${dayOf(ours.at - t.lead)}, the safe point runs before the deadline ${ours.date}` : 'if macOS starts first, the safe point runs then'}` };
@@ -117,7 +118,8 @@ export function parseCompliance(log, serial) {
   for (const line of serial ? String(log).split('\n') : []) {
     const d = line.split('CommonFramework.DeviceDTO(').find((x) => x.includes(`serialNumber: Optional("${serial}")`));
     const state = d && (/ComplianceStateDTO\.(\w+)/.exec(d) || [])[1];
-    if (state) last = { at: Date.parse(`${line.slice(0, 19).replace(' ', 'T')}Z`), ok: state === 'compliant', items: [...d.matchAll(/title: Optional\("(.*?)"\), remediationOwner.*?description: Optional\("(.*?)"\)/g)].map((m) => `${m[1]}: ${m[2]}`) };
+    const items = d ? d.split('ComplianceIssueDTO(').slice(1).map((x) => ['title', 'description'].map((k) => (new RegExp(`\\b${k}: Optional\\("(.*?)"\\)`).exec(x) || [])[1]).filter(Boolean).join(': ')).filter(Boolean) : [];
+    if (state) last = /^(notC|c)ompliant$/.test(state) ? { at: Date.parse(`${line.slice(0, 19).replace(' ', 'T')}Z`), ok: state === 'compliant', items } : null;
   }
   return last;
 }
@@ -125,15 +127,15 @@ export function parseCompliance(log, serial) {
 const sameMajor = (a, b) => !a || !b || a.split('.')[0] === b.split('.')[0];
 
 // What the agent is asked to do about it, or null. A new major macOS is a person's choice until management requires it.
-export function askText({ update, enforced, compliance, version }) {
+export function askText({ update, enforced, compliance, version, now }) {
   const due = dueOf({ update, enforced });
   const bad = compliance && !compliance.ok ? compliance : null;
   const install = update && (due || sameMajor(update.version, version));
   if (!install && !bad) return null;
   return [
     bad && `This Mac's management says it is not compliant (Company Portal, ${iso(bad.at)}):\n${bad.items.map((i) => `- ${i}`).join('\n') || '- it gives no reason'}`,
-    install && `${update.title} is waiting${due ? `, and this Mac's management requires it (it restarts the Mac itself at ${due}, local time)` : ''}. Install it now, unless a person is using the Mac: don't wait for a deadline, because the Mac can be marked non-compliant before it.\n1. Run: housesitter restart-copilot --os-updates --now --why "install ${update.title}". It brings every working session to a safe point, which can take an hour, and tells you when to restart.\n2. Then press Restart Now (or Update Now) in System Settings > General > Software Update. If that asks for the Mac's password, have the sitter type its copy (sitter_type_secret, name "mac"); never type it yourself.\n3. The sitter unlocks the Mac afterwards, and the sessions resume by themselves.`,
-    bad && `Put each item right${install ? ' (the update may clear only its own)' : ''}, then press Check Status in Company Portal and read every item again: it is done when Company Portal says compliant. If only IT can change an item, tell the person who looks after this Mac, in the item's exact words.`,
+    install && `${update.title} is waiting${due ? `, and this Mac's management requires it (${enforced.at <= now ? `the deadline, ${due} local time, has passed` : `it restarts the Mac itself at ${due}, local time`})` : ''}. Install it now, unless a person is using the Mac: don't wait for a deadline, because the Mac can be marked non-compliant before it.\n1. Run: housesitter restart-copilot --os-updates --now --why "install ${update.title}". It brings every working session to a safe point, which can take an hour, and tells you when to restart.\n2. Then press Restart Now (or Update Now) in System Settings > General > Software Update. If that asks for the Mac's password, have the sitter type its copy (sitter_type_secret, name "mac"); never type it yourself.\n3. The sitter unlocks the Mac afterwards, and the sessions resume by themselves.`,
+    bad && `Put each item right${install ? ' (the update may clear only its own)' : ''}, then press Check Status in Company Portal and read every item again: it is done when Company Portal says compliant. Then quit Company Portal. If only IT can change an item, tell the person who looks after this Mac, in the item's exact words.`,
   ].filter(Boolean).join('\n\n');
 }
 
@@ -209,18 +211,19 @@ export function realOsDeps({ home = os.homedir(), copilotHome, hackamore, state 
     },
     native: async () => parseNative(parseDefaults((await run('/usr/bin/defaults', ['read', '/Library/Preferences/com.apple.SoftwareUpdate'])).stdout)),
     version: async () => (await run('/usr/bin/sw_vers', ['-productVersion'])).stdout.trim(),
-    // Company Portal asks management again when it starts, so it is started hidden when its last answer is older than `since`, and closed again; `since` 0 only reads.
+    // Company Portal's last answer; given `since`, a newer one. It asks management when it starts, so it is started hidden and closed again.
+    // One left open has not answered since then either, so nobody is using it, and it is started afresh.
     compliance: async (since) => {
       const dir = path.join(home, 'Library', 'Logs', 'Company Portal');
       const serial = ((await run('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'])).stdout.match(/"IOPlatformSerialNumber" = "([^"]+)"/) || [])[1];
       const read = () => { try { return parseCompliance(fs.readdirSync(dir).sort().slice(-2).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n'), serial); } catch { return null; } };
       let c = read();
-      if (!since || c?.at >= since || !fs.existsSync('/Applications/Company Portal.app')) return c;
-      const open = async () => (await run('/usr/bin/pgrep', ['-x', 'Company Portal'])).code === 0;
-      if (await open()) return c;
+      if (!since || !fs.existsSync('/Applications/Company Portal.app')) return c;
+      const quit = () => run('/usr/bin/pkill', ['-x', 'Company Portal']);
+      if ((await quit()).code === 0) await base.sleep(2000);
       await run('/usr/bin/open', ['-gj', '-b', 'com.microsoft.CompanyPortalMac']);
       for (let i = 0; i < 15 && !(c?.at >= since); i++) { await base.sleep(2000); c = read(); }
-      await run('/usr/bin/pkill', ['-x', 'Company Portal']);
+      await quit();
       return c;
     },
     installLog: () => { try { return fs.readFileSync('/var/log/install.log', 'utf8'); } catch { return ''; } },
@@ -243,8 +246,7 @@ export async function pass(opts, deps, say = () => {}) {
   const st = deps.readState() || {};
   const save = (extra = {}) => { if (!opts.dry_run) deps.writeState({ ...st, ...extra }); };
 
-  // A preview of --now runs no command.
-  const [boot, version] = opts.dry_run && opts.force ? [null, null] : [await deps.bootTime(), await deps.version()];
+  const boot = opts.force ? null : await deps.bootTime();
 
   // After a planned reboot: did our own jobs come back?
   if (st.reboot && !st.verified) {
@@ -266,13 +268,16 @@ export async function pass(opts, deps, say = () => {}) {
       const found = parseUpdates(r.text).filter((u) => u.restart);
       if (found.some((u) => u.label === st.completed?.label)) st.completed = null; // the Mac restarted, but the update is still offered: it was not installed
       // A new major macOS is listed beside the update to the one this Mac runs, which comes first.
+      const version = found.length > 1 ? await deps.version() : null;
       st.pending = found.find((u) => sameMajor(u.version, version)) || found[0] || null; st.checked_at = iso(now);
       out(found.length ? `pending: ${found.map((u) => u.label).join(', ')}` : 'no update that restarts the Mac is pending');
     } else out(`softwareupdate -l failed: ${r.text.slice(0, 160)}`);
-    // An answer from before the last restart may be about what that restart fixed.
     if (!opts.force) {
-      const c = await deps.compliance(opts.dry_run ? 0 : Math.max(now - t.verdict, boot || 0));
-      st.compliance = c?.at >= (boot || 0) ? c : null;
+      // An answer from before the last restart may be about what that restart fixed. Company Portal is started once for each new answer wanted.
+      const from = Math.max(now - t.verdict, boot || 0);
+      let c = await deps.compliance();
+      if (!(c?.at >= from) && !opts.dry_run && !(Date.parse(st.verdict_tried) >= from)) { st.verdict_tried = iso(now); c = await deps.compliance(from); }
+      st.compliance = c?.at >= from ? c : null;
     }
     save();
   }
@@ -293,12 +298,19 @@ export async function pass(opts, deps, say = () => {}) {
   };
   if (update) await look();
   const enforced = update ? st.enforced || null : null;
-  // One that could not be sent is tried again. While the Mac is already at a safe point for its restart there is nothing to ask.
-  const ask = opts.force || st.reboot ? null : askText({ update: st.completed?.label === update?.label ? null : update, enforced, compliance: st.compliance, version });
-  const about = ask && [update?.label, ...(st.compliance?.items || [])].join('|');
-  if (ask && !(st.asked?.about === about && now - Date.parse(st.asked.at) < t.reask)) {
+  // While the Mac is at a safe point for its restart there is nothing to ask; a marker nobody cleared stops counting.
+  const restarting = st.reboot && !st.verified && now - Date.parse(st.reboot.at) < t.maxHold;
+  const ask = opts.force || restarting ? null : askText({ update: st.completed?.label === update?.label ? null : update, enforced, compliance: st.compliance, version: await deps.version(), now });
+  const about = [update?.label, ...(st.compliance?.items || [])].filter(Boolean);
+  const last = st.asked && now - Date.parse(st.asked.at) < t.reask ? st.asked : null;
+  if (ask && !(last && about.every((x) => last.about.includes(x)))) {
     if (opts.dry_run) out(`would ask the agent:\n${ask}`);
-    else if ((await deps.tell(ask))?.ok !== false) { st.asked = { about, at: iso(now) }; save(); out('asked the agent to put it right'); }
+    else {
+      // Saved first: the agent can start --now, which reads this, before `tell` returns. One that could not be sent is tried again.
+      const before = st.asked;
+      st.asked = { about: [...new Set([...(last?.about || []), ...about])], at: iso(now) }; save();
+      if ((await deps.tell(ask))?.ok === false) { st.asked = before; save(); } else out('asked the agent to put it right');
+    }
   }
   const hour = deps.hour ? deps.hour() : new Date(now).getHours();
   const imminent = update && !opts.force ? await deps.imminent(t.imminentWithin) : false;
@@ -322,8 +334,9 @@ export async function pass(opts, deps, say = () => {}) {
     save(); // into st too: the looks taken while holding save it again
     deps.expectReboot?.(`the ${why} reboot`);
     if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Install ${update.title || update.label} now: press Restart Now (or Update Now) in System Settings > General > Software Update. The Mac restarts, the app and every job come back and the sessions resume by themselves. If it has not restarted within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
-    out(`safe point reached (${d.code}); holding until ${hhmm(d.until)} for the Mac to restart`);
-    for (let armed = deps.now(), looked = armed; deps.now() < d.until;) {
+    const until = Math.max(d.until, deps.now() + (d.hold || 0));
+    out(`safe point reached (${d.code}); holding until ${hhmm(until)} for the Mac to restart`);
+    for (let armed = deps.now(), looked = armed; deps.now() < until;) {
       await deps.sleep(10000);
       if (deps.now() - looked >= t.relook) { looked = deps.now(); await look(); }
       if (deps.now() - armed >= t.rearm) { armed = deps.now(); deps.expectReboot?.(`the ${why} reboot`); }

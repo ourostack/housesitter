@@ -367,6 +367,47 @@ test('the agent is asked at once, again after a day while it is still there, and
   await w.done();
 });
 
+test('a planned restart that is over, or whose --now was killed, does not silence the next ask', { skip }, async () => {
+  const ago = (ms) => new Date(Date.now() - ms).toISOString();
+  for (const [reboot, verified, asks] of [[ago(2 * 86400000), { at: ago(2 * 86400000) }, 1], [ago(5 * 86400000), null, 1], [ago(60000), null, 0]]) {
+    const w = await world({ hour: 14 });
+    w.deps.writeState({ reboot: { at: reboot, label: 'macOS 27.2-26B100', planned: true }, verified, completed: { label: 'macOS 27.2-26B100', at: reboot } });
+    await pass(w.opts, w.deps);
+    assert.equal(w.told.length, asks);
+    await w.done();
+  }
+});
+
+test('--now: the restart window starts when the sessions settle, however long that took', { skip }, async () => {
+  const w = await world({ hour: 14 });
+  let clock = Date.now();
+  w.deps.now = () => clock;
+  w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
+  let ready;
+  w.deps.tell = async () => { ready = clock += 35 * 60000; return { ok: true }; }; // the clock has passed the window counted from the start
+  await pass({ ...w.opts, force: true, os: {} }, w.deps);
+  assert.ok(clock - ready >= OS.manualWait, `held ${clock - ready} ms after Ready`);
+  await w.done();
+});
+
+test('Company Portal is started once for each answer wanted, an old answer is unknown, and one that comes and goes is not news', { skip }, async () => {
+  const w = await world({ hour: 14 });
+  w.listing = 'No new software available.';
+  let clock = Date.now();
+  const starts = [];
+  let answer = { at: clock - 86400000, ok: false, items: ['a: x'] };
+  w.deps.now = () => clock;
+  w.deps.compliance = async (since) => { if (since) starts.push(clock); return answer; };
+  const next = async (a) => { answer = a; clock += OS.recheck; await pass(w.opts, w.deps); };
+  await next(answer); await next(answer);
+  assert.deepEqual([starts.length, w.told.length, w.deps.readState().compliance], [1, 0, null]);
+  await next({ at: clock, ok: false, items: ['a: x'] }); await next(null); await next({ at: clock, ok: false, items: ['a: x'] });
+  assert.equal(w.told.length, 1);
+  await next({ at: clock, ok: false, items: ['a: x', 'b: y'] });
+  assert.equal(w.told.length, 2, 'a new item is');
+  await w.done();
+});
+
 test('a new major macOS is left to a person until management requires it, and the update beside it comes first', { skip }, async () => {
   const major = { label: 'macOS 28.0-27A1', title: 'macOS 28.0', version: '28.0' };
   assert.equal(askText({ update: major, version: '27.3' }), null);
@@ -377,18 +418,21 @@ test('a new major macOS is left to a person until management requires it, and th
   await w.done();
 });
 
-// Rehearsal on the mini's own output of 2026-12-21 to 23. Its agent was told seven times to arrange for a person to install 27.3.1, and to
-// "take no action"; the Mac was non-compliant on the 23rd, before the deadline of the 26th.
+// A real run of 2026-12-21 to 23, with names and one item replaced. The agent was told seven times to arrange for a person to install
+// 27.3.1, and to "take no action"; the Mac was non-compliant on the 23rd, before the deadline of the 26th.
 const PORTAL = fs.readFileSync(new URL('./fixtures/company-portal-2026-12-23.log', import.meta.url), 'utf8');
 
 test('parseCompliance picks this Mac out of every device in the log, with each failing item in management\'s words', () => {
   assert.deepEqual(parseCompliance(PORTAL, 'MINI000001'), { at: Date.parse('2026-12-23T15:51:23Z'), ok: false, items: [
     'Update your operating system: You need to update your operating system to 27.3.1 or later.',
-    'Cloud-delivered protection is disabled: This setting is configured by your IT administrator. Contact Global Helpdesk at https://aka.ms/techweb for any MDE related issues.',
+    'Example setting is off: Contact your help desk.',
   ] });
   assert.equal(parseCompliance(PORTAL, 'OTHER00001').ok, true);
   assert.equal(parseCompliance(PORTAL, 'NOT-HERE'), null);
   assert.equal(parseCompliance(PORTAL, undefined), null);
+  assert.equal(parseCompliance(PORTAL.replace('ComplianceStateDTO.notCompliant', 'ComplianceStateDTO.unknown'), 'MINI000001'), null, 'an unknown state is not a failure');
+  const bare = PORTAL.replace('description: Optional("You need to update your operating system to 27.3.1 or later.")', 'description: nil');
+  assert.deepEqual(parseCompliance(bare, 'MINI000001').items, ['Update your operating system', 'Example setting is off: Contact your help desk.'], 'an item never takes the next one\'s words');
 });
 
 test('the mini, 2026-12-21: the agent is asked to install 27.3.1 the hour it was offered, and hears every failing item on the 23rd', { skip }, async () => {
@@ -404,17 +448,17 @@ test('the mini, 2026-12-21: the agent is asked to install 27.3.1 the hour it was
   w.compliance = parseCompliance(PORTAL, 'MINI000001');
   await pass(w.opts, w.deps);
   assert.equal(w.told.length, 2);
-  assert.match(w.told[1], /not compliant.*\n- Update your operating system.*\n- Cloud-delivered protection is disabled/);
+  assert.match(w.told[1], /not compliant.*\n- Update your operating system.*\n- Example setting is off/);
   assert.match(renderOs(readOs(path.join(w.root, 'state'), clock)), /management: NOT COMPLIANT: Update your operating system/);
   // Installed and restarted: the old answer is no longer evidence, and one item the update did not fix is asked about by itself.
   w.listing = 'No new software available.';
   w.boot = clock + 600000; clock += 1200000;
   await pass(w.opts, w.deps);
   assert.deepEqual([w.told.length, w.deps.readState().compliance], [2, null]);
-  w.compliance = { at: clock, ok: false, items: ['Cloud-delivered protection is disabled: x'] };
+  w.compliance = { at: clock, ok: false, items: ['Example setting is off: x'] };
   clock += OS.recheck;
   await pass(w.opts, w.deps);
-  assert.match(w.told[2], /- Cloud-delivered protection is disabled: x\n\nPut each item right, then/);
+  assert.match(w.told[2], /- Example setting is off: x\n\nPut each item right, then/);
   await w.done();
 });
 
