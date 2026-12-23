@@ -42,7 +42,7 @@ const WRITE_CONFIG = `umask 077; cat > ${CONFIG}.new && chmod 600 ${CONFIG}.new 
 // What an update replaces is kept beside it, so going back needs no network: the sitter and the settings it ran with. Running
 // adopt again with the same sitter keeps the older copy.
 export const INSTALL_SITTER = `mkdir -p ${DIR} && chmod 700 ${DIR} && cd ${DIR} && cat > sitter.py.new && if [ -f sitter.py ] && ! cmp -s sitter.py sitter.py.new; then cp -p sitter.py sitter.py.previous && { [ ! -f config.json ] || cp -p config.json config.json.previous; }; fi && mv sitter.py.new sitter.py`;
-const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
+export const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
 const CRON_TAG = '# housesitter-boot-heal';
 const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/S99housesitter status >/dev/null 2>&1 || HOUSESITTER_START_SOURCE=cron /etc/init.d/S99housesitter start; } ${CRON_TAG}`;
 
@@ -98,6 +98,15 @@ export function parseIfconfig(text) {
     if (i && i[1] !== '127.0.0.1' && !/^lo|^utun|^bridge|^awdl|^llw/.test(ifc || '')) { ips.push(i[1]); if (ether) macs.push(ether); }
   }
   return { ips: [...new Set(ips)], macs: [...new Set(macs)] };
+}
+
+// The fleet page beside the sitter: page.py and the files it serves. The sitter starts it.
+export async function installPage({ ssh, readDevice }, files = fs.readdirSync(path.join(DEVICE, 'page'), { recursive: true }).map((f) => `page/${f}`).filter((f) => path.extname(f))) {
+  for (const f of ['page.py', ...files.sort()]) {
+    const r = await ssh(`mkdir -p ${path.posix.dirname(`${DIR}/${f}`)} && cat > ${DIR}/${f}.new && mv ${DIR}/${f}.new ${DIR}/${f}`, readDevice(f));
+    if (r.status !== 0) return { ok: false, detail: `could not put ${f} on the KVM: ${String(r.stderr).slice(0, 160)}` };
+  }
+  return { ok: true };
 }
 
 async function storeSecret(x, name, value) {
@@ -396,6 +405,7 @@ export function steps() {
           config.watched_by = mac.watched_by || mac.heartbeat || null;
           delete config.heartbeat;
         }
+        if (Object.hasOwn(mac, 'about')) config.about = mac.about || null;
         if (Object.hasOwn(mac, 'outbox')) config.outbox = mac.outbox?.gist ? { gist: mac.outbox.gist, inbox: mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null;
         let r = await x.deps.ssh(INSTALL_SITTER, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `ssh to the KVM failed: ${String(r.stderr).slice(0, 200)}` };
@@ -430,9 +440,10 @@ export function steps() {
           const m = await x.deps.ssh(`[ -e /dev/rknpu ] && [ -e /usr/lib/librknnrt.so ] && mkdir -p ${DIR}/npu && python3 -c "import sys,base64; open('${DIR}/${f}','wb').write(base64.b64decode(sys.stdin.read()))" && echo npu`, model);
           if (String(m.stdout).includes('npu')) npu = '; reads the Mac\'s clock on the KVM\'s NPU';
         }
+        const page = await installPage(x.deps); // last: a page that can't be copied never keeps the sitter from being installed
         const keptKeys = ['health', 'unlock_lock_screen'].filter((k) => had[k] != null && !Object.hasOwn(mac, k));
         const kept = keptKeys.length ? `; kept ${keptKeys.join(' and ')} from the KVM` : '';
-        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}${kept}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${config.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${config.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
+        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}${kept}${page.ok ? '' : `; no fleet page: ${page.detail}`}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${config.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${config.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
       },
     },
     {

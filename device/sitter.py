@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.20"
+VERSION = "0.3.21"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -4421,6 +4421,16 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     return status
 
 
+def keep_page(proc, folder=os.path.dirname(os.path.abspath(__file__)), popen=subprocess.Popen):
+    """Keep the fleet page (page.py) running beside the sitter, a process of its own so that a fault in it stays there.
+    page.log holds what its last start said; until this KVM is on the tailnet, it ends and is tried again next look."""
+    path = os.path.join(folder, "page.py")
+    if (proc and proc.poll() is None) or not os.path.exists(path):
+        return proc
+    with open(os.path.join(HOME, "page.log"), "w") as out:
+        return popen([sys.executable, path], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+
+
 def heartbeat(cfg, status, opener=urllib.request.urlopen):
     """Ping a dead man's switch (healthchecks.io, Uptime Kuma, cronitor…) every look, so that if this KVM, its power or
     its network dies, something else notices and tells you. Healthy pings the URL; anything else pings URL/fail."""
@@ -4739,6 +4749,7 @@ def main(argv):
     interval, poll = cfg.get("interval_sec", 60), o.get("poll_sec", 2)
     boot_every = dict(BOOT, **cfg.get("boot", {}))["tick_sec"]
     ing = {}
+    page = None
     next_look = 0
     next_boot = 0 if cfg.get("boot_watch", True) is not False else float("inf")
     while True:
@@ -4756,6 +4767,10 @@ def main(argv):
                 once(cfg, kvmd, power, log, gh=gh, resident=True)
             except Exception as e:  # noqa: BLE001
                 log("tick failed: %s" % e)
+            try:
+                page = keep_page(page)
+            except OSError as e:
+                log("page failed to start: %s" % str(e)[:160])
         if gh and o.get("inbox"):
             try:
                 poll_inbox(cfg, gh, kvmd, power, log)

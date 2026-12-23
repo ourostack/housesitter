@@ -1,0 +1,16 @@
+/* The page's look: Ouro's tokens and nothing else. The column, margins, type and spacing come from /ouro/. */
+.good {
+  color: var(--success);
+}
+
+.warn {
+  color: var(--warning);
+}
+
+.bad {
+  color: var(--destructive);
+}
+
+.quiet {
+  color: var(--muted-foreground);
+}
