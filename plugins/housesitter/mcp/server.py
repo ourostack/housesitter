@@ -59,6 +59,9 @@ def now_iso():
 def sitter(op, args=None, timeout=None):
     """Run `sitter.py do <op> '<json>'` and return its one JSON reply as it is, refusals included."""
     timeout = timeout or (120 if op in LONG_OPS else 30)
+    expected = os.environ.get("HOUSESITTER_EXPECT_MAC")
+    if expected:
+        args = dict(args or {}, expected_mac=expected)
     cmd = shlex.split(env("HOUSESITTER_SITTER_CMD", "python3 /etc/kvmd/user/housesitter/sitter.py")) + ["do", op, json.dumps(args or {})]
     try:
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
@@ -77,6 +80,13 @@ def sitter(op, args=None, timeout=None):
 def sitter_setup_mode(a):
     """Setup mode is root's, on the KVM: `sitter.py setup-mode on --mac <label> [--hours N]` or `off`. This server runs
     on the KVM as root; the outbox has no such op."""
+    expected = os.environ.get("HOUSESITTER_EXPECT_MAC")
+    if expected:
+        res = sitter("status")
+        if not res["ok"]:
+            return res
+        if res["result"].get("name") != expected or (a.get("on") is True and a.get("mac") != expected):
+            return {"ok": False, "code": "action-unavailable", "result": "this agent is bound to a different Mac; check the target and KVM pairing"}
     if a.get("on") is True:
         args = ["setup-mode", "on", "--mac", str(a.get("mac") or "")] + (["--hours", str(a["hours"])] if a.get("hours") is not None else [])
     elif a.get("on") is False:

@@ -3831,12 +3831,16 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     name = cfg.get("name", "mac")
     if op not in OPS:
         return {"ok": False, "code": "action-unavailable", "result": "unknown op %r; available: %s" % (op, ", ".join(OPS))}
+    a = cmd.get("args") or {}
+    if "expected_mac" in a and a["expected_mac"] != cfg.get("name"):
+        return {"ok": False, "code": "action-unavailable", "result": "this KVM is not configured for the requested Mac; check the KVM pairing"}
     if cfg.get("dry_run") and op in ("unlock", "want_desktop", "power_cycle", "power_on"):
         return {"ok": True, "result": "dry-run: would %s" % op}
     st.setdefault("ledger", [])
-    a = cmd.get("args") or {}
     if op == "status":
         res = dict(load("status.json", {}) or {}, setup=setup_mode(now, log))
+        if cfg.get("name"):
+            res["name"] = cfg["name"]
         bs = boot_status()
         if bs is not None:
             res["boot"] = bs

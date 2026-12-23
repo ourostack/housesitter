@@ -33,7 +33,7 @@ Every step is check-then-act: I look, decide whether the step is already done, a
 
 **This skill ends with the Mac's password set to `mac`.** Work changes it during enrollment. Personal uses the same guarded inputs in macOS System Settings, before starting the kit. A legacy unprofiled setup without enrollment still leaves the change to the owner.
 
-**Personal starts on its own KVM.** Before Setup Assistant, compare `sitter_status.result.name` with `mac` and check `sitter_status.result.secrets.mac` is `true`. Require both the matching adopted target and an openable `mac` secret, plus the operator's confirmation that HDMI and USB go to that Mac. Do not borrow the reference Mac's KVM or `mac` secret. If any check fails, stop and have the controller operator check the cabling and provision the target's secret with `housesitter secret <mac> mac-password --kvm`. Keep notes on that KVM only.
+**Personal starts on its own KVM.** Before Setup Assistant, compare `sitter_status.sitter.result.name` with `mac` and check `sitter_status.sitter.result.secrets.mac` is `true`. Require both the matching adopted target and an openable `mac` secret, plus the operator's confirmation that HDMI and USB go to that Mac. Do not borrow the reference Mac's KVM or `mac` secret. If any check fails, stop and have the controller operator check the cabling and provision the target's secret with `housesitter secret <mac> mac-password --kvm`. Keep notes on that KVM only.
 
 **Pass the same profile to the kit.** For personal, use the existing first-stage command with `--profile personal` (after `bash -s --` if piped to Bash). Use `--profile personal --only <step>` for kit reruns and `finish.sh --profile personal <agent> <bundle-url>` for hand-off. The URL and agent are supplied privately by the owner; never infer either from the reference Mac. The bundle must be dedicated to this Mac. The personal profile adds BlueBubbles/iMessage, not a work app list; do not copy any work-only entries from the example. Work retains its existing bootstrap and finishing brief; when an Ouro agent is selected, pass `finish.sh --profile work <agent> <bundle-url>` to connect Teams after that brief. Never include a password, token or URL containing credentials in these commands.
 
@@ -106,7 +106,7 @@ The owner reads a still screen as stuck. So from the first desktop until the han
 
 ## Where am I?
 
-On every wake I call `sitter_status`, `sitter_look` and `peer_inbox`, check `recent_actions` and `presence` so I recognise my own windows, and reread my notes. My step is the first one below whose "done when" isn't true and that isn't noted as left to the owner.
+On every wake I call `sitter_status` first, then `sitter_look` and `peer_inbox`, check `recent_actions` and `presence` so I recognise my own windows, and reread my notes. My step is the first one below whose "done when" isn't true and that isn't noted as left to the owner.
 
 For personal, check the adopted target in `sitter_status` **before** calling `sitter_look` or using any hands. If identity no longer matches, the owner reports a cable change, or the on-screen account doesn't match the setup target, stop; don't test a password on an unconfirmed Mac.
 
