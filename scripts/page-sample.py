@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""The fleet page with made-up Macs, one in each state a person can meet, on http://127.0.0.1:<port> (default 4173; 0 for
-any free one), which it prints: for Ouro check and for looking at it. Only here does it answer without Tailscale's
-sign-in, and anyone is the owner.
+"""The app with made-up Macs, one in each state a person can meet, a still screen and a Housesitter that says little, on
+http://127.0.0.1:<port> (default 4173; 0 for any free one), which it prints: for Ouro check and for looking at it. Only
+here does it answer without Tailscale's sign-in, and anyone is the owner.
 With --config '<json>', the sitter's config, its controls work a KVM (test/page-control.test.mjs: the fake one)."""
+import base64
+import hashlib
 import importlib.util
 import json
 import os
+import socketserver
+import struct
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,17 +22,8 @@ spec.loader.exec_module(page)
 page.HOME = tempfile.mkdtemp(prefix="page-sample-")
 page.Handler.person = page.Handler.owner = lambda self: True
 args = sys.argv[1:]
-real = page.Handler.do_POST
-
-
-def do_post(self):
-    if self.headers.get("Origin", "").startswith("http://"):  # its own page in a browser, with no Tailscale in front
-        self.headers.replace_header("Origin", "https://sample")
-        self.headers["X-Forwarded-Host"] = "sample"
-    real(self)
-
-
-page.Handler.do_POST = do_post
+real = page.Handler.from_app
+page.Handler.from_app = lambda self: self.headers.get("Origin", "").startswith("http://127.0.0.1:") or real(self)  # its own page in a browser, with no Tailscale in front
 config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args else {}
 
 now = int(time.time() * 1000)
@@ -44,6 +40,72 @@ page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal
 page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
 frozen = {"name": "Garage mini", "kind": "personal", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
 page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
+
+
+
+def listen(name, handler):
+    """Serves one made-up socket of the KVM, in a folder with a name short enough for a socket."""
+    path = os.path.join(tempfile.mkdtemp(prefix="p-", dir="/tmp"), name)
+    unix = socketserver.ThreadingUnixStreamServer(path, handler)
+    unix.daemon_threads = True
+    threading.Thread(target=unix.serve_forever, daemon=True).start()
+    return path
+
+
+class Video(socketserver.StreamRequestHandler):
+    """kvmd-media, with one frame: a key frame every second."""
+    def handle(self):
+        key = next(x.split(b": ")[1].strip() for x in iter(self.rfile.readline, b"\r\n") if x.lower().startswith(b"sec-websocket-key"))
+        self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n"
+                         % base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()))
+        self.send(0x81, b'{"event_type": "media", "event": {"video": {"h264": {}}}}')
+        with open(os.path.join(ROOT, "test", "screen.h264"), "rb") as f:
+            frame = b"\x01\x01" + f.read()
+        try:
+            while True:
+                self.send(0x82, frame)
+                time.sleep(1)
+        except OSError:
+            pass
+
+    def send(self, kind, data):
+        self.wfile.write(bytes([kind]) + (bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))) + data)
+
+
+SAID = []
+
+
+class Daemon(socketserver.StreamRequestHandler):
+    """The agent's daemon: it hears you out, thinks for a moment, and has one answer."""
+    def note(self, kind, turn, **data):
+        SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": kind, "occurredAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "data": data})
+        self.out(event=kind.replace("_", "."), turnId=turn)
+
+    def out(self, **row):
+        self.wfile.write(json.dumps(row).encode("utf-8") + b"\n")
+
+    def handle(self):
+        for raw in self.rfile:
+            q = json.loads(raw)
+            p = q["params"]
+            result = {}
+            if q["method"] == "session.load":
+                result = {"events": [e for e in SAID if e["sequence"] > p.get("afterSequence", 0)][:p["limit"]], "lastSequence": len(SAID)}
+            self.out(id=q["id"], ok=True, result=result)
+            if q["method"] == "turn.start":
+                self.note("user_message", p["turnId"], text=p["message"])
+                time.sleep(2)
+                self.note("assistant_delivery", p["turnId"], text="Studio froze at 9:16. It still has power, so I'm checking the network before I restart it.")
+                self.note("turn_completed", p["turnId"])
+
+
+page.VIDEO = listen("video", Video)
+page.AGENT_SOCKET = listen("agent", Daemon)
+page.AGENTS = tempfile.mkdtemp(prefix="page-agents-")
+os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro"))
+with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f:
+    json.dump({"enabled": True}, f)
+page.HANDS[:] = [config.get("kvmd_socket", ""), "admin", "Fake-admin-pw-1"]
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)

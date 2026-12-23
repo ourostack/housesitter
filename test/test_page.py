@@ -2,6 +2,7 @@
 from hermetic import tearDownModule, ROOT, TMP  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import http.client
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -166,7 +167,7 @@ class ServerCase(PageCase):
         c = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         c.request(method, path, body=body, headers=headers)
         r = c.getresponse()
-        out = r.status, r.read().decode("utf-8"), r
+        out = r.status, r.read().decode("utf-8", "replace"), r
         c.close()
         return out
 
@@ -179,20 +180,24 @@ class Served(ServerCase):
         for method, path in (("GET", "/"), ("GET", "/api/macs"), ("GET", "/page.js"), ("POST", "/api/check-in")):
             self.assertEqual(self.ask(method, path, headers={})[0], 403, path)
 
-    def test_the_first_page_already_has_the_macs(self):
-        page.check_in({"name": "</script><b>x"}, "x")
+    def test_every_file_the_app_asks_for_is_there_and_kept_for_when_the_kvm_is_down(self):
         code, html, r = self.ask("GET", "/")
         self.assertEqual(code, 200)
-        self.assertIn("Mac mini", html)
-        self.assertNotIn("</script><b>", html)
         self.assertIn("default-src 'none'", r.getheader("Content-Security-Policy"))
-
-    def test_every_file_the_page_asks_for_is_there_and_nothing_else_is(self):
-        html = self.ask("GET", "/")[1]
-        for path in [p.split('"')[0] for p in html.replace('src="', 'href="').split('href="')[1:]]:
+        asked = [p.split('"')[0] for p in html.replace('src="', 'href="').split('href="')[1:]]
+        with open(os.path.join(ROOT, "device", "page", "sw.js")) as f:
+            kept = json.loads("[%s]" % f.read().split("[", 1)[1].split("]")[0].replace("'", '"').strip().rstrip(","))
+        for path in asked + kept:
             self.assertEqual(self.ask("GET", path)[0], 200, path)
+        self.assertEqual(set(asked) - set(kept) - {"/app.webmanifest", "/icon-180.png", "/favicon.svg"}, set())
         for path in ("/config.json", "/../page.py", "/page/../../config.json", "/%2e%2e/page.py"):
             self.assertEqual(self.ask("GET", path)[0], 404, path)
+
+    def test_only_the_kvms_of_this_tailnet_may_read_from_another_address(self):
+        self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": None, "read": 0, "listed": NOW, "online": True}})
+        for origin, want in (("https://kvm-b.home.ts.net:8443", True), ("https://kvm-b.home.ts.net", False), ("https://evil.example", False)):
+            r = self.ask("GET", "/api/macs", headers=dict(ME, Origin=origin, **{"X-Forwarded-Host": "kvm-a.home.ts.net:8443"}))[2]
+            self.assertEqual(r.getheader("Access-Control-Allow-Origin"), origin if want else None)
 
     def test_a_mac_checks_in_and_a_web_page_cannot(self):
         body = json.dumps({"name": "Studio"})
@@ -225,7 +230,17 @@ class Control(ServerCase):
     def test_anyone_else_sees_no_controls_and_cannot_use_them(self):
         self.assertNotIn("action", json.loads(self.ask("GET", "/api/macs")[1])["macs"][0])
         mine = dict(ME, Origin="https://kvm", **{"X-Forwarded-Host": "kvm"})
-        self.assertEqual(self.ask("POST", "/api/do", "{}", mine)[0], 403)
+        for method, path in (("POST", "/api/do"), ("POST", "/api/talk"), ("GET", "/api/talk"), ("GET", "/api/screen"), ("GET", "/api/hands")):
+            self.assertEqual(self.ask(method, path, "{}", mine)[0], 403, path)
+
+    def test_a_kvm_with_no_agent_says_so(self):
+        page.AGENTS = os.path.join(page.HOME, "AgentBundles")
+        self.assertIsNone(page.housesitter())
+        for name, on in (("Off", False), ("Housesitter", True)):
+            os.makedirs(os.path.join(page.AGENTS, name + ".ouro"))
+            with open(os.path.join(page.AGENTS, name + ".ouro", "agent.json"), "w") as f:
+                json.dump({"enabled": on}, f)
+        self.assertEqual(page.housesitter(), "Housesitter")
 
     def test_each_state_offers_the_one_thing_it_needs(self):
         plug, key = {"can": {"plug": True}}, {"password": "verified"}
@@ -240,19 +255,18 @@ class FromPage(PageCase):
     def ask(self, cmd, answer="typed the password"):
         seen = []
         with patch.object(sitter, "unlock_steps", lambda *a, **k: seen.append(a[5]) or answer), patch.object(sitter, "SLEEP", lambda s: None), patch.object(sitter, "video_live", lambda k: True), \
-                patch.object(sitter, "power_action", lambda kind, *a, **k: seen.append((kind, k["attended"])) or "refused: the Mac is booting"), \
-                patch.object(sitter, "frame_jpeg", side_effect=RuntimeError("no picture")), patch.object(sitter, "snapshot_jpeg", side_effect=RuntimeError("no picture")):
+                patch.object(sitter, "power_action", lambda kind, *a, **k: seen.append((kind, k["attended"])) or "refused: the Mac is booting"):
             return sitter.from_page(cmd, {"name": "mini"}, None, object(), print, NOW, {}), seen
 
     def test_an_unlock_from_the_page_is_the_owners_own_request(self):
         rep, seen = self.ask({"op": "unlock"})
-        self.assertEqual((rep["ok"], rep["picture"], seen), (True, None, ["request"]))
+        self.assertEqual((rep["ok"], seen), (True, ["request"]))
 
     def test_a_restart_keeps_every_check_and_takes_no_override(self):
         rep, seen = self.ask({"op": "power_cycle"})
         self.assertEqual((rep["ok"], rep["result"], seen), (False, "refused: the Mac is booting", [("power_cycle", False)]))
         self.assertEqual(self.ask({"op": "power_cycle", "args": {"attended": True}})[1], [])
-
+        self.assertEqual(self.ask({"op": "type_secret", "args": {"name": "mac"}})[1], [])
 
     def test_what_the_sitter_says_reads_well_on_a_phone(self):
         for op, ok, result, want in (("unlock", True, "typed the password at the FileVault prompt; the desktop is back (typed)", "Unlocked."),
@@ -260,15 +274,6 @@ class FromPage(PageCase):
                                      ("power_cycle", False, "refused: the desktop's clock is still moving (or unreadable): it isn't frozen. If you have looked and want it anyway: housesitter power-cycle <mac> --attended", "Not restarted: it doesn't look frozen."),
                                      ("power_on", True, "plug: on", "Its power is on. It's starting."), ("click", False, "failed: no route", "It didn't work: failed: no route.")):
             self.assertEqual(page.in_words(op, {"ok": ok, "result": result}), want)
-
-    def test_escape_goes_to_any_screen_a_person_is_looking_at(self):
-        keys = []
-
-        class K:
-            def post(self, p, body=None, timeout=60):
-                keys.append(p)
-        self.assertTrue(sitter.handle({"op": "key", "args": {"combo": "Escape"}}, {}, K(), None, print, NOW, {}, via="page")["ok"])
-        self.assertEqual(len(keys), 1)
 
 
 class Shared(unittest.TestCase):
@@ -288,11 +293,15 @@ class Shared(unittest.TestCase):
 
 class KeptBySitter(PageCase):
     def test_the_sitter_starts_the_page_once_and_again_when_it_ends(self):
-        started, folder = [], os.path.join(ROOT, "device")
+        started, told, folder = [], [], os.path.join(ROOT, "device")
         sitter.HOME = page.HOME
 
         class Proc:
             code = None
+
+            def __init__(self):
+                self.stdin = io.BytesIO()
+                self.stdin.close = lambda: told.append(json.loads(self.stdin.getvalue()))
 
             def poll(self):
                 return self.code
@@ -300,12 +309,12 @@ class KeptBySitter(PageCase):
         def popen(argv, **kw):
             started.append(argv)
             return Proc()
-        p = sitter.keep_page(None, folder, popen)
-        self.assertIs(sitter.keep_page(p, folder, popen), p)
+        p = sitter.keep_page(None, None, folder, popen)
+        self.assertIs(sitter.keep_page(p, None, folder, popen), p)
         p.code = 1
-        self.assertIsNot(sitter.keep_page(p, folder, popen), p)
+        self.assertIsNot(sitter.keep_page(p, None, folder, popen), p)
         self.assertEqual([a[1] for a in started], [os.path.join(folder, "page.py")] * 2)
-        self.assertIsNone(sitter.keep_page(None, page.HOME, popen), "a KVM without the page keeps watching")
+        self.assertIsNone(sitter.keep_page(None, None, page.HOME, popen), "a KVM without the page keeps watching")
 
 
 if __name__ == "__main__":

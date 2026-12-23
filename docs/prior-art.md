@@ -19,4 +19,18 @@ We looked around before building (2026-11-08). Each entry: what it is, and wheth
 | Kubernetes Node Problem Detector | Detection apart from remediation, with budgets | **Borrow** | The watchdog's shape: observe, decide with pure rules, act within budgets, escalate once. |
 | [ntfy](https://ntfy.sh) | Push notifications by HTTP POST | **Adopt** | The default notify target. |
 
+## The app for your phone (2026-12-23)
+
+Read from their App Store pages, not tried:
+
+| App | What it does on an iPhone | What it leaves |
+| --- | --- | --- |
+| [GLKVM](https://apps.apple.com/app/id6754631417), GL.iNet's own | Free. The live screen, with touch and a keyboard | Tailscale isn't mentioned. A review says the on-screen keyboard covers the screen. One KVM at a time |
+| [Relay](https://apps.apple.com/app/id6827399508) | Live video from a Comet; free for one KVM, $19.99 once for more | No state of the Mac, no agent |
+| [TouchKVM](https://apps.apple.com/app/id6760796432) | PiKVM, JetKVM and GLKVM over WebRTC; free for one, $4.99 once for more | The same |
+
+None says whether a Mac is frozen or waiting for its password, finds a new KVM by itself, or talks to the agent on it. They are good spares for a live screen.
+
+**What we chose: the page every KVM already serves, installed on the Home Screen.** It already had the list, the sign-in and the discovery. The KVM's encoder already sends H.264 over a WebSocket, and Safari decodes it, so the live screen needed no video code on the KVM. There is no App Store, no signing and no second release: a KVM's update is the app's. A native app from Ouro UI's Apple kit would look the same and need all of that, so it waits for something only it can do, such as a notification that opens the right Mac.
+
 Landing-page patterns we borrowed: a one-line outcome first (Tailscale), a quickstart that fits on one screen (uv, Bun), a demo you can run without signing up, an honest status table, one diagram per idea.

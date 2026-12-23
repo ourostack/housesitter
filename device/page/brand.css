@@ -1,4 +1,8 @@
-/* The page's look: Ouro's tokens and nothing else. The column, margins, type and spacing come from /ouro/. */
+/* The app's look: Ouro's tokens and nothing else. The column, margins, type, buttons and the conversation come from /ouro/. */
+#list {
+  padding-top: max(2rem, env(safe-area-inset-top));
+}
+
 .good {
   color: var(--success);
 }
@@ -15,37 +19,92 @@
   color: var(--muted-foreground);
 }
 
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+/* The live screen: the picture, the pad that is its trackpad, and the keys, where a thumb reaches. */
+#screen {
+  gap: 0.75rem;
 }
 
-.ouro-button.plain {
-  background-color: var(--secondary);
-  color: var(--secondary-foreground);
+#screen p {
+  margin: 0;
+  font-size: 1rem;
 }
 
-.field {
-  display: block;
+#screen p:empty {
+  display: none;
+}
+
+#stage {
+  flex-shrink: 0;
+  margin-inline: calc(-1 * var(--ouro-page-inset));
+  overflow: hidden;
+  background-color: var(--muted);
+  text-align: center;
+}
+
+#picture {
+  display: inline-block;
+  max-width: 100%;
+  max-height: 60vh;
+  vertical-align: top;
+  aspect-ratio: 16 / 9;
+  touch-action: manipulation;
+}
+
+#pad {
+  display: grid;
+  flex: 1;
   box-sizing: border-box;
-  margin-top: 0.5rem;
-  width: 100%;
-  min-height: 2.75rem;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-ouro-lg);
-  background-color: var(--background);
-  color: var(--foreground);
-  font: inherit;
+  place-content: center;
+  min-height: 3.5rem;
+  padding: 0.25rem 1rem;
+  border-radius: var(--radius-ouro-xl);
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  text-align: center;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-.row .ouro-button {
-  padding-inline: 1rem;
+#keys {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  margin-inline: calc(-1 * var(--ouro-page-inset));
+  padding: 2px var(--ouro-page-inset);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.busy {
-  opacity: 0.5;
+#keys button {
+  flex-shrink: 0;
+  min-width: 2.75rem;
+  height: 2.75rem;
+  font-size: 1rem;
+}
+
+/* It has to be on the page, and in view, for a phone to open its keyboard. */
+#typed {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+}
+
+/* On its side, a phone has room for the picture and little else. */
+@media (orientation: landscape) and (max-height: 30rem) {
+  #screen #pad {
+    display: none;
+  }
+
+  #picture {
+    max-height: calc(var(--ouro-seen-height, 100dvh) - 9rem);
+  }
 }
 
 /* With room, what you can do with a Mac sits beside how it is doing. */
@@ -60,7 +119,7 @@
     grid-column: 1;
   }
 
-  #macs section > .row {
+  #macs section > .ouro-button-row {
     grid-area: 1 / 2 / span 2;
     align-self: center;
   }

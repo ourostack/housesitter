@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.22"
+VERSION = "0.3.23"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3920,8 +3920,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
             return {"ok": False, "code": "input-invalid", "result": "args.text: 1-2000 characters"}
     if op in ("click", "key", "type"):
         escape = op == "key" and "Escape" in names
-        # On the fleet page a person looks at the picture and taps it, so any screen goes, like a mouse on the desk.
-        why = hands_refusal(cfg, kvmd, st, via, escape=escape) if via != "page" else None
+        why = hands_refusal(cfg, kvmd, st, via, escape=escape)
         if why:
             if escape:
                 why += ". And never Escape there: at a login window it switches to the list of users, where no password field has focus (2026-11-08)"
@@ -3993,30 +3992,16 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     return {"ok": ok, "code": None if ok else "action-failed", "result": res}
 
 
-PAGE_OPS = ("click", "type", "key", "unlock", "power_cycle", "power_on")
+PAGE_OPS = ("unlock", "power_cycle", "power_on")
 
 
 def from_page(cmd, cfg, kvmd, power, log, now, st):
-    """What a person did on the fleet page (page.py has checked who, and on what), then the picture as it is after that.
-    No op is a plain look. The sitter's own checks and budgets hold here as everywhere; no override is taken."""
+    """What a person started from the app (page.py has checked who). The sitter's own checks and budgets hold here as
+    everywhere; no override is taken."""
     op, args = cmd.get("op"), cmd.get("args") or {}
-    if op is None:
-        rep = {"ok": True, "result": None}
-    elif op not in PAGE_OPS or any(str(k).startswith("attended") for k in args):
-        return {"ok": False, "code": "action-unavailable", "result": "not something the page can ask for"}
-    else:
-        rep = handle({"op": op, "args": args}, cfg, kvmd, power, log, now, st, via="page")
-        SLEEP(0.4)  # let the Mac draw what it did
-    jpg = None
-    # A still screen may have no frame to give until the pointer moves. Someone may have a menu open, so that comes last.
-    for take in (lambda: frame_jpeg(kvmd, width=1280, nudge=False), lambda: snapshot_jpeg(kvmd, frame=lambda k: frame_jpeg(k, width=1280))) if video_live(kvmd) else ():
-        try:
-            jpg = take()
-            break
-        except Exception:  # noqa: BLE001  (no picture is an answer too: the Mac may be off)
-            pass
-    w, h = jpeg_size(jpg) if jpg else (None, None)
-    return dict(rep, picture=base64.b64encode(jpg).decode("ascii") if jpg else None, w=w, h=h)
+    if op not in PAGE_OPS or any(str(k).startswith("attended") for k in args):
+        return {"ok": False, "code": "action-unavailable", "result": "not something the app can ask for"}
+    return handle({"op": op, "args": args}, cfg, kvmd, power, log, now, st, via="page")
 
 
 def poll_inbox(cfg, gh, kvmd, power, log, now=None):
@@ -4484,14 +4469,18 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     return status
 
 
-def keep_page(proc, folder=os.path.dirname(os.path.abspath(__file__)), popen=subprocess.Popen):
-    """Keep the fleet page (page.py) running beside the sitter, a process of its own so that a fault in it stays there.
+def keep_page(proc, kvmd=None, folder=os.path.dirname(os.path.abspath(__file__)), popen=subprocess.Popen):
+    """Keep the app's server (page.py) running beside the sitter, a process of its own so that a fault in it stays there.
+    Its stdin is how to reach kvmd, for the owner's own mouse and keyboard: never in the process list or on disk.
     page.log holds what its last start said; until this KVM is on the tailnet, it ends and is tried again next look."""
     path = os.path.join(folder, "page.py")
     if (proc and proc.poll() is None) or not os.path.exists(path):
         return proc
     with open(os.path.join(HOME, "page.log"), "w") as out:
-        return popen([sys.executable, path], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        proc = popen([sys.executable, path], stdin=subprocess.PIPE, stdout=out, stderr=out)
+    with proc.stdin as f:
+        f.write(json.dumps([kvmd.sock, kvmd.user, kvmd.passwd] if kvmd else None).encode("utf-8"))
+    return proc
 
 
 def heartbeat(cfg, status, opener=urllib.request.urlopen):
@@ -4786,12 +4775,12 @@ def main(argv):
             print(json.dumps({"sent": False, "error": str(e)[:200]}))
             return 1
     if argv == ["page"] or (argv[:1] == ["do"] and len(argv) >= 2):
-        # The same handler as the inbox, for a client that reaches this KVM over SSH (LAN or tailnet), and for the fleet
-        # page, which sends its command on stdin: what a person types never shows in the process list.
+        # The same handler as the inbox, for a client that reaches this KVM over SSH (LAN or tailnet), and for the app,
+        # which sends its command on stdin.
         st = load("state.json", {"mem": None, "ledger": []})
         now = int(time.time() * 1000)
         cmd = json.load(sys.stdin) if argv == ["page"] else {"op": argv[1], "args": json.loads(argv[2]) if len(argv) > 2 else {}}
-        if argv == ["page"] and cmd.get("op"):
+        if argv == ["page"]:
             try:
                 with open("/proc/self/oom_score_adj", "w") as f:
                     f.write("0")  # the page's own processes go first when memory runs out, but never halfway through an action
@@ -4838,7 +4827,7 @@ def main(argv):
             except Exception as e:  # noqa: BLE001
                 log("tick failed: %s" % e)
             try:
-                page = keep_page(page)
+                page = keep_page(page, kvmd)
             except OSError as e:
                 log("page failed to start: %s" % str(e)[:160])
         if gh and o.get("inbox"):

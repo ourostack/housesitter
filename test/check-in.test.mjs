@@ -3,7 +3,7 @@ import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkIn, heardFrom, kvmsOf, maySleep, record } from '../src/check-in.mjs';
-import { installPage } from '../src/adopt.mjs';
+import { installPage, realDeps } from '../src/adopt.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
   const Peer = {
@@ -54,7 +54,8 @@ test('installing the page puts its server and every file it serves on the KVM', 
   const put = [];
   const r = await installPage({ ssh: async (cmd, input) => { put.push(cmd.match(/cat > \S+housesitter\/(\S+)\.new/)[1]); assert.ok(input); return { status: 0 }; }, readDevice: () => 'x' });
   assert.ok(r.ok);
-  assert.deepEqual(put.filter((f) => !f.includes('ouro/')), ['page.py', 'page/brand.css', 'page/favicon.svg', 'page/index.html', 'page/page.js']);
+  assert.deepEqual(put.filter((f) => !f.includes('ouro/')), ['page.py', 'page/app.webmanifest', 'page/brand.css', 'page/favicon.svg', 'page/icon-180.png', 'page/icon-512.png', 'page/index.html', 'page/live.js', 'page/page.js', 'page/sw.js']);
   assert.equal(put.filter((f) => f.includes('ouro/')).length, 4);
   assert.equal((await installPage({ ssh: async () => ({ status: 1, stderr: 'No space left' }), readDevice: () => 'x' })).ok, false);
+  assert.equal(realDeps('mini', {}).readDevice('page/icon-180.png')[0], 0x89, 'a picture goes over as it is, never as text');
 });
