@@ -44,7 +44,7 @@ macOS sees the KVM as one more display (the Comet shows up as "GLKVM", at 2560x1
 | V1.5.1: no `ffmpeg` or `ustreamer-dump`, so the sitter gets no picture | `adopt` copies them from another KVM this Mac administers, or says to update the firmware. |
 | kvmd can say "online" with a placeholder resolution and no frames | A picture counts only with frames coming in. |
 
-The first four rows are [kvm-pilot](https://github.com/DustinTrap/kvm-pilot)'s findings from real units; the rest are ours, from a Comet on firmware V1.7.1 (kvmd 4.82) next to a Mac mini on 2026-11-08. The V1.5.1 rows were found on a new Comet PoE on 2026-12-23 and fixed there by hand; `adopt` doing it is tested on a pretend KVM only.
+The first four rows are [kvm-pilot](https://github.com/DustinTrap/kvm-pilot)'s findings from real units; the rest are ours, from a Comet on firmware V1.7.1 (kvmd 4.82) next to a Mac mini on 2026-11-08. The V1.5.1 rows were found on a new Comet PoE on 2026-12-23 and first fixed there by hand. The same day each fix was undone on that KVM, one at a time, and `adopt` (0.6.157) put each one back: its SSH key, Tailscale (rejoining as the device it already was) and the picture programs, copied from a second Comet with matching checksums. Joining the tailnet as a new device, and running with no Mac plugged in, are still tested on a pretend KVM only.
 
 ### The boot watch: knowing the FileVault screen without OCR
 
