@@ -55,6 +55,23 @@ test('a second adoption refuses a shared endpoint, certificate or password refer
   assert.equal(f.s.secretsOnKvm.mac, 'correct horse');
 });
 
+test("a KVM whose firmware can't decode the picture borrows the programs from another KVM, or says to update it", async () => {
+  const go = async (macs) => {
+    const f = fakeDeps({ apiClosed: false });
+    f.s.noDecoder = true;
+    const results = await adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, user_names: ['Ada'] }, refs: defaultRefs('studio'), address: '192.168.1.50', macs, say: () => {}, deps: f.deps, notify: 'https://example.invalid/push' });
+    return { f, r: results.find((x) => x.id === 'decoder') };
+  };
+  const kvm = (n) => ({ kvm: { endpoints: [{ url: `https://${n}.example.invalid` }] } });
+  const lent = await go({ gone: kvm('gone'), mini: kvm('mini') });
+  assert.equal(lent.r.ok, true, lent.r.detail);
+  assert.match(lent.r.detail, /from mini's KVM/);
+  assert.deepEqual(lent.f.s.asked, ['gone', 'mini']);
+  const alone = await go({ gone: kvm('gone') });
+  assert.equal(alone.r.ok, false);
+  assert.match(alone.r.detail, /Update the KVM's firmware/);
+});
+
 test('a KVM with an NPU gets the clock reader; one without gets nothing extra', async () => {
   const comet = await run({ apiClosed: false });
   assert.equal(comet.f.s.files['npu/clock.rknn'], 'model npu/clock.rknn');

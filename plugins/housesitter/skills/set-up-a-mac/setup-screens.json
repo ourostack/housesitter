@@ -1,0 +1,48 @@
+{
+  "about": [
+    "A new Mac's setup screens and what to choose on each: the one list that `housesitter set-up` and the set-up-a-mac skill both follow.",
+    "The first entry whose heading is on the screen is the one that counts, so a dialog comes before the screen it covers.",
+    "click: the words to click, or {full_name}, {short_name} or {region}. type and secret first click `into`, a field with no words of its own once it is filled, found at `at`: how far right of and below the heading's top left corner, as a share of the picture. press: a key. tick, untick: a box to leave ticked or empty; it is clicked only if it isn't so already. wait: seconds the next screen may take. stop: what to say when answering it three times didn't move it on.",
+    "recorded: the day the screen was seen and answered this way on a real Mac. Without it, the heading and the choice come from an earlier setup's notes."
+  ],
+  "screens": [
+    { "heading": "Your Mac isn't connected to", "do": [{ "click": "Try Again" }], "stop": "the Mac has no internet: plug in its Ethernet cable, then run this again", "recorded": "2026-12-23" },
+    { "heading": "Are you sure you want to skip", "do": [{ "click": "Skip" }], "recorded": "2026-12-23" },
+    { "heading": "I have read and agree to the", "do": [{ "click": "Agree" }], "wait": 120, "recorded": "2026-12-23" },
+    { "heading": "Mac Data Will Not Be", "do": [{ "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Language", "do": [{ "press": "AudioVolumeDown", "times": 16 }, { "click": "English" }, { "click": "→" }], "recorded": "2026-12-23" },
+    { "heading": "Select Your Country or Region", "do": [{ "press": "AudioVolumeDown", "times": 16 }, { "click": "{region}" }, { "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Transfer Your Data to This Mac", "do": [{ "click": "Set up as new" }, { "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Written and Spoken Languages", "do": [{ "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Accessibility", "do": [{ "click": "Not Now", "at": [0.212, 0.263] }], "recorded": "2026-12-23" },
+    { "heading": "Select Your Wi-Fi Network", "do": [{ "click": "Other Network Options" }], "recorded": "2026-12-23" },
+    { "heading": "How Do You Connect?", "do": [{ "click": "Local network (Ethernet)" }, { "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Your Internet Connection", "do": [{ "click": "Continue" }], "wait": 60, "recorded": "2026-12-23" },
+    { "heading": "Data & Privacy", "do": [{ "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Create a Mac Account", "do": [
+      { "type": "full_name", "into": "Full Name", "at": [0.087, 0.136] },
+      { "type": "short_name", "into": "Account Name", "at": [0.087, 0.16] },
+      { "secret": "mac", "into": "Password", "at": [0.05, 0.207] },
+      { "secret": "mac", "into": "Verify Password", "at": [0.14, 0.207] },
+      { "click": "Continue" }], "wait": 120, "recorded": "2026-12-23" },
+    { "heading": "Sign In to Your Apple Account", "do": [{ "click": "Other Sign-In Options" }, { "click": "Sign in Later in Settings", "at": [-0.038, 0.297] }], "recorded": "2026-12-23" },
+    { "heading": "Terms and Conditions", "do": [{ "click": "Agree" }], "recorded": "2026-12-23" },
+    { "heading": "Age Range", "do": [{ "click": "18 or older" }], "recorded": "2026-12-23" },
+    { "heading": "Choose Your Look", "do": [{ "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Enable Location Services", "do": [{ "tick": "Enable Location Services on this Mac" }, { "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Select Your Time Zone", "do": [{ "click": "Continue" }] },
+    { "heading": "Analytics", "do": [{ "untick": "Share Mac Analytics with Apple" }, { "untick": "Share crash and usage data with app developers" }, { "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Screen Time", "do": [{ "click": "Set Up Later" }], "recorded": "2026-12-23" },
+    { "heading": "Siri", "do": [{ "untick": "Enable Ask Siri" }, { "click": "Continue" }] },
+    { "heading": "Image Playground BETA", "do": [{ "click": "Next" }], "recorded": "2026-12-23" },
+    { "heading": "Reframe or Expand Your Shot", "do": [{ "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Summarize Notifications", "do": [{ "click": "Set Up Later" }], "recorded": "2026-12-23" },
+    { "heading": "Your Mac is Ready for FileVault", "do": [{ "click": "Not Now" }], "recorded": "2026-12-23" },
+    { "heading": "FileVault Disk Encryption", "do": [{ "click": "Not Now" }] },
+    { "heading": "Touch ID", "do": [{ "click": "Set Up Touch ID Later" }] },
+    { "heading": "Update Mac Automatically", "do": [{ "click": "Only Download Automatically" }], "recorded": "2026-12-23" },
+    { "heading": "Liquid Glass", "do": [{ "click": "Continue" }], "recorded": "2026-12-23" },
+    { "heading": "Welcome to Mac", "do": [{ "click": "Continue" }] },
+    { "heading": "welcome", "do": [{ "click": "Get Started" }], "wait": 120, "recorded": "2026-12-23" }
+  ]
+}

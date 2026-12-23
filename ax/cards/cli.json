@@ -283,6 +283,15 @@
       ]
     },
     {
+      "id": "cli:set-up", "group": "mac-hands", "effect": "write",
+      "when": "From a controller Mac, when a new Mac on an adopted KVM shows its first setup screens, to take it to a desktop without choosing what to click.",
+      "errors": [
+        { "code": "needs-why", "means": "set-up acts where other people see it, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would do." },
+        { "code": "action-unavailable", "means": "The KVM isn't reachable over SSH, is set up for another Mac, or has no sealed password for the account.", "fix": "Run housesitter adopt <mac>, then set-up again." },
+        { "code": "action-failed", "means": "No picture came from the KVM, macOS could not read it, or setup mode did not turn on; the message says which.", "fix": "Check the KVM with housesitter doctor <mac>, then run set-up again: it goes on from what is on the screen." }
+      ]
+    },
+    {
       "id": "cli:secret", "group": "sitter-control", "effect": "write",
       "when": "To store a password or token for a Mac from stdin, or with --kvm to seal it on the KVM where the sitter can type it.",
       "errors": [

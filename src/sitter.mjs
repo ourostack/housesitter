@@ -30,7 +30,7 @@ export function sshRunner(name, address, { run = spawnSync, home = os.homedir(),
   if (!address) return async () => ({ status: 255, stdout: '', stderr: `no KVM address for ${name} in this Mac's config, so nothing here can reach it over SSH (housesitter adopt records one). Through the outbox: housesitter status ${name}, housesitter screenshot ${name}` });
   const args = check ? checkArgs(key || sshKeyPath(name, home), knownHostsPath(name, home)) : ['-i', key || sshKeyPath(name, home), '-o', `UserKnownHostsFile=${knownHostsPath(name, home)}`, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
   return async (cmd, input) => {
-    const r = run('/usr/bin/ssh', [...args, `root@${address}`, cmd], { encoding: 'utf8', input: input ?? '', timeout: 120000 });
+    const r = run('/usr/bin/ssh', [...args, `root@${address}`, cmd], { encoding: 'utf8', input: input ?? '', timeout: 120000, maxBuffer: 64 << 20 });
     return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
   };
 }
