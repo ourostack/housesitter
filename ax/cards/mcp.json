@@ -1,6 +1,7 @@
 {
   "errors": [
-    { "code": "unknown-door", "means": "The server serves no tool by that name; JSON-RPC error -32602 lists the tools it serves in data.tools.", "fix": "Call one of the names in data.tools, or read tools/list again." }
+    { "code": "unknown-door", "means": "The server serves no tool by that name; JSON-RPC error -32602 lists the tools it serves in data.tools.", "fix": "Call one of the names in data.tools, or read tools/list again." },
+    { "code": "input-invalid", "means": "An argument is missing, unrecognized or invalid; the error names it.", "fix": "Read the tool's input schema and correct the named argument." }
   ],
   "doors": [
     {
@@ -13,10 +14,11 @@
     },
     {
       "id": "mcp:sitter_look", "group": "mac-screen", "effect": "read",
-      "when": "Before driving or unlocking: tells which kind of screen is up right now, with a frame id, recent on-screen actions and host HID presence.",
+      "when": "Before driving or unlocking: a passive classification and separately captured picture, with a picture frame id, recent on-screen actions and host HID presence. The classification may be unknown.",
       "errors": [
         { "code": "action-failed", "means": "The sitter's look or its picture failed: no answer in time, kvmd gave no frame, or the reply wasn't JSON.", "fix": "Call kvm_health to see whether the sitter is alive, then look again; sitter_screenshot alone may still work." },
-        { "code": "input-invalid", "means": "width isn't a number of pixels.", "fix": "Pass width as a number, such as 1280, or leave it out." }
+        { "code": "action-unavailable", "means": "The sitter cannot guarantee a passive picture, or the KVM is paired with another Mac.", "fix": "Check the KVM pairing or update its sitter before looking." },
+        { "code": "input-invalid", "means": "width isn't an integer from 320 to 1920 pixels, or an unknown argument was given.", "fix": "Pass a width such as 1280 or leave it out, and remove unknown arguments." }
       ]
     },
     {
@@ -24,7 +26,8 @@
       "when": "When only pixels matter: coordinates to click, a frame id to prove a focused password field, or a sharper image.",
       "errors": [
         { "code": "action-failed", "means": "The sitter took no picture: kvmd didn't give a frame in time, or the sitter's answer had no image.", "fix": "Check that kvmd shows video (sitter_status shows the last screen read), then take the screenshot again." },
-        { "code": "input-invalid", "means": "width isn't a number of pixels.", "fix": "Pass width as a number between 320 and 1920, or leave it out for 1280." }
+        { "code": "action-unavailable", "means": "The sitter cannot guarantee a passive picture, or the KVM is paired with another Mac.", "fix": "Check the KVM pairing or update its sitter before looking." },
+        { "code": "input-invalid", "means": "width isn't an integer from 320 to 1920 pixels, or an unknown argument was given.", "fix": "Pass a width such as 1280 or leave it out, and remove unknown arguments." }
       ]
     },
     {

@@ -2,14 +2,16 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as R from '../src/reins.mjs';
 import { night } from '../src/demo.mjs';
 import { parseRef, secretStore, macConfig } from '../src/config.mjs';
 import { sitterClient, describeStatus } from '../src/sitter.mjs';
+import { startMock } from '../scripts/xray-mock.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
 const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
@@ -91,6 +93,41 @@ test('Reins: only what is possible now; inputs validated with a JSON path', asyn
   await assert.rejects(R.run('studio', 'left_click', { coordinate: [1] }, { scr: healthy }), (e) => e.code === 'input-invalid' && e.path === '$.coordinate');
   const sitter = { op: async (op) => ({ ok: true, result: `did ${op}`, via: 'ssh kvm' }) };
   assert.equal((await R.run('studio', 'unlock', {}, { scr: fv, sitter })).result, 'did unlock');
+});
+
+test('do screenshot is read-only; acting and unknown actions still require why', async () => {
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise((resolve, reject) => probe.close((e) => e ? reject(e) : resolve()));
+  const home = fs.mkdtempSync(path.join(scratch, 'fake-kvm-'));
+  const server = await startMock({ home, port });
+  const run = (args) => new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: path.join(home, '.config', 'housesitter', 'config.json') } });
+    let stdout = '', stderr = '';
+    p.stdout.on('data', (b) => { stdout += b; });
+    p.stderr.on('data', (b) => { stderr += b; });
+    p.on('error', reject);
+    p.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+  try {
+    const direct = await run(['screenshot', 'mock', '--out', path.join(home, 'direct.jpg'), '--json']);
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.equal(JSON.parse(direct.stdout).width, 1920);
+    const generic = await run(['do', 'mock', 'screenshot', '--json']);
+    assert.equal(generic.status, 0, generic.stderr || generic.stdout);
+    assert.equal(JSON.parse(generic.stdout).ok, true);
+    for (const action of ['left_click', 'unlock', 'not-an-action']) {
+      const refused = await run(['do', 'mock', action]);
+      assert.equal(refused.status, 2, refused.stderr);
+      assert.match(refused.stderr, /needs --why/);
+    }
+    const forged = await run(['do', 'mock', 'screenshot', '{"action":"left_click","coordinate":[1,1]}', '--json']);
+    assert.notEqual(forged.status, 0);
+    assert.equal(JSON.parse(forged.stdout).code, 'input-invalid');
+  } finally {
+    await new Promise((resolve, reject) => server.close((e) => e ? reject(e) : resolve()));
+  }
 });
 
 test('Reins: the schema check is hackamore\'s, so the two answer a bad input alike', async () => {

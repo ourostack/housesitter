@@ -127,11 +127,15 @@ def save_screen(b64, label):
 
 def screenshot(width=None, label="screenshot"):
     """The sitter's screenshot: (reply without the base64, image content or None)."""
-    rep = sitter("screenshot", {"width": int(width)} if width else {})
+    rep = sitter("observe_screen", {"width": width} if width is not None else {}, timeout=90)
+    if not rep.get("ok"):
+        if rep.get("code") == "action-unavailable" and "unknown op" in str(rep.get("result")):
+            rep["result"] = "this sitter cannot guarantee a passive picture; update it from its controller with housesitter adopt <mac> before looking"
+        return rep, None
     files = rep.pop("files", None) or {}
     b64 = next((v for k, v in files.items() if k.endswith(".screen.jpg.b64")), None)
     if not b64:
-        return rep, None
+        return {"ok": False, "code": "action-failed", "result": "the sitter returned no picture; check that kvmd has video, then try again"}, None
     path, size = save_screen(b64, label)
     rep["image"] = {"path": path, "bytes": size, "mimeType": "image/jpeg"}
     return rep, {"type": "image", "data": b64, "mimeType": "image/jpeg"}
@@ -156,13 +160,16 @@ def screen_from_record(rec):
 
 
 def configured_mac():
-    return env("HOUSESITTER_MAC", "aris-mac-mini")
+    return env("HOUSESITTER_MAC", None)
 
 
 def mini_heartbeat(now=None):
     """The watched Mac's fleet heartbeat (<mac>.json in the fleet gist): when it was written, how old, what it says."""
     now = clock() if now is None else now
-    gist, mac = env("HOUSESITTER_FLEET_GIST", "ded3f1d37c2a756becc3333b0e4276b4"), configured_mac()
+    gist, mac = env("HOUSESITTER_FLEET_GIST", None), configured_mac()
+    missing = [k for k, v in (("HOUSESITTER_FLEET_GIST", gist), ("HOUSESITTER_MAC", mac)) if not v]
+    if missing:
+        return {"error": "fleet heartbeat not configured: set %s" % " and ".join(missing), "stale": None}
     out = {"gist": gist, "file": "%s.json" % mac}
     cache_path = os.path.join(peer.state_dir(), HEARTBEAT_CACHE_FILE)
     cached = peer.read_json(cache_path, None)
@@ -547,14 +554,15 @@ def schema(props=None, required=None):
 
 
 NUM = {"type": "number"}
+WIDTH = {"type": "integer", "minimum": 320, "maximum": 1920}
 NOTE = {"type": "string", "maxLength": NOTE_MAX, "description": "Optional short non-secret label for the action journal naming the window, app or command this opens or drives."}
 TOOLS = [
     ("sitter_status", "The sitter's status (state, what the screen reads as, its budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, its age, whether it's stale over 15 min, what it says), host HID presence (idle, agent-only, person-active or unknown, comparing Mac HID idle time against this agent's recent KVM input), and recent_actions from the action journal. simulate \"stale-heartbeat\" is for drills: the same answer with the Mac's heartbeat marked stale and simulated: true; it changes nothing anywhere.",
      schema({"simulate": {"type": "string", "enum": ["stale-heartbeat"]}}), 60000, True),
-    ("sitter_look", "A fresh look at the Mac's screen through the KVM: what the sitter makes of it (desktop, lock screen, FileVault, black), the full picture as it is, host HID presence, and recent_actions from the action journal. The picture is attached as an image and saved as a JPEG; its path is in the answer.",
-     schema({"width": NUM}), 70000, True),
+    ("sitter_look", "A passive look at the Mac's screen through the KVM: a fresh classification and a separately captured picture, host HID presence, and recent_actions from the action journal. The classification can be unknown; the frame id identifies the picture. The picture is attached as an image and saved as a JPEG; its path is in the answer. An older sitter must be updated before it can provide a passive picture.",
+     schema({"width": WIDTH}), 100000, True),
     ("sitter_screenshot", "The Mac's screen through the KVM, the full picture as it is (default 1280 px wide). Attached as an image and saved as a JPEG; its path is in the answer. Click coordinates are in this picture's pixels with w and h set to its size.",
-     schema({"width": NUM}), 40000, True),
+     schema({"width": WIDTH}), 100000, True),
     ("sitter_unlock", "Ask the sitter to unlock the Mac: FileVault or the lock screen, typing its own sealed copy of the password at a field it can see. Its reply comes back as it is, refusals included.",
      schema({"note": NOTE}), 130000, False),
     ("sitter_want_desktop", "Ask the sitter for the desktop for some minutes (default 10): it unlocks now, and again if the Mac locks meanwhile.",
@@ -618,6 +626,19 @@ def call(name, a):
             raise ValueError("simulate: only \"stale-heartbeat\"")
         now = clock()
         sres = sitter("status")
+        status = sres.get("result") if sres.get("ok") else None
+        if isinstance(status, dict):
+            obs = status.get("obs")
+            if not isinstance(obs, dict):
+                status["obs"] = {"screen": "unknown"}
+                status["observation_note"] = "No screen observation in the last sitter status; use sitter_look for a fresh picture."
+            elif not obs.get("screen"):
+                obs["screen"] = "unknown"
+                status["observation_note"] = "The last sitter status did not identify the screen; use sitter_look for a fresh picture."
+            if status.get("state") == "degraded":
+                evidence = status.get("obs") or {}
+                signs = ", ".join("%s=%s" % (k, evidence.get(k)) for k in ("screen", "answers", "beat_min", "clock_ticking", "arp"))
+                status["state_note"] = "The last pass was degraded (signals may disagree or be settling): %s. Inspect obs, actions and incident; use sitter_look for a fresh picture." % signs
         mini = mini_heartbeat(now)
         out = {"at": peer.iso(now), "sitter": sres, "mini": mini}
         if a.get("simulate"):
@@ -633,8 +654,10 @@ def call(name, a):
         out["recent_actions"] = recent_actions(now, STATUS_RECENT_ACTIONS, entries)
         return out, []
     if name == "sitter_look":
-        look = sitter("look")
         shot, img = screenshot(a.get("width"), "look")
+        if not shot.get("ok"):
+            return shot, []
+        look = {"ok": True, "result": shot["result"]}
         now = clock()
         entries = read_journal_raw()
         probe, probe_error = probe_hid_idle()
@@ -696,10 +719,47 @@ def send(msg, out):
         out.flush()
 
 
+def check_args(label, spec, value):
+    kind = spec.get("type")
+    if kind == "object":
+        if not isinstance(value, dict):
+            raise ValueError("%s: expected an object" % label)
+        props = spec.get("properties", {})
+        missing = [k for k in spec.get("required", ()) if k not in value]
+        if missing:
+            raise ValueError("%s: missing required argument %s" % (label, ", ".join(missing)))
+        unknown = set(value) - set(props)
+        if unknown and spec.get("additionalProperties") is False:
+            hint = "; this server's KVM is on one Mac" if "mac" in unknown else ""
+            raise ValueError("%s: unknown argument%s: %s%s" % (label, "s" if len(unknown) != 1 else "", ", ".join(sorted(unknown)), hint))
+        for key in value.keys() & props.keys():
+            check_args(key, props[key], value[key])
+    elif kind in ("number", "integer"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not math.isfinite(value)) or (kind == "integer" and value != int(value)):
+            raise ValueError("%s: expected %s" % (label, "an integer" if kind == "integer" else "a number"))
+        if ("minimum" in spec and value < spec["minimum"]) or ("maximum" in spec and value > spec["maximum"]):
+            raise ValueError("%s: an integer from %s to %s" % (label, spec.get("minimum"), spec.get("maximum")))
+    elif kind == "string":
+        if not isinstance(value, str):
+            raise ValueError("%s: expected a string" % label)
+        if "maxLength" in spec and len(value) > spec["maxLength"]:
+            raise ValueError("%s: at most %d characters" % (label, spec["maxLength"]))
+        if "pattern" in spec and not re.search(spec["pattern"], value):
+            raise ValueError("%s: does not match %s" % (label, spec["pattern"]))
+    elif kind == "boolean" and not isinstance(value, bool):
+        raise ValueError("%s: expected true or false" % label)
+    if "enum" in spec and value not in spec["enum"]:
+        raise ValueError("%s: expected one of %s" % (label, ", ".join(map(str, spec["enum"]))))
+
+
 def tool_result(name, args):
     try:
-        obj, extra = call(name, args or {})
-        return {"content": [{"type": "text", "text": json.dumps(obj)}] + extra, "isError": False}
+        if args is None:
+            args = {}
+        check_args(name, next(t[2] for t in TOOLS if t[0] == name), args)
+        obj, extra = call(name, args)
+        failed_read = name in ("sitter_look", "sitter_screenshot") and isinstance(obj, dict) and obj.get("ok") is False
+        return {"content": [{"type": "text", "text": json.dumps(obj)}] + extra, "isError": failed_read}
     except Exception as e:  # noqa: BLE001
         # The Ouro AX code an agent acts on: a plain ValueError is a bad argument the agent can fix (the tools raise it
         # for their arguments; JSON and base64 errors are its subclasses and aren't the agent's); anything else (GitHub,

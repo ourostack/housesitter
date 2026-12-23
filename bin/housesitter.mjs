@@ -223,6 +223,7 @@ async function holdCmd() {
 
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
 async function fleetCheckIn(opt, json) {
+  if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
   const label = 'bot.ouro.housesitter.check-in';
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
@@ -544,6 +545,12 @@ async function main() {
   const words = call.command.name.split(' ');
   if (opt.mac && words[0] !== 'laptop-arrival') opt.mac = macName(opt.mac);
   [cmd, name, ...rest] = [...words, ...(call.command.args ?? []).flatMap((a) => (opt[a.name] == null ? [] : [opt[a.name]]))];
+  if (cmd === 'do' && !opt['dry-run']) {
+    const R = await reinsLayer();
+    if (R.actionEffect(rest[0]) !== 'private' && (typeof opt.why !== 'string' || !opt.why.trim())) {
+      throw new Refusal('input-invalid', 'do: this action needs --why explaining who asked and what they said.');
+    }
+  }
   if (cmd === 'version') { if (json) emit({ version: VERSION }); else console.log(VERSION); return 0; }
   const previewed = cmd === 'deploy' && name ? null : previewOf(argv);
   if (previewed) {

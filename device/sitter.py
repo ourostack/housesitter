@@ -2971,7 +2971,7 @@ def look(kvmd, src=None, run=subprocess.run, now=None):
         dec = decode_picture(src, run=run)
     else:
         mode = hdmi_mode(kvmd=kvmd)
-        raw = frame_raw(kvmd, run=run) if mode else None
+        raw = frame_raw(kvmd, run=run, nudge=False) if mode else None
         dec = LAST_FRAME if raw else None
     out = {"at": now, "from": os.path.basename(src) if src else "kvm", "mode": list(mode) if mode else None}
     if not dec:
@@ -3551,7 +3551,7 @@ def should_publish(st, status, now, beat_min=10):
             or bool(status.get("actions")) or now - last.get("at", 0) >= beat_min * 60000)
 
 
-OPS = ("status", "watch_check", "look", "screenshot", "revive", "unlock", "want_desktop", "power_cycle", "power_on", "click", "type", "key", "scroll", "type_secret", "notify")
+OPS = ("status", "watch_check", "look", "observe_screen", "screenshot", "revive", "unlock", "want_desktop", "power_cycle", "power_on", "click", "type", "key", "scroll", "type_secret", "notify")
 TYPE_SECRETS_PER_HOUR = 20
 PINGS_PER_HOUR = 12
 PING_MAX = 300
@@ -3871,25 +3871,28 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
         return type_secret(a, cfg, kvmd, st, now, via, log)
     if op == "notify":
         return ping(a, cfg, kvmd, st, now, via, log)
-    if op == "look":
-        res = once(cfg, kvmd, power, log, now=now, expired=expired)
-        try:
-            g, src = live_grid(kvmd, lambda: screen_grid(kvmd))
-            res = dict(res, frame=frame_id(g, now, src))
-        except Exception:  # noqa: BLE001  (a look never fails for want of a frame id)
-            res = dict(res, frame=None)
-        return {"ok": True, "result": res}
-    if op == "screenshot":
+    if op in ("look", "observe_screen", "screenshot"):
         w = max(320, min(int(a.get("width", 1280)), 1920))
+        observed = look(kvmd, now=now) if op != "screenshot" else None
         forget_frame()
         shot = {}
 
         def take():
-            shot["jpg"] = snapshot_jpeg(kvmd, frame=lambda k: frame_jpeg(k, width=w))
+            shot["jpg"] = snapshot_jpeg(kvmd, frame=lambda k: frame_jpeg(k, width=w, nudge=False))
             return grid_of(shot["jpg"])
         g, src = live_grid(kvmd, take)
         jpg = shrink_jpeg(shot.pop("jpg"), w)
-        return {"ok": True, "result": {"bytes": len(jpg), "file": "%s.screen.jpg.b64" % name, "real": real_size(kvmd), "frame": frame_id(g, now, src)},
+        result = {"bytes": len(jpg), "file": "%s.screen.jpg.b64" % name, "real": real_size(kvmd), "frame": frame_id(g, now, src)}
+        if observed is not None:
+            screen = observed.get("reads_as")
+            if screen not in ("desktop", "black"):
+                screen = "unknown"
+            setup = load("setup.json", None)
+            if not isinstance(setup, dict) or not isinstance(setup.get("until"), (int, float)) or now >= setup["until"]:
+                setup = None
+            result.update(obs={"screen": screen}, observation=observed, setup=setup,
+                          observation_note="The screen classification and picture are separate captures; the frame id identifies the picture.")
+        return {"ok": True, "result": result,
                 "_files": {"%s.screen.jpg.b64" % name: base64.b64encode(jpg).decode("ascii")}}
     if op == "revive":
         return revive(cfg, kvmd, st, now, "%s:%s" % (via, str(a.get("by") or "operator")[:64]), log=log, expired=expired)

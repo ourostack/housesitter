@@ -71,6 +71,28 @@ test('help and a command\'s own help go to the kit; a command word runs the disp
   assert.equal(isCommand(['--address', '10.0.0.5', 'adopt']), true);
 });
 
+test('command help describes the flags the command uses', () => {
+  const adopt = run(['help', 'adopt']);
+  const doctor = run(['help', 'doctor']);
+  const checkin = run(['help', 'fleet', 'check-in']);
+  const screenshot = run(['help', 'screenshot']);
+  assert.match(adopt.stdout, /--heartbeat <heartbeat>\s+the heartbeat gist to watch, as its URL/);
+  assert.match(doctor.stdout, /--local\s+not for typing: this Mac only/);
+  for (const flag of ['--as', '--agent', '--kind', '--install', '--uninstall', '--quiet']) assert.ok(checkin.stdout.includes(flag), flag);
+  assert.doesNotMatch(checkin.stdout, /a value the Mac commands read/);
+  assert.match(screenshot.stdout, /Definition\n\s+housesitter screenshot \[?<mac>/);
+  assert.ok(screenshot.stdout.indexOf('<mac>') < screenshot.stdout.indexOf('--out'));
+});
+
+test('check-in dry-run refuses before doing anything and does not suggest a real install', () => {
+  for (const args of [['fleet', 'check-in', '--dry-run'], ['fleet', 'check-in', '--install', '--dry-run']]) {
+    const r = run(args);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /--dry-run is not supported; nothing was sent, installed or removed/);
+    assert.doesNotMatch(r.stderr, /Fix:.*--install/);
+  }
+});
+
 
 test('a peer link names a Mac the config knows; a returning Mac is the one laptop-arrival.json names; an unknown one is refused with the known names', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-'));
@@ -173,4 +195,11 @@ test('every verb\'s arguments still parse into the words and flags its code read
     assert.equal(call.command.name, command, line);
     assert.deepEqual(call.input, { ...call.input, ...want }, line);
   }
+});
+
+test('a previously global value flag can precede its command', async () => {
+  const { parseCall } = await import('../src/cli-table.mjs');
+  const call = parseCall(['--address', 'fixture.invalid', 'adopt', 'fixture', '--heartbeat', 'https://example.invalid']);
+  assert.equal(call.input.address, 'fixture.invalid');
+  assert.equal(call.input.heartbeat, 'https://example.invalid');
 });

@@ -18,10 +18,10 @@ JPEG = b"\xff\xd8\xff\xe0fake-jpeg-frame\xff\xd9"
 
 
 class McpTest(PluginCase):
-    def rpc(self, *msgs):
+    def rpc(self, *msgs, env=None):
         """Send these JSON-RPC messages to a fresh server, close stdin, and return the replies by id."""
         lines = "".join(json.dumps(m) + "\n" for m in msgs)
-        r = subprocess.run([sys.executable, SERVER], input=lines.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=PLUGIN, env=os.environ, timeout=60)
+        r = subprocess.run([sys.executable, SERVER], input=lines.encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=PLUGIN, env=env or os.environ, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         out = [json.loads(ln) for ln in r.stdout.decode().splitlines() if ln.strip()]
         return {m.get("id"): m for m in out}
@@ -140,6 +140,7 @@ class McpTest(PluginCase):
 
     def test_screenshot_returns_the_full_image_and_saves_it(self):
         got, rep = self.call("sitter_screenshot", {"width": 800})
+        self.assertFalse(rep["isError"])
         self.assertEqual(self.sitter_calls()[0]["args"], {"width": 800})
         img = rep["content"][1]
         self.assertEqual((img["type"], img["mimeType"]), ("image", "image/jpeg"))
@@ -150,12 +151,129 @@ class McpTest(PluginCase):
         self.assertEqual(slurp(got["image"]["path"], "rb"), JPEG)
         self.assertTrue(got["image"]["path"].startswith(os.path.join(self.state, "screens")))
 
-    def test_look_is_a_fresh_look_then_a_frame(self):
+    def test_screenshot_failure_is_an_mcp_error_with_the_sitter_details(self):
+        os.environ["FAKE_SITTER_FAIL"] = "observe_screen"
+        try:
+            got, rep = self.call("sitter_screenshot")
+            self.assertTrue(rep["isError"])
+            self.assertEqual((got["ok"], got["code"], got["result"]), (False, "action-failed", "fixture camera did not answer"))
+            self.assertEqual(len(rep["content"]), 1)
+        finally:
+            del os.environ["FAKE_SITTER_FAIL"]
+        os.environ["FAKE_SITTER_NO_IMAGE"] = "1"
+        try:
+            got, rep = self.call("sitter_screenshot")
+            self.assertTrue(rep["isError"])
+            self.assertEqual(got["code"], "action-failed")
+            self.assertIn("no picture", got["result"])
+        finally:
+            del os.environ["FAKE_SITTER_NO_IMAGE"]
+
+    def test_look_is_a_fresh_passive_observation_and_frame(self):
         got, rep = self.call("sitter_look")
-        self.assertEqual([c["op"] for c in self.sitter_calls()], ["look", "screenshot"])
+        self.assertEqual([c["op"] for c in self.sitter_calls()], ["observe_screen"])
         self.assertEqual(got["label"], "look")
         self.assertEqual(got["look"]["result"]["obs"]["screen"], "desktop")
         self.assertEqual(base64.b64decode(rep["content"][1]["data"]), JPEG)
+
+    def test_last_pass_status_is_not_presented_as_the_fresh_look(self):
+        os.environ["FAKE_SITTER_STATUS"] = json.dumps({"state": "degraded", "obs": {"screen": "login"}, "at": 1})
+        try:
+            status, _ = self.call("sitter_status")
+            look, _ = self.call("sitter_look")
+            self.assertEqual(status["sitter"]["result"]["obs"]["screen"], "login")
+            self.assertEqual(look["look"]["result"]["obs"]["screen"], "desktop")
+            self.assertNotIn("state", look["look"]["result"])
+            self.assertEqual([c["op"] for c in self.sitter_calls()], ["status", "observe_screen"])
+        finally:
+            del os.environ["FAKE_SITTER_STATUS"]
+
+    def test_bad_arguments_are_refused_before_any_sitter_call(self):
+        for tool, args in [("sitter_look", {"mac": "other"}), ("sitter_look", {"width": "wide"}),
+                           ("sitter_look", {"width": True}), ("sitter_look", {"width": 800.5}),
+                           ("sitter_look", {"width": float("inf")}), ("sitter_screenshot", {"width": 0}),
+                           ("sitter_click", {"x": 1, "y": 2, "double": "false"}),
+                           ("sitter_click", {"x": 1, "y": 2, "button": "centre"}),
+                           ("sitter_click", {"x": 1}),
+                           ("sitter_type_secret", {"name": "a", "prompt": "b", "seen": "c", "region": {"left": 1}})]:
+            with self.subTest(tool=tool, args=args):
+                got, rep = self.call(tool, args)
+                self.assertTrue(rep["isError"])
+                self.assertEqual(got["code"], "input-invalid")
+                self.assertTrue(got["error"])
+        req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sitter_look", "arguments": ["mac"]}}
+        result = self.rpc(req)[1]["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(json.loads(result["content"][0]["text"])["code"], "input-invalid")
+        self.assertEqual(self.sitter_calls(), [])
+
+    def test_screenshot_width_boundaries(self):
+        for width in (320, 1920):
+            got, rep = self.call("sitter_screenshot", {"width": width})
+            self.assertFalse(rep["isError"], got)
+            self.assertEqual(self.sitter_calls()[-1]["args"]["width"], width)
+        for width in (319, 1921):
+            got, rep = self.call("sitter_screenshot", {"width": width})
+            self.assertTrue(rep["isError"])
+            self.assertEqual(got["code"], "input-invalid")
+        self.assertEqual(len(self.sitter_calls()), 2)
+
+    def test_old_sitter_refuses_without_falling_back_to_acting_look(self):
+        os.environ["FAKE_SITTER_OLD"] = "1"
+        try:
+            got, _ = self.call("sitter_look")
+            self.assertFalse(got["ok"])
+            self.assertIn("update", got["result"])
+            self.assertIn("housesitter adopt <mac>", got["result"])
+            self.assertEqual([c["op"] for c in self.sitter_calls()], ["observe_screen"])
+        finally:
+            del os.environ["FAKE_SITTER_OLD"]
+
+    def test_status_names_unknown_and_degraded_without_changing_last_pass(self):
+        for status in ({"setup": None}, {"state": "degraded", "obs": {"screen": "desktop"}}):
+            os.environ["FAKE_SITTER_STATUS"] = json.dumps(status)
+            got, _ = self.call("sitter_status")
+            result = got["sitter"]["result"]
+            if "state" in status:
+                self.assertEqual(result["state"], "degraded")
+                self.assertIn("screen=desktop", result["state_note"])
+            else:
+                self.assertEqual(result["obs"]["screen"], "unknown")
+                self.assertIn("No screen observation", result["observation_note"])
+        del os.environ["FAKE_SITTER_STATUS"]
+
+    def test_missing_fleet_settings_do_not_query_a_default_target(self):
+        installed = json.loads(slurp(os.path.join(PLUGIN, ".mcp.json")))["mcpServers"]["housesitter"]["env"]
+        self.assertEqual(installed["HOUSESITTER_MAC"], "${HOUSESITTER_MAC:-}")
+        self.assertEqual(installed["HOUSESITTER_FLEET_GIST"], "${HOUSESITTER_FLEET_GIST:-}")
+        fixture_mac = os.environ["HOUSESITTER_MAC"]
+        for via_install in (False, True):
+            for gist, mac in ((None, None), ("", ""), (None, fixture_mac), (FLEET, "")):
+                env = dict(os.environ)
+                for key, value in (("HOUSESITTER_MAC", mac), ("HOUSESITTER_FLEET_GIST", gist)):
+                    if value is None:
+                        env.pop(key, None)
+                    else:
+                        env[key] = value
+                    if via_install:
+                        variable, fallback = installed[key][2:-1].split(":-", 1)
+                        env[key] = env.get(variable) or fallback
+                req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sitter_status"}}
+                rep = self.rpc(req, env=env)[1]["result"]
+                got = json.loads(rep["content"][0]["text"])
+                self.assertIn("not configured", got["mini"]["error"])
+                self.assertEqual(self.gh.requests, [])
+        for via_install in (False, True):
+            env = dict(os.environ)
+            if via_install:
+                for key in ("HOUSESITTER_MAC", "HOUSESITTER_FLEET_GIST"):
+                    variable, fallback = installed[key][2:-1].split(":-", 1)
+                    env[key] = env.get(variable) or fallback
+            self.gh.requests.clear()
+            req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sitter_status"}}
+            got = json.loads(self.rpc(req, env=env)[1]["result"]["content"][0]["text"])
+            self.assertEqual(got["mini"]["file"], fixture_mac + ".json")
+            self.assertTrue(any(r["path"] == "/gists/" + FLEET for r in self.gh.requests))
 
     def test_status_has_the_sitter_and_the_mini_heartbeat_and_simulate_changes_nothing(self):
         got, _ = self.call("sitter_status")

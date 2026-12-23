@@ -44,8 +44,8 @@ python3 ~/.ouro-cli/plugins/housesitter/watch.py >> /userdata/ouro/housesitter/w
 | `HOUSESITTER_TOKEN_FILE` | `/userdata/ouro/secrets/github-token` | a GitHub token with gist scope; else `GH_TOKEN` or `GITHUB_TOKEN` |
 | `HOUSESITTER_PEER_IN` | `d10a53ca03a65b26aa2a4bbb96cec03d` | the gist Ouroboros writes and Housesitter reads |
 | `HOUSESITTER_PEER_OUT` | `94a9ee97baab459bb32a37d6dbb7c52d` | the gist Housesitter writes and Ouroboros reads |
-| `HOUSESITTER_FLEET_GIST` | `ded3f1d37c2a756becc3333b0e4276b4` | the fleet gist with the Mac's heartbeat |
-| `HOUSESITTER_MAC` | `aris-mac-mini` | the Mac's heartbeat file there, `<mac>.json` |
+| `HOUSESITTER_FLEET_GIST` | unset | the fleet gist with the Mac's heartbeat |
+| `HOUSESITTER_MAC` | unset | the Mac's heartbeat file there, `<mac>.json` |
 | `HOUSESITTER_IDLE_CMD` | *(unset)* | optional command returning macOS `HIDIdleTime` (`ioreg -c IOHIDSystem -d 4`) or JSON `{"idle_sec", "locked"}` for live host presence |
 | `HOUSESITTER_DISK` | `/userdata` | the disk `kvm_health` reports on |
 | `HOUSESITTER_WATCH_SEC` | `30` | the watcher's interval |

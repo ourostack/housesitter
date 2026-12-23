@@ -13,6 +13,13 @@ export { validate };
 
 const obj = (props = {}, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
 const point = { type: 'array', items: { type: 'integer', minimum: 0 }, minItems: 2, maxItems: 2 };
+const ACTION_EFFECTS = Object.freeze({
+  screenshot: 'private', left_click: 'others', right_click: 'others', double_click: 'others',
+  type: 'others', key: 'others', scroll: 'others', unlock: 'others', want_desktop: 'others',
+  power_cycle: 'others', power_on: 'others',
+});
+
+export const actionEffect = (name) => Object.hasOwn(ACTION_EFFECTS, name) ? ACTION_EFFECTS[name] : 'others';
 
 // How old the sitter's last look is, and whether that is late by the same rule `doctor` uses (2.5 looks). A record that
 // carries no usable time is unknown (fresh: null), never current. Actions that need the sitter or the KVM are offered
@@ -29,7 +36,7 @@ export function freshness(sitter, now = Date.now(), { via = null, beatMin = 10 }
 export function actionsFor({ kvm, sitter, now }) {
   const a = [];
   const current = freshness(sitter, now).fresh === true;
-  const add = (name, input, summary) => a.push({ name, input, summary });
+  const add = (name, input, summary) => a.push({ name, input, summary, effect: actionEffect(name) });
   if (kvm?.video?.online === true) add('screenshot', obj({ max_width: { type: 'integer', minimum: 320, maximum: 1920 } }), "the KVM's picture of the screen (JPEG); later coordinates are in its pixels");
   if (kvm?.hid?.keyboard_online === true) {
     for (const c of ['left_click', 'right_click', 'double_click']) add(c, obj({ coordinate: point }, ['coordinate']), `${c.replace('_', ' ')} at a point in the last screenshot`);
@@ -50,7 +57,7 @@ export function screen(name, { kvm, sitter, via, now = Date.now(), beatMin }) {
   const title = (n) => { const s = n.replace(/_/g, ' '); return s[0].toUpperCase() + s.slice(1); };
   const actions = actionsFor({ kvm, sitter, now }).map((a) => {
     const takesInput = Object.keys(a.input.properties || {}).length > 0;
-    return { name: a.name, title: title(a.name), ...(takesInput ? { input: a.input } : {}), from: name, summary: a.summary };
+    return { name: a.name, title: title(a.name), ...(takesInput ? { input: a.input } : {}), from: name, summary: a.summary, effect: a.effect };
   });
   return { focus: name, path: [name], state: { kvm, sitter: sitter ? { state: sitter.state, since: sitter.since, at: sitter.at, ...freshness(sitter, now, { via: via?.sitter, beatMin }), can: sitter.can, obs: sitter.obs } : null, via }, context: {}, actions };
 }
