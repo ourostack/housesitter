@@ -1,5 +1,5 @@
 """The fleet page (device/page.py): what it says about each Mac, who it answers, and what a Mac may tell it."""
-from hermetic import ROOT, TMP, tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
+from hermetic import tearDownModule, ROOT, TMP  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import http.client
 import importlib.util
 import json
