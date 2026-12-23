@@ -13,6 +13,7 @@ check-in`, every minute), one record for each tailnet device, kept in macs.json.
 anything: each Mac also says which KVMs it sees on the tailnet and what their pages say, kept in kvms.json."""
 import http.server
 import json
+import math
 import os
 import re
 import subprocess
@@ -103,16 +104,15 @@ def other_macs(now):
 
 def kvm_macs(now):
     """The other KVMs on the tailnet, each as the Mac on it. `page` is where that Mac's own controls are."""
-    out, heard = [], load("kvms.json", {"at": 0, "kvms": {}})
-    for kvm, k in heard["kvms"].items():
-        m, page = k.get("mac"), "https://%s:%d/" % (kvm, HTTPS_PORT)
-        if not m:
-            if k["online"]:  # its own web page, until a Mac is set up on it
-                out.append({"name": kvm.split(".")[0], "word": "New KVM", "tone": "warn", "note": "It has joined your tailnet. No Mac is set up on it yet.", "at": heard["at"], "page": "https://%s/" % kvm})
-        elif k["up"] and now - heard["at"] <= QUIET_MS:
-            out.append(dict(m, page=page))
-        else:
-            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if not k["up"] else "No Mac has passed on what its KVM sees.", since=None, watts=None, page=page))
+    out = []
+    for kvm, k in load("kvms.json", {}).items():
+        m = k["mac"]
+        if m and now - k["read"] <= QUIET_MS:
+            out.append(dict(m, page="https://%s:%d/" % (kvm, HTTPS_PORT)))
+        elif m:
+            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "No Mac has passed on what its KVM sees.", since=None, watts=None))
+        elif k["online"]:
+            out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This KVM is on your tailnet. If it's new, ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
     return out
 
 
@@ -120,12 +120,12 @@ def macs(now=None):
     """Every Mac this KVM knows of, the ones that need a person first."""
     now = now or int(time.time() * 1000)
     order = {"bad": 0, "warn": 1, "good": 2, "quiet": 3}
-    out = [own_mac(now)]
-    out += [m for m in kvm_macs(now) if m["name"] != out[0]["name"]]
-    seen = {m["name"]: m for m in out}
+    out = [own_mac(now)] + kvm_macs(now)
+    seen = list(out)
     for m in other_macs(now):
         problems = m.pop("problems")
-        kvm = seen.get(m["name"])
+        same = [k for k in seen if k["name"] == m["name"]]
+        kvm = same[0] if len(same) == 1 else None
         if not kvm:
             out.append(m)
         elif problems and kvm["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
@@ -139,20 +139,30 @@ def line(v, most):
     return isinstance(v, str) and 0 < len(v) <= most and v.isprintable()
 
 
+def not_json(word):
+    raise ValueError(word)  # NaN and Infinity: Python reads them, but the phone's JSON.parse stops at them
+
+
+def number(v):
+    return v is None or type(v) in (int, float) and math.isfinite(v)
+
+
 def hear(kvms, here, now):
-    """The KVMs a Mac sees on this tailnet, all of them each time, so one removed from the tailnet leaves the page. What
-    was last said of a Mac is kept while its KVM is silent. `here` is this KVM's own address, left out."""
+    """The KVMs one Mac sees on this tailnet, and what their pages said. Another Mac may see more, or reach one this Mac
+    can't, so a good reading stands until it is old, and a KVM leaves once no Mac has listed it for as long. What was last
+    said of its Mac is kept while a KVM is silent. `here` is this KVM's own address, left out."""
     tailnet = here.partition(".")[2]
-    before, out = load("kvms.json", {"kvms": {}})["kvms"], {}
+    known = {kvm: k for kvm, k in load("kvms.json", {}).items() if now - k["listed"] <= QUIET_MS}
     for k in kvms if isinstance(kvms, list) else []:
         kvm = k.get("kvm") if isinstance(k, dict) else None
         if not tailnet or not isinstance(kvm, str) or not re.fullmatch(r"[a-z0-9-]+\." + re.escape(tailnet), kvm) or kvm == here:
             continue
-        m = k.get("mac")
-        good = isinstance(m, dict) and line(m.get("name"), 64) and m.get("kind") in (None, "personal", "work") and m.get("tone") in ("good", "warn", "bad") and line(m.get("word"), 64) \
-            and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and all(type(m.get(f)) in (type(None), int, float) for f in ("watts", "since")) and type(m.get("at")) is int
-        out[kvm] = {"online": k.get("online") is True, "up": good, "mac": {f: m.get(f) for f in FACTS} if good else before.get(kvm, {}).get("mac")}
-    save("kvms.json", {"at": now, "kvms": out})
+        m, it = k.get("mac"), known.setdefault(kvm, {"read": 0, "mac": None})
+        it.update(listed=now, online=k.get("online") is True)
+        if isinstance(m, dict) and line(m.get("name"), 64) and m.get("kind") in (None, "personal", "work") and m.get("tone") in ("good", "warn", "bad") and line(m.get("word"), 64) \
+                and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and number(m.get("watts")) and number(m.get("since")) and type(m.get("at")) is int:
+            it.update(read=now, mac={f: m.get(f) for f in FACTS})
+    save("kvms.json", known)
 
 
 def save(name, value):
@@ -334,7 +344,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(403, {"error": "not from a web page"})
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(size)) if 0 <= size <= 65536 else None
+            body = json.loads(self.rfile.read(size), parse_constant=not_json) if 0 <= size <= 65536 else None
             if self.path == "/api/do" and isinstance(body, dict):
                 return self.answer(200, do(body))
             # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.

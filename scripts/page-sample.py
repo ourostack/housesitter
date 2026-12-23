@@ -16,6 +16,17 @@ spec.loader.exec_module(page)
 page.HOME = tempfile.mkdtemp(prefix="page-sample-")
 page.Handler.person = page.Handler.owner = lambda self: True
 args = sys.argv[1:]
+real = page.Handler.do_POST
+
+
+def do_post(self):
+    if self.headers.get("Origin", "").startswith("http://"):  # its own page in a browser, with no Tailscale in front
+        self.headers.replace_header("Origin", "https://sample")
+        self.headers["X-Forwarded-Host"] = "sample"
+    real(self)
+
+
+page.Handler.do_POST = do_post
 config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args else {}
 
 now = int(time.time() * 1000)

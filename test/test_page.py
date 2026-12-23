@@ -112,36 +112,45 @@ class OtherKvms(PageCase):
     HERE = "kvm-mini.example.ts.net"
     MAC = {"name": "Studio", "kind": "personal", "agent": None, "word": "Frozen", "tone": "bad", "note": "It has power.", "at": NOW, "watts": 12, "since": NOW}
 
-    def hear(self, *kvms, **more):
-        self.assertIsNone(page.check_in(dict({"name": "Air", "kvms": list(kvms)}, **more), "air", NOW, here=self.HERE))
-        return {m["name"]: m for m in page.macs(NOW)}
+    def hear(self, *kvms, now=NOW):
+        self.see("healthy", at=now)
+        self.assertIsNone(page.check_in({"name": "Air", "kvms": list(kvms)}, "air", now, here=self.HERE))
+        return {m["name"]: m for m in page.macs(now)}
 
     def test_a_kvm_that_joins_the_tailnet_is_on_the_page_then_its_mac_is(self):
         new = {"kvm": "kvm-studio.example.ts.net", "online": True, "mac": None}
         got = self.hear(new, {"kvm": self.HERE, "online": True, "mac": self.MAC})
         self.assertEqual(set(got), {"Mac mini", "Air", "kvm-studio"})
-        self.assertEqual((got["kvm-studio"]["word"], got["kvm-studio"]["page"]), ("New KVM", "https://kvm-studio.example.ts.net/"))
+        self.assertEqual((got["kvm-studio"]["word"], "page" in got["kvm-studio"]), ("No Mac yet", False))
         got = self.hear(dict(new, mac=dict(self.MAC, action=["unlock", "Unlock"])))
         self.assertEqual((got["Studio"]["word"], got["Studio"]["page"]), ("Frozen", "https://kvm-studio.example.ts.net:8443/"))
         self.assertNotIn("action", got["Studio"])
-        self.assertEqual(set(self.hear()), {"Mac mini", "Air"})  # off the tailnet, off the page
+        self.assertIn("Studio", self.hear())  # one Mac that can't see it doesn't take it off
+        self.assertEqual(set(self.hear(now=NOW + 6 * 60000)), {"Mac mini", "Air"})  # off the tailnet, off the page
 
     def test_a_kvm_that_goes_silent_keeps_its_mac_and_says_so(self):
         kvm = {"kvm": "kvm-studio.example.ts.net", "online": True, "mac": self.MAC}
         self.hear(kvm)
-        got = self.hear(dict(kvm, mac=None, online=False))["Studio"]
+        silent, later = dict(kvm, mac=None, online=False), NOW + 6 * 60000
+        self.assertEqual(self.hear(silent)["Studio"]["word"], "Frozen")  # another Mac read it a moment ago
+        self.hear(silent, now=NOW + 3 * 60000)
+        got = self.hear(silent, now=later)["Studio"]
+        self.assertNotIn("page", got)
         self.assertEqual((got["word"], got["note"], got["tone"]), ("No news", page.NO_KVM, "bad"))
-        page.check_in({"name": "Studio"}, "studio", NOW)
-        got = {m["name"]: m for m in page.macs(NOW)}["Studio"]
+        page.check_in({"name": "Studio"}, "studio", later)
+        got = {m["name"]: m for m in page.macs(later)}["Studio"]
         self.assertEqual((got["word"], got["note"], got["tone"]), ("Awake", page.NO_KVM, "warn"))
-        self.hear(kvm)
-        self.assertEqual({m["name"]: m for m in page.macs(NOW + 6 * 60000)}["Studio"]["word"], "No news")
+
+    def test_two_macs_with_one_name_are_both_there(self):
+        self.hear({"kvm": "kvm-b.example.ts.net", "online": True, "mac": dict(self.MAC, name="Mac mini")})
+        self.assertEqual([(m["name"], m["word"]) for m in page.macs(NOW)][:1] + [len(page.macs(NOW))], [("Mac mini", "Frozen"), 3])
 
     def test_only_addresses_on_this_tailnet_and_plain_facts_are_kept(self):
         got = self.hear({"kvm": "evil.example.com", "online": True}, {"kvm": "x/../y.example.ts.net", "online": True}, "junk", {"kvm": 3},
-                        {"kvm": "kvm-a.example.ts.net", "online": True, "mac": {"name": "<b>", "tone": "loud", "word": "x", "at": 1}})
-        self.assertEqual(set(got), {"Mac mini", "Air", "kvm-a"})
-        self.assertEqual(got["kvm-a"]["word"], "New KVM")
+                        {"kvm": "kvm-a.example.ts.net", "online": True, "mac": {"name": "<b>", "tone": "loud", "word": "x", "at": 1}},
+                        {"kvm": "kvm-c.example.ts.net", "online": True, "mac": dict(self.MAC, watts=float("inf"))})
+        self.assertEqual(set(got), {"Mac mini", "Air", "kvm-a", "kvm-c"})
+        self.assertEqual(got["kvm-a"]["word"], "No Mac yet")
 
 
 class ServerCase(PageCase):

@@ -48,7 +48,7 @@ function draw(macs) {
     }
     if (m.page) {
       const row = el('p', '', 'row');
-      row.append(Object.assign(el('a', 'Open its page', 'ouro-button plain'), { href: m.page }));
+      row.append(Object.assign(el('a', 'Go to its controls', 'ouro-button plain'), { href: m.page }));
       box.append(row);
     }
     return box;

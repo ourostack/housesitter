@@ -12,6 +12,17 @@
       "walked": ["walks/fleet-page-phone-light.png", "walks/fleet-page-phone-dark.png"]
     },
     {
+      "surface": "site",
+      "flow": "I plugged in a new KVM: is it there, and what now; and a stuck Mac on another KVM",
+      "seats": {
+        "a new person on a phone": "The new KVM was there but named no next step, and its button led to the KVM's own web page. It now says what to ask for, with no button.",
+        "a person with a stuck Mac on another KVM": "Open its page sounded like details, and the blue Restart one Mac down nearly got pressed instead. The button now says it goes to that Mac's controls.",
+        "a bad actor": "A check-in with NaN in it blanked the page for everyone; it is now refused. Any signed-in device can still add a button to its own address; docs/security.md says so."
+      },
+      "copy": [{ "where": "the button to a Mac on another KVM", "candidates": ["Open its page", "Control it", "Go to its controls"], "chosen": "Go to its controls" }],
+      "walked": ["walks/fleet-page-phone-light.png", "walks/fleet-page-phone-dark.png"]
+    },
+    {
       "surface": "cli",
       "flow": "put this Mac on the fleet page, and take it off again",
       "seats": {

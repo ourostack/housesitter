@@ -555,7 +555,7 @@ export function steps() {
         const hasKey = x.deps.secrets.has(t.authkey);
         if (!/^tag:[a-z0-9-]+$/.test(t.tag || '')) return { ok: false, detail: `tailscale.tag must look like tag:kvm (got ${t.tag})` };
         const hostname = String(t.hostname || `kvm-${x.name}`).toLowerCase().replace(/[^a-z0-9-]/g, '-');
-        if (x.dryRun) return !x.mac.tailscale && !hasKey ? noKey : { ok: true, detail: `would join as ${hostname} with ${t.tag}` };
+        if (x.dryRun) return !x.mac.tailscale && !hasKey ? noKey : { ok: true, detail: `would join as ${hostname} with ${t.tag}, unless it has already joined with that tag` };
         const status = async () => { try { return JSON.parse((await x.deps.ssh('tailscale status --json --peers=false')).stdout); } catch { return {}; } };
         let j = await status();
         // One that has joined with its tag stays as it is, under the name you know it by.
