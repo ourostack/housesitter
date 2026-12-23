@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.26"
+VERSION = "0.3.27"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3501,7 +3501,30 @@ def emails_today(ledger, now):
     return sum(1 for e in ledger or [] if e.get("kind") in ("notify", "ping") and now - e.get("at", 0) < 86400000 and "emailed" in str(e.get("result", "")))
 
 
-def notify(cfg, subject, body, opener=urllib.request.urlopen, now=None, ledger=None, image=None):
+def ring_app(opener=urllib.request.urlopen):
+    """Wake the iPhone app too (push/worker.mjs): "One of your Macs needs you", and no more than that. The page keeps the
+    phones' addresses in push.json. It is an extra, so nothing here may cost the message itself."""
+    for phone in load("push.json", []):
+        if str(phone).startswith(APP_PUSH):
+            try:
+                opener(urllib.request.Request(phone, data=b"", headers={"Topic": "mac"}, method="POST"), timeout=10).close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+APP_PUSH = "https://housesitter-push.mendelow-studio.workers.dev/"
+
+
+def notify(cfg, subject, body, needs=True, **how):
+    """Tell the owner, and wake the iPhone app when the Mac needs them (`needs`), not when it's only news. A message that
+    fails is tried again, so the app is woken only once it has gone."""
+    said = post_notice(cfg, subject, body, **how)
+    if needs and said.startswith("posted") and not (cfg.get("notify") or {}).get("test"):
+        ring_app(**({"opener": how["opener"]} if "opener" in how else {}))
+    return said
+
+
+def post_notice(cfg, subject, body, opener=urllib.request.urlopen, now=None, ledger=None, image=None):
     """Post one message to the owner's notify target. image: an optional small JPEG, attached (ntfy) or inlined as
     base64 (a webhook); with an image, ntfy takes the body as its Message header, so it must be one line."""
     n = cfg.get("notify") or {}
@@ -3720,7 +3743,7 @@ def watch_check(a, st, now, via):
         st["watcher"] = {"by": by, "at": now}
     save_state(st, keys=("watcher",))
     status = load("status.json", {})
-    return {"ok": True, "result": {"status": status, "emails_today": emails_today(st.get("ledger"), now), "now": now}}
+    return {"ok": True, "result": {"status": status, "emails_today": emails_today(st.get("ledger"), now), "phones": [p for p in load("push.json", []) if str(p).startswith(APP_PUSH)], "now": now}}
 
 
 def type_secret(a, cfg, kvmd, st, now, via, log=lambda m: None):
@@ -4285,13 +4308,13 @@ def perform_notify(cfg, act, mem, obs, opener=urllib.request.urlopen):
     if act.get("watch") == "quiet":
         return notify(cfg, "%s stopped checking in" % name, "%s: %s Check the Mac and its connection to the KVM: housesitter doctor %s" % (name, act["why"], name), opener=opener)
     if act.get("watch") == "back":
-        return notify(cfg, "%s is checking in again" % name, "%s: %s" % (name, act["why"]), opener=opener)
+        return notify(cfg, "%s is checking in again" % name, "%s: %s" % (name, act["why"]), needs=False, opener=opener)
     if act.get("recovered"):
-        return notify(cfg, "%s is back" % name, "%s is healthy again (seen by its housesitter)." % name, opener=opener)
+        return notify(cfg, "%s is back" % name, "%s is healthy again (seen by its housesitter)." % name, needs=False, opener=opener)
     signs = plain_signs(obs)
     setup = setup_mode()
     if setup:
-        return notify(cfg, "%s's KVM is setting up %s" % (name, setup["mac"]), "Setup mode is on until %s, so the sitter acts on nothing by itself.\nIt sees: %s.\nSigns: %s." % (time.strftime("%H:%M", time.localtime(setup["until"] / 1000)), act["why"].replace("<mac>", name), signs), opener=opener)
+        return notify(cfg, "%s's KVM is setting up %s" % (name, setup["mac"]), "Setup mode is on until %s, so the sitter acts on nothing by itself.\nIt sees: %s.\nSigns: %s." % (time.strftime("%H:%M", time.localtime(setup["until"] / 1000)), act["why"].replace("<mac>", name), signs), needs=False, opener=opener)
     stuck = {"filevault": "is waiting to be unlocked", "hung": "is frozen", "off": "is off", "down": "is not answering", "unknown": "is out of sight"}.get(mem["state"], "needs you (%s)" % mem["state"])
     return notify(cfg, "%s %s" % (name, stuck), "Seen by the housesitter on its KVM.\nStuck because: %s.\nSigns: %s." % (act["why"].replace("<mac>", name), signs), opener=opener)
 
@@ -4413,7 +4436,7 @@ def report_replies(cfg, st, agent, now, log):
         subject = "%s's KVM agent is replying again" % name
         body = "No reply has been waiting for 10 minutes. Check housesitter status %s." % name
     try:
-        result = notify(cfg, subject, body, now=now, ledger=st.get("ledger"))
+        result = notify(cfg, subject, body, needs=stalled, now=now, ledger=st.get("ledger"))
     except Exception as e:  # noqa: BLE001
         log("KVM agent notice failed: %s" % str(e)[:160])
         return
@@ -4853,7 +4876,7 @@ def main(argv):
         # Sent once by adopt, so the first message you get from the sitter is a calm one.
         name = cfg.get("name") or "your Mac"
         try:
-            print(json.dumps({"sent": notify(cfg, "%s has a housesitter" % name, "It watches %s from the KVM beside it, and messages you here only when it needs you, and again when %s is back." % (name, name))}))
+            print(json.dumps({"sent": notify(cfg, "%s has a housesitter" % name, "It watches %s from the KVM beside it, and messages you here only when it needs you, and again when %s is back." % (name, name), needs=False)}))
             return 0
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"sent": False, "error": str(e)[:200]}))
