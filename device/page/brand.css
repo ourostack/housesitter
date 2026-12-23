@@ -103,7 +103,7 @@ svg {
   place-content: center;
   width: 4.5rem;
   aspect-ratio: 16 / 9;
-  border-radius: 0.375rem;
+  border-radius: calc(var(--radius-ouro-sm) / 2);
   overflow: hidden;
   background-color: var(--muted);
   color: var(--muted-foreground);
