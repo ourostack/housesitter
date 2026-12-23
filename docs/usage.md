@@ -45,7 +45,8 @@ housesitter doctor <mac> [--private]     everything in one screen: what the KVM 
                                          (--private hides the picture, for a screenshot or a screen share)
                                          KVM ACCESS says whose root key and password get into the KVM right now, each one
                                          tried; housesitter status says it too
-housesitter look <mac>                   one read-only look at the screen   (--picture <file>: a saved one)
+housesitter look <mac>                   one read-only look at the screen   (--picture <file>: a saved one). A sitter older than 0.6.140
+                                         gives only its picture, and may nudge the pointer to take it
 housesitter screenshot <mac> [--out f.jpg] [--max-width 1280]
 housesitter screen-clear <mac> [--json]              before reading the screen: any sheet, dialog or notification
                                                      on it, and who clicked or typed on it in the last 5 minutes
@@ -101,13 +102,13 @@ housesitter restart-copilot --heartbeat [--dry-run]   one probe of the app with 
                                          a gap of 5+ minutes between its own runs is the Mac stopping, recorded with its cause
                                          turns: for each resumed session, did it take a turn, is it erroring, is it stuck busy; asks
                                          again once, and tells the agent by name only about what stays broken; --status shows it
-housesitter restart-copilot --os-updates [--now] [--window 2-5] [--dry-run]   one pass for a pending macOS update, which macOS installs itself (no admin rights here):
-                                         reads softwareupdate -l, the automatic-update settings and the enforced install deadline; shortly before macOS
-                                         acts (the deadline less 90 min, the quiet hours with nobody at the Mac once macOS has queued it for tonight or is past the deadline, or the install starting) it gets every
-                                         working session to a safe point, arms the Apple Account prompt fill (apple-account --expect-reboot) and holds
-                                         until the reboot, then launchd and the resume watcher bring everything back; if the Mac did not restart it
-                                         stands down. Automatic install off: tells the agent once which setting a person must turn on. --now runs the
-                                         safe point at once and waits 20 min for a person to restart the Mac
+housesitter restart-copilot --os-updates [--now] [--window 2-5] [--dry-run]   one pass for a pending macOS update and for what Company Portal says is wrong with this Mac (no admin rights here):
+                                         asks the Mac's agent at once, and again each day, to install the update and fix each failing item; it never waits
+                                         for the enforced deadline. --now, which the agent runs: gets every working session to a safe point, arms the Apple
+                                         Account prompt fill (apple-account --expect-reboot), tells the agent to restart the Mac and waits 20 min, then launchd
+                                         and the resume watcher bring everything back; if the Mac did not restart it stands down. If macOS is about to act by
+                                         itself (the deadline less 90 min, the quiet hours once it is queued for tonight or past the deadline, or the install
+                                         starting) the same safe point runs by itself
     [--listing <file>]                   with --os-updates: read a saved softwareupdate -l (rehearse with --dry-run)
 housesitter restart-copilot --install-recovery [--mac <mac>] [--dry-run]   write and load the launchd agents for the above (the heartbeat every 30 s, the OS-update check every 5 min, and the rest) and a
                                          caffeinate that keeps the Mac awake; --mac also installs that Mac's apple-account agent; --uninstall-recovery removes them
