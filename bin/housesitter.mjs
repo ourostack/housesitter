@@ -23,7 +23,7 @@ import { recordProof } from '../src/proof.mjs';
 import * as Watch from '../src/watch.mjs';
 import * as O from '../src/outbox.mjs';
 import os from 'node:os';
-import { describeStatus, knownHostsPath, kvmHost, sitterClient, sshKeyPath, sshRunner } from '../src/sitter.mjs';
+import { describeStatus, knownHostsPath, kvmHost, pinnedSsh, sitterClient, sshKeyPath, sshRunner } from '../src/sitter.mjs';
 import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
@@ -709,7 +709,8 @@ async function main() {
     }
     if (opt.kvm) {
       let receipt;
-      try { receipt = await Secrets.sealOnKvm({ name, which, target, store, ssh: fake ? fake.ssh : sitterSsh(macConfig(name)), onSitter: (a) => onSitter(fake ? { name } : macConfig(name), a) }); } catch (e) { throw e.code ? new Refusal(e.code, e.message) : e; }
+      const mac = fake ? { name } : macConfig(name);
+      try { receipt = await Secrets.sealOnKvm({ name, which, target, store, ssh: fake ? fake.ssh : pinnedSsh(mac), onSitter: (a) => onSitter(mac, a) }); } catch (e) { throw e.code ? new Refusal(e.code, e.message) : e; }
       say(`sealed on ${name}'s KVM as ${receipt.stored} (bound to its ${receipt.bound_to === 'hardware' ? 'hardware ids' : receipt.bound_to})${receipt.unchanged ? '; unchanged' : ''}${target.kvmName === 'mac' && !receipt.unchanged ? '; a new Mac password starts unverified: housesitter unlock ' + name + ' --trial --why "<who asked>"' : ''}`);
       if (json) emit({ name, secret: which, ref: target.ref, kvm: receipt.stored, fake: Boolean(fake) });
     }
