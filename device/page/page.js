@@ -65,6 +65,9 @@ function refresh() {
 
 async function round() {
   const asked = new Set();
+  // Draws once, when every KVM has answered, so no button moves under a thumb. A KVM that is slow or down holds up the rest for a moment only.
+  let late = false;
+  const wait = setTimeout(() => { late = true; draw(); }, 1500);
   for (;;) {
     const next = [...new Set(['', ...known.filter((m) => m.page).map(kvmOf)])].filter((k) => !asked.has(k));
     if (!next.length) break;
@@ -73,9 +76,11 @@ async function round() {
       if (!answers.has(kvm)) answers.set(kvm, null); // keeps this page's own first
       answers.set(kvm, await ask(kvm, '/api/macs').then((a) => a.macs, () => null));
       known = gather();
-      draw();
+      if (late) draw();
     }));
   }
+  clearTimeout(wait);
+  draw();
   if ([...answers.values()].some(Boolean)) localStorage.setItem('macs', JSON.stringify(known.map(({ page, name, kind, agent, word, tone, note, at, since }) => ({ page, name, kind, agent, word, tone, note, at, since }))));
   else say('summary', "Can't reach any KVM. Check that Tailscale is on; this is what they last said.");
 }
