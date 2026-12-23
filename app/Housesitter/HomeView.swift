@@ -5,6 +5,7 @@ import SwiftUI
 /// The house: every Mac a window, and Housesitter to ask.
 struct HomeView: View {
     @Environment(Fleet.self) private var fleet
+    @Environment(Alerts.self) private var alerts
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var path: [Mac.ID] = []
@@ -36,6 +37,23 @@ struct HomeView: View {
             Task { try? await fleet.add(kvm) }
         }
         .task(id: phase) { if phase == .active { await fleet.follow() } }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await alerts.start() // it may have been turned on or off in Settings meanwhile
+            await alerts.follow(fleet)
+        }
+        .onChange(of: alerts.tapped, initial: true) { follow() }
+        .onChange(of: fleet.sitter == nil) { follow() }
+    }
+
+    /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
+    private func follow() {
+        guard let tapped = alerts.tapped else { return }
+        if tapped == .mac { (asking, path) = (nil, []) } else {
+            guard let sitter = fleet.sitter else { return }
+            if asking == nil { asking = Asking(sitter: sitter) }
+        }
+        (controlling, alerts.tapped) = (nil, nil)
     }
 
     private var front: some View {

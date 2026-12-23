@@ -5,6 +5,8 @@ import SwiftUI
 /// The conversation with Housesitter.
 struct TalkView: View {
     @State private var talk: Talk
+    @Environment(Alerts.self) private var alerts
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -40,12 +42,19 @@ struct TalkView: View {
                 }
                 if talk.working, talk.asks.isEmpty { note("Housesitter is working on it…") }
                 if let trouble = talk.trouble { note(trouble) }
+                if alerts.allowed == false {
+                    note("Notifications are off, so you’ll see answers only here.")
+                    OuroButton("Open Settings", variant: .outline) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.frame(maxWidth: .infinity)
+                }
             }
             .padding(.horizontal)
             .background { House(scheme).wall.ignoresSafeArea() }
             .safeAreaInset(edge: .bottom) {
                 OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: talk.canSend ? nil : "Housesitter is still on your last message") { text in
-                    Task { await talk.send(text) }
+                    Task {
+                        await talk.send(text)
+                        await alerts.ask()
+                    }
                 }
                 .padding(.horizontal, 24).padding(.vertical, 8)
             }
@@ -53,8 +62,14 @@ struct TalkView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { dismiss() } } }
         }
-        .onAppear { if talk.draft.isEmpty { talk.draft = opening } }
-        .onDisappear { if talk.draft == opening { talk.draft = "" } }
+        .onAppear {
+            alerts.talking = true
+            if talk.draft.isEmpty { talk.draft = opening }
+        }
+        .onDisappear {
+            alerts.talking = false
+            if talk.draft == opening { talk.draft = "" }
+        }
         .task(id: phase) { if phase == .active { await talk.follow() } }
     }
 

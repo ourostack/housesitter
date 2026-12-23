@@ -3,6 +3,7 @@ import OuroHX
 import SwiftUI
 
 @main struct HousesitterApp: App {
+    @UIApplicationDelegateAdaptor(Doorbell.self) private var doorbell
     @State private var fleet: Fleet
     @State private var screens = Screens()
 
@@ -14,6 +15,6 @@ import SwiftUI
     }
 
     var body: some Scene {
-        WindowGroup { HomeView().environment(fleet).environment(screens).ouroTheme(House.theme) }
+        WindowGroup { HomeView().environment(fleet).environment(screens).environment(doorbell.alerts).ouroTheme(House.theme) }
     }
 }
