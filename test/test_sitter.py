@@ -2342,7 +2342,7 @@ class Safety(unittest.TestCase):
     def test_the_sitter_rechecks_puts_back_and_tells_you_once_when_it_cant(self):
         told, kept, logs = [], [], []
         cfg = {"name": "mini"}
-        step = lambda ing, now, apply, drift=lambda m: None: W.ingress_step(cfg, ing, now, logs.append, apply=apply, drift=drift, tell=lambda s, b: told.append(s) or "posted", keep=kept.append)  # noqa: E731
+        step = lambda ing, now, apply, drift=lambda m: None: W.ingress_step(cfg, ing, now, logs.append, apply=apply, drift=drift, tell=lambda s, b, **how: told.append(s) or "posted", keep=kept.append)  # noqa: E731
         ing = step({}, 0, lambda m: "home, read back")
         self.assertTrue(ing["ok"])
         self.assertEqual(kept[-1]["detail"], "home, read back")
@@ -3187,6 +3187,37 @@ class SetupMode(unittest.TestCase):
         W.perform_notify(cfg, {"kind": "notify", "why": "at the FileVault screen for 10+ min. Look: housesitter status <mac>"}, {"state": "hung"}, {"video": True}, opener=lambda req, timeout=10: (sent.append(req), Resp())[1])
         self.assertIn("mini's KVM is setting up laptop", sent[0].data.decode("utf-8"))
         self.assertIn("housesitter status mini", sent[0].data.decode("utf-8"), "commands name the sitter, not the setup label")
+
+
+class TheAppRingsToo(unittest.TestCase):
+    APP = W.APP_PUSH + "sealed"
+
+    def rung(self, act, cfg=None, status=200):
+        sent = []
+
+        def opener(req, timeout):
+            if req.full_url != self.APP and status != 200:
+                raise OSError("no route")
+            sent.append((req.full_url, req.data, req.get_header("Topic")))
+            return Answer()
+
+        class Answer(io.BytesIO):
+            pass
+        Answer.status = status
+        phones = [self.APP, "https://web.push.apple.com/abc"]
+        with patch.object(W, "load", lambda name, default: phones if name == "push.json" else default), patch.object(W, "setup_mode", lambda: None):
+            try:
+                W.perform_notify(dict({"name": "mini", "notify": {"kind": "webhook", "url": "https://example.invalid/hook"}}, **(cfg or {})), dict({"kind": "notify", "why": "frozen"}, **act), {"state": "hung"}, {}, opener=opener)
+            except OSError:
+                pass
+        return [s for s in sent if s[0] != "https://example.invalid/hook"]
+
+    def test_when_a_mac_needs_you_and_only_then(self):
+        self.assertEqual(self.rung({}), [(self.APP, b"", "mac")], "no words, and only to the app")
+        self.assertEqual(self.rung({"watch": "quiet"}), [(self.APP, b"", "mac")])
+        self.assertEqual(self.rung({"recovered": True}) + self.rung({"watch": "back"}), [], "good news waits")
+        self.assertEqual(self.rung({}, {"notify": {"kind": "webhook", "url": "https://example.invalid/hook", "test": True}}), [], "a test of the message")
+        self.assertEqual(self.rung({}, status=500), [], "it is tried again, and would ring each time")
 
 
 class FrameGridWithoutFilters(unittest.TestCase):

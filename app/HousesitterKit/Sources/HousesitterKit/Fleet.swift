@@ -52,7 +52,7 @@ import Observation
     }
 
     public func refresh() async {
-        let round = asking ?? Task { await round() }
+        let round = asking ?? Task { await self.round() }
         asking = round
         await round.value
         asking = nil
