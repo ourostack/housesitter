@@ -1,4 +1,5 @@
 """The fleet page (device/page.py): what it says about each Mac, who it answers, and what a Mac may tell it."""
+from hermetic import ROOT, TMP, tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import http.client
 import importlib.util
 import json
@@ -7,8 +8,6 @@ import sys
 import threading
 import time
 import unittest
-
-from hermetic import ROOT, TMP, tearDownModule  # noqa: F401
 
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
