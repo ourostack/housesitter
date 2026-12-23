@@ -169,7 +169,7 @@ class PassiveObservation(unittest.TestCase):
     def test_missing_frames_do_not_trigger_actions_or_persist_a_pass(self):
         kvmd, power = FakeKvmd(), FakePlug()
         original = W.frame_jpeg
-        run = lambda *a, **k: types.SimpleNamespace(stdout=b"\xff\xd8frame\xff\xd9")
+        run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=b"\xff\xd8frame\xff\xd9")
 
         def jpeg(k, width=None, nudge=True):
             return original(k, run=run, width=width, nudge=nudge)
@@ -440,6 +440,134 @@ class NoTextReader(unittest.TestCase):
                 self.assertEqual(W.ocr_text(kvmd), "Enter Password")
 
 
+class TailnetRecovery(unittest.TestCase):
+    START = ["/etc/init.d/S99tailscale", "start"]
+    UP = subprocess.CompletedProcess([], 0, "123\n", "")
+    DOWN = subprocess.CompletedProcess([], 1, "", "")
+    UNKNOWN = subprocess.CompletedProcess([], 1, "", "cannot read processes")
+
+    def setUp(self):
+        self.root = scratch()
+        self.config = os.path.join(self.root, "tailscale.json")
+        self.calls, self.logs = [], []
+        self.steps = []
+        self.now = 1_800_000_000_000
+        self.settings('{"enable":true}')
+
+    def settings(self, text):
+        with open(self.config, "w") as f:
+            f.write(text)
+
+    def service(self, cmd, **kwargs):
+        self.assertIn(cmd, (self.START, ["pidof", "tailscaled"]))
+        self.assertGreater(kwargs["timeout"], 0)
+        self.calls.append(cmd)
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    def tick(self, *steps, resident=True, dry=False, script=True, awaited=False, gh=None):
+        self.steps = list(steps)
+        self.calls.clear()
+        with patch.object(W, "HOME", self.root), patch.object(W, "TAILSCALE_CONFIG", self.config), \
+                patch.object(W.os, "access", return_value=script), patch.object(W.subprocess, "run", side_effect=self.service), \
+                patch.multiple(W, tailnet_self=lambda: None, boot_status=lambda: None, agent_status=lambda now: None,
+                               ustreamer_pids=lambda: [], streamer_forever_set=lambda: False), \
+                patch.object(W, "observe", return_value={"awaited": True} if awaited else {"answers": True}):
+            cfg = {"name": "studio", "dry_run": dry, "outbox": {"gist": "fake"} if gh else {}}
+            W.once(cfg, None, None, self.logs.append, now=self.now, resident=resident, gh=gh)
+            status = W.load("status.json", {})
+            if awaited:
+                self.assertEqual((status["state"], status["actions"]), ("awaited", []))
+            return status.get("tailscaled")
+
+    def test_resident_restores_an_enabled_absent_daemon_and_remembers_the_readback_without_an_outbox(self):
+        status = self.tick(self.DOWN, subprocess.CompletedProcess([], 0), self.UP, awaited=True)
+        self.assertEqual(self.calls, [["pidof", "tailscaled"], self.START, ["pidof", "tailscaled"]])
+        self.assertEqual(status["state"], "running")
+        self.assertEqual(status["last_start"], {"at": self.now, "result": "started"})
+        self.assertEqual(status["checked_at"], self.now)
+        self.now += 60000
+        checked = self.tick(self.UP)
+        self.assertEqual(checked, dict(status, checked_at=self.now))
+        self.assertNotIn(self.START, self.calls)
+        self.now += 900000
+        self.assertEqual(self.tick(resident=False), checked)
+        self.assertEqual(self.calls, [])
+
+    def test_cached_service_does_not_gain_a_check_time_and_time_alone_does_not_publish(self):
+        with patch.object(W, "HOME", self.root):
+            W.save("state.json", {"ledger": [], "tailscaled": {"state": "running"}})
+        self.assertEqual(self.tick(resident=False), {"state": "running"})
+        posts = []
+        gh = types.SimpleNamespace(seen=None, put=lambda _, files: posts.append(json.loads(files["studio.sitter.json"])))
+        self.tick(self.UP, gh=gh)
+        self.assertEqual(posts[0]["tailscaled"]["checked_at"], self.now)
+        self.now += 60000
+        self.assertEqual(self.tick(self.UP, gh=gh)["checked_at"], self.now)
+        self.assertEqual(len(posts), 1)
+        self.now += 60000
+        self.tick(self.DOWN, subprocess.CompletedProcess([], 0), self.UP, gh=gh)
+        self.assertEqual(len(posts), 2, "a new start is news even if the process is back by readback")
+        self.assertEqual(posts[-1]["tailscaled"]["last_start"]["result"], "started")
+
+    def test_never_start_without_both_positive_enablement_and_confirmed_absence(self):
+        for text in ('{"enable":false}', '{"enable":1}', '{"enable":"true"}', '{}', 'null', '[]', '{'):
+            self.settings(text)
+            self.tick()
+            self.assertEqual(self.calls, [], text)
+        os.remove(self.config)
+        self.tick()
+        self.assertEqual(self.calls, [])
+        self.settings('{"enable":true}')
+        for probe in (self.UNKNOWN, subprocess.CompletedProcess([], 2, "", ""),
+                      subprocess.CompletedProcess([], 0, "", ""), OSError(), subprocess.TimeoutExpired("pidof", 2)):
+            self.assertEqual(self.tick(probe), {"state": "unknown", "checked_at": self.now})
+            self.assertNotIn(self.START, self.calls)
+        self.assertEqual(self.tick(script=False), {"state": "init script unavailable", "checked_at": self.now})
+        self.assertEqual(self.calls, [])
+        for kw in ({"dry": True}, {"resident": False}):
+            self.tick(self.DOWN, **kw)
+            self.assertNotIn(self.START, self.calls)
+
+    def test_a_failed_or_unverified_start_is_visible_and_does_not_spin(self):
+        for start, after, why in ((subprocess.CompletedProcess([], 1, "", "private"), self.DOWN, "start failed"),
+                                  (subprocess.TimeoutExpired("start", 10), self.UNKNOWN, "start timed out"),
+                                  (subprocess.CompletedProcess([], 0), self.DOWN, "still stopped"),
+                                  (subprocess.CompletedProcess([], 0), self.UNKNOWN, "could not verify start")):
+            self.now += 60000
+            status = self.tick(self.DOWN, start, after)
+            self.assertEqual(status["last_start"], {"at": self.now, "result": why})
+            self.assertNotIn("private", json.dumps([self.logs, status]))
+            self.now += 1000
+            self.assertEqual(self.tick(self.DOWN)["last_start"], status["last_start"])
+            self.assertNotIn(self.START, self.calls)
+
+    def test_an_unavailable_check_does_not_reset_the_minute_between_starts(self):
+        os.remove(self.config)
+        self.assertIsNone(self.tick(), "no service on this device")
+        self.settings('{"enable":true}')
+        last = self.tick(self.DOWN, subprocess.CompletedProcess([], 0), self.UP)["last_start"]
+        for text, script, state in ((None, True, "settings missing"), ("{", True, "cannot read settings"),
+                                    ("{}", True, "unknown setting"), ('{"enable":false}', True, "disabled"),
+                                    ('{"enable":true}', False, "init script unavailable")):
+            self.now += 10000
+            if text is None:
+                os.remove(self.config)
+            else:
+                self.settings(text)
+            self.assertEqual(self.tick(script=script), {"state": state, "checked_at": self.now, "last_start": last})
+            self.assertEqual(self.calls, [])
+        self.now = last["at"] + 59999
+        self.assertEqual(self.tick(self.DOWN)["state"], "stopped")
+        self.assertEqual(self.calls, [["pidof", "tailscaled"]])
+        self.now += 1
+        retried = self.tick(self.DOWN, subprocess.CompletedProcess([], 0), self.UP)
+        self.assertEqual(self.calls, [["pidof", "tailscaled"], self.START, ["pidof", "tailscaled"]])
+        self.assertEqual(retried["last_start"], {"at": self.now, "result": "started"})
+
+
 class AgentReplies(unittest.TestCase):
     def test_the_start_script_says_whether_an_idle_agent_leaves_memory(self):
         script = os.path.join(scratch(), "S99ouro")
@@ -484,6 +612,7 @@ class AgentReplies(unittest.TestCase):
             return W.once(cfg, None, None, lambda line: None, now=now, gh=gh, resident=True)
 
         with patch.object(W, "HOME", root), patch.dict(os.environ, HOUSESITTER_STATE_DIR=root), \
+                patch.object(W, "TAILSCALE_CONFIG", os.path.join(root, "tailscale.json")), \
                 patch.object(W, "observe", return_value={"answers": True}), patch.object(W, "tailnet_self", return_value=None), \
                 patch.object(W, "notify", side_effect=lambda _, subject, body, **kw: alerts.append((subject, body)) or "posted 200"):
             W.save("agent-processes.json", {"at": t, "daemon": True, "watcher": True})
@@ -632,7 +761,8 @@ class Inbox(unittest.TestCase):
             def delayed(*args):
                 clock.return_value += 2
                 return {"screen": "login", "eyes": "frame", "prompt": {"visible": True, "kind": "lock"}}
-            with patch.object(W, "observe", delayed), patch.object(W, "unlock_steps", return_value="unexpected") as attempt:
+            with patch.object(W, "TAILSCALE_CONFIG", os.path.join(W.HOME, "tailscale.json")), \
+                    patch.object(W, "observe", delayed), patch.object(W, "unlock_steps", return_value="unexpected") as attempt:
                 W.once(cfg, None, None, self.logs.append, resident=True)
                 self.assertFalse(attempt.called)
             clock.return_value = at / 1000
@@ -784,32 +914,69 @@ class Glkvm(unittest.TestCase):
         calls = []
         def run(cmd, capture_output=True, timeout=20, input=None):
             calls.append((cmd, input))
-            if cmd[0] == "sh":
-                return types.SimpleNamespace(stdout=frame)
-            return types.SimpleNamespace(stdout=b"\xff\xd8small")
+            if input is None:
+                return types.SimpleNamespace(returncode=0, stdout=frame)
+            return types.SimpleNamespace(returncode=0, stdout=b"\xff\xd8small")
         self.assertEqual(W.frame_jpeg(object(), run=run, width=1280), b"\xff\xd8small")
         enc, data = calls[-1]
         self.assertIn("1280x720", enc)
         self.assertEqual(len(data), 1280 * 720 * 3 // 2)
 
+    def test_picture_children_are_expendable_before_the_pipeline_or_jpeg_decoder_starts(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        together = Barrier(2)
+
+        def run(cmd, **kw):
+            # Exercise only the launcher's shell, with a scratch proc file and a stand-in for the child.
+            self.assertEqual(cmd[:2], ["sh", "-c"])
+            self.assertIn("/proc/self/oom_score_adj", cmd[2])
+            score = os.path.join(scratch(), "score")
+            with open(score, "w") as f:
+                f.write("0")
+            if "ustreamer-dump" in cmd[-1]:
+                together.wait(timeout=5)
+            else:
+                self.assertIn("ffmpeg", cmd)
+            wrapper = cmd[2].replace("/proc/self/oom_score_adj", '"$SCORE"')
+            child = subprocess.run(["sh", "-c", wrapper, "picture", "sh", "-c", 'read n < "$SCORE"; echo "$n"'],
+                                   env={"SCORE": score}, capture_output=True, check=True)
+            self.assertEqual(child.stdout, b"1000\n")
+            return types.SimpleNamespace(returncode=0, stdout=bytes(160 * 90) if kw.get("input") else b"\xff\xd8small")
+
+        with patch.object(sys, "platform", "linux"), ThreadPoolExecutor(2) as pool:
+            raw = pool.submit(W._dump_frame, object(), run)
+            self.assertEqual(W.frame_jpeg(object(), run=run), b"\xff\xd8small")
+            self.assertTrue(raw.result())
+            self.assertEqual(W.frame_grid(FrameGridWithoutFilters.jpeg(1280, 720), run=run), bytes(144))
+
+    def test_a_killed_decoder_cannot_supply_a_partial_frame_that_looks_like_a_smaller_mode(self):
+        run = lambda *a, **kw: types.SimpleNamespace(stdout=bytes(1280 * 720 * 3 // 2), returncode=137)
+        self.assertIsNone(W.frame_raw(FakeKvmd(), run=run, nudge=False))
+        with self.assertRaisesRegex(RuntimeError, "no picture"):
+            W.frame_jpeg(FakeKvmd(), run=lambda *a, **kw: subprocess.CompletedProcess([], 137, b"\xff\xd8partial"), nudge=False)
+
     def test_a_static_screen_with_no_keyframe_is_nudged_then_the_grab_retried(self):
         good = bytes(1280 * 720 * 3 // 2)
         seq = [b"", good]  # first dump: no keyframe on a motionless screen; second: a frame after the nudge
         def run(cmd, capture_output=True, timeout=20):
-            return types.SimpleNamespace(stdout=seq.pop(0))
+            return types.SimpleNamespace(returncode=0, stdout=seq.pop(0))
         k = FakeKvmd()
         got = W.frame_raw(k, run=run)
         self.assertIsNotNone(got)
         self.assertEqual(seq, [], "it tried a second dump")
         self.assertTrue(any("send_mouse_move" in p for p, _ in k.posts), "it nudged the pointer to force a keyframe")
 
+    @patch.object(sys, "platform", "linux")
     def test_a_dump_spans_a_keyframe_and_a_miss_is_read_for_longer_without_touching_a_passive_look(self):
         # As a Comet sends it at 60 fps: a keyframe every 60 frames, wherever the dump starts (2026-12-23).
         def camera(spacing, start, good, asked):
             def run(cmd, capture_output=True, timeout=20):
-                n = int(re.search(r"--count (\d+) ", cmd[2]).group(1))
+                self.assertIn("/proc/self/oom_score_adj", cmd[2])
+                n = int(re.search(r"--count (\d+) ", cmd[-1]).group(1))
                 asked.append(n)
-                return types.SimpleNamespace(stdout=good if any((start + i) % spacing == 0 for i in range(n)) else b"")
+                hit = any((start + i) % spacing == 0 for i in range(n))
+                return subprocess.CompletedProcess(cmd, 0 if hit else 1, good if hit else b"")
             return run
         raw, jpg = bytes(1280 * 720 * 3 // 2), b"\xff\xd8\xffjpeg"
         for start in range(60):
@@ -818,15 +985,15 @@ class Glkvm(unittest.TestCase):
             self.assertEqual((len(asked), k.posts), (1, []))
         asked, k = [], FakeKvmd()
         self.assertIsNotNone(W.frame_raw(k, run=camera(200, 1, raw, asked), nudge=False))
-        self.assertEqual((asked, k.posts), ([W.KEY_DUMP, W.LONG_DUMP], []), "one longer read, and nothing pressed or moved")
-        asked = []
-        self.assertEqual(W.frame_jpeg(FakeKvmd(), run=camera(200, 1, jpg, asked)), jpg)
-        self.assertEqual(asked, [W.KEY_DUMP, W.LONG_DUMP])
+        self.assertEqual((asked, k.posts), ([90, 240], []), "one longer read, and nothing pressed or moved")
+        asked, k = [], FakeKvmd()
+        self.assertEqual(W.frame_jpeg(k, run=camera(200, 1, jpg, asked), nudge=False), jpg)
+        self.assertEqual((asked, k.posts), ([90, 240], []))
 
     def test_a_grab_that_decodes_first_time_never_nudges(self):
         good = bytes(1280 * 720 * 3 // 2)
         def run(cmd, capture_output=True, timeout=20):
-            return types.SimpleNamespace(stdout=good)
+            return types.SimpleNamespace(returncode=0, stdout=good)
         k = FakeKvmd()
         self.assertIsNotNone(W.frame_raw(k, run=run))
         self.assertEqual(k.posts, [], "no nudge when the first frame decodes")
@@ -2528,7 +2695,7 @@ class Look(unittest.TestCase):
 
         def run(cmd, **kw):
             calls.append(cmd)
-            return type("R", (), {"stdout": frame})()
+            return types.SimpleNamespace(returncode=0, stdout=frame)
 
         class NoKeys:
             def post(self, *a, **k):
@@ -2540,8 +2707,8 @@ class Look(unittest.TestCase):
         self.assertEqual(out["reads_as"], "prompt_like")
         self.assertEqual(out["prompt"], {"taught": 0, "match": 0.0, "visible": False, "kind": None, "grid": False, "click": None, "lessons": {"boot": 0, "lock": 0, "grid": 0}})
         self.assertEqual(out["glimpse"]["w"], 40)
-        self.assertEqual(calls[0][0], "ffmpeg")
-        self.assertEqual(W.look(NoKeys(), "x.png", run=lambda c, **k: type("R", (), {"stdout": b""})())["reads_as"], "none")
+        self.assertIn("ffmpeg", calls[0])
+        self.assertEqual(W.look(NoKeys(), "x.png", run=lambda c, **k: types.SimpleNamespace(returncode=0, stdout=b""))["reads_as"], "none")
 
     def test_budgets_show_use_and_when_they_free_up(self):
         now = 10_000_000
@@ -3246,6 +3413,7 @@ class FrameGridWithoutFilters(unittest.TestCase):
         class Done:
             def __init__(self, out):
                 self.stdout = out
+                self.returncode = 0
 
         def ffmpeg(argv, input=None, capture_output=True, timeout=20):
             calls.append(argv)
@@ -3274,6 +3442,14 @@ class FrameGridWithoutFilters(unittest.TestCase):
         finally:
             W.frame_grid = orig
         self.assertIsNone(W.LAST_FRAME, "no full-size frame stays in memory")
+
+    def test_an_independent_jpeg_capture_cannot_reuse_the_failed_encoders_raw_frame(self):
+        old = (bytes([16]) * (320 * 180 * 3 // 2), 320, 180)
+        replies = iter([subprocess.CompletedProcess([], 1, b""), subprocess.CompletedProcess([], 0, self.jpeg(320, 180))])
+        with patch.object(W, "LAST_FRAME", old), patch.object(W, "frame_raw", return_value=old), \
+                patch.object(W, "frame_grid", return_value=None):
+            jpg = W.frame_jpeg(object(), run=lambda *a, **k: next(replies), width=320)
+            self.assertIsNone(W.grid_of(jpg))
 
 
 class StreamerStaysUp(unittest.TestCase):
@@ -3379,6 +3555,116 @@ class TheKvmCantSeeTheScreen(unittest.TestCase):
         _, cells, _ = W.parse_frame_id(W.frame_id(self.PLACEHOLDER, 10 ** 12))
         self.assertTrue(W.grid_flat(cells), "still flat after the id's 4-bit rounding")
 
+    @staticmethod
+    def dark_lines(left=6, top=10, lines=3, background=16):
+        # Thin strokes in the 160x90 luma plane returned by the JPEG decoder.
+        y = bytearray([background]) * (160 * 90)
+        for row in range(top, top + lines * 10, 10):
+            for x in range(left, left + 46, 2):
+                y[row * 160 + x] = 184
+        return bytes(y)
+
+    def test_dim_prompt_motion_is_refused_even_with_identical_bright_marks_and_cell_averages(self):
+        def picture(row):
+            y = bytearray(self.dark_lines())
+            y[row * 160 + 72:row * 160 + 88] = bytes([56]) * 16
+            return y
+
+        before, after = picture(43), picture(46)
+        self.assertEqual(W.gray_cells(before, 160, 90), W.gray_cells(after, 160, 90))
+        self.fresh = W.picture_grid(before, 160, 90)
+        seen = W.frame_id(self.fresh, 10 ** 12 - 1000)
+        self.assertTrue(self.ask(seen)[0]["ok"])
+        self.fresh = W.picture_grid(after, 160, 90)
+        reply, typed = self.ask(seen)
+        self.assertEqual(typed, [])
+        self.assertIn("changed", reply["result"])
+
+    def test_dark_detail_survives_a_960_by_540_jpeg(self):
+        source = self.dark_lines()
+
+        def decoder(cmd, **kwargs):
+            step = 1 << (int(cmd[cmd.index("-lowres") + 1]) if "-lowres" in cmd else 0)
+            plane = bytes(source[(y // 6) * 160 + x // 6] for y in range(0, 540, step) for x in range(0, 960, step))
+            return subprocess.CompletedProcess(cmd, 0, plane)
+
+        self.fresh = W.frame_grid(FrameGridWithoutFilters.jpeg(960, 540), run=decoder)
+        seen = W.frame_id(self.fresh, 10 ** 12 - 1000)
+        self.assertTrue(self.ask(seen)[0]["ok"])
+        self.fresh = W.picture_grid(self.dark_lines(top=11), 160, 90)
+        self.assertEqual(self.ask(seen)[1], [])
+
+    def test_raw_fallback_checks_fine_detail_and_forgets_the_frame(self):
+        def raw(y):
+            W.LAST_FRAME = (y + bytes(160 * 90 // 2), 160, 90)
+            with patch.object(W, "frame_grid", return_value=None):
+                result = W.grid_of(b"\xff\xd8synthetic")
+            self.assertIsNone(W.LAST_FRAME)
+            return result
+
+        self.fresh = raw(self.dark_lines())
+        seen = W.frame_id(self.fresh, 10 ** 12 - 1000)
+        self.assertTrue(self.ask(seen)[0]["ok"])
+        for y in (self.dark_lines(top=11), self.dark_lines(left=56, top=34), bytes([16]) * (160 * 90)):
+            self.fresh = raw(y)
+            self.assertEqual(self.ask(seen)[1], [])
+
+    def test_live_dark_lines_must_be_identical_in_both_captures_even_with_a_region(self):
+        now = 10 ** 12
+        jpg = FrameGridWithoutFilters.jpeg(1280, 720)
+        picture = self.dark_lines()
+        moved = self.dark_lines(top=11)
+        self.assertTrue(W.grid_flat(W.gray_cells(picture, 160, 90)))
+        self.assertEqual(W.gray_cells(picture, 160, 90), W.gray_cells(moved, 160, 90))
+
+        def decode(y):
+            return W.frame_grid(jpg, run=lambda *a, **k: subprocess.CompletedProcess([], 0, y))
+
+        k = FakeKvmd()
+        k.get = lambda *a, **kw: jpg
+        with patch.object(W, "frame_grid", return_value=decode(picture)):
+            shot = W.handle({"op": "screenshot"}, {"name": "mini"}, k, None, lambda m: None, now - 1000, {})
+        seen = shot["result"]["frame"]
+        self.fresh = decode(picture)
+        r, typed = self.ask(seen)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(typed), 1)
+        band = bytearray([16]) * (160 * 90)
+        for row in (49, 50):
+            band[row * 160:(row + 1) * 160:2] = bytes([184]) * 80
+        for bad in (self.dark_lines(left=56, top=34), self.dark_lines(background=0), bytes(band),
+                    bytes([16]) * (160 * 90), bytes(15 + i % 3 for i in range(160 * 90)), moved):
+            self.fresh = decode(bad)
+            self.assertEqual(self.ask(seen)[1], [])
+            if bad != moved:
+                self.assertEqual(self.ask(W.frame_id(self.fresh, now - 1000))[1], [], "matching a blank screen or caption is not enough")
+            self.fresh = decode(picture)
+            self.assertEqual(self.ask(W.frame_id(decode(bad), now - 1000))[1], [])
+        fields = seen.split(".")
+        fields[2] = fields[2][:-2] + ("A" if fields[2][-2] != "A" else "B") + fields[2][-1]
+        self.assertEqual(self.ask(".".join(fields))[0]["code"], "input-invalid")
+        for invalid in (W.frame_id(self.fresh, now - 31000), W.frame_id(self.fresh, now - 1000, "offline"),
+                        seen.replace(".live.", ".offline."), W.frame_id(W.gray_cells(picture, 160, 90), now - 1000)):
+            self.assertEqual(self.ask(invalid)[1], [])
+        self.assertEqual(self.ask(seen, FakeKvmd(online=False))[1], [])
+        self.fresh = decode(moved)
+        k.posts.clear()
+        args = {"name": "setup-password", "prompt": "sudo", "seen": seen, "region": TypeSecretRegion.REGION}
+        self.assertFalse(W.handle({"op": "type_secret", "args": args}, {}, k, None, lambda m: None, now, {})["ok"])
+        self.assertEqual(k.posts, [])
+
+    def test_rounding_cannot_turn_flat_averages_into_evidence(self):
+        now = 10 ** 12
+        boundary = bytes([15, 16] * 72)
+        self.assertTrue(W.grid_flat(boundary))
+        self.fresh = bytes([10, 26] * 72)
+        self.assertEqual(self.ask(W.frame_id(boundary, now - 1000))[1], [])
+
+    def test_a_frame_can_expire_while_the_sitter_is_getting_the_check_picture(self):
+        now = 10 ** 12
+        with patch.object(W.time, "monotonic", side_effect=[1, 5]):
+            self.assertEqual(self.ask(W.frame_id(self.SCREEN, now - 29000))[1], [])
+
     def test_refused_when_the_judged_picture_or_the_check_picture_is_not_live_video(self):
         now = 10 ** 12
         for seen in (W.frame_id(self.SCREEN, now - 1000, "offline"), W.frame_id(self.PLACEHOLDER, now - 1000)):
@@ -3447,7 +3733,7 @@ class SnapshotsNeverRestartTheStreamer(unittest.TestCase):
     def test_resizing_is_ours_without_any_ffmpeg_filter(self):
         sof = lambda w, h: b"\xff\xd8" + bytes([0xFF, 0xC0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3]) + bytes(9) + b"\xff\xd9"
         calls = []
-        run = lambda argv, **k: (calls.append(argv), types.SimpleNamespace(stdout=b"\xff\xd8small\xff\xd9"))[1]
+        run = lambda argv, **k: (calls.append(argv), types.SimpleNamespace(returncode=0, stdout=b"\xff\xd8small\xff\xd9"))[1]
         self.assertEqual(W.shrink_jpeg(sof(2560, 1440), 1280, run=run), b"\xff\xd8small\xff\xd9")
         self.assertEqual(calls[0][calls[0].index("-lowres") + 1], "1")
         W.shrink_jpeg(sof(2560, 1440), 320, run=run)
@@ -3456,7 +3742,7 @@ class SnapshotsNeverRestartTheStreamer(unittest.TestCase):
             self.assertFalse([a for a in argv if a in ("-vf", "-lavfi", "-filter_complex", "-pix_fmt", "-s") or a.startswith("-filter")], argv)
         self.assertEqual(W.shrink_jpeg(sof(1280, 720), 1280, run=run), sof(1280, 720), "already fits: as it is")
         self.assertEqual(len(calls), 2)
-        broken = lambda argv, **k: types.SimpleNamespace(stdout=b"")
+        broken = lambda argv, **k: types.SimpleNamespace(returncode=1, stdout=b"")
         self.assertEqual(W.shrink_jpeg(sof(2560, 1440), 640, run=broken), sof(2560, 1440), "a failed shrink keeps the picture")
 
     def test_streamer_restarts_are_counted_at_each_look(self):

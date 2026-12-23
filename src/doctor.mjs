@@ -4,7 +4,7 @@
 
 import { age, beside, clock, glimpse, painter, rows, wordmark } from './paint.mjs';
 import { watchOnly } from './kvm-vault.mjs';
-import { replyItem } from './sitter.mjs';
+import { replyItem, tailscaledItem } from './sitter.mjs';
 
 const STATE = {
   healthy: ['ok', 'up, at its desktop'], degraded: ['warn', 'up, but something is off'], filevault: ['warn', 'waiting to be unlocked, or still starting up'],
@@ -101,6 +101,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     kItems.push({ dot: kvm.hid?.keyboard_online && seen ? 'ok' : 'warn', text: `keyboard ${kvm.hid?.keyboard_online ? 'online' : 'OFFLINE'} · HDMI ${hdmi}` });
   }
   if (mac.kvm && !mac.kvm.tls_sha256) kItems.push({ dot: 'warn', text: 'its certificate is not pinned' });
+  if (st?.tailscaled) kItems.push(tailscaledItem(st.tailscaled, now));
   const ing = st?.ingress;
   if (ing?.ok) kItems.push({ dot: 'ok', text: `reached by ${ing.mode === 'tailnet' ? 'the tailnet only' : 'the LAN\'s private addresses and the tailnet'} (SSH, HTTP, HTTPS) · read back ${age(now - (ing.checked_at || ing.at))} ago` });
   else if (ing) {
@@ -275,7 +276,7 @@ export function renderDoctor(model, { color = false, now = Date.now(), hidePictu
   const out = [''];
   const head = wordmark(p);
   const tag = [p.dim('looks after the Mac your agents live on'), p.text(p.bold(model.name)) + p.dim(model.via ? `  via ${model.via}` : ''), p.dim(`${new Date(now).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ${clock(now, now)}`)];
-  out.push(...beside(head.map((l) => `  ${l}`), color ? tag : [`  ${model.name}`], 4), '');
+  out.push(...beside(head.map((l) => `  ${l}`), color ? tag : [`  ${tag[1]}`], 4), '');
   const right = [];
   for (const [k, v] of model.screen) right.push(k === 'THE SCREEN' ? p.label(k) : `${p.dim(k.padEnd(16))}${p.text(v)}`);
   if (hidePicture) out.push(...right.map((l, i) => `  ${l}${i === 0 ? p.dim('   (picture hidden: --private)') : ''}`), '');
