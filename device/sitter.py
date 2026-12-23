@@ -3913,7 +3913,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     if op == "notify":
         return ping(a, cfg, kvmd, st, now, via, log)
     if op in ("look", "observe_screen", "screenshot"):
-        w = max(320, min(int(a.get("width", 1280)), 1920))
+        w = max(320, min(int(a.get("width", 1280)), 3840))
         observed = None
         if op != "screenshot":
             before = video_live(kvmd)

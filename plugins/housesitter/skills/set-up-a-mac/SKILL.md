@@ -114,29 +114,18 @@ For personal, check the adopted target in `sitter_status` **before** calling `si
 
 **I see:** a large centred pane with a heading, Back and Continue at the bottom, no menu bar.
 
-**With setup mode on, I click through it myself**, with the choices from the table below. Without it, the sitter refuses my hands here: there's no menu bar, and after the cable move a boot is pending. I probe once with `sitter_key` "shift", which changes nothing on any pane. If it's refused, I tell the owner once: "<mac> is in Setup Assistant at '<heading>'; the sitter won't let me click there. Please finish it." The message includes the choices from the table below, with the values filled in: the full name, the account name, and the password `initial_password` (I write it out; it's non-secret by the owner's choice). Then I wait for a desktop or a login window.
+**From a Mac that administers this KVM, one command does it all**, with no agent choosing what to click: `housesitter set-up <mac> --full-name "<full_name>" --short-name <short_name> --region "<region>" --why "<who asked>"`. It turns setup mode on and gives the account the sealed `mac` password. On a screen it doesn't know it stops with the picture and the text. Whoever ran it answers that one screen, runs it again, and adds the screen to the list.
 
-With my hands working, I answer each pane by its heading, one at a time, looking after each click:
+**Here on the KVM I do the same by hand**, one pane at a time, looking after each click. The choices are in [`setup-screens.json`](setup-screens.json), the same list the command follows: I find the first entry whose `heading` is on the screen and do its `do` steps in order. Two things differ:
 
-| Heading | Choice |
-| --- | --- |
-| Language, Select Your Country or Region | `region`, Continue. |
-| Accessibility, Data & Privacy | Not Now; Continue. |
-| Wi-Fi network, How Do You Connect? | Ethernet if offered. A Wi-Fi password isn't mine to type: if Wi-Fi is the only way, that's stuck. |
-| Transfer Your Information, Migration Assistant | Not Now, or Set up as new. |
-| Sign In with Your Apple Account | Set Up Later, then Skip. It goes to the owner's sitting (step 7). |
-| Terms and Conditions | Agree, then Agree in the sheet. |
-| Create a Mac Account | Full name `full_name`. Account name `short_name` (cmd+a first if it differs). Password and Verify: `initial_password` with `sitter_type`, a fresh look before each field. Hint empty. Continue. |
-| Enable Location Services, Select Your Time Zone | Continue with what's shown. |
-| Analytics | Untick both "Share" boxes, Continue. |
-| Screen Time | Set Up Later. |
-| Siri | Untick "Enable Ask Siri", Continue. |
-| FileVault Disk Encryption | Not Now, if it's offered: with `enroll`, enrollment turns FileVault on and escrows its key. If it can only be turned on here, it's the owner's: every look returns the picture to me, so a recovery key on screen would enter my context. I tell the owner once to turn FileVault on here and keep the key themselves, and I don't look again for 2 minutes. |
-| Touch ID, Apple Pay | Set Up Later. |
-| Choose Your Look, Update Mac Automatically, Welcome to Mac | Continue. |
-| Anything else | The skip choice (Not Now, Set Up Later, Skip) if there is one, else Continue. I note the heading. |
+- For `secret` steps I type `initial_password` with `sitter_type`, a fresh look before each field, unless `mac` is already the password this Mac should start with.
+- A heading that isn't in the list: I take the skip choice (Not Now, Set Up Later, Skip) only if the pane has one, and note the heading. If it has none, that's stuck.
 
-**Done when:** a desktop with a menu bar, or a login window. I note `password: initial`.
+If FileVault can only be turned on here, with no Not Now, it's the owner's: every look returns the picture to me, so a recovery key on screen would enter my context. I tell the owner once to turn it on here and keep the key themselves, and I don't look again for 2 minutes.
+
+Without setup mode the sitter refuses my hands here: there's no menu bar, and after the cable move a boot is pending. I probe once with `sitter_key` "shift", which changes nothing on any pane. If it's refused, I tell the owner once: "<mac> is in Setup Assistant at '<heading>'; the sitter won't let me click there. Please finish it." The message includes the list's choices for the screens still to come, with the full name, the account name and `initial_password` (I write it out; it's non-secret by the owner's choice). Then I wait for a desktop or a login window.
+
+**Done when:** a desktop with a menu bar, or a login window. I note `password: initial`, or `password: mac` if the command did it.
 
 ## 2. Login, lock or FileVault screen
 

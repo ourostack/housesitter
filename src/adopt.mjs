@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasPicture, httpsRequest, makeClient, withWarm } from './kvmd.mjs';
 import { classifyScreen } from './screen.mjs';
-import { DIR, knownHostsPath, sshKeyPath, sshRunner } from './sitter.mjs';
+import { DIR, knownHostsPath, kvmHost, sshKeyPath, sshRunner } from './sitter.mjs';
 import { fakeWorld } from './fake.mjs';
 import * as O from './outbox.mjs';
 import { ownerOf, PAGE_PORT, TAG, tailnetStatus } from './check-in.mjs';
@@ -46,6 +46,13 @@ const WRITE_CONFIG = `umask 077; cat > ${CONFIG}.new && chmod 600 ${CONFIG}.new 
 // adopt again with the same sitter keeps the older copy.
 export const INSTALL_SITTER = `mkdir -p ${DIR} && chmod 700 ${DIR} && cd ${DIR} && cat > sitter.py.new && if [ -f sitter.py ] && ! cmp -s sitter.py sitter.py.new; then cp -p sitter.py sitter.py.previous && { [ ! -f config.json ] || cp -p config.json config.json.previous; }; fi && mv sitter.py.new sitter.py`;
 export const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
+// GL.iNet's V1.5.1 ships without the two programs the sitter reads the picture with; V1.7.1 has them (2026-12-23). They go
+// over as base64, because ssh's output is read as text here, and only files the KVM lacks are put in place. A KVM on systemd
+// (PiKVM) needs neither: its own kvmd hands out JPEGs.
+const DECODER = ['bin/ffmpeg', 'bin/ustreamer-dump', 'lib/libavdevice.so.58', 'lib/libavfilter.so.7', 'lib/libavformat.so.58', 'lib/libavcodec.so.58', 'lib/libswresample.so.3', 'lib/libavutil.so.56'].map((f) => `usr/${f}`).join(' ');
+export const HAS_DECODER = `${SYSTEMD} || { command -v ustreamer-dump >/dev/null && ffmpeg -version >/dev/null 2>&1; }`;
+export const READ_DECODER = `cd / && ls ${DECODER} >/dev/null && tar -chzf - ${DECODER} | python3 -c 'import base64, sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode())'`;
+export const WRITE_DECODER = `t=$(mktemp -d) && python3 -c 'import base64, sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' | tar -C "$t" -xzf - && for f in ${DECODER}; do [ -e "/$f" ] || cp -p "$t/$f" "/$f"; done; rm -rf "$t"`;
 const CRON_TAG = '# housesitter-boot-heal';
 const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/S99housesitter status >/dev/null 2>&1 || HOUSESITTER_START_SOURCE=cron /etc/init.d/S99housesitter start; } ${CRON_TAG}`;
 
@@ -516,6 +523,22 @@ export function steps() {
       },
     },
     {
+      id: 'decoder', title: "The KVM can decode the Mac's picture",
+      async run(x) {
+        if (x.dryRun) return { ok: true, detail: 'would check for ffmpeg and ustreamer-dump, and copy them from another KVM if they are missing' };
+        const works = async () => (await x.deps.ssh(HAS_DECODER)).status === 0;
+        if (await works()) return { ok: true, detail: 'it can' };
+        for (const [other, entry] of Object.entries(x.macs || {})) {
+          if (other === x.name || !entry.kvm?.endpoints?.length) continue;
+          const got = await x.deps.sshOther(other, entry, READ_DECODER);
+          if (got.status !== 0 || !got.stdout) continue;
+          await x.deps.ssh(WRITE_DECODER, got.stdout);
+          if (await works()) return { ok: true, detail: `this firmware has no ffmpeg or ustreamer-dump: copied them and their libraries from ${other}'s KVM; nothing that was there was replaced` };
+        }
+        return { ok: false, detail: `this firmware has no working ffmpeg or ustreamer-dump, so the sitter gets no picture, and no other KVM this Mac administers could lend them. Update the KVM's firmware (GL.iNet's V1.7.1 has both), then run housesitter adopt ${x.name} again` };
+      },
+    },
+    {
       id: 'start', title: 'Start the sitter and take one look',
       async run(x) {
         if (x.dryRun) return { ok: true, detail: 'would start the sitter and run one look' };
@@ -642,9 +665,12 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
         if (input && cmd.includes('authorized_keys')) s.rootKeys.push(input.trim());
         return { status: 0, stdout: '', stderr: '' };
       },
+      async sshOther(other) { (s.asked ||= []).push(other); return other === 'mini' ? { status: 0, stdout: 'decoder' } : { status: 255, stdout: '' }; },
       async addKey() { s.rootKeys.push('ecdsa-sha2-nistp256 AAAAfake'); return { ok: true }; },
       async ssh(cmd, input) {
         s.ssh.push(cmd.replace(/tskey-[\w-]+/g, 'tskey-…'));
+        if (cmd === HAS_DECODER) return { status: s.noDecoder ? 1 : 0 };
+        if (cmd === WRITE_DECODER) { s.noDecoder = input !== 'decoder'; return { status: 0 }; }
         if (!s.rootKeys.length) return { status: 255, stdout: '', stderr: 'Permission denied (publickey)' };
         if (cmd.includes('enable-api')) { w.st.apiClosed = false; return { status: 0, stdout: '{"opened_blocks": 1}\n', stderr: '' }; }
         if (/sitter\.py peer-trust add$/.test(cmd)) { const a = JSON.parse(input || '{}'); return { status: 0, stdout: `${JSON.stringify({ kid: a.kid, keys: [a.kid], standing_auth: a.standing_auth || null })}\n`, stderr: '' }; }
@@ -735,6 +761,7 @@ export function realDeps(name, { secrets, saveMac }) {
       return { ok: true };
     },
     async ssh(cmd, input) { ssh ??= sshRunner(name, address); return ssh(cmd, input); },
+    sshOther: (other, entry, cmd) => sshRunner(other, kvmHost(entry))(cmd),
     // root's password on GLKVM is the admin password. It reaches ssh only through SSH_ASKPASS, which reads it from the
     // secret store itself: never argv, the environment or a file.
     async sshPassword(x, cmd, input) {

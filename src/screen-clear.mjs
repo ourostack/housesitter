@@ -129,56 +129,39 @@ export function verdict({ screen, actions = [], me, now = Date.now(), quietMs = 
 const round = (n) => Math.round(n * 1000) / 1000;
 
 // macOS's own text recognition (Vision) on a picture file, through JavaScript for Automation: nothing to install or build.
-// Small sheet text at the KVM's 1280-wide capture reads badly on the whole frame, so it also reads overlapping
-// half-size tiles blown up three times (cut with macOS's own sips), then keeps the longest reading of each line.
-// Arguments come in fives: a picture, then the part of the screen it shows (x, y, width, height, top-left origin).
-const VISION_JXA = `ObjC.import('Foundation'); ObjC.import('Vision');
+// Small text at the KVM's 1280-wide capture reads badly on the whole frame, so each part of the picture is enlarged first.
+// A part is [x, y, width, height] in fractions of the picture, from its top left. It is cut here, not with sips, which
+// took the middle of the picture when asked for its top left corner, so a line was reported where it was not (2026-12-23).
+const VISION_JXA = `ObjC.import('Foundation'); ObjC.import('Vision'); ObjC.import('CoreGraphics'); ObjC.import('ImageIO'); ObjC.import('AppKit');
 function run(argv) {
-  const out = [];
-  for (let k = 0; k + 4 < argv.length; k += 5) {
-    const [rx, ry, rw, rh] = argv.slice(k + 1, k + 5).map(Number);
-    const h = $.VNImageRequestHandler.alloc.initWithURLOptions($.NSURL.fileURLWithPath(argv[k]), $({}));
+  const img = $.CGImageSourceCreateImageAtIndex($.CGImageSourceCreateWithURL($.NSURL.fileURLWithPath(argv[0]), $()), 0, $());
+  const W = $.CGImageGetWidth(img), H = $.CGImageGetHeight(img), scale = Math.max(1, 3840 / W), out = [], rep = $.NSBitmapImageRep.alloc.initWithCGImage(img);
+  // How blue the space before a line is, which is what a ticked box there looks like: 0 to 1 of a grid of points.
+  const blue = (x, y, h) => {
+    let n = 0;
+    for (let i = 0; i < 14; i++) for (let j = 0; j < 6; j++) {
+      const c = rep.colorAtXY(Math.max(0, Math.round(x * W + (i / 5 - 1.6) * h * H)), Math.round((y + h * (j + 0.5) / 6) * H));
+      if (c.blueComponent > c.redComponent + 0.25) n++;
+    }
+    return Math.round(100 * n / 84) / 100;
+  };
+  for (const [rx, ry, rw, rh] of JSON.parse(argv[1])) {
+    const w = Math.round(rw * W * scale), h = Math.round(rh * H * scale);
+    const ctx = $.CGBitmapContextCreate($(), w, h, 8, 0, $.CGColorSpaceCreateDeviceRGB(), 5);
+    $.CGContextSetInterpolationQuality(ctx, 3);
+    $.CGContextDrawImage(ctx, $.CGRectMake(0, 0, w, h), $.CGImageCreateWithImageInRect(img, $.CGRectMake(rx * W, ry * H, rw * W, rh * H)));
     const req = $.VNRecognizeTextRequest.alloc.init; req.recognitionLevel = 0; req.usesLanguageCorrection = true;
-    if (!h.performRequestsError($([req]), Ref())) continue;
-    const res = req.results;
-    for (let i = 0; i < res.count; i++) {
-      const o = res.objectAtIndex(i), b = o.boundingBox;
-      out.push(JSON.stringify({ text: o.topCandidates(1).objectAtIndex(0).string.js, x: rx + b.origin.x * rw, y: ry + (1 - b.origin.y - b.size.height) * rh, w: b.size.width * rw, h: b.size.height * rh }));
+    if (!$.VNImageRequestHandler.alloc.initWithCGImageOptions($.CGBitmapContextCreateImage(ctx), $({})).performRequestsError($([req]), Ref())) continue;
+    for (let i = 0; i < req.results.count; i++) {
+      const o = req.results.objectAtIndex(i), b = o.boundingBox;
+      const l = { text: o.topCandidates(1).objectAtIndex(0).string.js, x: rx + b.origin.x * rw, y: ry + (1 - b.origin.y - b.size.height) * rh, w: b.size.width * rw, h: b.size.height * rh };
+      out.push({ ...l, blue: blue(l.x, l.y, l.h) });
     }
   }
-  return out.join('\\n');
+  return JSON.stringify(out);
 }`;
 
-const TILES = [0, 0.25, 0.5].flatMap((x) => [0, 0.25, 0.5].map((y) => [x, y, 0.5, 0.5]));
-
-function cutTiles(file, run) {
-  const size = run('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file], { encoding: 'utf8' });
-  const W = Number(/pixelWidth: (\d+)/.exec(size.stdout || '')?.[1]), H = Number(/pixelHeight: (\d+)/.exec(size.stdout || '')?.[1]);
-  if (!W || !H) return { dir: null, args: [] };
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'housesitter-ocr-'));
-  const args = [];
-  const sizeOf = (f) => {
-    const s = run('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', f], { encoding: 'utf8' });
-    return [Number(/pixelWidth: (\d+)/.exec(s.stdout || '')?.[1]), Number(/pixelHeight: (\d+)/.exec(s.stdout || '')?.[1])];
-  };
-  TILES.forEach(([x, y, w, h], i) => {
-    const out = path.join(dir, `t${i}.png`);
-    const tw = Math.round(w * W), th = Math.round(h * H);
-    // sips sometimes ignores --cropOffset and hands back the whole frame (seen with an x offset of 0 at the bottom
-    // edge), which would place every line of the frame inside this tile. Check the size, retry one pixel in, else skip.
-    const cut = (ox) => {
-      const r = run('/usr/bin/sips', ['-s', 'format', 'png', '-c', String(th), String(tw), '--cropOffset', String(Math.round(y * H)), String(ox), file, '--out', out], { encoding: 'utf8' });
-      if (r.status !== 0) return false;
-      const [gw, gh] = sizeOf(out);
-      return gw === tw && gh === th;
-    };
-    const ox = Math.round(x * W);
-    if (!cut(ox) && !(ox === 0 && cut(1))) return;
-    const up = run('/usr/bin/sips', ['--resampleWidth', String(Math.round(w * W * 3)), out], { encoding: 'utf8' });
-    if (up.status === 0) args.push(out, x, y, w, h);
-  });
-  return { dir, args };
-}
+const PARTS = [[0, 0, 1, 1], ...[0, 0.25, 0.5].flatMap((x) => [0, 0.25, 0.5].map((y) => [x, y, 0.5, 0.5]))];
 
 // Two readings of the same line overlap; keep the longer one.
 export function mergeReadings(lines) {
@@ -194,18 +177,10 @@ export function mergeReadings(lines) {
   return kept.sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
-export function visionText(file, { run = spawnSync, platform = process.platform, timeoutMs = 180000 } = {}) {
+export function visionText(file, { run = spawnSync, platform = process.platform, parts = PARTS } = {}) {
   if (platform !== 'darwin') return null;
-  const { dir, args } = cutTiles(file, run);
-  try {
-    const r = run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', VISION_JXA, file, 0, 0, 1, 1, ...args].map(String), { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 8 << 20 });
-    if (r.status !== 0 || r.stdout == null) return null;
-    const lines = [];
-    for (const l of r.stdout.split('\n')) { try { lines.push(JSON.parse(l)); } catch { /* not a line of ours */ } }
-    return mergeReadings(lines);
-  } finally {
-    if (dir) fs.rmSync(dir, { recursive: true, force: true });
-  }
+  const r = run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', VISION_JXA, file, JSON.stringify(parts)], { encoding: 'utf8', timeout: 180000, maxBuffer: 8 << 20 });
+  try { return r.status === 0 ? mergeReadings(JSON.parse(r.stdout)) : null; } catch { return null; }
 }
 
 export function renderClear(v, { file, via } = {}) {

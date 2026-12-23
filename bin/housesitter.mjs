@@ -10,7 +10,7 @@ import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
 import { glimpse as paintGlimpse, painter, beside } from '../src/paint.mjs';
-import { Refusal, observeScreen, open, passivePicture } from '../src/hands.mjs';
+import { Refusal, driver, observeScreen, open, outboxTransport, passivePicture } from '../src/hands.mjs';
 import { frameSource } from '../src/frames.mjs';
 import { connect, summarise } from '../src/kvmd.mjs';
 import * as Peer from '../src/peer.mjs';
@@ -49,6 +49,7 @@ import * as Controller from '../src/controller.mjs';
 import * as KvmVault from '../src/kvm-vault.mjs';
 import * as Access from '../src/kvm-access.mjs';
 import * as ScreenClear from '../src/screen-clear.mjs';
+import * as SetUp from '../src/set-up.mjs';
 import { isCommand, parseCall, previewOf, refusalOf, runHelp, needsWhy } from '../src/cli-table.mjs';
 import { quietPipes } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
 
@@ -739,6 +740,7 @@ async function main() {
   const mac = macConfig(name);
 
   if (cmd === 'watch-kvm') return watchKvm(mac);
+  if (cmd === 'set-up') return setUpCmd(mac);
 
   if (cmd === 'status' || cmd === 'doctor') {
     const [kvm, sit] = await Promise.all([kvmLook(mac).catch((e) => ({ error: e.message })), sitterClient(mac).status().catch((e) => ({ errors: [e.message] }))]);
@@ -892,6 +894,41 @@ async function main() {
     return 0;
   }
   throw new Refusal('action-unavailable', `unknown command ${cmd} (housesitter help)`);
+}
+
+async function setUpCmd(mac) {
+  if (process.platform !== 'darwin') throw new Refusal('action-unavailable', 'set-up reads the picture with macOS Vision: run it on a Mac');
+  const sitter = sitterClient(mac);
+  const st = await SetUp.ready({ mac, status: () => sitter.status() });
+  const begin = async () => {
+    if (st.setup) return;
+    const r = await sitterSsh(mac)(onSitter(mac, `setup-mode on --mac '${mac.name.replace(/'/g, `'\\''`)}'`));
+    if (r.status !== 0) throw new Refusal('action-failed', `setup mode did not turn on: ${r.stderr.trim().slice(0, 160)}`);
+    say('Setup mode is on for 6 hours: until then the sitter does not unlock or power-cycle this Mac.');
+  };
+  const h = driver(outboxTransport(mac.name, { send: (op, args) => sitter.op(op, args) }), { mac: mac.name });
+  const look = async () => {
+    // A look right after a click can find no picture; the next one does.
+    for (let i = 0; ; i++) {
+      try {
+        const s = await h.screenshot({ maxWidth: 3840 });
+        const file = saveShot(mac.name, s.image);
+        const lines = ScreenClear.visionText(file, { parts: SetUp.PARTS });
+        if (!lines) throw new Refusal('action-failed', `macOS could not read the text in ${file}`);
+        return { lines, file, frame: s.frame, width: s.width, height: s.height };
+      } catch (e) { if (i === 4) throw e; await new Promise((r) => setTimeout(r, 2000)); }
+    }
+  };
+  const values = { full_name: opt['full-name'], short_name: opt['short-name'], region: opt.region || SetUp.hereRegion() };
+  othersActing(mac);
+  const r = await SetUp.setUp({ look, hands: h, values, begin, say: (t) => say(`✓ ${t}`), typeSecret: async (secret, prompt, seen) => {
+    const x = await sitter.op('type_secret', { name: secret, prompt, seen });
+    return x.ok ? null : `the KVM did not type the ${secret} password: ${x.result}`;
+  } });
+  if (json) emit({ name: mac.name, ...r });
+  else if (r.ok) say(`${mac.name} is at a desktop.${r.did.length || st.setup ? ` Setup mode is still on. When the setup is finished, on the KVM as root: ${onSitter(mac, 'setup-mode off')}` : ''}\n  ${r.file}`);
+  else say(`✗ Stopped${r.at ? ` at "${r.at}"` : ''}: ${r.why}.\n${r.file ? `  picture: ${r.file}\n  text: ${r.text.join(' | ') || 'none'}\n` : ''}  Answer this one screen, then run set-up again: it goes on from what is on the screen. Run housesitter screenshot ${mac.name} first and click in that picture's pixels, not this one's.`);
+  return r.ok ? 0 : 1;
 }
 
 // No lock: a session about to act on a screen another session acted on in the last few minutes is told so, and decides.
