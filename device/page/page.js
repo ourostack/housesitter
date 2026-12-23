@@ -36,7 +36,11 @@ function draw(macs) {
     box.append(Object.assign(el('h2', m.name), { id: `mac-${i}` }), p);
     if ('action' in m) {
       const row = el('p', '', 'row');
-      if (peek && m.kind === 'personal' && !m.doing) box.append(Object.assign(el('img', '', 'screen'), { src: peek, alt: `The screen of ${m.name} when you opened this page`, onclick: () => open(m) }));
+      if (peek && m.kind === 'personal' && !m.doing) {
+        const pic = el('p', '');
+        pic.append(Object.assign(el('img', ''), { src: peek, alt: `The screen of ${m.name} when you opened this page`, onclick: () => open(m) }));
+        box.append(pic);
+      }
       if (m.doing) p.append(el('br', ''), DOING[m.doing]);
       else if (m.action) row.append(button(m.action[1], '', () => { if (m.action[0] !== 'power_cycle' || confirm(`Restart ${m.name}? Anything unsaved on it is lost.`)) open(m, m.action[0]); }));
       row.append(button('See its screen', m.action && !m.doing ? 'plain' : '', () => open(m)));
