@@ -41,6 +41,12 @@ test('status and doctor show overdue replies with processes up, and distinguish 
   await report('stale', /reply status is stale/);
 });
 
+test('doctor says when the agent on the KVM stays in memory while idle, and what stops it', () => {
+  const said = (stops_idle) => plain(buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status({ agent: { checked_at: NOW, pending: 0, stops_idle } }) }, now: NOW }));
+  assert.match(said(false), /stays in memory when idle[\s\S]*--worker-idle-minutes 10/);
+  for (const fine of [true, null, undefined]) assert.doesNotMatch(said(fine), /idle-minutes/);
+});
+
 test('doctor: a healthy, set-up Mac has nothing to do', () => {
   const m = buildDoctor({ name: 'mini', mac: { notify: { kind: 'ntfy' }, heartbeat: { url: 'x' }, kvm: { tls_sha256: 'AA' } }, kvm: KVM, sit: { via: 'ssh kvm', status: status() }, now: NOW });
   const out = plain(m);

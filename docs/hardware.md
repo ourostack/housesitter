@@ -12,7 +12,7 @@
 On the Mac, once:
 
 ```sh
-sudo pmset -a autorestart 1     # turn back on when power returns (after a plug cycle or an outage)
+sudo pmset -a $(pmset -g cap | grep -ow autorestartatconnect || echo autorestart) 1     # start when power is connected
 sudo pmset -a displaysleep 0    # keeps the KVM's picture alive; a dark screen reads as "can't see", and gets you a message
 ```
 
@@ -36,7 +36,7 @@ macOS sees the KVM as one more display (the Comet shows up as "GLKVM", at 2560x1
 | A new unit's admin password is set on its first-run web page when the API is off | `adopt` makes the password, keeps it in your Keychain, puts it on the clipboard and opens the page: the one paste you do. |
 | The video encoder runs only while a viewer is connected, so a headless snapshot answers 503 | Every snapshot and OCR holds a stream open first, on the KVM and over HTTPS. |
 | At high resolutions a "JPEG" snapshot can be an H.264 frame | The sitter checks and tries MJPEG. On firmware V1.7.1 at 2560x1440 that changes nothing, so it puts the encoder back and decodes one keyframe on the KVM itself with its own `ffmpeg` (about 2 s). |
-| On firmware V1.7.1 at 2560x1440, kvmd's OCR answers HTTP 500 (no tesseract on the device) | The sitter reads its own decoded frames instead: a menu bar means a desktop (and the clock at its right end must keep changing). It types only where it can match the password field itself on that frame. |
+| On firmware V1.7.1 at 2560x1440, kvmd's OCR answers HTTP 500 (no tesseract on the device) | The sitter doesn't ask, and reads its own decoded frames instead: a menu bar means a desktop (and the clock at its right end must keep changing). It types only where it can match the password field itself on that frame. |
 | A Mac boot re-enumerates the KVM's USB keyboard; HDMI coming back alone does not | The boot watch uses that to know when to look closely. A boot alone never authorises typing. |
 | Its dropbear SSH server (2019.78 on firmware V1.7.1) refuses ed25519 keys | housesitter uses an ECDSA key. |
 | Firmware V1.5.1, as a new Comet PoE ships with it: no `ssh_key` call in the API (HTTP 404) | `adopt` adds its key over SSH with the admin password. |
