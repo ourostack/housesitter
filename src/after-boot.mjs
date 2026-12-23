@@ -28,6 +28,15 @@ export function startsAtLogin(p) {
   return p.RunAtLoad === true || k === true || Boolean(k && typeof k === 'object' && 'SuccessfulExit' in k);
 }
 
+// The plists that Login Items has switched off for this user, from `sfltool dumpbtm`, which only answers an administrator.
+export function switchedOffIn(text, uid) {
+  const mine = String(text).split(/^ *Records for UID /m).find((s) => s.startsWith(`${uid} `)) || '';
+  return new Set(mine.split(/^ *#\d+:/m).filter((r) => /Disposition: \[.*\bdisallowed\b/.test(r)).map((r) => r.match(/^ *URL: (?:file:\/\/)?(\/.*\.plist)$/m)?.[1]).filter(Boolean));
+}
+
+// `ouro-v2 doctor` exits 3 when it ran and found something, which it reports itself.
+const foundSomething = (p, a) => a.exit === 3 && Array.isArray(p.ProgramArguments) && /(^|\/)ouro(-v2)?$/.test(p.ProgramArguments[0]) && p.ProgramArguments[1] === 'doctor';
+
 export function realDeps({ home = os.homedir(), uid = process.getuid(), loginStartedAt }) {
   return {
     uid, loginStartedAt,
@@ -35,6 +44,8 @@ export function realDeps({ home = os.homedir(), uid = process.getuid(), loginSta
     launchctl: (a) => run('/bin/launchctl', a),
     plutil: (a) => run('/usr/bin/plutil', a),
     held: () => loadConfig().launchd_disabled,
+    switchedOff: async () => { const r = await run('/usr/bin/sudo', ['-n', '/usr/bin/sfltool', 'dumpbtm']); return r.code === 0 ? switchedOffIn(r.stdout, uid) : null; },
+    managed: async () => !/^MDM enrollment: No/m.test((await run('/usr/bin/profiles', ['status', '-type', 'enrollment'])).stdout),
     host: os.hostname().replace(/\.local$/, ''),
     setupAssistantOpen: async () => (await run('/usr/bin/pgrep', ['-x', '-U', String(uid), 'Setup Assistant'])).code === 0,
   };
@@ -45,7 +56,7 @@ async function readJob(file, plutil) {
   try { return await readPlist(file, plutil); } catch (e) {
     if ((await plutil(['-lint', file])).code !== 0) throw e;
     const p = {};
-    for (const k of ['Label', 'RunAtLoad', 'KeepAlive', 'StartInterval', 'LimitLoadToSessionType', 'Disabled']) {
+    for (const k of ['Label', 'RunAtLoad', 'KeepAlive', 'StartInterval', 'LimitLoadToSessionType', 'Disabled', 'ProgramArguments']) {
       let r = await plutil(['-extract', k, 'json', '-o', '-', file]);
       if (r.code !== 0) r = await plutil(['-extract', k, 'raw', '-o', '-', file]);
       if (r.code !== 0) continue;
@@ -65,6 +76,7 @@ export async function lookAtJobs(d, also = []) {
   if (off.code !== 0) throw new Error('launchctl print-disabled failed');
   const disabled = disabledMap(off.stdout);
   const jobs = new Map();
+  let loginItems, managed;
   for (const dir of d.dirs) {
     if (!fs.existsSync(dir)) continue;
     for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.plist')).sort()) {
@@ -85,6 +97,13 @@ export async function lookAtJobs(d, also = []) {
       // Running now is what matters here, however the run before it ended.
       if (row.state === 'failing' && a.running) Object.assign(row, { state: 'ok', why: `running (pid ${a.pid})`, unproven: true });
       const waiting = row.state === 'failing' && a.loaded && !a.runs && a.pid === null;
+      if (row.state === 'failing' && foundSomething(p, a)) Object.assign(row, { state: 'ok', why: 'its last run found something, and reported it' });
+      if (row.why === 'not loaded') {
+        if (loginItems === undefined) loginItems = await d.switchedOff();
+        if (loginItems?.has(file)) Object.assign(row, { state: 'off', why: 'Login Items' });
+        // Where Login Items cannot be read: management's software installs its jobs for every user, and on a Mac that is not enrolled they stay unloaded.
+        else if (!loginItems && dir !== d.dirs[0] && !(managed ??= await d.managed())) row.state = 'info';
+      }
       jobs.set(p.Label, { ...row, file, waiting, held_start: Boolean(a.held_start) });
     }
   }
@@ -166,21 +185,24 @@ export function report({ st, jobs, d }) {
     const s = st.started[j.label];
     const why = s?.error ? `launchctl would not start it: ${s.error}` : j.waiting && s ? 'Housesitter asked launchd to start it, and it still has not started' : j.why;
     const fix = j.why === 'not loaded' ? `launchctl bootstrap gui/${d.uid} '${j.file}'` : !j.waiting && !j.no_answer && j.file.endsWith(`${j.label}.plist`) ? `read its log, at the path after StandardErrorPath in ${j.file}` : null;
-    L.push(`- ${j.label}${s && !s.error ? ' (started by Housesitter)' : ''}: ${why}${j.why === 'not loaded' ? ', though nothing has switched it off' : ''}${fix ? `. ${j.why === 'not loaded' ? 'To load it' : 'Next'}: ${fix}` : ''}`);
+    L.push(`- ${j.label}${s && !s.error ? ' (started by Housesitter)' : ''}: ${why}${j.why === 'not loaded' ? ', though launchctl does not have it switched off' : ''}${fix ? `. ${j.why === 'not loaded' ? 'To load it' : 'Next'}: ${fix}` : ''}`);
   }
   if (known.length) L.push(`Reported after an earlier login and still failing, so yours too: ${known.map((j) => `${j.label} (${j.why})`).join(', ')}.`);
-  L.push(news.length ? 'These are yours to fix, without asking a person. The list now (this only reads): housesitter restart-copilot --status' : 'Nothing is left to do.');
+  const info = jobs.filter((j) => j.state === 'info').map((j) => j.label);
+  if (info.length) L.push(`For information only, leave these as they are: ${info.join(', ')}. They are not loaded; they were installed for every user of this Mac, which is not enrolled in management.`);
+  L.push(news.length ? 'The jobs marked - are yours to fix, without asking a person. The list now (this only reads): housesitter restart-copilot --status' : 'Nothing is left to do.');
   return L.join('\n');
 }
 
 export function readAfterBoot(state) {
   const st = readJson(fileOf(state), null);
-  return st && { login_at: st.seen_at, checked_at: st.checked_at || null, started: Object.keys(st.started || {}), failing: (st.jobs || []).filter((j) => j.state === 'failing').map(({ label, why }) => ({ label, why })), should_run: (st.jobs || []).filter((j) => ['ok', 'failing'].includes(j.state)).length, unsent: st.unsent?.length || 0 };
+  return st && { login_at: st.seen_at, checked_at: st.checked_at || null, started: Object.keys(st.started || {}), failing: (st.jobs || []).filter((j) => j.state === 'failing').map(({ label, why }) => ({ label, why })), info: (st.jobs || []).filter((j) => j.state === 'info').map((j) => j.label), should_run: (st.jobs || []).filter((j) => ['ok', 'failing'].includes(j.state)).length, unsent: st.unsent?.length || 0 };
 }
 
 export function renderAfterBoot(r) {
   if (!r?.checked_at) return 'login jobs: not checked yet since the last login';
   const L = [`login jobs: ${r.should_run - r.failing.length} of ${r.should_run} fine at ${hhmm(Date.parse(r.checked_at))}${r.started.length ? `; Housesitter started ${r.started.length} that the ${hhmm(Date.parse(r.login_at))} login had not` : ''}${r.unsent ? '; the report has not reached the agent yet and is sent again each check' : ''}`];
   for (const f of r.failing) L.push(`  ✗ ${f.label}: ${f.why}`);
+  if (r.info?.length) L.push(`  not loaded, for information: ${r.info.join(', ')}`);
   return L.join('\n');
 }

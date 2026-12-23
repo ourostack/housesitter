@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { run } from '../src/recovery.mjs';
-import { pass, readAfterBoot, renderAfterBoot, startsAtLogin } from '../src/after-boot.mjs';
+import { pass, readAfterBoot, renderAfterBoot, startsAtLogin, switchedOffIn } from '../src/after-boot.mjs';
 
 const MIN = 60000;
 const LOGIN = Date.parse('2026-12-23T17:00:00Z');
@@ -22,7 +22,7 @@ function mac(t, jobs, { held = [], disabled = {}, setupAssistant = false } = {})
   for (const [label, j] of Object.entries(jobs)) fs.writeFileSync(path.join(dir, `${label}.plist`), j.raw ?? JSON.stringify({ Label: label, ...j.plist }));
   const w = { jobs, login: LOGIN, kicks: [], told: [], sendOk: true, state: path.join(home, 'state'), dir };
   w.deps = {
-    uid: 501, host: 'studio', dirs: [dir, path.join(home, 'none')], held: () => held, loginStartedAt: async () => w.login, setupAssistantOpen: async () => setupAssistant,
+    uid: 501, host: 'studio', dirs: [dir, path.join(home, 'none')], managed: async () => false, switchedOff: async () => null, held: () => held, loginStartedAt: async () => w.login, setupAssistantOpen: async () => setupAssistant,
     plutil: async (a) => ({ code: 0, stdout: fs.readFileSync(a.at(-1), 'utf8') }),
     launchctl: async ([op, target]) => {
       if (op === 'print-disabled') return { code: 0, stdout: `{\n${Object.entries(disabled).map(([l, v]) => `\t"${l}" => ${v}`).join('\n')}\n}` };
@@ -58,6 +58,51 @@ test('a login that never finishes: what it held is started once, and the agent i
   for (const m of [60, 65, 70]) await w.pass(m);
   assert.deepEqual(w.kicks.slice(3), ['com.example.once']);
   assert.equal(w.told.length, 2);
+});
+
+test('management jobs that are not loaded are a problem on a managed Mac, and only information on one that is not', async (t) => {
+  for (const managed of [true, false]) {
+    const w = mac(t, { 'com.example.mine': { plist: { RunAtLoad: true }, print: done(1) } });
+    const shared = path.join(w.dir, '..', 'none');
+    fs.mkdirSync(shared);
+    fs.writeFileSync(path.join(shared, 'com.example.management.plist'), JSON.stringify({ Label: 'com.example.management', RunAtLoad: true }));
+    w.jobs['com.example.management'] = {};
+    w.deps.managed = async () => managed;
+    for (const m of [0, 5, 10]) await w.pass(m);
+    assert.equal(w.told.length, 1);
+    assert.match(w.told[0], managed ? /2 jobs that should be running[\s\S]*To load it: launchctl bootstrap gui\/501/ : /1 job that should be running[\s\S]*For information only, leave these as they are: com\.example\.management\./);
+    if (!managed) assert.doesNotMatch(w.told[0], /bootstrap/);
+    assert.equal(/for information: com\.example\.management/.test(renderAfterBoot(readAfterBoot(w.state))), !managed);
+    // With nothing else wrong, there is nothing to say.
+    w.jobs['com.example.mine'].print = done(0);
+    w.login += 60 * MIN;
+    for (const m of [60, 65, 70]) await w.pass(m);
+    assert.equal(w.told.length, 1);
+  }
+});
+
+test('a job switched off in Login Items is left alone, and one that is not is still reported', async (t) => {
+  const w = mac(t, { 'com.example.off': { plist: { RunAtLoad: true } }, 'com.example.lost': { plist: { RunAtLoad: true } } });
+  const item = (n, label, how) => ` #${n}:\n                 UUID: 00000000-0000-0000-0000-00000000000${n}\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, ${how}, notified] (0x9)\n                  URL: ${w.dir}/${label}.plist\n           Generation: 4\n\n`;
+  const head = (uid) => `========================\n Records for UID ${uid} : 00000000-0000-0000-0000-000000000${uid}\n========================\n\n Items:\n\n`;
+  const text = head(501) + item(1, 'com.example.off', 'disallowed') + item(2, 'com.example.lost', 'allowed') + head(502) + item(1, 'com.example.lost', 'disallowed');
+  assert.deepEqual([...switchedOffIn(text, 501)], [path.join(w.dir, 'com.example.off.plist')], "another user's switch is not this one's");
+  w.deps.switchedOff = async () => switchedOffIn(text, 501);
+  for (const m of [0, 5, 10]) await w.pass(m);
+  assert.equal(w.told.length, 1);
+  assert.match(w.told[0], /com\.example\.lost: not loaded/);
+  assert.doesNotMatch(w.told[0], /com\.example\.off/);
+});
+
+test("doctor's exit 3 means it found something, so the job is fine; another job's exit 3 is not", async (t) => {
+  const w = mac(t, {
+    'com.example.doctor': { plist: { RunAtLoad: true, ProgramArguments: ['/opt/bin/ouro-v2', 'doctor', '--json'] }, print: done(3) },
+    'com.example.doctor-broken': { plist: { RunAtLoad: true, ProgramArguments: ['/opt/bin/ouro-v2', 'doctor'] }, print: done(1) },
+    'com.example.other': { plist: { RunAtLoad: true, ProgramArguments: ['/opt/bin/other', 'doctor'] }, print: done(3) },
+  });
+  for (const m of [0, 5, 10]) await w.pass(m);
+  assert.match(w.told[0], /2 jobs that should be running/);
+  assert.doesNotMatch(w.told[0], /com\.example\.doctor:/);
 });
 
 test('a login where everything started says nothing', async (t) => {
@@ -100,7 +145,7 @@ test('what still is not right is named with its reason; a failure already report
   for (const m of [120, 125, 130, 135]) await w.pass(m);
   assert.equal(w.told.length, 1);
   const text = w.told[0];
-  assert.match(text, /com\.example\.gone: not loaded, though nothing has switched it off\. To load it: launchctl bootstrap gui\/501 '.*com\.example\.gone\.plist'/);
+  assert.match(text, /com\.example\.gone: not loaded, though launchctl does not have it switched off\. To load it: launchctl bootstrap gui\/501 '.*com\.example\.gone\.plist'/);
   assert.match(text, /com\.example\.crash: its last run exited 78/);
   assert.match(text, /com\.example\.server: it should be running all the time, and is not/);
   assert.match(text, /com\.example\.stuck \(started by Housesitter\): Housesitter asked launchd to start it, and it still has not started/);
