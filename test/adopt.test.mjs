@@ -625,11 +625,11 @@ test('run again, adopt says a try is armed or the password is proven, never to a
   const f = fakeDeps({ apiClosed: false });
   const go = () => adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, ...f.s.saved }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' });
   await go();
-  for (const [trust, says] of [['trial', /already armed/], ['verified', /already proven/]]) {
+  for (const [trust, says] of [['trial', /already armed.*learn-prompt/], ['verified', /already proven/]]) {
     f.s.gate = { trust };
     const { detail } = (await go()).at(-1);
     assert.match(detail, says);
-    assert.doesNotMatch(detail, /--trial|restart/);
+    assert.doesNotMatch(detail, /--trial/);
   }
   f.world.st.video = false;
   assert.match((await go()).at(-1).detail, /^waiting for a Mac. Once its HDMI is plugged/);
@@ -653,10 +653,9 @@ test('with no Mac plugged in, the KVM is made ready and only the cables wait', a
   const again = await adopt({ ...x, mac: { ...x.mac, ...f.s.saved } });
   assert.ok(again.every((r) => r.ok), JSON.stringify(again.filter((r) => !r.ok)));
   assert.equal('awaiting_mac' in kvmConfig(f), false);
-  assert.match(again.at(-1).detail, /set-up studio first/);
-  const arm = again.at(-1).detail.match(/housesitter (unlock studio --trial.*?"[^"]*")/)?.[1];
-  const call = parseCall(arm.match(/"[^"]*"|\S+/g).map((w) => w.replaceAll('"', '')));
-  assert.equal(needsWhy(call), false, 'the command it prints runs as printed');
+  const printed = [...again.at(-1).detail.matchAll(/housesitter ((?:set-up|unlock) studio .*?--why "[^"]*")/g)].map((m) => m[1]);
+  assert.deepEqual(printed.map((c) => c.split(' ')[0]), ['set-up', 'unlock']);
+  for (const c of printed) assert.equal(needsWhy(parseCall(c.match(/"[^"]*"|\S+/g).map((w) => w.replaceAll('"', '')))), false, `runs as printed: ${c}`);
 });
 
 test('a picture with no keyboard is a cable to move: the picture is still checked', async () => {

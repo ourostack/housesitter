@@ -648,8 +648,9 @@ export function steps() {
         if (cables.length) return { ok: false, decision: true, detail: `waiting for a Mac. Once its ${cables.join(' and ')} ${cables.length > 1 ? 'are' : 'is'} plugged into the KVM, run housesitter adopt ${x.name} again: it checks the cables and says what comes next` };
         const gate = x.dryRun ? {} : await x.deps.ssh(`python3 ${DIR}/sitter.py password`).then((r) => JSON.parse(r.stdout)).catch(() => ({}));
         if (gate.trust === 'verified') return { ok: true, detail: 'already proven: the sitter has unlocked this Mac with this password' };
-        if (gate.trust === 'trial') return { ok: true, detail: `one try is already armed or under way: don't arm it again. housesitter look ${x.name} shows where it stands` };
-        return { ok: true, next: true, detail: `on a new Mac still at its setup screens, run housesitter set-up ${x.name} first. Then arm one try with housesitter unlock ${x.name} --trial --why "<who asked>", start housesitter proof ${x.name} --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look ${x.name} shows the password field, teach it: housesitter learn-prompt ${x.name} --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back` };
+        const armed = gate.trust === 'trial';
+        const start = armed ? `one try is already armed or under way (housesitter doctor ${x.name} says which): don't arm it again. If the Mac hasn't restarted since,` : `on a new Mac still at its setup screens, first run housesitter set-up ${x.name} --full-name "<name>" --short-name "<name>" --why "<who asked>". Then arm one try with housesitter unlock ${x.name} --trial --why "<who asked>",`;
+        return { ok: true, next: true, detail: `${start} start housesitter proof ${x.name} --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look ${x.name} shows the password field, teach it: housesitter learn-prompt ${x.name} --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back` };
       },
     },
   ];
