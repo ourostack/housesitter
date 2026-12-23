@@ -686,9 +686,25 @@ test("a firmware without the ssh_key call gets our key over SSH with the admin p
   };
   const old = await add(404);
   assert.deepEqual([old.r.ok, old.sent], [true, [[authorizeKey('ecdsa-sha2-nistp256 AAAAfake housesitter studio'), 'ecdsa-sha2-nistp256 AAAAfake housesitter studio\n']]]);
+  assert.equal(old.r.added, 'over SSH with the admin password');
+  assert.equal((await add(200)).r.added, "through the KVM's API");
   assert.match((await add(404, 255)).r.detail, /HTTP 404.*over SSH.*Permission denied.*PiKVM/);
   const refused = await add(403);
   assert.deepEqual([refused.r.ok, refused.sent.length], [false, 0]);
+});
+
+test('adopt says when it added its SSH key and turned Tailscale on, and says neither when it changed neither', async () => {
+  for (const [apiClosed, step] of [[false, 'sitter'], [true, 'open-api']]) {
+    const f = fakeDeps({ apiClosed });
+    f.s.tailscaleOff = true;
+    f.deps.secrets.set('keychain:housesitter/tailnet-kvm', 'tskey-auth-x');
+    const run = async () => {
+      const results = await adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, ...f.s.saved }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' });
+      return ['open-api', 'sitter', 'tailnet'].filter((id) => /added this Mac's SSH key|turned it on/.test(results.find((r) => r.id === id).detail));
+    };
+    assert.deepEqual(await run(), [step, 'tailnet']);
+    assert.deepEqual(await run(), []);
+  }
 });
 
 test('Tailscale that the firmware ships off is turned on before the KVM joins, and left alone when nothing is to join', async () => {
@@ -701,7 +717,7 @@ test('Tailscale that the firmware ships off is turned on before the KVM joins, a
   };
   const on = await go(true);
   assert.deepEqual([on.r.ok, on.off], [true, false]);
-  assert.match(on.r.detail, /^kvm-studio/);
+  assert.match(on.r.detail, /^Tailscale was off on the KVM: turned it on; kvm-studio/);
   const none = await go(false);
   assert.deepEqual([none.r.skipped, none.off], [true, true]);
 });
