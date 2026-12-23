@@ -1685,6 +1685,53 @@ test('under the floor, a cache a live process holds a file open in, or works in,
   } finally { for (const k of kids) k.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test('under the floor, only quiet scratch of an ended session with its git work saved goes, and a linked worktree goes through git', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-ses-'))), tmp = path.join(home, 'tmp'), reg = path.join(home, '.claude', 'sessions'), ids = {};
+  const g = (d, ...a) => execFileSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' }).toString();
+  const age = (p) => { if (fs.lstatSync(p).isDirectory()) for (const n of fs.readdirSync(p)) age(path.join(p, n)); fs.lutimesSync(p, 1, 1); };
+  const mk = (name, project = '-p') => {
+    const id = ids[name] = `00000000-0000-0000-0000-${String(Object.keys(ids).length).padStart(12, '0')}`, dir = path.join(tmp, project, id), log = path.join(home, '.claude', 'projects', project);
+    fs.mkdirSync(dir, { recursive: true }); fs.mkdirSync(log, { recursive: true }); fs.writeFileSync(path.join(dir, 'f'), 'x'); fs.writeFileSync(path.join(log, `${id}.jsonl`), '{}');
+    return dir;
+  };
+  const log = (name) => path.join(home, '.claude', 'projects', '-p', ids[name]);
+  let claude;
+  try {
+    fs.mkdirSync(reg, { recursive: true });
+    const origin = path.join(home, 'origin.git'), main = path.join(home, 'main');
+    execFileSync('git', ['init', '-q', '--bare', origin]); execFileSync('git', ['init', '-q', main]); fs.writeFileSync(path.join(main, 'a'), 'a');
+    g(main, 'add', '.'); g(main, 'commit', '-qm', 'a'); g(main, 'remote', 'add', 'origin', origin); g(main, 'push', '-q', 'origin', 'HEAD:refs/heads/x'); g(main, 'fetch', '-q');
+    const dirs = Object.fromEntries(['ended', 'linked', 'locked', 'unsaved', 'bare', 'parent', 'running', 'talking', 'agent', 'nolog', 'fresh'].map((n) => [n, mk(n)]));
+    dirs.unlisted = mk('unlisted', home.replace(/[^a-zA-Z0-9]/g, '-'));
+    for (const n of ['linked', 'locked', 'unsaved']) g(main, 'worktree', 'add', '-q', '--detach', path.join(dirs[n], 'node_modules', 'wt'));
+    g(main, 'worktree', 'lock', path.join(dirs.locked, 'node_modules', 'wt'));
+    fs.writeFileSync(path.join(dirs.unsaved, 'node_modules', 'wt', 'new'), 'n');
+    execFileSync('git', ['clone', '-q', '--bare', origin, path.join(dirs.bare, 'b.git')], { stdio: 'pipe' });
+    execFileSync('git', ['clone', '-q', '-b', 'x', origin, path.join(dirs.parent, 'c')], { stdio: 'pipe' }); g(path.join(dirs.parent, 'c'), 'worktree', 'add', '-q', '--detach', path.join(home, 'outside'));
+    fs.mkdirSync(path.join(log('agent'), 'subagents'), { recursive: true });
+    age(tmp); age(path.join(home, '.claude', 'projects'));
+    fs.writeFileSync(path.join(log('agent'), 'subagents', 'a.jsonl'), '{}'); fs.writeFileSync(`${log('talking')}.jsonl`, '{}'); fs.rmSync(`${log('nolog')}.jsonl`); fs.writeFileSync(path.join(dirs.fresh, 'f'), 'y');
+    fs.writeFileSync(path.join(reg, 'me.json'), JSON.stringify({ pid: process.pid, sessionId: ids.running }));
+    fs.symlinkSync(process.execPath, path.join(home, 'claude'));
+    claude = spawn(path.join(home, 'claude'), ['-e', "console.log('up'); setInterval(() => {}, 1e6)"], { cwd: home, stdio: ['ignore', 'pipe', 'ignore'] });
+    await new Promise((res) => claude.stdout.once('data', res));
+    const rows = [], d = { ...realDiskDeps({ home, state: path.join(home, 'st'), claudeTmp: tmp }), usage: () => ({ free: 60 * GIB, size: 460 * GIB }), buildOutputs: () => [], buildCommands: () => [], caches: () => [], sweepLog: (r) => rows.push(r) };
+    const left = () => Object.keys(dirs).filter((n) => fs.existsSync(dirs[n])), all = left();
+    await buildSweep({ dry_run: true }, d);
+    await buildSweep({ if_due: true }, { ...d, usage: () => ({ free: 130 * GIB, size: 460 * GIB }) });
+    fs.writeFileSync(path.join(reg, 'bad.json'), '{'); await buildSweep({ if_due: true }, d); fs.rmSync(path.join(reg, 'bad.json'));
+    assert.deepEqual(left(), all, 'a dry run, a run above the floor and an unreadable session list remove nothing');
+    await buildSweep({ if_due: true }, d);
+    assert.deepEqual(left(), all.filter((n) => !['ended', 'linked'].includes(n)));
+    assert.doesNotMatch(g(main, 'worktree', 'list'), new RegExp(ids.linked), 'git no longer lists the worktree');
+    const why = Object.fromEntries(rows.at(-1).scratch_kept.map((x) => [Object.keys(dirs).find((n) => dirs[n] === x.dir), x.why]));
+    assert.deepEqual(why, { locked: 'git would not remove a worktree in it', unsaved: 'a git checkout in it has uncommitted or untracked changes', bare: 'a git checkout in it could not be read', parent: 'a git repository in it has a worktree elsewhere', running: `its session is running (pid ${process.pid})`, nolog: 'its transcript could not be found', unlisted: `an unlisted Claude session is running in its project (pid ${claude.pid})` });
+    assert.equal(rows.at(-1).kept['session scratch: its transcript changed within 6 h'], 2);
+    assert.equal(rows.at(-1).kept['session scratch: it changed within 6 h'], 1);
+  } finally { claude?.kill(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('hang guard: a pass stuck past hangAfter records a hung row naming its phase and ends; one that finishes clears it', async () => {
   const { hangGuard } = await import('../src/disk-prune.mjs');
   let fire, cleared = false, code = null, t = 0;
