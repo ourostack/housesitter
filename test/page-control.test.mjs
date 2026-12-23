@@ -3,6 +3,7 @@ import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -27,16 +28,13 @@ async function kvmSocket(world) {
   return { sock, server };
 }
 
-let ports = 20000 + (process.pid % 20000);
-
 async function open(t, options, config = {}) {
   const world = fakeWorld(options);
   const { sock, server } = await kvmSocket(world);
-  const port = ports++;
-  const page = spawn('python3', ['scripts/page-sample.py', String(port), '--config', JSON.stringify({ kvmd_socket: sock, ...config })], { cwd: ROOT, stdio: 'ignore' });
+  const page = spawn('python3', ['scripts/page-sample.py', '0', '--config', JSON.stringify({ kvmd_socket: sock, ...config })], { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(() => { page.kill(); server.close(); server.closeAllConnections(); });
-  const url = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) { if (await fetch(url).then((r) => r.ok, () => false)) break; await new Promise((r) => setTimeout(r, 100)); }
+  const ended = once(page, 'exit').then(([code]) => { throw new Error(`the page server ended before it listened (exit ${code})`); });
+  const url = String(await Promise.race([once(page.stdout, 'data'), ended])).trim();
   const press = async (body, headers = { origin: 'https://kvm.example.ts.net', 'x-forwarded-host': 'kvm.example.ts.net' }) => {
     const r = await fetch(`${url}/api/do`, { method: 'POST', headers, body: JSON.stringify(body) });
     return { status: r.status, ...(await r.json()) };

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""The fleet page with made-up Macs, one in each state a person can meet, on http://127.0.0.1:<port> (default 4173): for
-Ouro check and for looking at it. Only here does it answer without Tailscale's sign-in, and anyone is the owner.
+"""The fleet page with made-up Macs, one in each state a person can meet, on http://127.0.0.1:<port> (default 4173; 0 for
+any free one), which it prints: for Ouro check and for looking at it. Only here does it answer without Tailscale's
+sign-in, and anyone is the owner.
 With --config '<json>', the sitter's config, its controls work a KVM (test/page-control.test.mjs: the fake one)."""
 import importlib.util
 import json
@@ -44,4 +45,6 @@ page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now 
 frozen = {"name": "Garage mini", "kind": "personal", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
 page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
 
-page.serve(int(args[0]) if args and args[0].isdigit() else 4173).serve_forever()
+server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
+print("http://127.0.0.1:%d" % server.server_address[1], flush=True)
+server.serve_forever()
