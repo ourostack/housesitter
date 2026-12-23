@@ -40,8 +40,12 @@ struct TalkView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                if talk.working, talk.asks.isEmpty { note("Housesitter is working on it…") }
-                if let trouble = talk.trouble { note(trouble) }
+                if talk.working, talk.asks.isEmpty {
+                    // About ten seconds, most times, so it moves.
+                    OuroMessage(role: .assistant, imageURL: Self.face, streaming: true) {
+                        Text(talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(House(scheme).soft)
+                    }
+                }
                 if alerts.allowed == false {
                     note("Notifications are off, so you’ll see answers only here.")
                     OuroButton("Open Settings", variant: .outline) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.frame(maxWidth: .infinity)
@@ -50,13 +54,18 @@ struct TalkView: View {
             .padding(.horizontal)
             .background { House(scheme).wall.ignoresSafeArea() }
             .safeAreaInset(edge: .bottom) {
-                OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: talk.canSend ? nil : "Housesitter is still on your last message") { text in
+                VStack(alignment: .leading, spacing: 8) {
+                    if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(House(scheme).alarm) }
+                    OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: talk.canSend ? nil : "Housesitter is still on your last message") { text in
                     Task {
                         await talk.send(text)
                         await alerts.ask()
                     }
+                    }
                 }
                 .padding(.horizontal, 24).padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                .background { House(scheme).wall.ignoresSafeArea() }
             }
             .navigationTitle("Housesitter")
             .navigationBarTitleDisplayMode(.inline)
@@ -72,6 +81,8 @@ struct TalkView: View {
         }
         .task(id: phase) { if phase == .active { await talk.follow() } }
     }
+
+    private static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")
 
     private struct Row { var offset: Int; var said: Talk.Said; var day: String?; var continued: Bool }
 
@@ -90,7 +101,7 @@ struct TalkView: View {
     @ViewBuilder private func message(_ said: Talk.Said, continued: Bool) -> some View {
         switch said.from {
         case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) }
-        case .agent: OuroMessage(role: .assistant, imageURL: Bundle.main.url(forResource: "Housesitter", withExtension: "png"), continued: continued) { Text(said.text) }
+        case .agent: OuroMessage(role: .assistant, imageURL: Self.face, continued: continued) { Text(said.text) }
         case .app: note(said.text)
         }
     }
