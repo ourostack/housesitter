@@ -47,3 +47,21 @@
 .busy {
   opacity: 0.5;
 }
+
+/* With room, what you can do with a Mac sits beside how it is doing. */
+@media (min-width: 64rem) {
+  #macs section {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    column-gap: 2rem;
+  }
+
+  #macs section > * {
+    grid-column: 1;
+  }
+
+  #macs section > .row {
+    grid-area: 1 / 2 / span 2;
+    align-self: center;
+  }
+}
