@@ -380,28 +380,42 @@ def tell_phones(wait=5):
         push()
 
 
-def tell(text, turn):
-    """Send the owner's words to the agent, once for each `turn`: a phone that lost the answer asks again with the same one.
-    The daemon drops a turn when the line that started it closes, so this holds the line until the turn ends, whoever is
-    still looking."""
+def told(line, turn):
+    return any(e.get("turnId") == turn for e in recent(line)["events"])
+
+
+def cancel(turn):
+    """The phone never heard whether this message arrived. Returns whether it did; if not, it never will."""
     with TELLING:
         if turn in TALKING:
-            return
-        TALKING.add(turn)
-    line = None
-    try:
+            return True
+        with Agent() as line:
+            if told(line, turn):
+                return True
+        save("cancelled.json", (load("cancelled.json", []) + [turn])[-200:])
+        return False
+
+
+def tell(text, turn):
+    """Send the owner's words to the agent, once for each `turn`: a phone that lost the answer may send it again. Returns
+    False for one the phone has cancelled. The daemon drops a turn when the line that started it closes, so this holds the
+    line until the turn ends, whoever is still looking."""
+    with TELLING:  # one at a time, so a repeat or a cancel waits to hear how the first went
+        if turn in TALKING:
+            return True
+        if turn in load("cancelled.json", []):
+            return False
         line = Agent()
-        if any(e.get("turnId") == turn for e in recent(line)["events"]):
-            TALKING.discard(turn)
+        try:
+            if told(line, turn):
+                line.__exit__()
+                return True
+            line.ask("session.subscribe")
+            line.ask("turn.start", turnId=turn, channel="cli", message=text)
+        except (OSError, ValueError, KeyError):
             line.__exit__()
-            return
-        line.ask("session.subscribe")
-        line.ask("turn.start", turnId=turn, channel="cli", message=text)
-    except (OSError, ValueError, KeyError):
-        TALKING.discard(turn)
-        if line:
-            line.__exit__()
-        raise
+            raise
+        TALKING.add(turn)
 
     def hold():
         try:
@@ -418,11 +432,12 @@ def tell(text, turn):
         TALKING.discard(turn)
         tell_phones()
     threading.Thread(target=hold, daemon=True).start()
+    return True
 
 
 def say(body):
     """The owner's message, or their answer to something the agent asked leave for. Returns the HTTP status and body."""
-    text, turn = body.get("text"), body.get("id", uuid.uuid4().hex)
+    text, turn = body.get("text"), body.get("cancel", body.get("id", uuid.uuid4().hex))
     phone = body.get("phone")
     if phone is not None:
         if not isinstance(phone, str) or not PUSH.fullmatch(phone):
@@ -433,12 +448,14 @@ def say(body):
         if isinstance(body.get("ask"), str):
             with Agent() as line:
                 line.ask("permission.resolve", requestId=body["ask"], optionId="allow-once" if body.get("allow") is True else "reject-once")
-        elif not isinstance(text, str) or not text.strip() or len(text) > 8000:
-            return 400, {"error": "Write something first, up to 8,000 characters."}
         elif not isinstance(turn, str) or not re.fullmatch(r"[0-9a-f-]{32,36}", turn):
             return 400, {"error": "The message's id must be a UUID."}
-        else:
-            tell(text, turn)
+        elif "cancel" in body:
+            return 200, {"sent": cancel(turn)}
+        elif not isinstance(text, str) or not text.strip() or len(text) > 8000:
+            return 400, {"error": "Write something first, up to 8,000 characters."}
+        elif not tell(text, turn):
+            return 410, {"error": "You cancelled this message."}
         return 200, {"ok": True}
     except (OSError, ValueError, KeyError):
         return 503, {"error": "It didn't get that. It may be restarting, or still answering."}

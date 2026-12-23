@@ -36,7 +36,7 @@ function button(word, cls, press) {
 async function ask(kvm, path, body) {
   const r = await fetch(kvm + path, { signal: AbortSignal.timeout(12000), ...(body && { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(body) }) });
   const a = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(a.error || `HTTP ${r.status}`), { said: a.error });
+  if (!r.ok) throw Object.assign(new Error(a.error || `HTTP ${r.status}`), { said: a.error, refused: r.status < 500 });
   return a;
 }
 
@@ -174,13 +174,16 @@ async function notify() {
 }
 
 // The conversation. It is the agent's own record, read again while the view is open.
-const drafts = {}; // what you hadn't sent yet, for each KVM
-let tried = null; // the last message sent, with its id: sent again, it keeps it, so it is never there twice
+// For each KVM, what you hadn't sent yet, and the last message until its KVM has it. Saved, because iOS closes the app when it likes.
+const kept = JSON.parse(localStorage.getItem('words') || '{}');
+const keep = (kvm, what) => { Object.assign(kept[kvm] ||= {}, what); localStorage.setItem('words', JSON.stringify(kept)); };
+
 function talk(m) {
   $('who').replaceChildren(el('span', 'Housesitter'), ' ', el('span', `on ${m.name}'s KVM`));
   $('words').setAttribute('aria-label', `Message Housesitter on ${m.name}'s KVM`);
   $('said').replaceChildren(el('p', 'Getting your conversation…', 'ouro-message-note'));
-  $('words').value = drafts[m.kvm] || '';
+  $('words').value = kept[m.kvm]?.draft || '';
+  $('words').oninput = () => keep(m.kvm, { draft: $('words').value });
   // The end stays in view as answers come, the composer grows or the phone's keyboard opens, unless you scrolled up.
   const box = $('said').parentElement;
   let atEnd = true;
@@ -189,15 +192,16 @@ function talk(m) {
   for (const part of [box, $('said'), $('write')]) grows.observe(part);
   let over = false;
   let timer;
-  let sending = null; // shown at once, until the agent's record has it
-  let unsure = 0; // when the line dropped before the KVM answered, so it may have the message
+  let sending = kept[m.kvm]?.sending; // the last message and its id, shown at once, until the agent's record has it
+  let unsure = !!sending; // whether the KVM got it: the line dropped, or the app closed, before it said
+  let asking = false; // the message is on its way to the KVM
   let trouble = '';
   let had = { said: [], working: false, asks: [] };
 
   const paint = () => {
     const rows = [];
     let last = 0;
-    for (const s of [...had.said, ...(sending ? [{ from: 'me', text: sending }] : [])]) {
+    for (const s of [...had.said, ...(sending ? [{ from: 'me', text: sending.text }] : [])]) {
       const at = s.at && Date.parse(s.at);
       if (at && at - last > 3600000) rows.push(el('p', when(at), 'ouro-message-note'));
       last = at || last;
@@ -220,7 +224,8 @@ function talk(m) {
       offer.append(button('Notify me when it answers', 'ouro-button-secondary', () => notify().catch(() => { trouble = "This phone didn't turn notifications on. You can in Settings, under Notifications."; }).then(paint)));
       rows.push(offer);
     }
-    if (trouble) rows.push(el('p', trouble, 'ouro-message-note'));
+    if (trouble || unsure) rows.push(el('p', unsure ? `Checking with ${m.name}'s KVM whether this was sent. If this stays, check that Tailscale is on.` : trouble, 'ouro-message-note'));
+    $('write').querySelector('button').disabled = had.working || !!sending;
     const next = el('div', '');
     next.append(...rows);
     if (next.innerHTML === $('said').innerHTML) return;
@@ -233,51 +238,61 @@ function talk(m) {
       const got = await ask(m.kvm, '/api/talk');
       if (over) return;
       had = got;
-      if (!unsure) trouble = '';
-      if (tried && got.said.some((s) => s.id === tried.id)) {
-        if ($('words').value === tried.text) $('words').value = '';
-        sending = tried = null;
-        unsure = 0;
-        trouble = '';
+      trouble = '';
+      if (sending && got.said.some((s) => s.id === sending.id)) settled();
+      else if (sending && !asking) {
+        const it = sending;
+        const { sent } = await ask(m.kvm, '/api/talk', { cancel: it.id }); // if it never got there, now it never will
+        if (over) return;
+        if (sending === it && !sent) notSent('Send it again when you like.');
+        else if (sending === it) unsure = false;
       }
-      else if (unsure && !got.working && Date.now() - unsure > 10000) notSent('Send it again when you like.'); // it never got there
     } catch (e) {
       if (over) return;
-      trouble = unsure ? `This may or may not have been sent. Can't reach ${m.name}'s KVM to check. Is Tailscale on?` : e.said || `Can't reach ${m.name}'s KVM. Check that Tailscale is on.`;
+      trouble = e.said || `Can't reach ${m.name}'s KVM. Check that Tailscale is on.`;
     }
     paint();
-    $('write').querySelector('button').disabled = had.working;
+    clearTimeout(timer);
     timer = setTimeout(read, had.working || sending ? 1500 : 8000);
   };
+  const settled = () => { sending = null; unsure = false; keep(m.kvm, { sending }); };
   const notSent = (why) => {
-    if (sending) { $('words').value ||= sending; sending = null; }
-    unsure = 0;
+    // Its words go back in the box, ahead of any you have written since.
+    keep(m.kvm, { draft: [sending.text, kept[m.kvm].draft].filter(Boolean).join('\n\n') });
+    settled();
+    $('words').value = kept[m.kvm].draft;
     trouble = `Not sent. ${why}`;
   };
   async function send(body) {
+    if (body.text) asking = true;
     try {
       await ask(m.kvm, '/api/talk', body);
     } catch (e) {
       if (over) return;
-      if (e.said || !body.text) notSent(e.said || `Can't reach ${m.name}'s KVM.`);
-      else { unsure = Date.now(); trouble = `The connection dropped, so this may or may not have been sent. Checking with ${m.name}'s KVM…`; }
+      if (!body.text) trouble = `Not sent. ${e.said || `Can't reach ${m.name}'s KVM.`}`;
+      else if (e.refused) notSent(e.said);
+      else unsure = true;
       paint();
       if (!unsure) return;
+    } finally {
+      if (body.text) asking = false;
     }
     if (!over) read();
   }
   $('write').onsubmit = (e) => {
     e.preventDefault();
-    if (had.working || !$('words').value.trim()) return;
-    sending = $('words').value.trim();
+    const text = $('words').value.trim();
+    if (had.working || sending || !text) return;
+    const next = { text, id: crypto.randomUUID() };
+    keep(m.kvm, { draft: '', sending: next }); // saved before the first try
+    sending = next;
     $('words').value = '';
     trouble = '';
     paint();
-    if (tried?.text !== sending) tried = { text: sending, id: crypto.randomUUID() };
-    send(tried);
+    send(sending);
   };
   read();
-  return () => { over = true; clearTimeout(timer); grows.disconnect(); drafts[m.kvm] = $('words').value || (unsure && sending) || ''; $('words').value = ''; };
+  return () => { over = true; clearTimeout(timer); grows.disconnect(); $('words').value = ''; };
 }
 
 // The live screen. The pad under it is a trackpad, so one thumb does it all; tapping the picture clicks right there.

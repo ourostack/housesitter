@@ -111,6 +111,13 @@ test('a message reaches the agent on the KVM, and its answer comes back', async 
   assert.equal((await ask('/api/talk', message)).ok, true);
   const again = await ask('/api/talk');
   assert.deepEqual([again.working, again.said.map((m) => [m.from, m.id])], [false, [['me', message.id], ['agent', message.id]]], 'sent again later, it is still there once');
+
+  // The phone never heard: it asks the KVM to cancel. A message that came stays; one that didn't never will.
+  assert.equal((await ask('/api/talk', { cancel: message.id })).sent, true);
+  const lost = { text: 'Too late', id: crypto.randomUUID() };
+  assert.equal((await ask('/api/talk', { cancel: lost.id })).sent, false);
+  assert.equal((await ask('/api/talk', lost)).status, 410);
+  assert.equal((await ask('/api/talk')).said.length, 2);
 });
 
 test('a restart and a turn-on run on whoever is looking, happen once, and say how they ended', async (t) => {
