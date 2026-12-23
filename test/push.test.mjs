@@ -19,6 +19,7 @@ test('a phone trades its token for an address that wakes it, and says only which
   const calls = apple(t, () => new Response(null, { status: 200 }));
   const address = await register();
   assert.ok(!address.includes(token) && new URL(address).pathname.length > 80, 'the token is sealed');
+  assert.equal(await register(), address, 'asked again, the same address');
   assert.equal((await post(address, undefined, { Topic: 'leave' })).status, 201);
   assert.deepEqual(calls.map((c) => c.url), [`https://api.push.apple.com/3/device/${token}`]);
   assert.equal(JSON.parse(calls[0].body).aps.alert.title, 'Housesitter needs your OK');

@@ -14,7 +14,8 @@ const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/'
 const sealer = async (env) => crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', text.encode(env.SEAL)), 'AES-GCM', false, ['encrypt', 'decrypt']);
 
 async function seal(env, words) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
+  // From the token itself, so a phone that asks again gets the address its KVMs already have, and is told once.
+  const iv = new Uint8Array(await crypto.subtle.digest('SHA-256', text.encode(`${env.SEAL} ${words}`))).slice(0, 12);
   const shut = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await sealer(env), text.encode(words));
   return b64(new Uint8Array([...iv, ...new Uint8Array(shut)]));
 }
