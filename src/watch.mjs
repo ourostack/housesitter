@@ -69,11 +69,8 @@ export async function sendNtfy(n, title, body, { email = null, token = null, fet
   return { result: `posted ${r.status}${email ? ', emailed' : ''}`, emailed: Boolean(email) };
 }
 
-// Wake the iPhone app too, as the sitter does (`ring_app`). It is an extra: the message has already gone.
-export const ringApp = (phones, fetchFn = fetch) => Promise.allSettled(phones.map((phone) => fetchFn(phone, { method: 'POST', headers: { Topic: 'mac' }, signal: AbortSignal.timeout(10000) })));
-
-// One minute of the watch. Pure but for `ask` (SSH to the sitter), `send` (the message) and `ring` (the app); returns the new state.
-export async function watchOnce({ name, by, notify, ask, send, ring = ringApp, state = {}, now = Date.now(), silentMin = SILENT_MIN, test = false, probe = false, emailPerDay }) {
+// One minute of the watch. Pure but for `ask` (SSH to the sitter) and `send` (the message); returns the new state.
+export async function watchOnce({ name, by, notify, ask, send, state = {}, now = Date.now(), silentMin = SILENT_MIN, test = false, probe = false, emailPerDay }) {
   const s = { ...state, sent: [...(state.sent || [])] };
   const pending = s.sent.filter((e) => !e.reported && now - e.at < DAY);
   let answer = null;
@@ -101,7 +98,6 @@ export async function watchOnce({ name, by, notify, ask, send, ring = ringApp, s
     s.last_ok_at = now;
     s.last_error = null;
     if (answer.via) s.last_via = answer.via;
-    if (answer.phones) s.phones = answer.phones; // the iPhone app's, kept for when the KVM can't be asked
     for (const e of s.sent) if (pending.some((p) => p.at === e.at)) e.reported = true;
     if (answer.emails_today != null) { s.sitter_emails_today = answer.emails_today; s.sitter_emails_today_at = now; }
     let said = null;
@@ -122,7 +118,6 @@ export async function watchOnce({ name, by, notify, ask, send, ring = ringApp, s
     const last = s.last_ok_at ? ` (last heard at ${clock(s.last_ok_at)})` : '';
     const r = await say(`${name}'s KVM is silent`, `${by}, the Mac, hasn't heard from housesitter on its KVM for ${Math.round(quiet / 60000)} min${last}: ${f.why}. Until it answers, nothing unlocks FileVault after a restart or power-cycles a frozen ${name}. The KVM may be off, unplugged or off the network, or its sitter stopped. Look: housesitter doctor ${name}.`);
     s.last_result = r.result;
-    if (r.delivered && !test) await ring(s.phones ?? []);
     // Only a delivered alert counts: a failed one is tried again next minute, and only a delivered one earns a "back".
     if (!r.delivered) return { state: s, ok: false, said: null, why: f.why };
     s.alerted_at = now;

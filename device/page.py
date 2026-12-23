@@ -168,18 +168,27 @@ def number(v):
 def hear(kvms, here, now):
     """The KVMs one Mac sees on this tailnet, and what their pages said. Another Mac may see more, or reach one this Mac
     can't, so a good reading stands until it is old, and a KVM leaves once no Mac has listed it for as long. What was last
-    said of its Mac is kept while a KVM is silent. `here` is this KVM's own address, left out."""
+    said of its Mac is kept while a KVM is silent, and the iPhone app is told once: neither that KVM nor its Mac may be able to. `here` is this KVM's own address, left out."""
     tailnet = here.partition(".")[2]
-    known = {kvm: k for kvm, k in load("kvms.json", {}).items() if now - k["listed"] <= QUIET_MS}
-    for k in kvms if isinstance(kvms, list) else []:
+    kvms = kvms if isinstance(kvms, list) else []
+    named = [k.get("kvm") for k in kvms if isinstance(k, dict)]
+    known = {kvm: k for kvm, k in load("kvms.json", {}).items() if kvm in named or now - k["listed"] <= QUIET_MS}
+    for k in kvms:
         kvm = k.get("kvm") if isinstance(k, dict) else None
         if not tailnet or not isinstance(kvm, str) or not re.fullmatch(r"[a-z0-9-]+\." + re.escape(tailnet), kvm) or kvm == here:
             continue
-        m, it = k.get("mac"), known.setdefault(kvm, {"read": 0, "mac": None})
+        m, it = k.get("mac"), known.setdefault(kvm, {"read": 0, "mac": None, "listed": now})
+        if now - it["listed"] > 150000 and it.get("silent") is not True:  # nobody looked for a while, as when a laptop sleeps: that is no KVM's silence
+            it["silent"] = now
         it.update(listed=now, online=k.get("online") is True)
         if isinstance(m, dict) and line(m.get("name"), 64) and m.get("kind") in (None, "personal", "work") and m.get("tone") in ("good", "warn", "bad") and line(m.get("word"), 64) \
                 and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and number(m.get("watts")) and number(m.get("since")) and type(m.get("at")) is int:
-            it.update(read=now, mac={f: m.get(f) for f in FACTS})
+            it.update(read=now, mac={f: m.get(f) for f in FACTS}, silent=None)
+        elif it["mac"]:
+            it["silent"] = it.get("silent") or now
+            if it["silent"] is not True and now - it["silent"] > QUIET_MS:
+                it["silent"] = True  # told once, until it answers
+                threading.Thread(target=push, args=("mac",), daemon=True).start()
     save("kvms.json", known)
 
 
@@ -403,7 +412,8 @@ class Agent:
 TALKING = set()  # the turns under way
 TELLING = threading.Lock()
 READ = [0.0]  # when the owner's app last read the conversation
-PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com|housesitter-push\.mendelow-studio\.workers\.dev)/[!-~]{1,1000}")  # the last is the app's: push/worker.mjs
+APP = "housesitter-push.mendelow-studio.workers.dev"  # the iPhone app's: push/worker.mjs
+PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com|%s)/[!-~]{1,1000}" % re.escape(APP))
 
 
 def b64(data):
@@ -424,13 +434,14 @@ def push_key(run=subprocess.run):
 
 
 def push(kind="answer", opener=urllib.request.urlopen, run=subprocess.run):
-    """Wake the owner's phones: `kind` is "answer" or "leave". It carries no words, so Apple and Google never see any: the phone
+    """Wake the owner's phones: `kind` is "answer", "leave", or for the iPhone app only, "mac": a Mac or its KVM needs them. It carries no words, so Apple and Google never see any: the phone
     reads them from this KVM. A phone that took the app off is forgotten."""
     phones = load("push.json", [])
-    if not phones:
+    to = [p for p in phones if kind != "mac" or APP in p]
+    if not to:
         return
     key, public = push_key(run)
-    for phone in list(phones):
+    for phone in to:
         claims = {"aud": "/".join(phone.split("/")[:3]), "exp": int(time.time()) + 3600, "sub": "https://github.com/ourostack/housesitter"}
         words = ".".join(b64(json.dumps(part).encode("utf-8")) for part in ({"typ": "JWT", "alg": "ES256"}, claims))
         der = run(["openssl", "dgst", "-sha256", "-sign", key], input=words.encode("ascii"), check=True, stdout=subprocess.PIPE).stdout
