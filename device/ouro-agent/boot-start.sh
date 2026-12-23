@@ -8,12 +8,15 @@ DATA=${HOUSESITTER_DATA:-/userdata}
 LOG=$DATA/ouro/samples/boot-start.log
 # The sitter keeps its state on /userdata. On 2026-12-20 two logs filled it, and the sitter could not answer the Mac's
 # watch. Under 64 MB free, clear logs over 1 MB, largest first, until 128 MB is free: a log is emptied, so its writer
-# keeps going; a compressed old one is deleted. The sitter's own logs and
-# an agent's session history (.ndjson outside a logs folder) are never touched.
+# keeps going; a compressed old one is deleted. The logs of the
+# sitter and the watcher, and an agent's session history (.ndjson outside a logs folder), are never touched.
+# The watcher's log is kept to 4 MB, plus one older copy, because nothing else limits it.
+W=$DATA/ouro/housesitter/watch.log
+[ -f "$W" ] && [ "$(wc -c <"$W")" -gt 4194304 ] && cp "$W" "$W.1" && : >"$W"
 free_kb() { df -k "$DATA" | awk 'NR==2{print $4}'; }
 if [ "$(free_kb)" -lt 65536 ]; then
   find "$DATA/ouro" -xdev -type f \( -name '*.log' -o -name '*.log.[0-9]' -o -name '*.csv' -o -name '*.csv.[0-9]' -o -path '*/logs/*.ndjson' -o -path '*/logs/*.ndjson.gz' \) \
-    ! -name 'sitter.log*' -size +2048 -exec du -k {} \; | sort -rn | while read -r kb f; do
+    ! -name 'sitter.log*' ! -name 'watch.log*' -size +2048 -exec du -k {} \; | sort -rn | while read -r kb f; do
     [ "$(free_kb)" -lt 131072 ] || break
     case "$f" in *.gz) rm -f "$f" ;; *) : >"$f" ;; esac
     echo "$(date -u +%FT%TZ) $DATA nearly full: cleared $f (${kb} KB)" >>"$LOG"

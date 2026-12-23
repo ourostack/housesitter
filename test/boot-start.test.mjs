@@ -1,4 +1,5 @@
 // device/ouro-agent/boot-start.sh keeps the KVM's storage from filling. Only that part runs here, with a pretend volume.
+import './setup.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,14 +34,18 @@ function run(files, free) {
 const LOGS = 'home/AgentBundles/Housesitter.ouro/state/daemon/logs';
 const files = {
   'home/.ouro-cli/daemon/logs/daemon.ndjson': 20, [`${LOGS}/ouro-bot.ndjson`]: 18, [`${LOGS}/ouro-bot.1.ndjson.gz`]: 30,
-  'housesitter/watch.log': 5, 'housesitter/sitter.log': 6, 'home/AgentBundles/Housesitter.ouro/state/sessions/a.archive.ndjson': 40, 'home/AgentBundles/Housesitter.ouro/state/sessions/dialog.json': 32,
+  'housesitter/watch.log': 3, 'housesitter/sitter.log': 6, 'home/AgentBundles/Housesitter.ouro/state/sessions/a.archive.ndjson': 40, 'home/AgentBundles/Housesitter.ouro/state/sessions/dialog.json': 32,
 };
 
-test('a nearly full KVM clears its largest logs, none of them over 32 MB, and keeps the sitter\'s log and session history', () => {
-  assert.deepEqual(Object.values(run(files, 50)), [0, 0, null, 0, 6, 40, 32]);
+test('a nearly full KVM clears its largest logs, none of them over 32 MB, and keeps the sitter\'s and watcher\'s logs and session history', () => {
+  assert.deepEqual(Object.values(run(files, 50)), [0, 0, null, 3, 6, 40, 32]);
 });
 
 test('it stops once enough is free, and does nothing while there is room', () => {
-  assert.deepEqual(Object.values(run({ ...files, 'samples/top.log': 60 }, 60)), [20, 18, null, 5, 6, 40, 32, 0]);
+  assert.deepEqual(Object.values(run({ ...files, 'samples/top.log': 60 }, 60)), [20, 18, null, 3, 6, 40, 32, 0]);
   assert.deepEqual(run(files, 70), files);
+});
+
+test('the watcher\'s log over 4 MB becomes its one older copy, however much is free', () => {
+  assert.deepEqual(Object.values(run({ 'housesitter/watch.log': 5, 'housesitter/watch.log.1': 1 }, 500)), [0, 5]);
 });
