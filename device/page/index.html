@@ -19,31 +19,37 @@
     <main id="list" class="ouro-page">
       <h1>Macs</h1>
       <p id="summary" class="ouro-lede" role="status"></p>
-      <div id="macs"></div>
-      <p id="install" class="quiet" hidden>To keep this as an app, open Safari’s page menu, tap Share, then View More, then Add to Home Screen.</p>
+      <div id="sitter" class="rows"></div>
+      <div id="macs" class="rows"></div>
+      <p id="install" class="foot" hidden>To make this an app: Share, then View More, then Add to Home Screen.</p>
       <noscript><p>This page needs JavaScript.</p></noscript>
+    </main>
+    <main id="mac" class="ouro-page ouro-full-view" hidden>
+      <header class="ouro-full-view-head">
+        <button class="back" type="button" data-back aria-label="Back to Macs"><svg viewBox="0 0 12 20" aria-hidden="true"><path d="M10 2 2 10l8 8" /></svg></button>
+        <h1 id="name"></h1>
+      </header>
+      <div id="about" tabindex="0" aria-labelledby="name" role="region"></div>
     </main>
     <main id="talk" class="ouro-page ouro-full-view" hidden>
       <header class="ouro-full-view-head">
-        <button class="ouro-button ouro-button-secondary" type="button" data-back>Macs</button>
-        <h1 id="who"></h1>
+        <button class="back" type="button" data-back aria-label="Back to Macs"><svg viewBox="0 0 12 20" aria-hidden="true"><path d="M10 2 2 10l8 8" /></svg></button>
+        <h1 id="who">Housesitter</h1>
       </header>
       <div class="ouro-messages" tabindex="0" aria-labelledby="who">
         <div id="said" class="ouro-messages-log" role="log" aria-labelledby="who"></div>
         <form id="write" class="ouro-composer">
-          <textarea id="words" class="ouro-field" rows="1" maxlength="8000" placeholder="Message" required></textarea>
+          <textarea id="words" class="ouro-field" aria-label="Message Housesitter" rows="1" maxlength="8000" placeholder="Message" required></textarea>
           <button class="ouro-button">Send</button>
         </form>
       </div>
     </main>
     <main id="screen" class="ouro-page ouro-full-view" hidden>
-      <header class="ouro-full-view-head">
-        <button class="ouro-button ouro-button-secondary" type="button" data-back>Macs</button>
-        <h1 id="whose"></h1>
-      </header>
+      <h1 id="whose" class="ouro-sr-only"></h1>
       <div id="stage"><canvas id="picture" role="img"></canvas></div>
       <p id="state" role="status"></p>
       <div id="pad"></div>
+      <div id="bar">
       <div id="keys" class="ouro-button-row" role="toolbar" aria-label="Keys">
         <button class="ouro-toggle" type="button" id="keyboard" aria-pressed="false">Keyboard</button>
         <button class="ouro-toggle" type="button" id="zoom" aria-pressed="false">Zoom</button>
@@ -58,6 +64,8 @@
         <button class="ouro-toggle" type="button" data-key="ArrowUp" aria-label="Up arrow">↑</button>
         <button class="ouro-toggle" type="button" data-key="ArrowRight" aria-label="Right arrow">→</button>
         <button class="ouro-toggle" type="button" data-key="Enter">Return</button>
+      </div>
+      <button class="ouro-button" type="button" data-back>Done</button>
       </div>
       <textarea id="typed" aria-label="Type on the Mac" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
     </main>
