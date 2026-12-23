@@ -82,6 +82,8 @@ def reply_state(sample, now):
 
 def raw_state(o, cfg=DEFAULTS):
     g = o.get
+    if g("awaited") is True:
+        return "awaited"
     up = g("answers") is True or (g("beat_min") is not None and g("beat_min") <= 3 and g("presence") is not False)
     if up:
         return "degraded" if g("screen") == "filevault" or g("booting") is True else "healthy"
@@ -122,7 +124,7 @@ def advance(mem, raw, now, cfg=DEFAULTS):
     state = "degraded" if held < need else raw
     if state != m.get("state"):
         m["state"], m["since"] = state, now
-    if state == "healthy":
+    if state in ("healthy", "awaited"):
         m["incident"] = None
     elif not m.get("incident") and state != "degraded":
         m["incident"] = {"started": now, "notified_at": None, "failed": {}}
@@ -1782,7 +1784,7 @@ def gate_refusal(g):
         return None
     if g["trust"] == "trial":
         return "the one trial try is used; waiting to see whether it reached the desktop"
-    return "the stored password is unverified, so it is never typed. Arm one supervised try: housesitter unlock <mac> --trial"
+    return "the stored password is unverified, so it is never typed. Arm one supervised try: housesitter unlock <mac> --trial --why \"<who asked>\""
 
 
 def settle_trial(now, desktop, log=None):
@@ -4106,8 +4108,6 @@ def clock_ticking(mem, clock, key="clock_seen"):
 
 def observe(cfg, kvmd, power, mem, now):
     obs = {"answers": tcp_answers(cfg.get("health")), "beat_min": None, "presence": None}
-    if (cfg.get("health") or {}).get("kind") == "json_age" and "age_min" in LAST_PROBE:
-        obs["heartbeat_age_min"] = LAST_PROBE["age_min"]
     try:
         st = kvmd.json("/streamer")
         src = (st.get("streamer") or {}).get("source") or {}
@@ -4151,6 +4151,19 @@ def observe(cfg, kvmd, power, mem, now):
             obs["plug_on"], obs["watts"] = p["on"], p["watts"]
         except Exception as e:  # noqa: BLE001
             obs["plug_error"] = str(e)[:120]
+    if cfg.get("awaiting_mac") and not mem.get("mac_seen"):
+        # Adopted before its Mac was there. Its USB, its screen or its network ends the wait for good; HDMI alone doesn't,
+        # since it can read as online with no Mac on it.
+        seen = obs["answers"] is True or obs["arp"] is True or obs.get("screen") in ("desktop", "filevault", "login")
+        if not seen:
+            try:
+                hid = kvmd.json("/hid")
+                seen = bool((hid.get("keyboard") or hid).get("online"))
+            except Exception as e:  # noqa: BLE001
+                obs["hid_error"] = str(e)[:120]
+        mem["mac_seen"] = seen
+        if not seen:
+            obs["awaited"] = True
     return obs
 
 
@@ -4534,7 +4547,7 @@ def heartbeat(cfg, status, opener=urllib.request.urlopen):
     url = (cfg.get("watched_by") or cfg.get("heartbeat") or {}).get("url")  # "heartbeat" is the 0.2 name
     if not url:
         return None
-    u = url if status["state"] in ("healthy", "degraded") else url.rstrip("/") + "/fail"
+    u = url if status["state"] in ("healthy", "degraded", "awaited") else url.rstrip("/") + "/fail"
     try:
         with opener(urllib.request.Request(u, data=status["state"].encode("utf-8"), method="POST"), timeout=8) as r:
             return r.status

@@ -1,7 +1,7 @@
 // Is the screen filling with sign-ins and prompts, and what opens them? On 23 December one Mac held 39 leftover sign-in tabs:
 // every session the Copilot app started asked for a sign-in that could not finish, and only a person noticed.
 // The heartbeat calls this: the process list every beat, the windows every 2 minutes, and the system log (slow) only for a
-// report. A browser's own tabs are not read. A sign-in is counted when its command waits for it, so one that ends between
+// report. On a Mac without the heartbeat the calendar-jobs job does, every 5 minutes. A browser's own tabs are not read. A sign-in is counted when its command waits for it, so one that ends between
 // two beats is missed; the rule needs only a few of them.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -246,8 +246,8 @@ export function readPrompts(state, now = Date.now()) {
 }
 
 export function renderPrompts(r) {
-  if (!r) return 'prompts: not checked yet (the heartbeat does it)';
-  const L = [`prompts: ${r.windows_failed ? `the windows could not be read since ${hhmm(Date.parse(r.windows_failed.since))} (${r.windows_failed.why})` : `${r.up.length || 'none'} on the screen`}${r.up.length ? ` (${r.up.map((w) => `${w.owner} since ${hhmm(Date.parse(w.since))}`).join(', ')})` : ''}; ${r.waiting || 'no'} sign-in${r.waiting === 1 ? '' : 's'} waiting${r.unsent ? '; the report has not reached the agent yet and is sent again every 5 minutes' : ''}`];
+  if (!r) return 'prompts: not checked yet (the heartbeat does it, or the calendar-jobs job on a Mac without one: restart-copilot --install-recovery --calendar-jobs)';
+  const L = [`prompts: ${r.windows_failed ? `the windows could not be read since ${hhmm(Date.parse(r.windows_failed.since))} (${r.windows_failed.why})` : `${r.up.length || 'none'} on the screen`}${r.up.length ? ` (${r.up.map((w) => `${w.owner} since ${hhmm(Date.parse(w.since))}`).join(', ')})` : ''}; ${r.waiting || 'no'} sign-in${r.waiting === 1 ? '' : 's'} waiting${r.unsent ? '; the report has not reached the agent yet and is sent again every 5 minutes' : ''} (checked at ${hhmm(Date.parse(r.checked_at))})`];
   for (const s of r.sign_ins) L.push(`  sign-ins opened by ${s.opener}: ${s.hour} in the last hour, ${s.day} in the last day`);
   return L.join('\n');
 }

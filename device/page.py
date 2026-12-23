@@ -54,6 +54,7 @@ WORDS = {
     "hung": ("Frozen", "bad", "It has power but isn't answering."),
     "off": ("Off", "bad", None),
     "down": ("Not answering", "bad", None),
+    "awaited": ("Not plugged in yet", "warn", "Its KVM is ready and waiting for the Mac's cables."),
     "unknown": ("Can't tell", "warn", "Its KVM can't see it right now."),
 }
 

@@ -16,7 +16,7 @@ const fileOf = (dir) => path.join(dir, 'agents.json');
 export function parseAgent(text) {
   const s = String(text || '');
   const num = (k) => { const m = s.match(new RegExp(`^\\t${k} = (-?\\d+)`, 'm')); return m ? Number(m[1]) : null; };
-  return { loaded: /^\tstate = /m.test(s), running: /^\tstate = running/m.test(s), pid: num('pid'), runs: num('runs') ?? 0, exit: num('last exit code'),
+  return { loaded: /^\tstate = /m.test(s), running: /^\tstate = running/m.test(s), starting: /^\tstate = xpcproxy/m.test(s), pid: num('pid'), runs: num('runs') ?? 0, exit: num('last exit code'),
     held_start: s.match(/^\s*pended nondemand spawn = (.+)$/m)?.[1] ?? null }; // launchd owes it a start and is holding it until the login finishes
 }
 
@@ -27,6 +27,8 @@ export function judgeAgent({ label, held, disabled, keepAlive, a }) {
   if (held || disabled) return row('off', held ? 'config' : 'launchctl');
   if (!a.loaded) return row('failing', 'not loaded');
   if (a.busy) return row('ok', 'busy with a run; not checked yet');
+  // launchd has made the process and the program is not up yet: minutes, on a Mac with too much to do at login.
+  if (a.starting && (keepAlive || a.exit === null)) return row('failing', 'launchd is still starting it', { no_answer: true });
   if (keepAlive) return a.running ? row('ok', `running (pid ${a.pid})`) : row('failing', 'it should be running all the time, and is not');
   if (!a.runs) return row('failing', 'loaded, but it did not start');
   // While a run is under way, launchd still shows how the one before it ended.
