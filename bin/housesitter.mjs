@@ -224,7 +224,7 @@ async function holdCmd() {
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
 async function fleetCheckIn(opt, json) {
   if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
-  if (opt.kind && !['personal', 'work'].includes(opt.kind)) throw new Refusal('input-invalid', `--kind is personal or work; got ${opt.kind}`);
+  if (opt.kind != null && !['personal', 'work'].includes(opt.kind)) throw new Refusal('input-invalid', `--kind is personal or work; got ${opt.kind}`);
   if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'fleet check-in: choose --install or --uninstall, not both.');
   const label = 'bot.ouro.housesitter.check-in';
   if (opt.uninstall) {

@@ -89,7 +89,7 @@ test('command help describes the flags the command uses', () => {
 test('unsupported previews and conflicting check-in options refuse before effects', () => {
   for (const args of [
     ['steer', '--dry-run', '--uninstall'], ['steer', '--dry-run', '--repair'],
-    ['fleet', 'check-in', '--uninstall', '--kind', 'invalid'],
+    ['fleet', 'check-in', '--uninstall', '--kind', 'invalid'], ['fleet', 'check-in', '--uninstall', '--kind', ''],
     ['fleet', 'check-in', '--install', '--uninstall'],
     ['laptop-arrival', '--status', '--uninstall'], ['laptop-arrival', '--status', '--install'],
     ['fleet', 'run', '--status', '--serve'],
@@ -102,6 +102,9 @@ test('unsupported previews and conflicting check-in options refuse before effect
     assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
     assert.match(r.stderr, /--dry-run cannot preview|--kind is personal or work|choose --install or --uninstall|--status cannot be combined/);
   }
+  const installPreview = run(['steer', '--dry-run', '--install']);
+  assert.equal(installPreview.status, 0, installPreview.stderr);
+  assert.match(installPreview.stdout, /would write/);
 });
 
 test('false exemptions and blank reasons never authorize an acting command', () => {
