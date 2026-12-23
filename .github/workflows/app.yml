@@ -31,5 +31,5 @@ jobs:
           xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app.xcresult" -retry-tests-on-failure -test-iterations 2 | grep -E "error:|Test Case.*(passed|failed)|\*\* "
           test "${PIPESTATUS[0]}" = 0
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with: { name: app-tests, path: "${{ runner.temp }}/app.xcresult" }

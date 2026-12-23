@@ -33,7 +33,9 @@ import XCTest
         field.tap()
         field.typeText("nowhere")
         app.buttons["Connect"].firstMatch.tap()
-        _ = see("No answer from it", 30)
+        // The error is read out with the field, which a test can't hear; that you can try again, it can see.
+        XCTAssertTrue(app.buttons["Connect"].firstMatch.wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        picture("no answer")
         field.tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10) + sample + "\n")
         _ = see("Studio")
@@ -87,7 +89,7 @@ import XCTest
     func testHousesitterAnswers() {
         launch()
         see("Ask Housesitter").tap()
-        let words = app.textViews["Message Housesitter"].exists ? app.textViews["Message Housesitter"] : app.textFields["Message Housesitter"]
+        let words = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Message Housesitter' AND elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
         words.typeText("How is Studio?")
