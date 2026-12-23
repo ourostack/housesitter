@@ -1994,6 +1994,12 @@ def wake(kvmd):
         pass
 
 
+def show_field(kvmd):
+    """A lone Backspace: shows a lock screen's hidden password field and types nothing. Only where field_hidden says so,
+    because on a desktop it would delete something. Not Escape: at a login window it leaves the password field."""
+    kvmd.post("/hid/events/send_key?key=Backspace", timeout=10)
+
+
 def grab_frame(kvmd):
     raw = frame_raw(kvmd)
     return frame_features(*raw) if raw else None
@@ -2004,6 +2010,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
       - a dark display or a screen saver: Shift (wakes it, types nothing);
       - the login window's list of users, taught with its account tile (learn-prompt --grid): click that tile;
       - a password prompt this caller may type at: type (type_at_field's gates), then watch for the desktop;
+      - a taught lock screen hiding its password field: Backspace (shows the field, types nothing);
       - anything else: Shift once more, then give up and say so.
     Never Escape: at a macOS login window it leaves the password field for the list of users (2026-11-08)."""
     request = load("desktop_wanted.json", {}) if lock_policy(cfg) == "on_request" else None
@@ -2021,7 +2028,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
             pass
     grab = grab or (lambda: grab_frame(kvmd))
     click = click or (lambda fx, fy: click_at(kvmd, fx, fy, expired) if expired else click_at(kvmd, fx, fy))
-    steps, clicks, t = [], 0, now
+    steps, clicks, shown, t = [], 0, 0, now
 
     def pause(sec):
         nonlocal t
@@ -2071,8 +2078,20 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
             steps.append("clicked the account's tile")
             pause(1.5)
             continue
+        hidden = "lock" in kinds and shown < 2 and field_hidden(f, seen=seen)
+        # A key the Mac would act on, so nothing is pressed where the password would not be typed.
+        if hidden and (cfg.get("unlock") is False or cfg.get("dry_run") or gate_refusal(password_gate())):
+            return "refused: the lock screen hides its password field, and this sitter may not type there now (%s)" % done()
+        # Matching is slow on a KVM, and somebody may have unlocked meanwhile: look once more.
+        hidden = hidden and field_hidden(grab())
         if expired and expired():
             return "refused: request expired before waking the screen"
+        if hidden:
+            show_field(kvmd)
+            shown += 1
+            steps.append("the lock screen hid its password field: Backspace")
+            pause(1.5)
+            continue
         wake(kvmd)
         steps.append("not a screen it was taught (%s): Shift" % k)
         pause(1.5)
@@ -2336,7 +2355,7 @@ def lock_lesson(frames, regions):
     return {"v": 2, "size": sizes[0], "widgets": widgets}
 
 
-def lock_match(ref, f):
+def lock_match(ref, f, only=("field", "hint")):
     lum = (f or {}).get("_lock")
     size = (f or {}).get("size")
     source = ref.get("size")
@@ -2348,7 +2367,7 @@ def lock_match(ref, f):
     if len(widgets) != 2 or {w.get("name") for w in widgets} != {"field", "hint"}:
         return 0.0
     mapped = []
-    for widget in widgets:
+    for widget in (w for w in widgets if w["name"] in only):
         # Map reference pixel centres once, then search integer *HDMI* pixels. Resampling to a coarse grid loses
         # thin glyph strokes and makes even a one-pixel move depend on the sampling phase.
         index = lambda i: int((i // sx + 0.5) * gy / sy) * gx + int((i % sx + 0.5) * gx / sx)
@@ -2461,6 +2480,16 @@ def prompt_seen(f, refs=None):
     scored = sorted(((lesson_match(r, f), r.get("kind") or "lock") for r in refs), key=lambda m: -m[0])
     best, kind = scored[0] if scored else (0.0, None)
     return best >= PROMPT_RECALL, round(best, 3), taught, (kind if best >= PROMPT_RECALL else None)
+
+
+def field_hidden(f, refs=None, seen=None):
+    """A taught lock screen that is not showing its password field yet: macOS hides it until a key is pressed, and Shift
+    is not enough. Its hint is there, where it was taught, and the field is not. Never enough to type a password.
+    `seen` is prompt_seen's answer for this frame, when the caller has it."""
+    if not f or not f.get("_lock") or classify_frame(f) != "prompt_like" or (seen or prompt_seen(f, refs))[0]:
+        return False
+    return any(lock_match(r, f, ("hint",)) >= PROMPT_RECALL for r in (lessons() if refs is None else refs)
+               if r.get("v") == 2 and (r.get("kind") or "lock") == "lock")
 
 
 def grid_seen(f, refs=None):
@@ -2600,7 +2629,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     kind = classify_frame(f, cfg)
     bw["last_kind"] = kind
     # A prompt the sitter recognises is steady by definition; an aerial wallpaper behind it never is.
-    same = thumb_diff(f.get("thumb"), bw.get("last_thumb")) <= cfg["same_diff"] or bool(obs.get("prompt_visible"))
+    same = thumb_diff(f.get("thumb"), bw.get("last_thumb")) <= cfg["same_diff"] or bool(obs.get("prompt_visible") or obs.get("hidden"))
     bw["stable"] = bw.get("stable", 0) + 1 if same else 0
     bw["last_thumb"] = f.get("thumb")
     if kind == "black":
@@ -2613,10 +2642,11 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
             return bw, None, note
         bw["blind_noted"] = now
         return bw, "blind", bw["stuck"]
-    if obs.get("grid") and not obs.get("prompt_visible"):
+    if (obs.get("grid") or obs.get("hidden")) and not obs.get("prompt_visible"):
         if obs.get("lock_ok"):
-            return bw, "steps", "the Mac booted to the login window's list of users it was taught; it clicks the account and types at the prompt that follows"
-        bw["stuck"] = "the login window's list of users is on the KVM's picture; unlock_lock_screen is off, so it waits for you (housesitter unlock <mac>)"
+            return bw, "steps", ("the Mac booted to the login window's list of users it was taught; it clicks the account and types at the prompt that follows" if obs.get("grid") else
+                                 "the Mac booted to the lock screen it was taught, with its password field hidden; it shows the field and types there")
+        bw["stuck"] = ("the login window's list of users" if obs.get("grid") else "the lock screen it was taught") + " is on the KVM's picture; unlock_lock_screen is off, so it waits for you (housesitter unlock <mac>)"
         if bw.get("blind_noted"):
             return bw, None, note
         bw["blind_noted"] = now
@@ -2711,6 +2741,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         seen = prompt_seen(obs["frame"])
         obs["prompt_visible"], obs["prompt_kind"] = seen[0], seen[3]
         obs["grid"] = grid_seen(obs["frame"]) is not None
+        obs["hidden"] = field_hidden(obs["frame"], seen=seen)
         obs["lock_ok"] = lock_allowed(cfg, now)
         obs["filevault_taught"] = lesson_counts()["boot"] > 0
     b2, act, note = boot_tick(bw, now, obs, bcfg, kvm_uptime_s())
@@ -2745,7 +2776,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         # the rules' FileVault wait. The rules then count this message as the incident's first.
         name = cfg.get("name", "your Mac")
         why = b2.get("stuck", "").replace("<mac>", name)
-        if obs.get("prompt_visible") or obs.get("grid"):
+        if obs.get("prompt_visible") or obs.get("grid") or obs.get("hidden"):
             # It knows this screen, and it isn't FileVault: never suggest teaching it as FileVault.
             fix = "If it's you who locked it, nothing to do. To unlock it now: housesitter unlock %s" % name
         else:
@@ -3410,7 +3441,7 @@ def eyes_without_ocr(cfg, mem, raw, boot):
     seen = prompt_seen(f)
     grid = grid_seen(f) is not None
     counts = lesson_counts()
-    prompt = {"taught": sum(counts.values()), "match": seen[1], "visible": seen[0], "kind": seen[3], "grid": grid, "lessons": counts}
+    prompt = {"taught": sum(counts.values()), "match": seen[1], "visible": seen[0], "kind": seen[3], "grid": grid, "hidden": field_hidden(f, seen=seen), "lessons": counts}
     if kind == "desktop":
         whole = len(y) >= w * h and h >= 64
         read = NPU.read(clock_input(y, w, h)) if whole and cfg.get("npu", True) is not False else None
@@ -3422,7 +3453,7 @@ def eyes_without_ocr(cfg, mem, raw, boot):
     out = {"eyes": "frame", "screen": "blank" if kind == "black" else "unknown", "glimpse": g, "prompt": prompt}
     if seen[0]:
         out["screen"] = "filevault" if seen[3] == "boot" else "login"
-    elif grid:
+    elif grid or prompt["hidden"]:
         out["screen"] = "login"
     if boot_recent(boot):
         # A start that hasn't reached a desktop: the boot watch types, and the rules only wait and tell, whatever shows.
@@ -4378,7 +4409,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     boot = st.get("boot") or {}
     pr = seen.get("prompt") or {}
     if (not setup and lock_allowed(cfg, fixed_now) and obs.get("eyes") == "frame" and not boot_recent(boot, now)
-            and ((pr.get("visible") and pr.get("kind") == "lock") or (pr.get("grid") and not pr.get("visible")))):
+            and ((pr.get("visible") and pr.get("kind") == "lock") or ((pr.get("grid") or pr.get("hidden")) and not pr.get("visible")))):
         # unlock_lock_screen allows it right now (true, or an agent's want-desktop request stands): from the lock
         # screen or the list of users to the desktop, through every gate.
         try:

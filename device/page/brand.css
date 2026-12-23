@@ -3,6 +3,14 @@
   padding-top: max(2rem, env(safe-area-inset-top));
 }
 
+/* On a wide screen the Macs stand side by side. */
+#macs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+  column-gap: 3rem;
+  align-items: start;
+}
+
 .good {
   color: var(--success);
 }
@@ -157,22 +165,4 @@
   color: var(--muted-foreground);
   font-size: 0.875rem;
   font-weight: 400;
-}
-
-/* With room, what you can do with a Mac sits beside how it is doing. */
-@media (min-width: 64rem) {
-  #macs section {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    column-gap: 2rem;
-  }
-
-  #macs section > * {
-    grid-column: 1;
-  }
-
-  #macs section > .ouro-button-row {
-    grid-area: 1 / 2 / span 2;
-    align-self: center;
-  }
 }

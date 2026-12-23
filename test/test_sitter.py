@@ -2479,14 +2479,18 @@ class Look(unittest.TestCase):
 
 class NeverEscape(unittest.TestCase):
     """At a macOS login window, Escape leaves the password field for the list of users (2026-11-08). The sitter's own
-    keys are a lone Shift to wake the screen, and the password, then Return, at a field it can see. (An agent's own
+    keys are a lone Shift to wake the screen, a lone Backspace where the lock screen it was taught hides its field, and
+    the password, then Return, at a field it can see. (An agent's own
     `key` request is that agent's choice, and passes through as asked.)"""
 
-    def test_the_only_key_the_sitter_presses_by_itself_is_shift(self):
+    def test_the_only_keys_the_sitter_presses_by_itself_are_shift_and_one_guarded_backspace(self):
         src = open(os.path.join(HERE, "..", "device", "sitter.py")).read()
         import re
-        self.assertEqual(sorted(set(re.findall(r"send_key\?key=(\w+)", src))), ["Enter", "ShiftLeft"])
-        # Its only key of its own besides Return is a lone Shift; an agent's Escape at a login window is refused (LiveFindings).
+        self.assertEqual(sorted(set(re.findall(r"send_key\?key=(\w+)", src))), ["Backspace", "Enter", "ShiftLeft"])
+        # On a desktop Backspace deletes something, so it has one caller, which first looks for the hidden field.
+        self.assertEqual((src.count("key=Backspace"), src.count("show_field(")), (1, 2))
+        self.assertRegex(src, r"hidden = hidden and field_hidden\(grab\(\)\)\n(.*\n){2}        if hidden:\n\s+show_field\(")
+        # An agent's Escape at a login window is refused (LiveFindings).
 
 
 class OnlyAfterABoot(unittest.TestCase):

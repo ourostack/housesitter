@@ -53,6 +53,8 @@ async function open(t, options, config = {}) {
   const PAGE = { origin: 'https://kvm.example.ts.net', 'x-forwarded-host': 'kvm.example.ts.net' };
   const ask = async (at, body, headers = PAGE) => {
     const r = await fetch(url + at, { headers, ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+    // The server closes after every POST. Unless it says so, the next one can go out on the closing connection and be lost.
+    if (body) assert.equal(r.headers.get('connection'), 'close');
     return { status: r.status, ...(await r.json()) };
   };
   const line = (at, headers = PAGE) => {

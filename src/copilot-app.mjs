@@ -906,7 +906,7 @@ export async function watch(opts, deps, log = () => {}, { every = 5000, stop = (
 
 // What --status tells: the run in progress or the last one, from status.json (written at every step), last.json (the
 // finished report) and the newest run log.
-export function readState(dir = stateDir(), now = Date.now()) {
+export function readState(dir = stateDir(), now = Date.now(), boot = now - os.uptime() * 1000) {
   const json = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } };
   const st = json('status.json'), last = json('last.json'), resumer = json('resume-only.json');
   let log = null, tail = [];
@@ -917,6 +917,10 @@ export function readState(dir = stateDir(), now = Date.now()) {
   const base = { dir, log: log ? path.join(dir, log) : null, tail, resumer };
   if (!st && !last) return { ...base, state: 'none' };
   if (!st) return { ...base, state: last.ok ? 'done' : 'failed', step: last.failed ? `failed at ${last.failed.stage}` : 'finished', started: last.started_at, result: last };
+  // A restart of the Mac ends the run that was going, before it can say so.
+  if (st.state === 'running' && Date.parse(st.updated || st.started) < boot) Object.assign(st, { state: 'ended', step: `the Mac restarted at ${new Date(boot).toISOString()}, after "${st.step || 'starting'}"` });
+  // The newest log can be an older run's: a run that waits for a macOS update writes none of its own.
+  if (base.log && Date.parse(log.slice(4, -4).replace(/T(\d+)-(\d+)-(\d+)-/, 'T$1:$2:$3.')) < Date.parse(st.started) - 10000) Object.assign(base, { log: null, tail: [] });
   const age = Math.max(0, Math.round((now - Date.parse(st.updated || st.started)) / 1000));
   // last.json is the report of the run that wrote status.json only once that run has finished.
   const result = st.state !== 'running' && last && Math.abs(Date.parse(last.started_at) - Date.parse(st.started)) < 10000 ? last : null;
@@ -934,10 +938,10 @@ export const runInProgress = (dir = stateDir(), now = Date.now()) => { const s =
 export function renderState(s) {
   if (s.state === 'none') return `no restart has run on this Mac yet${s.resumer ? `\n${renderResumer(s.resumer)}` : ''}`;
   const L = [];
-  const head = { running: `RUNNING: ${s.step || 'starting'}`, done: 'DONE', failed: `FAILED: ${s.step || ''}` }[s.state] || s.state;
+  const head = { running: `RUNNING: ${s.step || 'starting'}`, done: 'DONE', ended: `ENDED: ${s.step}`, failed: `FAILED: ${s.step || ''}` }[s.state] || s.state;
   L.push(`restart-copilot ${head}`);
   L.push(`  started ${s.started}${s.updated ? `, last step ${s.age_s} s ago (${s.updated})` : ''}`);
-  if (s.stale) L.push(`  no step for ${Math.round(s.age_s / 60)} min: the job may have died; read the log below`);
+  if (s.stale) L.push(`  no step for ${Math.round(s.age_s / 60)} min: the job may have died${s.log ? '; read the log below' : ''}`);
   if (s.failed) L.push(`  failed at ${s.failed.stage}: ${s.failed.why}`);
   if (s.not_resumed?.length) L.push(`  not resumed: ${s.not_resumed.map((id) => id.slice(0, 8)).join(', ')}`);
   if (s.archived?.length) L.push(`  archived, not resumed: ${s.archived.map((id) => id.slice(0, 8)).join(', ')}`);

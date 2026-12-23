@@ -420,6 +420,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header(k, v)
         if self.from_app():
             self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+        if self.close_connection:  # say so, or the next request goes out on a connection that is closing and is lost
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
