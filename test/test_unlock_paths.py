@@ -154,6 +154,47 @@ class StructuredLockLesson(Base):
                                secret=PW, grab=screens(f), tries=1)
                 self.assertEqual(k.typed(), [])
 
+    def test_a_hidden_password_field_is_shown_with_backspace_before_anything_is_typed(self):
+        self.teach_lock()
+        hidden, shown = (W.frame_features(*picture(wallpaper=1, field=f)) for f in (False, True))
+        for by, typed in (("request", [b"correct horse"]), ("rules", [])):
+            with self.subTest(by=by):
+                k = Keys()
+                result = W.unlock_steps({}, k, {"ledger": []}, 10_000_000, "test", by, secret=PW, grab=screens(hidden, hidden, shown, LUM["desktop"]))
+                self.assertEqual(k.typed(), typed)
+                pressed = [p for p, _ in k.posts if "Backspace" in p]
+                self.assertEqual(len(pressed), 1 if typed else 0, result)
+        self.assertEqual(W.eyes_without_ocr({}, {}, picture(wallpaper=1, field=False), {})["screen"], "login")
+
+    def test_backspace_is_pressed_only_on_a_taught_lock_screen_and_never_for_ever(self):
+        self.teach_lock()
+        for changes in ({"field": False, "hint": False}, {"field": False, "hint_text": "Enter Password"}, {"field": False, "desktop": True}):
+            with self.subTest(changes=changes):
+                k = Keys()
+                W.unlock_steps({}, k, {"ledger": []}, 10_000_000, "test", "request", secret=PW, grab=screens(W.frame_features(*picture(wallpaper=1, **changes))))
+                self.assertEqual([p for p, _ in k.posts if "Backspace" in p], [])
+        hidden = W.frame_features(*picture(field=False))
+        for cfg, frames in (({"unlock": False}, [hidden]), ({"dry_run": True}, [hidden]), ({}, [hidden, LUM["desktop"]])):
+            with self.subTest(cfg=cfg):  # it may not type, or somebody unlocked the Mac meanwhile
+                k = Keys()
+                W.unlock_steps(cfg, k, {"ledger": []}, 10_000_000, "test", "request", secret=PW, grab=screens(*frames))
+                self.assertEqual([p for p, _ in k.posts if "Backspace" in p], [])
+        k = Keys()
+        W.unlock_steps({}, k, {"ledger": []}, 10_000_000, "test", "request", secret=PW, grab=screens(hidden))
+        self.assertEqual((len([p for p, _ in k.posts if "Backspace" in p]), k.typed()), (2, []))
+
+    def test_after_a_boot_a_hidden_field_over_moving_wallpaper_is_steady_enough_to_act_on(self):
+        now = 10_000_000
+        for lock_ok, act in ((True, "steps"), (False, "blind")):
+            with self.subTest(lock_ok=lock_ok):
+                bw, got = {"boot_at": now, "pending": now, "usb_seen": 1.0}, []
+                for i in range(12):
+                    f = dict(W.frame_features(*picture(field=False)), thumb=[(i % 2) * 200] * 576)
+                    bw, a, note = W.boot_tick(bw, now + 60000 + i * 3000, {"usb": 1.0, "mode": (1000, 600), "frame": f, "hidden": True, "lock_ok": lock_ok})
+                    got.append(a)
+                self.assertIn(act, got)
+                self.assertIn("lock screen", bw.get("stuck") or note)
+
     def test_plain_bright_and_noisy_pictures_are_not_a_lock_screen(self):
         self.teach_lock()
         import random

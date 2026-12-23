@@ -287,6 +287,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"), ("Content-Security-Policy", CSP),
                      ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")):
             self.send_header(k, v)
+        if self.close_connection:  # say so, or the next request goes out on a connection that is closing and is lost
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 

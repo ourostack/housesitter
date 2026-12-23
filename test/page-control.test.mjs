@@ -37,6 +37,8 @@ async function open(t, options, config = {}) {
   const url = String(await Promise.race([once(page.stdout, 'data'), ended])).trim();
   const press = async (body, headers = { origin: 'https://kvm.example.ts.net', 'x-forwarded-host': 'kvm.example.ts.net' }) => {
     const r = await fetch(`${url}/api/do`, { method: 'POST', headers, body: JSON.stringify(body) });
+    // The server closes after every POST. Unless it says so, the next press can go out on the closing connection and be lost.
+    assert.equal(r.headers.get('connection'), 'close');
     return { status: r.status, ...(await r.json()) };
   };
   return { world, press, url };

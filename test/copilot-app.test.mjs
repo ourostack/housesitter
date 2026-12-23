@@ -640,7 +640,13 @@ test('readState: --status reports a run in progress from status.json, not the pr
   assert.match(text, /^restart-copilot RUNNING: quit sent\n  started 2026-11-14T19:49:26.576Z, last step 30 s ago/);
   assert.match(text, /run-2026-11-14T19-49-26-146Z\.log/);
   assert.match(text, /quit sent \{"method":"menu"\}/);
-  assert.equal(readState(dir, now + 3600000).stale, true, 'a running job with no step for an hour is flagged');
+  assert.equal(readState(dir, now + 3600000, 0).stale, true, 'a running job with no step for an hour is flagged');
+  // The Mac restarted under it: that is how it ended, and an older run's log is not shown as its own.
+  put('status.json', { started: '2026-11-15T10:00:00.000Z', updated: '2026-11-15T10:12:00.000Z', state: 'running', step: 'settle ended' });
+  const gone = renderState(readState(dir, Date.parse('2026-11-15T11:00:00Z'), Date.parse('2026-11-15T10:18:27Z')));
+  assert.match(gone, /^restart-copilot ENDED: the Mac restarted at 2026-11-15T10:18:27\.000Z, after "settle ended"/);
+  assert.doesNotMatch(gone, /may have died|log:|quit sent/);
+  put('status.json', { started: '2026-11-14T19:49:26.576Z', updated: '2026-11-14T19:51:01.000Z', state: 'running', step: 'quit sent' });
   assert.equal(runInProgress(dir, now).step, 'quit sent', 'a second restart must not start over a running one');
   assert.equal(runInProgress(dir, now + 3600000), null, 'a dead job does not block a new one');
   put('last.json', { ok: false, started_at: '2026-11-14T19:49:26.700Z', failed: { stage: 'quit', why: 'x' }, steps: [{ step: 'snapshot {}' }, { step: 'FAILED at quit {}' }], resume: [] });
