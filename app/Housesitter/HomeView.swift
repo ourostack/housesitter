@@ -106,7 +106,8 @@ struct HomeView: View {
             .frame(maxWidth: .infinity)
             .padding(.bottom, 26)
         }
-        .defaultScrollAnchor(.bottom, for: .alignment) // it stands on the ground
+        .defaultScrollAnchor(.top)
+        .defaultScrollAnchor(.bottom, for: .alignment) // it stands on the ground, and one too tall for the screen opens at its roof
         .scrollBounceBehavior(.basedOnSize)
         .refreshable { await fleet.refresh() }
         .modifier(Sky())
@@ -174,6 +175,7 @@ struct AskField: View {
         }
         .buttonStyle(.ouroPress)
         .glassEffect(.regular.interactive(), in: .capsule)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2) // it floats over the rest, so it leaves room for it
     }
 }
 

@@ -173,12 +173,14 @@ struct ControlView: View {
                 Text("Housesitter, now: \(now.text)").font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(sideways ? 4 : 2)
             }
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
     private var letGo: some View {
         Button(action: stop) {
             Text("Stop").font(.headline).foregroundStyle(.black).padding(.horizontal, 22).frame(maxWidth: sideways ? .infinity : nil, minHeight: 44).background(Paint.lamp, in: .capsule)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .buttonStyle(.ouroPress).accessibilityLabel("Stop controlling")
     }
 

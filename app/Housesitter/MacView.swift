@@ -140,13 +140,14 @@ struct MacView: View {
             row {
                 if let sitter = fleet.sitter { AskField("Ask about it") { asking = Asking(sitter: sitter, about: mac.name) } }
                 if mac.mayControl, !mac.lost {
-                    OuroButton(name: "Control \(mac.name)", variant: mac.action == nil ? .solid : .glass, size: .lg, shape: .pill) {
+                    OuroButton(name: "Control \(mac.name)", variant: mac.action == nil ? .solid : .glass, size: .lg, shape: .pill, fullWidth: type.isAccessibilitySize) {
                         withOuroAnimation(.base, reduceMotion: still) { controlling = mac.id }
                     } label: { Text("Control").padding(.horizontal, 8) }
-                        .fixedSize()
+                        .fixedSize(horizontal: !type.isAccessibilitySize, vertical: true)
                 }
             }
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .frame(maxWidth: 512).padding(.horizontal, 24).padding(.bottom, 4)
         .frame(maxWidth: .infinity)
         .background {
