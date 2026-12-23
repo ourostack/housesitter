@@ -104,6 +104,15 @@ export function askers({ log, crashes = [], procs = new Map(), jobs }) {
 
 const promptsIn = (windows) => windows.filter((w) => Object.hasOwn(PROMPTS, w.owner) && w.width >= 200);
 
+// What each prompt says, per program, front window first: its labels only, never a field. Without the Accessibility permission
+// this finds nothing, and asking for it here would open one more prompt, so nothing asks.
+const WORDS = `ObjC.import("CoreGraphics"); ObjC.import("ApplicationServices");
+const get = (el, k) => { const v = Ref(); return $.AXUIElementCopyAttributeValue(el, $(k), v) === 0 ? ObjC.castRefToObject(v[0]) : null; };
+const list = (el, k) => { const a = get(el, k), out = []; for (let i = 0; a && i < a.count; i++) out.push(a.objectAtIndex(i)); return out; };
+const texts = (el, depth) => [...(ObjC.unwrap(get(el, "AXRole")) === "AXStaticText" ? [ObjC.unwrap(get(el, "AXValue"))] : []), ...(depth < 8 ? list(el, "AXChildren").flatMap((c) => texts(c, depth + 1)) : [])];
+const pids = {}; for (const w of ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0)))) (pids[w.kCGWindowOwnerName] ||= new Set()).add(w.kCGWindowOwnerPID);
+function run(owners) { return JSON.stringify(Object.fromEntries(owners.map((o) => [o, [...(pids[o] || [])].flatMap((p) => list($.AXUIElementCreateApplication(p), "AXWindows").map((w) => texts(w, 0).filter(Boolean)))]))); }`;
+
 export function realDeps({ state, home = os.homedir(), uid = process.getuid() }) {
   const JXA = 'ObjC.import("CoreGraphics"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).map((w) => ({ id: w.kCGWindowNumber, owner: w.kCGWindowOwnerName, title: w.kCGWindowName || null, width: w.kCGWindowBounds.Width })))';
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${String(r.stderr || r.code).trim().slice(0, 200)}`); return r.stdout; };
@@ -112,6 +121,7 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
     ps: async () => must(await run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,etime=,command=']), 'ps'),
     jobs: async () => new Map(String((await run('/bin/launchctl', ['list'])).stdout || '').split('\n').map((l) => l.split('\t')).filter((c) => Number(c[0])).map((c) => [Number(c[0]), c[2]])),
     windows: async () => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA], { timeoutMs: 10000 }), 'the window list')),
+    words: async (owners) => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', WORDS, ...owners], { timeoutMs: 10000 }), 'the words')),
     log: async () => { const r = await run('/usr/bin/log', ['show', '--last', '1h', '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs: 15000 }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
     crashes: async (since) => [path.join(home, 'Library', 'Logs', 'DiagnosticReports'), '/Library/Logs/DiagnosticReports'].flatMap((dir) => {
       try { return fs.readdirSync(dir).filter((f) => f.endsWith('.ips') && !/^(?:ExcUserFault_|JetsamEvent)/.test(f) && fs.statSync(path.join(dir, f)).mtimeMs > since).map((f) => f.replace(/-\d{4}-\d\d-\d\d-.*$/, '')); } catch { return []; }
@@ -256,13 +266,19 @@ export async function readPromptsNow(state, d) {
   try {
     r.up = promptsIn(await d.windows()).map((w) => ({ owner: w.owner, what: PROMPTS[w.owner], title: w.title || null, since: seen.find((x) => x.id === w.id && x.owner === w.owner)?.at || null }));
     r.windows_failed = null;
-  } catch { /* the last look stands */ }
+  } catch { return r; } // the last look stands
+  if (r.up.length) {
+    const words = await Promise.resolve(d.words([...new Set(r.up.map((w) => w.owner))])).catch(() => ({}));
+    for (const w of r.up) w.words = words[w.owner]?.shift() || [];
+  }
   return r;
 }
 
 export function renderPrompts(r) {
   if (!r) return 'prompts: not checked yet (the heartbeat does it, or the calendar-jobs job on a Mac without one: restart-copilot --install-recovery --calendar-jobs)';
   const L = [`prompts: ${r.windows_failed ? `the windows could not be read since ${hhmm(Date.parse(r.windows_failed.since))} (${r.windows_failed.why})` : `${r.up.length || 'none'} on the screen`}${r.up.length ? ` (${r.up.map((w) => `${w.what}${w.title ? ` for ${w.title}` : ''}, ${w.owner}, ${w.since ? `since ${hhmm(Date.parse(w.since))}` : 'new'}`).join('; ')})` : ''}; ${r.waiting || 'no'} sign-in${r.waiting === 1 ? '' : 's'} waiting at ${hhmm(Date.parse(r.checked_at))}${r.unsent ? '; the report has not reached the agent yet and is sent again every 5 minutes' : ''}`];
+  // The first full sentence: a window's title and its icon's name can come before it. --json has them all.
+  for (const w of r.up) if (w.words?.length) L.push(`  it says: ${w.words.find((t) => t.length > 25) || w.words[0]}`);
   for (const s of r.sign_ins) L.push(`  sign-ins opened by ${s.opener}: ${s.hour} in the last hour, ${s.day} in the last day`);
   return L.join('\n');
 }
