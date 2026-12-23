@@ -102,7 +102,8 @@ test('a screenshot carries the frame id through, so a caller can tell a live pic
   const live = await driver(outboxTransport('studio', { send: shot('f2.123.cells.live.deadbeef1234') })).screenshot({ maxWidth: 960 });
   assert.equal(live.frame, 'f2.123.cells.live.deadbeef1234');
   await assert.rejects(driver(outboxTransport('studio', { send: shot('f2.123.cells.offline.deadbeef1234') })).screenshot({ maxWidth: 960 }), (e) => e.code === 'action-failed');
-  await assert.rejects(driver(outboxTransport('studio', { send: async () => ({ ok: false, code: 'action-unavailable', result: "unknown op 'observe_screen'" }) })).screenshot({ maxWidth: 960 }), (e) => e.code === 'action-unavailable' && /update/.test(e.message));
+  const older = async (op) => (op === 'screenshot' ? shot('f2.123.cells.live.deadbeef1234')('observe_screen') : { ok: false, code: 'action-unavailable', result: `unknown op '${op}'` });
+  assert.equal((await driver(outboxTransport('studio', { send: older })).screenshot({ maxWidth: 960 })).width, 960, 'a sitter from before observe_screen still shows the screen');
   const truncated = Buffer.from('ffd8ffc0000b080010001001011100ffd9', 'hex').toString('base64');
   await assert.rejects(driver(outboxTransport('studio', { send: async () => ({ ok: true, result: { frame: 'f2.123.cells.live.tag' }, files: { 'studio.screen.jpg.b64': truncated } }) })).screenshot(), (e) => e.code === 'action-failed');
 });
@@ -137,15 +138,15 @@ test('a GLKVM 503 snapshot falls back to asking the sitter for the picture', asy
   assert.deepEqual(ops, [{ op: 'observe_screen', args: { width: 1280, expected_mac: 'studio' } }]);
 });
 
-test('a failed direct capture never falls back to a legacy acting operation', async () => {
+test('a failed direct capture asks an older sitter for its picture, never its acting look', async () => {
   const w = fakeWorld();
   const req = async (o) => (o.url.includes('/snapshot') ? { status: 503, headers: {}, body: Buffer.alloc(0) } : w.request(o));
   const mac = { name: 'studio', kvm: { endpoints: [{ url: w.url }], tls_sha256: w.pin, user: 'admin' } };
   const ops = [];
   const sitter = { op: async (op) => { ops.push(op); return { ok: false, code: 'action-unavailable', result: "unknown op 'observe_screen'" }; } };
   const d = await open('studio', { transport: 'direct', deps: { mac, request: req, password: () => w.st.adminPassword, sitter, warm: false } });
-  await assert.rejects(d.screenshot({ maxWidth: 1280 }), (e) => e.code === 'action-unavailable' && /update/.test(e.message));
-  assert.deepEqual(ops, ['observe_screen']);
+  await assert.rejects(d.screenshot({ maxWidth: 1280 }), (e) => e.code === 'action-unavailable');
+  assert.deepEqual(ops, ['observe_screen', 'screenshot']);
   assert.equal(w.st.pointer, null);
 });
 

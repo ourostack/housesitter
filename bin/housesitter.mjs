@@ -10,7 +10,7 @@ import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
 import { glimpse as paintGlimpse, painter, beside } from '../src/paint.mjs';
-import { Refusal, open, passivePicture } from '../src/hands.mjs';
+import { Refusal, observeScreen, open, passivePicture } from '../src/hands.mjs';
 import { frameSource } from '../src/frames.mjs';
 import { connect, summarise } from '../src/kvmd.mjs';
 import * as Peer from '../src/peer.mjs';
@@ -96,15 +96,15 @@ function showLook(l) {
   if (json) { emit(l); return 0; }
   const p = painter(useColor());
   const seen = l.prompt?.visible;
-  const sees = l.reads_as === 'desktop' ? 'a desktop: a menu bar, top left' : l.reads_as === 'black' ? 'black: asleep, off, or no picture' : l.reads_as === 'none' ? `nothing (${l.why || 'no frame'})`
+  const sees = l.older_sitter ? `a picture, saved at ${l.picture}; this sitter is too old to say what it shows` : l.reads_as === 'desktop' ? 'a desktop: a menu bar, top left' : l.reads_as === 'black' ? 'black: asleep, off, or no picture' : l.reads_as === 'none' ? `nothing (${l.why || 'no frame'})`
     : seen ? `the ${l.prompt.kind === 'boot' ? 'FileVault prompt it was taught at a boot' : 'lock screen it was taught'} (${Math.round(l.prompt.match * 100)}%)` : l.prompt?.taught ? 'no menu bar, and not the prompt it was taught' : 'no menu bar (no prompt taught yet)';
-  const may = l.reads_as === 'desktop' ? ['never: a desktop'] : seen && l.prompt.kind === 'boot' ? ['yes, once its password is verified:', 'by itself after a boot, or when you ask'] : seen ? ['only when you ask, over SSH:', 'a lock screen is your lock'] : ['no: no password prompt it knows on the picture'];
+  const may = l.older_sitter ? ['not known from here'] : l.reads_as === 'desktop' ? ['never: a desktop'] : seen && l.prompt.kind === 'boot' ? ['yes, once its password is verified:', 'by itself after a boot, or when you ask'] : seen ? ['only when you ask, over SSH:', 'a lock screen is your lock'] : ['no: no password prompt it knows on the picture'];
   const right = ['', `${p.label('IT SEES  ')}${sees}`, ...may.map((m, i) => `${i ? '         ' : p.label('MAY TYPE ')}${seen ? p.fg([158, 206, 106], m) : m}`), ''];
   if (l.prompt && !l.prompt.taught) right.push(p.dim('teach it: housesitter learn-prompt <mac> --i-see-the-field [--filevault at FileVault]'));
   right.push(p.dim(l.from === 'kvm' ? `from the KVM${l.mode ? `, HDMI ${l.mode.join('×')}` : ''}` : `from ${l.from}`));
   const lsrc = frameSource(l.frame);
   if (lsrc && !lsrc.live) right.push(p.fg([247, 118, 142], '⚠ taken without live video — may be stale, not the screen now'));
-  right.push(p.dim('pressed nothing, typed nothing, changed nothing'));
+  right.push(p.dim(l.older_sitter ? 'pressed nothing, typed nothing; it may have nudged the pointer (housesitter adopt updates the sitter)' : 'pressed nothing, typed nothing, changed nothing'));
   console.log(['', ...beside(paintGlimpse(p, opt.private ? null : l.glimpse, { title: 'what the KVM sees', note: opt.private ? 'picture hidden (--private)' : '' }).map((x) => `  ${x}`), right), ''].join('\n'));
   return 0;
 }
@@ -750,14 +750,9 @@ async function main() {
   }
 
   if (cmd === 'look') {
-    const r = await sitterClient(mac).op('observe_screen', { expected_mac: name });
-    if (!r?.ok) {
-      const old = r?.code === 'action-unavailable' && /unknown op/.test(String(r.result));
-      throw new Refusal(old ? 'action-unavailable' : (r?.code || 'action-failed'), old
-        ? 'this sitter cannot guarantee a passive look; update it with housesitter adopt <mac>'
-        : `look: ${typeof r?.result === 'string' ? r.result : 'the sitter returned no valid observation'}`);
-    }
-    passivePicture(r, mac.name);
+    const r = await observeScreen(sitterClient(mac).op, name);
+    const shot = passivePicture(r, mac.name);
+    if (r.older) return showLook({ reads_as: 'unknown', from: 'kvm', older_sitter: true, picture: saveShot(name, shot.image), frame: shot.frame });
     if (!r.result?.observation) throw new Refusal('action-failed', 'look: the sitter returned no fresh observation; check video and try again');
     return showLook({ ...r.result.observation, frame: r.result.frame });
   }
@@ -871,7 +866,7 @@ async function main() {
     // A frame the sitter marked "offline" was taken without kvmd confirming live video, so it may be a stale buffered
     // frame or a placeholder, not the Mac's screen now. Never present it as a live picture.
     const offline = src ? !src.live : false;
-    if (json) emit({ file: f, width: s.width, height: s.height, real: s.real, via: s.via, frame: s.frame || null, live: src ? src.live : null });
+    if (json) emit({ file: f, width: s.width, height: s.height, real: s.real, via: s.via, frame: s.frame || null, live: src ? src.live : null, ...(s.older_sitter ? { older_sitter: true } : {}) });
     else say(`${f}  ${s.width}x${s.height} (the Mac drives ${s.real.width}x${s.real.height}) via ${s.via}${offline ? '\n  ⚠ taken WITHOUT live video — this may be a stale or placeholder frame, not the Mac\'s screen now' : ''}`);
     return 0;
   }

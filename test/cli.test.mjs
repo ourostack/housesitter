@@ -131,7 +131,7 @@ test('do screenshot is read-only; acting and unknown actions still require why',
   }
 });
 
-test('real CLI look and screenshot use only passive outbox capture, including old sitter refusal', () => {
+test('real CLI look and screenshot use only passive outbox capture, and still read the screen of an older sitter', () => {
   const home = fs.mkdtempSync(path.join(scratch, 'passive-cli-'));
   const config = path.join(home, 'config.json');
   const log = path.join(home, 'calls.jsonl');
@@ -147,7 +147,7 @@ test('real CLI look and screenshot use only passive outbox capture, including ol
         fs.appendFileSync(process.env.FAKE_CALL_LOG, JSON.stringify(command) + '\\n');
         return new Response('{}', { status: 200 });
       }
-      const reply = process.env.FAKE_LEGACY
+      const reply = process.env.FAKE_LEGACY && command.op !== 'screenshot'
         ? { re: command.id, ok: false, code: 'action-unavailable', result: "unknown op 'observe_screen'" }
         : { re: command.id, ok: true, result: { frame: 'f2.123.cells.live.tag', real: { width: 1920, height: 1080 }, observation: { reads_as: 'desktop', from: 'kvm' } } };
       return new Response(JSON.stringify({ files: {
@@ -160,13 +160,13 @@ test('real CLI look and screenshot use only passive outbox capture, including ol
   const env = { HOME: home, NODE_OPTIONS: opts, FAKE_OUTBOX_TOKEN: 'synthetic', FAKE_CALL_LOG: log };
   for (const [args, old] of [[['look', 'mock', '--json'], false], [['screenshot', 'mock', '--out', path.join(home, 'shot.jpg'), '--json'], false], [['look', 'mock', '--json'], true], [['screenshot', 'mock', '--out', path.join(home, 'old.jpg'), '--json'], true]]) {
     const r = cli(args, { ...env, HOUSESITTER_CONFIG: config, ...(old ? { FAKE_LEGACY: '1' } : {}) });
-    assert.equal(r.status, old ? 2 : 0, r.stderr || r.stdout);
-    if (old) assert.match(JSON.parse(r.stdout).message, /update/);
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    assert.equal(JSON.parse(r.stdout).older_sitter, old || undefined);
   }
   const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-  assert.equal(calls.length, 4);
+  // Never the older sitter's own look: that ran a pass that could act on the Mac.
+  assert.deepEqual(calls.map((c) => c.op), ['observe_screen', 'observe_screen', 'observe_screen', 'screenshot', 'observe_screen', 'screenshot']);
   for (const call of calls) {
-    assert.equal(call.op, 'observe_screen');
     assert.equal(call.args.expected_mac, 'mock');
   }
 });

@@ -105,12 +105,17 @@ export function outboxWaitMs(op) {
   return op === 'type' ? 60000 : op === 'observe_screen' ? 100000 : op === 'screenshot' ? 45000 : 15000;
 }
 
+// A sitter from before 0.6.140 has no observe_screen. Its screenshot reads the same picture, though it may nudge the pointer to
+// wake a still one. Its `look` is never asked for: that ran a whole pass, which can unlock the Mac or cut its power.
+export async function observeScreen(send, name, width) {
+  const args = { ...(width ? { width } : {}), expected_mac: name };
+  const r = await send('observe_screen', args);
+  return r?.code === 'action-unavailable' && /unknown op/.test(String(r.result)) ? { ...await send('screenshot', args), older: true } : r;
+}
+
 export function passivePicture(r, name) {
   if (!r || r.ok !== true) {
-    const old = r?.code === 'action-unavailable' && /unknown op/.test(String(r.result));
-    throw new Refusal(old ? 'action-unavailable' : (r?.code || 'action-failed'), old
-      ? 'this sitter cannot guarantee a passive picture; update it with housesitter adopt <mac>'
-      : `passive picture failed: ${typeof r?.result === 'string' ? r.result : 'the sitter did not return a valid reply'}`);
+    throw new Refusal(r?.code || 'action-failed', `passive picture failed: ${typeof r?.result === 'string' ? r.result : 'the sitter did not return a valid reply'}`);
   }
   const file = r.files?.[`${name}.screen.jpg.b64`];
   const b64 = typeof file === 'string' ? file : file?.content;
@@ -121,7 +126,7 @@ export function passivePicture(r, name) {
   if (!hasJpegScan(image)) throw new Refusal('action-failed', 'the sitter returned an invalid picture; check video and try again');
   const size = imageSize(image);
   if (!size.width || !size.height) throw new Refusal('action-failed', 'the sitter returned a picture without dimensions; check video and try again');
-  return { image, ...size, real: r.result?.real, frame: r.result.frame };
+  return { image, ...size, real: r.result?.real, frame: r.result.frame, ...(r.older ? { older_sitter: true } : {}) };
 }
 
 export function outboxTransport(name, { send }) {
@@ -133,7 +138,7 @@ export function outboxTransport(name, { send }) {
   return {
     via: 'outbox (GitHub)',
     async screenshot({ maxWidth = 1280 } = {}) {
-      return passivePicture(await send('observe_screen', { width: maxWidth, expected_mac: name }), name);
+      return passivePicture(await observeScreen(send, name, maxWidth), name);
     },
     // The sitter maps pixels itself: send the size these coordinates are in, so both sides agree.
     async click({ x, y, w, h, button = 'left', count = 1 }) { await ask('click', { x, y, w, h, button, double: count === 2, count }); },
@@ -252,8 +257,7 @@ registerTransport('direct', async (mac, deps) => {
     t.screenshot = async (o = {}) => {
       try { return await direct(o); } catch (e) {
         if (!/503|not a JPEG/.test(e.message)) throw e;
-        const r = await deps.sitter.op('observe_screen', { width: o.maxWidth || 1920, expected_mac: mac.name });
-        return passivePicture(r, mac.name);
+        return passivePicture(await observeScreen(deps.sitter.op, mac.name, o.maxWidth || 1920), mac.name);
       }
     };
   }

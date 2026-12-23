@@ -51,7 +51,7 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 
 // A turn takes minutes and a launchd job has seconds, so the turn is left running on its own (its own process group, or
 // launchd ends it with the job) and its reply goes to told-replies.log. One still running after the wait counts as sent, and the log says so.
-// A turn can act, so every notice ends by saying it asks for nothing.
+// A turn can act, so a notice ends by saying it asks for nothing; one that asks for work passes `notice: null`.
 export const NOTICE = 'This is a notice: reply in one line, take no action.';
 
 export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000 }) {
@@ -71,13 +71,13 @@ export function startTurn({ agent, text, state, notice = NOTICE, home = os.homed
 
 export const ON_V2 = (r) => r.code !== 0 && /runs on ouro-v2/.test(r.stderr);
 
-export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || 'ouroboros' } = {}) {
+export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || 'ouroboros', notice } = {}) {
   return async (text) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000 });
     // An agent on ouro-v2 does not read that queue, and the CLI says so. Its door is a turn.
-    if (ON_V2(r)) r = await startTurn({ agent, text, state, home });
+    if (ON_V2(r)) r = await startTurn({ agent, text, state, notice, home });
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
     return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200) };
   };
