@@ -101,11 +101,16 @@ test('another web page gets no screen, no hands, no conversation and no restart'
 test('a message reaches the agent on the KVM, and its answer comes back', async (t) => {
   const { ask } = await open(t);
   assert.equal((await ask('/api/talk', { text: '  ' })).status, 400);
-  assert.equal((await ask('/api/talk', { text: 'Is it all right?' })).ok, true);
+  assert.equal((await ask('/api/talk', { text: 'hi', id: 'not one' })).status, 400);
+  const message = { text: 'Is it all right?', id: crypto.randomUUID() };
+  for (const it of await Promise.all([ask('/api/talk', message), ask('/api/talk', message)])) assert.equal(it.ok, true); // the phone lost the first answer
   const during = await until(async () => { const c = await ask('/api/talk'); return c.said.length && c; });
   assert.deepEqual([during.working, during.said.map((m) => [m.from, m.text])], [true, [['me', 'Is it all right?']]]);
   const after = await until(async () => { const c = await ask('/api/talk'); return !c.working && c; });
   assert.deepEqual(after.said.map((m) => m.from), ['me', 'agent']);
+  assert.equal((await ask('/api/talk', message)).ok, true);
+  const again = await ask('/api/talk');
+  assert.deepEqual([again.working, again.said.map((m) => [m.from, m.id])], [false, [['me', message.id], ['agent', message.id]]], 'sent again later, it is still there once');
 });
 
 test('a restart and a turn-on run on whoever is looking, happen once, and say how they ended', async (t) => {

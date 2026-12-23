@@ -337,6 +337,7 @@ class Push(PageCase):
 
             def ask(self, method, **more):
                 self.turn = more.get("turnId")
+                return {"events": [], "lastSequence": 0}
 
             def __enter__(self):
                 return self
@@ -347,7 +348,7 @@ class Push(PageCase):
             def __iter__(self):
                 return ({"event": e, "turnId": t or self.turn} for e, t in iter(events.get, None))
         with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda: told.put(1)):
-            page.tell("restart it?")
+            page.tell("restart it?", "a-turn")
             events.put(("permission.requested", "someone else's"))
             events.put(("text.delta", None))
             events.put(("permission.requested", None))
