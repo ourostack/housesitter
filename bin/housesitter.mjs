@@ -365,12 +365,21 @@ async function restartCopilot() {
     }
     return rs.every((r) => r.ok) ? 0 : 1;
   }
+  const promptsPass = async (hold = false) => {
+    try {
+      const p = await Prompts.pass({ state: stateDir, hold, dryRun: opts.dry_run, deps: Prompts.realDeps({ state: stateDir }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } });
+      for (const why of p.problems) console.error(`housesitter: could not read the windows: ${why}`);
+      return p;
+    } catch (e) { console.error(`housesitter: could not check for prompts: ${e.message}`); return { action: 'error', why: e.message }; }
+  };
   if (opt['calendar-jobs']) {
     // First, so that what the login left unstarted is started before anything is judged late. Its failure must not cost the schedule check.
     let login;
     try { login = await AfterBoot.pass({ state: stateDir, dryRun: opts.dry_run, deps: AfterBoot.realDeps({ loginStartedAt: Beat.loginStartedAt }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } }); }
     catch (e) { login = { action: 'error', why: e.message }; console.error(`housesitter: could not check the login jobs: ${e.message}`); }
     if (!opts.dry_run) await agentsPass();
+    // The heartbeat keeps the Copilot app open, so a Mac that does not want that has none, and this job looks for prompts there.
+    const prompts = await Rec.agentLoaded(Rec.AGENTS.heartbeat.label) ? null : await promptsPass();
     const decisions = await CalendarJobs.checkCalendarJobs({ stateDir: path.join(stateDir, 'calendar-jobs'), dryRun: opts.dry_run });
     const tell = Rec.realTell({ state: stateDir });
     for (const d of decisions) {
@@ -380,7 +389,7 @@ async function restartCopilot() {
       Rec.recordIncident(stateDir, { at: d.at, kind: 'missed-job', evidence: text });
       await tell(text);
     }
-    if (json) emit({ login, decisions }); else if (!opt.quiet || opts.dry_run) for (const d of decisions) say(`${d.label || d.file || 'calendar jobs'}: ${d.reason}`);
+    if (json) emit({ login, prompts, decisions }); else if (!opt.quiet || opts.dry_run) for (const d of decisions) say(`${d.label || d.file || 'calendar jobs'}: ${d.reason}`);
     return login.action === 'error' || decisions.some((d) => ['error', 'invalid', 'scan-error', 'kick-failed'].includes(d.action)) ? 1 : 0;
   }
   if (opt['disk-prune']) {
@@ -415,8 +424,7 @@ async function restartCopilot() {
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
     // After the app's own check, and never able to fail it.
-    try { const p = await Prompts.pass({ state: stateDir, hold: r.action === 'watching', dryRun: opts.dry_run, deps: Prompts.realDeps({ state: stateDir }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } }); for (const why of p.problems || []) console.error(`housesitter: could not read the windows: ${why}`); }
-    catch (e) { console.error(`housesitter: could not check for prompts: ${e.message}`); }
+    await promptsPass(r.action === 'watching');
     if (json) emit({ action: r.action, socket: r.socket, window: r.window, failures: r.failures, evidence: r.evidence || null }); else if (!opt.quiet) say(Beat.renderPass(r));
     return r.ok === false ? 1 : 0;
   }

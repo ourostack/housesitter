@@ -118,6 +118,8 @@ ${envs}
 
 export const agentPath = (label, home = os.homedir()) => path.join(home, 'Library', 'LaunchAgents', `${label}.plist`);
 
+export const agentLoaded = async (label, launchctl = (a) => run('/bin/launchctl', a)) => (await launchctl(['list', label])).code === 0;
+
 // Is a job switched off on purpose? In the config's launchd_disabled list, or with launchctl.
 export async function jobOff(label, { launchctl, uid, held = loadConfig().launchd_disabled }) {
   if (Array.isArray(held) && held.includes(label)) return 'config';

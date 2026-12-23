@@ -168,6 +168,22 @@ test('a job that stumbled at login and is running now is fine', async (t) => {
   assert.deepEqual(w.told, []);
 });
 
+test('a job launchd is still starting is said to be, given time, and reported only if it stays that way', async (t) => {
+  const STARTING = '\tstate = xpcproxy\n\tpid = 1216\n\truns = 1\n\tlast exit code = (never exited)\n';
+  const jobs = () => ({ 'com.example.hourly': { plist: { RunAtLoad: true }, print: STARTING }, 'com.example.server': { plist: { KeepAlive: true }, print: STARTING } });
+  const w = mac(t, jobs());
+  for (const m of [0, 5, 10]) await w.pass(m);
+  assert.deepEqual([w.told.length, w.kicks.length], [0, 0], 'it is not started a second time');
+  assert.match(renderAfterBoot(readAfterBoot(w.state)), /com\.example\.hourly: launchd is still starting it/);
+  for (const j of Object.values(w.jobs)) j.print = UP;
+  for (const m of [15, 20, 25, 30]) await w.pass(m);
+  assert.equal(w.told.length, 0);
+  const stuck = mac(t, jobs());
+  for (const m of [0, 5, 10, 15, 20, 25, 30, 35]) await stuck.pass(m);
+  assert.equal(stuck.told.length, 1);
+  assert.match(stuck.told[0], /com\.example\.server: launchd is still starting it/);
+});
+
 test('launchctl not answering is not a job that is gone: it is asked again, and only then reported as unknown', async (t) => {
   const w = mac(t, { 'com.example.a': { plist: { RunAtLoad: true }, print: HELD, after: done(0), fail: 1 } });
   for (const m of [0, 5]) await w.pass(m);
