@@ -1,0 +1,77 @@
+import HousesitterKit
+import OuroHX
+import SwiftUI
+
+/// The conversation with Housesitter.
+struct TalkView: View {
+    @State private var talk: Talk
+    @Environment(\.scenePhase) private var phase
+
+    init(sitter: Fleet.Sitter) {
+        // The address came from a KVM that answered.
+        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, mac: sitter.mac))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            OuroMessageList("Conversation with Housesitter") {
+                if !talk.read, talk.trouble == nil {
+                    note("Getting your conversation…")
+                } else if talk.said.isEmpty, talk.outgoing == nil, talk.read {
+                    note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
+                }
+                ForEach(rows, id: \.offset) { row in
+                    if let day = row.day { note(day) }
+                    message(row.said, continued: row.continued)
+                }
+                if let sent = talk.outgoing { outgoing(sent) }
+                ForEach(talk.asks) { ask in
+                    note("\(ask.text)?")
+                    HStack {
+                        OuroButton("Allow once") { Task { await talk.answer(ask, allow: true) } }
+                        OuroButton("Don't", variant: .outline) { Task { await talk.answer(ask, allow: false) } }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                if talk.working, talk.asks.isEmpty { note("Housesitter is working on it…") }
+                if let trouble = talk.trouble { note(trouble) }
+            }
+            OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: talk.canSend ? nil : "Housesitter is still on your last message") { text in
+                Task { await talk.send(text) }
+            }
+            .padding()
+        }
+        .navigationTitle("Housesitter")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: phase) { if phase == .active { await talk.follow() } }
+    }
+
+    private struct Row { var offset: Int; var said: Talk.Said; var day: String?; var continued: Bool }
+
+    /// The day or time stands above what came more than an hour after the last.
+    private var rows: [Row] {
+        var last: Date?
+        return talk.said.enumerated().map { i, said in
+            defer { last = said.date ?? last }
+            let day = said.date.flatMap { date in last.map { date.timeIntervalSince($0) > 3600 } ?? true ? date.short : nil }
+            return Row(offset: i, said: said, day: day, continued: day == nil && i > 0 && talk.said[i - 1].from == said.from)
+        }
+    }
+
+    private func note(_ text: String) -> some View { OuroMessage(role: .system) { Text(text) } }
+
+    @ViewBuilder private func message(_ said: Talk.Said, continued: Bool) -> some View {
+        switch said.from {
+        case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) }
+        case .agent: OuroMessage(role: .assistant, continued: continued) { Text(said.text) }
+        case .app: note(said.text)
+        }
+    }
+
+    private func outgoing(_ sent: Talk.Outgoing) -> some View {
+        OuroMessage(role: .user) { Text(sent.text) }
+            .pending(sent.state == .sending, since: sent.triedAt)
+            .unconfirmed(sent.state == .unsure)
+            .failed(sent.state == .failed, onRetry: { Task { await talk.retry() } }, onEdit: { talk.edit() }, onDelete: { talk.drop() })
+    }
+}

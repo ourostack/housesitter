@@ -1,0 +1,127 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import HousesitterKit
+
+@Suite struct AddressTests {
+    @Test func takesWhatAPersonPastes() {
+        #expect(KVM("kvm-studio.example.ts.net")?.url.absoluteString == "https://kvm-studio.example.ts.net:8443")
+        #expect(KVM(" https://KVM-Studio.example.ts.net:8443/ \n") == KVM("kvm-studio.example.ts.net"))
+        #expect(KVM(link: URL(string: "housesitter://add?kvm=https%3A%2F%2Fkvm-studio.example.ts.net%3A8443")!) == KVM("kvm-studio.example.ts.net"))
+    }
+
+    @Test func refusesTheRest() {
+        for bad in ["", "http://kvm-studio.example.ts.net", "ftp://x"] { #expect(KVM(bad) == nil, "\(bad)") }
+        #expect(KVM(link: URL(string: "https://add?kvm=x.example")!) == nil)
+    }
+
+    /// The KVM takes control only from its own app, by this header (`from_app` in device/page.py).
+    @Test func saysWhereItComesFrom() {
+        let request = KVM("kvm.example.ts.net")!.request("/api/hands", socket: true)
+        #expect(request.url?.absoluteString == "wss://kvm.example.ts.net:8443/api/hands")
+        #expect(request.value(forHTTPHeaderField: "Origin") == "https://kvm.example.ts.net:8443")
+    }
+}
+
+@MainActor @Suite struct FleetTests {
+    static func macs(_ json: String) -> [Mac] { try! JSONDecoder().decode([Mac].self, from: Data(json.utf8)) }
+    let studio = KVM("kvm-studio.example")!, garage = KVM("kvm-garage.example")!
+
+    @Test func eachKVMSpeaksForItsOwnMac() throws {
+        let heard = Self.macs(#"[{"name":"Studio","word":"Up","tone":"good","here":true,"action":null},{"name":"Garage","word":"Up","tone":"good","page":"https://kvm-garage.example:8443/"}]"#)
+        let own = Self.macs(#"[{"name":"Garage","word":"Frozen","tone":"bad","here":true,"action":["power_cycle","Restart"]}]"#)
+        let merged = try #require(Fleet.merge([studio, garage], [studio: heard, garage: own]))
+        #expect(merged.map(\.word) == ["Up", "Frozen"])
+        #expect(merged[1].action == Mac.Action(op: "power_cycle", word: "Restart"))
+        #expect(merged.allSatisfy { $0.mayControl && $0.reached })
+    }
+
+    @Test func aKVMThatIsDownKeepsWhatAnotherHeard() throws {
+        let heard = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true},{"name":"Studio","word":"Off","tone":"bad","page":"https://kvm-studio.example:8443/"}]"#)
+        let merged = try #require(Fleet.merge([studio, garage], [garage: heard]))
+        #expect(merged[1].word == "Off")
+        #expect(!merged[1].reached)
+        #expect(!merged[1].mayControl)
+        #expect(Fleet.merge([studio], [:]) == nil)
+    }
+
+    /// A tone a later KVM adds must not empty the list.
+    @Test func readsWhatALaterKVMSays() {
+        #expect(Self.macs(#"[{"name":"A","word":"New","tone":"sparkling","extra":{"a":1}}]"#)[0].tone == .quiet)
+    }
+
+    @Test func saysHowTheyAreInOneLine() {
+        let well = #"{"name":"A","word":"Up","tone":"good"}"#
+        let bad = { (n: String, w: String) in "{\"name\":\"\(n)\",\"word\":\"\(w)\",\"tone\":\"bad\"}" }
+        #expect(Fleet.summary(Self.macs("[\(well)]")) == "All well.")
+        #expect(Fleet.summary(Self.macs("[\(bad("B", "Frozen")),\(well),\(bad("C", "Frozen"))]")) == "B and C: frozen.")
+        #expect(Fleet.summary(Self.macs("[\(bad("B", "Frozen")),\(bad("C", "Off"))]")) == "B: frozen. 1 other needs a look.")
+    }
+
+    @Test func keepsWhatItSawAndNothingItMayDo() throws {
+        let mac = Self.macs(#"[{"name":"A","word":"Up","tone":"good","here":true,"action":["power_cycle","Restart"]}]"#)[0]
+        let back = try JSONDecoder().decode(Mac.self, from: JSONEncoder().encode(mac))
+        #expect(back.word == "Up")
+        #expect(!back.mayControl)
+        #expect(back.action == nil)
+    }
+}
+
+@Suite struct KeysTests {
+    @Test func typesAUSKeyboard() {
+        let (strokes, missing) = Keys.strokes("aB1!\n~")
+        #expect(strokes.map(\.code) == ["KeyA", "KeyB", "Digit1", "Digit1", "Enter", "Backquote"])
+        #expect(strokes.map(\.shift) == [false, true, false, true, false, true])
+        #expect(missing.isEmpty)
+    }
+
+    @Test func putsBackWhatAPhoneChangedAndNamesWhatItCannotType() {
+        #expect(Keys.strokes("“it’s—”").strokes.map(\.code) == ["Quote", "KeyI", "KeyT", "Quote", "KeyS", "Minus", "Minus", "Quote"])
+        #expect(Keys.strokes("é🙂a").missing == "é🙂")
+    }
+}
+
+@Suite struct VideoTests {
+    @Test func readsARealKeyFrame() throws {
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/screen.h264")
+        let frame = try #require(VideoFrame(Data([1, 1]) + Data(contentsOf: file)))
+        #expect(frame.isKey)
+        let format = try #require(frame.format())
+        let size = format.dimensions
+        #expect(size.width > 600 && size.height > 300)
+        #expect(frame.sample(format) != nil)
+    }
+
+    @Test func splitsUnitsAtBothStartCodes() throws {
+        let frame = try #require(VideoFrame(Data([1, 0, 0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x68, 8, 7])))
+        #expect(frame.units == [Data([0x67, 9]), Data([0x68, 8, 7])])
+        #expect(!frame.isKey)
+        #expect(VideoFrame(Data([0, 1, 0, 0, 1, 5, 5])) == nil, "sound, not a picture")
+    }
+}
+
+@MainActor @Suite struct SitterTests {
+    let studio = KVM("kvm-studio.example")!, garage = KVM("kvm-garage.example")!
+
+    private func macs(_ studioReached: Bool, _ studioHas: Bool, garageHas: Bool = true) -> [Mac] {
+        var macs = FleetTests.macs(#"[{"name":"Garage","word":"Up","tone":"good"},{"name":"Studio","word":"Up","tone":"good"}]"#)
+        (macs[0].kvm, macs[1].kvm) = (garage.url, studio.url)
+        if garageHas { macs[0].housesitter = "Housesitter" }
+        if studioHas { macs[1].housesitter = "Housesitter" }
+        macs[1].reached = studioReached
+        return macs
+    }
+
+    @Test func isTheOneOnTheKVMYouAddedFirst() {
+        #expect(Fleet.sitter([studio], macs(true, true), was: nil)?.mac == "Studio")
+        #expect(Fleet.sitter([studio], macs(true, false), was: nil)?.mac == "Garage")
+        #expect(Fleet.sitter([studio], macs(true, false, garageHas: false), was: nil) == nil)
+    }
+
+    /// Down is not gone: another KVM hears of the Mac, and not of its Housesitter.
+    @Test func staysWhileItsKVMIsDown() {
+        let was = Fleet.Sitter(kvm: studio.url, mac: "Studio")
+        #expect(Fleet.sitter([studio], macs(false, false), was: was) == was)
+        #expect(Fleet.sitter([studio], macs(true, false), was: was)?.mac == "Garage")
+    }
+}

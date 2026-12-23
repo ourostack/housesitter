@@ -1,0 +1,60 @@
+name: Housesitter
+options:
+  bundleIdPrefix: bot.ouro.housesitter
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: 743GT2AJ24
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_STRICT_CONCURRENCY: complete
+packages:
+  OuroUIApple:
+    url: https://github.com/ourostack/ouro-ui-apple
+    revision: ed213db415c67db348737eee83830391b1f684ec
+  HousesitterKit:
+    path: HousesitterKit
+targets:
+  Housesitter:
+    type: application
+    platform: iOS
+    sources: [Housesitter]
+    dependencies:
+      - package: HousesitterKit
+      - package: OuroUIApple
+        product: OuroHX
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter
+        PRODUCT_NAME: Housesitter
+        INFOPLIST_FILE: Housesitter/Support/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  HousesitterUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Housesitter
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Housesitter
+schemes:
+  Housesitter:
+    build:
+      targets:
+        Housesitter: all
+        HousesitterUITests: [test]
+    test:
+      targets: [HousesitterUITests]

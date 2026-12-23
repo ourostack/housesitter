@@ -1,0 +1,35 @@
+name: App
+# The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
+on:
+  push:
+    branches: [main]
+    paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
+  pull_request:
+    paths: *paths
+permissions:
+  contents: read
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  app:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift test --package-path app/HousesitterKit
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+      - name: Test the app
+        working-directory: app
+        run: |
+          python3 ../scripts/page-sample.py 4173 &
+          xcodegen -q
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app.xcresult" -retry-tests-on-failure -test-iterations 2 | grep -E "error:|Test Case.*(passed|failed)|\*\* "
+          test "${PIPESTATUS[0]}" = 0
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: app-tests, path: "${{ runner.temp }}/app.xcresult" }
