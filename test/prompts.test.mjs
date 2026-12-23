@@ -155,11 +155,15 @@ test('one message a beat, and none on the beat that reads the log', async () => 
 test('the status shows the prompts on the screen now: closed ones are gone, a new one is named with what it asks for', async () => {
   const m = mac({ windows: [{ id: 1, owner: 'UserNotificationCenter', width: 410 }] });
   await m.pass(0);
-  const now = async (windows) => renderPrompts(await readPromptsNow(m.state, { windows }));
+  const now = async (windows, words = async () => ({})) => renderPrompts(await readPromptsNow(m.state, { windows, words }));
   assert.match(await now(async () => [{ id: 1, owner: 'UserNotificationCenter', width: 410 }]), /1 on the screen \(a system prompt, UserNotificationCenter, since \d\d:\d\d\)/);
   const later = await now(async () => [{ id: 2, owner: 'universalAccessAuthWarn', title: 'Screen Recording', width: 461 }]);
   assert.match(later, /1 on the screen \(a privacy permission prompt for Screen Recording, universalAccessAuthWarn, new\)/);
   assert.doesNotMatch(later, /UserNotificationCenter/);
+  const two = async () => [{ id: 2, owner: 'universalAccessAuthWarn', width: 461 }, { id: 3, owner: 'UserNotificationCenter', width: 410 }];
+  const said = await now(two, async (owners) => { assert.deepEqual(owners, ['universalAccessAuthWarn', 'UserNotificationCenter']); return { universalAccessAuthWarn: [['Screen Recording', '“Tool” would like to record this computer’s screen and audio.']], UserNotificationCenter: [['Allow “Tool” to find devices on local networks?', 'More.']] }; });
+  assert.match(said, /\n  it says: “Tool” would like to record this computer’s screen and audio\.\n  it says: Allow “Tool” to find devices on local networks\?/);
+  assert.match(await now(two, async () => { throw new Error('not allowed'); }), /2 on the screen[^\n]*$/, 'without the words, the prompts are still listed');
   assert.match(await now(async () => []), /none on the screen/);
   assert.match(await now(async () => { throw new Error('no window server'); }), /1 on the screen/, 'the last look stands');
 });
