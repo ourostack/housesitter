@@ -7,11 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { AGENTS, agentPath, agentPlist, installAgent, readRecovery, realTell, recoveryLine, renderRecovery, retireAgents, RETIRED } from '../src/recovery.mjs';
 
-test('the calendar check is installed at login and every 15 minutes', () => {
+test('the calendar check is installed at login and by the clock, since launchd holds interval jobs until a login finishes', () => {
   const a = AGENTS.calendar;
   const plist = agentPlist({ ...a, program: ['node', 'housesitter', ...a.args], log: '/tmp/calendar.log' });
   assert.match(plist, /<key>RunAtLoad<\/key><true\/>/);
-  assert.match(plist, /<key>StartInterval<\/key><integer>900<\/integer>/);
+  assert.doesNotMatch(plist, /StartInterval/);
+  assert.equal(plist.match(/<dict><key>Minute<\/key><integer>\d+<\/integer><\/dict>/g).length, 12);
   assert.match(plist, /<string>--calendar-jobs<\/string>/);
 });
 
@@ -82,6 +83,14 @@ test('recoveryLine tells the truth about a held label instead of claiming it was
   assert.equal(recoveryLine({ dry_run: true, plist: '/p/x.plist' }), 'would write /p/x.plist and load it');
   assert.match(recoveryLine({ ok: false, label: 'x.y', error: 'boom' }), /✗ x\.y:.*boom/);
   assert.equal(recoveryLine({ plist: '/p/x.plist' }, { uninstall: true }), 'removed /p/x.plist');
+});
+
+test('a config that cannot be read does not stop a job from building its door to the agent', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tell-'));
+  t.after(() => { delete process.env.HOUSESITTER_CONFIG; fs.rmSync(dir, { recursive: true, force: true }); });
+  process.env.HOUSESITTER_CONFIG = path.join(dir, 'config.json');
+  fs.writeFileSync(process.env.HOUSESITTER_CONFIG, '{"agent": "slugger",');
+  assert.doesNotThrow(() => realTell({ state: dir, home: dir }));
 });
 
 test('a message to an agent on ouro-v2 is sent as a turn; a turn that cannot start is logged as not sent', async (t) => {

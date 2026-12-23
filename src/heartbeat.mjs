@@ -201,11 +201,7 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
     evidenceRoot: incidentsDir(home),
     resumed: () => readJson(path.join(state, 'resume-only.json'), null),
     // When this user's loginwindow started (ms), and when the Mac booted: a newer login with an older boot is a new login session.
-    loginStartedAt: async () => {
-      const pid = (await run('/usr/bin/pgrep', ['-x', '-U', String(process.getuid()), 'loginwindow'])).stdout.trim().split('\n')[0];
-      const at = pid ? Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', pid])).stdout.trim()) : NaN;
-      return Number.isFinite(at) ? at : null;
-    },
+    loginStartedAt,
     bootedAt: sysctlBoot,
     // The crash reports written in [from, to] (ms), user and system, by process name, and whether one crashed in a display change.
     sessionCrashes: (from, to) => {
@@ -227,6 +223,13 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
     },
   };
   return d;
+}
+
+// `-u` is the effective user: loginwindow's real user stays root, so `-U` never finds it.
+export async function loginStartedAt() {
+  const pid = (await run('/usr/bin/pgrep', ['-x', '-u', String(process.getuid()), 'loginwindow'])).stdout.trim().split('\n')[0];
+  const at = pid ? Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', pid])).stdout.trim()) : NaN;
+  return Number.isFinite(at) ? at : null;
 }
 
 const sysctlBoot = async () => { const m = (await run('/usr/sbin/sysctl', ['-n', 'kern.boottime'])).stdout.match(/sec = (\d+)/); return m ? Number(m[1]) * 1000 : null; };

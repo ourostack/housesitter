@@ -112,8 +112,9 @@ housesitter restart-copilot --os-updates [--now] [--window 2-5] [--dry-run]   on
     [--listing <file>]                   with --os-updates: read a saved softwareupdate -l (rehearse with --dry-run)
 housesitter restart-copilot --install-recovery [--mac <mac>] [--dry-run]   write and load the launchd agents for the above (the heartbeat every 30 s, the OS-update check every 5 min, and the rest) and a
                                          caffeinate that keeps the Mac awake; --mac also installs that Mac's apple-account agent; --uninstall-recovery removes them
-housesitter restart-copilot --calendar-jobs [--dry-run]   check user LaunchAgents for missed calendar runs and overdue interval jobs;
-                                         installed by --install-recovery at login and every 15 min. Output mtime is a proxy, not proof of a run.
+housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start what login should have started and did not, and tell this Mac's agent
+                                         what still is not right; then check for missed calendar runs and overdue interval jobs;
+                                         installed by --install-recovery at login and every 5 min. Output mtime is a proxy, not proof of a run.
 housesitter restart-copilot --cancel   call off the restart that is running (before the quit it touches nothing and tells the sessions it asked to carry on)
 housesitter restart-copilot --install-keeper [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.copilot-resume)
                                          that runs --resume-only --watch --open-at-login at login and keeps it running

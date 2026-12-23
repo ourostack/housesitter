@@ -114,6 +114,13 @@ test('old output triggers one kick per calendar fire, persisted before action an
   assert.equal(fs.readFileSync(path.join(f.stateDir, 'decisions.jsonl'), 'utf8').trim().split('\n').length, 5);
 });
 
+test('a job kept off in the config is not started for a missed run', async (t) => {
+  const f = fixture(t);
+  f.touch(NOW - 90 * MIN);
+  assert.match(last(await f.check({ held: ['com.example.job'] })).reason, /kept off by launchd_disabled/);
+  assert.deepEqual(f.kicks(), []);
+});
+
 test('daily calendar fire is deferred for two minutes without reserving or kicking', async (t) => {
   const fire = Date.parse('2026-12-22T12:30:00Z');
   const date = new Date(fire);

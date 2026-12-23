@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseAgent } from './agent-health.mjs';
+import { loadConfig } from './config.mjs';
 import { run } from './recovery.mjs';
 
 const WINDOW = 26 * 60 * 60 * 1000;
@@ -34,7 +35,7 @@ function calendarFire(schedule, now) {
   };
   for (let t = Math.floor(ms / 60000) * 60000; t >= ms - WINDOW; t -= 60000) {
     if (matches(t)) {
-      // Checks can run exactly every 15 minutes; grace would starve equally frequent jobs.
+      // Checks run every 5 minutes and can slip; grace would starve a job that is about as frequent.
       for (let gap = 60000; gap <= CHECK_CADENCE; gap += 60000) {
         if (matches(t - gap)) return { fire: t, grace: 0 };
       }
@@ -48,7 +49,7 @@ export function mostRecentCalendarFire(schedule, now) {
   return calendarFire(schedule, now).fire;
 }
 
-function disabledMap(text) {
+export function disabledMap(text) {
   const s = String(text).trim();
   if (!/^[^{]*\{[\s\S]*\}\s*$/.test(s)) throw new Error('unrecognized print-disabled output');
   const body = s.slice(s.indexOf('{') + 1, s.lastIndexOf('}'));
@@ -62,7 +63,7 @@ function disabledMap(text) {
   return map;
 }
 
-function atomicState(file, state) {
+export function atomicState(file, state) {
   const tmp = `${file}.${randomUUID()}.new`;
   let fd;
   try {
@@ -77,6 +78,14 @@ function atomicState(file, state) {
     if (fd !== undefined) fs.closeSync(fd);
     try { fs.unlinkSync(tmp); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
+}
+
+export async function readPlist(file, plutil) {
+  const r = await plutil(['-convert', 'json', '-o', '-', file]);
+  if (r.code !== 0) throw new Error(`plutil failed: ${r.stderr || r.code}`);
+  const plist = JSON.parse(r.stdout);
+  if (!plist || typeof plist !== 'object' || Array.isArray(plist) || typeof plist.Label !== 'string' || !LABEL.test(plist.Label)) throw new Error('invalid Label or plist');
+  return plist;
 }
 
 function readState(file) {
@@ -120,6 +129,7 @@ export async function checkCalendarJobs({
   home = os.homedir(), uid = process.getuid(), now = Date.now(),
   stateDir = path.join(home, 'Library', 'Application Support', 'housesitter', 'calendar-jobs'),
   dryRun = false,
+  held = loadConfig().launchd_disabled, // off on purpose; a restart clears launchctl's own disable, so this list decides
   launchctl = (args) => run('/bin/launchctl', args),
   plutil = (args) => run('/usr/bin/plutil', args),
 } = {}) {
@@ -145,11 +155,7 @@ export async function checkCalendarJobs({
   const jobs = [];
   for (const file of files) {
     try {
-      const r = await plutil(['-convert', 'json', '-o', '-', path.join(dir, file)]);
-      if (r.code !== 0) throw new Error(`plutil failed: ${r.stderr || r.code}`);
-      const plist = JSON.parse(r.stdout);
-      if (!plist || typeof plist !== 'object' || Array.isArray(plist) || typeof plist.Label !== 'string' || !LABEL.test(plist.Label)) throw new Error('invalid Label or plist');
-      jobs.push({ file, plist });
+      jobs.push({ file, plist: await readPlist(path.join(dir, file), plutil) });
     } catch (e) { log({ file, action: 'invalid', reason: String(e.message) }); }
   }
   const counts = new Map();
@@ -159,6 +165,7 @@ export async function checkCalendarJobs({
     const row = (action, reason, extra = {}) => log({ file, label, action, reason, ...extra });
     try {
       if (counts.get(label) > 1) { row('skipped', 'duplicate label'); continue; }
+      if (Array.isArray(held) && held.includes(label)) { row('skipped', 'kept off by launchd_disabled in the config'); continue; }
       if (/["\\]/.test(label)) { row('skipped', 'cannot reliably parse this label in print-disabled output'); continue; }
       if (plist.Disabled !== undefined && typeof plist.Disabled !== 'boolean') throw new Error('invalid Disabled');
       if (plist.RunAtLoad !== undefined && typeof plist.RunAtLoad !== 'boolean') throw new Error('invalid RunAtLoad');
