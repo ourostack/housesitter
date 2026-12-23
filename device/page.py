@@ -1,25 +1,32 @@
 #!/usr/bin/env python3
-"""The fleet page: every Mac on one screen, served by each KVM to your phone over Tailscale.
+"""The app: every Mac on one screen, its live picture and controls, and the agent on its KVM, served by each KVM to your
+phone over Tailscale.
 
 The sitter starts this and starts it again if it ends (keep_page in sitter.py), so a fault here never stops the sitter.
 It listens on loopback only. `tailscale serve` puts it at https://<this KVM>:8443 with a certificate, and adds the
 identity header of the person asking; a request without one is refused. Python 3 standard library only.
 
-Reading is for anyone signed in to the tailnet. The screen and the controls are for the KVM's owner (config.json's
-"owner"), on a phone or tablet: every Mac's agents carry the same sign-in as the person, on a Mac.
+Reading is for anyone signed in to the tailnet. The screen, the controls and the conversation are for the KVM's owner
+(config.json's "owner"), on a phone or tablet: every Mac's agents carry the same sign-in as the person, on a Mac. The app
+opened from one KVM works them all, so each takes the owner's requests from the others' pages too.
 
 What it knows: this KVM's own Mac, from the sitter's status.json, and the Macs that check in (`housesitter fleet
 check-in`, every minute), one record for each tailnet device, kept in macs.json. A KVM never asks another device for
 anything: each Mac also says which KVMs it sees on the tailnet and what their pages say, kept in kvms.json."""
+import getpass
+import glob
 import http.server
 import json
 import math
 import os
 import re
+import select
+import socket
 import subprocess
 import sys
 import threading
 import time
+import uuid
 
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page")
@@ -27,10 +34,17 @@ PORT = 8787
 HTTPS_PORT = 8443
 QUIET_MS = 5 * 60000  # the sitter and the Macs both report every minute
 GONE_MS = 30 * 86400000  # a Mac that is never seen again leaves the page
-TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
-CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json"}
+CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'%s; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+VIDEO = "/run/kvmd/media.sock"  # kvmd-media: the encoder's H.264, one WebSocket a viewer
+HANDS = []  # kvmd's socket, user and password, from the sitter that starts this
+AGENTS = "/userdata/ouro/home/AgentBundles"
+AGENT_SOCKET = "/tmp/ouroboros-daemon.sock.frontend"
+TALK = "housesitter-app"  # the conversation's name in the agent's own records
+ENDS = {"turn_completed": None, "turn_cancelled": "It was stopped before it finished.", "turn_failed": "Something went wrong and it couldn't finish. Send it again."}
+OWNER_ONLY = "This is for the KVM's owner, on a phone or tablet."
 SAVING = threading.Lock()
-TURN = threading.Lock()  # one sitter process at a time: this KVM has 1 GB of memory
+TURN = threading.Lock()
 
 # The watchdog's states (src/watchdog.mjs) in a person's words: what to call it, how it reads, and what to know.
 WORDS = {
@@ -113,7 +127,7 @@ def kvm_macs(now):
         elif m:
             out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "No Mac has passed on what its KVM sees.", since=None, watts=None))
         elif k["online"]:
-            out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This KVM is on your tailnet. If it's new, ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
+            out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This KVM is new here. Ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
     return out
 
 
@@ -224,32 +238,26 @@ SAID = (
     ("still sees a picture", "Not turned on: it already shows a picture."),
     ("setup mode", "Not done: a Mac is being set up on this KVM."),
 )
-LONG = {"unlock": None, "power_cycle": "Its power went off and on. It's starting.", "power_on": "Its power is on. It's starting."}
-JOB = {}  # the one long action under way ("doing"), or how the last one ended ("did")
+DONE = {"unlock": None, "power_cycle": "Its power went off and on. It's starting.", "power_on": "Its power is on. It's starting."}
+JOB = {}  # what is under way ("doing"), or how the last one ended ("did")
 
 
 def in_words(op, rep):
     text = str(rep.get("result"))
-    return next((say for part, say in SAID if part in text), LONG.get(op) if rep.get("ok") else "It didn't work: %s." % text.rstrip("."))
+    return next((say for part, say in SAID if part in text), DONE.get(op) if rep.get("ok") else "That didn't work: %s." % text.rstrip("."))
 
 
-def do(cmd, start=lambda work: threading.Thread(target=work).start()):
-    """One command from the phone. Unlock, restart and turn on take longer than a phone stays awake, so they run here
-    whoever is still looking: every answer says what is under way, then how it ended. Meanwhile nothing else is done."""
-    op = cmd.get("op")
+def do(op, start=lambda work: threading.Thread(target=work).start()):
+    """Unlock, restart or turn on. They take longer than a phone stays awake, so they run here whoever is still looking,
+    one at a time, and the list says what is under way, then how it ended."""
     with TURN:
-        if not JOB.get("doing") and op in LONG:
-            JOB.update(doing=op)
+        if op in DONE and not JOB.get("doing"):
+            JOB.update(doing=op, did=None)
 
             def work():
-                rep = ask_sitter(cmd)
-                JOB.update(doing=None, did={"text": in_words(op, rep), "at": int(time.time() * 1000)})
+                JOB.update(did={"text": in_words(op, ask_sitter({"op": op})), "at": int(time.time() * 1000)}, doing=None)
             start(work)
-        if JOB.get("doing"):
-            return {"ok": op in (None, JOB["doing"]), "doing": JOB["doing"]}
-        rep = ask_sitter(cmd)
-    did = JOB.get("did")
-    return dict(rep, result=None if rep.get("ok") else in_words(op, rep), did=dict(did, ago=int(time.time() * 1000) - did["at"]) if did else None)
+        return {"doing": JOB.get("doing")}
 
 
 def ask_sitter(cmd):
@@ -260,7 +268,118 @@ def ask_sitter(cmd):
                            input=json.dumps(cmd).encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         return json.loads(r.stdout)
     except (OSError, ValueError):
-        return {"ok": False, "result": "the sitter gave no answer"}
+        return {"ok": False, "result": "its KVM gave no answer"}
+
+
+def housesitter():
+    """The name of the agent that lives on this KVM, or None: a KVM can have a sitter and no agent."""
+    for path in sorted(glob.glob(os.path.join(AGENTS, "*.ouro", "agent.json"))):
+        try:
+            with open(path) as f:
+                if json.load(f).get("enabled") is not False:
+                    return os.path.basename(os.path.dirname(path))[:-len(".ouro")]
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+class Agent:
+    """A line to the agent's daemon on this KVM: one JSON object each way."""
+    def __init__(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(15)
+        s.connect(AGENT_SOCKET)
+        self.sock, self.lines = s, s.makefile("rwb")
+        name = housesitter()
+        # The owner speaks as the person the agent already knows as this machine's own user, not as a stranger.
+        me = None
+        for path in glob.glob(os.path.join(AGENTS, "%s.ouro" % name, "friends", "*.json")):
+            with open(path) as f:
+                if {"provider": "local", "externalId": getpass.getuser()}.items() <= next(iter(json.load(f).get("externalIds") or []), {}).items():
+                    me = os.path.basename(path)[:-len(".json")]
+        self.who = {"agent": name, "friendId": me or getpass.getuser(), "sessionKey": TALK}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.lines.close()
+        self.sock.close()
+
+    def ask(self, method, **params):
+        self.lines.write(json.dumps({"protocolVersion": 1, "id": method, "method": method, "params": dict(self.who, **params)}).encode("utf-8") + b"\n")
+        self.lines.flush()
+        for got in self:
+            if got.get("id") == method:
+                if got.get("ok"):
+                    return got["result"]
+                raise ValueError((got.get("error") or {}).get("message"))
+        raise OSError("the agent's daemon hung up")
+
+    def __iter__(self):
+        return (json.loads(x) for x in iter(self.lines.readline, b""))
+
+
+TALKING = set()  # the turns under way
+
+
+def tell(text):
+    """Send the owner's words to the agent. The daemon drops a turn when the line that started it closes, so this holds
+    the line until the turn ends, whoever is still looking."""
+    line, turn = Agent(), uuid.uuid4().hex
+    try:
+        line.ask("session.subscribe")
+        line.ask("turn.start", turnId=turn, channel="cli", message=text)
+    except (OSError, ValueError):
+        line.__exit__()
+        raise
+    TALKING.add(turn)
+
+    def hold():
+        try:
+            with line:
+                line.sock.settimeout(None)
+                any(e.get("turnId") == turn and str(e.get("event")).replace(".", "_") in ENDS for e in line)
+        except (OSError, ValueError):
+            pass
+        TALKING.discard(turn)
+    threading.Thread(target=hold, daemon=True).start()
+
+
+def say(body):
+    """The owner's message, or their answer to something the agent asked leave for. Returns the HTTP status and body."""
+    text = body.get("text")
+    try:
+        if isinstance(body.get("ask"), str):
+            with Agent() as line:
+                line.ask("permission.resolve", requestId=body["ask"], optionId="allow-once" if body.get("allow") is True else "reject-once")
+        elif not isinstance(text, str) or not text.strip() or len(text) > 8000:
+            return 400, {"error": "Write something first, up to 8,000 characters."}
+        else:
+            tell(text)
+        return 200, {"ok": True}
+    except (OSError, ValueError):
+        return 503, {"error": "It didn't get that. It may be restarting, or still answering."}
+
+
+def conversation(most=400):
+    """What the owner and the agent said, from the agent's own record, and whether it is still working on an answer."""
+    with Agent() as line:
+        last = line.ask("session.load", limit=1)["lastSequence"]
+        got = line.ask("session.load", afterSequence=max(0, last - most), limit=most)
+    said, open_turn = [], None
+    for e in got["events"]:
+        kind, at = e["type"], e["occurredAt"]
+        if kind in ("user_message", "assistant_delivery"):
+            said.append({"from": "me" if kind == "user_message" else "agent", "text": e["data"]["text"], "at": at})
+            open_turn = e["turnId"]
+        elif kind in ENDS:
+            open_turn = None
+            if ENDS[kind]:
+                said.append({"from": "app", "text": ENDS[kind], "at": at})
+    if open_turn and open_turn not in TALKING:
+        said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None})
+    return {"said": said, "working": bool(TALKING), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
 
 
 def page_files(root=FILES):
@@ -282,12 +401,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def here(self):
+        """This KVM's own address on the tailnet, as the phone wrote it."""
+        return self.headers.get("X-Forwarded-Host", "").partition(":")[0]
+
+    def from_app(self):
+        """Did this KVM's page ask, or another KVM's on this tailnet? A browser always says which page a POST, a WebSocket
+        or a request to another address comes from."""
+        origin = self.headers.get("Origin")
+        return bool(origin) and origin in ["https://%s" % self.headers.get("X-Forwarded-Host")] + ["https://%s:%d" % (kvm, HTTPS_PORT) for kvm in load("kvms.json", {})]
+
     def answer(self, code, body, kind="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
         self.send_response(code)
-        for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"), ("Content-Security-Policy", CSP),
-                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")):
+        tailnet = self.here().partition(".")[2]
+        kvms = " https://*.%s:%d wss://*.%s:%d" % (tailnet, HTTPS_PORT, tailnet, HTTPS_PORT) if re.fullmatch(r"[a-z0-9.-]+", tailnet) else ""
+        for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"), ("Content-Security-Policy", CSP % kvms),
+                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Vary", "Origin")):
             self.send_header(k, v)
+        if self.from_app():
+            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
         if self.close_connection:  # say so, or the next request goes out on a connection that is closing and is lost
             self.send_header("Connection", "close")
         self.end_headers()
@@ -306,15 +439,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return may_control(self.headers.get("Tailscale-User-Login"), self.headers.get("X-Forwarded-For"))
 
     def seen(self):
-        """The Macs, with this KVM's own marked for the person who may control it."""
+        """The Macs, with this KVM's own marked, and what the owner may do there."""
         out = {"macs": macs()}
-        owner = self.owner()
-        for m in out["macs"]:
-            if not owner:
-                m.pop("action", None)
-            elif "action" in m:
-                m["doing"] = JOB.get("doing")
+        mine = next(m for m in out["macs"] if "action" in m)
+        mine["here"] = True
+        if self.owner():
+            mine.update(JOB, housesitter=housesitter())
+        else:
+            del mine["action"]
         return out
+
+    def relay(self, path, request, *headers):
+        """One WebSocket, byte for byte, between the phone and a socket on this KVM, until either end leaves or the phone
+        has said nothing for 20 seconds (it speaks every few). kvmd lets go of every key and button when it closes."""
+        self.close_connection = True
+        phone = self.connection
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as kvm:
+            kvm.settimeout(20)
+            phone.settimeout(20)
+            try:
+                kvm.connect(path)
+                head = ["GET %s HTTP/1.1" % request, "Host: localhost", "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13",
+                        "Sec-WebSocket-Key: %s" % self.headers.get("Sec-WebSocket-Key")] + list(headers)
+                kvm.sendall(("\r\n".join(head) + "\r\n\r\n").encode("utf-8"))
+                heard = time.monotonic()
+                while time.monotonic() - heard < 20:
+                    for end in select.select([phone, kvm], [], [], 5)[0]:
+                        data = end.recv(65536)
+                        if not data:
+                            return
+                        if end is phone:
+                            heard = time.monotonic()
+                        (kvm if end is phone else phone).sendall(data)
+            except OSError:
+                pass  # the phone left, or the KVM has no such socket: the app sees it close
 
     def do_GET(self):
         if not self.person():
@@ -322,36 +480,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/api/macs":
             return self.answer(200, dict(self.seen(), own={f: v for f, v in own_mac(int(time.time() * 1000)).items() if f in FACTS}))
+        if path in ("/api/screen", "/api/hands", "/api/talk"):
+            # Only a page on another address says who it is in a plain GET, and the browser keeps the answer from any but the KVMs'.
+            if not self.owner() or path != "/api/talk" and not self.from_app():
+                return self.answer(403, {"error": OWNER_ONLY})
+            if path == "/api/screen":
+                return self.relay(VIDEO, "/ws")
+            if path == "/api/hands" and HANDS:
+                return self.relay(HANDS[0], "/ws?stream=0", "X-KVMD-User: %s" % HANDS[1], "X-KVMD-Passwd: %s" % HANDS[2])
+            try:
+                return self.answer(200, conversation())
+            except (OSError, ValueError, KeyError):
+                return self.answer(503, {"error": "It isn't answering. It may be restarting."})
         file = self.server.files.get(path)
         if not file:
             return self.answer(404, {"error": "no such page"})
         with open(file, "rb") as f:
-            data = f.read()
-        if path in ("/", "/index.html"):  # what it knows comes with the page, so the first thing drawn is the Macs
-            data = data.replace(b"{{macs}}", json.dumps(self.seen()).replace("<", "\\u003c").encode("utf-8"))
-        self.answer(200, data, TYPES[os.path.splitext(file)[1]])
+            self.answer(200, f.read(), TYPES[os.path.splitext(file)[1]])
 
     def do_POST(self):
         self.close_connection = True
         if not self.person():
             return
-        # A browser always sends Origin with a POST. Control comes from this page alone; Macs check in from the command
-        # line, so any page doing that is refused.
-        origin = self.headers.get("Origin")
-        if self.path == "/api/do":
-            if origin != "https://%s" % self.headers.get("X-Forwarded-Host") or not self.owner():
-                return self.answer(403, {"error": "Control is for this KVM's owner, on a phone or tablet."})
+        # Control comes from a KVM's page alone; Macs check in from the command line, so any page doing that is refused.
+        if self.path in ("/api/do", "/api/talk"):
+            if not self.from_app() or not self.owner():
+                return self.answer(403, {"error": OWNER_ONLY})
         elif self.path != "/api/check-in":
             return self.answer(404, {"error": "no such page"})
-        elif origin:
+        elif self.headers.get("Origin"):
             return self.answer(403, {"error": "not from a web page"})
         try:
             size = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(size), parse_constant=not_json) if 0 <= size <= 65536 else None
-            if self.path == "/api/do" and isinstance(body, dict):
-                return self.answer(200, do(body))
-            # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
-            wrong = check_in(body, self.headers.get("X-Forwarded-For", ""), here=self.headers.get("X-Forwarded-Host", "").partition(":")[0])
+            if self.path == "/api/check-in":
+                # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
+                wrong = check_in(body, self.headers.get("X-Forwarded-For", ""), here=self.here())
+            elif not isinstance(body, dict):
+                wrong = "the body must be an object"
+            elif self.path == "/api/do":
+                return self.answer(200, do(body.get("op")))
+            else:
+                return self.answer(*say(body))
         except (ValueError, RecursionError):
             wrong = "the body must be JSON"
         self.answer(400 if wrong else 200, {"error": wrong} if wrong else {"ok": True})
@@ -387,6 +557,7 @@ def main():
             f.write("1000")  # if the KVM runs out of memory, this goes first
     except OSError:
         pass
+    HANDS.extend(json.load(sys.stdin) or [])
     s = serve()
     why = share()
     if why:

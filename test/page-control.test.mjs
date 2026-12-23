@@ -1,8 +1,9 @@
-// The fleet page's controls, end to end: the page's server, the sitter's own command path, and the fake KVM on a socket.
+// The app's controls, end to end: the page's server, the sitter's own command path, and the fake KVM on a socket.
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -23,46 +24,87 @@ async function kvmSocket(world) {
     const r = await world.request({ url: `https://kvm.fake/api${req.url}`, method: req.method, headers: { 'X-KVMD-Passwd': 'Fake-admin-pw-1' }, body: Buffer.concat(chunks) });
     res.writeHead(r.status).end(r.body);
   });
-  server.on('upgrade', (req, socket) => socket.on('error', () => {}).write('HTTP/1.1 101 Switching Protocols\r\n\r\n')); // a video client: starts the stream
+  const hands = []; // what each client that opens kvmd's own WebSocket asks for, signs in with and sends
+  server.on('upgrade', (req, socket) => {
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.on('error', () => {}).write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    const hand = { url: req.url, passwd: req.headers['x-kvmd-passwd'], sent: [], closed: once(socket, 'close') };
+    hands.push(hand);
+    socket.on('data', (d) => { // short masked frames, which is all a hand sends
+      while (d.length > 5) {
+        const n = d[1] & 127;
+        if ((d[0] & 15) === 8) return socket.end();
+        if ((d[0] & 15) === 1) hand.sent.push(JSON.parse(d.subarray(6, 6 + n).map((b, i) => b ^ d[2 + (i % 4)])));
+        d = d.subarray(6 + n);
+      }
+    });
+  });
   await new Promise((done) => server.listen(sock, done));
-  return { sock, server };
+  return { sock, server, hands };
 }
 
 async function open(t, options, config = {}) {
   const world = fakeWorld(options);
-  const { sock, server } = await kvmSocket(world);
+  const { sock, server, hands } = await kvmSocket(world);
   const page = spawn('python3', ['scripts/page-sample.py', '0', '--config', JSON.stringify({ kvmd_socket: sock, ...config })], { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(() => { page.kill(); server.close(); server.closeAllConnections(); });
   const ended = once(page, 'exit').then(([code]) => { throw new Error(`the page server ended before it listened (exit ${code})`); });
   const url = String(await Promise.race([once(page.stdout, 'data'), ended])).trim();
-  const press = async (body, headers = { origin: 'https://kvm.example.ts.net', 'x-forwarded-host': 'kvm.example.ts.net' }) => {
-    const r = await fetch(`${url}/api/do`, { method: 'POST', headers, body: JSON.stringify(body) });
-    // The server closes after every POST. Unless it says so, the next press can go out on the closing connection and be lost.
-    assert.equal(r.headers.get('connection'), 'close');
+  const PAGE = { origin: 'https://kvm.example.ts.net', 'x-forwarded-host': 'kvm.example.ts.net' };
+  const ask = async (at, body, headers = PAGE) => {
+    const r = await fetch(url + at, { headers, ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+    // The server closes after every POST. Unless it says so, the next one can go out on the closing connection and be lost.
+    if (body) assert.equal(r.headers.get('connection'), 'close');
     return { status: r.status, ...(await r.json()) };
   };
-  return { world, press, url };
+  const line = (at, headers = PAGE) => {
+    const ws = new WebSocket(url.replace('http', 'ws') + at, { headers });
+    ws.binaryType = 'arraybuffer';
+    return ws;
+  };
+  return { world, url, hands, line, ask, press: (op) => ask('/api/do', { op }) };
 }
 
-test('a tap, words and a key on the phone reach the fake Mac, each with a fresh picture; nothing else gets through', async (t) => {
-  const { world, press } = await open(t, { ocr: false });
-  const look = await press({});
-  assert.deepEqual([look.ok, look.w, look.h, Buffer.from(look.picture, 'base64')[0]], [true, 1920, 1080, 0xff]);
+const until = async (what) => { for (;;) { const got = await what(); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } };
+const EVIL = { origin: 'https://evil.example', 'x-forwarded-host': 'kvm.example.ts.net' };
 
-  assert.equal((await press({ op: 'click', args: { x: 960, y: 540, w: 1920, h: 1080 } })).ok, true);
-  assert.equal(world.st.clicks.length, 1);
-  assert.ok(world.st.clicks[0].at.every((v) => Math.abs(v) < 40), `the middle of the picture is the middle of the screen: ${world.st.clicks[0].at}`);
-  assert.equal((await press({ op: 'type', args: { text: 'hello' } })).ok, true);
-  assert.deepEqual(world.st.typed, ['hello']);
-  assert.equal((await press({ op: 'key', args: { combo: 'Enter' } })).ok, true);
-  assert.deepEqual(world.st.keys.at(-1), 'Enter');
+test('the phone sees the live video, and its pointer and keys reach the KVM, which hears when it leaves', async (t) => {
+  const { hands, line } = await open(t);
+  const screen = line('/api/screen');
+  const frame = await new Promise((done) => screen.addEventListener('message', (e) => typeof e.data !== 'string' && done(new Uint8Array(e.data))));
+  assert.deepEqual([...frame.subarray(0, 7)], [1, 1, 0, 0, 0, 1, 0x67], 'a key frame, from its first byte');
+  screen.close();
 
-  const before = JSON.stringify([world.st.clicks, world.st.typed]);
-  for (const body of [{ op: 'type_secret', args: { name: 'mac' } }, { op: 'screenshot' }, { op: 'watch_check' }]) {
-    assert.equal((await press(body)).ok, false, JSON.stringify(body));
+  const ws = line('/api/hands');
+  await once(ws, 'open');
+  const events = [{ event_type: 'mouse_move', event: { to: { x: 5, y: -9 } } }, { event_type: 'key', event: { key: 'KeyA', state: true } }];
+  for (const e of events) ws.send(JSON.stringify(e));
+  const hand = await until(() => hands.find((h) => h.sent.length === 2));
+  assert.deepEqual([hand.url, hand.passwd, hand.sent], ['/ws?stream=0', 'Fake-admin-pw-1', events]);
+  ws.close();
+  await hand.closed; // kvmd lets go of every key when it does
+});
+
+test('another web page gets no screen, no hands, no conversation and no restart', async (t) => {
+  const { hands, line, ask } = await open(t);
+  for (const headers of [EVIL, { 'x-forwarded-host': 'kvm.example.ts.net' }]) {
+    for (const at of ['/api/screen', '/api/hands']) assert.equal((await once(line(at, headers), 'error')).length, 1, at);
+    assert.equal((await ask('/api/do', { op: 'power_cycle' }, headers)).status, 403);
+    assert.equal((await ask('/api/talk', { text: 'hi' }, headers)).status, 403);
   }
-  for (const headers of [{}, { origin: 'https://evil.example', 'x-forwarded-host': 'kvm.example.ts.net' }]) assert.equal((await press({ op: 'click', args: { x: 1, y: 1 } }, headers)).status, 403);
-  assert.equal(JSON.stringify([world.st.clicks, world.st.typed]), before);
+  assert.equal((await fetch((await open(t)).url + '/api/talk', { headers: EVIL })).headers.get('access-control-allow-origin'), null, 'the browser keeps the answer from it');
+  assert.deepEqual([hands.length, (await ask('/api/talk')).said], [0, []]);
+  assert.equal((await ask('/api/do', { op: 'type_secret' })).doing, null);
+});
+
+test('a message reaches the agent on the KVM, and its answer comes back', async (t) => {
+  const { ask } = await open(t);
+  assert.equal((await ask('/api/talk', { text: '  ' })).status, 400);
+  assert.equal((await ask('/api/talk', { text: 'Is it all right?' })).ok, true);
+  const during = await until(async () => { const c = await ask('/api/talk'); return c.said.length && c; });
+  assert.deepEqual([during.working, during.said.map((m) => [m.from, m.text])], [true, [['me', 'Is it all right?']]]);
+  const after = await until(async () => { const c = await ask('/api/talk'); return !c.working && c; });
+  assert.deepEqual(after.said.map((m) => m.from), ['me', 'agent']);
 });
 
 test('a restart and a turn-on run on whoever is looking, happen once, and say how they ended', async (t) => {
@@ -71,21 +113,18 @@ test('a restart and a turn-on run on whoever is looking, happen once, and say ho
   fs.writeFileSync(plug, `#!/bin/sh\necho "$1" >> ${log}\n`, { mode: 0o755 });
   const did = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []);
   // The fake desktop's clock never moves, and nothing listens on port 1: a frozen Mac.
-  const { world, press } = await open(t, {}, { health: { host: '127.0.0.1', port: 1 }, cycle_guard: { reads: 3, gap_sec: 1 }, power: { kind: 'command', cycle: `${plug} cycle`, on: `${plug} on` } });
-  const ended = async () => { for (;;) { const a = await press({}); if (!a.doing) return a.did.text; await new Promise((r) => setTimeout(r, 200)); } };
+  const { world, press, ask } = await open(t, {}, { health: { host: '127.0.0.1', port: 1 }, cycle_guard: { reads: 3, gap_sec: 1 }, power: { kind: 'command', cycle: `${plug} cycle`, on: `${plug} on` } });
+  const ended = async () => { for (;;) { const a = (await ask('/api/macs')).macs.find((m) => m.here); if (!a.doing) return a.did.text; await new Promise((r) => setTimeout(r, 200)); } };
 
-  assert.deepEqual((await Promise.all([press({ op: 'power_cycle' }), press({ op: 'power_cycle' })])).map((a) => a.doing), ['power_cycle', 'power_cycle']);
-  const during = await press({ op: 'type', args: { text: 'not yet' } });
-  assert.deepEqual([during.ok, during.doing, world.st.typed], [false, 'power_cycle', []]);
+  assert.deepEqual((await Promise.all([press('power_cycle'), press('power_cycle')])).map((a) => a.doing), ['power_cycle', 'power_cycle']);
   assert.match(await ended(), /power went off and on/);
   assert.deepEqual(did(), ['cycle']);
-  await press({ op: 'power_cycle' });
+  await press('power_cycle');
   assert.match(await ended(), /too recently/);
   assert.deepEqual(did(), ['cycle']);
 
   world.st.video = false;
-  assert.equal((await press({})).picture, null, 'no live video, no picture');
-  await press({ op: 'power_on' });
+  await press('power_on');
   assert.match(await ended(), /power is on/);
   assert.deepEqual(did(), ['cycle', 'on']);
 });
@@ -118,4 +157,8 @@ test('the owner is the person this Mac is signed in to Tailscale as, never a tag
   assert.equal(ownerOf({ Self: { UserID: 7 }, User }), 'ada@example.com');
   assert.equal(ownerOf({ Self: { UserID: 7, Tags: ['tag:kvm'] }, User }), null);
   assert.equal(ownerOf({}), null);
+});
+
+test('every script the phone loads parses', () => {
+  for (const f of ['page.js', 'live.js', 'sw.js']) assert.equal(spawnSync(process.execPath, ['--check', new URL(`../device/page/${f}`, import.meta.url).pathname], { encoding: 'utf8' }).stderr, '');
 });

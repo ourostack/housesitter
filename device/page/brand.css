@@ -1,4 +1,16 @@
-/* The page's look: Ouro's tokens and nothing else. The column, margins, type and spacing come from /ouro/. */
+/* The app's look: Ouro's tokens and nothing else. The column, margins, type, buttons and the conversation come from /ouro/. */
+#list {
+  padding-top: max(2rem, env(safe-area-inset-top));
+}
+
+/* On a wide screen the Macs stand side by side. */
+#macs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+  column-gap: 3rem;
+  align-items: start;
+}
+
 .good {
   color: var(--success);
 }
@@ -15,53 +27,152 @@
   color: var(--muted-foreground);
 }
 
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+/* The live screen: the picture, the pad that is its trackpad, and the keys, where a thumb reaches. */
+#screen {
+  container-type: size;
+  gap: 0.75rem;
 }
 
-.ouro-button.plain {
-  background-color: var(--secondary);
-  color: var(--secondary-foreground);
+#screen p {
+  margin: 0;
+  font-size: 1rem;
 }
 
-.field {
-  display: block;
+#screen p:empty {
+  display: none;
+}
+
+#stage {
+  flex-shrink: 0;
+  margin-inline: calc(-1 * var(--ouro-page-inset));
+  overflow: hidden;
+  background-color: var(--muted);
+  text-align: center;
+}
+
+#picture {
+  display: inline-block;
+  max-width: 100%;
+  max-height: calc(100cqh - 8.5rem);
+  vertical-align: top;
+  aspect-ratio: 16 / 9;
+  touch-action: manipulation;
+}
+
+#pad {
+  display: grid;
+  flex: 1;
   box-sizing: border-box;
-  margin-top: 0.5rem;
-  width: 100%;
-  min-height: 2.75rem;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-ouro-lg);
-  background-color: var(--background);
-  color: var(--foreground);
-  font: inherit;
+  place-content: center;
+  min-height: 3.5rem;
+  padding: 0.25rem 1rem;
+  border-radius: var(--radius-ouro-xl);
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  text-align: center;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-.row .ouro-button {
-  padding-inline: 1rem;
+#keys {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  margin-inline: calc(-1 * var(--ouro-page-inset));
+  padding: 2px var(--ouro-page-inset);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.busy {
-  opacity: 0.5;
+#keys button {
+  flex-shrink: 0;
+  min-width: 2.75rem;
+  height: 2.75rem;
+  font-size: 1rem;
 }
 
-/* With room, what you can do with a Mac sits beside how it is doing. */
-@media (min-width: 64rem) {
-  #macs section {
+/* It has to be on the page, and in view, for a phone to open its keyboard. */
+#typed {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+}
+
+/* With no height to spare, as with the keyboard up on a small or sideways phone, the picture and the pad take the title's. */
+@container (max-height: 15rem) {
+  #screen > header, #state {
+    display: none;
+  }
+
+  #stage {
+    margin-block-start: calc(0.5rem - var(--ouro-full-view-head));
+  }
+
+  #picture {
+    max-height: calc(100cqh - 5rem);
+  }
+
+  #pad {
+    font-size: 0;
+  }
+}
+
+/* On its side, a phone has the pad beside the picture. */
+@media (orientation: landscape) and (max-height: 30rem) {
+  #screen {
     display: grid;
-    grid-template-columns: 1fr auto;
-    column-gap: 2rem;
+    grid-template-columns: auto minmax(8rem, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto auto;
   }
 
-  #macs section > * {
-    grid-column: 1;
+  #screen[hidden] {
+    display: none;
   }
 
-  #macs section > .row {
-    grid-area: 1 / 2 / span 2;
-    align-self: center;
+  #stage {
+    margin-inline-end: 0;
+    min-height: 0;
   }
+
+  #picture {
+    width: auto;
+    height: 100%;
+    max-width: 60vw;
+    max-height: none;
+  }
+
+  #screen #pad {
+    grid-area: 1 / 2;
+    min-height: 0;
+  }
+
+  #state, #keys {
+    grid-column: 1 / -1;
+  }
+
+  @container (max-height: 15rem) {
+    #screen #pad {
+      margin-block-start: calc(0.5rem - var(--ouro-full-view-head));
+    }
+  }
+}
+
+/* Whose Housesitter this is, on two lines, so that neither hides the other. */
+#who span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#who span + span {
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  font-weight: 400;
 }

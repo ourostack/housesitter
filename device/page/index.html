@@ -3,8 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Macs</title>
-    <meta name="description" content="How each of your Macs is doing right now." />
+    <title>Housesitter</title>
+    <meta name="description" content="Your Macs: how each is doing, its screen, and Housesitter to ask." />
+    <meta name="apple-mobile-web-app-title" content="Housesitter" />
+    <link rel="manifest" href="/app.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/ouro/ouro-base.css" />
     <link rel="stylesheet" href="/ouro/ouro-theme.css" />
@@ -13,30 +16,51 @@
   </head>
   <body class="ouro-site">
     <script src="/ouro/ouro-fragment-focus.js"></script>
-    <main id="main" class="ouro-page">
-      <h1 id="title">Macs</h1>
+    <main id="list" class="ouro-page">
+      <h1>Macs</h1>
       <p id="summary" class="ouro-lede" role="status"></p>
       <div id="macs"></div>
-      <section id="screen" aria-labelledby="title" hidden>
-        <p><img id="shot" alt="" hidden /></p>
-        <p id="said" role="status"></p>
-        <form id="typing">
-          <p>
-            <label for="text">Type on it</label>
-            <input id="text" class="field" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required maxlength="2000" />
-          </p>
-          <p class="row">
-            <button class="ouro-button">Type</button>
-            <button class="ouro-button plain" type="button" data-key="Enter">Return</button>
-            <button class="ouro-button plain" type="button" data-key="Backspace">Delete</button>
-            <button class="ouro-button plain" type="button" data-key="Escape">Esc</button>
-          </p>
-        </form>
-        <p><button class="ouro-button plain" id="back" type="button">All Macs</button></p>
-      </section>
+      <p id="install" class="quiet" hidden>To keep this as an app, open Safari’s page menu, tap Share, then View More, then Add to Home Screen.</p>
       <noscript><p>This page needs JavaScript.</p></noscript>
     </main>
-    <script id="data" type="application/json">{{macs}}</script>
-    <script src="/page.js"></script>
+    <main id="talk" class="ouro-page ouro-full-view" hidden>
+      <header class="ouro-full-view-head">
+        <button class="ouro-button ouro-button-secondary" type="button" data-back>Macs</button>
+        <h1 id="who"></h1>
+      </header>
+      <div class="ouro-messages" tabindex="0" aria-labelledby="who">
+        <div id="said" class="ouro-messages-log" role="log" aria-labelledby="who"></div>
+        <form id="write" class="ouro-composer">
+          <textarea id="words" class="ouro-field" rows="1" maxlength="8000" placeholder="Message" required></textarea>
+          <button class="ouro-button">Send</button>
+        </form>
+      </div>
+    </main>
+    <main id="screen" class="ouro-page ouro-full-view" hidden>
+      <header class="ouro-full-view-head">
+        <button class="ouro-button ouro-button-secondary" type="button" data-back>Macs</button>
+        <h1 id="whose"></h1>
+      </header>
+      <div id="stage"><canvas id="picture" role="img"></canvas></div>
+      <p id="state" role="status"></p>
+      <div id="pad"></div>
+      <div id="keys" class="ouro-button-row" role="toolbar" aria-label="Keys">
+        <button class="ouro-toggle" type="button" id="keyboard" aria-pressed="false">Keyboard</button>
+        <button class="ouro-toggle" type="button" id="zoom" aria-pressed="false">Zoom</button>
+        <button class="ouro-toggle" type="button" data-key="Escape">Esc</button>
+        <button class="ouro-toggle" type="button" data-key="Tab">Tab</button>
+        <button class="ouro-toggle" type="button" data-hold="MetaLeft" aria-pressed="false" aria-label="Command">⌘</button>
+        <button class="ouro-toggle" type="button" data-hold="AltLeft" aria-pressed="false" aria-label="Option">⌥</button>
+        <button class="ouro-toggle" type="button" data-hold="ControlLeft" aria-pressed="false" aria-label="Control">⌃</button>
+        <button class="ouro-toggle" type="button" data-hold="ShiftLeft" aria-pressed="false" aria-label="Shift">⇧</button>
+        <button class="ouro-toggle" type="button" data-key="ArrowLeft" aria-label="Left arrow">←</button>
+        <button class="ouro-toggle" type="button" data-key="ArrowDown" aria-label="Down arrow">↓</button>
+        <button class="ouro-toggle" type="button" data-key="ArrowUp" aria-label="Up arrow">↑</button>
+        <button class="ouro-toggle" type="button" data-key="ArrowRight" aria-label="Right arrow">→</button>
+        <button class="ouro-toggle" type="button" data-key="Enter">Return</button>
+      </div>
+      <textarea id="typed" aria-label="Type on the Mac" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
+    </main>
+    <script type="module" src="/page.js"></script>
   </body>
 </html>

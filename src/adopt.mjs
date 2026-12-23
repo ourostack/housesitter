@@ -781,7 +781,7 @@ export function realDeps(name, { secrets, saveMac }) {
       return [...new Set(out)];
     },
     owner() { try { return ownerOf(tailnetStatus()); } catch { return null; } },
-    readDevice: (f) => fs.readFileSync(path.join(DEVICE, f), 'utf8'),
+    readDevice: (f) => fs.readFileSync(path.join(DEVICE, f)),
     readDeviceB64: (f) => (fs.existsSync(path.join(DEVICE, f)) ? fs.readFileSync(path.join(DEVICE, f)).toString('base64') : null),
     hasAdminKey: () => fs.existsSync(sshKeyPath(name)),
     sshPublicKey(n) {

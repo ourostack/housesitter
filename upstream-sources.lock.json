@@ -4,7 +4,7 @@
     {
       "id": "ourostack-ouro-ui-ax",
       "repository": "ourostack/ouro-ui",
-      "commit": "3ca5e56be590f05bb852d47e8a3c8fbae0134264",
+      "commit": "0a907c7903ed828b5e117b7e336b39b57af7c1b2",
       "license": "MIT",
       "files": [
         {
@@ -270,7 +270,7 @@
         {
           "sourcePath": "site/public/css/ouro-plain.css",
           "generatedPath": "device/page/ouro/ouro-plain.css",
-          "sha256": "3ec2fa34cf38fe48fed247b28ea91357d9e0752a42e01e1a933ee6d1dca32988"
+          "sha256": "425ddb3ab4c0f574eb6c6300fbc95791c41d19e370f10df934029009efb5175a"
         },
         {
           "sourcePath": "site/public/css/ouro-fragment-focus.js",

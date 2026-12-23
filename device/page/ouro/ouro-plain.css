@@ -228,6 +228,210 @@
   transition: scale var(--ouro-duration-fast) var(--ouro-ease-out);
 }
 
+.ouro-button-secondary {
+  background-color: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.ouro-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.ouro-button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ouro-button-row > .ouro-button {
+  padding-inline: 1rem;
+}
+
+.ouro-field {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: 2.75rem;
+  margin: 0;
+  padding: 0.5625rem 0.875rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-ouro-lg);
+  --corner-shape: var(--ouro-corner-shape);
+  corner-shape: var(--ouro-corner-shape);
+  background-color: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1.5;
+  resize: none;
+  field-sizing: content;
+  outline-color: var(--ring);
+  outline-offset: 2px;
+}
+
+.ouro-field::placeholder {
+  color: var(--muted-foreground);
+  opacity: 1;
+}
+
+.ouro-field:focus-visible {
+  outline-style: solid;
+  outline-width: 2px;
+}
+
+.ouro-full-view {
+  --ouro-full-view-head: calc(4rem + env(safe-area-inset-top, 0px));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-grow: 0 !important;
+  height: var(--ouro-seen-height, 100dvh);
+  padding-block: var(--ouro-full-view-head) max(0.75rem, env(safe-area-inset-bottom, 0px)) !important;
+  overflow: hidden;
+}
+
+.ouro-full-view[hidden] {
+  display: none;
+}
+
+.ouro-full-view-head {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  box-sizing: border-box;
+  height: var(--ouro-full-view-head);
+  padding-block-start: env(safe-area-inset-top, 0px);
+  padding-inline: var(--ouro-page-inset, 1.25rem);
+}
+
+.ouro-full-view-head :where(h1, h2) {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 1.125rem;
+  line-height: 1.3;
+  letter-spacing: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ouro-full-view-head, .ouro-composer {
+  background-color: color-mix(in oklab, var(--background) 72%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
+}
+
+.ouro-messages {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  padding: calc(var(--ouro-full-view-head, 0px) + 0.75rem) var(--ouro-page-inset, 1.25rem) max(0.75rem, env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.ouro-messages-log {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 0.5rem;
+  margin-block-start: auto;
+}
+
+.ouro-messages-log > * {
+  margin: 0;
+}
+
+.ouro-message {
+  align-self: flex-start;
+  box-sizing: border-box;
+  max-width: min(85%, var(--ouro-message-measure, 36rem));
+  padding: 0.5rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-ouro-2xl);
+  border-end-start-radius: var(--radius-ouro-md);
+  background-color: var(--muted);
+  color: var(--foreground);
+  font-size: 1rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ouro-message[data-from="me"] {
+  align-self: flex-end;
+  border-radius: var(--radius-ouro-2xl);
+  border-end-end-radius: var(--radius-ouro-md);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.ouro-message-note {
+  align-self: center;
+  max-width: 36rem;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.ouro-composer {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  display: flex;
+  flex-shrink: 0;
+  margin-inline: -0.5rem;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  border-radius: calc(var(--radius-ouro-lg) + 0.5rem);
+  --corner-shape: var(--ouro-corner-shape);
+  corner-shape: var(--ouro-corner-shape);
+  box-shadow: var(--shadow-lg);
+}
+
+.ouro-composer > .ouro-field {
+  flex: 1;
+  min-width: 0;
+  max-height: 9rem;
+}
+
+.ouro-composer > .ouro-button {
+  flex-shrink: 0;
+  padding-inline: 1rem;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .ouro-full-view-head, .ouro-composer {
+    border-color: var(--border);
+    background-color: var(--background);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.ouro-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+}
+
 .ouro-button:focus-visible {
   outline-style: solid;
   outline-width: 2px;
@@ -633,7 +837,7 @@
     color: HighlightText;
     outline-color: CanvasText;
   }
-  .ouro-segmented {
+  .ouro-segmented, .ouro-message {
     border: 1px solid;
   }
 }
