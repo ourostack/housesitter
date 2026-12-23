@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { INSTALLING, OS, attendedText, decide, logSince, nativeOffText, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, readOs, realOsDeps, renderOs, updateStage } from '../src/os-update.mjs';
+import { INSTALLING, OS, attendedText, decide, logSince, nativeOffText, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, queuedTonight, readOs, realOsDeps, renderOs, updateStage } from '../src/os-update.mjs';
 import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
@@ -77,12 +77,17 @@ test('decide: at the enforced deadline less the lead, in the quiet hours with no
   assert.deepEqual([lead.action, lead.code, lead.until], ['run', 'deadline', deadline + OS.afterDeadline]);
   assert.equal(decide({ ...base, enforced, now: deadline - OS.lead + 60000, hour: 22, state: { safe: { key: lead.key, at: 'x' } } }).action, 'hold', 'the deadline safe point runs once');
   assert.equal(decide({ ...base, enforced: { ...enforced, version: '27.3' }, now: deadline - 60000, hour: 23 }).code, 'waiting', 'a deadline for another version is not ours');
-  const night = { ...base, now: new Date(2026, 10, 20, 3, 0, 0).getTime(), hour: 3, idleMs: 30 * 60000 };
+  const night = { ...base, state: { tonight: true }, now: new Date(2026, 10, 20, 3, 0, 0).getTime(), hour: 3, idleMs: 30 * 60000 };
   assert.equal(decide(night).code, 'night');
+  assert.equal(decide({ ...night, state: { tonight: false, stage: 'staged' } }).action, 'hold', 'downloaded, but macOS has not queued it for tonight');
+  const late = { ...night, state: { stage: 'staged' }, enforced: { at: night.now - 3 * 3600000, version: '27.2.2', date: 'x' } };
+  assert.equal(decide(late).code, 'night', 'past its deadline macOS forces it without queueing it');
+  assert.equal(decide({ ...late, state: {} }).action, 'hold', 'past its deadline but not downloaded');
+  assert.equal(decide({ ...late, enforced: { ...late.enforced, version: '27.2.1' } }).action, 'hold', 'an old deadline for another version');
   assert.equal(decide({ ...night, idleMs: 60000 }).action, 'hold', 'somebody is at the Mac');
   assert.equal(decide({ ...night, idleMs: null }).action, 'hold');
   assert.equal(decide({ ...night, hour: 5 }).action, 'hold', 'the window ends at 05:00');
-  assert.equal(decide({ ...night, state: { safe: { key: decide(night).key, at: 'x' } } }).action, 'hold', 'once a night');
+  assert.equal(decide({ ...night, state: { tonight: true, safe: { key: decide(night).key, at: 'x' } } }).action, 'hold', 'once a night');
   assert.equal(decide({ ...base, imminent: true }).code, 'imminent');
   assert.equal(decide({ ...base, force: true }).code, 'manual');
   const off = decide({ ...base, native: { install: false } });
@@ -93,6 +98,10 @@ test('decide: at the enforced deadline less the lead, in the quiet hours with no
 
 // A deadline as softwareupdated writes it: the Mac's local time, whole seconds.
 const local = (ms) => { const d = new Date(Math.ceil(ms / 1000) * 1000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19); };
+
+// softwareupdated putting an update on, or taking it off, tonight's installs (the mini's install.log, 2026-11-10 and 2026-11-12).
+const tonight = (what, { at = Date.now(), build = '26B140', v = '27.2.2' } = {}) => `${local(at).replace('T', ' ')}-08 Aris-Mac-Mini softwareupdated[587]: SUOSUInstallTonightManager: ${what} SUMacControllerDescriptor(UUID:F9B25468-18F3-5D7C-B399-C74DFA669DA3 SU:macOS ${v} ${build} (Customer)(SU) SFR:macOS ${v} ${build} (Customer) BRAIN:${build} BRIDGEOS:NO((null)) ROSETTA:YES((null)) RECOVERYOS:YES SPLAT:(null))\n`;
+const [QUEUED, REMOVED] = ['Queued', 'Removing queued descriptor'];
 
 const worlds = [];
 after(async () => { for (const w of worlds) await w.done(); });
@@ -188,6 +197,7 @@ test('at the enforced deadline: sessions reach a safe point with the app left ru
 
 test('the quiet hours with nobody at the Mac, and the install starting, each run the safe point', { skip }, async () => {
   const night = await world({ hour: 3 });
+  night.log = tonight(QUEUED);
   assert.equal((await pass({ ...night.opts, os: { minHold: 100, maxHold: 300 } }, night.deps).catch((e) => e)).decision?.code, 'night');
   assert.equal(night.armed.length, 1);
   await night.done();
@@ -199,10 +209,12 @@ test('the quiet hours with nobody at the Mac, and the install starting, each run
 
 test('outside every trigger, or with a person at the Mac overnight, nothing is touched', { skip }, async () => {
   const day = await world({ hour: 14, enforced: { at: Date.now() + 3 * 86400000, version: '27.2.2', date: 'x' } });
+  day.log = tonight(QUEUED);
   assert.equal((await pass(day.opts, day.deps)).decision.code, 'before-deadline');
   assert.deepEqual([day.armed.length, day.app.received.length], [0, 0]);
   await day.done();
   const busy = await world({ hour: 3, idle: 60000 });
+  busy.log = tonight(QUEUED);
   assert.equal((await pass(busy.opts, busy.deps)).decision.action, 'hold');
   assert.deepEqual([busy.armed.length, busy.app.received.length], [0, 0]);
   await busy.done();
@@ -260,6 +272,7 @@ test('two successive nights: each stand-down keeps that night\'s safe-point time
   w.deps.now = () => clock;
   w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
   const opts = { ...w.opts, os: { minHold: 100, maxHold: 300 } };
+  w.log = tonight(QUEUED, { at: clock - 3600000 });
   await pass(opts, w.deps);
   const first = w.deps.readState().safe;
   assert.equal(first.outcome, 'stood-down');
@@ -284,6 +297,58 @@ test('updateStage counts only entries that name this build', () => {
   assert.equal(updateStage(`new updates: [${ID}]\n${other}\nDownload finished: (null)\nSUOSUPostLogoutInstallOperation: x`, UPDATE), null);
   assert.equal(updateStage(DOWNLOADING, UPDATE), 'downloading');
   assert.equal(updateStage(STAGED, UPDATE), 'staged');
+});
+
+// The mini, the night of 2026-12-22 to 23: 27.3.1 was downloaded, macOS never queued it, and 7 sessions stopped until 05:00 for nothing.
+const MINI = `2026-12-21 23:25:31-08 Aris-Mac-Mini softwareupdated[625]: SUOSUMobileSoftwareUpdateController: Download finished: (null)
+2026-12-21 23:25:31-08 Aris-Mac-Mini softwareupdated[625]: SUOSULoginCredentialPolicyManager: AutoUpdate enabled for MSU_UPDATE_26C91_patch_27.3.1_minor
+2026-12-21 23:25:31-08 Aris-Mac-Mini softwareupdated[625]: SUOSULoginCredentialPolicyManager: MSU will auto install
+2026-12-23 01:45:03-08 Aris-Mac-Mini softwareupdated[99410]: SUOSULoginCredentialPolicyManager: AutoUpdate enabled for MSU_UPDATE_26C91_patch_27.3.1_minor
+`;
+
+test('a downloaded update that macOS has not queued for tonight pauses nobody; once it is queued, the night safe point runs', { skip }, async () => {
+  const w = await world({ hour: 3 });
+  w.listing = '* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 1KiB, Recommended: YES, Action: restart,\n';
+  let clock = new Date(2026, 11, 23, 2, 0, 14).getTime();
+  w.deps.now = () => clock;
+  w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
+  w.log = MINI;
+  const opts = { ...w.opts, os: { minHold: 100, maxHold: 300 } };
+  const r = await pass(opts, w.deps);
+  assert.deepEqual([r.decision.action, w.app.received.length, w.armed.length], ['hold', 0, 0]);
+  assert.equal(w.deps.readState().stage, 'staged', 'it really is downloaded');
+  w.log = MINI + tonight(QUEUED, { at: clock, build: '26C91', v: '27.3.1' });
+  assert.equal((await pass(opts, w.deps)).decision.code, 'night');
+  assert.equal(w.armed.length, 1);
+  await w.done();
+});
+
+test('queuedTonight: the last entry that names this build decides, and a rotated log keeps the last look', { skip }, async () => {
+  assert.equal(queuedTonight(MINI, UPDATE), null);
+  assert.equal(queuedTonight(tonight(QUEUED, { build: '26B131' }), UPDATE), null, 'another build');
+  assert.equal(queuedTonight(tonight(QUEUED), UPDATE), true);
+  assert.equal(queuedTonight(tonight(QUEUED) + tonight(REMOVED), UPDATE), false);
+  assert.equal(queuedTonight(tonight(QUEUED) + tonight(REMOVED) + tonight(QUEUED), UPDATE), true);
+  const w = await world({ hour: 14 });
+  const look = async (log) => { w.log = log; await pass(w.opts, w.deps); return w.deps.readState().tonight; };
+  assert.equal(await look(tonight(QUEUED)), true);
+  assert.equal(await look(''), true, 'just rotated');
+  assert.equal(await look(tonight(QUEUED, { at: Date.now() - 3 * 86400000 })), false, 'the entry is too old to still count');
+  await w.done();
+});
+
+test('each log line carries the time it was written, not the time the pass began', { skip }, async () => {
+  const w = await world({ hour: 3 });
+  const began = new Date(2026, 11, 23, 2, 0, 14).getTime();
+  let clock = began;
+  w.deps.now = () => clock;
+  w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
+  w.log = tonight(QUEUED, { at: began });
+  const lines = [];
+  await pass({ ...w.opts, os: { minHold: 3600000, maxHold: 3600000, relook: 3600000 } }, w.deps, (m) => lines.push(m));
+  const last = lines.find((l) => /did not restart/.test(l));
+  assert.ok(Date.parse(last.split(' ')[0]) >= began + 3600000 - 1000, last);
+  await w.done();
 });
 
 test('logSince: only entries of the last while, and whether the log goes back that far', () => {
@@ -316,8 +381,9 @@ test('a factory host hears once when an update is offered and once when it is re
 
 test('a download that finishes while the safe point holds is told then, and the planned reboot stays on record', { skip }, async () => {
   const w = await world({ hour: 3, attended: true });
+  w.log = tonight(QUEUED);
   const armed = w.deps.expectReboot;
-  w.deps.expectReboot = (why) => { armed(why); w.log = STAGED; };
+  w.deps.expectReboot = (why) => { armed(why); w.log += STAGED; };
   const tell = w.deps.tell;
   let during;
   w.deps.tell = async (x) => { if (/DOWNLOADED/.test(x)) during = w.deps.readState(); return tell(x); };

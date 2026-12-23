@@ -103,7 +103,7 @@ housesitter restart-copilot --heartbeat [--dry-run]   one probe of the app with 
                                          again once, and tells the agent by name only about what stays broken; --status shows it
 housesitter restart-copilot --os-updates [--now] [--window 2-5] [--dry-run]   one pass for a pending macOS update, which macOS installs itself (no admin rights here):
                                          reads softwareupdate -l, the automatic-update settings and the enforced install deadline; shortly before macOS
-                                         acts (the deadline less 90 min, the quiet hours with nobody at the Mac, or the install starting) it gets every
+                                         acts (the deadline less 90 min, the quiet hours with nobody at the Mac once macOS has queued it for tonight or is past the deadline, or the install starting) it gets every
                                          working session to a safe point, arms the Apple Account prompt fill (apple-account --expect-reboot) and holds
                                          until the reboot, then launchd and the resume watcher bring everything back; if the Mac did not restart it
                                          stands down. Automatic install off: tells the agent once which setting a person must turn on. --now runs the
