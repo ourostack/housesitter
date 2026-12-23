@@ -11,9 +11,9 @@ I live on the IP-KVM next to the Mac (a GL.iNet Comet beside `aris-mac-mini`). T
 
 | Tool | What it does |
 | --- | --- |
-| `sitter_status` | The sitter's status (its state, what the screen reads as, budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, how old, stale over 15 minutes, what it says), host HID `presence`, and `recent_actions` from my action journal. `simulate: "stale-heartbeat"` is only for drills: the same answer with the heartbeat marked stale and `simulated: true`; it changes nothing. |
-| `sitter_look` | A fresh look: what the sitter makes of the screen (desktop, lock screen, FileVault, black), the full picture, host HID `presence`, and `recent_actions`. |
-| `sitter_screenshot` | The full picture, default 1280 px wide. |
+| `sitter_status` | The sitter's last-pass status (state, screen, `last_pass` age and staleness when known, budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, how old, stale over 15 minutes, what it says), host HID `presence`, and `recent_actions` from my action journal. `simulate: "stale-heartbeat"` is only for drills: the same answer with the heartbeat marked stale and `simulated: true`; it changes nothing. |
+| `sitter_look` | A passive fresh classification and a separately captured picture, with host HID `presence` and `recent_actions`. The classification can be unknown; the frame ID belongs to the picture. `sitter_status` reports the last pass, not this fresh look. |
+| `sitter_screenshot` | A passive picture, default 1280 px wide. A missing live video signal, undecodable or unidentified picture, or older sitter is a refusal, not a fresh screenshot. |
 | `sitter_unlock` | The sitter unlocks FileVault or the lock screen with its own copy of the password. I never see or type the password. |
 | `sitter_want_desktop` | The desktop for some minutes (default 10): unlocked now, and again if it locks meanwhile. |
 | `sitter_power_cycle`, `sitter_power_on` | Power through the smart plug. |
@@ -25,7 +25,7 @@ I live on the IP-KVM next to the Mac (a GL.iNet Comet beside `aris-mac-mini`). T
 | `peer_bring_back_ouroboros` | Brings Ouroboros's daemon on the Mac back: an urgent message (my reason, free text) that asks the Mac's peer watch to run `ouro up`; the watch answers with the result. |
 | `kvm_health` | This KVM's memory, load, uptime, free space on `/userdata`, and whether the sitter's heartbeat is fresh. |
 
-Every sitter tool hands back the sitter's own reply as it is, `{ok, code, result}`. When it says no, the reason is in `result`; I read it and decide what's next.
+The acting sitter tools hand back the sitter's own reply as `{ok, code, result}`; status and look add context. A refused look or screenshot is an MCP error with the reason in `result`; I read it and decide what's next.
 
 Pictures: the harness passes my tools' text to me but not their images, so every look and screenshot also saves the JPEG under `screens/` in my state directory and puts its path in the answer (`image.path`). When I need to see the picture itself, I open that file with whatever image tool I have.
 

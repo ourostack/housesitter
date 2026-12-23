@@ -1,8 +1,10 @@
 """The sitter (device/sitter.py): the same scenarios as src/watchdog.mjs, plus its own I/O, with fakes."""
 from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import base64
+import contextlib
 import hashlib
 import hmac
+import io
 import json
 import urllib.error
 import os
@@ -23,6 +25,9 @@ from fake_tables import FakeTables  # noqa: E402
 W.SLEEP = lambda sec: None  # the guard waits minutes between looks on a real KVM; tests never wait
 
 SCRATCH = os.path.join(ROOT, ".scratch")
+FAKE_JPEG = (bytes.fromhex("ffd8ffdb004300") + b"\x01" * 64 + bytes.fromhex("ffc0000b080010001001011100")
+             + bytes.fromhex("ffc400140001") + bytes(16) + bytes.fromhex("ffc400141001") + bytes(16)
+             + bytes.fromhex("ffda0008010100003f0000ffd9"))
 
 
 def scratch():
@@ -125,6 +130,96 @@ class FakePlug:
     def on(self):
         self.calls.append(("on",))
         return {"was_on": False}
+
+
+class PassiveObservation(unittest.TestCase):
+    def test_direct_command_does_not_run_a_would_act_pass(self):
+        kvmd, power = FakeKvmd(), FakePlug()
+        state = {"mem": {"state": "filevault", "since": 1}, "ledger": []}
+        config = {"name": "fixture", "rules": {}, "outbox": {}}
+        out = io.StringIO()
+        def loaded(name, default):
+            return {"config.json": config, "state.json": state}.get(name, default)
+        with patch.object(W, "Kvmd", return_value=kvmd), \
+                patch.object(W, "StreamWarm", side_effect=lambda *a, **k: contextlib.nullcontext()), \
+                patch.object(W, "load", side_effect=loaded), \
+                patch.object(W, "load_secret", return_value=None), \
+                patch.object(W, "make_power", return_value=power), \
+                patch.object(W, "hdmi_mode", return_value=(1920, 1080)), \
+                patch.object(W, "_dump_frame", return_value=b""), \
+                patch.object(W, "frame_jpeg", return_value=FAKE_JPEG) as jpeg, \
+                patch.object(W, "frame_grid", return_value=bytes(144)), \
+                patch.object(W, "frame_id", return_value="f2.1.cells.live.tag"), \
+                patch.object(W, "once", side_effect=AssertionError("maintenance pass")), \
+                patch.object(W, "nudge_pointer", side_effect=AssertionError("pointer moved")), \
+                patch.object(W, "save_state", side_effect=AssertionError("state written")), \
+                patch.object(W, "save", side_effect=AssertionError("status written")), \
+                patch.object(W, "notify", side_effect=AssertionError("notification sent")), \
+                patch.object(W, "heartbeat", side_effect=AssertionError("heartbeat sent")), \
+                patch("sys.stdout", out):
+            code = W.main(["do", "observe_screen", '{"expected_mac":"fixture"}'])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertTrue(json.loads(out.getvalue())["ok"])
+        self.assertFalse(jpeg.call_args.kwargs["nudge"])
+        self.assertEqual(state, {"mem": {"state": "filevault", "since": 1}, "ledger": []})
+        self.assertEqual(kvmd.posts, [])
+        self.assertEqual(power.calls, [])
+
+    def test_missing_frames_do_not_trigger_actions_or_persist_a_pass(self):
+        kvmd, power = FakeKvmd(), FakePlug()
+        original = W.frame_jpeg
+        run = lambda *a, **k: types.SimpleNamespace(stdout=b"\xff\xd8frame\xff\xd9")
+
+        def jpeg(k, width=None, nudge=True):
+            return original(k, run=run, width=width, nudge=nudge)
+
+        with patch.object(W, "hdmi_mode", return_value=(1920, 1080)), \
+                patch.object(W, "_dump_frame", return_value=b""), \
+                patch.object(W, "frame_jpeg", side_effect=jpeg), \
+                patch.object(W, "grid_of", return_value=None), \
+                patch.object(W, "load", return_value=None), \
+                patch.object(W, "nudge_pointer", side_effect=AssertionError("pointer moved")), \
+                patch.object(W, "once", side_effect=AssertionError("maintenance pass")), \
+                patch.object(W, "save_state", side_effect=AssertionError("state written")), \
+                patch.object(W, "save", side_effect=AssertionError("status written")), \
+                patch.object(W, "notify", side_effect=AssertionError("notification sent")), \
+                patch.object(W, "heartbeat", side_effect=AssertionError("heartbeat sent")):
+            for op in ("look", "observe_screen", "screenshot"):
+                result = W.handle({"op": op, "args": {}}, {"name": "fixture"}, kvmd, power, lambda m: None, 10**12, {})
+                if op == "screenshot":
+                    self.assertTrue(result["ok"], result)
+                else:
+                    self.assertFalse(result["ok"], result)
+                    self.assertEqual(result["code"], "action-unavailable")
+        self.assertEqual(kvmd.posts, [])
+        self.assertEqual(power.calls, [])
+
+    def test_offline_or_unidentified_picture_cannot_be_a_fresh_capture(self):
+        jpg = FAKE_JPEG
+        for online, frame, image in ((False, "f2.1.cells.offline.tag", jpg), (True, None, jpg), (True, "f2.1.cells.live.tag", b""),
+                                     (True, "f2.1.cells.live.tag", bytes.fromhex("ffd8ffc0000b080010001001011100ffd9"))):
+            kvmd, power = FakeKvmd(online=online), FakePlug()
+            with self.subTest(online=online, frame=frame, image=image), \
+                    patch.object(W, "look", return_value={"reads_as": "unknown"}), \
+                    patch.object(W, "snapshot_jpeg", return_value=image), \
+                    patch.object(W, "frame_grid", return_value=bytes(144)), \
+                    patch.object(W, "frame_id", return_value=frame), \
+                    patch.object(W, "save_state", side_effect=AssertionError("state written")), \
+                    patch.object(W, "notify", side_effect=AssertionError("notification sent")):
+                result = W.handle({"op": "observe_screen", "args": {}}, {"name": "fixture"}, kvmd, power, lambda m: None, 10**12, {})
+                self.assertFalse(result["ok"], result)
+                self.assertEqual(kvmd.posts, [])
+                self.assertEqual(power.calls, [])
+
+    def test_pairing_mismatch_refuses_before_reading_the_device(self):
+        kvmd, power = FakeKvmd(), FakePlug()
+        result = W.handle({"op": "observe_screen", "args": {"expected_mac": "other"}},
+                          {"name": "fixture"}, kvmd, power, lambda m: None, 10**12, {})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "action-unavailable")
+        self.assertEqual(kvmd.calls, [])
+        self.assertEqual(kvmd.posts, [])
+        self.assertEqual(power.calls, [])
 
 
 class Io(unittest.TestCase):

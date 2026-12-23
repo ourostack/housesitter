@@ -2,14 +2,17 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as R from '../src/reins.mjs';
 import { night } from '../src/demo.mjs';
 import { parseRef, secretStore, macConfig } from '../src/config.mjs';
 import { sitterClient, describeStatus } from '../src/sitter.mjs';
+import { startMock } from '../scripts/xray-mock.mjs';
+import { fakeJpeg } from '../src/fake.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
 const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
@@ -91,6 +94,81 @@ test('Reins: only what is possible now; inputs validated with a JSON path', asyn
   await assert.rejects(R.run('studio', 'left_click', { coordinate: [1] }, { scr: healthy }), (e) => e.code === 'input-invalid' && e.path === '$.coordinate');
   const sitter = { op: async (op) => ({ ok: true, result: `did ${op}`, via: 'ssh kvm' }) };
   assert.equal((await R.run('studio', 'unlock', {}, { scr: fv, sitter })).result, 'did unlock');
+});
+
+test('do screenshot is read-only; acting and unknown actions still require why', async () => {
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise((resolve, reject) => probe.close((e) => e ? reject(e) : resolve()));
+  const home = fs.mkdtempSync(path.join(scratch, 'fake-kvm-'));
+  const server = await startMock({ home, port });
+  const run = (args) => new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [BIN, ...args], { env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: path.join(home, '.config', 'housesitter', 'config.json') } });
+    let stdout = '', stderr = '';
+    p.stdout.on('data', (b) => { stdout += b; });
+    p.stderr.on('data', (b) => { stderr += b; });
+    p.on('error', reject);
+    p.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+  try {
+    const direct = await run(['screenshot', 'mock', '--out', path.join(home, 'direct.jpg'), '--json']);
+    assert.equal(direct.status, 0, direct.stderr);
+    assert.equal(JSON.parse(direct.stdout).width, 1920);
+    const generic = await run(['do', 'mock', 'screenshot', '--json']);
+    assert.equal(generic.status, 0, generic.stderr || generic.stdout);
+    assert.equal(JSON.parse(generic.stdout).ok, true);
+    for (const action of ['left_click', 'unlock', 'not-an-action']) {
+      const refused = await run(['do', 'mock', action]);
+      assert.equal(refused.status, 2, refused.stderr);
+      assert.match(refused.stderr, /needs --why/);
+    }
+    const forged = await run(['do', 'mock', 'screenshot', '{"action":"left_click","coordinate":[1,1]}', '--json']);
+    assert.notEqual(forged.status, 0);
+    assert.equal(JSON.parse(forged.stdout).code, 'input-invalid');
+  } finally {
+    await new Promise((resolve, reject) => server.close((e) => e ? reject(e) : resolve()));
+  }
+});
+
+test('real CLI look and screenshot use only passive outbox capture, including old sitter refusal', () => {
+  const home = fs.mkdtempSync(path.join(scratch, 'passive-cli-'));
+  const config = path.join(home, 'config.json');
+  const log = path.join(home, 'calls.jsonl');
+  fs.writeFileSync(config, JSON.stringify({ macs: { mock: { outbox: { gist: 'fixture', inbox: 'fixture-in', token: 'env:FAKE_OUTBOX_TOKEN' } } } }));
+  const jpeg = fakeJpeg(960, 540).toString('base64');
+  const loader = `
+    import fs from 'node:fs';
+    let command;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (!String(url).startsWith('https://api.github.com/gists/fixture')) throw new Error('unexpected network request');
+      if (opts.method === 'PATCH') {
+        command = JSON.parse(JSON.parse(opts.body).files['mock.cmd.json'].content);
+        fs.appendFileSync(process.env.FAKE_CALL_LOG, JSON.stringify(command) + '\\n');
+        return new Response('{}', { status: 200 });
+      }
+      const reply = process.env.FAKE_LEGACY
+        ? { re: command.id, ok: false, code: 'action-unavailable', result: "unknown op 'observe_screen'" }
+        : { re: command.id, ok: true, result: { frame: 'f2.123.cells.live.tag', real: { width: 1920, height: 1080 }, observation: { reads_as: 'desktop', from: 'kvm' } } };
+      return new Response(JSON.stringify({ files: {
+        'mock.reply.json': { content: JSON.stringify(reply) },
+        'mock.screen.jpg.b64': { content: ${JSON.stringify(jpeg)} }
+      } }), { status: 200, headers: { etag: '"fixture"' } });
+    };
+  `;
+  const opts = `--import=data:text/javascript,${encodeURIComponent(loader)}`;
+  const env = { HOME: home, NODE_OPTIONS: opts, FAKE_OUTBOX_TOKEN: 'synthetic', FAKE_CALL_LOG: log };
+  for (const [args, old] of [[['look', 'mock', '--json'], false], [['screenshot', 'mock', '--out', path.join(home, 'shot.jpg'), '--json'], false], [['look', 'mock', '--json'], true], [['screenshot', 'mock', '--out', path.join(home, 'old.jpg'), '--json'], true]]) {
+    const r = cli(args, { ...env, HOUSESITTER_CONFIG: config, ...(old ? { FAKE_LEGACY: '1' } : {}) });
+    assert.equal(r.status, old ? 2 : 0, r.stderr || r.stdout);
+    if (old) assert.match(JSON.parse(r.stdout).message, /update/);
+  }
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.equal(call.op, 'observe_screen');
+    assert.equal(call.args.expected_mac, 'mock');
+  }
 });
 
 test('Reins: the schema check is hackamore\'s, so the two answer a bad input alike', async () => {

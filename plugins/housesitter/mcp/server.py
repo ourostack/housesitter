@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import peer  # noqa: E402
 
-VERSION = "0.6.139"
+VERSION = "0.6.140"
 PROTOCOL = "2025-06-18"
 LONG_OPS = ("type", "type_secret", "notify", "unlock", "want_desktop", "power_cycle", "power_on")
 SCREENS_KEPT = 50
@@ -71,7 +71,10 @@ def sitter(op, args=None, timeout=None):
         return {"ok": False, "code": "action-failed", "result": "couldn't run the sitter: %s" % e}
     lines = [ln for ln in r.stdout.decode("utf-8", "replace").splitlines() if ln.strip()]
     try:
-        return json.loads(lines[-1])
+        reply = json.loads(lines[-1])
+        if isinstance(reply, dict) and isinstance(reply.get("ok"), bool) and (r.returncode == 0 or reply["ok"] is False):
+            return reply
+        return {"ok": False, "code": "action-failed", "result": "the sitter returned a malformed or unsuccessful reply (exit %d)" % r.returncode}
     except (IndexError, ValueError):
         err = r.stderr.decode("utf-8", "replace").strip().splitlines()
         return {"ok": False, "code": "action-failed", "result": "the sitter exited %d without a JSON reply%s" % (r.returncode, (": " + err[-1][:300]) if err else "")}
@@ -125,13 +128,55 @@ def save_screen(b64, label):
     return path, len(jpg)
 
 
+def jpeg_has_scan(jpg):
+    if len(jpg) < 4 or not jpg.startswith(b"\xff\xd8") or not jpg.endswith(b"\xff\xd9"):
+        return False
+    i, frame = 2, False
+    while i + 3 < len(jpg) - 2 and jpg[i] == 0xff:
+        while i < len(jpg) and jpg[i] == 0xff:
+            i += 1
+        if i >= len(jpg):
+            return False
+        marker, i = jpg[i], i + 1
+        if marker == 1 or 0xd0 <= marker <= 0xd7:
+            continue
+        if i + 2 > len(jpg) - 2:
+            return False
+        length = (jpg[i] << 8) | jpg[i + 1]
+        if length < 2 or i + length > len(jpg) - 2:
+            return False
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+            if length < 8 or not ((jpg[i + 3] << 8) | jpg[i + 4]) or not ((jpg[i + 5] << 8) | jpg[i + 6]):
+                return False
+            frame = True
+        if marker == 0xda:
+            return frame and i + length < len(jpg) - 2
+        i += length
+    return False
+
+
 def screenshot(width=None, label="screenshot"):
     """The sitter's screenshot: (reply without the base64, image content or None)."""
-    rep = sitter("screenshot", {"width": int(width)} if width else {})
+    rep = sitter("observe_screen", {"width": width} if width is not None else {}, timeout=90)
+    if not rep.get("ok"):
+        if rep.get("code") == "action-unavailable" and "unknown op" in str(rep.get("result")):
+            rep["result"] = "this sitter cannot guarantee a passive picture; update it from its controller with housesitter adopt <mac> before looking"
+        return rep, None
     files = rep.pop("files", None) or {}
     b64 = next((v for k, v in files.items() if k.endswith(".screen.jpg.b64")), None)
     if not b64:
-        return rep, None
+        return {"ok": False, "code": "action-failed", "result": "the sitter returned no picture; check that kvmd has video, then try again"}, None
+    result = rep.get("result")
+    frame = result.get("frame") if isinstance(result, dict) else None
+    try:
+        jpg = base64.b64decode(b64, validate=True)
+    except (ValueError, TypeError):
+        jpg = b""
+    parts = frame.split(".") if isinstance(frame, str) else []
+    if (len(parts) != 5 or parts[0] != "f2" or not parts[1].isdigit() or int(parts[1]) <= 0
+            or not parts[2] or parts[3] != "live" or not parts[4]
+            or not jpeg_has_scan(jpg)):
+        return {"ok": False, "code": "action-failed", "result": "the sitter returned an invalid picture or no live frame id; check video and try again"}, None
     path, size = save_screen(b64, label)
     rep["image"] = {"path": path, "bytes": size, "mimeType": "image/jpeg"}
     return rep, {"type": "image", "data": b64, "mimeType": "image/jpeg"}
@@ -156,13 +201,16 @@ def screen_from_record(rec):
 
 
 def configured_mac():
-    return env("HOUSESITTER_MAC", "aris-mac-mini")
+    return env("HOUSESITTER_MAC", None)
 
 
 def mini_heartbeat(now=None):
     """The watched Mac's fleet heartbeat (<mac>.json in the fleet gist): when it was written, how old, what it says."""
     now = clock() if now is None else now
-    gist, mac = env("HOUSESITTER_FLEET_GIST", "ded3f1d37c2a756becc3333b0e4276b4"), configured_mac()
+    gist, mac = env("HOUSESITTER_FLEET_GIST", None), configured_mac()
+    missing = [k for k, v in (("HOUSESITTER_FLEET_GIST", gist), ("HOUSESITTER_MAC", mac)) if not v]
+    if missing:
+        return {"error": "fleet heartbeat not configured: set %s" % " and ".join(missing), "stale": None}
     out = {"gist": gist, "file": "%s.json" % mac}
     cache_path = os.path.join(peer.state_dir(), HEARTBEAT_CACHE_FILE)
     cached = peer.read_json(cache_path, None)
@@ -547,14 +595,15 @@ def schema(props=None, required=None):
 
 
 NUM = {"type": "number"}
+WIDTH = {"type": "integer", "minimum": 320, "maximum": 1920}
 NOTE = {"type": "string", "maxLength": NOTE_MAX, "description": "Optional short non-secret label for the action journal naming the window, app or command this opens or drives."}
 TOOLS = [
-    ("sitter_status", "The sitter's status (state, what the screen reads as, its budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, its age, whether it's stale over 15 min, what it says), host HID presence (idle, agent-only, person-active or unknown, comparing Mac HID idle time against this agent's recent KVM input), and recent_actions from the action journal. simulate \"stale-heartbeat\" is for drills: the same answer with the Mac's heartbeat marked stale and simulated: true; it changes nothing anywhere.",
+    ("sitter_status", "The sitter's last-pass status (state, screen, age and staleness when known, budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, its age, whether it's stale over 15 min, what it says), host HID presence (idle, agent-only, person-active or unknown, comparing Mac HID idle time against this agent's recent KVM input), and recent_actions from the action journal. simulate \"stale-heartbeat\" is for drills: the same answer with the Mac's heartbeat marked stale and simulated: true; it changes nothing anywhere.",
      schema({"simulate": {"type": "string", "enum": ["stale-heartbeat"]}}), 60000, True),
-    ("sitter_look", "A fresh look at the Mac's screen through the KVM: what the sitter makes of it (desktop, lock screen, FileVault, black), the full picture as it is, host HID presence, and recent_actions from the action journal. The picture is attached as an image and saved as a JPEG; its path is in the answer.",
-     schema({"width": NUM}), 70000, True),
-    ("sitter_screenshot", "The Mac's screen through the KVM, the full picture as it is (default 1280 px wide). Attached as an image and saved as a JPEG; its path is in the answer. Click coordinates are in this picture's pixels with w and h set to its size.",
-     schema({"width": NUM}), 40000, True),
+    ("sitter_look", "A passive look at the Mac's screen through the KVM: a fresh classification and a separately captured picture, host HID presence, and recent_actions from the action journal. The classification can be unknown; the frame id identifies the picture. The picture is attached as an image and saved as a JPEG; its path is in the answer. An older sitter must be updated before it can provide a passive picture.",
+     schema({"width": WIDTH}), 100000, True),
+    ("sitter_screenshot", "A passive picture of the Mac's screen through the KVM (default 1280 px wide). Attached as an image and saved as a JPEG; its path is in the answer. Refuses when live video or a decodable, identifiable picture is unavailable, or the sitter is too old for passive capture. Click coordinates are in this picture's pixels with w and h set to its size.",
+     schema({"width": WIDTH}), 100000, True),
     ("sitter_unlock", "Ask the sitter to unlock the Mac: FileVault or the lock screen, typing its own sealed copy of the password at a field it can see. Its reply comes back as it is, refusals included.",
      schema({"note": NOTE}), 130000, False),
     ("sitter_want_desktop", "Ask the sitter for the desktop for some minutes (default 10): it unlocks now, and again if the Mac locks meanwhile.",
@@ -567,7 +616,7 @@ TOOLS = [
      schema({"text": {"type": "string"}, "note": NOTE}, ["text"]), 130000, False),
     ("sitter_type_secret", "Have the sitter type its own sealed copy of a named secret (like setup-password, apple-account or mac) into the Mac now, then Return if enter is true. Use it whenever a password prompt for a secret the sitter holds (sitter_status lists their names under secrets) is on the screen and focused; the secret is not shown to you. prompt is one line saying which prompt you see and where; it goes in the sitter's audit log. seen is the frame id (result.frame) of the sitter_screenshot or sitter_look in which you saw the password field focused (a caret in it, a highlighted field, the prompt's words): the sitter types only if a fresh picture still matches it and it is under 30 s old. region (optional): a box around the prompt in that screenshot's pixels (left, top, right, bottom, and width, height: the screenshot's size), at least about an eighth of the screen's width by a quarter of its height; then only the picture inside it must match, so an animated wallpaper around a lock-screen dialog doesn't stop it. 20 an hour; it refuses the KVM's own credentials; the Mac's password at FileVault or a lock screen is sitter_unlock's.",
      schema({"name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"}, "prompt": {"type": "string", "maxLength": 200}, "enter": {"type": "boolean"}, "seen": {"type": "string"},
-             "region": {"type": "object", "properties": {k: NUM for k in ("left", "top", "right", "bottom", "width", "height")}, "required": ["left", "top", "right", "bottom", "width", "height"]}, "note": NOTE}, ["name", "prompt", "seen"]), 130000, False),
+             "region": {"type": "object", "properties": {k: NUM for k in ("left", "top", "right", "bottom", "width", "height")}, "required": ["left", "top", "right", "bottom", "width", "height"], "additionalProperties": False}, "note": NOTE}, ["name", "prompt", "seen"]), 130000, False),
     ("sitter_setup_mode", "Setup mode, for setting up another Mac on the KVM's cables: on (with mac, a label for the Mac being set up, and hours, default 6, at most 24) or off. While on, the sitter acts on nothing by itself (no unlock, power or hang action, no typing at any taught lesson), refuses unlock and power requests, and my clicks, keys, typing and sitter_type_secret work on any screen (Setup Assistant, a login window, FileVault); Escape still only on a desktop. It turns itself off at its expiry; sitter_status shows it.",
      schema({"on": {"type": "boolean"}, "mac": {"type": "string"}, "hours": NUM, "note": NOTE}, ["on"]), 40000, False),
     ("sitter_notify", "Tell the owner now, straight to their phone through the sitter's own notify (ntfy push, its email, or a webhook), without the peer link: for what only a person can do right now (a passkey or QR code, an MFA number to match, Okta Verify, a click on the Mac itself). text is one line, at most 300 characters: the ask, and the number to match if there is one. screenshot true attaches a small picture of the screen as the KVM sees it (use it for a QR code or a number). Not for a password or any secret: the sitter refuses text that holds one it keeps. 12 an hour.",
@@ -618,6 +667,27 @@ def call(name, a):
             raise ValueError("simulate: only \"stale-heartbeat\"")
         now = clock()
         sres = sitter("status")
+        if sres.get("code") == "action-unavailable":
+            return sres, []
+        status = sres.get("result") if sres.get("ok") else None
+        if isinstance(status, dict):
+            at, interval = status.get("at"), status.get("interval_sec")
+            age = max(0, int(now - at / 1000)) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) and 0 < at <= now * 1000 else None
+            interval = interval if isinstance(interval, (int, float)) and not isinstance(interval, bool) and math.isfinite(interval) and interval > 0 else None
+            status["last_pass"] = {"age_sec": age, "stale": age > 3 * interval if age is not None and interval is not None else None}
+            obs = status.get("obs")
+            if not isinstance(obs, dict):
+                status["obs"] = {"screen": "unknown"}
+                status["observation_note"] = "No screen observation in the last sitter status; use sitter_look for a fresh picture."
+            elif not obs.get("screen"):
+                obs["screen"] = "unknown"
+                status["observation_note"] = "The last sitter status did not identify the screen; use sitter_look for a fresh picture."
+            if status.get("state") == "degraded":
+                evidence = status.get("obs") or {}
+                signs = ", ".join("%s=%s" % (k, evidence.get(k)) for k in ("screen", "answers", "beat_min", "clock_ticking", "arp"))
+                down = evidence.get("answers") is False or evidence.get("presence") is False or evidence.get("arp") is False or (isinstance(evidence.get("beat_min"), (int, float)) and not isinstance(evidence.get("beat_min"), bool) and evidence["beat_min"] > 3)
+                cause = "The desktop clock was ticking while a health signal was down. " if evidence.get("screen") == "desktop" and evidence.get("clock_ticking") is True and down else ""
+                status["state_note"] = "The last pass was degraded (signals may disagree or be settling): %s. %sInspect obs, actions and incident; use sitter_look for a fresh picture." % (signs, cause)
         mini = mini_heartbeat(now)
         out = {"at": peer.iso(now), "sitter": sres, "mini": mini}
         if a.get("simulate"):
@@ -633,8 +703,10 @@ def call(name, a):
         out["recent_actions"] = recent_actions(now, STATUS_RECENT_ACTIONS, entries)
         return out, []
     if name == "sitter_look":
-        look = sitter("look")
         shot, img = screenshot(a.get("width"), "look")
+        if not shot.get("ok"):
+            return shot, []
+        look = {"ok": True, "result": shot["result"]}
         now = clock()
         entries = read_journal_raw()
         probe, probe_error = probe_hid_idle()
@@ -696,10 +768,45 @@ def send(msg, out):
         out.flush()
 
 
+def check_args(label, spec, value):
+    kind = spec.get("type")
+    if kind == "object":
+        if not isinstance(value, dict):
+            raise ValueError("%s: expected an object" % label)
+        props = spec.get("properties", {})
+        missing = [k for k in spec.get("required", ()) if k not in value]
+        if missing:
+            raise ValueError("%s: missing required argument %s" % (label, ", ".join(missing)))
+        unknown = set(value) - set(props)
+        if unknown and spec.get("additionalProperties") is False:
+            hint = "; this server's KVM is on one Mac" if "mac" in unknown else ""
+            raise ValueError("%s: unknown argument%s: %s%s" % (label, "s" if len(unknown) != 1 else "", ", ".join(sorted(unknown)), hint))
+        for key in value.keys() & props.keys():
+            check_args(key, props[key], value[key])
+    elif kind in ("number", "integer"):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not math.isfinite(value)) or (kind == "integer" and value != int(value)):
+            raise ValueError("%s: expected %s" % (label, "an integer" if kind == "integer" else "a number"))
+        if ("minimum" in spec and value < spec["minimum"]) or ("maximum" in spec and value > spec["maximum"]):
+            raise ValueError("%s: an integer from %s to %s" % (label, spec.get("minimum"), spec.get("maximum")))
+    elif kind == "string":
+        if not isinstance(value, str):
+            raise ValueError("%s: expected a string" % label)
+        if "maxLength" in spec and len(value) > spec["maxLength"]:
+            raise ValueError("%s: at most %d characters" % (label, spec["maxLength"]))
+        if "pattern" in spec and not re.search(spec["pattern"], value):
+            raise ValueError("%s: does not match %s" % (label, spec["pattern"]))
+    elif kind == "boolean" and not isinstance(value, bool):
+        raise ValueError("%s: expected true or false" % label)
+    if "enum" in spec and value not in spec["enum"]:
+        raise ValueError("%s: expected one of %s" % (label, ", ".join(map(str, spec["enum"]))))
+
+
 def tool_result(name, args):
     try:
-        obj, extra = call(name, args or {})
-        return {"content": [{"type": "text", "text": json.dumps(obj)}] + extra, "isError": False}
+        check_args(name, next(t[2] for t in TOOLS if t[0] == name), args)
+        obj, extra = call(name, args)
+        failed_read = name in ("sitter_status", "sitter_look", "sitter_screenshot") and isinstance(obj, dict) and obj.get("ok") is False
+        return {"content": [{"type": "text", "text": json.dumps(obj)}] + extra, "isError": failed_read}
     except Exception as e:  # noqa: BLE001
         # The Ouro AX code an agent acts on: a plain ValueError is a bad argument the agent can fix (the tools raise it
         # for their arguments; JSON and base64 errors are its subclasses and aren't the agent's); anything else (GitHub,
@@ -724,7 +831,7 @@ def respond(req, out):
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown tool %r" % params.get("name"),
                                                          "data": {"code": "unknown-door", "tools": [t[0] for t in TOOLS]}}}, out)
             return
-        result = tool_result(params["name"], params.get("arguments"))
+        result = tool_result(params["name"], params.get("arguments", {}))
     else:
         send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "method not found: %s" % method}}, out)
         return

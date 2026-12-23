@@ -71,6 +71,108 @@ test('help and a command\'s own help go to the kit; a command word runs the disp
   assert.equal(isCommand(['--address', '10.0.0.5', 'adopt']), true);
 });
 
+test('command help describes the flags the command uses', () => {
+  const adopt = run(['help', 'adopt']);
+  const doctor = run(['help', 'doctor']);
+  const checkin = run(['help', 'fleet', 'check-in']);
+  const screenshot = run(['help', 'screenshot']);
+  assert.match(adopt.stdout, /--heartbeat <heartbeat>\s+the heartbeat gist to watch, as its URL/);
+  assert.match(doctor.stdout, /--local\s+not for typing: this Mac only/);
+  for (const flag of ['--as', '--agent', '--kind', '--install', '--uninstall', '--quiet']) assert.ok(checkin.stdout.includes(flag), flag);
+  assert.doesNotMatch(checkin.stdout, /a value the Mac commands read/);
+  assert.match(screenshot.stdout, /Definition\n\s+housesitter screenshot <mac>/);
+  assert.ok(screenshot.stdout.indexOf('<mac>') < screenshot.stdout.indexOf('--out'));
+  const missing = run(['screenshot', '--json']);
+  assert.equal(missing.status, 2);
+});
+
+test('unsupported previews and conflicting check-in options refuse before effects', () => {
+  for (const args of [
+    ['steer', '--dry-run', '--uninstall'], ['steer', '--dry-run', '--repair'],
+    ['fleet', 'check-in', '--uninstall', '--kind', 'invalid'], ['fleet', 'check-in', '--uninstall', '--kind', ''],
+    ['fleet', 'check-in', '--install', '--uninstall'],
+    ['laptop-arrival', '--status', '--uninstall'], ['laptop-arrival', '--status', '--install'],
+    ['fleet', 'run', '--status', '--serve'],
+    ['laptop-arrival', '--dry-run', '--uninstall'],
+    ['restart-copilot', '--dry-run', '--uninstall-recovery'],
+    ['restart-copilot', '--dry-run', '--uninstall-plugin-updates'],
+    ['restart-copilot', '--dry-run', '--cancel'],
+  ]) {
+    const r = run(args);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stderr, /--dry-run cannot preview|--kind is personal or work|choose --install or --uninstall|--status cannot be combined/);
+  }
+  const installPreview = run(['steer', '--dry-run', '--install']);
+  assert.equal(installPreview.status, 0, installPreview.stderr);
+  assert.match(installPreview.stdout, /would write/);
+});
+
+test('false exemptions and blank reasons never authorize an acting command', () => {
+  for (const args of [
+    ['unlock', 'mock', '--dry-run=false'], ['apple-account', 'mock', '--status=false'],
+    ['unlock', 'mock', '--why', '   '], ['apple-account', 'mock', '--watch=false'],
+    ['do', 'mock', 'left_click', '--why', '   '],
+    ['apple-account', 'mock', '--watch', '--expect-reboot'],
+    ['restart-copilot', '--heartbeat', '--uninstall-recovery'],
+    ['restart-copilot', '--heartbeat', '--why', '   '],
+    ['build-sweep', '--if-due', '--uninstall'], ['laptop-arrival', '--quiet', '--uninstall'],
+  ]) {
+    const r = run([...args, '--json']);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr} ${r.stdout}`);
+    assert.equal(JSON.parse(r.stdout).code, 'needs-why');
+  }
+});
+
+test('forcing an OS update safe point needs a reason before dispatch', async (t) => {
+  const { parseCall, needsWhy } = await import('../src/cli-table.mjs');
+  const { AGENTS } = await import('../src/recovery.mjs');
+  assert.equal(needsWhy(parseCall(AGENTS.os.args)), false);
+  assert.equal(needsWhy(parseCall(['restart-copilot', '--os-updates', '--now=false'])), false);
+  assert.equal(needsWhy(parseCall(['restart-copilot', '--os-updates', '--now', '--why', 'a person asked'])), false);
+  assert.equal(needsWhy(parseCall(['restart-copilot', '--os-updates', '--now', '--dry-run'])), false);
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-os-preview-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const listing = path.join(home, 'listing.txt'), calls = path.join(home, 'calls.txt');
+  fs.writeFileSync(listing, 'No new software available.\n');
+  const guard = `data:text/javascript,${encodeURIComponent(`
+    import child from 'node:child_process';
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
+      child[name] = () => { fs.appendFileSync(process.env.TEST_CALLS, name + '\\n'); throw new Error('system command blocked'); };
+    }
+    syncBuiltinESMExports();
+  `)}`;
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, 'config'), XDG_STATE_HOME: path.join(home, 'state'),
+    XDG_CACHE_HOME: path.join(home, 'cache'), NODE_OPTIONS: `--import=${guard}`, TEST_CALLS: calls };
+  for (const reason of [[], ['--why', '   ']]) {
+    const r = spawnSync(process.execPath, [BIN, 'restart-copilot', '--os-updates', '--now', ...reason, '--json'], { encoding: 'utf8', env });
+    assert.equal(r.status, 2, r.stderr || r.stdout);
+    assert.equal(JSON.parse(r.stdout).code, 'needs-why');
+  }
+  const preview = spawnSync(process.execPath, [BIN, 'restart-copilot', '--os-updates', '--now', '--dry-run', '--listing', listing, '--json'], { encoding: 'utf8', env });
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  assert.equal(fs.existsSync(calls), false);
+  assert.deepEqual(fs.readdirSync(home).sort(), ['listing.txt']);
+});
+
+test('command-first heartbeat keeps adopt URL arity without breaking boolean scheduled flags', async () => {
+  const { parseCall } = await import('../src/cli-table.mjs');
+  const url = 'https://fixture.invalid/heartbeat';
+  assert.equal(parseCall(['--heartbeat', url, '--address', '127.0.0.1', 'adopt', 'mock']).input.heartbeat, url);
+  assert.equal(parseCall(['--heartbeat', 'restart-copilot']).input.heartbeat, true);
+});
+
+test('check-in dry-run refuses before doing anything and does not suggest a real install', () => {
+  for (const args of [['fleet', 'check-in', '--dry-run'], ['fleet', 'check-in', '--install', '--dry-run']]) {
+    const r = run(args);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /--dry-run is not supported; nothing was sent, installed or removed/);
+    assert.doesNotMatch(r.stderr, /Fix:.*--install/);
+  }
+});
+
 
 test('a peer link names a Mac the config knows; a returning Mac is the one laptop-arrival.json names; an unknown one is refused with the known names', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-'));
@@ -173,4 +275,11 @@ test('every verb\'s arguments still parse into the words and flags its code read
     assert.equal(call.command.name, command, line);
     assert.deepEqual(call.input, { ...call.input, ...want }, line);
   }
+});
+
+test('a previously global value flag can precede its command', async () => {
+  const { parseCall } = await import('../src/cli-table.mjs');
+  const call = parseCall(['--address', 'fixture.invalid', 'adopt', 'fixture', '--heartbeat', 'https://example.invalid']);
+  assert.equal(call.input.address, 'fixture.invalid');
+  assert.equal(call.input.heartbeat, 'https://example.invalid');
 });

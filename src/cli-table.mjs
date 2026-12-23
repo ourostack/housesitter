@@ -11,18 +11,86 @@ const mac = (description = 'the Mac: its name in the config, its hostname or its
 const word = (name, description, extra = {}) => ({ name, description, ...extra });
 const cmd = (def) => defineCommand(def);
 
-// Every flag the commands read. A flag a command does not read is still unknown to the kit: flags are checked across
-// the tool, not per command, until a command declares its own.
-const VALUE_FLAGS = ['--address', '--stale-min', '--disk-floor-gb', '--always-on', '--from', '--id', '--wait', '--out', '--max-width', '--record', '--minutes', '--picture', '--home', '--notify', '--email', '--silent-min', '--watched-by', '--location', '--fingerprint', '--every', '--re', '--as', '--by', '--quote', '--to', '--agent', '--ouro', '--hackamore', '--app', '--settle', '--settle-max', '--grace', '--person-wait', '--copilot-home', '--floor-gib', '--window', '--listing', '--peer', '--config', '--ref', '--clone'];
-const SWITCH_FLAGS = ['--again', '--all-frames', '--allow-downgrade', '--api-open', '--attended', '--attended-test', '--base64', '--calendar-jobs', '--cancel', '--detach', '--serve', '--disk-prune', '--double', '--end', '--expect-reboot', '--fake', '--fast', '--filevault', '--grid', '--heartbeat', '--if-due', '--hold', '--local', '--i-see-the-field', '--install', '--install-agent', '--install-keeper', '--install-plugin-updates', '--install-recovery', '--list', '--no-sessions', '--now', '--once', '--open-at-login', '--os-updates', '--outbox', '--peek', '--plain', '--plugin-updates', '--private', '--quiet', '--repair', '--resume', '--resume-only', '--right', '--sigterm', '--status', '--test', '--this-mac', '--trial', '--uninstall', '--uninstall-agent', '--uninstall-plugin-updates', '--uninstall-recovery', '--version', '--watch', '--yes'];
-
-const REPEAT_FLAGS = ['also', 'skip'];
-
+// Shared specifications are attached only to commands that use them. Command-specific definitions override these.
+const VALUE_FLAGS = {
+  address: 'the KVM address', 'stale-min': 'minutes before a heartbeat is stale', 'disk-floor-gb': 'disk floor in GB',
+  'always-on': 'comma-separated Macs expected to stay on', from: 'read a saved gist JSON file', id: 'the request ID',
+  wait: 'seconds to wait for a result', out: 'where to save the picture', 'max-width': 'maximum picture width in pixels',
+  record: 'directory for the recording', minutes: 'duration in minutes', picture: 'read this saved picture',
+  home: 'sitter files to use with a saved picture', notify: 'notification target', email: 'email for notifications',
+  'silent-min': 'minutes silent before warning', 'watched-by': 'watcher URL', location: 'the Mac’s location',
+  fingerprint: 'expected KVM certificate fingerprint', every: 'interval in seconds', re: 'the message being answered',
+  as: 'name to use', by: 'who authorized the action', quote: 'the authorization in their words', to: 'message recipient',
+  agent: 'agent name', ouro: 'path to the ouro executable', hackamore: 'hackamore configuration as JSON',
+  app: 'application to restart', settle: 'settle time in seconds', 'settle-max': 'maximum settle time in seconds',
+  grace: 'grace time in seconds', 'person-wait': 'time to wait for the person, in seconds', 'copilot-home': 'Copilot state directory',
+  'floor-gib': 'disk floor in GiB', window: 'update window as start-end hours', listing: 'saved update listing',
+  peer: 'peer to inspect', config: 'configuration file', ref: 'release tag or ref', clone: 'release clone directory',
+};
+const SWITCH_FLAGS = {
+  again: 'allow another test', 'all-frames': 'record desktop frames too', 'allow-downgrade': 'allow an older release',
+  'api-open': 'use an open API in the rehearsal', attended: 'confirm someone is watching', 'attended-test': 'run the attended unlock test',
+  base64: 'include image data in the result', 'calendar-jobs': 'check calendar jobs', cancel: 'cancel the running restart',
+  detach: 'run as a background job', serve: 'serve allowlisted requests', 'disk-prune': 'run the disk maintenance pass',
+  double: 'double-click', end: 'end the drill', 'expect-reboot': 'mark an expected reboot', fake: 'use a pretend KVM',
+  fast: 'show the replay without delays', filevault: 'teach a FileVault prompt', grid: 'teach the account selection grid',
+  heartbeat: 'run the app heartbeat', 'if-due': 'run only when due', hold: 'hold the password unverified',
+  local: 'use this Mac only when checking controller access',
+  'i-see-the-field': 'confirm the field is visible', install: 'install the recurring job', 'install-agent': 'install the agent',
+  'install-keeper': 'install the keeper', 'install-plugin-updates': 'install the plugin update watcher', 'install-recovery': 'install recovery jobs',
+  list: 'list details', 'no-sessions': 'omit sessions', now: 'run now', once: 'run one pass', 'open-at-login': 'open the app at login',
+  'os-updates': 'run the OS update check', outbox: 'set up the outbox', peek: 'read without marking messages read',
+  plain: 'print without color', 'plugin-updates': 'check plugin updates', private: 'hide the screen picture',
+  quiet: 'suppress routine output', repair: 'repair what is broken', resume: 'resume sessions', 'resume-only': 'resume without restarting',
+  right: 'right-click', sigterm: 'allow SIGTERM if needed', status: 'show status', test: 'mark notifications as tests',
+  'this-mac': 'use this Mac’s network details', trial: 'arm one supervised unlock try', uninstall: 'remove the recurring job',
+  'uninstall-agent': 'remove the agent', 'uninstall-plugin-updates': 'remove the plugin update watcher',
+  'uninstall-recovery': 'remove recovery jobs', watch: 'watch continuously', yes: 'confirm the operation',
+  'dry-run': 'preview without changing anything',
+};
 const FLAGS = Object.fromEntries([
-  ...REPEAT_FLAGS.map((f) => [f, { type: 'string', repeat: true, description: 'a value the Mac commands read, given once per item; see docs/usage.md' }]),
-  ...VALUE_FLAGS.map((f) => [f.slice(2), { type: 'string', description: 'a value the Mac commands read; see docs/usage.md' }]),
-  ...SWITCH_FLAGS.map((f) => [f.slice(2), { type: 'boolean', description: 'a switch the Mac commands read; see docs/usage.md' }]),
+  ...Object.entries(VALUE_FLAGS).map(([name, description]) => [name, { type: 'string', description }]),
+  ...Object.entries(SWITCH_FLAGS).map(([name, description]) => [name, { type: 'boolean', description }]),
+  ...['also', 'skip'].map((name) => [name, { type: 'string', repeat: true, description: name === 'also' ? 'also resume this session' : 'skip this session' }]),
 ]);
+const COMMAND_FLAGS = {
+  demo: 'fast plain',
+  adopt: 'address notify email watched-by location fingerprint this-mac outbox fake api-open',
+  'controller backup': 'agent',
+  secret: 'fake',
+  'apple-account': 'status expect-reboot uninstall-agent install-agent dry-run agent ouro hackamore watch now',
+  proof: 'record minutes every all-frames',
+  plug: 'attended install uninstall quiet agent dry-run',
+  doctor: 'private plain',
+  status: 'plain private local',
+  look: 'picture home plain private',
+  screenshot: 'out max-width',
+  'screen-clear': 'out',
+  click: 'right double',
+  computer: 'base64',
+  unlock: 'trial hold attended-test',
+  'power-cycle': 'attended',
+  'power-on': 'attended',
+  'want-desktop': 'minutes',
+  'watch-kvm': 'silent-min test status install uninstall once',
+  'alert-test': 'again',
+  'learn-prompt': 'i-see-the-field grid filevault',
+  forget: 'yes',
+  'peer send': 'as re to now',
+  'peer authorize': 'as by quote',
+  'peer inbox': 'as peek',
+  'peer flush': 'as now',
+  'peer watch': 'as agent ouro every once',
+  'peer drill': 'as end minutes',
+  'restart-copilot': 'app also skip resume sigterm dry-run open-at-login settle settle-max grace person-wait copilot-home status cancel install-recovery uninstall-recovery calendar-jobs disk-prune floor-gib now quiet os-updates window listing heartbeat hackamore install-plugin-updates uninstall-plugin-updates plugin-updates install-keeper resume-only watch detach',
+  deploy: 'ref clone allow-downgrade',
+  'build-sweep': 'install uninstall dry-run now if-due quiet',
+  hold: 'quiet dry-run',
+  steer: 'install uninstall dry-run repair no-sessions peer quiet list',
+  'laptop-arrival': 'config install uninstall dry-run quiet status',
+  fleet: 'from stale-min disk-floor-gb always-on',
+  'fleet run': 'serve quiet status id wait',
+};
 
 // Commands that act on the Mac or send a message: other people see them, so the kit needs --why, and a --dry-run that
 // does not act is answered with what it would do. adopt, restart-copilot and laptop-arrival keep their own --dry-run.
@@ -40,6 +108,12 @@ const SCHEDULED = {
   'peer watch': ['every', 'once'],
   'fleet run': ['serve'],
 };
+const NOT_SCHEDULED = {
+  'apple-account': ['expect-reboot', 'install-agent', 'uninstall-agent'],
+  'restart-copilot': ['cancel', 'install-recovery', 'uninstall-recovery', 'install-plugin-updates', 'uninstall-plugin-updates', 'install-keeper'],
+  'laptop-arrival': ['install', 'uninstall'],
+  'build-sweep': ['install', 'uninstall', 'now'],
+};
 const WHY = { type: 'string', required: true, placeholder: '"who asked you, and what they said"', description: 'Who asked you, and what they said, like "Riley asked me to post the banner"; it is logged with the action.' };
 
 const COMMANDS = [
@@ -54,7 +128,7 @@ const COMMANDS = [
   cmd({ name: 'doctor', summary: 'everything in one screen: what the KVM sees, the Mac, the budgets; puts back KVM keys this Mac lacks, from the agent vault', effect: 'private', args: [{ ...mac('the Mac; without one, this computer\'s setup'), required: false }], examples: ['housesitter doctor <mac> --private'], flags: { local: { type: 'boolean', description: 'not for typing: this Mac only, as another controller asks it over SSH' } } }),
   cmd({ name: 'status', summary: 'whether the Mac\'s KVM and sitter are reachable, what they see, and whose keys get into the KVM', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter status <mac>'] }),
   cmd({ name: 'look', summary: 'one read-only look at the screen', effect: 'private', readOnly: true, args: [{ ...mac(), required: false }], examples: ['housesitter look <mac>'] }),
-  cmd({ name: 'screenshot', summary: 'the KVM\'s picture of the screen, saved as a JPEG', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter screenshot <mac> --out shot.jpg'] }),
+  cmd({ name: 'screenshot', summary: 'the KVM\'s picture of the screen, saved as a JPEG', effect: 'private', readOnly: true, args: [{ ...mac(), required: true }], examples: ['housesitter screenshot <mac> --out shot.jpg'] }),
   cmd({ name: 'screen-clear', summary: 'before reading the screen (an Apple code, say): any sheet, dialog or notification on it, and who acted on it in the last 5 minutes', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter screen-clear <mac>', 'housesitter screen-clear <mac> --json'] }),
   cmd({ name: 'revive', summary: 'restart the KVM\'s own video when it shows a signal but every grab is blind', effect: 'others', args: [mac()], examples: ['housesitter revive <mac>'] }),
   cmd({ name: 'click', summary: 'click at a point in the last screenshot\'s pixels', effect: 'others', args: [mac(), word('x', 'the point\'s x, in the screenshot\'s pixels'), word('y', 'the point\'s y, in the screenshot\'s pixels')], examples: ['housesitter click <mac> <x> <y>'] }),
@@ -85,15 +159,28 @@ const COMMANDS = [
   cmd({ name: 'steer', summary: 'whether another computer can see and drive this Mac\'s agent sessions', effect: 'private', examples: ['housesitter steer --list'] }),
   cmd({ name: 'laptop-arrival', summary: 'when a Mac that was away is back, bring it up to date and tell the agent once', effect: 'others', args: [mac('the Mac that was away, as its name in the config')], examples: ['housesitter laptop-arrival <mac> --dry-run'] }),
   cmd({ name: 'fleet', summary: 'every Mac side by side, from the fleet gist\'s health records', effect: 'private', readOnly: true, examples: ['housesitter fleet --stale-min 15'] }),
-  cmd({ name: 'fleet check-in', summary: 'put this Mac on the fleet page every KVM serves to your phone, or take it off with --uninstall', effect: 'private', flags: { kind: { type: 'string', description: 'personal or work' } }, examples: ['housesitter fleet check-in', 'housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger'] }),
+  cmd({ name: 'fleet check-in', summary: 'put this Mac on the fleet page every KVM serves to your phone, or take it off with --uninstall', effect: 'private', flags: {
+    kind: { type: 'string', description: 'personal or work' },
+    as: { type: 'string', description: 'name shown on the fleet page' },
+    agent: { type: 'string', description: 'agent name shown on the fleet page' },
+    install: { type: 'boolean', description: 'save the supplied details and check in every minute' },
+    uninstall: { type: 'boolean', description: 'remove the job and take this Mac off the fleet page' },
+    quiet: { type: 'boolean', description: 'suppress routine output' },
+    'dry-run': { type: 'boolean', description: 'not supported; refuses without sending or installing' },
+  }, examples: ['housesitter fleet check-in', 'housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger'] }),
   cmd({ name: 'fleet run', summary: 'ask another Mac to run one allowlisted step (through the fleet gist), or read the results', effect: 'others', args: [word('host', 'the Mac that runs it, as its name in the fleet gist', { required: false }), word('step', 'the step\'s name; it must be on that Mac\'s allowlist', { required: false })], examples: ['housesitter fleet run laptop copilot-pins', 'housesitter fleet run --status'] }),
   cmd({ name: 'tailnet-policy', summary: 'a Tailscale policy where the KVM reaches nothing', effect: 'private', readOnly: true, examples: ['housesitter tailnet-policy'] }),
   cmd({ name: 'version', summary: 'print the version', effect: 'private', readOnly: true, examples: ['housesitter version'] }),
-].map((c) => (c.effect === 'others'
+].map((c) => ({
+  ...c,
+  flags: { ...Object.fromEntries((COMMAND_FLAGS[c.name] || '').split(' ').filter(Boolean).map((name) => [name, FLAGS[name]])), ...c.flags },
+})).map((c) => (c.effect === 'others'
   ? {
     ...c,
     why: 'required',
-    flags: { ...c.flags, why: { ...WHY, unless: ['dry-run', 'status', ...(SCHEDULED[c.name] ?? [])] } },
+    flags: { ...c.flags, why: c.name === 'do'
+      ? { ...WHY, required: false, description: 'Required for actions other people see; read-only actions need no --why.' }
+      : { ...WHY, unless: ['dry-run', 'status', ...(SCHEDULED[c.name] ?? [])] } },
     ...(c.examples ? { examples: c.examples.map((e) => (/--(dry-run|status)\b/.test(e) ? e : `${e} --why "the person asked"`)) } : {}),
   }
   : c));
@@ -112,7 +199,7 @@ export const cli = defineCli({
     'Use it to see the Mac, unlock it after a panic, power-cycle a hang, and say what happened.',
   ],
   exits: defineExitCodes([...BASE_EXIT_CODES, FINDINGS_EXIT_CODE]),
-  globalFlags: FLAGS,
+  globalFlags: {},
   groups: { peer: 'talk to Housesitter, the agent on the KVM: peer send, peer inbox', controller: 'who can administer a KVM: controller add, controller backup' },
   commands: COMMANDS,
 });
@@ -124,7 +211,27 @@ const overviewCli = {
   commands: cli.commands.map((c) => c.name === 'peer inbox' ? { ...c, hidden: true } : c),
 };
 
+// Earlier releases accepted these flags before the command because they were global.
+function commandFirst(argv) {
+  let end = 0;
+  while (end < argv.length) {
+    const token = argv[end];
+    if (!token.startsWith('--')) break;
+    const name = token.slice(2).split('=')[0];
+    let spec = FLAGS[name] || (name === 'json' ? { type: 'boolean' } : null);
+    if (!spec) break;
+    if (name === 'heartbeat' && /^https?:\/\//.test(argv[end + 1] || '') && argv.slice(end + 2).includes('adopt') && !token.includes('=')) spec = { type: 'string' };
+    end += spec.type !== 'boolean' && !token.includes('=') ? 2 : 1;
+  }
+  if (!end || end >= argv.length) return argv;
+  const rest = argv.slice(end);
+  const dash = rest.indexOf('--');
+  const at = dash < 0 ? rest.length : dash;
+  return [...rest.slice(0, at), ...argv.slice(0, end), ...rest.slice(at)];
+}
+
 export async function runHelp(argv, io) {
+  argv = commandFirst(argv);
   let parsed;
   try {
     parsed = parse(cli, argv);
@@ -152,6 +259,7 @@ export function isCommand(argv) {
  * line on stderr, or the outcome as JSON), with its exit code.
  */
 export async function refusalOf(argv, io) {
+  argv = commandFirst(argv);
   try {
     parse(cli, argv);
     return null;
@@ -161,14 +269,24 @@ export async function refusalOf(argv, io) {
 }
 
 /** The kit's parse of a call that `refusalOf` has passed: its command, its input and whether it asked for `--json`. */
-export const parseCall = (argv) => parse(cli, argv);
+export const parseCall = (argv) => parse(cli, commandFirst(argv));
+
+export function needsWhy(call) {
+  const { command, input } = call;
+  if (command.effect !== 'others' || command.name === 'do') return false;
+  if (typeof input.why === 'string' && input.why.trim()) return false;
+  if (input['dry-run'] === true || input.status === true) return false;
+  if (command.name === 'restart-copilot' && input['os-updates'] === true && input.now === true) return true;
+  if (input.why != null || (NOT_SCHEDULED[command.name] || []).some((name) => input[name] === true)) return true;
+  return !(SCHEDULED[command.name] || []).some((name) => typeof input[name] === 'string' ? input[name].trim() : Boolean(input[name]));
+}
 
 /**
  * What a `--dry-run` of an acting command would do, without doing it: null when the command is not previewed here
  * (it is not an acting command, or it keeps its own --dry-run), else the one line the person reads.
  */
 export function previewOf(argv) {
-  const parsed = parse(cli, argv);
+  const parsed = parse(cli, commandFirst(argv));
   const name = parsed.command.name;
   if (parsed.command.effect !== 'others' || OWN_DRY_RUN.has(name) || parsed.input['dry-run'] !== true) return null;
   return `${name}: dry run; nothing was done. Without --dry-run this acts for the person, and other people see it.`;

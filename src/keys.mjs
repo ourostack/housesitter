@@ -53,4 +53,23 @@ export function imageSize(buf) {
 }
 
 export const isJpeg = (b) => Buffer.isBuffer(b) && b[0] === 0xff && b[1] === 0xd8;
+export function hasJpegScan(b) {
+  if (!isJpeg(b) || b.at(-2) !== 0xff || b.at(-1) !== 0xd9) return false;
+  let i = 2, frame = false;
+  while (i + 3 < b.length - 2 && b[i] === 0xff) {
+    while (b[i] === 0xff) i++;
+    const marker = b[i++];
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (i + 2 > b.length - 2) return false;
+    const length = b.readUInt16BE(i);
+    if (length < 2 || i + length > b.length - 2) return false;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      if (length < 8 || !b.readUInt16BE(i + 3) || !b.readUInt16BE(i + 5)) return false;
+      frame = true;
+    }
+    if (marker === 0xda) return frame && i + length < b.length - 2;
+    i += length;
+  }
+  return false;
+}
 export const isPng = (b) => Buffer.isBuffer(b) && b.length > 8 && b.readUInt32BE(0) === 0x89504e47;

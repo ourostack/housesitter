@@ -42,15 +42,17 @@ python3 ~/.ouro-cli/plugins/housesitter/watch.py >> /userdata/ouro/housesitter/w
 | `HOUSESITTER_HOME` | `/etc/kvmd/user/housesitter` | the sitter's files (its `status.json` is its heartbeat) |
 | `HOUSESITTER_STATE_DIR` | `/userdata/ouro/housesitter` | the plugin's own state: the action journal (`action-journal.jsonl`), cached heartbeat (`mini-heartbeat.json`), peer outbox (`peer-outbox/`, `peer-flush.json`), seen-set, ETags, `peer-log.jsonl`, `screens/`, `events/`, the watcher's memory |
 | `HOUSESITTER_TOKEN_FILE` | `/userdata/ouro/secrets/github-token` | a GitHub token with gist scope; else `GH_TOKEN` or `GITHUB_TOKEN` |
-| `HOUSESITTER_PEER_IN` | `d10a53ca03a65b26aa2a4bbb96cec03d` | the gist Ouroboros writes and Housesitter reads |
-| `HOUSESITTER_PEER_OUT` | `94a9ee97baab459bb32a37d6dbb7c52d` | the gist Housesitter writes and Ouroboros reads |
-| `HOUSESITTER_FLEET_GIST` | `ded3f1d37c2a756becc3333b0e4276b4` | the fleet gist with the Mac's heartbeat |
-| `HOUSESITTER_MAC` | `aris-mac-mini` | the Mac's heartbeat file there, `<mac>.json` |
+| `HOUSESITTER_PEER_IN` | legacy deployment-specific gist | the gist Ouroboros writes and Housesitter reads |
+| `HOUSESITTER_PEER_OUT` | legacy deployment-specific gist | the gist Housesitter writes and Ouroboros reads |
+| `HOUSESITTER_FLEET_GIST` | unset | the fleet gist with the Mac's heartbeat |
+| `HOUSESITTER_MAC` | unset | the Mac's heartbeat file there, `<mac>.json` |
 | `HOUSESITTER_IDLE_CMD` | *(unset)* | optional command returning macOS `HIDIdleTime` (`ioreg -c IOHIDSystem -d 4`) or JSON `{"idle_sec", "locked"}` for live host presence |
 | `HOUSESITTER_DISK` | `/userdata` | the disk `kvm_health` reports on |
 | `HOUSESITTER_WATCH_SEC` | `30` | the watcher's interval |
 | `HOUSESITTER_OURO_BIN` | `ouro` | the `ouro` command the watcher runs |
 | `HOUSESITTER_AGENT` | `housesitter` | the agent the watcher wakes |
+
+The MCP fleet lookup requires both `HOUSESITTER_FLEET_GIST` and `HOUSESITTER_MAC`; unset or empty values do not query a fleet. Existing watcher and peer defaults still point to a legacy deployment and have not been migrated. Set the fleet, Mac and peer variables explicitly for your installation before changing those defaults; migrating resident routing is separate work.
 
 ## The peer link
 

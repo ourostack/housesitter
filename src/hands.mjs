@@ -21,11 +21,12 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { absPoint, imageSize, keyNames, looksSecret } from './keys.mjs';
+import { absPoint, hasJpegScan, imageSize, keyNames, looksSecret } from './keys.mjs';
 import { connect, httpsRequest, withWarm } from './kvmd.mjs';
 import { macConfig, secretStore } from './config.mjs';
 import * as O from './outbox.mjs';
 import { recordAction } from './screen-clear.mjs';
+import { frameSource } from './frames.mjs';
 
 export class Refusal extends Error {
   constructor(code, message, extra = {}) { super(message); this.code = code; Object.assign(this, extra); }
@@ -101,7 +102,26 @@ export function directTransport(client, { via = `direct ${client.base}`, shrink 
 // the KVM has a picture, but when it has none the sitter needs about 23 s to say so (2026-12-21), and a clear failure
 // beats a timeout that asks whether the sitter is on.
 export function outboxWaitMs(op) {
-  return op === 'type' ? 60000 : op === 'screenshot' ? 45000 : 15000;
+  return op === 'type' ? 60000 : op === 'observe_screen' ? 100000 : op === 'screenshot' ? 45000 : 15000;
+}
+
+export function passivePicture(r, name) {
+  if (!r || r.ok !== true) {
+    const old = r?.code === 'action-unavailable' && /unknown op/.test(String(r.result));
+    throw new Refusal(old ? 'action-unavailable' : (r?.code || 'action-failed'), old
+      ? 'this sitter cannot guarantee a passive picture; update it with housesitter adopt <mac>'
+      : `passive picture failed: ${typeof r?.result === 'string' ? r.result : 'the sitter did not return a valid reply'}`);
+  }
+  const file = r.files?.[`${name}.screen.jpg.b64`];
+  const b64 = typeof file === 'string' ? file : file?.content;
+  const source = frameSource(r.result?.frame);
+  const frame = typeof r.result?.frame === 'string' ? r.result.frame.split('.') : [];
+  if (!b64 || !source?.live || !source.at || !frame[2] || !frame[4]) throw new Refusal('action-failed', 'the sitter returned no live picture and frame id; check video and try again');
+  const image = Buffer.from(b64, 'base64');
+  if (!hasJpegScan(image)) throw new Refusal('action-failed', 'the sitter returned an invalid picture; check video and try again');
+  const size = imageSize(image);
+  if (!size.width || !size.height) throw new Refusal('action-failed', 'the sitter returned a picture without dimensions; check video and try again');
+  return { image, ...size, real: r.result?.real, frame: r.result.frame };
 }
 
 export function outboxTransport(name, { send }) {
@@ -113,13 +133,7 @@ export function outboxTransport(name, { send }) {
   return {
     via: 'outbox (GitHub)',
     async screenshot({ maxWidth = 1280 } = {}) {
-      const r = await ask('screenshot', { width: maxWidth });
-      const b64 = r.files?.[`${name}.screen.jpg.b64`]?.content;
-      if (!b64) throw new Refusal('action-failed', 'the sitter answered without a picture');
-      const image = Buffer.from(b64, 'base64');
-      const size = imageSize(image);
-      const real = r.result?.real || size;
-      return { image, ...size, real, frame: r.result?.frame || null };
+      return passivePicture(await send('observe_screen', { width: maxWidth, expected_mac: name }), name);
     },
     // The sitter maps pixels itself: send the size these coordinates are in, so both sides agree.
     async click({ x, y, w, h, button = 'left', count = 1 }) { await ask('click', { x, y, w, h, button, double: count === 2, count }); },
@@ -238,11 +252,8 @@ registerTransport('direct', async (mac, deps) => {
     t.screenshot = async (o = {}) => {
       try { return await direct(o); } catch (e) {
         if (!/503|not a JPEG/.test(e.message)) throw e;
-        const r = await deps.sitter.op('screenshot', { width: o.maxWidth || 1920 });
-        const b64 = r.ok && Object.values(r.files || {})[0];
-        if (!b64) throw e;
-        const image = Buffer.from(typeof b64 === 'string' ? b64 : b64.content, 'base64');
-        return { image, ...imageSize(image), real: r.result?.real, frame: r.result?.frame || null };
+        const r = await deps.sitter.op('observe_screen', { width: o.maxWidth || 1920, expected_mac: mac.name });
+        return passivePicture(r, mac.name);
       }
     };
   }
