@@ -46,6 +46,8 @@ targets:
     sources: [UITests]
     dependencies:
       - target: Housesitter
+      - package: OuroUIApple
+        product: OuroHXTesting
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter.uitests
