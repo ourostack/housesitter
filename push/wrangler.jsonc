@@ -1,0 +1,8 @@
+{
+  "name": "housesitter-push",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  // Set once with `wrangler secret put`: APNS_KEY_P8, APNS_KEY_ID, APNS_TEAM_ID, and SEAL, any long random text.
+}

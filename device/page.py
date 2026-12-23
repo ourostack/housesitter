@@ -168,18 +168,27 @@ def number(v):
 def hear(kvms, here, now):
     """The KVMs one Mac sees on this tailnet, and what their pages said. Another Mac may see more, or reach one this Mac
     can't, so a good reading stands until it is old, and a KVM leaves once no Mac has listed it for as long. What was last
-    said of its Mac is kept while a KVM is silent. `here` is this KVM's own address, left out."""
+    said of its Mac is kept while a KVM is silent, and the iPhone app is told once: neither that KVM nor its Mac may be able to. `here` is this KVM's own address, left out."""
     tailnet = here.partition(".")[2]
-    known = {kvm: k for kvm, k in load("kvms.json", {}).items() if now - k["listed"] <= QUIET_MS}
-    for k in kvms if isinstance(kvms, list) else []:
+    kvms = kvms if isinstance(kvms, list) else []
+    named = [k.get("kvm") for k in kvms if isinstance(k, dict)]
+    known = {kvm: k for kvm, k in load("kvms.json", {}).items() if kvm in named or now - k["listed"] <= QUIET_MS}
+    for k in kvms:
         kvm = k.get("kvm") if isinstance(k, dict) else None
         if not tailnet or not isinstance(kvm, str) or not re.fullmatch(r"[a-z0-9-]+\." + re.escape(tailnet), kvm) or kvm == here:
             continue
-        m, it = k.get("mac"), known.setdefault(kvm, {"read": 0, "mac": None})
+        m, it = k.get("mac"), known.setdefault(kvm, {"read": 0, "mac": None, "listed": now})
+        if now - it["listed"] > 150000 and it.get("silent") is not True:  # nobody looked for a while, as when a laptop sleeps: that is no KVM's silence
+            it["silent"] = now
         it.update(listed=now, online=k.get("online") is True)
         if isinstance(m, dict) and line(m.get("name"), 64) and m.get("kind") in (None, "personal", "work") and m.get("tone") in ("good", "warn", "bad") and line(m.get("word"), 64) \
                 and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and number(m.get("watts")) and number(m.get("since")) and type(m.get("at")) is int:
-            it.update(read=now, mac={f: m.get(f) for f in FACTS})
+            it.update(read=now, mac={f: m.get(f) for f in FACTS}, silent=None)
+        elif it["mac"]:
+            it["silent"] = it.get("silent") or now
+            if it["silent"] is not True and now - it["silent"] > QUIET_MS:
+                it["silent"] = True  # told once, until it answers
+                threading.Thread(target=push, args=("mac",), daemon=True).start()
     save("kvms.json", known)
 
 
@@ -403,7 +412,8 @@ class Agent:
 TALKING = set()  # the turns under way
 TELLING = threading.Lock()
 READ = [0.0]  # when the owner's app last read the conversation
-PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com)/[!-~]{1,1000}")
+APP = "housesitter-push.mendelow-studio.workers.dev"  # the iPhone app's: push/worker.mjs
+PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com|%s)/[!-~]{1,1000}" % re.escape(APP))
 
 
 def b64(data):
@@ -423,21 +433,22 @@ def push_key(run=subprocess.run):
     return path, run(["openssl", "ec", "-in", path, "-pubout", "-outform", "DER"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout[-65:]
 
 
-def push(opener=urllib.request.urlopen, run=subprocess.run):
-    """Wake the owner's phones. It carries no words, so Apple and Google never see any: the phone
+def push(kind="answer", opener=urllib.request.urlopen, run=subprocess.run):
+    """Wake the owner's phones: `kind` is "answer", "leave", or for the iPhone app only, "mac": a Mac or its KVM needs them. It carries no words, so Apple and Google never see any: the phone
     reads them from this KVM. A phone that took the app off is forgotten."""
     phones = load("push.json", [])
-    if not phones:
+    to = [p for p in phones if kind != "mac" or APP in p]
+    if not to:
         return
     key, public = push_key(run)
-    for phone in list(phones):
+    for phone in to:
         claims = {"aud": "/".join(phone.split("/")[:3]), "exp": int(time.time()) + 3600, "sub": "https://github.com/ourostack/housesitter"}
         words = ".".join(b64(json.dumps(part).encode("utf-8")) for part in ({"typ": "JWT", "alg": "ES256"}, claims))
         der = run(["openssl", "dgst", "-sha256", "-sign", key], input=words.encode("ascii"), check=True, stdout=subprocess.PIPE).stdout
         r = der[4:4 + der[3]]  # the signature is two numbers; push services want them bare, 32 bytes each
         s = der[6 + der[3]:]
         proof = b64(b"".join(n[-32:].rjust(32, b"\0") for n in (r, s)))
-        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"TTL": "86400", "Urgency": "high", "Topic": "housesitter", "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
+        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"TTL": "86400", "Urgency": "high", "Topic": kind, "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
         try:
             opener(ask, timeout=15).close()
         except urllib.error.HTTPError as e:
@@ -449,12 +460,12 @@ def push(opener=urllib.request.urlopen, run=subprocess.run):
             print("push: %s" % e, file=sys.stderr, flush=True)
 
 
-def tell_phones(wait=5):
+def tell_phones(kind="answer", wait=5):
     """An answer is in, or the agent waits for the owner's leave. If the app is open it shows that by itself; otherwise the phone gets a notification."""
     ended = time.monotonic()
     time.sleep(wait)
     if READ[0] < ended:
-        push()
+        push(kind)
 
 
 def told(line, turn):
@@ -501,7 +512,7 @@ def tell(text, turn):
                 for e in line:
                     kind = str(e.get("event")).replace(".", "_") if e.get("turnId") == turn else None
                     if kind == "permission_requested":
-                        threading.Thread(target=tell_phones, daemon=True).start()
+                        threading.Thread(target=tell_phones, args=("leave",), daemon=True).start()
                     elif kind in ENDS:
                         break
         except (OSError, ValueError):
