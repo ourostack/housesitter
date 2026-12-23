@@ -234,8 +234,38 @@ class Control(ServerCase):
     def test_anyone_else_sees_no_controls_and_cannot_use_them(self):
         self.assertNotIn("action", json.loads(self.ask("GET", "/api/macs")[1])["macs"][0])
         mine = dict(ME, Origin="https://kvm", **{"X-Forwarded-Host": "kvm"})
-        for method, path in (("POST", "/api/do"), ("POST", "/api/talk"), ("GET", "/api/talk"), ("GET", "/api/screen"), ("GET", "/api/hands")):
+        for method, path in (("POST", "/api/do"), ("POST", "/api/talk"), ("GET", "/api/talk"), ("GET", "/api/work"), ("GET", "/api/screen"), ("GET", "/api/hands")):
             self.assertEqual(self.ask(method, path, "{}", mine)[0], 403, path)
+
+    def test_what_was_done_to_a_mac_comes_from_the_records_with_why(self):
+        def unlock(at, by, **more):
+            return dict({"at": at, "kind": "unlock", "by": by, "result": "typed the password", "id": str(at)}, **more)
+        page.JOURNAL = os.path.join(page.HOME, "journal.jsonl")
+        self.addCleanup(setattr, page, "JOURNAL", page.JOURNAL)
+        self.put("state.json", {"ledger": [
+            unlock(NOW - 90 * 60000, "boot-watch", why="steady for 4 frames"),
+            unlock(NOW - 80 * 60000, "request"),
+            {"at": NOW - 70 * 60000, "kind": "type_secret", "by": "ssh:builder", "prompt": "Allow full disk access", "result": "typed mac and Return"},
+            {"at": NOW - 65 * 60000, "kind": "wait", "result": "waited"},
+            {"at": NOW - 60 * 60000, "kind": "power_cycle_refused", "by": "rules", "result": "refused: request expired"},
+            unlock(NOW - 50 * 60000, "request", fixed=False, why="asked for in the app"),
+            {"at": NOW - 40 * 60000, "kind": "type_secret", "by": "ssh:operator", "prompt": "Install the update", "result": "typed mac and Return"},
+        ]})
+        rows = [{"ts": (NOW - 80 * 60000) / 1000 + 5, "started_ts": (NOW - 80 * 60000) / 1000 - 1, "tool": "sitter_unlock", "ok": True, "note": "Back after its update"}]
+        rows += [{"ts": (NOW - s * 1000) / 1000, "started_ts": (NOW - s * 1000) / 1000 - 1, "tool": "sitter_click", "ok": True, "note": n} for s, n in ((90, "Closing my windows"), (60, None))]
+        with open(page.JOURNAL, "w") as f:
+            f.write("\n".join(["not json"] + [json.dumps(r) for r in rows]))
+        got = page.work(NOW)
+        self.assertEqual(got["now"], {"text": "Using its screen", "why": "Closing my windows", "since": NOW - 60000, "by": "housesitter"})
+        self.assertEqual([(d["text"], d["why"], d["by"], d["ok"]) for d in got["past"]], [
+            ("Typed a password for it", "Install the update", None, True),
+            ("Couldn't unlock it", None, "you", False),
+            ("Couldn't restart it", "It was frozen.", "watchdog", False),
+            ("Typed a password for it", "Allow full disk access", "builder", True),
+            ("Unlocked it", "Back after its update", "housesitter", True),
+            ("Unlocked it", "It had started and was waiting for its password.", "watchdog", True),
+        ])
+        self.assertEqual(page.work(NOW + 10 * 60000)["now"], None, "it stopped, so nothing is under way")
 
     def test_a_kvm_with_no_agent_says_so(self):
         page.AGENTS = os.path.join(page.HOME, "AgentBundles")

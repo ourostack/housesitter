@@ -45,7 +45,7 @@ AGENTS = "/userdata/ouro/home/AgentBundles"
 AGENT_SOCKET = "/tmp/ouroboros-daemon.sock.frontend"
 TALK = "housesitter-app"  # the conversation's name in the agent's own records
 ENDS = {"turn_completed": None, "turn_cancelled": "It was stopped before it finished.", "turn_failed": "Something went wrong and it couldn't finish. Send it again."}
-OWNER_ONLY = "This is for the KVM's owner, on a phone or tablet."
+OWNER_ONLY = "This is for the owner, on a phone or tablet."
 SAVING = threading.Lock()
 TURN = threading.Lock()
 
@@ -57,11 +57,11 @@ WORDS = {
     "hung": ("Frozen", "bad", "It has power but isn't answering."),
     "off": ("Off", "bad", None),
     "down": ("Not answering", "bad", None),
-    "awaited": ("Not plugged in yet", "warn", "Its KVM is ready and waiting for the Mac's cables."),
-    "unknown": ("Can't tell", "warn", "Its KVM can't see it right now."),
+    "awaited": ("Not plugged in yet", "warn", "Housesitter is ready and waiting for the Mac's cables."),
+    "unknown": ("Can't tell", "warn", "Housesitter can't make out its screen right now."),
 }
 
-NO_KVM = "Its KVM isn't answering."
+NO_KVM = "Housesitter can't see its screen right now."
 FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "since")  # what one KVM's page passes on about its Mac
 
 
@@ -91,7 +91,7 @@ def own_mac(now):
     at = s.get("at") or 0
     word, tone, note = WORDS.get(s.get("state"), WORDS["unknown"])
     if now - at > QUIET_MS:
-        word, tone, note = "No news", "bad", "Its KVM is up, but the sitter on it has stopped looking."
+        word, tone, note = "No news", "bad", "Housesitter is there, but it has stopped looking at this Mac."
     elif setup:
         word, tone, note = "Being set up", "good", None
     return {"name": (setup or {}).get("mac") or about.get("name") or cfg.get("name", "Mac"),
@@ -128,9 +128,9 @@ def kvm_macs(now):
         if m and now - k["read"] <= QUIET_MS:
             out.append(dict(m, page="https://%s:%d/" % (kvm, HTTPS_PORT)))
         elif m:
-            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "No Mac has passed on what its KVM sees.", since=None, watts=None))
+            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "Nothing has said how it is for a while.", since=None, watts=None))
         elif k["online"]:
-            out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This KVM is new here. Ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
+            out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This one is new here. Ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
     return out
 
 
@@ -239,7 +239,7 @@ SAID = (
     ("is booting", "Not restarted: it's already starting."),
     ("nothing confirms the hang", "Not restarted: nothing but its picture says it's frozen."),
     ("still sees a picture", "Not turned on: it already shows a picture."),
-    ("setup mode", "Not done: a Mac is being set up on this KVM."),
+    ("setup mode", "Not done: another Mac is being set up in its place."),
 )
 DONE = {"unlock": None, "power_cycle": "Its power went off and on. It's starting.", "power_on": "Its power is on. It's starting."}
 JOB = {}  # what is under way ("doing"), or how the last one ended ("did")
@@ -255,12 +255,89 @@ def do(op, start=lambda work: threading.Thread(target=work).start()):
     one at a time, and the list says what is under way, then how it ended."""
     with TURN:
         if op in DONE and not JOB.get("doing"):
-            JOB.update(doing=op, did=None)
+            JOB.update(doing=op, did=None, since=int(time.time() * 1000))
 
             def work():
                 JOB.update(did={"text": in_words(op, ask_sitter({"op": op})), "at": int(time.time() * 1000)}, doing=None)
             start(work)
         return {"doing": JOB.get("doing")}
+
+
+# What was done to this Mac through its KVM, as (under way, done, not done).
+DEEDS = {
+    "unlock": ("Unlocking it", "Unlocked it", "Couldn't unlock it"),
+    "unlock_test": ("Testing its password", "Tested its password", "Tested its password, and it didn't work"),
+    "type_secret": ("Typing a password", "Typed a password for it", "Couldn't type a password for it"),
+    "power_cycle": ("Restarting it", "Restarted it", "Couldn't restart it"),
+    "press_power": ("Restarting it", "Restarted it", "Couldn't restart it"),
+    "power_on": ("Turning it on", "Turned it on", "Couldn't turn it on"),
+    "revive": ("Getting its picture back", "Got its picture back", "Couldn't get its picture back"),
+    "ping": ("Sending you a message", "Sent you a message", "Couldn't send you a message"),
+    "notify": ("Letting you know", "Let you know", "Couldn't let you know"),
+    "hands": ("Using its screen", "Used its screen", "Tried to use its screen"),
+}
+# Why, where the sitter's record holds only who asked.
+WHY = {
+    ("unlock", "boot-watch"): "It had started and was waiting for its password.",
+    ("unlock", "rules"): "It was waiting for its password.",
+    ("unlock", "want-desktop"): "Its screen was needed for some work.",
+    ("power_cycle", "rules"): "It was frozen.",
+    ("press_power", "rules"): "It was frozen.",
+    ("power_on", "rules"): "It was off.",
+}
+JOURNAL = "/userdata/ouro/housesitter/action-journal.jsonl"  # the agent's own record of what it did on the Mac, each with its reason
+NOW_MS = 2 * 60000
+
+
+def journal():
+    out = []
+    try:
+        with open(JOURNAL) as f:
+            for row in f.readlines()[-200:]:
+                try:
+                    e = json.loads(row)
+                    out.append({"at": int(e["ts"] * 1000), "from": int(e["started_ts"] * 1000), "tool": e["tool"], "ok": e["ok"] is True, "why": e.get("note")})
+                except (ValueError, KeyError, TypeError):
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def work(now=None):
+    """What is being done to this Mac and what was done last, newest first, each with why and who did it: the agent ("housesitter"), the
+    sitter's own rules ("watchdog"), "you" from the app, or another agent by name. All of it is what
+    the sitter and the agent wrote down when they did it: where neither gave a reason, `why` is null."""
+    now = now or int(time.time() * 1000)
+    said, deeds = journal(), []
+    for e in load("state.json", {}).get("ledger") or []:
+        kind, by, result = e.get("kind", "").replace("_refused", ""), str(e.get("by") or ""), str(e.get("result") or "")
+        if kind not in DEEDS or e.get("test"):
+            continue
+        # The agent's own entry for the same thing says why; it isn't a second thing.
+        own = next((a for a in said if a["from"] - 2000 <= e["at"] <= a["at"] and a["tool"] != "sitter_click"), None)
+        if own:
+            said.remove(own)
+        who = "housesitter" if own else "you" if by == "page" or e.get("why") == "asked for in the app" else by.partition(":")[2] if ":" in by else "watchdog" if by not in ("request", "outbox", "attended-test", "want-desktop") else None
+        ok = None if result == "started" and now - e["at"] < 5 * NOW_MS else e.get("fixed") is not False and kind == e["kind"] and not result.startswith(("failed", "refused", "started"))
+        why = own and own["why"] or e.get("prompt") or e.get("ask") or WHY.get((kind, by)) or (kind == "notify" and e.get("state") in WORDS and "It read as: %s." % WORDS[e["state"]][0].lower()) or None
+        deeds.append({"at": e["at"], "kind": kind, "ok": ok, "why": why, "by": None if who == "operator" else who})
+    for a in said:  # a run of clicks and keys is one thing, and its last note says what it was for
+        last = deeds[-1] if deeds else {}
+        if last.get("kind") == "hands" and a["at"] - last["at"] < NOW_MS:
+            last.update(at=a["at"], ok=last["ok"] or a["ok"], why=a["why"] or last["why"])
+        else:
+            deeds.append({"at": a["at"], "kind": "hands", "ok": a["ok"], "why": a["why"], "by": "housesitter"})
+    deeds.sort(key=lambda d: d["at"])
+    doing = None
+    if JOB.get("doing"):
+        doing = {"text": DEEDS[JOB["doing"]][0], "why": "You asked for it.", "since": JOB.get("since"), "by": "you"}
+    elif deeds and (deeds[-1]["ok"] is None or deeds[-1]["kind"] == "hands" and now - deeds[-1]["at"] < NOW_MS):
+        d = deeds.pop()
+        doing = {"text": DEEDS[d["kind"]][0], "why": d["why"], "since": d["at"], "by": d["by"]}
+    seen = load("status.json", {})
+    return {"looked": seen.get("at"), "every": seen.get("interval_sec"), "now": doing,
+            "past": [{"at": d["at"], "text": DEEDS[d["kind"]][2 if d["ok"] is False else 1], "why": d["why"], "by": d["by"], "ok": d["ok"] is not False} for d in reversed(deeds[-50:])]}
 
 
 def ask_sitter(cmd):
@@ -271,7 +348,7 @@ def ask_sitter(cmd):
                            input=json.dumps(cmd).encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         return json.loads(r.stdout)
     except (OSError, ValueError):
-        return {"ok": False, "result": "its KVM gave no answer"}
+        return {"ok": False, "result": "Housesitter gave no answer"}
 
 
 def housesitter():
@@ -547,7 +624,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         mine = next(m for m in out["macs"] if "action" in m)
         mine["here"] = True
         if self.owner():
-            mine.update(JOB, housesitter=housesitter())
+            done = work()
+            mine.update(JOB, housesitter=housesitter(), work={"now": done["now"], "last": next(iter(done["past"]), None)})
         else:
             del mine["action"]
         return out
@@ -583,10 +661,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/api/macs":
             return self.answer(200, dict(self.seen(), own={f: v for f, v in own_mac(int(time.time() * 1000)).items() if f in FACTS}))
-        if path in ("/api/screen", "/api/hands", "/api/talk"):
+        if path in ("/api/screen", "/api/hands", "/api/talk", "/api/work"):
             # Only a page on another address says who it is in a plain GET, and the browser keeps the answer from any but the KVMs'.
-            if not self.owner() or path != "/api/talk" and not self.from_app():
+            if not self.owner() or path not in ("/api/talk", "/api/work") and not self.from_app():
                 return self.answer(403, {"error": OWNER_ONLY})
+            if path == "/api/work":
+                return self.answer(200, work())
             if path == "/api/screen":
                 return self.relay(VIDEO, "/ws")
             if path == "/api/hands" and HANDS:

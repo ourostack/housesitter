@@ -4011,7 +4011,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
         test = a.get("attended_test") is True
         if test and via != "ssh":
             return {"ok": False, "code": "action-unavailable", "result": "attended tests are an operator's, over SSH only"}
-        res = unlock_steps(cfg, kvmd, st, now, "asked for", ("attended-test" if test else "request") if via in ("ssh", "page") else "outbox", log, expired=expired)
+        res = unlock_steps(cfg, kvmd, st, now, "asked for in the app" if via == "page" else "asked for", ("attended-test" if test else "request") if via in ("ssh", "page") else "outbox", log, expired=expired)
         # Done means it typed. "Already at the desktop" is one look, and a Mac on its way in can pass for a desktop
         # (2026-12-21: it read as done while a person was still logging in).
         ok = "desktop is back" in res or (res.startswith("typed") and "no desktop" not in res)
@@ -4032,7 +4032,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
         return {"ok": False, "code": "action-unavailable", "result": "attended is an operator's override, over SSH only (housesitter power-cycle <mac> --attended from your own machine), never through the outbox"}
     if not power and (cfg.get("power") or {}).get("kind") != "fingerbot":
         return {"ok": False, "code": "action-unavailable", "result": "no smart plug configured on this sitter"}
-    res = power_action(op, cfg, kvmd, power, st, now, "request", attended=a.get("attended") is True, log=log, expired=expired)
+    res = power_action(op, cfg, kvmd, power, st, now, "page" if via == "page" else "request", attended=a.get("attended") is True, log=log, expired=expired)
     ok = not res.startswith(("refused", "failed"))
     return {"ok": ok, "code": None if ok else "action-failed", "result": res}
 
