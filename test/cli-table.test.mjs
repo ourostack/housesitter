@@ -123,6 +123,40 @@ test('false exemptions and blank reasons never authorize an acting command', () 
   }
 });
 
+test('forcing an OS update safe point needs a reason before dispatch', async (t) => {
+  const { parseCall, needsWhy } = await import('../src/cli-table.mjs');
+  const { AGENTS } = await import('../src/recovery.mjs');
+  assert.equal(needsWhy(parseCall(AGENTS.os.args)), false);
+  assert.equal(needsWhy(parseCall(['restart-copilot', '--os-updates', '--now=false'])), false);
+  assert.equal(needsWhy(parseCall(['restart-copilot', '--os-updates', '--now', '--why', 'a person asked'])), false);
+  assert.equal(needsWhy(parseCall(['restart-copilot', '--os-updates', '--now', '--dry-run'])), false);
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-os-preview-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const listing = path.join(home, 'listing.txt'), calls = path.join(home, 'calls.txt');
+  fs.writeFileSync(listing, 'No new software available.\n');
+  const guard = `data:text/javascript,${encodeURIComponent(`
+    import child from 'node:child_process';
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
+      child[name] = () => { fs.appendFileSync(process.env.TEST_CALLS, name + '\\n'); throw new Error('system command blocked'); };
+    }
+    syncBuiltinESMExports();
+  `)}`;
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, 'config'), XDG_STATE_HOME: path.join(home, 'state'),
+    XDG_CACHE_HOME: path.join(home, 'cache'), NODE_OPTIONS: `--import=${guard}`, TEST_CALLS: calls };
+  for (const reason of [[], ['--why', '   ']]) {
+    const r = spawnSync(process.execPath, [BIN, 'restart-copilot', '--os-updates', '--now', ...reason, '--json'], { encoding: 'utf8', env });
+    assert.equal(r.status, 2, r.stderr || r.stdout);
+    assert.equal(JSON.parse(r.stdout).code, 'needs-why');
+  }
+  const preview = spawnSync(process.execPath, [BIN, 'restart-copilot', '--os-updates', '--now', '--dry-run', '--listing', listing, '--json'], { encoding: 'utf8', env });
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  assert.equal(fs.existsSync(calls), false);
+  assert.deepEqual(fs.readdirSync(home).sort(), ['listing.txt']);
+});
+
 test('command-first heartbeat keeps adopt URL arity without breaking boolean scheduled flags', async () => {
   const { parseCall } = await import('../src/cli-table.mjs');
   const url = 'https://fixture.invalid/heartbeat';

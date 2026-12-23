@@ -276,6 +276,7 @@ export function needsWhy(call) {
   if (command.effect !== 'others' || command.name === 'do') return false;
   if (typeof input.why === 'string' && input.why.trim()) return false;
   if (input['dry-run'] === true || input.status === true) return false;
+  if (command.name === 'restart-copilot' && input['os-updates'] === true && input.now === true) return true;
   if (input.why != null || (NOT_SCHEDULED[command.name] || []).some((name) => input[name] === true)) return true;
   return !(SCHEDULED[command.name] || []).some((name) => typeof input[name] === 'string' ? input[name].trim() : Boolean(input[name]));
 }
