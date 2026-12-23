@@ -321,7 +321,7 @@ class Push(PageCase):
             if answer:
                 raise answer
             return io.BytesIO()
-        page.push(opener)
+        page.push("answer", opener)
         return sent
 
     def test_a_phone_is_told_with_a_signature_apple_accepts_and_no_words(self):
@@ -329,6 +329,7 @@ class Push(PageCase):
         self.assertEqual(page.say({"phone": self.HERE})[0], 200)
         page.say({"phone": self.HERE})
         ask, = self.send()
+        self.assertEqual(ask.get_header("Topic"), "answer")
         self.assertEqual((ask.full_url, ask.data), (self.HERE, b""))
         token, key = ask.get_header("Authorization")[len("vapid t="):].split(", k=")
         words, proof = token.rsplit(".", 1)
@@ -358,6 +359,7 @@ class Push(PageCase):
         for bad in ("http://web.push.apple.com/a", "https://web.push.apple.com.evil.example/a", "https://web.push.apple.com@evil.example/a", "https://192.168.0.1/a", 7, ""):
             self.assertEqual(page.say({"phone": bad})[0], 400, bad)
         self.assertEqual(page.load("push.json", []), [])
+        self.assertEqual(page.say({"phone": "https://housesitter-push.mendelow-studio.workers.dev/sealed"})[0], 200, "the app's own")
 
     def test_the_phone_is_told_when_the_agent_needs_leave_and_when_the_turn_ends(self):
         events, told = queue.Queue(), queue.Queue()
@@ -377,15 +379,15 @@ class Push(PageCase):
 
             def __iter__(self):
                 return ({"event": e, "turnId": t or self.turn} for e, t in iter(events.get, None))
-        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda: told.put(1)):
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda kind="answer": told.put(kind)):
             page.tell("restart it?", "a-turn")
             events.put(("permission.requested", "someone else's"))
             events.put(("text.delta", None))
             events.put(("permission.requested", None))
-            told.get(timeout=5)
+            self.assertEqual(told.get(timeout=5), "leave")
             self.assertEqual((len(page.TALKING), told.qsize()), (1, 0), "told once, while the turn waits")
             events.put(("turn.completed", None))
-            told.get(timeout=5)
+            self.assertEqual(told.get(timeout=5), "answer")
         self.assertFalse(page.TALKING)
 
     def test_a_message_starts_one_turn_across_a_restart_and_a_cancelled_one_never_does(self):
@@ -433,13 +435,13 @@ class Push(PageCase):
 
     def test_an_open_app_is_not_told_what_it_already_read(self):
         told = []
-        with patch.object(page, "push", lambda: told.append(1)):
+        with patch.object(page, "push", lambda kind: told.append(kind)):
             with patch.object(page.time, "sleep", lambda s: page.READ.__setitem__(0, time.monotonic() + 1)):
                 page.tell_phones()
             self.assertEqual(told, [])
             page.READ[0] = 0.0
-            page.tell_phones(wait=0)
-        self.assertEqual(told, [1])
+            page.tell_phones("leave", wait=0)
+        self.assertEqual(told, ["leave"])
 
 
 class Shared(unittest.TestCase):

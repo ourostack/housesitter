@@ -403,7 +403,7 @@ class Agent:
 TALKING = set()  # the turns under way
 TELLING = threading.Lock()
 READ = [0.0]  # when the owner's app last read the conversation
-PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com)/[!-~]{1,1000}")
+PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com|housesitter-push\.mendelow-studio\.workers\.dev)/[!-~]{1,1000}")  # the last is the app's: push/worker.mjs
 
 
 def b64(data):
@@ -423,8 +423,8 @@ def push_key(run=subprocess.run):
     return path, run(["openssl", "ec", "-in", path, "-pubout", "-outform", "DER"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout[-65:]
 
 
-def push(opener=urllib.request.urlopen, run=subprocess.run):
-    """Wake the owner's phones. It carries no words, so Apple and Google never see any: the phone
+def push(kind="answer", opener=urllib.request.urlopen, run=subprocess.run):
+    """Wake the owner's phones: `kind` is "answer" or "leave". It carries no words, so Apple and Google never see any: the phone
     reads them from this KVM. A phone that took the app off is forgotten."""
     phones = load("push.json", [])
     if not phones:
@@ -437,7 +437,7 @@ def push(opener=urllib.request.urlopen, run=subprocess.run):
         r = der[4:4 + der[3]]  # the signature is two numbers; push services want them bare, 32 bytes each
         s = der[6 + der[3]:]
         proof = b64(b"".join(n[-32:].rjust(32, b"\0") for n in (r, s)))
-        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"TTL": "86400", "Urgency": "high", "Topic": "housesitter", "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
+        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"TTL": "86400", "Urgency": "high", "Topic": kind, "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
         try:
             opener(ask, timeout=15).close()
         except urllib.error.HTTPError as e:
@@ -449,12 +449,12 @@ def push(opener=urllib.request.urlopen, run=subprocess.run):
             print("push: %s" % e, file=sys.stderr, flush=True)
 
 
-def tell_phones(wait=5):
+def tell_phones(kind="answer", wait=5):
     """An answer is in, or the agent waits for the owner's leave. If the app is open it shows that by itself; otherwise the phone gets a notification."""
     ended = time.monotonic()
     time.sleep(wait)
     if READ[0] < ended:
-        push()
+        push(kind)
 
 
 def told(line, turn):
@@ -501,7 +501,7 @@ def tell(text, turn):
                 for e in line:
                     kind = str(e.get("event")).replace(".", "_") if e.get("turnId") == turn else None
                     if kind == "permission_requested":
-                        threading.Thread(target=tell_phones, daemon=True).start()
+                        threading.Thread(target=tell_phones, args=("leave",), daemon=True).start()
                     elif kind in ENDS:
                         break
         except (OSError, ValueError):
