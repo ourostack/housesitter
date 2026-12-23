@@ -4,10 +4,15 @@
 
 import { fingerprint } from './kvmd.mjs';
 
-// A tiny but well-formed JPEG header (SOI + SOF0 with the size): enough for imageSize, not for a viewer.
+// A synthetic grayscale JPEG: each 8x8 block is neutral gray, encoded with a one-bit DC and EOB.
 export function fakeJpeg(width, height) {
-  const sof = Buffer.from([0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
-  return Buffer.concat([Buffer.from([0xff, 0xd8]), sof, Buffer.from([0xff, 0xd9])]);
+  const sof = Buffer.from([0xff, 0xc0, 0, 11, 8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0]);
+  const huffman = (table) => Buffer.from([0xff, 0xc4, 0, 20, table, 1, ...Array(15).fill(0), 0]);
+  const bits = Math.ceil(width / 8) * Math.ceil(height / 8) * 2;
+  const scan = Buffer.alloc(Math.ceil(bits / 8));
+  if (bits % 8) scan[scan.length - 1] = (1 << (8 - bits % 8)) - 1;
+  return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0, 67, 0]), Buffer.alloc(64, 1), sof,
+    huffman(0), huffman(0x10), Buffer.from([0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]), scan, Buffer.from([0xff, 0xd9])]);
 }
 
 export const FAKE_CERT = Buffer.from('housesitter fake kvm certificate');

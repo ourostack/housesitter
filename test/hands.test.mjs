@@ -82,12 +82,13 @@ test('outbox transport: the sitter maps pixels; refusals keep their codes', asyn
   const sent = [];
   const send = async (op, args) => {
     sent.push({ op, args });
-    if (op === 'screenshot') return { ok: true, result: { real: { width: 1920, height: 1080 } }, files: { 'studio.screen.jpg.b64': { content: fakeJpeg(960, 540).toString('base64') } } };
+    if (op === 'observe_screen') return { ok: true, result: { real: { width: 1920, height: 1080 }, frame: 'f2.123.cells.live.tag' }, files: { 'studio.screen.jpg.b64': { content: fakeJpeg(960, 540).toString('base64') } } };
     if (op === 'type') return { ok: false, code: 'input-invalid', result: 'args.text: 1-2000 characters' };
     return { ok: true, result: 'done' };
   };
   const mac = driver(outboxTransport('studio', { send }));
   await mac.screenshot({ maxWidth: 960 });
+  assert.deepEqual(sent[0], { op: 'observe_screen', args: { width: 960, expected_mac: 'studio' } });
   await mac.click(480, 270);
   assert.deepEqual(sent[1], { op: 'click', args: { x: 960, y: 540, w: 1920, h: 1080, button: 'left', double: false, count: 1 } });
   await assert.rejects(mac.type('x'), (e) => e.code === 'input-invalid');
@@ -95,13 +96,15 @@ test('outbox transport: the sitter maps pixels; refusals keep their codes', asyn
 });
 
 test('a screenshot carries the frame id through, so a caller can tell a live picture from an offline one', async () => {
-  const shot = (frame) => async (op) => (op === 'screenshot'
+  const shot = (frame) => async (op) => (op === 'observe_screen'
     ? { ok: true, result: { real: { width: 1920, height: 1080 }, frame }, files: { 'studio.screen.jpg.b64': { content: fakeJpeg(960, 540).toString('base64') } } }
     : { ok: true, result: 'done' });
   const live = await driver(outboxTransport('studio', { send: shot('f2.123.cells.live.deadbeef1234') })).screenshot({ maxWidth: 960 });
   assert.equal(live.frame, 'f2.123.cells.live.deadbeef1234');
-  const off = await driver(outboxTransport('studio', { send: shot('f2.123.cells.offline.deadbeef1234') })).screenshot({ maxWidth: 960 });
-  assert.equal(off.frame, 'f2.123.cells.offline.deadbeef1234');
+  await assert.rejects(driver(outboxTransport('studio', { send: shot('f2.123.cells.offline.deadbeef1234') })).screenshot({ maxWidth: 960 }), (e) => e.code === 'action-failed');
+  await assert.rejects(driver(outboxTransport('studio', { send: async () => ({ ok: false, code: 'action-unavailable', result: "unknown op 'observe_screen'" }) })).screenshot({ maxWidth: 960 }), (e) => e.code === 'action-unavailable' && /update/.test(e.message));
+  const truncated = Buffer.from('ffd8ffc0000b080010001001011100ffd9', 'hex').toString('base64');
+  await assert.rejects(driver(outboxTransport('studio', { send: async () => ({ ok: true, result: { frame: 'f2.123.cells.live.tag' }, files: { 'studio.screen.jpg.b64': truncated } }) })).screenshot(), (e) => e.code === 'action-failed');
 });
 
 test('frameSource reads a frame id\'s source and time without trusting its signature', () => {
@@ -126,10 +129,34 @@ test('a GLKVM 503 snapshot falls back to asking the sitter for the picture', asy
   const w = fakeWorld();
   const req = async (o) => (o.url.includes('/snapshot') ? { status: 503, headers: {}, body: Buffer.alloc(0) } : w.request(o));
   const mac = { name: 'studio', kvm: { endpoints: [{ url: w.url }], tls_sha256: w.pin, user: 'admin' } };
-  const sitter = { op: async () => ({ ok: true, result: { real: { width: 1920, height: 1080 } }, files: { 'studio.screen.jpg.b64': fakeJpeg(1280, 720).toString('base64') } }) };
+  const ops = [];
+  const sitter = { op: async (op, args) => { ops.push({ op, args }); return { ok: true, result: { real: { width: 1920, height: 1080 }, frame: 'f2.123.cells.live.tag' }, files: { 'studio.screen.jpg.b64': fakeJpeg(1280, 720).toString('base64') } }; } };
   const d = await open('studio', { transport: 'direct', deps: { mac, request: req, password: () => w.st.adminPassword, sitter, warm: false } });
   const s = await d.screenshot({ maxWidth: 1280 });
   assert.deepEqual([s.width, s.real.width], [1280, 1920]);
+  assert.deepEqual(ops, [{ op: 'observe_screen', args: { width: 1280, expected_mac: 'studio' } }]);
+});
+
+test('a failed direct capture never falls back to a legacy acting operation', async () => {
+  const w = fakeWorld();
+  const req = async (o) => (o.url.includes('/snapshot') ? { status: 503, headers: {}, body: Buffer.alloc(0) } : w.request(o));
+  const mac = { name: 'studio', kvm: { endpoints: [{ url: w.url }], tls_sha256: w.pin, user: 'admin' } };
+  const ops = [];
+  const sitter = { op: async (op) => { ops.push(op); return { ok: false, code: 'action-unavailable', result: "unknown op 'observe_screen'" }; } };
+  const d = await open('studio', { transport: 'direct', deps: { mac, request: req, password: () => w.st.adminPassword, sitter, warm: false } });
+  await assert.rejects(d.screenshot({ maxWidth: 1280 }), (e) => e.code === 'action-unavailable' && /update/.test(e.message));
+  assert.deepEqual(ops, ['observe_screen']);
+  assert.equal(w.st.pointer, null);
+});
+
+test('a passive fallback without a JPEG is an explicit failure', async () => {
+  const w = fakeWorld();
+  const req = async (o) => (o.url.includes('/snapshot') ? { status: 503, headers: {}, body: Buffer.alloc(0) } : w.request(o));
+  const mac = { name: 'studio', kvm: { endpoints: [{ url: w.url }], tls_sha256: w.pin, user: 'admin' } };
+  const sitter = { op: async () => ({ ok: true, result: { frame: 'f2.123.cells.live.tag' }, files: {} }) };
+  const d = await open('studio', { transport: 'direct', deps: { mac, request: req, password: () => w.st.adminPassword, sitter, warm: false } });
+  await assert.rejects(d.screenshot({ maxWidth: 1280 }), (e) => e.code === 'action-failed' && /no live picture/.test(e.message));
+  assert.equal(w.st.pointer, null);
 });
 
 test('a Comet at 2K hands back raw H.264 with a 200: the picture comes from the sitter, decoded on the KVM', async () => {
@@ -137,7 +164,7 @@ test('a Comet at 2K hands back raw H.264 with a 200: the picture comes from the 
   const nal = Buffer.from([0, 0, 0, 1, 0x67, 0x64, 0, 0x33]);
   const req = async (o) => (o.url.includes('/snapshot') ? { status: 200, headers: {}, body: nal, fingerprint: w.pin } : w.request(o));
   const mac = { name: 'studio', kvm: { endpoints: [{ url: w.url }], tls_sha256: w.pin, user: 'admin' } };
-  const sitter = { op: async () => ({ ok: true, result: { real: { width: 2560, height: 1440 } }, files: { 'studio.screen.jpg.b64': fakeJpeg(2560, 1440).toString('base64') } }) };
+  const sitter = { op: async () => ({ ok: true, result: { real: { width: 2560, height: 1440 }, frame: 'f2.123.cells.live.tag' }, files: { 'studio.screen.jpg.b64': fakeJpeg(2560, 1440).toString('base64') } }) };
   const d = await open('studio', { transport: 'direct', deps: { mac, request: req, password: () => w.st.adminPassword, sitter, warm: false } });
   const s = await d.screenshot({ maxWidth: 1280 });
   assert.deepEqual([s.width, s.real.width], [2560, 2560]);

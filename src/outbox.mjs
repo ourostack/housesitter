@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 
 const API = 'https://api.github.com';
-export const OPS = ['status', 'look', 'screenshot', 'unlock', 'power_cycle', 'power_on', 'click', 'type', 'key', 'scroll'];
+export const OPS = ['status', 'look', 'observe_screen', 'screenshot', 'unlock', 'power_cycle', 'power_on', 'click', 'type', 'key', 'scroll'];
 
 // gh's token: for `user` (a github.com login) when gh is signed in to it, else gh's active account.
 export function ghCliToken(run = spawnSync, { user } = {}) {

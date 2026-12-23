@@ -3873,16 +3873,29 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
         return ping(a, cfg, kvmd, st, now, via, log)
     if op in ("look", "observe_screen", "screenshot"):
         w = max(320, min(int(a.get("width", 1280)), 1920))
-        observed = look(kvmd, now=now) if op != "screenshot" else None
+        observed = None
+        if op != "screenshot":
+            before = video_live(kvmd)
+            observed = look(kvmd, now=now)
+            if not before or not video_live(kvmd):
+                observed = {"at": now, "from": "kvm", "reads_as": "none", "why": "live video was not confirmed for the classification"}
         forget_frame()
         shot = {}
 
         def take():
-            shot["jpg"] = snapshot_jpeg(kvmd, frame=lambda k: frame_jpeg(k, width=w, nudge=False))
-            return grid_of(shot["jpg"])
+            shot["jpg"] = shrink_jpeg(snapshot_jpeg(kvmd, frame=lambda k: frame_jpeg(k, width=w, nudge=False)), w)
+            if op == "screenshot":
+                return grid_of(shot["jpg"])
+            try:
+                return frame_grid(shot["jpg"])
+            finally:
+                forget_frame()
         g, src = live_grid(kvmd, take)
-        jpg = shrink_jpeg(shot.pop("jpg"), w)
-        result = {"bytes": len(jpg), "file": "%s.screen.jpg.b64" % name, "real": real_size(kvmd), "frame": frame_id(g, now, src)}
+        jpg = shot.pop("jpg")
+        fid = frame_id(g, now, src)
+        if op != "screenshot" and (src != "live" or not fid or not is_jpeg(jpg) or not jpeg_size(jpg) or not jpg.endswith(b"\xff\xd9") or b"\xff\xda" not in jpg):
+            return {"ok": False, "code": "action-unavailable", "result": "no identifiable live picture; check the KVM video and device key, then try again"}
+        result = {"bytes": len(jpg), "file": "%s.screen.jpg.b64" % name, "real": real_size(kvmd), "frame": fid}
         if observed is not None:
             screen = observed.get("reads_as")
             if screen not in ("desktop", "black"):

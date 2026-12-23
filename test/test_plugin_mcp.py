@@ -14,7 +14,9 @@ from plugin_base import jsonl, slurp, FLEET, IN, OUT, PLUGIN, ROOT, PluginCase, 
 SERVER = os.path.join(PLUGIN, "mcp", "server.py")
 TOOLS = {"sitter_status", "sitter_look", "sitter_screenshot", "sitter_unlock", "sitter_want_desktop", "sitter_power_cycle", "sitter_power_on",
          "sitter_click", "sitter_type", "sitter_type_secret", "sitter_setup_mode", "sitter_notify", "sitter_key", "sitter_scroll", "peer_send", "peer_bring_back_ouroboros", "peer_inbox", "kvm_health"}
-JPEG = b"\xff\xd8\xff\xe0fake-jpeg-frame\xff\xd9"
+JPEG = (bytes.fromhex("ffd8ffdb004300") + b"\x01" * 64 + bytes.fromhex("ffc0000b080010001001011100")
+        + bytes.fromhex("ffc400140001") + bytes(16) + bytes.fromhex("ffc400141001") + bytes(16)
+        + bytes.fromhex("ffda0008010100003f0000ffd9"))
 
 
 class McpTest(PluginCase):
@@ -195,7 +197,8 @@ class McpTest(PluginCase):
                            ("sitter_click", {"x": 1, "y": 2, "double": "false"}),
                            ("sitter_click", {"x": 1, "y": 2, "button": "centre"}),
                            ("sitter_click", {"x": 1}),
-                           ("sitter_type_secret", {"name": "a", "prompt": "b", "seen": "c", "region": {"left": 1}})]:
+                           ("sitter_type_secret", {"name": "a", "prompt": "b", "seen": "c", "region": {"left": 1}}),
+                           ("sitter_type_secret", {"name": "a", "prompt": "b", "seen": "c", "region": {"left": 1, "top": 2, "right": 3, "bottom": 4, "width": 5, "height": 6, "extra": 7}})]:
             with self.subTest(tool=tool, args=args):
                 got, rep = self.call(tool, args)
                 self.assertTrue(rep["isError"])
@@ -205,7 +208,45 @@ class McpTest(PluginCase):
         result = self.rpc(req)[1]["result"]
         self.assertTrue(result["isError"])
         self.assertEqual(json.loads(result["content"][0]["text"])["code"], "input-invalid")
+        req["params"]["arguments"] = None
+        result = self.rpc(req)[1]["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(json.loads(result["content"][0]["text"])["code"], "input-invalid")
         self.assertEqual(self.sitter_calls(), [])
+
+    def test_bad_capture_or_malformed_reply_is_not_success(self):
+        for key, value in (("FAKE_SITTER_MALFORMED", "1"), ("FAKE_SITTER_FRAME", ""),
+                           ("FAKE_SITTER_FRAME", "f2.1.cells.offline.tag"), ("FAKE_SITTER_BAD_IMAGE", "1"),
+                           ("FAKE_SITTER_BAD_IMAGE", "truncated")):
+            with self.subTest(key=key, value=value):
+                os.environ[key] = value
+                try:
+                    for tool in ("sitter_look", "sitter_screenshot"):
+                        got, rep = self.call(tool)
+                        self.assertTrue(rep["isError"], got)
+                        self.assertFalse(got["ok"])
+                        self.assertEqual(len(rep["content"]), 1)
+                finally:
+                    del os.environ[key]
+
+    def test_status_surfaces_pairing_refusal_and_last_pass_age(self):
+        os.environ["FAKE_SITTER_REFUSE"] = "status"
+        try:
+            got, rep = self.call("sitter_status")
+            self.assertTrue(rep["isError"])
+            self.assertEqual(got["code"], "action-unavailable")
+        finally:
+            del os.environ["FAKE_SITTER_REFUSE"]
+        os.environ["FAKE_SITTER_STATUS"] = json.dumps({"state": "degraded", "obs": {"screen": "desktop", "clock_ticking": True, "answers": False},
+                                                        "at": int((time.time() - 300) * 1000), "interval_sec": 60})
+        try:
+            got, _ = self.call("sitter_status")
+            status = got["sitter"]["result"]
+            self.assertTrue(status["last_pass"]["stale"])
+            self.assertGreaterEqual(status["last_pass"]["age_sec"], 300)
+            self.assertIn("clock was ticking", status["state_note"])
+        finally:
+            del os.environ["FAKE_SITTER_STATUS"]
 
     def test_screenshot_width_boundaries(self):
         for width in (320, 1920):
@@ -247,6 +288,10 @@ class McpTest(PluginCase):
         self.assertEqual(installed["HOUSESITTER_MAC"], "${HOUSESITTER_MAC:-}")
         self.assertEqual(installed["HOUSESITTER_FLEET_GIST"], "${HOUSESITTER_FLEET_GIST:-}")
         fixture_mac = os.environ["HOUSESITTER_MAC"]
+        warm, _ = self.call("sitter_status")
+        self.assertEqual(warm["mini"]["file"], fixture_mac + ".json")
+        self.assertIn("summary", warm["mini"])
+        self.gh.requests.clear()
         for via_install in (False, True):
             for gist, mac in ((None, None), ("", ""), (None, fixture_mac), (FLEET, "")):
                 env = dict(os.environ)
@@ -262,6 +307,7 @@ class McpTest(PluginCase):
                 rep = self.rpc(req, env=env)[1]["result"]
                 got = json.loads(rep["content"][0]["text"])
                 self.assertIn("not configured", got["mini"]["error"])
+                self.assertNotIn("summary", got["mini"])
                 self.assertEqual(self.gh.requests, [])
         for via_install in (False, True):
             env = dict(os.environ)

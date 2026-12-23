@@ -80,8 +80,51 @@ test('command help describes the flags the command uses', () => {
   assert.match(doctor.stdout, /--local\s+not for typing: this Mac only/);
   for (const flag of ['--as', '--agent', '--kind', '--install', '--uninstall', '--quiet']) assert.ok(checkin.stdout.includes(flag), flag);
   assert.doesNotMatch(checkin.stdout, /a value the Mac commands read/);
-  assert.match(screenshot.stdout, /Definition\n\s+housesitter screenshot \[?<mac>/);
+  assert.match(screenshot.stdout, /Definition\n\s+housesitter screenshot <mac>/);
   assert.ok(screenshot.stdout.indexOf('<mac>') < screenshot.stdout.indexOf('--out'));
+  const missing = run(['screenshot', '--json']);
+  assert.equal(missing.status, 2);
+});
+
+test('unsupported previews and conflicting check-in options refuse before effects', () => {
+  for (const args of [
+    ['steer', '--dry-run', '--uninstall'], ['steer', '--dry-run', '--repair'],
+    ['fleet', 'check-in', '--uninstall', '--kind', 'invalid'],
+    ['fleet', 'check-in', '--install', '--uninstall'],
+    ['laptop-arrival', '--status', '--uninstall'], ['laptop-arrival', '--status', '--install'],
+    ['fleet', 'run', '--status', '--serve'],
+    ['laptop-arrival', '--dry-run', '--uninstall'],
+    ['restart-copilot', '--dry-run', '--uninstall-recovery'],
+    ['restart-copilot', '--dry-run', '--uninstall-plugin-updates'],
+    ['restart-copilot', '--dry-run', '--cancel'],
+  ]) {
+    const r = run(args);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stderr, /--dry-run cannot preview|--kind is personal or work|choose --install or --uninstall|--status cannot be combined/);
+  }
+});
+
+test('false exemptions and blank reasons never authorize an acting command', () => {
+  for (const args of [
+    ['unlock', 'mock', '--dry-run=false'], ['apple-account', 'mock', '--status=false'],
+    ['unlock', 'mock', '--why', '   '], ['apple-account', 'mock', '--watch=false'],
+    ['do', 'mock', 'left_click', '--why', '   '],
+    ['apple-account', 'mock', '--watch', '--expect-reboot'],
+    ['restart-copilot', '--heartbeat', '--uninstall-recovery'],
+    ['restart-copilot', '--heartbeat', '--why', '   '],
+    ['build-sweep', '--if-due', '--uninstall'], ['laptop-arrival', '--quiet', '--uninstall'],
+  ]) {
+    const r = run([...args, '--json']);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr} ${r.stdout}`);
+    assert.equal(JSON.parse(r.stdout).code, 'needs-why');
+  }
+});
+
+test('command-first heartbeat keeps adopt URL arity without breaking boolean scheduled flags', async () => {
+  const { parseCall } = await import('../src/cli-table.mjs');
+  const url = 'https://fixture.invalid/heartbeat';
+  assert.equal(parseCall(['--heartbeat', url, '--address', '127.0.0.1', 'adopt', 'mock']).input.heartbeat, url);
+  assert.equal(parseCall(['--heartbeat', 'restart-copilot']).input.heartbeat, true);
 });
 
 test('check-in dry-run refuses before doing anything and does not suggest a real install', () => {

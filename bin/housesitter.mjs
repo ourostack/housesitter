@@ -10,7 +10,7 @@ import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
 import { glimpse as paintGlimpse, painter, beside } from '../src/paint.mjs';
-import { Refusal, open } from '../src/hands.mjs';
+import { Refusal, open, passivePicture } from '../src/hands.mjs';
 import { frameSource } from '../src/frames.mjs';
 import { connect, summarise } from '../src/kvmd.mjs';
 import * as Peer from '../src/peer.mjs';
@@ -47,7 +47,7 @@ import * as Controller from '../src/controller.mjs';
 import * as KvmVault from '../src/kvm-vault.mjs';
 import * as Access from '../src/kvm-access.mjs';
 import * as ScreenClear from '../src/screen-clear.mjs';
-import { isCommand, parseCall, previewOf, refusalOf, runHelp } from '../src/cli-table.mjs';
+import { isCommand, parseCall, previewOf, refusalOf, runHelp, needsWhy } from '../src/cli-table.mjs';
 import { quietPipes } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
 
 quietPipes(process);
@@ -224,12 +224,13 @@ async function holdCmd() {
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
 async function fleetCheckIn(opt, json) {
   if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
+  if (opt.kind && !['personal', 'work'].includes(opt.kind)) throw new Refusal('input-invalid', `--kind is personal or work; got ${opt.kind}`);
+  if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'fleet check-in: choose --install or --uninstall, not both.');
   const label = 'bot.ouro.housesitter.check-in';
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
   }
-  if (opt.kind && !['personal', 'work'].includes(opt.kind)) throw new Refusal('input-invalid', `--kind is personal or work; got ${opt.kind}`);
   const cfg = loadConfig();
   const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
@@ -269,6 +270,7 @@ async function buildSweepCmd() {
 }
 
 async function steerCmd() {
+  if (opt['dry-run'] && (opt.uninstall || opt.repair)) throw new Refusal('input-invalid', 'steer: --dry-run cannot preview --uninstall or --repair; nothing was changed.');
   const deps = Steer.realSteerDeps();
   const bin = Deploy.liveBin(fileURLToPath(import.meta.url));
   if (!!opt.install || !!opt.uninstall) {
@@ -394,14 +396,14 @@ async function restartCopilot() {
     od.status = (o) => { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(path.join(stateDir, 'status.json'), JSON.stringify(o)); };
     const w = (opt.window || '').match(/^(\d+)-(\d+)$/);
     const r = await OsUp.pass({ ...opts, force: !!opt.now, os: w ? { windowStart: Number(w[1]), windowEnd: Number(w[2]) } : {} }, od, (l) => { if (!json) console.log(l); });
-    await agentsPass();
+    if (!opts.dry_run) await agentsPass();
     if (json) emit({ decision: r.decision, update: r.update || null, ok: r.report ? r.report.ok : null }); else if (!opt.quiet) say(OsUp.renderPass(r));
     return r.report && !r.report.ok ? 1 : 0;
   }
   if (opt.heartbeat) {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
-    await agentsPass();
+    if (!opts.dry_run) await agentsPass();
     if (json) emit({ action: r.action, socket: r.socket, window: r.window, failures: r.failures, evidence: r.evidence || null }); else if (!opt.quiet) say(Beat.renderPass(r));
     return r.ok === false ? 1 : 0;
   }
@@ -543,12 +545,23 @@ async function main() {
   opt = call.input;
   json = call.json;
   const words = call.command.name.split(' ');
+  if (call.command.name === 'laptop-arrival' && opt.status && (opt.install || opt.uninstall)) {
+    throw new Refusal('input-invalid', 'laptop-arrival: --status cannot be combined with --install or --uninstall; nothing was changed.');
+  }
+  if (call.command.name === 'fleet run' && opt.status && opt.serve) {
+    throw new Refusal('input-invalid', 'fleet run: --status cannot be combined with --serve; nothing was sent or run.');
+  }
+  if (opt['dry-run'] && ((call.command.name === 'laptop-arrival' && opt.uninstall)
+    || (call.command.name === 'restart-copilot' && (opt.cancel || opt['uninstall-recovery'] || opt['uninstall-plugin-updates'])))) {
+    throw new Refusal('input-invalid', `${call.command.name}: --dry-run cannot preview this removal or cancellation; nothing was changed.`);
+  }
+  if (needsWhy(call)) throw new Refusal('needs-why', `${call.command.name}: this action needs --why explaining who asked and what they said.`);
   if (opt.mac && words[0] !== 'laptop-arrival') opt.mac = macName(opt.mac);
   [cmd, name, ...rest] = [...words, ...(call.command.args ?? []).flatMap((a) => (opt[a.name] == null ? [] : [opt[a.name]]))];
   if (cmd === 'do' && !opt['dry-run']) {
     const R = await reinsLayer();
     if (R.actionEffect(rest[0]) !== 'private' && (typeof opt.why !== 'string' || !opt.why.trim())) {
-      throw new Refusal('input-invalid', 'do: this action needs --why explaining who asked and what they said.');
+      throw new Refusal('needs-why', 'do: this action needs --why explaining who asked and what they said.');
     }
   }
   if (cmd === 'version') { if (json) emit({ version: VERSION }); else console.log(VERSION); return 0; }
@@ -737,9 +750,16 @@ async function main() {
   }
 
   if (cmd === 'look') {
-    const r = await sitterSsh(mac)(onSitter(mac, 'look'));
-    if (r.status !== 0) throw new Refusal('action-failed', sshWhy(r, 'look'));
-    return showLook(JSON.parse(String(r.stdout).trim().split('\n').at(-1)));
+    const r = await sitterClient(mac).op('observe_screen', { expected_mac: name });
+    if (!r?.ok) {
+      const old = r?.code === 'action-unavailable' && /unknown op/.test(String(r.result));
+      throw new Refusal(old ? 'action-unavailable' : (r?.code || 'action-failed'), old
+        ? 'this sitter cannot guarantee a passive look; update it with housesitter adopt <mac>'
+        : `look: ${typeof r?.result === 'string' ? r.result : 'the sitter returned no valid observation'}`);
+    }
+    passivePicture(r, mac.name);
+    if (!r.result?.observation) throw new Refusal('action-failed', 'look: the sitter returned no fresh observation; check video and try again');
+    return showLook({ ...r.result.observation, frame: r.result.frame });
   }
 
   if (cmd === 'proof') return proof(mac);
@@ -1171,5 +1191,5 @@ main().then((code) => exit(launchdJob ? 0 : code ?? 0)).catch((e) => {
   const code = typeof e.code === 'string' && /^[a-z]+(-[a-z]+)*$/.test(e.code) ? e.code : 'action-failed';
   if (json && !emitted) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}) });
   else console.error(`housesitter: ${e.message}${e.available ? `\n  available: ${e.available.join(', ')}` : ''}`);
-  exit(code === 'action-unavailable' || code === 'input-invalid' ? 2 : 1);
+  exit(code === 'action-unavailable' || code === 'input-invalid' || code === 'needs-why' ? 2 : 1);
 });

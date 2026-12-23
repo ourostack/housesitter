@@ -12,6 +12,7 @@ import { night } from '../src/demo.mjs';
 import { parseRef, secretStore, macConfig } from '../src/config.mjs';
 import { sitterClient, describeStatus } from '../src/sitter.mjs';
 import { startMock } from '../scripts/xray-mock.mjs';
+import { fakeJpeg } from '../src/fake.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
 const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
@@ -127,6 +128,46 @@ test('do screenshot is read-only; acting and unknown actions still require why',
     assert.equal(JSON.parse(forged.stdout).code, 'input-invalid');
   } finally {
     await new Promise((resolve, reject) => server.close((e) => e ? reject(e) : resolve()));
+  }
+});
+
+test('real CLI look and screenshot use only passive outbox capture, including old sitter refusal', () => {
+  const home = fs.mkdtempSync(path.join(scratch, 'passive-cli-'));
+  const config = path.join(home, 'config.json');
+  const log = path.join(home, 'calls.jsonl');
+  fs.writeFileSync(config, JSON.stringify({ macs: { mock: { outbox: { gist: 'fixture', inbox: 'fixture-in', token: 'env:FAKE_OUTBOX_TOKEN' } } } }));
+  const jpeg = fakeJpeg(960, 540).toString('base64');
+  const loader = `
+    import fs from 'node:fs';
+    let command;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (!String(url).startsWith('https://api.github.com/gists/fixture')) throw new Error('unexpected network request');
+      if (opts.method === 'PATCH') {
+        command = JSON.parse(JSON.parse(opts.body).files['mock.cmd.json'].content);
+        fs.appendFileSync(process.env.FAKE_CALL_LOG, JSON.stringify(command) + '\\n');
+        return new Response('{}', { status: 200 });
+      }
+      const reply = process.env.FAKE_LEGACY
+        ? { re: command.id, ok: false, code: 'action-unavailable', result: "unknown op 'observe_screen'" }
+        : { re: command.id, ok: true, result: { frame: 'f2.123.cells.live.tag', real: { width: 1920, height: 1080 }, observation: { reads_as: 'desktop', from: 'kvm' } } };
+      return new Response(JSON.stringify({ files: {
+        'mock.reply.json': { content: JSON.stringify(reply) },
+        'mock.screen.jpg.b64': { content: ${JSON.stringify(jpeg)} }
+      } }), { status: 200, headers: { etag: '"fixture"' } });
+    };
+  `;
+  const opts = `--import=data:text/javascript,${encodeURIComponent(loader)}`;
+  const env = { HOME: home, NODE_OPTIONS: opts, FAKE_OUTBOX_TOKEN: 'synthetic', FAKE_CALL_LOG: log };
+  for (const [args, old] of [[['look', 'mock', '--json'], false], [['screenshot', 'mock', '--out', path.join(home, 'shot.jpg'), '--json'], false], [['look', 'mock', '--json'], true], [['screenshot', 'mock', '--out', path.join(home, 'old.jpg'), '--json'], true]]) {
+    const r = cli(args, { ...env, HOUSESITTER_CONFIG: config, ...(old ? { FAKE_LEGACY: '1' } : {}) });
+    assert.equal(r.status, old ? 2 : 0, r.stderr || r.stdout);
+    if (old) assert.match(JSON.parse(r.stdout).message, /update/);
+  }
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.equal(call.op, 'observe_screen');
+    assert.equal(call.args.expected_mac, 'mock');
   }
 });
 

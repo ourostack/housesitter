@@ -108,6 +108,12 @@ const SCHEDULED = {
   'peer watch': ['every', 'once'],
   'fleet run': ['serve'],
 };
+const NOT_SCHEDULED = {
+  'apple-account': ['expect-reboot', 'install-agent', 'uninstall-agent'],
+  'restart-copilot': ['cancel', 'install-recovery', 'uninstall-recovery', 'install-plugin-updates', 'uninstall-plugin-updates', 'install-keeper'],
+  'laptop-arrival': ['install', 'uninstall'],
+  'build-sweep': ['install', 'uninstall', 'now'],
+};
 const WHY = { type: 'string', required: true, placeholder: '"who asked you, and what they said"', description: 'Who asked you, and what they said, like "Riley asked me to post the banner"; it is logged with the action.' };
 
 const COMMANDS = [
@@ -122,7 +128,7 @@ const COMMANDS = [
   cmd({ name: 'doctor', summary: 'everything in one screen: what the KVM sees, the Mac, the budgets; puts back KVM keys this Mac lacks, from the agent vault', effect: 'private', args: [{ ...mac('the Mac; without one, this computer\'s setup'), required: false }], examples: ['housesitter doctor <mac> --private'], flags: { local: { type: 'boolean', description: 'not for typing: this Mac only, as another controller asks it over SSH' } } }),
   cmd({ name: 'status', summary: 'whether the Mac\'s KVM and sitter are reachable, what they see, and whose keys get into the KVM', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter status <mac>'] }),
   cmd({ name: 'look', summary: 'one read-only look at the screen', effect: 'private', readOnly: true, args: [{ ...mac(), required: false }], examples: ['housesitter look <mac>'] }),
-  cmd({ name: 'screenshot', summary: 'the KVM\'s picture of the screen, saved as a JPEG', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter screenshot <mac> --out shot.jpg'] }),
+  cmd({ name: 'screenshot', summary: 'the KVM\'s picture of the screen, saved as a JPEG', effect: 'private', readOnly: true, args: [{ ...mac(), required: true }], examples: ['housesitter screenshot <mac> --out shot.jpg'] }),
   cmd({ name: 'screen-clear', summary: 'before reading the screen (an Apple code, say): any sheet, dialog or notification on it, and who acted on it in the last 5 minutes', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter screen-clear <mac>', 'housesitter screen-clear <mac> --json'] }),
   cmd({ name: 'revive', summary: 'restart the KVM\'s own video when it shows a signal but every grab is blind', effect: 'others', args: [mac()], examples: ['housesitter revive <mac>'] }),
   cmd({ name: 'click', summary: 'click at a point in the last screenshot\'s pixels', effect: 'others', args: [mac(), word('x', 'the point\'s x, in the screenshot\'s pixels'), word('y', 'the point\'s y, in the screenshot\'s pixels')], examples: ['housesitter click <mac> <x> <y>'] }),
@@ -212,8 +218,9 @@ function commandFirst(argv) {
     const token = argv[end];
     if (!token.startsWith('--')) break;
     const name = token.slice(2).split('=')[0];
-    const spec = FLAGS[name] || (name === 'json' ? { type: 'boolean' } : null);
+    let spec = FLAGS[name] || (name === 'json' ? { type: 'boolean' } : null);
     if (!spec) break;
+    if (name === 'heartbeat' && /^https?:\/\//.test(argv[end + 1] || '') && argv.slice(end + 2).includes('adopt') && !token.includes('=')) spec = { type: 'string' };
     end += spec.type !== 'boolean' && !token.includes('=') ? 2 : 1;
   }
   if (!end || end >= argv.length) return argv;
@@ -263,6 +270,15 @@ export async function refusalOf(argv, io) {
 
 /** The kit's parse of a call that `refusalOf` has passed: its command, its input and whether it asked for `--json`. */
 export const parseCall = (argv) => parse(cli, commandFirst(argv));
+
+export function needsWhy(call) {
+  const { command, input } = call;
+  if (command.effect !== 'others' || command.name === 'do') return false;
+  if (typeof input.why === 'string' && input.why.trim()) return false;
+  if (input['dry-run'] === true || input.status === true) return false;
+  if (input.why != null || (NOT_SCHEDULED[command.name] || []).some((name) => input[name] === true)) return true;
+  return !(SCHEDULED[command.name] || []).some((name) => typeof input[name] === 'string' ? input[name].trim() : Boolean(input[name]));
+}
 
 /**
  * What a `--dry-run` of an acting command would do, without doing it: null when the command is not previewed here

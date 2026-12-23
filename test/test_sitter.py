@@ -25,6 +25,9 @@ from fake_tables import FakeTables  # noqa: E402
 W.SLEEP = lambda sec: None  # the guard waits minutes between looks on a real KVM; tests never wait
 
 SCRATCH = os.path.join(ROOT, ".scratch")
+FAKE_JPEG = (bytes.fromhex("ffd8ffdb004300") + b"\x01" * 64 + bytes.fromhex("ffc0000b080010001001011100")
+             + bytes.fromhex("ffc400140001") + bytes(16) + bytes.fromhex("ffc400141001") + bytes(16)
+             + bytes.fromhex("ffda0008010100003f0000ffd9"))
 
 
 def scratch():
@@ -144,8 +147,9 @@ class PassiveObservation(unittest.TestCase):
                 patch.object(W, "make_power", return_value=power), \
                 patch.object(W, "hdmi_mode", return_value=(1920, 1080)), \
                 patch.object(W, "_dump_frame", return_value=b""), \
-                patch.object(W, "frame_jpeg", return_value=b"\xff\xd8frame\xff\xd9") as jpeg, \
-                patch.object(W, "grid_of", return_value=None), \
+                patch.object(W, "frame_jpeg", return_value=FAKE_JPEG) as jpeg, \
+                patch.object(W, "frame_grid", return_value=bytes(144)), \
+                patch.object(W, "frame_id", return_value="f2.1.cells.live.tag"), \
                 patch.object(W, "once", side_effect=AssertionError("maintenance pass")), \
                 patch.object(W, "nudge_pointer", side_effect=AssertionError("pointer moved")), \
                 patch.object(W, "save_state", side_effect=AssertionError("state written")), \
@@ -182,13 +186,30 @@ class PassiveObservation(unittest.TestCase):
                 patch.object(W, "heartbeat", side_effect=AssertionError("heartbeat sent")):
             for op in ("look", "observe_screen", "screenshot"):
                 result = W.handle({"op": op, "args": {}}, {"name": "fixture"}, kvmd, power, lambda m: None, 10**12, {})
-                self.assertTrue(result["ok"], result)
-                if op != "screenshot":
-                    self.assertEqual(result["result"]["obs"]["screen"], "unknown")
-                    self.assertEqual(result["result"]["observation"]["why"], "no frame decoded")
-                    self.assertIn("separate captures", result["result"]["observation_note"])
+                if op == "screenshot":
+                    self.assertTrue(result["ok"], result)
+                else:
+                    self.assertFalse(result["ok"], result)
+                    self.assertEqual(result["code"], "action-unavailable")
         self.assertEqual(kvmd.posts, [])
         self.assertEqual(power.calls, [])
+
+    def test_offline_or_unidentified_picture_cannot_be_a_fresh_capture(self):
+        jpg = FAKE_JPEG
+        for online, frame, image in ((False, "f2.1.cells.offline.tag", jpg), (True, None, jpg), (True, "f2.1.cells.live.tag", b""),
+                                     (True, "f2.1.cells.live.tag", bytes.fromhex("ffd8ffc0000b080010001001011100ffd9"))):
+            kvmd, power = FakeKvmd(online=online), FakePlug()
+            with self.subTest(online=online, frame=frame, image=image), \
+                    patch.object(W, "look", return_value={"reads_as": "unknown"}), \
+                    patch.object(W, "snapshot_jpeg", return_value=image), \
+                    patch.object(W, "frame_grid", return_value=bytes(144)), \
+                    patch.object(W, "frame_id", return_value=frame), \
+                    patch.object(W, "save_state", side_effect=AssertionError("state written")), \
+                    patch.object(W, "notify", side_effect=AssertionError("notification sent")):
+                result = W.handle({"op": "observe_screen", "args": {}}, {"name": "fixture"}, kvmd, power, lambda m: None, 10**12, {})
+                self.assertFalse(result["ok"], result)
+                self.assertEqual(kvmd.posts, [])
+                self.assertEqual(power.calls, [])
 
     def test_pairing_mismatch_refuses_before_reading_the_device(self):
         kvmd, power = FakeKvmd(), FakePlug()
