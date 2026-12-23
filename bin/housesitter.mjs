@@ -717,10 +717,27 @@ async function main() {
   }
 
   if (cmd === 'deploy') {
-    need(name, 'housesitter deploy <housesitter|shepherd> [--ref <tag|branch|sha>] [--clone <dir>] [--allow-downgrade] [--dry-run] [--json] --why "<who asked, and what they said>"');
+    need(name, 'housesitter deploy <housesitter|shepherd> [--ref <tag|branch|sha>] [--clone <dir>] [--allow-downgrade] [--install | --uninstall] [--dry-run] [--json] --why "<who asked, and what they said>"');
+    if (opt.install || opt.uninstall) {
+      if (!Object.hasOwn(Deploy.TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name}`);
+      if (opt.ref || opt['allow-downgrade']) throw new Refusal('input-invalid', 'deploy --install follows the newest release: it takes no --ref or --allow-downgrade');
+      const label = Deploy.updaterLabel(name), dry = !!opt['dry-run'];
+      const bin = path.join(Deploy.currentLink('housesitter'), Deploy.TARGETS.housesitter.bin);
+      // From a clone, the first update would rewrite and stop the very job that runs it.
+      if (opt.install && !fs.existsSync(bin)) throw new Refusal('input-invalid', 'deploy --install runs the live housesitter release, and there is none yet: housesitter deploy housesitter');
+      const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'deploy', name, ...(opt.clone ? ['--clone', path.resolve(opt.clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(Watch.stableNode(process.execPath))}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir() }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log`, dry });
+      if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
+      if (json) emit(r); else say(r.skipped || (r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: ${name} follows its newest release, looked for every hour`));
+      if (!json && opt.install) {
+        const told = await Promise.all([Rec.AGENTS.heartbeat, Rec.AGENTS.os, Rec.AGENTS.calendar].map((a) => Rec.agentLoaded(a.label)));
+        if (!told.some(Boolean)) say('  Nothing on this Mac tells its agent when an update fails. To add that: housesitter restart-copilot --install-recovery --calendar-jobs');
+      }
+      return 0;
+    }
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
+    if (opt.quiet && r.failed === 'downgrade') return 0; // someone put a newer build here than the newest release
     if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', r.failing ? `deploy ${name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}` : r.unloaded ? `deploy ${name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}` : `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`); }
-    if (json) emit(r); else say(Deploy.renderDeploy(r));
+    if (json) emit(r); else if (!opt.quiet || !r.already_live) say(Deploy.renderDeploy(r));
     return 0;
   }
   if (cmd === 'apple-account') return appleAccount();
