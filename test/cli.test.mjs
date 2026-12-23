@@ -66,6 +66,9 @@ test('calendar check dry run does not fall through to an app restart or create s
   const r = cli(['restart-copilot', '--calendar-jobs', '--dry-run', '--json'], { HOME: home });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).decisions[0].reason, 'no LaunchAgent plists');
+  // It looks for prompts only where no heartbeat job is loaded to do it.
+  const heartbeat = spawnSync('/bin/launchctl', ['list', 'bot.ouro.housesitter.heartbeat']).status === 0;
+  assert.equal(JSON.parse(r.stdout).prompts === null, heartbeat);
   assert.equal(fs.existsSync(path.join(home, 'Library', 'Caches')), false);
 });
 

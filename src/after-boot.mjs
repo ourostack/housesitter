@@ -15,7 +15,7 @@ import { hhmm, iso, readJson, recordIncident, run } from './recovery.mjs';
 export const SETTLE_MS = 3 * 60000;
 const SAME_LOGIN_MS = 2 * 60000;
 const NOT_LOADED = 113; // launchctl's "Could not find service"; any other failure is no answer, not a job that is gone
-const TRIES = 3; // passes to wait for launchctl to answer about every job
+const TRIES = 3; // passes to wait for launchctl to answer about every job, and for launchd to finish starting it
 export const fileOf = (state) => path.join(state, 'after-boot.json');
 
 // What launchd starts by itself at login. `AfterInitialDemand` waits for a first use, and the other KeepAlive conditions

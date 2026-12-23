@@ -25,7 +25,7 @@ const values = { full_name: 'Ada Lovelace', short_name: 'ada', region: 'United S
 function pretend(screens, { sticky = false } = {}) {
   const w = { i: 0, t: 0, begun: 0, fields: [], clicks: screens.map(() => []), keys: [], typed: [], secrets: [] };
   const now = () => w.t;
-  const look = async () => { w.t += 1000; return { lines: [...screens[w.i].lines, ...w.fields], frame: `f${w.t}`, file: `/pictures/${screens[w.i].picture}.jpg`, width: 1280, height: 720 }; };
+  const look = async () => { w.t += 1000; return { lines: [...screens[w.i].lines, ...w.fields], frame: `f${w.t}`, file: `/pictures/${screens[w.i].picture}.jpg`, width: 1280, height: 720, blueAt: async () => (w.off ? 0 : 0.4) }; };
   const near = ([x, y], [a, b]) => Math.abs(x - a) <= 80 && Math.abs(y - b) <= 9;
   const hands = {
     async click(x, y) {
@@ -159,7 +159,7 @@ test('words are matched with a letter in four misread, never as part of a longer
 test('every line of the list has what the command and the skill need', () => {
   for (const s of SCREENS) {
     assert.ok(s.heading && s.do?.length, s.heading);
-    for (const d of s.do) assert.equal(['click', 'tick', 'untick', 'press', 'type', 'secret'].filter((k) => d[k]).length, 1, `${s.heading}: ${JSON.stringify(d)}`);
+    for (const d of s.do) assert.equal(['click', 'tick', 'untick', 'off', 'press', 'type', 'secret'].filter((k) => d[k]).length, 1, `${s.heading}: ${JSON.stringify(d)}`);
   }
 });
 
@@ -173,4 +173,14 @@ test('nothing starts on the wrong KVM, without SSH, or without a sealed password
   await assert.rejects(go({ ...st, setup: { mac: 'other' } }), /setup mode is on for other/);
   assert.equal(await go(st), st);
   assert.equal(hereRegion({ run: () => ({ stdout: 'en_CA\n' }) }), 'Canada');
+});
+
+test("Image Playground's use of your photos is turned off, and left alone when it is off", async () => {
+  const near = ([x, y]) => Math.abs(x - 727) <= 5 && Math.abs(y - 461) <= 4; // where it was clicked by hand
+  for (const off of [false, true]) {
+    const { w, args } = pretend([pic('20'), pic('28-desktop')]);
+    w.off = off;
+    assert.equal((await setUp(args)).ok, true);
+    assert.deepEqual([w.clicks[0].length, w.clicks[0].some(near)], off ? [1, false] : [2, true]);
+  }
 });

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
-import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps } from '../src/adopt.mjs';
+import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps, kvmAddress } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
@@ -365,12 +365,21 @@ async function restartCopilot() {
     }
     return rs.every((r) => r.ok) ? 0 : 1;
   }
+  const promptsPass = async (hold = false) => {
+    try {
+      const p = await Prompts.pass({ state: stateDir, hold, dryRun: opts.dry_run, deps: Prompts.realDeps({ state: stateDir }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } });
+      for (const why of p.problems) console.error(`housesitter: could not read the windows: ${why}`);
+      return p;
+    } catch (e) { console.error(`housesitter: could not check for prompts: ${e.message}`); return { action: 'error', why: e.message }; }
+  };
   if (opt['calendar-jobs']) {
     // First, so that what the login left unstarted is started before anything is judged late. Its failure must not cost the schedule check.
     let login;
     try { login = await AfterBoot.pass({ state: stateDir, dryRun: opts.dry_run, deps: AfterBoot.realDeps({ loginStartedAt: Beat.loginStartedAt }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } }); }
     catch (e) { login = { action: 'error', why: e.message }; console.error(`housesitter: could not check the login jobs: ${e.message}`); }
     if (!opts.dry_run) await agentsPass();
+    // The heartbeat keeps the Copilot app open, so a Mac that does not want that has none, and this job looks for prompts there.
+    const prompts = await Rec.agentLoaded(Rec.AGENTS.heartbeat.label) ? null : await promptsPass();
     const decisions = await CalendarJobs.checkCalendarJobs({ stateDir: path.join(stateDir, 'calendar-jobs'), dryRun: opts.dry_run });
     const tell = Rec.realTell({ state: stateDir });
     for (const d of decisions) {
@@ -380,7 +389,7 @@ async function restartCopilot() {
       Rec.recordIncident(stateDir, { at: d.at, kind: 'missed-job', evidence: text });
       await tell(text);
     }
-    if (json) emit({ login, decisions }); else if (!opt.quiet || opts.dry_run) for (const d of decisions) say(`${d.label || d.file || 'calendar jobs'}: ${d.reason}`);
+    if (json) emit({ login, prompts, decisions }); else if (!opt.quiet || opts.dry_run) for (const d of decisions) say(`${d.label || d.file || 'calendar jobs'}: ${d.reason}`);
     return login.action === 'error' || decisions.some((d) => ['error', 'invalid', 'scan-error', 'kick-failed'].includes(d.action)) ? 1 : 0;
   }
   if (opt['disk-prune']) {
@@ -415,8 +424,7 @@ async function restartCopilot() {
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
     // After the app's own check, and never able to fail it.
-    try { const p = await Prompts.pass({ state: stateDir, hold: r.action === 'watching', dryRun: opts.dry_run, deps: Prompts.realDeps({ state: stateDir }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } }); for (const why of p.problems || []) console.error(`housesitter: could not read the windows: ${why}`); }
-    catch (e) { console.error(`housesitter: could not check for prompts: ${e.message}`); }
+    await promptsPass(r.action === 'watching');
     if (json) emit({ action: r.action, socket: r.socket, window: r.window, failures: r.failures, evidence: r.evidence || null }); else if (!opt.quiet) say(Beat.renderPass(r));
     return r.ok === false ? 1 : 0;
   }
@@ -656,7 +664,7 @@ async function main() {
     const cfg = fake ? { macs: {} } : loadConfig();
     const mac = Object.hasOwn(cfg.macs, name) ? macConfig(name, cfg) : { name, kvm: { endpoints: [] } };
     const x = {
-      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : (mac.kvm?.endpoints?.find((e) => e.fallback) || mac.kvm?.endpoints?.[0])?.url?.replace(/^https:\/\//, '') || null),
+      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : kvmAddress(mac)),
       dryRun: !!opt['dry-run'], outbox: !!opt.outbox, notify: opt.notify, email: opt.email, watchedBy: opt['watched-by'], heartbeat: opt.heartbeat, location: opt.location, expectFingerprint: opt.fingerprint, macIfconfig: opt['this-mac'] ? hostIfconfig() : '', say,
       deps: fake ? fake.deps : { ...realDeps(name, { secrets: store, saveMac: (fn) => updateMac(name, fn) }), tell: Rec.realTell({ state: Copilot.stateDir() }) }, configFile: configPath(),
     };
@@ -700,7 +708,7 @@ async function main() {
     if (opt.kvm) {
       let receipt;
       try { receipt = await Secrets.sealOnKvm({ name, which, target, store, ssh: fake ? fake.ssh : sitterSsh(macConfig(name)), onSitter: (a) => onSitter(fake ? { name } : macConfig(name), a) }); } catch (e) { throw e.code ? new Refusal(e.code, e.message) : e; }
-      say(`sealed on ${name}'s KVM as ${receipt.stored} (bound to its ${receipt.bound_to === 'hardware' ? 'hardware ids' : receipt.bound_to})${receipt.unchanged ? '; unchanged' : ''}${target.kvmName === 'mac' && !receipt.unchanged ? '; a new Mac password starts unverified: housesitter unlock ' + name + ' --trial' : ''}`);
+      say(`sealed on ${name}'s KVM as ${receipt.stored} (bound to its ${receipt.bound_to === 'hardware' ? 'hardware ids' : receipt.bound_to})${receipt.unchanged ? '; unchanged' : ''}${target.kvmName === 'mac' && !receipt.unchanged ? '; a new Mac password starts unverified: housesitter unlock ' + name + ' --trial --why "<who asked>"' : ''}`);
       if (json) emit({ name, secret: which, ref: target.ref, kvm: receipt.stored, fake: Boolean(fake) });
     }
     return 0;
@@ -915,7 +923,7 @@ async function setUpCmd(mac) {
         const file = saveShot(mac.name, s.image);
         const lines = ScreenClear.visionText(file, { parts: SetUp.PARTS });
         if (!lines) throw new Refusal('action-failed', `macOS could not read the text in ${file}`);
-        return { lines, file, frame: s.frame, width: s.width, height: s.height };
+        return { lines, file, frame: s.frame, width: s.width, height: s.height, blueAt: (at) => ScreenClear.blueAt(file, at) };
       } catch (e) { if (i === 4) throw e; await new Promise((r) => setTimeout(r, 2000)); }
     }
   };

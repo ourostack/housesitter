@@ -54,7 +54,7 @@ housesitter click <mac> <x> <y> [--right|--double]    in the last screenshot's p
 housesitter type <mac> <text>            housesitter key <mac> <combo>     housesitter scroll <mac> <up|down> [n]
 housesitter computer <mac> '<json>'      an Anthropic computer-use action, as-is
 housesitter unlock|power-cycle|power-on <mac>     ask the sitter (it keeps its own limits and checks)
-housesitter unlock <mac> --trial|--hold  arm one supervised try of the stored password, or disarm it
+housesitter unlock <mac> --trial|--hold --why "<who asked>"  arm one supervised try of the stored password, or disarm it
 housesitter unlock <mac> --attended-test you are locking and unlocking on purpose: its own budget (30 an hour)
 housesitter want-desktop <mac> [--minutes 10]   an agent needs the UI: unlock now, and again if it locks meanwhile
                                          through the outbox, the request ends no later than five minutes after sending
@@ -115,7 +115,8 @@ housesitter restart-copilot --install-recovery [--mac <mac>] [--dry-run]   write
                                          caffeinate that keeps the Mac awake; --mac also installs that Mac's apple-account agent; --uninstall-recovery removes them;
                                          name jobs to install or remove only those: --install-recovery --calendar-jobs
 housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start what login should have started and did not, and tell this Mac's agent
-                                         what still is not right; then check for missed calendar runs and overdue interval jobs;
+                                         what still is not right; on a Mac without the heartbeat, look for piled-up sign-ins and prompts;
+                                         then check for missed calendar runs and overdue interval jobs;
                                          installed by --install-recovery at login and every 5 min. Output mtime is a proxy, not proof of a run.
 housesitter restart-copilot --cancel   call off the restart that is running (before the quit it touches nothing and tells the sessions it asked to carry on)
 housesitter restart-copilot --install-keeper [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.copilot-resume)

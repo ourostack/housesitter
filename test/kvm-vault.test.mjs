@@ -69,6 +69,10 @@ test('the shared login comes before the agent\'s own vault, which is used when t
   assert.equal((await bare(first, { ...vault, shared: () => JSON.stringify(shared) }).run()).from, 'the logins shared with slugger');
   assert.equal(fs.readFileSync(sshKeyPath('mini', first), 'utf8'), 'SHARED PRIVATE\n');
   assert.equal((await bare(mac({ keys: false }), { ...vault, shared: () => { throw new Error('not set up'); } }).run()).from, "slugger's vault");
+  // `ouro vault share` puts the agent's name in front of its copy, which can be older than the vault: it is read last.
+  const copy = { shared: (a, i) => (i === `${a}/${itemName('mini')}` ? own.replace('ROOT PRIVATE', 'OLDER PRIVATE') : null) };
+  assert.equal((await bare(mac({ keys: false }), { ...vault, ...copy }).run()).from, "slugger's vault");
+  assert.equal((await bare(mac({ keys: false }), { ...fakeVault({ slugger: {} }), ...copy }).run()).from, 'the logins shared with slugger');
 });
 
 test('a Keychain that refuses the password still leaves the keys restored, and says so without the password', async () => {
@@ -197,6 +201,8 @@ test('the vault reader: only agents with a vault count, values travel on stdin, 
   fs.writeFileSync(shared, `exports.findSharedLogin = async (a, q) => q === 'ops/x' ? { login: ${JSON.stringify({ name: 'ops/x', ...login })} } : { candidates: [] };`);
   assert.deepEqual(JSON.parse(await v.shared('slugger', 'ops/x')), JSON.parse(item));
   assert.equal(await v.shared('slugger', 'ops/other'), null);
+  fs.writeFileSync(shared, `exports.findSharedLogin = async () => ({ login: ${JSON.stringify({ name: 'slugger/ops/x', password: item })} });`);
+  assert.deepEqual(JSON.parse(await realVault({ home }).shared('slugger', 'slugger/ops/x')), JSON.parse(item), 'a copy made by ouro vault share is all in the password');
   fs.writeFileSync(shared, "exports.findSharedLogin = async () => { throw new Error('sync timed out'); };");
   v = realVault({ home });
   await assert.rejects(v.shared('slugger', 'ops/x'), /slugger's shared logins: sync timed out/);

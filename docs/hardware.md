@@ -39,9 +39,12 @@ macOS sees the KVM as one more display (the Comet shows up as "GLKVM", at 2560x1
 | On firmware V1.7.1 at 2560x1440, kvmd's OCR answers HTTP 500 (no tesseract on the device) | The sitter reads its own decoded frames instead: a menu bar means a desktop (and the clock at its right end must keep changing). It types only where it can match the password field itself on that frame. |
 | A Mac boot re-enumerates the KVM's USB keyboard; HDMI coming back alone does not | The boot watch uses that to know when to look closely. A boot alone never authorises typing. |
 | Its dropbear SSH server (2019.78 on firmware V1.7.1) refuses ed25519 keys | housesitter uses an ECDSA key. |
+| Firmware V1.5.1, as a new Comet PoE ships with it: no `ssh_key` call in the API (HTTP 404) | `adopt` adds its key over SSH with the admin password. |
+| V1.5.1: Tailscale is switched off, and `/etc/init.d/S99tailscale` does nothing | `adopt` sets `enable` in `/etc/kvmd/user/tailscale.json`, keeps the file's other settings and starts it. Whether it stays on after the KVM restarts hasn't been seen. |
+| V1.5.1: no `ffmpeg` or `ustreamer-dump`, so the sitter gets no picture | `adopt` copies them from another KVM this Mac administers, or says to update the firmware. |
 | kvmd can say "online" with a placeholder resolution and no frames | A picture counts only with frames coming in. |
 
-The first four rows are [kvm-pilot](https://github.com/DustinTrap/kvm-pilot)'s findings from real units; the rest are ours, from a Comet on firmware V1.7.1 (kvmd 4.82) next to a Mac mini on 2026-11-08.
+The first four rows are [kvm-pilot](https://github.com/DustinTrap/kvm-pilot)'s findings from real units; the rest are ours, from a Comet on firmware V1.7.1 (kvmd 4.82) next to a Mac mini on 2026-11-08. The V1.5.1 rows were found on a new Comet PoE on 2026-12-23 and fixed there by hand; `adopt` doing it is tested on a pretend KVM only.
 
 ### The boot watch: knowing the FileVault screen without OCR
 

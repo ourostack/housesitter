@@ -1643,6 +1643,42 @@ class NpuClockReading(unittest.TestCase):
         self.assertIn("its clock reads Mon Nov 9 8:05 AM", W.plain_signs({"clock": {"text": "Mon Nov 9 8:05 AM", "on": "npu"}}))
 
 
+class AwaitingItsMac(unittest.TestCase):
+    """A KVM adopted before its Mac arrived is quiet until USB shows that Mac, and never quiet again after that."""
+
+    def test_usb_ends_the_wait_for_good(self):
+        usb = {"online": False}
+
+        class Kvmd(FakeKvmd):
+            def json(self, path):
+                return {"keyboard": dict(usb)} if path == "/hid" else FakeKvmd.json(self, path)
+
+        mem, cfg = {}, {"awaiting_mac": True}
+        look = lambda c=cfg: W.observe(c, Kvmd(online=False), None, mem, 1000).get("awaited")
+        self.assertTrue(look())
+        self.assertIsNone(look({}))
+        usb["online"] = True
+        self.assertIsNone(look())
+        usb["online"] = False
+        self.assertIsNone(look())
+
+    def test_a_mac_on_the_screen_ends_the_wait_without_usb(self):
+        class Kvmd(FakeKvmd):
+            def json(self, path):
+                return {"keyboard": {"online": False}} if path == "/hid" else FakeKvmd.json(self, path)
+
+        for text, awaited in (("Finder File Edit View Go Window Help", None), ("", True)):
+            self.assertEqual(W.observe({"awaiting_mac": True}, Kvmd(text=text), None, {}, 1000).get("awaited"), awaited)
+
+    def test_waiting_is_no_failure_to_the_dead_mans_switch(self):
+        urls = []
+
+        def op(req, timeout):
+            urls.append(req.full_url)
+            raise OSError
+        W.heartbeat({"watched_by": {"url": "https://hc-ping.com/abc"}}, {"state": "awaited"}, opener=op)
+        self.assertEqual(urls, ["https://hc-ping.com/abc"])
+
 if __name__ == "__main__":
     unittest.main()
 

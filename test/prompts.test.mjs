@@ -133,7 +133,7 @@ test('windows that cannot be read are said so in the status, not shown as none',
   await m.pass(0); await m.pass(5);
   assert.match(renderPrompts(readPrompts(m.state, T0 + 5 * MIN)), /could not be read since .*no window server/);
   m.windows = []; await m.pass(10);
-  assert.match(renderPrompts(readPrompts(m.state, T0 + 10 * MIN)), /none on the screen/);
+  assert.match(renderPrompts(readPrompts(m.state, T0 + 10 * MIN)), /none on the screen.*\(checked at \d\d:\d\d\)$/);
 });
 
 test('while the app may be freezing, sign-ins are counted but nothing slow runs; the report follows', async () => {

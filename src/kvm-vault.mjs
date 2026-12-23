@@ -2,9 +2,10 @@
 //
 // The keys are the root key, the watch key, the pinned host key, the admin password and how to reach the KVM. `doctor` and
 // `revive` call restore() first: it puts back only what this Mac lacks, never over anything here. It looks for
-// ops/housesitter/<mac>-kvm in two places, in order: the logins a person shares with this Mac's agent (a Bitwarden
+// ops/housesitter/<mac>-kvm in three places, in order: the logins a person shares with this Mac's agent (a Bitwarden
 // organization, which the agent only reads: the admin password is the login's, the rest is JSON in its notes), then the
-// agent's own vault, where `housesitter controller backup <mac>` keeps them.
+// agent's own vault, where `housesitter controller backup <mac>` keeps them, then the copy `ouro vault share` made of that one,
+// <agent>/ops/housesitter/<mac>-kvm. The copy is last because it is as old as the last share.
 //
 // Housesitter has no vault client of its own: the installed Ouro CLI's reader opens both with the unlock that agent already
 // has on this Mac. It runs in a child process, and values cross only its stdin and stdout pipes: never argv, a log or a
@@ -99,6 +100,8 @@ export function toLogin(value) {
 }
 function fromLogin(raw) {
   const login = parse(raw);
+  // `ouro vault share` puts the whole item where the password goes.
+  if (parse(login?.password)?.secretFields) return login.password;
   const item = parse(login?.notes);
   return item?.secretFields && login.password ? JSON.stringify({ ...item, secretFields: { ...item.secretFields, admin_password: login.password } }) : null;
 }
@@ -146,14 +149,15 @@ export async function findKeys(name, vault) {
   if (!agents.length) return { why: 'no agent on this Mac has a vault it can open' };
   const why = [];
   let failed = false;
-  for (const [agent, how, from] of agents.flatMap((a) => [[a, 'shared', `the logins shared with ${a}`], [a, 'read', `${a}'s vault`]])) {
+  const item = itemName(name);
+  for (const [agent, how, at, from] of agents.flatMap((a) => [[a, 'shared', item, `the logins shared with ${a}`], [a, 'read', item, `${a}'s vault`], [a, 'shared', `${a}/${item}`, `the logins shared with ${a}`]])) {
     try {
-      const keys = parse(await vault[how](agent, itemName(name)));
+      const keys = parse(await vault[how](agent, at));
       if (usable(keys)) return { keys, from };
-      why.push(`no ${keys ? 'usable ' : ''}${itemName(name)} in ${from}`);
+      why.push(`no ${keys ? 'usable ' : ''}${at} in ${from}`);
     } catch (e) { failed = true; why.push(e.message); }
   }
-  return { why: why.join('; '), failed };
+  return { why: [...new Set(why)].join('; '), failed };
 }
 
 // Puts back what this Mac lacks to administer `name`'s KVM. Returns { restored: [...], from } or { restored: [], why };
