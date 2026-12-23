@@ -3199,6 +3199,8 @@ class TheAppRingsToo(unittest.TestCase):
             if req.full_url != self.APP and status != 200:
                 raise OSError("no route")
             sent.append((req.full_url, req.data, req.get_header("Topic")))
+            if req.full_url == self.APP:
+                self.assertEqual(req.get_header("User-agent"), "housesitter")
             return Answer()
 
         class Answer(io.BytesIO):
