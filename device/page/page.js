@@ -104,7 +104,9 @@ function draw() {
     if (news) p.append(el('br', ''), news);
     if (peeks[m.kvm] && !m.doing) {
       const pic = el('p', '');
-      pic.append(Object.assign(el('img', ''), { src: peeks[m.kvm].src, alt: `The screen of ${m.name}` }), el('br', ''), el('span', `Its screen at ${when(peeks[m.kvm].at)}`, 'quiet'));
+      const img = Object.assign(el('img', ''), { src: peeks[m.kvm].src, alt: `The screen of ${m.name}` });
+      Object.assign(img.dataset, { ouroAllow: 'dark-art', ouroAllowWhy: "It is that Mac's own screen, whatever theme the phone is in." });
+      pic.append(img, el('br', ''), el('span', `Its screen at ${when(peeks[m.kvm].at)}`, 'quiet'));
       box.append(pic);
     }
     if (m.action && !m.doing) row.append(button(m.action[1], '', () => start(m)));
