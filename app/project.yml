@@ -34,6 +34,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter
         PRODUCT_NAME: Housesitter
         INFOPLIST_FILE: Housesitter/Support/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Housesitter/Support/Housesitter.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO

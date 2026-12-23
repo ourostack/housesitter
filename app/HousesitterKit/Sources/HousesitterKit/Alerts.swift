@@ -1,0 +1,100 @@
+import Foundation
+import Observation
+import UserNotifications
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// Notifications: Housesitter answered, or waits for your leave. Apple's device token becomes an address that wakes only this
+/// phone (`push/worker.mjs`), and every KVM gets that address. They carry no words; the app reads those from the KVM.
+@MainActor @Observable public final class Alerts: NSObject {
+    public enum Kind: String, Sendable { case answer, leave, mac }
+
+    /// The notification someone tapped. The app shows what it is about, then sets this back to nil.
+    public var tapped: Kind?
+    /// Whether the conversation is on screen, which says it better than a notification does.
+    @ObservationIgnored public var talking = false
+    /// Nil until iOS has said whether it may tell you.
+    public private(set) var allowed: Bool?
+    private var address: String?
+    @ObservationIgnored private var told: Set<URL> = []
+    private let sender: URL
+    private let store: UserDefaults
+
+    public init(sender: URL = URL(string: "https://housesitter-push.mendelow-studio.workers.dev/phones")!, store: UserDefaults = .standard) {
+        self.sender = sender
+        self.store = store
+        super.init()
+    }
+
+    /// Asks once whether it may tell you, when you have just sent a message and so know what for. After that it is quiet.
+    public func ask() async {
+        allowed = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        await start()
+    }
+
+    /// Every start of the app: a phone's token changes now and then.
+    public func start() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        allowed = status == .notDetermined ? nil : status != .denied
+        #if canImport(UIKit)
+        if allowed == true { UIApplication.shared.registerForRemoteNotifications() }
+        #endif
+    }
+
+    /// Trades Apple's token for an address, once for each token.
+    func registered(_ token: Data) async {
+        let hex = token.map { String(format: "%02x", $0) }.joined()
+        if let kept = store.stringArray(forKey: "push"), kept.count == 2, kept[0] == hex { address = kept[1]; return }
+        var request = URLRequest(url: sender, timeoutInterval: 12)
+        request.httpMethod = "POST"
+        request.httpBody = try? JSONEncoder().encode(["token": hex])
+        struct Given: Decodable { var address: String }
+        guard let (data, _) = try? await KVM.session.data(for: request), let given = try? JSONDecoder().decode(Given.self, from: data) else { return }
+        store.set([hex, given.address], forKey: "push")
+        (address, told) = (given.address, [])
+    }
+
+    /// Gives the address to each KVM that hasn't had it since the app started, as they and it turn up.
+    public func follow(_ fleet: Fleet) async {
+        while !Task.isCancelled {
+            await tell(fleet.macs)
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    private func tell(_ macs: [Mac]) async {
+        guard let address else { return }
+        for kvm in macs.filter(\.reached).compactMap(\.address) where !told.contains(kvm.url) {
+            if (try? await kvm.ask("/api/talk", ["phone": address], as: Nothing.self)) != nil { told.insert(kvm.url) }
+        }
+    }
+}
+
+extension Alerts: UNUserNotificationCenterDelegate {
+    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        await talking ? [] : [.banner, .list, .sound]
+    }
+
+    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let kind = (response.notification.request.content.userInfo["kind"] as? String).flatMap(Kind.init)
+        await MainActor.run { tapped = kind ?? .answer }
+    }
+}
+
+#if canImport(UIKit)
+/// `@UIApplicationDelegateAdaptor(Doorbell.self)` in the app: iOS hands the token, and a tap that starts the app, only to this.
+@MainActor public final class Doorbell: NSObject, UIApplicationDelegate {
+    public let alerts = Alerts()
+
+    public func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = alerts
+        Task { await alerts.start() }
+        return true
+    }
+
+    public func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        Task { await alerts.registered(token) }
+    }
+}
+#endif
