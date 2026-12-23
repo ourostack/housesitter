@@ -155,6 +155,17 @@ function go(name, mac) { history.pushState(null, ''); show(name, mac); }
 addEventListener('popstate', () => { show(); refresh().then(peek); });
 for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => history.back());
 
+// Notifications: iOS allows them only in the app on the Home Screen, and only from a tap. They come from the KVM this app came from.
+let canPush = 'PushManager' in self && Notification.permission === 'default';
+async function notify() {
+  const answer = await Notification.requestPermission();
+  canPush = answer === 'default';
+  if (answer !== 'granted') throw new Error(answer);
+  const { key } = await ask('', '/api/talk?key');
+  const sub = await (await navigator.serviceWorker.ready).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  await ask('', '/api/talk', { phone: sub.endpoint });
+}
+
 // The conversation. It is the agent's own record, read again while the view is open.
 const drafts = {}; // what you hadn't sent yet, for each KVM
 function talk(m) {
@@ -195,6 +206,11 @@ function talk(m) {
       rows.push(row, reply);
     }
     if (had.working && !had.asks.length) rows.push(el('p', 'Housesitter is working on it…', 'ouro-message-note'));
+    if (canPush && !m.kvm && had.said.length) {
+      const offer = el('p', '', 'ouro-button-row');
+      offer.append(button('Notify me when it answers', 'ouro-button-secondary', () => notify().catch(() => { trouble = "This phone didn't turn notifications on. You can in Settings, under Notifications."; }).then(paint)));
+      rows.push(offer);
+    }
     if (trouble) rows.push(el('p', trouble, 'ouro-message-note'));
     const next = el('div', '');
     next.append(...rows);
@@ -376,6 +392,10 @@ fit();
 $('install').hidden = !!navigator.standalone || !/iPhone|iPad/.test(navigator.userAgent);
 navigator.serviceWorker?.register('/sw.js').catch(() => {}); // it still works, only not while this KVM is down
 draw();
-refresh().then(peek);
+// A notification opens the conversation.
+const answered = () => { const m = known.find((k) => k.housesitter && !k.kvm); if (m && view?.name !== 'talk') go('talk', m); };
+navigator.serviceWorker?.addEventListener('message', answered);
+refresh().then(() => { if (location.hash === '#talk') { history.replaceState(null, '', '/'); answered(); } }).then(peek);
+if ('PushManager' in self && Notification.permission === 'granted') notify().catch(() => {}); // the phone's address for us can change
 setInterval(() => { if (!document.hidden && !view) refresh(); }, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !view) refresh().then(peek); });

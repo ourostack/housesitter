@@ -16,3 +16,13 @@ addEventListener('fetch', (e) => {
   const late = new Promise((done) => { setTimeout(done, Date.now() < down ? 0 : 1500); }).then(async () => { down = Date.now() + 10000; return (await copy()) || live; });
   e.respondWith(Promise.race([live, late]).catch(async () => (await copy()) || Response.error()));
 });
+
+// Housesitter answered. The push carries no words; they come from the KVM, when Tailscale is on.
+addEventListener('push', (e) => e.waitUntil((async () => {
+  const said = await fetch('/api/talk', { signal: AbortSignal.timeout(8000) }).then((r) => r.json()).then((a) => a.said.findLast((s) => s.from !== 'me').text).catch(() => null);
+  await registration.showNotification('Housesitter', { body: said || 'Answered you. Turn on Tailscale to read it.', tag: 'housesitter', icon: '/icon-180.png' });
+})()));
+addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(clients.matchAll({ type: 'window' }).then(async ([open]) => { if (open) { await open.focus(); open.postMessage('talk'); } else await clients.openWindow('/#talk'); }));
+});

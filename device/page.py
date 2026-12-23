@@ -13,6 +13,7 @@ opened from one KVM works them all, so each takes the owner's requests from the 
 What it knows: this KVM's own Mac, from the sitter's status.json, and the Macs that check in (`housesitter fleet
 check-in`, every minute), one record for each tailnet device, kept in macs.json. A KVM never asks another device for
 anything: each Mac also says which KVMs it sees on the tailnet and what their pages say, kept in kvms.json."""
+import base64
 import getpass
 import glob
 import http.server
@@ -26,6 +27,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
@@ -320,6 +323,59 @@ class Agent:
 
 
 TALKING = set()  # the turns under way
+READ = [0.0]  # when the owner's app last read the conversation
+PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com)/[!-~]{1,1000}")
+
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def push_key(run=subprocess.run):
+    """This KVM's own key for push messages, made the first time. Returns its path and the public half phones ask for."""
+    path = os.path.join(HOME, "push.pem")
+    if not os.path.exists(path):
+        old = os.umask(0o077)
+        try:
+            run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", path + ".new"], check=True, stderr=subprocess.DEVNULL)
+        finally:
+            os.umask(old)
+        os.replace(path + ".new", path)
+    return path, run(["openssl", "ec", "-in", path, "-pubout", "-outform", "DER"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout[-65:]
+
+
+def push(opener=urllib.request.urlopen, run=subprocess.run):
+    """Wake the owner's phones: Housesitter answered. It carries no words, so Apple and Google never see any: the phone
+    reads them from this KVM. A phone that took the app off is forgotten."""
+    phones = load("push.json", [])
+    if not phones:
+        return
+    key, public = push_key(run)
+    for phone in list(phones):
+        claims = {"aud": "/".join(phone.split("/")[:3]), "exp": int(time.time()) + 3600, "sub": "https://github.com/ourostack/housesitter"}
+        words = ".".join(b64(json.dumps(part).encode("utf-8")) for part in ({"typ": "JWT", "alg": "ES256"}, claims))
+        der = run(["openssl", "dgst", "-sha256", "-sign", key], input=words.encode("ascii"), check=True, stdout=subprocess.PIPE).stdout
+        r = der[4:4 + der[3]]  # the signature is two numbers; push services want them bare, 32 bytes each
+        s = der[6 + der[3]:]
+        proof = b64(b"".join(n[-32:].rjust(32, b"\0") for n in (r, s)))
+        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"TTL": "86400", "Urgency": "high", "Topic": "housesitter", "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
+        try:
+            opener(ask, timeout=15).close()
+        except urllib.error.HTTPError as e:
+            print("push: %s answered %d" % (claims["aud"], e.code), file=sys.stderr, flush=True)
+            if e.code in (404, 410):
+                phones.remove(phone)
+                save("push.json", phones)
+        except OSError as e:
+            print("push: %s" % e, file=sys.stderr, flush=True)
+
+
+def tell_phones(wait=5):
+    """An answer is in. If the app is open it reads the answer by itself; otherwise the phone gets a notification."""
+    ended = time.monotonic()
+    time.sleep(wait)
+    if READ[0] < ended:
+        push()
 
 
 def tell(text):
@@ -342,12 +398,19 @@ def tell(text):
         except (OSError, ValueError):
             pass
         TALKING.discard(turn)
+        tell_phones()
     threading.Thread(target=hold, daemon=True).start()
 
 
 def say(body):
     """The owner's message, or their answer to something the agent asked leave for. Returns the HTTP status and body."""
     text = body.get("text")
+    phone = body.get("phone")
+    if phone is not None:
+        if not isinstance(phone, str) or not PUSH.fullmatch(phone):
+            return 400, {"error": "That isn't a phone's push address."}
+        save("push.json", ([p for p in load("push.json", []) if p != phone] + [phone])[-5:])
+        return 200, {"ok": True}
     try:
         if isinstance(body.get("ask"), str):
             with Agent() as line:
@@ -488,8 +551,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/hands" and HANDS:
                 return self.relay(HANDS[0], "/ws?stream=0", "X-KVMD-User: %s" % HANDS[1], "X-KVMD-Passwd: %s" % HANDS[2])
             try:
+                if self.path == "/api/talk?key":
+                    return self.answer(200, {"key": b64(push_key()[1])})
+                READ[0] = time.monotonic()
                 return self.answer(200, conversation())
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                 return self.answer(503, {"error": "It isn't answering. It may be restarting."})
         file = self.server.files.get(path)
         if not file:
