@@ -19,6 +19,7 @@ import { classifyScreen } from './screen.mjs';
 import { DIR, knownHostsPath, sshKeyPath, sshRunner } from './sitter.mjs';
 import { fakeWorld } from './fake.mjs';
 import * as O from './outbox.mjs';
+import { ownerOf, tailnetStatus } from './check-in.mjs';
 import * as PS from './peer-sign.mjs';
 import os from 'node:os';
 
@@ -405,6 +406,8 @@ export function steps() {
           config.watched_by = mac.watched_by || mac.heartbeat || null;
           delete config.heartbeat;
         }
+        const owner = x.deps.owner?.(); // who may control it from a phone: whoever's tailnet this Mac is signed in to
+        if (owner) config.owner = owner;
         if (Object.hasOwn(mac, 'about')) config.about = mac.about || null;
         if (Object.hasOwn(mac, 'outbox')) config.outbox = mac.outbox?.gist ? { gist: mac.outbox.gist, inbox: mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null;
         let r = await x.deps.ssh(INSTALL_SITTER, x.deps.readDevice('sitter.py'));
@@ -701,6 +704,7 @@ export function realDeps(name, { secrets, saveMac }) {
       }
       return [...new Set(out)];
     },
+    owner() { try { return ownerOf(tailnetStatus()); } catch { return null; } },
     readDevice: (f) => fs.readFileSync(path.join(DEVICE, f), 'utf8'),
     readDeviceB64: (f) => (fs.existsSync(path.join(DEVICE, f)) ? fs.readFileSync(path.join(DEVICE, f)).toString('base64') : null),
     hasAdminKey: () => fs.existsSync(sshKeyPath(name)),

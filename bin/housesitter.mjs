@@ -234,7 +234,7 @@ async function fleetCheckIn() {
   const fleet = { ...cfg.fleet, ...said };
   let kvms;
   try { kvms = CheckIn.kvmsOf(CheckIn.tailnetStatus()); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), laptop: CheckIn.isLaptop(), gone: !!opt.uninstall }), kvms);
+  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall }), kvms);
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });

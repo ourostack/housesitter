@@ -2,7 +2,7 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkIn, kvmsOf, record } from '../src/check-in.mjs';
+import { checkIn, kvmsOf, maySleep, record } from '../src/check-in.mjs';
 import { installPage } from '../src/adopt.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
@@ -18,9 +18,16 @@ test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing e
 });
 
 test('a Mac goes by its config\'s name, else its own, and says when its disk is nearly full', () => {
-  assert.deepEqual(record({ hostname: 'studio.local', freeGb: 200 }), { name: 'studio', kind: null, agent: null, laptop: false, gone: false, problems: [] });
+  assert.deepEqual(record({ hostname: 'studio.local', freeGb: 200 }), { name: 'studio', kind: null, agent: null, sleeps: false, gone: false, problems: [] });
   const r = record({ fleet: { name: 'Studio', kind: 'personal', agent: 'Slugger' }, hostname: 'x', freeGb: 3 });
   assert.deepEqual([r.name, r.kind, r.agent, r.problems.length], ['Studio', 'personal', 'Slugger', 1]);
+});
+
+test('only a laptop that is let sleep may go silent', () => {
+  const mac = (batt, settings) => (_bin, args) => ({ stdout: args[1] === 'batt' ? batt : settings });
+  assert.equal(maySleep(mac('-InternalBattery-0 80%', ' SleepDisabled\t\t0\n sleep 1')), true);
+  assert.equal(maySleep(mac('-InternalBattery-0 80%', ' SleepDisabled\t\t1\n sleep 0')), false);
+  assert.equal(maySleep(mac("Now drawing from 'AC Power'", ' sleep 0')), false);
 });
 
 test('every KVM is told, and one that fails says why', async () => {

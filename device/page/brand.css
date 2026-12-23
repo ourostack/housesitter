@@ -14,3 +14,36 @@
 .quiet {
   color: var(--muted-foreground);
 }
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.ouro-button.plain {
+  background-color: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.field {
+  display: block;
+  box-sizing: border-box;
+  margin-top: 0.5rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-ouro-lg);
+  background-color: var(--background);
+  color: var(--foreground);
+  font: inherit;
+}
+
+.row .ouro-button {
+  padding-inline: 1rem;
+}
+
+.busy {
+  opacity: 0.5;
+}

@@ -1,0 +1,37 @@
+{
+  "walks": [
+    {
+      "surface": "site",
+      "flow": "my phone buzzed: which Mac needs me, and why",
+      "seats": {
+        "a new person on a phone": "Studio, frozen, came first and was clear, but nothing said how long. A bad state now says since when, and the first line names the Mac and what is wrong.",
+        "someone with text enlarged, or on a screen reader": "Nothing overflowed at 320 wide with text doubled, and each Mac is a named region. The list was redrawn every ten seconds; it now changes only when something did.",
+        "a bad actor": "No sign-in header, or a post from another web page, got 403, and script in a name stayed text. A signed-in device can still check in under any name; docs/security.md says so."
+      },
+      "copy": [{ "where": "the first line", "candidates": ["2 of 4 need a look.", "Studio and 1 other need a look.", "Studio: frozen. 1 other needs a look."], "chosen": "Studio: frozen. 1 other needs a look." }],
+      "walked": ["walks/fleet-page-phone-light.png", "walks/fleet-page-phone-dark.png"]
+    },
+    {
+      "surface": "cli",
+      "flow": "put this Mac on the fleet page, and take it off again",
+      "seats": {
+        "the calling agent": "The help example is this exact job, but taking the Mac off was a guess from a flag's name; the summary now says it.",
+        "a confused agent": "forget looked like the way off the page, but it wipes the KVM's secrets; the summary now names --uninstall.",
+        "an agent on another harness": "Help gives the exit codes and --json, but --as, --agent and --install have no description of their own there; the examples carry them. Filed as an issue."
+      },
+      "copy": [{ "where": "the summary of fleet check-in", "candidates": ["put this Mac on the fleet page every KVM serves to your phone", "show this Mac on your phone's fleet page", "put this Mac on the fleet page every KVM serves to your phone, or take it off with --uninstall"], "chosen": "put this Mac on the fleet page every KVM serves to your phone, or take it off with --uninstall" }],
+      "walked": ["walks/cli.txt"]
+    },
+    {
+      "surface": "mcp",
+      "flow": "see what is on the Mac's screen, and whether it is waiting for its password",
+      "seats": {
+        "the calling agent": "sitter_look answers in one call, by state filevault and screen login together.",
+        "a confused agent": "A wrong tool name gets the list of real ones, but an invented mac argument is taken in silence.",
+        "an agent on another harness": "Plain stdio worked with no skill loaded."
+      },
+      "copy": [{ "where": "how a look says the Mac is at FileVault", "candidates": ["state: filevault, screen: login", "At the password screen", "Waiting for its password"], "chosen": "state: filevault, screen: login" }],
+      "walked": ["walks/mcp.txt"]
+    }
+  ]
+}
