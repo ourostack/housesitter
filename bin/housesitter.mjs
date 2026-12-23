@@ -34,6 +34,7 @@ import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
 import * as AfterBoot from '../src/after-boot.mjs';
 import * as Prompts from '../src/prompts.mjs';
+import { saveShot, sweepShots } from '../src/shots.mjs';
 import * as CalendarJobs from '../src/calendar-jobs.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
@@ -336,8 +337,9 @@ async function restartCopilot() {
     const gd = Copilot.realDeps({ state: stateDir });
     const live = await Copilot.appLiveness(gd, app);
     const agents = await Agents.checkAgents();
+    const prompts = await Prompts.readPromptsNow(stateDir, Prompts.realDeps({ state: stateDir }));
     const up = { ...live, keep_open: loadConfig().keep_app_open === true };
-    if (json) emit({ ...s, live: up, agents, login_jobs: AfterBoot.readAfterBoot(stateDir), prompts: Prompts.readPrompts(stateDir), macos_update: OsUp.readOs(stateDir), recovery: rec }); else say(`${Copilot.renderLive(up)}\n${Agents.renderAgents(agents)}\n${AfterBoot.renderAfterBoot(AfterBoot.readAfterBoot(stateDir))}\n${Prompts.renderPrompts(Prompts.readPrompts(stateDir))}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}`);
+    if (json) emit({ ...s, live: up, agents, login_jobs: AfterBoot.readAfterBoot(stateDir), prompts, macos_update: OsUp.readOs(stateDir), recovery: rec }); else say(`${Copilot.renderLive(up)}\n${Agents.renderAgents(agents)}\n${AfterBoot.renderAfterBoot(AfterBoot.readAfterBoot(stateDir))}\n${Prompts.renderPrompts(prompts)}\n${OsUp.renderOs(OsUp.readOs(stateDir))}\n${Copilot.renderState(s)}\n${Rec.renderRecovery(rec, live)}`);
     return 0; // read-only: the exit code says the status was read; a failed restart is in the text and in --json (state, failed)
   }
   if (opt.cancel) {
@@ -377,7 +379,7 @@ async function restartCopilot() {
     let login;
     try { login = await AfterBoot.pass({ state: stateDir, dryRun: opts.dry_run, deps: AfterBoot.realDeps({ loginStartedAt: Beat.loginStartedAt }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } }); }
     catch (e) { login = { action: 'error', why: e.message }; console.error(`housesitter: could not check the login jobs: ${e.message}`); }
-    if (!opts.dry_run) await agentsPass();
+    if (!opts.dry_run) { sweepShots(); await agentsPass(); }
     // The heartbeat keeps the Copilot app open, so a Mac that does not want that has none, and this job looks for prompts there.
     const prompts = await Rec.agentLoaded(Rec.AGENTS.heartbeat.label) ? null : await promptsPass();
     const decisions = await CalendarJobs.checkCalendarJobs({ stateDir: path.join(stateDir, 'calendar-jobs'), dryRun: opts.dry_run });
@@ -915,12 +917,14 @@ async function setUpCmd(mac) {
     say('Setup mode is on for 6 hours: until then the sitter does not unlock or power-cycle this Mac.');
   };
   const h = driver(outboxTransport(mac.name, { send: (op, args) => sitter.op(op, args) }), { mac: mac.name });
+  let last;
   const look = async () => {
     // A look right after a click can find no picture; the next one does.
     for (let i = 0; ; i++) {
       try {
         const s = await h.screenshot({ maxWidth: 3840 });
-        const file = saveShot(mac.name, s.image);
+        if (last) fs.rmSync(last, { force: true }); // only the one it stopped on is of use
+        const file = last = saveShot(mac.name, s.image);
         const lines = ScreenClear.visionText(file, { parts: SetUp.PARTS });
         if (!lines) throw new Refusal('action-failed', `macOS could not read the text in ${file}`);
         return { lines, file, frame: s.frame, width: s.width, height: s.height, blueAt: (at) => ScreenClear.blueAt(file, at) };
@@ -949,14 +953,6 @@ function othersActing(mac) {
 }
 
 function spawnStty(mode) { spawnSync('stty', [mode], { stdio: 'inherit' }); }
-
-function saveShot(name, buf) {
-  const dir = path.join(process.env.HOME || '.', 'Library', 'Caches', 'housesitter');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const f = path.join(dir, `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`);
-  fs.writeFileSync(f, buf, { mode: 0o600 });
-  return f;
-}
 
 // Record what the KVM sees while the Mac restarts: numbered frames, the sitter's state beside each, a timeline, and the
 // KVM's own log (src/proof.mjs). Each frame is decoded and read on the KVM; a JPEG leaves it only when the frame isn't a

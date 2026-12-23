@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { askers, nameOf, openerOf, parsePs, pass, readPrompts, renderPrompts, signIn } from '../src/prompts.mjs';
+import { askers, nameOf, openerOf, parsePs, pass, readPrompts, readPromptsNow, renderPrompts, signIn } from '../src/prompts.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-23T17:00:00Z');
 const AUTH = '/Users/a/.azureauth/0.9.5/azureauth aad --client 11111111-2222 --tenant organizations --output token --mode web --scope api://secret-app-id/WorkIQAgent.Ask';
@@ -133,7 +133,7 @@ test('windows that cannot be read are said so in the status, not shown as none',
   await m.pass(0); await m.pass(5);
   assert.match(renderPrompts(readPrompts(m.state, T0 + 5 * MIN)), /could not be read since .*no window server/);
   m.windows = []; await m.pass(10);
-  assert.match(renderPrompts(readPrompts(m.state, T0 + 10 * MIN)), /none on the screen.*\(checked at \d\d:\d\d\)$/);
+  assert.match(renderPrompts(readPrompts(m.state, T0 + 10 * MIN)), /none on the screen; no sign-ins waiting at \d\d:\d\d$/);
 });
 
 test('while the app may be freezing, sign-ins are counted but nothing slow runs; the report follows', async () => {
@@ -150,4 +150,16 @@ test('one message a beat, and none on the beat that reads the log', async () => 
   assert.deepEqual([m.logReads, m.sent.length], [1, 0]);
   await m.pass(2.5);
   assert.deepEqual([m.logReads, m.sent.length], [1, 1]);
+});
+
+test('the status shows the prompts on the screen now: closed ones are gone, a new one is named with what it asks for', async () => {
+  const m = mac({ windows: [{ id: 1, owner: 'UserNotificationCenter', width: 410 }] });
+  await m.pass(0);
+  const now = async (windows) => renderPrompts(await readPromptsNow(m.state, { windows }));
+  assert.match(await now(async () => [{ id: 1, owner: 'UserNotificationCenter', width: 410 }]), /1 on the screen \(a system prompt, UserNotificationCenter, since \d\d:\d\d\)/);
+  const later = await now(async () => [{ id: 2, owner: 'universalAccessAuthWarn', title: 'Screen Recording', width: 461 }]);
+  assert.match(later, /1 on the screen \(a privacy permission prompt for Screen Recording, universalAccessAuthWarn, new\)/);
+  assert.doesNotMatch(later, /UserNotificationCenter/);
+  assert.match(await now(async () => []), /none on the screen/);
+  assert.match(await now(async () => { throw new Error('no window server'); }), /1 on the screen/, 'the last look stands');
 });

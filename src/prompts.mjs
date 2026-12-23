@@ -102,8 +102,10 @@ export function askers({ log, crashes = [], procs = new Map(), jobs }) {
 
 // ---------- the pass ----------
 
+const promptsIn = (windows) => windows.filter((w) => Object.hasOwn(PROMPTS, w.owner) && w.width >= 200);
+
 export function realDeps({ state, home = os.homedir(), uid = process.getuid() }) {
-  const JXA = 'ObjC.import("CoreGraphics"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).map((w) => ({ id: w.kCGWindowNumber, owner: w.kCGWindowOwnerName, width: w.kCGWindowBounds.Width })))';
+  const JXA = 'ObjC.import("CoreGraphics"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).map((w) => ({ id: w.kCGWindowNumber, owner: w.kCGWindowOwnerName, title: w.kCGWindowName || null, width: w.kCGWindowBounds.Width })))';
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${String(r.stderr || r.code).trim().slice(0, 200)}`); return r.stdout; };
   return {
     host: os.hostname().replace(/\.local$/, ''), uid,
@@ -155,7 +157,7 @@ export async function pass({ state, now = Date.now(), dryRun = false, tell, deps
 
   if (!st.windows_at || now - Date.parse(st.windows_at) >= T.windowsEvery || now < Date.parse(st.windows_at)) {
     try {
-      const up = (await d.windows()).filter((w) => Object.hasOwn(PROMPTS, w.owner) && w.width >= 200);
+      const up = promptsIn(await d.windows());
       for (const w of st.windows) w.up = false;
       for (const w of up) {
         const known = st.windows.find((x) => x.id === w.id && x.owner === w.owner);
@@ -245,9 +247,22 @@ export function readPrompts(state, now = Date.now()) {
   return { checked_at: st.checked_at, waiting: st.waiting || 0, sign_ins: Object.values(by), up: st.windows.filter((w) => w.up).map((w) => ({ owner: w.owner, what: PROMPTS[w.owner], since: w.at })), unsent: st.unsent.length, windows_failed: st.windows_failed || null };
 }
 
+// For --status: the prompts on the screen now, not at the last look. One no look has seen yet has no `since`. A program that may
+// read the screen also gets the window's title, which for a privacy prompt is what is asked for.
+export async function readPromptsNow(state, d) {
+  const r = readPrompts(state);
+  if (!r) return r;
+  const seen = readJson(fileOf(state), {}).windows || [];
+  try {
+    r.up = promptsIn(await d.windows()).map((w) => ({ owner: w.owner, what: PROMPTS[w.owner], title: w.title || null, since: seen.find((x) => x.id === w.id && x.owner === w.owner)?.at || null }));
+    r.windows_failed = null;
+  } catch { /* the last look stands */ }
+  return r;
+}
+
 export function renderPrompts(r) {
   if (!r) return 'prompts: not checked yet (the heartbeat does it, or the calendar-jobs job on a Mac without one: restart-copilot --install-recovery --calendar-jobs)';
-  const L = [`prompts: ${r.windows_failed ? `the windows could not be read since ${hhmm(Date.parse(r.windows_failed.since))} (${r.windows_failed.why})` : `${r.up.length || 'none'} on the screen`}${r.up.length ? ` (${r.up.map((w) => `${w.owner} since ${hhmm(Date.parse(w.since))}`).join(', ')})` : ''}; ${r.waiting || 'no'} sign-in${r.waiting === 1 ? '' : 's'} waiting${r.unsent ? '; the report has not reached the agent yet and is sent again every 5 minutes' : ''} (checked at ${hhmm(Date.parse(r.checked_at))})`];
+  const L = [`prompts: ${r.windows_failed ? `the windows could not be read since ${hhmm(Date.parse(r.windows_failed.since))} (${r.windows_failed.why})` : `${r.up.length || 'none'} on the screen`}${r.up.length ? ` (${r.up.map((w) => `${w.what}${w.title ? ` for ${w.title}` : ''}, ${w.owner}, ${w.since ? `since ${hhmm(Date.parse(w.since))}` : 'new'}`).join('; ')})` : ''}; ${r.waiting || 'no'} sign-in${r.waiting === 1 ? '' : 's'} waiting at ${hhmm(Date.parse(r.checked_at))}${r.unsent ? '; the report has not reached the agent yet and is sent again every 5 minutes' : ''}`];
   for (const s of r.sign_ins) L.push(`  sign-ins opened by ${s.opener}: ${s.hour} in the last hour, ${s.day} in the last day`);
   return L.join('\n');
 }
