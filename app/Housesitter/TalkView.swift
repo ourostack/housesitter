@@ -8,6 +8,8 @@ struct TalkView: View {
     @Environment(Alerts.self) private var alerts
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
+    /// An alert or Control Center over the app is not leaving it.
+    private var here: Bool { phase != .background }
     @Environment(\.ouroFoldSheetClose) private var close
     @Environment(\.colorScheme) private var scheme
     /// Written for you when you ask from a Mac's page, since Housesitter can't tell which one you were looking at.
@@ -79,7 +81,7 @@ struct TalkView: View {
             alerts.talking = false
             if talk.draft == opening { talk.draft = "" }
         }
-        .task(id: phase) { if phase == .active { await talk.follow() } }
+        .task(id: here) { if here { await talk.follow() } }
     }
 
     private static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")

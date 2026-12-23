@@ -291,6 +291,8 @@ struct Casing<Inside: View>: View {
     var lit: Bool
     var corner = 5.0
     var trim = 7.0
+    /// What the frame grows from and back into, the sill and the light on the wall staying where they are.
+    var door: (id: String, space: Namespace.ID)?
     @ViewBuilder let inside: Inside
 
     var body: some View {
@@ -309,8 +311,9 @@ struct Casing<Inside: View>: View {
                         .fill(LinearGradient(colors: [paint.trim, paint.trimShade], startPoint: .top, endPoint: .bottom))
                         .overlay { RoundedRectangle(cornerRadius: corner + trim * 0.6, style: .continuous).strokeBorder(.white.opacity(paint.night ? 0.12 : 1), lineWidth: 1) }
                         .overlay { glass.stroke(glow ? Paint.lamp.opacity(0.38) : .white.opacity(paint.night ? 0.05 : 0.8), lineWidth: 1.5).padding(trim - 1) }
-                        .shadow(color: .black.opacity(paint.night ? 0.45 : 0.20), radius: 4, y: 3)
-                }
+                                }
+                .modifier(Grows(from: door, corner: corner + trim * 0.6))
+                .shadow(color: .black.opacity(paint.night ? 0.45 : 0.20), radius: 4, y: 3)
             RoundedRectangle(cornerRadius: 2.5)
                 .fill(LinearGradient(colors: [glow ? paint.trim.mix(with: Paint.lamp, by: 0.45) : paint.trim, paint.trimShade.mix(with: .black, by: 0.06)], startPoint: .top, endPoint: .bottom))
                 .frame(height: trim + 1).padding(.horizontal, -trim)
@@ -329,6 +332,14 @@ struct Casing<Inside: View>: View {
             }
             .allowsHitTesting(false)
         }
+    }
+}
+
+private struct Grows: ViewModifier {
+    let from: (id: String, space: Namespace.ID)?
+    let corner: Double
+    func body(content: Content) -> some View {
+        if let from { content.matchedTransitionSource(id: from.id, in: from.space) { $0.clipShape(.rect(cornerRadius: corner, style: .continuous)) } } else { content }
     }
 }
 

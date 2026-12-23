@@ -10,6 +10,8 @@ struct MacView: View {
     @Environment(Fleet.self) private var fleet
     @Environment(Screens.self) private var screens
     @Environment(\.scenePhase) private var phase
+    /// An alert or Control Center over the app is not leaving it.
+    private var here: Bool { phase != .background }
     @Environment(\.colorScheme) private var scheme
     @Environment(\.verticalSizeClass) private var height
     @Environment(\.ouroFoldPosture) private var posture
@@ -52,8 +54,8 @@ struct MacView: View {
             // The blinds go up once there is something behind them.
             if there { withAnimation(still ? nil : .spring(duration: 0.9, bounce: 0.12)) { raised = 1 } }
         }
-        .task(id: phase) {
-            guard phase == .active, let mac, mac.mayControl, let kvm = mac.address else { return }
+        .task(id: here) {
+            guard here, let mac, mac.mayControl, let kvm = mac.address else { return }
             while !Task.isCancelled {
                 if let now = try? await Work.of(kvm) { withOuroAnimation(.base, reduceMotion: still) { work = now } }
                 try? await Task.sleep(for: .seconds(5))
@@ -64,7 +66,7 @@ struct MacView: View {
         }
     }
 
-    private var watching: Bool { phase == .active && controlling == nil && mac.map { $0.mayControl } ?? false }
+    private var watching: Bool { here && controlling == nil && mac.map { $0.mayControl } ?? false }
 
     private func window(_ mac: Mac) -> some View {
         Window(mac: mac, corner: 7, trim: 11, raised: raised, screen: mac.mayControl ? screens[id] : nil)

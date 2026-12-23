@@ -7,6 +7,8 @@ struct HomeView: View {
     @Environment(Fleet.self) private var fleet
     @Environment(Alerts.self) private var alerts
     @Environment(\.scenePhase) private var phase
+    /// An alert or Control Center over the app is not leaving it.
+    private var here: Bool { phase != .background }
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var path: [Mac.ID] = []
@@ -24,8 +26,8 @@ struct HomeView: View {
         .environment(\.sun, sun.dimmed(scheme == .dark))
         // It is dark once the sun is down, and in the room you control a Mac from.
         .preferredColorScheme(controlling == nil && sun.isUp ? nil : .dark)
-        .task(id: phase) {
-            while phase == .active, !Task.isCancelled {
+        .task(id: here) {
+            while here, !Task.isCancelled {
                 withAnimation(.easeInOut(duration: 2)) { sun = .now }
                 try? await Task.sleep(for: .seconds(60))
             }
@@ -35,9 +37,9 @@ struct HomeView: View {
             address = kvm.url.absoluteString
             Task { try? await fleet.add(kvm) }
         }
-        .task(id: phase) { if phase == .active { await fleet.follow() } }
-        .task(id: phase) {
-            guard phase == .active else { return }
+        .task(id: here) { if here { await fleet.follow() } }
+        .task(id: here) {
+            guard here else { return }
             await alerts.start() // it may have been turned on or off in Settings meanwhile
             await alerts.follow(fleet)
         }
@@ -95,7 +97,7 @@ struct HomeView: View {
     private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Housefront(words: words, busy: fleet.macs.contains { $0.work?.now != nil }) { Floors(macs: fleet.macs, windows: windows, looks: phase == .active && (beside || path.isEmpty), open: open) }
+                Housefront(words: words, busy: fleet.macs.contains { $0.work?.now != nil }) { Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), open: open) }
                 if fleet.reachedAny == false {
                     Text(fleet.macs.isEmpty ? "Check that Tailscale is on." : "Check that Tailscale is on. This is how things last looked.")
                         .font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 40)
@@ -218,8 +220,7 @@ private struct Sill: View {
     var body: some View {
         let paint = Paint(scheme)
         VStack(alignment: .leading, spacing: 11) {
-            Window(mac: mac, screen: mac.showsPicture ? screens[mac.id] : nil)
-                .matchedTransitionSource(id: mac.id, in: windows) { $0.clipShape(.rect(cornerRadius: 9, style: .continuous)) }
+            Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(paint.ink)
                 if let line = mac.news ?? mac.whose { Text(line).foregroundStyle(mac.needsYou || mac.lost ? paint.alarm : paint.soft) }

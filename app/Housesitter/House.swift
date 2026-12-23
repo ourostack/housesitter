@@ -44,6 +44,7 @@ struct Window: View {
     var trim = 7.0
     /// How far the blinds are up.
     var raised = 0.0
+    var door: (id: String, space: Namespace.ID)?
     var screen: Screen?
     @State private var grown = 0.0
     @Environment(\.colorScheme) private var scheme
@@ -53,7 +54,7 @@ struct Window: View {
         let lit = mac?.lit ?? false, frozen = mac?.frozen ?? false
         let blinds = mac.map { $0.kvm != nil && $0.isPrivate } ?? false
         let live = screen?.seen == nil ? nil : screen
-        Casing(paint: Paint(scheme), lit: lit && !frozen, corner: corner, trim: trim) {
+        Casing(paint: Paint(scheme), lit: lit && !frozen, corner: corner, trim: trim, door: door) {
             Color.clear.aspectRatio(live?.live.size ?? CGSize(width: 16, height: 9), contentMode: .fit)
                 .overlay {
                     ZStack {
