@@ -745,7 +745,8 @@ test('resume: sends go out concurrently up to a small limit, a failed send is re
     try { return await exchange(messages, o); } finally { live--; }
   };
   const log = [];
-  const t = { ...w.opts.t, grace: 0, concurrency: 3, tries: 3, backoff: [111, 222] };
+  // A stalled runner must not outlast the wait for a turn: that would resend, and count one more try.
+  const t = { ...w.opts.t, grace: 0, retry: 60000, concurrency: 3, tries: 3, backoff: [111, 222] };
   const res = await restart({ ...w.opts, t }, w.deps, (m) => log.push(m));
   await w.done();
   assert.ok(peak > 1 && peak <= 3, `peak in flight ${peak}`);
