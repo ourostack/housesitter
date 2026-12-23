@@ -84,13 +84,13 @@ def raw_state(o, cfg=DEFAULTS):
     g = o.get
     up = g("answers") is True or (g("beat_min") is not None and g("beat_min") <= 3 and g("presence") is not False)
     if up:
-        return "degraded" if g("screen") == "filevault" else "healthy"
+        return "degraded" if g("screen") == "filevault" or g("booting") is True else "healthy"
     if (all(g(k) is None for k in ("answers", "beat_min", "presence")) and g("screen") == "desktop" and g("clock_ticking") is True
             and g("arp") is not False):
         # No health probe and no heartbeat to ask: a desktop whose clock moves (and a network stack that answers, where
         # the KVM can see it) is as up as this watcher can know. Without this an incident would never close.
         return "healthy"
-    if g("screen") in ("filevault", "login"):
+    if g("screen") in ("filevault", "login") or g("booting") is True:
         return "filevault"
     watts = g("watts")
     powered = (watts is not None and watts >= cfg["idle_watts"]) or g("video") is True or g("arp") is True
@@ -160,11 +160,11 @@ def decide(mem, ledger, now, caps, cfg=DEFAULTS):
     if s == "filevault":
         if caps.get("unlock"):
             if len(_recent(ledger, "unlock", now, 60)) >= cfg["unlocks_per_hour"]:
-                stuck = "unlock budget used (%d in the last hour): it keeps coming back to FileVault" % cfg["unlocks_per_hour"]
+                stuck = "unlock budget used (%d in the last hour): it keeps locking again" % cfg["unlocks_per_hour"]
             elif not want("unlock", "at the FileVault/login screen"):
                 stuck = "the password was wrong twice. Fix: housesitter secret <mac> mac-password, then housesitter adopt <mac>"
         elif (now - mem["since"]) / 60000 >= cfg["filevault_wait_min"]:
-            stuck = "at the FileVault screen for %d+ min and the sitter has not unlocked it. Look: housesitter status <mac>" % cfg["filevault_wait_min"]
+            stuck = "waiting to be unlocked for %d+ min and the sitter has not unlocked it. Look: housesitter status <mac>" % cfg["filevault_wait_min"]
     elif s == "hung":
         cycles = len(_recent(ledger, "power_cycle", now, 24 * 60))
         gap_ok = not _recent(ledger, "power_cycle", now, cfg["cycle_gap_min"])
@@ -3425,12 +3425,11 @@ def eyes_without_ocr(cfg, mem, raw, boot):
     elif grid:
         out["screen"] = "login"
     if boot_recent(boot):
-        # A boot that hasn't reached a desktop: the FileVault screen, unless it is the lock screen it was taught (a wake
-        # looks like a boot). The boot watch types; the rules only wait and tell.
-        out["screen"] = "login" if seen[0] and seen[3] != "boot" else "filevault"
+        # A start that hasn't reached a desktop: the boot watch types, and the rules only wait and tell, whatever shows.
+        out["booting"] = True
         if boot.get("stuck"):
             out["boot"] = boot["stuck"].replace("<mac>", cfg.get("name", "<mac>"))
-    if out["screen"] in ("filevault", "login") and len(y) >= w * h and h >= 64 and cfg.get("npu", True) is not False:
+    if (out["screen"] in ("filevault", "login") or "booting" in out) and len(y) >= w * h and h >= 64 and cfg.get("npu", True) is not False:
         # The big time on the lock screen, the login window and FileVault. Read for the record and for messages only
         # ("stuck at FileVault, and its clock has stopped": frozen, not waiting). It never changes the state, which
         # the rules take from the screen, and it never gates or triggers typing.
@@ -4178,7 +4177,7 @@ def alert_test(cfg, kvmd, power, log, now=None, opener=None, again=False):
     mem2, actions = tick(mem, [], obs, now, caps, rules)
     act = next((a for a in actions if a["kind"] == "notify"), None)
     if not act:
-        return {"ok": False, "result": "the rules chose no message for a Mac stuck at FileVault (%s): a bug" % [a["kind"] for a in actions]}
+        return {"ok": False, "result": "the rules chose no message for a Mac waiting to be unlocked (%s): a bug" % [a["kind"] for a in actions]}
     tcfg = dict(cfg, notify=dict(cfg["notify"], test=True))
     sent = {}
 
@@ -4228,6 +4227,8 @@ def plain_signs(obs):
             out.append("last heartbeat %s min ago" % v)
         elif k == "presence":
             out.append("someone is logged in" if v else "nobody is logged in")
+        elif k == "booting":
+            out.append("it restarted and has not reached a desktop" if v else "it is not starting up")
         else:
             out.append("%s=%s" % (k, v))
     return "; ".join(out) or "none"
@@ -4246,7 +4247,7 @@ def perform_notify(cfg, act, mem, obs, opener=urllib.request.urlopen):
     setup = setup_mode()
     if setup:
         return notify(cfg, "%s's KVM is setting up %s" % (name, setup["mac"]), "Setup mode is on until %s, so the sitter acts on nothing by itself.\nIt sees: %s.\nSigns: %s." % (time.strftime("%H:%M", time.localtime(setup["until"] / 1000)), act["why"].replace("<mac>", name), signs), opener=opener)
-    stuck = {"filevault": "is stuck at FileVault", "hung": "is frozen", "off": "is off", "down": "is not answering", "unknown": "is out of sight"}.get(mem["state"], "needs you (%s)" % mem["state"])
+    stuck = {"filevault": "is waiting to be unlocked", "hung": "is frozen", "off": "is off", "down": "is not answering", "unknown": "is out of sight"}.get(mem["state"], "needs you (%s)" % mem["state"])
     return notify(cfg, "%s %s" % (name, stuck), "Seen by the housesitter on its KVM.\nStuck because: %s.\nSigns: %s." % (act["why"].replace("<mac>", name), signs), opener=opener)
 
 

@@ -907,6 +907,15 @@
           "actions": []
         }
       ]
+    },
+    {
+      "name": "restarting behind a black or unknown screen, with no FileVault in sight: wait and never power-cycle, then a desktop is healthy",
+      "caps": { "unlock": false, "plug": true, "fingerbot": false, "notify": true },
+      "steps": [
+        { "t": 0, "obs": { "answers": false, "beat_min": 4, "screen": "blank", "booting": true, "video": true }, "state": "filevault", "actions": [] },
+        { "t": 6, "obs": { "answers": false, "beat_min": 10, "screen": "unknown", "booting": true, "video": true }, "state": "filevault", "actions": [] },
+        { "t": 8, "obs": { "answers": true, "beat_min": 0, "screen": "desktop", "video": true }, "state": "healthy", "actions": [] }
+      ]
     }
   ]
 }

@@ -107,6 +107,12 @@ test('unsupported previews and conflicting check-in options refuse before effect
   assert.match(installPreview.stdout, /would write/);
 });
 
+test('--install-recovery installs only the jobs named by their own flag', () => {
+  const jobs = (...flags) => JSON.parse(run(['restart-copilot', '--install-recovery', ...flags, '--dry-run', '--json']).stdout).agents.map((a) => a.label.split('.').at(-1));
+  assert.deepEqual(jobs('--calendar-jobs'), ['calendar-jobs']);
+  assert.ok(jobs().length > 5);
+});
+
 test('false exemptions and blank reasons never authorize an acting command', () => {
   for (const args of [
     ['unlock', 'mock', '--dry-run=false'], ['apple-account', 'mock', '--status=false'],

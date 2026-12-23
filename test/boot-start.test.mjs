@@ -49,3 +49,19 @@ test('it stops once enough is free, and does nothing while there is room', () =>
 test('the watcher\'s log over 4 MB becomes its one older copy, however much is free', () => {
   assert.deepEqual(Object.values(run({ 'housesitter/watch.log': 5, 'housesitter/watch.log.1': 1 }, 500)), [0, 5]);
 });
+
+test('once a day, compile cache nothing has read for 20 days goes', () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-userdata-'));
+  const cache = path.join(data, 'ouro/home/.ouro-cli/cache/node-compile/v22');
+  fs.mkdirSync(cache, { recursive: true });
+  fs.mkdirSync(path.join(data, 'ouro/samples'), { recursive: true });
+  const put = (name, days) => { const at = new Date(Date.now() - days * 86400000); fs.writeFileSync(path.join(cache, name), 'x'); fs.utimesSync(path.join(cache, name), at, at); };
+  const pass = () => { assert.equal(spawnSync('sh', ['-c', SCRIPT], { env: { ...process.env, HOUSESITTER_DATA: data } }).status, 0); return fs.readdirSync(cache).sort(); };
+  put('stale', 30); put('used', 2);
+  assert.deepEqual(pass(), ['used']);
+  put('stale', 30);
+  assert.deepEqual(pass(), ['stale', 'used'], 'not again the same day');
+  fs.utimesSync(path.join(data, 'ouro/samples/compile-cache-cleaned'), new Date(0), new Date(0));
+  assert.deepEqual(pass(), ['used']);
+  fs.rmSync(data, { recursive: true, force: true });
+});
