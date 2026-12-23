@@ -1,14 +1,18 @@
 """The fleet page (device/page.py): what it says about each Mac, who it answers, and what a Mac may tell it."""
 from hermetic import tearDownModule, ROOT, TMP  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
+import base64
 import http.client
 import importlib.util
 import io
 import json
 import os
+import queue
+import subprocess
 import sys
 import threading
 import time
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
@@ -274,6 +278,94 @@ class FromPage(PageCase):
                                      ("power_cycle", False, "refused: the desktop's clock is still moving (or unreadable): it isn't frozen. If you have looked and want it anyway: housesitter power-cycle <mac> --attended", "Not restarted: it doesn't look frozen."),
                                      ("power_on", True, "plug: on", "Its power is on. It's starting."), ("click", False, "failed: no route", "That didn't work: failed: no route.")):
             self.assertEqual(page.in_words(op, {"ok": ok, "result": result}), want)
+
+
+class Push(PageCase):
+    HERE = "https://web.push.apple.com/abc"
+
+    def send(self, answer=None):
+        sent = []
+
+        def opener(ask, timeout):
+            sent.append(ask)
+            if answer:
+                raise answer
+            return io.BytesIO()
+        page.push(opener)
+        return sent
+
+    def test_a_phone_is_told_with_a_signature_apple_accepts_and_no_words(self):
+        self.assertEqual(self.send(), [], "no phone asked for it")
+        self.assertEqual(page.say({"phone": self.HERE})[0], 200)
+        page.say({"phone": self.HERE})
+        ask, = self.send()
+        self.assertEqual((ask.full_url, ask.data), (self.HERE, b""))
+        token, key = ask.get_header("Authorization")[len("vapid t="):].split(", k=")
+        words, proof = token.rsplit(".", 1)
+
+        def raw(text):
+            return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        self.assertEqual(json.loads(raw(words.split(".")[1]))["aud"], "https://web.push.apple.com")
+        self.assertEqual((len(raw(proof)), len(raw(key)), raw(key)[0]), (64, 65, 4))
+        path = page.push_key()[0]
+        self.assertEqual(os.stat(path).st_mode & 0o077, 0, "only root reads the key")
+        nums = [n.lstrip(b"\0") for n in (raw(proof)[:32], raw(proof)[32:])]
+        nums = [b"\0" + n if n[0] > 127 else n for n in nums]
+        body = b"".join(b"\x02" + bytes([len(n)]) + n for n in nums)
+        for name, data in (("sig", b"\x30" + bytes([len(body)]) + body), ("words", words.encode("ascii"))):
+            with open(os.path.join(page.HOME, name), "wb") as f:
+                f.write(data)
+        said = subprocess.run(["openssl", "dgst", "-sha256", "-prverify", path, "-signature", os.path.join(page.HOME, "sig"), os.path.join(page.HOME, "words")], stdout=subprocess.PIPE).stdout
+        self.assertIn(b"Verified OK", said)
+
+    def test_a_phone_that_took_the_app_off_is_forgotten_and_a_fault_is_not(self):
+        page.say({"phone": self.HERE})
+        for code, left in ((500, [self.HERE]), (410, [])):
+            self.send(urllib.error.HTTPError(self.HERE, code, "", {}, io.BytesIO()))
+            self.assertEqual(page.load("push.json", None), left)
+
+    def test_only_apple_and_google_can_be_sent_to(self):
+        for bad in ("http://web.push.apple.com/a", "https://web.push.apple.com.evil.example/a", "https://web.push.apple.com@evil.example/a", "https://192.168.0.1/a", 7, ""):
+            self.assertEqual(page.say({"phone": bad})[0], 400, bad)
+        self.assertEqual(page.load("push.json", []), [])
+
+    def test_the_phone_is_told_when_the_agent_needs_leave_and_when_the_turn_ends(self):
+        events, told = queue.Queue(), queue.Queue()
+
+        class Line:
+            sock = type("S", (), {"settimeout": lambda self, s: None})()
+
+            def ask(self, method, **more):
+                self.turn = more.get("turnId")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def __iter__(self):
+                return ({"event": e, "turnId": t or self.turn} for e, t in iter(events.get, None))
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda: told.put(1)):
+            page.tell("restart it?")
+            events.put(("permission.requested", "someone else's"))
+            events.put(("text.delta", None))
+            events.put(("permission.requested", None))
+            told.get(timeout=5)
+            self.assertEqual((len(page.TALKING), told.qsize()), (1, 0), "told once, while the turn waits")
+            events.put(("turn.completed", None))
+            told.get(timeout=5)
+        self.assertFalse(page.TALKING)
+
+    def test_an_open_app_is_not_told_what_it_already_read(self):
+        told = []
+        with patch.object(page, "push", lambda: told.append(1)):
+            with patch.object(page.time, "sleep", lambda s: page.READ.__setitem__(0, time.monotonic() + 1)):
+                page.tell_phones()
+            self.assertEqual(told, [])
+            page.READ[0] = 0.0
+            page.tell_phones(wait=0)
+        self.assertEqual(told, [1])
 
 
 class Shared(unittest.TestCase):

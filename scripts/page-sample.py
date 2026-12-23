@@ -107,6 +107,21 @@ with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f
     json.dump({"enabled": True}, f)
 page.HANDS[:] = [config.get("kvmd_socket", ""), "admin", "Fake-admin-pw-1"]
 
+
+
+class Garage(page.Handler):
+    """The other KVM, at an address of its own that this page reaches as it would one on the tailnet."""
+    def seen(self):
+        return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], housesitter="Housesitter")]}
+
+
+garage = page.http.server.ThreadingHTTPServer(("127.0.0.1", 0), Garage)
+threading.Thread(target=garage.serve_forever, daemon=True).start()
+at = "http://127.0.0.1:%d" % garage.server_address[1]
+page.CSP = page.CSP.replace("connect-src 'self'", "connect-src 'self' %s ws%s" % (at, at[4:]))
+heard = page.kvm_macs
+page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
+
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)
 server.serve_forever()
