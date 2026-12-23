@@ -1,15 +1,16 @@
 {
-  "mac": "owners-macbook",
-  "reference_mac": "owners-mac-mini",
+  "profile": "work",
+  "mac": "<target>",
+  "reference_mac": "<reference>",
   "initial_password": "a-throwaway-the-owner-chose",
   "initial_password_is_not_secret": true,
   "account": {
-    "full_name": "Owner Name",
-    "short_name": "owner"
+    "full_name": "<full-name>",
+    "short_name": "<short-name>"
   },
   "region": "United States",
   "enroll": {
-    "work_email": "owner@example.com",
+    "work_email": "<work-email>",
     "install_command": "curl -fsSL -o ~/Downloads/CompanyPortal.pkg 'https://go.microsoft.com/fwlink/?linkid=853070' && pkgutil --check-signature ~/Downloads/CompanyPortal.pkg | grep -q 'Developer ID Installer: Microsoft Corporation' && sudo installer -pkg ~/Downloads/CompanyPortal.pkg -target /"
   },
   "setup_command": "curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/<kit>.sh | bash",
