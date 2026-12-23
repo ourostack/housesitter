@@ -177,11 +177,11 @@ export function readOs(dir, now = Date.now()) {
   if (!st?.checked_at) return null;
   const pending = st.pending && st.completed?.label !== st.pending.label ? { label: st.pending.label, version: st.pending.version } : null;
   const enforced = pending && st.enforced && st.enforced.at > now && (!pending.version || st.enforced.version === pending.version) ? st.enforced.date : null;
-  return { checked_at: st.checked_at, age_s: Math.round((now - Date.parse(st.checked_at)) / 1000), pending, enforced, installs_itself: pending ? st.native?.install ?? null : null, stage: pending ? st.stage || 'offered' : null, compliance: st.compliance || null };
+  return { checked_at: st.checked_at, age_s: Math.round((now - Date.parse(st.checked_at)) / 1000), pending, enforced, installs_itself: pending ? st.native?.install ?? null : null, stage: pending ? st.stage || 'offered' : null, compliance: st.compliance || null, verdict_tried: st.verdict_tried || null };
 }
 export function renderOs(o) {
   const c = o?.compliance;
-  return `${renderUpdate(o)}${c ? `\nmanagement: ${c.ok ? 'compliant' : `NOT COMPLIANT: ${c.items.join('; ')}`} (Company Portal, ${iso(c.at)})` : ''}`;
+  return `${renderUpdate(o)}${c ? `\nmanagement: ${c.ok ? 'compliant' : `NOT COMPLIANT: ${c.items.join('; ')}`} (Company Portal, ${iso(c.at)})` : o?.verdict_tried ? `\nmanagement: unknown; Company Portal gave no new answer (tried ${o.verdict_tried})` : ''}`;
 }
 function renderUpdate(o) {
   if (!o) return 'macOS update: not checked yet (restart-copilot --install-recovery)';
@@ -212,15 +212,19 @@ export function realOsDeps({ home = os.homedir(), copilotHome, hackamore, state 
     native: async () => parseNative(parseDefaults((await run('/usr/bin/defaults', ['read', '/Library/Preferences/com.apple.SoftwareUpdate'])).stdout)),
     version: async () => (await run('/usr/bin/sw_vers', ['-productVersion'])).stdout.trim(),
     // Company Portal's last answer; given `since`, a newer one. It asks management when it starts, so it is started hidden and closed again.
-    // One left open has not answered since then either, so nobody is using it, and it is started afresh.
+    // One left open is started afresh, unless somebody is at the Mac (they may be signing in to it). Undefined: it was not started.
     compliance: async (since) => {
       const dir = path.join(home, 'Library', 'Logs', 'Company Portal');
       const serial = ((await run('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'])).stdout.match(/"IOPlatformSerialNumber" = "([^"]+)"/) || [])[1];
       const read = () => { try { return parseCompliance(fs.readdirSync(dir).sort().slice(-2).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n'), serial); } catch { return null; } };
       let c = read();
-      if (!since || !fs.existsSync('/Applications/Company Portal.app')) return c;
+      if (!since) return c;
+      if (!fs.existsSync('/Applications/Company Portal.app')) return undefined;
       const quit = () => run('/usr/bin/pkill', ['-x', 'Company Portal']);
-      if ((await quit()).code === 0) await base.sleep(2000);
+      if ((await run('/usr/bin/pgrep', ['-x', 'Company Portal'])).code === 0) {
+        if (!(await base.idleMs() >= OS.idle)) return undefined;
+        await quit(); await base.sleep(2000);
+      }
       await run('/usr/bin/open', ['-gj', '-b', 'com.microsoft.CompanyPortalMac']);
       for (let i = 0; i < 15 && !(c?.at >= since); i++) { await base.sleep(2000); c = read(); }
       await quit();
@@ -276,7 +280,10 @@ export async function pass(opts, deps, say = () => {}) {
       // An answer from before the last restart may be about what that restart fixed. Company Portal is started once for each new answer wanted.
       const from = Math.max(now - t.verdict, boot || 0);
       let c = await deps.compliance();
-      if (!(c?.at >= from) && !opts.dry_run && !(Date.parse(st.verdict_tried) >= from)) { st.verdict_tried = iso(now); c = await deps.compliance(from); }
+      if (!(c?.at >= from) && !opts.dry_run && !(Date.parse(st.verdict_tried) >= from)) {
+        const fresh = await deps.compliance(from);
+        if (fresh !== undefined) { c = fresh; st.verdict_tried = iso(now); }
+      }
       st.compliance = c?.at >= from ? c : null;
     }
     save();
@@ -302,7 +309,8 @@ export async function pass(opts, deps, say = () => {}) {
   const restarting = st.reboot && !st.verified && now - Date.parse(st.reboot.at) < t.maxHold;
   const ask = opts.force || restarting ? null : askText({ update: st.completed?.label === update?.label ? null : update, enforced, compliance: st.compliance, version: await deps.version(), now });
   const about = [update?.label, ...(st.compliance?.items || [])].filter(Boolean);
-  const last = st.asked && now - Date.parse(st.asked.at) < t.reask ? st.asked : null;
+  // A restart ends the turn that was asked, so what it left undone is asked again.
+  const last = st.asked && Date.parse(st.asked.at) >= Math.max(now - t.reask, boot || 0) ? st.asked : null;
   if (ask && !(last && about.every((x) => last.about.includes(x)))) {
     if (opts.dry_run) out(`would ask the agent:\n${ask}`);
     else {
