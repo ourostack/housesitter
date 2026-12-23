@@ -484,6 +484,8 @@ def shrink_jpeg(jpg, width, run=subprocess.run):
 
 
 def ocr_text(kvmd, box=None):
+    if is_gl() and not os.path.isdir("/usr/share/tessdata"):
+        raise RuntimeError("no OCR on this KVM")  # GL.iNet's kvmd has the request and not the engine: it answered 500 at every look
     q = "ocr=1&allow_offline=1" + ("&ocr_left=%d&ocr_top=%d&ocr_right=%d&ocr_bottom=%d" % tuple(box) if box else "")
     with StreamWarm(kvmd):
         text = kvmd.json("/streamer/snapshot?%s" % q)
@@ -4370,7 +4372,17 @@ def agent_status(now):
         agent["processes_at"] = processes["at"]
         for key in ("daemon", "watcher"):
             agent[key] = processes.get(key) if isinstance(processes.get(key), bool) else None
+    agent["stops_idle"] = stops_idle()
     return agent
+
+
+def stops_idle(script="/etc/init.d/S99ouro"):
+    """Whether the agent's idle worker leaves memory. One that stays held the last 90 MB an Ouro update waits for (2026-12-23)."""
+    try:
+        with open(script) as f:
+            return bool(re.search(r"^WORKER_IDLE_MINUTES='?[1-9]", f.read(), re.M))
+    except OSError:
+        return None
 
 
 def report_replies(cfg, st, agent, now, log):

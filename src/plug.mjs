@@ -152,7 +152,7 @@ export async function prove({ ssh, dir = '/etc/kvmd/user/housesitter', sleep = (
     const b = await state();
     if (!b._error && (b.usb_seen > (b0.usb_seen || 0) || (b.pending && b.pending >= t0))) { bootS = Math.round((now() - t0) / 1000); say(`boot seen at ${bootS} s`); break; }
   }
-  if (bootS == null) return { ok: false, why: `no boot seen within ${bootWaitMs / 60000} min of the power cut. Does the Mac start by itself after a power cut? (System Settings > Energy > Start up automatically after a power failure, or sudo pmset -a autorestart 1)` };
+  if (bootS == null) return { ok: false, why: `no boot seen within ${bootWaitMs / 60000} min of the power cut. Does the Mac start by itself after a power cut? (System Settings > Energy > Start up when power is connected: Always, or on an older Mac, Start up automatically after a power failure)` };
   let last = null;
   while (now() - t0 < desktopWaitMs) {
     await sleep(5000);

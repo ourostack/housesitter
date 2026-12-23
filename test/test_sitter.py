@@ -427,7 +427,27 @@ class PeerTrust(unittest.TestCase):
             W.peer_trust_add("mac-mini", PEER_CASES["key"], "mini", {"ops": ["everything"]})
 
 
+class NoTextReader(unittest.TestCase):
+    def test_a_kvm_without_one_is_not_asked(self):
+        asked = []
+        kvmd = types.SimpleNamespace(json=lambda path: asked.append(path) or "Enter Password")
+        with patch.object(W, "StreamWarm", side_effect=lambda _: contextlib.nullcontext()), patch.object(W.os.path, "isdir", return_value=False):
+            with patch.object(W, "is_gl", return_value=True), self.assertRaises(RuntimeError):
+                W.ocr_text(kvmd)
+            self.assertEqual(asked, [])
+            with patch.object(W, "is_gl", return_value=False):
+                self.assertEqual(W.ocr_text(kvmd), "Enter Password")
+
+
 class AgentReplies(unittest.TestCase):
+    def test_the_start_script_says_whether_an_idle_agent_leaves_memory(self):
+        script = os.path.join(scratch(), "S99ouro")
+        self.assertIsNone(W.stops_idle(script), "no agent here")
+        for line, said in (("WORKER_IDLE_MINUTES=10", True), ("WORKER_IDLE_MINUTES=", False), ("MAX_OLD_SPACE_MB=160", False)):
+            with open(script, "w") as f:
+                f.write("#!/bin/sh\n%s\n" % line)
+            self.assertIs(W.stops_idle(script), said)
+
     def test_hourly_status_does_not_refresh_a_stale_sample_or_treat_a_flush_as_a_reply(self):
         import runpy
         publisher = runpy.run_path(os.path.join(ROOT, "device", "ouro-agent", "publish-agent-status.py"))
