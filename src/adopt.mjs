@@ -381,8 +381,6 @@ export function steps() {
         if (Object.hasOwn(mac, 'outbox')) config.outbox = mac.outbox?.gist ? { gist: mac.outbox.gist, inbox: mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null;
         let r = await x.deps.ssh(INSTALL_SITTER, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `ssh to the KVM failed: ${String(r.stderr).slice(0, 200)}` };
-        r = await installPage(x.deps);
-        if (!r.ok) return { ok: false, stop: true, detail: r.detail };
         r = await x.deps.ssh(WRITE_CONFIG, JSON.stringify(config, null, 2));
         if (r.status !== 0) return { ok: false, stop: true, detail: `could not write ${CONFIG} on the KVM. Check free space and permissions, then run housesitter adopt ${x.name} again` };
         installed = config;
@@ -414,9 +412,10 @@ export function steps() {
           const m = await x.deps.ssh(`[ -e /dev/rknpu ] && [ -e /usr/lib/librknnrt.so ] && mkdir -p ${DIR}/npu && python3 -c "import sys,base64; open('${DIR}/${f}','wb').write(base64.b64decode(sys.stdin.read()))" && echo npu`, model);
           if (String(m.stdout).includes('npu')) npu = '; reads the Mac\'s clock on the KVM\'s NPU';
         }
+        const page = await installPage(x.deps); // last: a page that can't be copied never keeps the sitter from being installed
         const keptKeys = ['health', 'unlock_lock_screen'].filter((k) => had[k] != null && !Object.hasOwn(mac, k));
         const kept = keptKeys.length ? `; kept ${keptKeys.join(' and ')} from the KVM` : '';
-        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}${kept}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${config.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${config.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
+        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}${kept}${page.ok ? '' : `; no fleet page: ${page.detail}`}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${config.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${config.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
       },
     },
     {

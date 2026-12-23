@@ -260,9 +260,9 @@ Housesitter and the agent on the Mac (Ouroboros) talk in free text through two s
 
 ## Every Mac at a glance
 
-**On your phone:** open `https://<your KVM>.<your tailnet>.ts.net:8443` with Tailscale on. Every KVM serves the same page: each Mac by name, whether it's awake, frozen, off or waiting for its password, what is wrong, whether it's personal or work, which agent is on it, and when it was last seen, the ones that need you first. A KVM stays up when its Mac goes down, so the page does too. `housesitter adopt` installs it. A Mac's name, kind and agent come from `"about": {"name": "Studio", "kind": "personal", "agent": "Slugger"}` in its config entry.
+**On your phone:** open `https://<your KVM>.<your tailnet>.ts.net:8443` with Tailscale on. Every KVM serves the page: each Mac by name, whether it's awake, frozen, off or waiting for its password, what is wrong, whether it's personal or work, which agent is on it, and when it was last seen, the ones that need you first. A KVM stays up when its Mac goes down, so the page does too. `housesitter adopt` installs it. A Mac's name, kind and agent come from `"about": {"name": "Studio", "kind": "personal", "agent": "Slugger"}` in its config entry.
 
-To put a Mac on it that has no KVM, run this on that Mac once: `housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger`. It then tells every KVM on the tailnet each minute that it's here.
+A KVM knows its own Mac, and every Mac that checks in. So run this once on each Mac: `housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger`. It then tells every KVM on the tailnet each minute that it's here.
 
 **In a terminal:**
 

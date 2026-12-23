@@ -22,8 +22,8 @@ for name, value in {
 }.items():
     with open(os.path.join(page.HOME, name), "w") as f:
         json.dump(value, f)
-page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, now)
-page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, now)
-page.check_in({"name": "MacBook Pro", "kind": "work", "laptop": True}, now - 9 * 3600000)
+page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
+page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+page.check_in({"name": "MacBook Pro", "kind": "work", "laptop": True}, "3", now - 9 * 3600000)
 
 page.serve(int(sys.argv[1]) if len(sys.argv) > 1 else 4173).serve_forever()

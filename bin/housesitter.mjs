@@ -221,15 +221,12 @@ async function holdCmd() {
   return 0;
 }
 
-// `build-sweep`: only disk-prune's build-output stage (src/disk-prune.mjs `buildSweep`), over the worktrees of every repository
-// under `disk_prune.repo_roots`. --install writes its launchd job, which runs it with --if-due every ten minutes.
+// `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
 async function fleetCheckIn() {
   const label = 'bot.ouro.housesitter.check-in';
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
-    if (json) emit(r); else say('✓ this Mac no longer checks in; the page shows it as asleep or off');
-    return 0;
   }
   if (opt.kind && !['personal', 'work'].includes(opt.kind)) throw new Refusal('input-invalid', `--kind is personal or work; got ${opt.kind}`);
   const cfg = loadConfig();
@@ -237,19 +234,21 @@ async function fleetCheckIn() {
   const fleet = { ...cfg.fleet, ...said };
   let kvms;
   try { kvms = CheckIn.kvmsOf(CheckIn.tailnetStatus()); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), laptop: CheckIn.isLaptop() }), kvms);
+  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), laptop: CheckIn.isLaptop(), gone: !!opt.uninstall }), kvms);
   if (opt.install) {
-    if (Object.keys(said).length) saveConfig({ ...cfg, fleet });
+    if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
     say('✓ this Mac now checks in every minute');
   }
   if (json) emit({ told });
-  else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ on the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
+  else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
   return told.every((t) => t.ok) ? 0 : 1;
 }
 
+// `build-sweep`: only disk-prune's build-output stage (src/disk-prune.mjs `buildSweep`), over the worktrees of every repository
+// under `disk_prune.repo_roots`. --install writes its launchd job, which runs it with --if-due every ten minutes.
 async function buildSweepCmd() {
   if (opt.install || opt.uninstall) {
     const label = 'bot.ouro.housesitter.build-sweep';

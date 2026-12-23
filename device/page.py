@@ -6,7 +6,7 @@ It listens on loopback only. `tailscale serve` puts it at https://<this KVM>:844
 identity header of the person asking; a request without one is refused. Python 3 standard library only.
 
 What it knows: this KVM's own Mac, from the sitter's status.json, and the Macs that check in (`housesitter fleet
-check-in`, every minute), kept in macs.json. A KVM never asks another device for anything."""
+check-in`, every minute), one record for each tailnet device, kept in macs.json. A KVM never asks another device for anything."""
 import http.server
 import json
 import os
@@ -20,7 +20,7 @@ FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page")
 PORT = 8787
 HTTPS_PORT = 8443
 QUIET_MS = 5 * 60000  # the sitter and the Macs both report every minute
-GONE_MS = 30 * 86400000  # a renamed or retired Mac leaves the page
+GONE_MS = 30 * 86400000  # a Mac that is never seen again leaves the page
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 SAVING = threading.Lock()
@@ -60,20 +60,24 @@ def own_mac(now):
             "watts": (s.get("obs") or {}).get("watts")}
 
 
+def sentences(problems):
+    return " ".join(p[0].upper() + p[1:] + "." for p in problems)
+
+
 def other_macs(now):
     out = []
-    for name, m in load("macs.json", {}).items():
+    for m in load("macs.json", {}).values():
         quiet = now - m["at"] > QUIET_MS
         problems = m.get("problems") or []
         if quiet and m.get("laptop"):
             word, tone, note = "Asleep or off", "quiet", None
         elif quiet:
-            word, tone, note = "Not answering", "bad", "It has stopped checking in, and it has no KVM to look through."
+            word, tone, note = "Not answering", "bad", "It has stopped checking in."
         elif problems:
-            word, tone, note = "Needs a look", "warn", " ".join(p[0].upper() + p[1:] + "." for p in problems)
+            word, tone, note = "Needs a look", "warn", sentences(problems)
         else:
             word, tone, note = "Awake", "good", None
-        out.append({"name": name, "kind": m.get("kind"), "agent": m.get("agent"), "word": word, "tone": tone, "note": note, "at": m["at"]})
+        out.append({"name": m["name"], "kind": m.get("kind"), "agent": m.get("agent"), "word": word, "tone": tone, "note": note, "at": m["at"], "problems": [] if quiet else problems})
     return out
 
 
@@ -81,11 +85,18 @@ def macs(now=None):
     """Every Mac this KVM knows of, the ones that need a person first."""
     now = now or int(time.time() * 1000)
     order = {"bad": 0, "warn": 1, "good": 2, "quiet": 3}
-    return sorted([own_mac(now)] + other_macs(now), key=lambda m: (order[m["tone"]], m["name"].lower()))
+    own, others = own_mac(now), []
+    for m in other_macs(now):
+        problems = m.pop("problems")
+        if m["name"] != own["name"]:
+            others.append(m)
+        elif problems and own["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
+            own.update(word="Needs a look", tone="warn", note=sentences(problems))
+    return sorted([own] + others, key=lambda m: (order[m["tone"]], m["name"].lower()))
 
 
-def check_in(body, now=None):
-    """A Mac says it's here. Returns None, or what is wrong with what it sent."""
+def check_in(body, device, now=None):
+    """The Mac at this tailnet address says it's here, or that it's leaving. Returns None, or what is wrong with what it sent."""
     now = now or int(time.time() * 1000)
 
     def line(v, most):
@@ -101,7 +112,9 @@ def check_in(body, now=None):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        known[body["name"]] = {"at": now, "kind": body.get("kind"), "agent": body.get("agent"), "laptop": body.get("laptop") is True, "problems": problems}
+        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "laptop": body.get("laptop") is True, "problems": problems}
+        if body.get("gone") is True:
+            del known[device]
         path = os.path.join(HOME, "macs.json")
         with open(path + ".new", "w") as f:
             json.dump(known, f)
@@ -172,17 +185,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(404, {"error": "no such page"})
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            wrong = check_in(json.loads(self.rfile.read(size))) if size <= 65536 else "too long"
-        except ValueError:
+            # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
+            wrong = check_in(json.loads(self.rfile.read(size)), self.headers.get("X-Forwarded-For", "")) if size <= 65536 else "too long"
+        except (ValueError, RecursionError):
             wrong = "the body must be JSON"
         self.answer(400 if wrong else 200, {"error": wrong} if wrong else {"ok": True})
 
 
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        pass  # a phone that left mid-answer is not worth a line in page.log
+
+
 def serve(port=PORT):
-    s = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    s = Server(("127.0.0.1", port), Handler)
     s.daemon_threads = True
     s.files = page_files()
     return s
+
+
+def share(run=subprocess.run):
+    """Put the page on the tailnet. Returns None, or why not: with HTTPS off, Tailscale prints a link to turn it on and waits."""
+    try:
+        r = run(["tailscale", "serve", "--bg", "--https=%d" % HTTPS_PORT, "http://127.0.0.1:%d" % PORT], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        said, ok = r.stdout, r.returncode == 0
+    except subprocess.TimeoutExpired as e:
+        said, ok = e.stdout or b"no answer in 30 s", False
+    except OSError as e:
+        said, ok = str(e).encode("utf-8"), False
+    return None if ok else said.decode("utf-8", "replace").strip()[:300] or "no reason given"
 
 
 def main():
@@ -192,9 +223,9 @@ def main():
     except OSError:
         pass
     s = serve()
-    r = subprocess.run(["tailscale", "serve", "--bg", "--https=%d" % HTTPS_PORT, "http://127.0.0.1:%d" % PORT], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
-    if r.returncode:
-        print("page: tailscale serve failed: %s" % (r.stderr or r.stdout).strip()[:300], file=sys.stderr)
+    why = share()
+    if why:
+        print("page: tailscale serve failed: %s" % why, file=sys.stderr)
         return 1
     parent = os.getppid()
 

@@ -21,8 +21,8 @@ export function tailnetStatus(run = spawnSync) {
 export const kvmsOf = (status) => Object.values(status.Peer || {}).filter((p) => p.Online && p.Tags?.includes(TAG)).map((p) => p.DNSName.replace(/\.$/, '')).sort();
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
-export function record({ fleet = {}, hostname = os.hostname(), freeGb, laptop = false }) {
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, laptop, problems: problems({ disk: { free_gb: freeGb } }) };
+export function record({ fleet = {}, hostname = os.hostname(), freeGb, laptop = false, gone = false }) {
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, laptop, gone, problems: problems({ disk: { free_gb: freeGb } }) };
 }
 
 /** A laptop sleeps, so its silence is nothing to look at; a desktop's is. */

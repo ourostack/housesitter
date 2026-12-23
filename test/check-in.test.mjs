@@ -18,7 +18,7 @@ test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing e
 });
 
 test('a Mac goes by its config\'s name, else its own, and says when its disk is nearly full', () => {
-  assert.deepEqual(record({ hostname: 'studio.local', freeGb: 200 }), { name: 'studio', kind: null, agent: null, laptop: false, problems: [] });
+  assert.deepEqual(record({ hostname: 'studio.local', freeGb: 200 }), { name: 'studio', kind: null, agent: null, laptop: false, gone: false, problems: [] });
   const r = record({ fleet: { name: 'Studio', kind: 'personal', agent: 'Slugger' }, hostname: 'x', freeGb: 3 });
   assert.deepEqual([r.name, r.kind, r.agent, r.problems.length], ['Studio', 'personal', 'Slugger', 1]);
 });
