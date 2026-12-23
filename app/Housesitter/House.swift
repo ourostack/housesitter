@@ -63,9 +63,9 @@ struct Housefront<Inside: View>: View {
 }
 
 /// One Mac's window: its screen, blinds where that is private, or plain panes where there is none to see. It is lit
-/// once the Mac has answered.
+/// once the Mac has answered, and dark until then or where no Mac is known yet.
 struct Window: View {
-    let mac: Mac
+    let mac: Mac?
     var corner = 12.0
     /// How far the blinds are up.
     var raised = 0.0
@@ -73,25 +73,27 @@ struct Window: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-        Color.clear.aspectRatio(16 / 10, contentMode: .fit)
+        let lit = mac?.lit ?? false, frozen = mac?.frozen ?? false
+        let blinds = mac.map { $0.kvm != nil && $0.isPrivate } ?? false
+        let size = screen?.seen == nil ? CGSize(width: 16, height: 9) : screen!.live.size
+        Color.clear.aspectRatio(size, contentMode: .fit)
             .overlay {
                 ZStack {
-                    LinearGradient(colors: mac.lit ? [.hex(0xFFE3A6), .hex(0xFFBF62)] : [.hex(0x3A5A4D), .hex(0x203D32)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: lit ? [.hex(0xFFE3A6), .hex(0xFFBF62)] : [.hex(0x3A5A4D), .hex(0x203D32)], startPoint: .top, endPoint: .bottom)
                     if let screen, screen.seen != nil {
-                        Picture(screen: screen).background(.black).saturation(mac.frozen ? 0.25 : 1).transition(.opacity)
-                    } else if mac.kvm == nil || !mac.isPrivate {
+                        Picture(screen: screen).background(.black).saturation(frozen ? 0.25 : 1).transition(.opacity)
+                    } else if !blinds {
                         Panes().stroke(House(scheme).frame, lineWidth: 4)
                     }
-                    if mac.kvm != nil, mac.isPrivate { Blinds(raised: raised, lit: mac.lit) }
-                    if mac.frozen { Frost() }
+                    if blinds { Blinds(raised: raised, lit: lit) }
+                    if frozen { Frost() }
                 }
             }
-            .clipShape(shape)
+            .clipShape(.rect(cornerRadius: corner, style: .continuous))
             .padding(5)
             .background(House(scheme).frame, in: RoundedRectangle(cornerRadius: corner + 5, style: .continuous))
-            .shadow(color: House.lamp.opacity(scheme == .dark && mac.lit && !mac.frozen ? 0.38 : 0), radius: 22)
-            .ouroAnimation(.slow, value: mac.lit)
+            .shadow(color: House.lamp.opacity(scheme == .dark && lit && !frozen ? 0.38 : 0), radius: 22)
+            .ouroAnimation(.slow, value: lit)
             .ouroAnimation(.slow, value: screen?.seen == nil)
             .accessibilityHidden(true)
     }
@@ -130,8 +132,7 @@ private struct Blinds: View, @MainActor Animatable {
 private struct Frost: View {
     var body: some View {
         GeometryReader { space in
-            Rectangle().strokeBorder(.white, lineWidth: space.size.width * 0.05).blur(radius: space.size.width * 0.03)
-            Rectangle().fill(.white.opacity(0.12))
+            Rectangle().strokeBorder(.white, lineWidth: space.size.width * 0.02).blur(radius: space.size.width * 0.012)
         }
     }
 }

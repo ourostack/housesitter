@@ -24,36 +24,39 @@ struct ControlView: View {
     private var sideways: Bool { height == .compact }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("You’re controlling \(mac.name)", systemImage: "hand.point.up.left.fill").font(.subheadline.weight(.semibold)).foregroundStyle(House.lamp).lineLimit(1)
-                Spacer()
-                Button(action: stop) {
-                    Text("Stop").font(.headline).foregroundStyle(.black).padding(.horizontal, 22).frame(minHeight: 44).background(House.lamp, in: .capsule)
-                }
-                .buttonStyle(.ouroPress).accessibilityLabel("Stop controlling")
-            }
-            .padding(.horizontal, 20).padding(.vertical, sideways ? 4 : 8)
-            if let now = mac.work?.now, now.by != .you {
-                Text("Housesitter, now: \(now.text)").font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.bottom, 8)
-            }
-            GeometryReader { space in
-                let fit = fitted(in: space.size)
-                if sideways {
-                    ZStack { picture(fit); touches() }
-                } else {
-                    VStack(spacing: 0) {
-                        picture(fit)
-                        ZStack {
-                            Color.clear
-                            Text(words).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).padding(24)
-                            touches()
+        Group {
+            if sideways {
+                GeometryReader { space in
+                    // The keys keep a narrow column; the picture has the rest.
+                    let fit = fitted(in: CGSize(width: space.size.width - 116, height: space.size.height))
+                    HStack(spacing: 14) {
+                        ZStack { picture(fit); touches() }
+                        VStack(alignment: .leading, spacing: 8) {
+                            letGo
+                            whoHasIt
+                            ScrollView(showsIndicators: false) { VStack(alignment: .leading, spacing: 8) { keys } }
                         }
+                        .frame(width: 102)
                     }
                 }
+                .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 0) {
+                    HStack { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
+                    GeometryReader { space in
+                        VStack(spacing: 14) {
+                            picture(fitted(in: space.size))
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.06))
+                                Text(words).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).padding(24)
+                                touches()
+                            }
+                            .padding(.horizontal, 12)
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keys }.padding(.horizontal, 12) }.padding(.vertical, 8)
+                }
             }
-            bar
         }
         .background { Color.hex(0x05100B).ignoresSafeArea() }
         .background { TypedText(active: $typing, type: type, press: press).frame(width: 1, height: 1).opacity(0.01) }
@@ -140,22 +143,31 @@ struct ControlView: View {
     private static let holds: [(String, String, String)] = [("MetaLeft", "command", "Command"), ("AltLeft", "option", "Option"), ("ControlLeft", "control", "Control"), ("ShiftLeft", "shift", "Shift")]
     private static let more: [(String, String, String)] = [("ArrowLeft", "←", "Left arrow"), ("ArrowDown", "↓", "Down arrow"), ("ArrowUp", "↑", "Up arrow"), ("ArrowRight", "→", "Right arrow"), ("Enter", "return", "Return")]
 
-    private var bar: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    key("Keyboard", "Keyboard", on: typing) { typing.toggle() }
-                    key("Zoom", "Zoom", on: zoomed) { zoomed.toggle() }
-                    ForEach(Self.keys, id: \.0) { code, word, name in key(word, name) { press(code) } }
-                    ForEach(Self.holds, id: \.0) { code, word, name in
-                        key(word, name, on: held.contains(code)) { if held.remove(code) == nil { held.insert(code) } }
-                    }
-                    ForEach(Self.more, id: \.0) { code, word, name in key(word, name) { press(code) } }
-                }
-                .padding(.horizontal, 12)
+    @ViewBuilder private var keys: some View {
+        key("Keyboard", "Keyboard", on: typing) { typing.toggle() }
+        key("Zoom", "Zoom", on: zoomed) { zoomed.toggle() }
+        ForEach(Self.keys, id: \.0) { code, word, name in key(word, name) { press(code) } }
+        ForEach(Self.holds, id: \.0) { code, word, name in
+            key(word, name, on: held.contains(code)) { if held.remove(code) == nil { held.insert(code) } }
+        }
+        ForEach(Self.more, id: \.0) { code, word, name in key(word, name) { press(code) } }
+    }
+
+    /// That you have it, and what Housesitter does on it meanwhile.
+    private var whoHasIt: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("You’re controlling \(mac.name)").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(House.lamp)
+            if let now = mac.work?.now, now.by != .you {
+                Text("Housesitter, now: \(now.text)").font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(sideways ? 4 : 2)
             }
         }
-        .padding(.vertical, 8)
+    }
+
+    private var letGo: some View {
+        Button(action: stop) {
+            Text("Stop").font(.headline).foregroundStyle(.black).padding(.horizontal, 22).frame(maxWidth: sideways ? .infinity : nil, minHeight: 44).background(House.lamp, in: .capsule)
+        }
+        .buttonStyle(.ouroPress).accessibilityLabel("Stop controlling")
     }
 
     private func key(_ word: String, _ name: String, on: Bool = false, press: @escaping () -> Void) -> some View {

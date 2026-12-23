@@ -90,7 +90,7 @@ struct TalkView: View {
     @ViewBuilder private func message(_ said: Talk.Said, continued: Bool) -> some View {
         switch said.from {
         case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) }
-        case .agent: OuroMessage(role: .assistant, continued: continued) { Text(said.text) }
+        case .agent: OuroMessage(role: .assistant, imageURL: Bundle.main.url(forResource: "Housesitter", withExtension: "png"), continued: continued) { Text(said.text) }
         case .app: note(said.text)
         }
     }

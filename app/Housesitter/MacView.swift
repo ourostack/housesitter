@@ -90,7 +90,7 @@ struct MacView: View {
         guard watching else { return nil }
         switch screens[id].live.state {
         case .waiting: return "Getting its screen…"
-        case .live: return "Live. You’re only watching."
+        case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : "Live. You’re only watching."
         case .dark: return "No picture. It may be off, or its display asleep."
         case .lost: return "Lost its picture. Trying again…"
         }
@@ -121,11 +121,18 @@ struct MacView: View {
                 if mac.mayControl {
                     OuroButton(name: "Control \(mac.name)", variant: mac.action == nil ? .solid : .glass, size: .lg, shape: .pill) {
                         withOuroAnimation(.base, reduceMotion: still) { controlling = mac.id }
-                    } label: { Text("Control") }
+                    } label: { Text("Control").padding(.horizontal, 8) }
+                        .fixedSize()
                 }
             }
         }
         .frame(maxWidth: 512).padding(.horizontal, 24).padding(.bottom, 4)
+        .frame(maxWidth: .infinity)
+        .background {
+            // What scrolls past fades out before it gets under the buttons.
+            LinearGradient(stops: [.init(color: house.wall.opacity(0), location: 0), .init(color: house.wall, location: 0.25)], startPoint: .top, endPoint: .bottom)
+                .padding(.top, -28).ignoresSafeArea()
+        }
     }
 }
 

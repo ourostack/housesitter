@@ -30,6 +30,7 @@ struct HomeView: View {
                     .transition(.opacity)
             }
         }
+        .preferredColorScheme(controlling == nil ? nil : .dark) // the room goes dark, the clock with it
         .sheet(item: $asking) { TalkView(sitter: $0.sitter, about: $0.about) }
         .onOpenURL { url in
             guard let kvm = KVM(link: url) else { return }
@@ -131,6 +132,7 @@ private struct Floors: View {
         let large = macs.filter { type.isAccessibilitySize || $0.showsPicture || $0.action != nil }
         let small = macs.filter { mac in !large.contains { $0.id == mac.id } }
         VStack(alignment: .leading, spacing: 20) {
+            if macs.isEmpty { Window(mac: nil) }
             ForEach(large) { window($0, large: true) }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 20) {
                 ForEach(small) { window($0, large: false) }
