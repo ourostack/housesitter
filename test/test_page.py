@@ -63,7 +63,7 @@ class Words(PageCase):
 
     def test_the_page_never_carries_the_screen_or_what_the_sitter_holds(self):
         self.see("healthy", glimpse="SCREEN", secrets={"mac": True}, recent=[{"kind": "unlock"}])
-        self.assertEqual(set(page.own_mac(NOW)), {"name", "kind", "agent", "word", "tone", "note", "at", "watts", "action"})
+        self.assertEqual(set(page.own_mac(NOW)), {"name", "kind", "agent", "word", "tone", "note", "at", "watts", "action", "since"})
 
 
 class CheckIn(PageCase):
@@ -75,7 +75,7 @@ class CheckIn(PageCase):
         self.assertEqual([(m["name"], m["word"], m["tone"]) for m in late], [("Studio", "Not answering", "bad"), ("Mac mini", "Awake", "good")])
 
     def test_a_laptop_that_sleeps_is_nothing_to_look_at(self):
-        page.check_in({"name": "Air", "laptop": True}, "a", NOW - 9 * 3600000)
+        page.check_in({"name": "Air", "sleeps": True}, "a", NOW - 9 * 3600000)
         air = page.macs(NOW)[-1]
         self.assertEqual((air["name"], air["word"], air["tone"]), ("Air", "Asleep or off", "quiet"))
 

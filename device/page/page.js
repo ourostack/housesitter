@@ -12,16 +12,27 @@ function ago(at) {
   return h < 36 ? `seen ${h === 1 ? 'an hour' : `${h} hours`} ago` : `seen ${Math.round(h / 24)} days ago`;
 }
 
+/** When a bad stretch began: the time today, else the day too. */
+function since(at) {
+  const d = new Date(at);
+  const today = d.toDateString() === new Date().toDateString();
+  return ` since ${d.toLocaleString([], { ...(today ? {} : { weekday: 'short' }), hour: 'numeric', minute: '2-digit' })}`;
+}
+
+/** Sets a line only when it changes, so a screen reader doesn't say it again. */
+const say = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+
 function draw(macs) {
   const need = macs.filter((m) => ['bad', 'warn'].includes(m.tone));
-  $('summary').textContent = !need.length ? 'All well.' : need.length === 1 ? `${need[0].name} needs a look.` : `${need.length} of ${macs.length} need a look.`;
+  const rest = need.length - 1;
+  say('summary', !need.length ? 'All well.' : `${need[0].name}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`);
   const next = el('div', '');
   next.append(...macs.map((m, i) => {
     const box = el('section', '');
     box.setAttribute('aria-labelledby', `mac-${i}`);
     const facts = [m.kind && `${m.kind[0].toUpperCase()}${m.kind.slice(1)}`, m.agent, m.watts != null && `${Math.round(m.watts)} W`, ago(m.at)].filter(Boolean).join(' · ');
     const p = el('p', '');
-    p.append(el('strong', m.note ? `${m.word}.` : m.word, m.tone), m.note ? ` ${m.note}` : '', el('br', ''), el('span', facts, 'quiet'));
+    p.append(el('strong', `${m.word}${m.since ? since(m.since) : ''}${m.note ? '.' : ''}`, m.tone), m.note ? ` ${m.note}` : '', el('br', ''), el('span', facts, 'quiet'));
     box.append(Object.assign(el('h2', m.name), { id: `mac-${i}` }), p);
     if ('action' in m) {
       const row = el('p', '', 'row');
@@ -117,7 +128,7 @@ async function refresh() {
     draw(known);
   } catch {
     draw(known); // the ages keep counting
-    $('summary').textContent = "Can't reach this KVM. Check that Tailscale is on; this is what it last said.";
+    say('summary', "Can't reach this KVM. Check that Tailscale is on; this is what it last said.");
   }
 }
 setInterval(refresh, 10000);

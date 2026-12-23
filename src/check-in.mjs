@@ -24,12 +24,15 @@ export const kvmsOf = (status) => Object.values(status.Peer || {}).filter((p) =>
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
-export function record({ fleet = {}, hostname = os.hostname(), freeGb, laptop = false, gone = false }) {
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, laptop, gone, problems: problems({ disk: { free_gb: freeGb } }) };
+export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false }) {
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, sleeps, gone, problems: problems({ disk: { free_gb: freeGb } }) };
 }
 
-/** A laptop sleeps, so its silence is nothing to look at; a desktop's is. */
-export const isLaptop = (run = spawnSync) => /InternalBattery/.test(run('/usr/bin/pmset', ['-g', 'batt'], { encoding: 'utf8', timeout: 5000 }).stdout || '');
+/** A laptop that is let sleep goes silent for good reasons; any other Mac's silence is something to look at. */
+export function maySleep(run = spawnSync) {
+  const pmset = (...args) => run('/usr/bin/pmset', ['-g', ...args], { encoding: 'utf8', timeout: 5000 }).stdout || '';
+  return /InternalBattery/.test(pmset('batt')) && !/SleepDisabled\s+1/.test(pmset());
+}
 
 export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir); return Math.round((s.bavail * s.bsize) / 1e9); };
 

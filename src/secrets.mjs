@@ -31,7 +31,8 @@ export function secretTarget(name, which, mac = {}) {
 export async function sealOnKvm({ name, which, target, store, ssh, onSitter }) {
   const value = store.get(target.ref);
   if (!value) throw fail('action-unavailable', `no ${which} for ${name} in this Mac's Keychain (${target.ref}). Fix: housesitter secret ${name} ${which} --kvm, type it, then Return`);
-  const r = await ssh(onSitter(`store-secret ${target.kvmName}`), value);
+  const label = `'${String(name).replace(/'/g, `'\\''`)}'`;
+  const r = await ssh(onSitter(`store-secret ${target.kvmName}${target.kvmName === 'mac' ? ` --for-mac ${label}` : ''}`), value);
   if (r.status !== 0) throw fail('action-failed', `the KVM did not seal ${which}: ${String(r.stderr || r.stdout).trim().slice(0, 200) || `ssh exit ${r.status}`}`);
   try { return JSON.parse(String(r.stdout).trim().split('\n').at(-1)); } catch { throw fail('action-failed', `the KVM gave no receipt for ${which}`); }
 }
@@ -43,7 +44,7 @@ export function fakeSecretDeps(vault = {}) {
     sealed,
     store: { get: (r) => vault[r] ?? null, set: (r, v) => { vault[r] = v; } },
     ssh: async (cmd, input) => {
-      const m = /sitter\.py store-secret ([a-z][a-z0-9-]*)$/.exec(cmd);
+      const m = /sitter\.py store-secret ([a-z][a-z0-9-]*)(?: --for-mac '.*')?$/.exec(cmd);
       if (!m) return { status: 1, stdout: '', stderr: `unexpected: ${cmd}` };
       sealed[m[1]] = input;
       return { status: 0, stdout: `${JSON.stringify({ stored: m[1], bound_to: 'hardware' })}\n`, stderr: '' };

@@ -72,7 +72,7 @@ def own_mac(now):
         word, tone, note = "Being set up", "good", None
     return {"name": (setup or {}).get("mac") or about.get("name") or cfg.get("name", "Mac"),
             "kind": about.get("kind"), "agent": about.get("agent"), "word": word, "tone": tone, "note": note, "at": at,
-            "watts": (s.get("obs") or {}).get("watts"), "action": None if word == "No news" else action(s)}
+            "watts": (s.get("obs") or {}).get("watts"), "since": None if setup or tone == "good" else at if word == "No news" else s.get("since"), "action": None if word == "No news" else action(s)}
 
 
 def sentences(problems):
@@ -84,7 +84,7 @@ def other_macs(now):
     for m in load("macs.json", {}).values():
         quiet = now - m["at"] > QUIET_MS
         problems = m.get("problems") or []
-        if quiet and m.get("laptop"):
+        if quiet and m.get("sleeps"):
             word, tone, note = "Asleep or off", "quiet", None
         elif quiet:
             word, tone, note = "Not answering", "bad", "It has stopped checking in."
@@ -127,7 +127,7 @@ def check_in(body, device, now=None):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "laptop": body.get("laptop") is True, "problems": problems}
+        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "problems": problems}
         if body.get("gone") is True:
             del known[device]
         path = os.path.join(HOME, "macs.json")
@@ -239,7 +239,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(403, {"error": "not from a web page"})
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(size)) if size <= 65536 else None
+            body = json.loads(self.rfile.read(size)) if 0 <= size <= 65536 else None
             if self.path == "/api/do" and isinstance(body, dict):
                 return self.answer(200, ask_sitter(body))
             # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.

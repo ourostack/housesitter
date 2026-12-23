@@ -21,7 +21,7 @@ kvm = args.pop(args.index("--kvm") + 1) if "--kvm" in args else None
 now = int(time.time() * 1000)
 for name, value in {
     "config.json": {"name": "studio", "about": {"name": "Studio", "kind": "personal", "agent": "Ada's agent"}, **({"kvmd_socket": kvm} if kvm else {})},
-    "status.json": {"state": "hung", "at": now, "obs": {"watts": 11.6}, "can": {"plug": True}},
+    "status.json": {"state": "hung", "at": now, "since": now - 25 * 60000, "obs": {"watts": 11.6}, "can": {"plug": True}},
 }.items():
     with open(os.path.join(page.HOME, name), "w") as f:
         json.dump(value, f)
@@ -29,6 +29,6 @@ if kvm:
     os.environ["HOUSESITTER_HOME"] = page.HOME
 page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
 page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
-page.check_in({"name": "MacBook Pro", "kind": "work", "laptop": True}, "3", now - 9 * 3600000)
+page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
 
 page.serve(int(args[0]) if args and args[0].isdigit() else 4173).serve_forever()

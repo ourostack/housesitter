@@ -104,6 +104,13 @@ class McpTest(PluginCase):
             self.assertEqual(got, {"ok": True, "result": {"op": op, "args": sent}}, tool)
             self.assertEqual([(c["argv1"], c["op"], c["args"]) for c in self.sitter_calls()], [("do", op, sent)], tool)
 
+    def test_dedicated_plugin_sends_its_configured_target_to_the_sitter(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"HOUSESITTER_EXPECT_MAC": "target"}):
+            got, rep = self.call("sitter_unlock")
+        self.assertFalse(rep["isError"])
+        self.assertEqual(got["result"]["args"], {"expected_mac": "target"})
+
     def test_refusals_come_back_verbatim(self):
         os.environ["FAKE_SITTER_REFUSE"] = "type"
         got, rep = self.call("sitter_type", {"text": "hello"})

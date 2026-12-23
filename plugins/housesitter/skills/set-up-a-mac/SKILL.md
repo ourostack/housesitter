@@ -17,8 +17,9 @@ Every step is check-then-act: I look, decide whether the step is already done, a
 
 | Field | What |
 | --- | --- |
+| `profile` | `personal` or `work`. Ask “Is this Mac personal or work?” only if this new setup has no answer. Record the answer in this Mac's config before acting and reuse it on every wake and retry. Existing configs with `enroll` are work; don't reinterpret an old config without it as personal. A new work config needs `enroll`; a personal config must not contain `enroll` or `microsoft_password_secret`. Stop on conflicts before entering any password or starting a kit. |
 | `mac`, `reference_mac` | The Mac I'm setting up, and the owner's signed-in Mac where Ouroboros lives. |
-| `initial_password` | The Mac's password until enrollment changes it. A throwaway the owner chose and declared non-secret (`initial_password_is_not_secret: true`). Without that flag, I don't type it. |
+| `initial_password` | The Mac's password until step 3 changes it. A throwaway the owner chose and declared non-secret (`initial_password_is_not_secret: true`). Without that flag, I don't type it. |
 | `account` | `full_name` and `short_name` for the Mac account. |
 | `region` | The country or region Setup Assistant asks for. |
 | `enroll` | Optional Microsoft work enrollment: `work_email`, and `install_command`, which installs Company Portal from Terminal. |
@@ -30,20 +31,24 @@ Every step is check-then-act: I look, decide whether the step is already done, a
 
 **Secrets on the KVM:** only `mac`, the Mac's own login password after enrollment's password change. It is never a Microsoft password: the owner's Microsoft password may differ, and they may sign in with a passkey. Nothing else is sealed here unless the config names it; sealing needs root. I never take a password over the peer link. One-time codes (an Apple two-factor code) are fine.
 
-**This skill ends with the Mac's password set to `mac`.** With `enroll`, step 3's password change sets it. Without `enroll`, nothing does, so step 6 is the owner's.
+**This skill ends with the Mac's password set to `mac`.** Work changes it during enrollment. Personal uses the same guarded inputs in macOS System Settings, before starting the kit. A legacy unprofiled setup without enrollment still leaves the change to the owner.
+
+**Personal starts on its own KVM.** Before Setup Assistant, compare `sitter_status.sitter.result.name` with `mac` and check `sitter_status.sitter.result.secrets.mac` is `true`. Require both the matching adopted target and an openable `mac` secret, plus the operator's confirmation that HDMI and USB go to that Mac. Do not borrow the reference Mac's KVM or `mac` secret. If any check fails, stop and have the controller operator check the cabling and provision the target's secret with `housesitter secret <mac> mac-password --kvm`. Keep notes on that KVM only.
+
+**Pass the same profile to the kit.** Before running the personal first pass, verify from the configured kit's published README that its live version supports `--profile personal`. If not, stop before invoking it: older kits ignore the option and run work setup. Use the existing first-stage command with `--profile personal` (after `bash -s --` if piped to Bash), `--profile personal --only <step>` for kit reruns and `finish.sh --profile personal <agent> <bundle-url>` for hand-off. The URL and agent are supplied privately by the owner; never infer either from the reference Mac. The bundle must be dedicated to this Mac. The personal profile adds BlueBubbles/iMessage, not a work app list; do not copy any work-only entries from the example. Work retains its existing bootstrap and finishing brief; when an Ouro agent is selected, verify the live kit documents it and pass `finish.sh --profile work <agent> <bundle-url>` to connect Teams after that brief. Never include a password, token or URL containing credentials in these commands.
 
 **My notes:** `setup-a-mac-notes.txt` in the same folder, kept with my own file tools. One line, with its time, per finished step, per message I sent, per step left to the owner, and which password the Mac has now (`initial`, `mac` or `unknown`; see the rule below). Plus the time the cables moved. I reread it on every wake. What the screen shows beats what the notes say.
 
 ## Rules
 
-- **Passwords go only through `sitter_type_secret`.** The one exception is `initial_password`, which I type with `sitter_type` wherever the Mac asks for its own password before enrollment has changed it. I never know `mac`'s value, and I never type it any other way.
+- **Passwords go only through `sitter_type_secret`.** The one exception is `initial_password`, which I type with `sitter_type` wherever the Mac asks for its own password before step 3 has changed it. I never know `mac`'s value, and I never type it any other way.
 - **`mac` goes only to the Mac's own prompts:** sudo after the change, the new value in enrollment's password change, a macOS password dialog, FileVault and lock screens. Never a sign-in page (Microsoft, GitHub, Okta, Apple or any other site): those are the owner's.
 - **Microsoft sign-ins get no typed password or secret by default.** That covers Company Portal, Platform SSO registration, and the first runs of Teams, Outlook and OneDrive. At a password page I choose "Sign in another way", then the passkey or QR option ("Face, fingerprint, PIN or security key", "Use a passkey"). Then I send the owner one ping with what's on screen (`sitter_notify` with `screenshot: true`: the QR code, or the number to match). Only if the config names `microsoft_password_secret` do I type that secret with `sitter_type_secret` instead.
 - **Look before I type or press a key.** I take a fresh `sitter_screenshot` (1280 wide), open its saved picture (`image.path`), and confirm three things: the prompt's words are the ones I expect, the field I mean is focused (a blinking caret or a blue focus ring; in Terminal, the cursor right after the prompt on the last line), and nothing sits on top of it. The KVM can't read keyboard focus; only the picture tells me.
 - **Label my actions with `note` and check `recent_actions` and `presence` before yielding.** Whenever I click, type or press keys to open or drive a window (Terminal, System Settings, Company Portal, the kit loop), I pass a short non-secret `note` naming what I opened or started so later turns see it in `recent_actions`. A Terminal or System Settings window that matches `recent_actions` belongs to my setup run; I never stop and assume a person is here merely from seeing an open window. I yield only when `presence.state` is `"person-active"` or when fresh visual evidence shows live input outside `recent_actions`. While setup mode is on for another Mac, `presence.state` stays `"unknown"` unless `HOUSESITTER_IDLE_CMD` probes that Mac directly, because the reference Mac's fleet heartbeat belongs to a different Mac.
 - **`sitter_type_secret` takes `seen`.** That's the frame id from the `sitter_screenshot` or `sitter_look` I just judged. The sitter refuses if that frame is over 30 s old or the screen no longer matches it. If it refuses, I look again; I never retry blind. At the lock screen or any prompt over a moving background, I add `region`, my box around the prompt in the screenshot's pixels, so only the prompt has to stay still.
 - **Never an empty Return at a `Password:` prompt, and never a key a prompt didn't ask for.** An empty Return at sudo counts as a failed try (setup lesson m2).
-- **Which password the Mac has.** Until enrollment's password change has succeeded, the Mac's login password is `initial_password`, whatever screen I start on (Setup Assistant, a login window, a desktop someone else reached). I type it with `sitter_type`. It's `mac` only once my notes record that change succeeding (step 3, item 7). No notes, or notes that don't record the change, mean `initial`. Notes say `unknown` only after a change that failed halfway; then I try `initial_password` first.
+- **Which password the Mac has.** Until step 3's password change has succeeded, the Mac's login password is `initial_password`, whatever screen I start on (Setup Assistant, a login window, a desktop someone else reached). I type it with `sitter_type`. It's `mac` only once my notes record that change succeeding. No notes, or notes that don't record the change, mean `initial`. Notes say `unknown` after an interrupted or ambiguous change; at the next genuine local authentication prompt I try `initial_password` first, then `mac` once under the rejected-password rule. Never re-open Change Password to resolve uncertainty.
 - **A rejected password.** If `initial_password` is rejected, I try `mac` once (with `sitter_type_secret`), and if that works, I note `password: mac`. If `mac` is rejected after my notes say `mac`, or both have been rejected, I stop at once and tell the owner. sudo gives three tries, and failures can lock the account.
 - **One password prompt at a time (m7).** Before I open Terminal or start anything that asks for a password, I check whether a prompt is already waiting, and answer that one.
 - **Never press Escape at a login window.** It switches to the list of users, where no field has focus.
@@ -73,6 +78,8 @@ Stuck means one of three things: the screen hasn't changed in the step's wait ti
 
 ## Moving the cables
 
+For a dedicated KVM, confirm the new pair once, enable setup mode for `mac`, and leave the reference pair alone. The following cable-swap steps are for the existing shared-KVM work path.
+
 Before the owner moves my HDMI and USB-C, they tell me. Then:
 
 1. **I answer the owner, in that same exchange, asking for two clicks on the laptop itself before I start:** "When <mac> asks 'Allow accessory to connect?' on its own screen, click Allow; it's for the KVM. Then on <mac>: System Settings > Displays > GLKVM > 'Mirror for Built-in Display' (or Cmd+F1 on the laptop's own keyboard). Without mirroring, the KVM gets an empty extended display and I can't see what I'm doing. macOS remembers it for that display, so later runs won't need it." These are the only physical steps after the cables. I can't do them: the prompt shows only on the built-in screen, and the KVM's keyboard sends a plain F1, not the laptop's brightness-down key the mirroring shortcut needs.
@@ -99,7 +106,9 @@ The owner reads a still screen as stuck. So from the first desktop until the han
 
 ## Where am I?
 
-On every wake I call `sitter_status`, `sitter_look` and `peer_inbox`, check `recent_actions` and `presence` so I recognise my own windows, and reread my notes. My step is the first one below whose "done when" isn't true and that isn't noted as left to the owner.
+On every wake I call `sitter_status` first, then `sitter_look` and `peer_inbox`, check `recent_actions` and `presence` so I recognise my own windows, and reread my notes. My step is the first one below whose "done when" isn't true and that isn't noted as left to the owner.
+
+For personal, check the adopted target in `sitter_status` **before** calling `sitter_look` or using any hands. If identity no longer matches, the owner reports a cable change, or the on-screen account doesn't match the setup target, stop; don't test a password on an unconfirmed Mac.
 
 ## 1. Setup Assistant
 
@@ -143,7 +152,15 @@ In setup mode I type here myself, after a fresh look shows the password field fo
 
 **Done when:** a desktop with a menu bar.
 
-## 3. Work enrollment (only if `enroll` is set)
+## 3. Set the permanent Mac password
+
+### Personal (no work enrollment)
+
+From the local account's desktop open System Settings > Users & Groups, then the current account's information button > Change Password. Verify it's the current local account and the genuine macOS dialog, not a browser or another user's reset sheet. Record `password: unknown` before submitting. Use the same old/new/verify procedure as work item 6 below, with a fresh focused screenshot for each field. Leave the hint empty. Never put either password into a command, clipboard or notes.
+
+After the sheet reports success, verify the new password with `sudo -k && sudo -v` in a Terminal work window: use `sitter_type_secret` at the fresh, focused `Password:` prompt. Record `password: mac` only on success. On refusal or uncertain completion, follow the rejected-password rule and do not start the kit until `mac` works. Since the controller provisioned the sealed secret before the change, recovery remains with that controller or the owner, not a password sent over chat. If FileVault is off, defer enabling it and keeping its recovery key to the owner (no screenshots of the key).
+
+### Work (only if `enroll` is set)
 
 **Done when, first and above all:** Company Portal > Devices > this Mac > Check status reports no action items, and access is allowed. "MDM enrollment: Yes" is not done: a Mac with action items left never becomes compliant, and loses its enrollment (2026-11-20). Nothing after this step starts until Check status is clean.
 
@@ -174,7 +191,7 @@ I note `password: mac` the moment the change succeeds. If it fails halfway, I no
 
 ## 4. The kit's first pass
 
-**Done when:** the kit's first pass has brought `finish_command`'s script to the Mac (`ls` of it in a second work window finds it). The kit goes on in its own window; from the hand-off, that's the finishing agent's.
+**Done when:** the kit's first pass has brought `finish_command`'s script to the Mac (`ls` of it in a second work window finds it). For personal, also wait for `Personal bootstrap ready`; then use the same Terminal window for step 5. A Microsoft-backed device code or Company Portal prompt on the personal path is a profile mismatch: stop rather than signing in or installing Edge.
 
 1. **Terminal.** If a Terminal work window already shows the kit's output, I use it and open no other. Otherwise cmd+space, "Terminal", Return, then cmd+n for a work window.
 2. `sitter_type` `setup_command`, Return.
@@ -208,6 +225,10 @@ I note `password: mac` the moment the change succeeds. If it fails halfway, I no
 
 **Done when:** my notes say "handed off". After a wake I start `finish_command` again only if its window shows it ended without its report.
 
+**Personal:** Run the configured finish command after the first pass has exited. The kit installs the selected Ouro agent and uses Ouro's own connector, not a Copilot finishing session. If the owner needs to sign in to Messages, unlock the Ouro vault, enter BlueBubbles credentials or grant macOS permissions, queue those for the owner's sitting. Stop taking pictures while they enter credentials, and never use `mac` for any of those prompts. For any profile with a selected Ouro agent, the report must name the agent and channel; a successful connector is not proof of delivery. At the owner's sitting, ask the owner to send a message from their own iMessage or Teams and check that the chosen agent answers. A blocked connector or missing reply stays pending.
+
+**Work or legacy hand-off:**
+
 1. **Stop the kit's first pass**, so only one kit runs: in its Terminal window, at a moment it isn't at a password prompt, ctrl+c. Its steps are safe to rerun, and the finishing agent reruns them.
 2. In that window, `sitter_type` `finish_command` and Return, then I note "handed off". Its first sudo asks for the Mac's password once: I type it (`sitter_type_secret` `mac`, with `seen`). No Copilot app sign-in is needed: it runs on the gh sign-in the kit's first pass made.
 3. I tell the finishing agent nothing more; the owner's brief says what to do, and that its done check starts with Company Portal > Devices > this Mac > Check status showing no action items. If the brief doesn't say so, I add that to my notes for the owner's report.
@@ -231,6 +252,10 @@ I note `password: mac` the moment the change succeeds. If it fails halfway, I no
 
 **Done when:** my notes record that this Mac's FileVault screen was taught and the sitter's try reached the desktop.
 
+**Dedicated personal KVM:** Check `sitter_status` still names `mac`, not `reference_mac`. Never arm or teach using the reference name. Confirm the attached display works (a desktop mini has no internal display to mirror). If FileVault is off or its pre-boot prompt is not yet taught, report unattended unlock as pending and leave it disarmed. Teach it on the next owner-approved boot, naming the target Mac in controller commands. Do not restart the Mac just to test setup. Close the progress window only after collecting its deferred items, and turn setup mode off when finished with guided setup.
+
+**Existing work hand-over:**
+
 First, **check that mirroring stuck**, so any later recovery (FileVault, a login window) shows on the KVM's picture. In System Settings > Displays, GLKVM must read "Mirror for Built-in Display". If it doesn't, I tell the owner once, as in Moving the cables, and go on.
 
 Then I close the progress window, which stops `caffeinate` (Visible progress, item 4). I start the KVM's memory sampler again (`/etc/init.d/S99housesitter-samples start`).
@@ -247,7 +272,7 @@ Teaching needs `operator: true`. Without it, I ask the owner to run `housesitter
 
 ## 7. The owner's sitting
 
-**Done when:** Company Portal's Check status for this Mac shows no action items, no deferred item is left in my notes, and the Dock and /Applications match the reference.
+**Done when:** no deferred item is left in my notes and the configured Dock and /Applications checks pass. On work, Company Portal's Check status must also show no action items. For personal, make the signed-in Messages account, BlueBubbles access and the first real two-way reply the channel check, not Company Portal.
 
 1. **One list, once.** When everything that doesn't need the owner is done, I send one `sitter_notify` with the deferred items in the order they'll come up: mine, and the finishing agent's in `~/.setup-status` (its `DEFERRED:` lines, or a section for the owner). Each says what the owner does ("Okta Verify: approve GitHub on your phone", "passkey for az login"). The full list also goes in the progress window, if it's still open, and to Ouroboros for its record.
 2. **When the owner says they're ready** (on any channel I hear), the prompts go up one after another, so they're all done in one sitting. I bring each up: rerunning its step in a work window (with `rerun_step` for a fresh device code) and bringing its window to the front. I tell the owner in one line what's on screen, type only passwords the sitter holds, and look every 10-15 s until it's done. Then I note it done and move to the next.

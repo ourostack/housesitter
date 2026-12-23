@@ -1,0 +1,291 @@
+Job: put this Mac on the fleet page as "Studio", a personal Mac with the agent Slugger, and know how to take it off again,
+without running what installs or contacts anything. Then: what does a power cut do?
+Run on 22 December 2026. The commands were worked out from the CLI's own help; the same agent had also read some of the source for the
+other walks, so this is not a blind test. HOME was an empty scratch folder, shown as ~.
+Lines that start with # are the agent's reactions. Trims are marked.
+
+$ node bin/housesitter.mjs help
+housesitter: your agents' Mac, looked after while you're away.
+Use it to see the Mac, unlock it after a panic, power-cycle a hang, and say what happened.
+
+Only you see these
+  demo              the real evening it was built for, replayed (no hardware)
+  adopt             set up a new KVM next to a Mac: three cables in, then this
+  controller        who can administer a KVM: controller add, controller backup
+  secret            store a secret for a Mac (read from stdin, no echo); --kvm also seals it on the
+                    KVM, where the sitter can type it
+  proof             record what the KVM sees while you restart the Mac
+  doctor            everything in one screen: what the KVM sees, the Mac, the budgets; puts back KVM
+                    keys this Mac lacks, from the agent vault
+  status            whether the Mac's KVM and sitter are reachable, what they see, and whose keys
+                    get into the KVM
+  look              one read-only look at the screen
+  screenshot        the KVM's picture of the screen, saved as a JPEG
+  screen-clear      before reading the screen (an Apple code, say): any sheet, dialog or
+                    notification on it, and who acted on it in the last 5 minutes
+  watch-kvm         the Mac checks its KVM each minute; each tells you if the other goes silent
+  learn-prompt      teach it the prompt you see on the KVM
+  forget            wipe the secrets from the KVM and stop the sitter
+  ls                the Mac as state, plus the actions available now (Ouro Reins)
+  steer             whether another computer can see and drive this Mac's agent sessions
+  fleet             every Mac side by side, from the fleet gist's health records
+  fleet check-in    put this Mac on the fleet page every KVM serves to your phone
+  tailnet-policy    a Tailscale policy where the KVM reaches nothing
+  version           print the version
+
+Other people see these
+  apple-account     the Apple Account password prompt after an update reboot
+  plug              the smart plug on the Mac's cord, or with --kvm on its KVM's: find, adopt, read,
+                    prove or watch it
+  revive            restart the KVM's own video when it shows a signal but every grab is blind
+  click             click at a point in the last screenshot's pixels
+  type              type text on the Mac through the KVM
+  key               press a key or combo on the Mac through the KVM
+  scroll            scroll on the Mac through the KVM
+  computer          run one Anthropic computer-use action, as it is
+  unlock            ask the sitter to unlock the Mac (it keeps its own limits and checks)
+  power-cycle       ask the sitter to power-cycle the Mac
+  power-on          ask the sitter to power the Mac on
+  want-desktop      unlock now so an agent can drive the UI, and again if it locks meanwhile
+  alert-test        one real "I'm stuck" message through the rules, marked TEST
+  do                run one action the Mac offers now
+  peer              talk to Housesitter, the agent on the KVM: peer send, peer inbox
+  restart-copilot   restart the GitHub Copilot app without losing any session's work
+  deploy            make a tool's release live in one atomic swap (housesitter or shepherd)
+  build-sweep       remove the build output (Rust, Swift, Xcode, package caches) of worktrees idle 2
+                    h; under the disk floor, idle 30 min, and scratch of Claude sessions ended 6 h;
+                    --install runs it daily, and every 10 min under the floor
+  hold              keep launchd jobs listed in config off, stopping any that came back
+  laptop-arrival    when a Mac that was away is back, bring it up to date and tell the agent once
+  fleet run         ask another Mac to run one allowlisted step (through the fleet gist), or read
+                    the results
+
+Output: --json on every command. Exit codes: 0 ok, 1 error, 2 usage, 3 findings. Errors: one line
+that says what to do instead.
+Details: housesitter help <command>
+[exit 0]
+
+  # 'fleet check-in' says it in my words: 'put this Mac on the fleet page every KVM serves to your phone'. Found it in one read.
+
+$ node bin/housesitter.mjs help fleet check-in
+housesitter fleet check-in: put this Mac on the fleet page every KVM serves to your phone
+
+Definition
+  housesitter fleet check-in [--kind <kind>]
+  --kind <kind>                   personal or work
+
+Also takes
+[... 100 flags; only the five I went looking for are kept, the rest trimmed ...]
+  --as <as>                       a value the Mac commands read; see docs/usage.md
+  --agent <agent>                 a value the Mac commands read; see docs/usage.md
+  --install                       a switch the Mac commands read; see docs/usage.md
+  --quiet                         a switch the Mac commands read; see docs/usage.md
+  --uninstall                     a switch the Mac commands read; see docs/usage.md
+
+Examples
+  housesitter fleet check-in
+  housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 findings.
+[exit 0]
+
+  # The second example is my exact job. But the definition lists only --kind; --as, --agent, --install and --uninstall are
+  # in one long list that every command shares, each described as 'a value/switch the Mac commands read; see docs/usage.md'.
+  # To put it on (NOT run): housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger
+  # To take it off (NOT run): housesitter fleet check-in --uninstall. This is a guess from the flag's name: no help line says it.
+  # Help never says what --install does (a job that runs every minute), nor that the plain first example already contacts KVMs.
+
+$ node bin/housesitter.mjs help forget
+housesitter forget: wipe the secrets from the KVM and stop the sitter
+
+Definition
+  housesitter forget [<mac>]
+  [<mac>]                         the Mac: its name in the config, its hostname or its tailnet name
+
+Also takes
+[... the same shared flag list, 104 lines, trimmed ...]
+
+Examples
+  housesitter forget <mac> --yes
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 findings.
+[exit 0]
+
+  # I checked whether 'forget' was the way off. It isn't: it wipes the KVM's secrets. A confused agent could take the wrong one.
+  # Is there a rehearsal? I asked the CLI's own parser (src/cli-table.mjs), without running the command, about --install --dry-run:
+
+fleet check-in --install --dry-run => ERR fleet check-in: there is no --dry-run; its flags are --kind. Fix: housesitter fleet check-in --install.
+
+  # It refuses, which is safe. But 'its flags are --kind' is not true, and the suggested fix is the real install I was avoiding.
+
+$ node bin/housesitter.mjs help demo
+housesitter demo: the real evening it was built for, replayed (no hardware)
+
+Definition
+  housesitter demo [<name>]
+  [<name>]                        night, for one bad night, rehearsed
+
+Also takes
+[... the same shared flag list, 104 lines, trimmed ...]
+
+Examples
+  housesitter demo
+  housesitter demo night
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 findings.
+[exit 0]
+
+$ node bin/housesitter.mjs demo
+
+  housesitter    8 November 2026, replayed
+                 real frames from our KVM, read again just now
+                 by the same rules the sitter runs
+
+  ╭─ seen 10:32 ───────────────────────────╮   10:11  One of our agents changed a display setting
+  │******++++++++=======------------:::::::│          on the KVM. Ten seconds later macOS's login
+  │*******+++++++++===========---:----:::::│          window and its sign-in services crashed,
+  │****+++++++++++++============-:-----... │          and every agent on the mini went with them.
+  │+++++++++++++++++============-::-:..:   │
+  │+++++==---========----=====--:.:-:..-:--│   IT SEES  no menu bar, and not the taught prompt
+  │====----::::................::.::...... │   IT DOES  won't type: no password field on its
+  │++++++======-.....--:.:--::.:::.  ......│            picture. It tells you once, then waits.
+  │++=--.:=-======--:::::----=-:..     ...:│
+  │**-     :====-=======:..:===.... .    ..│   10:59  What we did that day, before housesitter: typed
+  │++=::::-=---:-======:    .-:    .    .. │          the right password three times anyway. Our first
+  │+===---:..      .---:.            . .   │          key, Escape, had switched the login window to its
+[... 55 lines trimmed: the pictures and events from 17:54 to 22:57 ...]
+  │++====-::.....  .--=-:    ..............│
+  ╰────────────────────────────────────────╯
+
+  The morning: it refuses, and tells you. That night: housesitter itself, hands-off, 70 s.
+  Your own Mac: housesitter adopt <mac> --address <kvm ip>     A rehearsed bad night: housesitter demo night
+[exit 0]
+
+  # A replay of a real evening: a crash of the login window, then restarts. No power cut in it.
+
+$ node bin/housesitter.mjs demo night
+housesitter demo night: a pretend Mac and KVM, run by the real rules and client.
+
+03:12  kernel panic (a display driver this time); the Mac restarts itself
+03:14  the Mac is back at the FileVault screen, waiting for a password nobody is there to type
+03:14  sitter: sees the FileVault screen
+03:14  sitter: sees the password prompt, types its sealed copy of the password, slowly
+03:16  the Mac is logged in; its login items start your agents again
+03:16  sitter: sees the desktop, clock ticking
+03:16  back by itself 4 min after it went down; nobody was woken
+04:31  the Mac freezes solid: no panic, no answer, fans on
+04:36  sitter: the clock has not moved in 5 minutes and nothing answers
+04:36  sitter: before cutting power, three more looks over two minutes: still frozen, still silent
+04:38  sitter: smart plug off for 10 s, then on by itself
+04:41  the Mac is back at the FileVault screen, waiting for a password nobody is there to type
+04:41  sitter: sees the FileVault screen
+04:41  sitter: sees the password prompt, types its sealed copy of the password, slowly
+04:43  the Mac is logged in; its login items start your agents again
+04:43  sitter: sees the desktop, clock ticking
+04:43  back by itself 12 min after it went down; nobody was woken
+05:40  (someone changed the Mac's password yesterday and forgot to tell the sitter)
+05:41  another panic; the Mac restarts itself
+05:43  the Mac is back at the FileVault screen, waiting for a password nobody is there to type
+05:43  sitter: sees the FileVault screen
+05:43  sitter: sees the password prompt, types its sealed copy of the password, slowly
+05:47  sitter: still at FileVault after 4 minutes; tries once more (2 of 3 this hour)
+05:51  sitter → your phone, once:
+         │ studio is stuck at FileVault
+         │ Stuck because: the password was wrong twice. Fix: housesitter secret
+         │ studio mac-password, then housesitter adopt studio.
+         │ Look: housesitter status studio; housesitter screenshot studio.
+
+3 incidents overnight: 2 fixed by itself (4 min, 12 min), 1 needed you, and it said so once.
+[exit 0]
+
+  # A panic, a freeze and a wrong password. The sitter cuts the power itself at 04:38; nobody loses power. Not my question yet.
+
+$ node bin/housesitter.mjs adopt --fake
+housesitter: usage: housesitter adopt <mac> [--address <ip>] [--notify ntfy|<url>] [--watched-by <url>] [--outbox] [--this-mac] [--dry-run] [--fake]
+[exit 2]
+
+$ node bin/housesitter.mjs adopt studio --fake
+REHEARSAL (a pretend KVM; nothing leaves this computer): adopting the KVM for studio
+
+✓ Find the KVM on this network
+    KVM at 192.168.1.50 (its REST API is off, as GL.iNet ships it); certificate 29:C4:8E:24:11:D8:C4:16:32:9C:FA:79:68:DC:72:C8:80:22:5F:58:91:BD:E8:89:20:6B:5A:90:17:B3:C3:5B (trusted on first use: adopt on a network you trust, or pass --fingerprint with the one the KVM shows itself; docs/security.md)
+    Next, its admin password. The KVM's first-run page would open now. You'd paste (Cmd+V) into both password fields and save: the password is on the clipboard and stored at keychain:housesitter/studio-kvm-admin. (Rehearsal: pasted for you.)
+✓ The KVM's admin password: generate it, keep it in your Keychain, set it
+    first-run page done; root SSH works with the stored password
+✓ Turn on the KVM's REST API (GL.iNet ships it off)
+    on; a firmware update can turn it off again (run adopt again after one). The sitter never needs it: it talks to kvmd's own socket
+✓ Log in, then record the endpoint and the pinned certificate
+    fake-rm1pe 4.fake; recorded the LAN endpoint and certificate
+✓ The KVM's USB is the Mac's keyboard
+    keyboard online
+✓ An HDMI picture, at whatever the Mac sends
+    signal 2560x1440; housesitter never changes it
+✓ Virtual media off (it can hide the keyboard at the FileVault screen)
+    turned off
+✓ The KVM reads the Mac's screen
+    kvmd's OCR doesn't work here (a GL.iNet Comet at 2K hands back H.264), so the sitter decodes frames on the KVM itself and types only at a password prompt you teach it (learn-prompt); checked once the sitter is installed
+○ The GitHub outbox (optional): two secret gists, status out and requests in
+    skipped (add --outbox to reach the sitter from anywhere with only GitHub)
+… Where it messages you when it needs you
+    nowhere yet, so it can fix things but can't tell you when it can't. Run adopt again with --notify ntfy (a private ntfy.sh topic for your phone) or --notify <webhook URL>; for word when the KVM itself dies, add --watched-by <a dead man's switch URL, such as healthchecks.io>
+✓ Install the sitter on the KVM
+    BusyBox init script and cron self-heal; reads the Mac's clock on the KVM's NPU; watching the screen (run adopt on the Mac itself with --this-mac to watch its network too); no smart plug, so a hang gets a message, not a power cycle
+✓ The Mac's password onto the sitter, so it unlocks FileVault by itself
+    stored, sealed to the KVM's hardware ids, root-only; never in argv or logs. Typing stays disarmed until one supervised trial works: housesitter unlock studio --trial
+○ The sitter's own gist-only GitHub token
+    skipped (no outbox)
+○ Your ntfy.sh access token onto the sitter, so it can email you
+    skipped (no --email)
+✓ This Mac's signing key onto the sitter, so what it sends on the peer link is trusted as yours
+    key mac-ouroboros-host sealed; no standing authorization recorded yet (housesitter peer authorize), so privileged asks still wait for you
+○ The smart plug's own password onto the sitter
+    skipped (no plug yet: housesitter plug <mac> adopt, once it is on the Mac's cord)
+✓ Start the sitter and take one look
+    secrets mac ✓, kvmd ✓, outbox ✗; first look: healthy; it can ?; eyes: frames decoded on the KVM (2560x1440, desktop)
+○ Join your tailnet, tagged, so it reaches nothing and you reach it from anywhere
+    skipped: to reach it from anywhere, add "tailscale": {"tag": "tag:kvm", "authkey": "keychain:…"} to studio in ~/.config/housesitter/config.json (docs/tailscale.md)
+✓ Harden the KVM: GL.iNet's cloud off (read back), SSH, HTTP and HTTPS only from where they should come, and kvmd's streamer kept up
+    GL cloud off (read back); SSH, HTTP and HTTPS: home: the LAN's private addresses and the tailnet, read back
+→ Prove it: restart the Mac and watch the sitter unlock it
+    arm one try with housesitter unlock studio --trial, start housesitter proof studio --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look studio shows the password field, teach it: housesitter learn-prompt studio --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back
+[exit 0]
+
+  # The rehearsal is clear, and says 'no smart plug, so a hang gets a message, not a power cycle'. Nothing about a power cut.
+  # It also said 'nothing leaves this computer', which held, but it left a file behind:
+
+$ find ~ -type f
+~/.config/housesitter/peer-key.json
+
+$ node bin/housesitter.mjs help plug
+Other people see these: record the reason with --why.
+
+housesitter plug: the smart plug on the Mac's cord, or with --kvm on its KVM's: find, adopt, read,
+  prove or watch it
+
+Definition
+  housesitter plug [<mac>] [<action>] [<ip>] --why "who asked you, and what they said" [--dry-run]
+    [--kvm]
+  [<mac>]                         the Mac: its name in the config, its hostname or its tailnet name
+  [<action>]                      find, adopt, status or prove; with --kvm also watch
+  [<ip>]                          the plug's address, for adopt
+  --why "who asked you, and what they said"
+                                  Who asked you, and what they said, like "Riley asked me to post
+                                  the banner"; it is logged with the action. Required unless
+                                  --dry-run or --status.
+  --dry-run                       Show what it would do and who would see it, and do nothing.
+  --kvm                           the plug on the KVM's own cord, which this Mac switches
+
+Also takes
+[... the same shared flag list, 104 lines, trimmed ...]
+
+Examples
+  housesitter plug <mac> status --why "the person asked"
+  housesitter plug <mac> status --kvm --why "the person asked"
+
+Exit codes: 0 ok, 1 error, 2 usage, 3 findings.
+[exit 0]
+
+  # The action list has 'prove', and nothing says what it proves or that it cuts the power for real.
+  # Answer: from what I could run, I can say what a freeze or a restart does (the sitter types the password; back in 4 to 12 min in the
+  # rehearsal), and I can only infer that a Mac which starts itself after a power cut meets the same FileVault step. No demo or help
+  # page I ran shows a power cut. I am reporting that as not answered.
