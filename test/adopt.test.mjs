@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_STANDING_OPS, loadKey, signMac } from '../src/peer-sign.mjs';
 import { spawnSync } from 'node:child_process';
+import { needsWhy, parseCall } from '../src/cli-table.mjs';
 import { adopt, defaultRefs, authorizeKey, fakeDeps, INSTALL_SITTER, kvmAddress, newPassword, parseIfconfig, realDeps, TAILSCALE_ON } from '../src/adopt.mjs';
 
 const run = async (opts = {}, extra = {}, flags = { notify: 'ntfy' }) => {
@@ -630,7 +631,9 @@ test('with no Mac plugged in, the KVM is made ready and only the cables wait', a
   Object.assign(f.world.st, { keyboard: true, video: true });
   const again = await adopt({ ...x, mac: { ...x.mac, ...f.s.saved } });
   assert.ok(again.every((r) => r.ok), JSON.stringify(again.filter((r) => !r.ok)));
-  assert.match(again.at(-1).detail, /--trial/);
+  const arm = again.at(-1).detail.match(/housesitter (unlock studio --trial.*?"[^"]*")/)?.[1];
+  const call = parseCall(arm.match(/"[^"]*"|\S+/g).map((w) => w.replaceAll('"', '')));
+  assert.equal(needsWhy(call), false, 'the command it prints runs as printed');
 });
 
 test('a picture with no keyboard is a cable to move: the picture is still checked', async () => {

@@ -157,7 +157,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     if (!has) { pItems.push({ dot: 'off', text: 'no password on the sitter: it never types' }); todo.push({ cmd: `housesitter secret ${name} mac-password`, why: 'then adopt again to seal it on the KVM' }); }
     else if (st.password === 'verified') pItems.push({ dot: 'ok', text: 'verified: our one supervised try reached the desktop' });
     else if (st.password === 'trial') pItems.push({ dot: 'warn', text: 'one supervised try is armed: restart the Mac and watch' });
-    else { pItems.push({ dot: 'off', text: 'unverified, so never typed' }); todo.push({ cmd: `housesitter unlock ${name} --trial`, why: 'arm one supervised try, then restart and watch' }); }
+    else { pItems.push({ dot: 'off', text: 'unverified, so never typed' }); todo.push({ cmd: `housesitter unlock ${name} --trial --why "<who asked>"`, why: 'arm one supervised try, then restart and watch' }); }
     const pr = st.prompt;
     const ls = st.lessons || pr?.lessons;
     if (ls) {

@@ -497,7 +497,7 @@ export function steps() {
         if (x.dryRun) return { ok: true, detail: `would copy ${ref} to the sitter over SSH stdin (sealed, root-only)` };
         const r = await storeSecret(x, 'mac', x.deps.secrets.get(ref));
         if (r.ok && r.unchanged) return { ok: true, detail: `the same password the sitter already holds, so it keeps what it has proven (${r.trust}); sealed to the KVM's ${r.bound_to} ids` };
-        return r.ok ? { ok: true, detail: `stored, sealed to the KVM's ${r.bound_to} ids, root-only; never in argv or logs. Typing stays disarmed until one supervised trial works: housesitter unlock ${x.name} --trial` } : { ok: false, detail: r.detail };
+        return r.ok ? { ok: true, detail: `stored, sealed to the KVM's ${r.bound_to} ids, root-only; never in argv or logs. Typing stays disarmed until one supervised trial works: housesitter unlock ${x.name} --trial --why "<who asked>"` } : { ok: false, detail: r.detail };
       },
     },
     {
@@ -641,7 +641,7 @@ export function steps() {
       id: 'next', title: 'Prove it: restart the Mac and watch the sitter unlock it',
       async run(x) {
         if (x.noKeyboard) return { ok: false, decision: true, detail: `waiting for a Mac. Once ${x.noMac ? 'its HDMI and USB are' : 'its USB is'} plugged into the KVM, run housesitter adopt ${x.name} again: it checks the cables and says what comes next` };
-        return { ok: true, next: true, detail: `arm one try with housesitter unlock ${x.name} --trial, start housesitter proof ${x.name} --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look ${x.name} shows the password field, teach it: housesitter learn-prompt ${x.name} --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back` };
+        return { ok: true, next: true, detail: `arm one try with housesitter unlock ${x.name} --trial --why "<who asked>", start housesitter proof ${x.name} --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look ${x.name} shows the password field, teach it: housesitter learn-prompt ${x.name} --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back` };
       },
     },
   ];
