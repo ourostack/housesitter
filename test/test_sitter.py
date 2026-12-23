@@ -1873,6 +1873,14 @@ class Safety(unittest.TestCase):
             W.load_secret = old
         self.assertEqual(W.password_gate()["trust"], "unverified")
 
+    def test_scoped_password_store_refuses_another_mac_before_reading_stdin(self):
+        from unittest.mock import patch
+        W.save("config.json", {"name": "target"})
+        with patch.object(sys, "stdin") as stdin, patch.object(W, "store_secret") as store:
+            self.assertEqual(W.main(["store-secret", "mac", "--for-mac", "other"]), 2)
+            stdin.read.assert_not_called()
+            store.assert_not_called()
+
     def test_trial_is_only_armed_by_an_operator_command_never_from_the_inbox(self):
         self.assertNotIn("password_trial", W.OPS)
         r = W.handle({"op": "password_trial"}, {"name": "studio"}, self.kvmd, None, print, 0, {"ledger": []})

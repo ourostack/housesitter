@@ -11,6 +11,14 @@ It was first done on 2026-11-10 on a GL.iNet Comet RM1 (RM1PE firmware V1.7.1, B
 - A GitHub account with Copilot, and a token for it. The Comet copies the working token from the laptop (`/userdata/ouro/secrets/github-token`, root-only, 0600). There's no sealed vault project; a root-only file is the store.
 - An account on an Ouro vault server (Vaultwarden). On vault.ouro.bot signups are closed, so the account is an admin invite (Vaultwarden admin → Invite User, or `POST /admin/invite`).
 
+## A second Mac gets a second Housesitter
+
+Adopt each pair separately. Confirm its HDMI, HID USB and optional Mac power plug are on the same target before running `housesitter adopt <mac> --address <its-kvm> --fingerprint <its-certificate>`. Store the target's own permanent password with `housesitter secret <mac> mac-password` before adopting. Use separate Mac entries, per-Mac Keychain items and SSH keys; do not copy a configured filesystem or restore another Mac's sealed credentials. On a controller that already knows another Mac, adoption does not scan for the second KVM.
+
+Follow the same KVM installation below on the second device with a **new** agent identity and bundle, home lease, peer gist pair, and local watcher state. Point that watcher's health inputs (and any Mac power control) at its own Mac. Use a distinct tailnet device name and, if enabled, distinct outbox and inbox gists. The Mac-side agent in the setup skill is a different role: it runs on the Mac and speaks its selected iMessage or Teams channel; it does not replace either KVM agent.
+
+Before enabling recovery, compare each `housesitter status <mac>` and its own KVM picture with the operator's physical cabling check. A certificate identifies a KVM, not the Mac currently on its cables. Never swap live pairs while armed. Keep FileVault typing unverified until the proper Mac's own supervised trial; test routing with status and picture only, not a power operation.
+
 ## 1. The runtime on `/userdata`
 
 ![The Comet before anything is installed: 663 MB available, 866 MB free on /userdata](img/agent-setup/01-comet-before.png)

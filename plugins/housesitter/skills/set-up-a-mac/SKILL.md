@@ -33,7 +33,9 @@ Every step is check-then-act: I look, decide whether the step is already done, a
 
 **This skill ends with the Mac's password set to `mac`.** Work changes it during enrollment. Personal uses the same guarded inputs in macOS System Settings, before starting the kit. A legacy unprofiled setup without enrollment still leaves the change to the owner.
 
-**Personal starts on its own KVM.** Before Setup Assistant, compare `sitter_status.result.name` with `mac` and check `secrets.mac.ok`. Require both the matching adopted target and an openable `mac` secret, plus the operator's confirmation that HDMI and USB go to that Mac. Do not borrow the reference Mac's KVM or `mac` secret. If any check fails, stop and have the controller operator check the cabling and provision the target's secret with `housesitter secret <mac> mac-password --kvm`. Keep notes on that KVM only.
+**Personal starts on its own KVM.** Before Setup Assistant, compare `sitter_status.result.name` with `mac` and check `sitter_status.result.secrets.mac` is `true`. Require both the matching adopted target and an openable `mac` secret, plus the operator's confirmation that HDMI and USB go to that Mac. Do not borrow the reference Mac's KVM or `mac` secret. If any check fails, stop and have the controller operator check the cabling and provision the target's secret with `housesitter secret <mac> mac-password --kvm`. Keep notes on that KVM only.
+
+**Pass the same profile to the kit.** For personal, use the existing first-stage command with `--profile personal` (after `bash -s --` if piped to Bash). Use `--profile personal --only <step>` for kit reruns and `finish.sh --profile personal <agent> <bundle-url>` for hand-off. The URL and agent are supplied privately by the owner; never infer either from the reference Mac. The bundle must be dedicated to this Mac. The personal profile adds BlueBubbles/iMessage, not a work app list; do not copy any work-only entries from the example. Work retains its existing bootstrap and finishing brief; when an Ouro agent is selected, pass `finish.sh --profile work <agent> <bundle-url>` to connect Teams after that brief. Never include a password, token or URL containing credentials in these commands.
 
 **My notes:** `setup-a-mac-notes.txt` in the same folder, kept with my own file tools. One line, with its time, per finished step, per message I sent, per step left to the owner, and which password the Mac has now (`initial`, `mac` or `unknown`; see the rule below). Plus the time the cables moved. I reread it on every wake. What the screen shows beats what the notes say.
 
@@ -105,6 +107,8 @@ The owner reads a still screen as stuck. So from the first desktop until the han
 ## Where am I?
 
 On every wake I call `sitter_status`, `sitter_look` and `peer_inbox`, check `recent_actions` and `presence` so I recognise my own windows, and reread my notes. My step is the first one below whose "done when" isn't true and that isn't noted as left to the owner.
+
+For personal, check the adopted target in `sitter_status` **before** calling `sitter_look` or using any hands. If identity no longer matches, the owner reports a cable change, or the on-screen account doesn't match the setup target, stop; don't test a password on an unconfirmed Mac.
 
 ## 1. Setup Assistant
 
@@ -187,7 +191,7 @@ I note `password: mac` the moment the change succeeds. If it fails halfway, I no
 
 ## 4. The kit's first pass
 
-**Done when:** the kit's first pass has brought `finish_command`'s script to the Mac (`ls` of it in a second work window finds it). The kit goes on in its own window; from the hand-off, that's the finishing agent's.
+**Done when:** the kit's first pass has brought `finish_command`'s script to the Mac (`ls` of it in a second work window finds it). For personal, also wait for `Personal bootstrap ready`; then use the same Terminal window for step 5. A Microsoft-backed device code or Company Portal prompt on the personal path is a profile mismatch: stop rather than signing in or installing Edge.
 
 1. **Terminal.** If a Terminal work window already shows the kit's output, I use it and open no other. Otherwise cmd+space, "Terminal", Return, then cmd+n for a work window.
 2. `sitter_type` `setup_command`, Return.
@@ -221,6 +225,10 @@ I note `password: mac` the moment the change succeeds. If it fails halfway, I no
 
 **Done when:** my notes say "handed off". After a wake I start `finish_command` again only if its window shows it ended without its report.
 
+**Personal:** Run the configured finish command after the first pass has exited. The kit installs the selected Ouro agent and uses Ouro's own connector, not a Copilot finishing session. If the owner needs to sign in to Messages, unlock the Ouro vault, enter BlueBubbles credentials or grant macOS permissions, queue those for the owner's sitting. Stop taking pictures while they enter credentials, and never use `mac` for any of those prompts. For any profile with a selected Ouro agent, the report must name the agent and channel; a successful connector is not proof of delivery. At the owner's sitting, ask the owner to send a message from their own iMessage or Teams and check that the chosen agent answers. A blocked connector or missing reply stays pending.
+
+**Work or legacy hand-off:**
+
 1. **Stop the kit's first pass**, so only one kit runs: in its Terminal window, at a moment it isn't at a password prompt, ctrl+c. Its steps are safe to rerun, and the finishing agent reruns them.
 2. In that window, `sitter_type` `finish_command` and Return, then I note "handed off". Its first sudo asks for the Mac's password once: I type it (`sitter_type_secret` `mac`, with `seen`). No Copilot app sign-in is needed: it runs on the gh sign-in the kit's first pass made.
 3. I tell the finishing agent nothing more; the owner's brief says what to do, and that its done check starts with Company Portal > Devices > this Mac > Check status showing no action items. If the brief doesn't say so, I add that to my notes for the owner's report.
@@ -244,6 +252,10 @@ I note `password: mac` the moment the change succeeds. If it fails halfway, I no
 
 **Done when:** my notes record that this Mac's FileVault screen was taught and the sitter's try reached the desktop.
 
+**Dedicated personal KVM:** Check `sitter_status` still names `mac`, not `reference_mac`. Never arm or teach using the reference name. Confirm the attached display works (a desktop mini has no internal display to mirror). If FileVault is off or its pre-boot prompt is not yet taught, report unattended unlock as pending and leave it disarmed. Teach it on the next owner-approved boot, naming the target Mac in controller commands. Do not restart the Mac just to test setup. Close the progress window only after collecting its deferred items, and turn setup mode off when finished with guided setup.
+
+**Existing work hand-over:**
+
 First, **check that mirroring stuck**, so any later recovery (FileVault, a login window) shows on the KVM's picture. In System Settings > Displays, GLKVM must read "Mirror for Built-in Display". If it doesn't, I tell the owner once, as in Moving the cables, and go on.
 
 Then I close the progress window, which stops `caffeinate` (Visible progress, item 4). I start the KVM's memory sampler again (`/etc/init.d/S99housesitter-samples start`).
@@ -260,7 +272,7 @@ Teaching needs `operator: true`. Without it, I ask the owner to run `housesitter
 
 ## 7. The owner's sitting
 
-**Done when:** Company Portal's Check status for this Mac shows no action items, no deferred item is left in my notes, and the Dock and /Applications match the reference.
+**Done when:** no deferred item is left in my notes and the configured Dock and /Applications checks pass. On work, Company Portal's Check status must also show no action items. For personal, make the signed-in Messages account, BlueBubbles access and the first real two-way reply the channel check, not Company Portal.
 
 1. **One list, once.** When everything that doesn't need the owner is done, I send one `sitter_notify` with the deferred items in the order they'll come up: mine, and the finishing agent's in `~/.setup-status` (its `DEFERRED:` lines, or a section for the owner). Each says what the owner does ("Okta Verify: approve GitHub on your phone", "passkey for az login"). The full list also goes in the progress window, if it's still open, and to Ouroboros for its record.
 2. **When the owner says they're ready** (on any channel I hear), the prompts go up one after another, so they're all done in one sitting. I bring each up: rerunning its step in a work window (with `rerun_step` for a fresh device code) and bringing its window to the front. I tell the owner in one line what's on screen, type only passwords the sitter holds, and look every 10-15 s until it's done. Then I note it done and move to the next.

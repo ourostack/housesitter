@@ -591,10 +591,10 @@ async function main() {
     need(name, 'housesitter adopt <mac> [--address <ip>] [--notify ntfy|<url>] [--watched-by <url>] [--outbox] [--this-mac] [--dry-run] [--fake]');
     const fake = opt.fake ? fakeDeps({ apiClosed: !opt['api-open'] }) : null;
     const store = secretStore();
-    let mac;
-    try { mac = macConfig(name); } catch { mac = { name, kvm: { endpoints: [] } }; }
+    const cfg = fake ? { macs: {} } : loadConfig();
+    const mac = Object.hasOwn(cfg.macs, name) ? macConfig(name, cfg) : { name, kvm: { endpoints: [] } };
     const x = {
-      name, mac, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : mac.kvm?.endpoints?.find((e) => e.fallback)?.url?.replace(/^https:\/\//, '') || null),
+      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : (mac.kvm?.endpoints?.find((e) => e.fallback) || mac.kvm?.endpoints?.[0])?.url?.replace(/^https:\/\//, '') || null),
       dryRun: !!opt['dry-run'], outbox: !!opt.outbox, notify: opt.notify, email: opt.email, watchedBy: opt['watched-by'], heartbeat: opt.heartbeat, location: opt.location, expectFingerprint: opt.fingerprint, macIfconfig: opt['this-mac'] ? hostIfconfig() : '', say,
       deps: fake ? fake.deps : { ...realDeps(name, { secrets: store, saveMac: (fn) => updateMac(name, fn) }), tell: Rec.realTell({ state: Copilot.stateDir() }) }, configFile: configPath(),
     };

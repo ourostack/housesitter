@@ -30,6 +30,31 @@ test('a new KVM: password set, API checked, sitter installed, secrets sealed on 
   assert.ok(f.s.files['/etc/init.d/S99housesitter'] != null, 'BusyBox init script installed');
 });
 
+test('a second adoption refuses a shared endpoint, certificate or password reference before any device write', async () => {
+  const { world } = fakeDeps({ apiClosed: false });
+  for (const [other, address, reason] of [
+    [{ kvm: { endpoints: [{ url: 'https://kvm.example.invalid' }] } }, 'kvm.example.invalid', /address or certificate/],
+    [{ kvm: { tls_sha256: world.pin } }, '192.168.1.50', /address or certificate/],
+    [{ mac_password: defaultRefs('studio').mac }, '192.168.1.50', /password reference/],
+    [{}, null, /automatic KVM discovery is disabled/],
+  ]) {
+    const { f, results } = await run({ apiClosed: false }, {}, { macs: { other }, address });
+    assert.equal(results.length, 1);
+    assert.equal(results[0].ok, false);
+    assert.match(results[0].detail, reason);
+    assert.equal(f.world.st.inited, false);
+    assert.deepEqual(f.s.ssh, []);
+    assert.deepEqual(f.s.saved, {});
+    assert.deepEqual(f.s.secretsOnKvm, {});
+  }
+  const { f, results } = await run({ apiClosed: false }, {}, {
+    macs: { other: { kvm: { endpoints: [{ url: 'https://other.example.invalid' }] } } },
+    address: '192.168.1.50', notify: 'https://example.invalid/push',
+  });
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
+  assert.equal(f.s.secretsOnKvm.mac, 'correct horse');
+});
+
 test('a KVM with an NPU gets the clock reader; one without gets nothing extra', async () => {
   const comet = await run({ apiClosed: false });
   assert.equal(comet.f.s.files['npu/clock.rknn'], 'model npu/clock.rknn');

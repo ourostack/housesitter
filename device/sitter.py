@@ -4485,7 +4485,10 @@ def main(argv):
     if argv[:1] == ["version"]:
         print(json.dumps({"sitter": VERSION}))
         return 0
-    if argv[:1] == ["store-secret"] and len(argv) == 2:
+    if argv[:1] == ["store-secret"] and (len(argv) == 2 or (len(argv) == 4 and argv[1:3] == ["mac", "--for-mac"])):
+        if len(argv) == 4 and load("config.json", {}).get("name") != argv[3]:
+            print("store-secret: this KVM is not configured for the requested Mac; no password stored", file=sys.stderr)
+            return 2
         os.makedirs(HOME, mode=0o700, exist_ok=True)
         value = sys.stdin.read()
         if value.endswith("\n"):

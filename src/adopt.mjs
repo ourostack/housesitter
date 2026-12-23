@@ -48,6 +48,26 @@ const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/
 
 export const defaultRefs = (name) => ({ admin: `keychain:housesitter/${name}-kvm-admin`, mac: `keychain:housesitter/${name}-mac-password`, outbox: `keychain:housesitter/${name}-outbox-token`, ntfy: `keychain:housesitter/${name}-ntfy-token` });
 
+const endpointHost = (url) => new URL(url).hostname.toLowerCase().replace(/\.$/, '');
+const fingerprintKey = (pin) => pin?.toUpperCase().replace(/:/g, '');
+
+export function pairingConflict(name, mac, macs, address, fingerprint = mac.kvm?.tls_sha256) {
+  const hosts = new Set((mac.kvm?.endpoints || []).map(({ url }) => endpointHost(url)));
+  if (address) hosts.add(endpointHost(`https://${address}`));
+  const [admin, password] = [mac.kvm?.admin_password || defaultRefs(name).admin, mac.mac_password || defaultRefs(name).mac];
+  const gists = [mac.outbox?.gist, mac.outbox?.inbox].filter(Boolean);
+  for (const [other, entry] of Object.entries(macs || {})) {
+    if (other === name) continue;
+    if ((fingerprint && fingerprintKey(fingerprint) === fingerprintKey(entry.kvm?.tls_sha256))
+        || entry.kvm?.endpoints?.some(({ url }) => hosts.has(endpointHost(url)))) return "KVM address or certificate already belongs to another Mac";
+    if ([entry.kvm?.admin_password || defaultRefs(other).admin, entry.mac_password || defaultRefs(other).mac].some((ref) => ref === admin || ref === password)) {
+      return "password reference already belongs to another Mac";
+    }
+    if (gists.some((id) => id === entry.outbox?.gist || id === entry.outbox?.inbox)) return "outbox or inbox already belongs to another Mac";
+  }
+  return null;
+}
+
 // Root's authorized_keys on the KVM gains a public key (sent on stdin) unless it has it. Adopt's own key, or another
 // controller Mac's (controller add).
 export const authorizeKey = (pub) => `mkdir -p /root/.ssh && chmod 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && (grep -qF "${pub.split(' ')[1]}" /root/.ssh/authorized_keys || cat >> /root/.ssh/authorized_keys)`;
@@ -142,6 +162,12 @@ export function steps() {
       id: 'discover', title: 'Find the KVM on this network',
       async run(x) {
         if (!validSettings(x.mac)) return { ok: false, stop: true, detail: `invalid local sitter settings. Check unlock (true or false), the lock policy, probe and intervals in config.json, then run housesitter adopt ${x.name} again` };
+        const conflict = (reason) => ({ ok: false, stop: true, detail: `${reason}. Check the per-Mac config and run housesitter adopt ${x.name} --address <its KVM address> again` });
+        const existing = pairingConflict(x.name, x.mac, x.macs, x.address);
+        if (existing) return conflict(existing);
+        if (!x.address && Object.keys(x.macs || {}).some((name) => name !== x.name)) {
+          return conflict('another Mac is already configured; automatic KVM discovery is disabled for this adoption');
+        }
         const cands = x.address ? [x.address] : await x.deps.candidates();
         for (const a of cands) {
           try {
@@ -153,6 +179,8 @@ export function steps() {
             } else if (r.status === 401 || r.status === 403) { x.inited = true; } // PiKVM: no first-run API, auth required
             else if (r.status !== 200) continue;
             if (!x.apiClosed && x.inited == null) x.inited = Boolean(JSON.parse(r.body.toString('utf8')).result?.is_inited);
+            const duplicate = pairingConflict(x.name, x.mac, x.macs, a, r.fingerprint);
+            if (duplicate) return conflict(duplicate);
             x.address = a; x.fingerprint = r.fingerprint;
             const pinned = x.mac.kvm?.tls_sha256;
             if (pinned != null && pinned !== x.fingerprint) return { ok: false, stop: true, detail: `the KVM at ${a} did not show its pinned certificate. Check the address and certificate before running housesitter adopt ${x.name} again` };
