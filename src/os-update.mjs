@@ -3,7 +3,7 @@
 //
 // The Mac's agent is asked to put it right as soon as it shows, never at the install deadline: management can mark a Mac
 // non-compliant days before that. The agent installs it, because `softwareupdate --install` on Apple
-// silicon needs the volume owner's password in every run; System Settings doesn't when macOS has it staged, and the sitter types it when asked.
+// silicon needs the volume owner's password in every run. The agent uses System Settings instead; if that asks for it, the sitter types its copy.
 //
 //   1. Look, read-only: `softwareupdate -l` (at most every hour), the automatic-update settings, the enforcement declaration
 //      softwareupdated logs (its deadline and version), and Company Portal's own log (its verdict and each failing item).
