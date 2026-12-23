@@ -280,11 +280,13 @@ export function steps() {
         if (!x.dryRun && !x.sshReady) previous = await currentConfig(x);
         if (!x.apiClosed) return { ok: true, detail: 'already on' };
         if (x.dryRun) return { ok: true, stop: true, detail: 'would add our SSH key, uncomment the /api blocks in /etc/kvmd/nginx-kvmd.conf and restart nginx' };
+        let keyNote = '';
         if (!x.sshReady) {
           const pub = x.deps.sshPublicKey(x.name);
           const key = await x.deps.sshPassword(x, authorizeKey(pub), `${pub}\n`);
           if (key.status !== 0) return { ok: false, stop: true, detail: `could not add our SSH key: ${String(key.stderr).slice(0, 160)}` };
           x.sshReady = true;
+          keyNote = "; added this Mac's SSH key to the KVM, over SSH with the admin password";
         }
         const r = await x.deps.ssh(`${INSTALL_SITTER} && python3 ${DIR}/sitter.py enable-api && (for s in /etc/init.d/S*nginx*; do [ -x "$s" ] && "$s" restart; done; command -v systemctl >/dev/null && systemctl restart kvmd-nginx; true)`, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `enable-api failed: ${String(r.stderr || r.stdout).slice(0, 200)}` };
@@ -292,7 +294,7 @@ export function steps() {
         const probe = await x.deps.request({ url: `https://${x.address}/api/info`, pin: x.fingerprint, timeoutMs: 5000 }).catch(() => null);
         if (!probe || probe.status === 404) return { ok: false, stop: true, detail: 'still 404 after enabling: the block may be named differently on this firmware (see /etc/kvmd/nginx-kvmd.conf; the original is kept as .orig-housesitter)' };
         x.apiClosed = false;
-        return { ok: true, detail: 'on; a firmware update can turn it off again (run adopt again after one). The sitter never needs it: it talks to kvmd\'s own socket' };
+        return { ok: true, detail: `on; a firmware update can turn it off again (run adopt again after one). The sitter never needs it: it talks to kvmd's own socket${keyNote}` };
       },
     },
     {
@@ -409,9 +411,11 @@ export function steps() {
       id: 'sitter', title: 'Install the sitter on the KVM',
       async run(x) {
         if (x.dryRun) return { ok: true, detail: 'would install sitter.py and its service (systemd, or BusyBox init with cron self-heal, whichever the KVM runs)' };
+        let keyNote = '';
         if (!x.sshReady) {
           const key = await x.deps.addKey(x);
           if (!key.ok) return { ok: false, stop: true, detail: key.detail };
+          if (key.added) keyNote = `added this Mac's SSH key to the KVM, ${key.added}; `;
         }
         const had = previous || {};
         const net = parseIfconfig(x.macIfconfig || '');
@@ -481,7 +485,7 @@ export function steps() {
         const page = await installPage(x.deps); // last: a page that can't be copied never keeps the sitter from being installed
         const keptKeys = ['health', 'unlock_lock_screen'].filter((k) => had[k] != null && !Object.hasOwn(mac, k));
         const kept = keptKeys.length ? `; kept ${keptKeys.join(' and ')} from the KVM` : '';
-        return { ok: true, detail: `${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}${kept}${page.ok ? '' : `; no fleet page: ${page.detail}`}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${config.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${config.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
+        return { ok: true, detail: `${keyNote}${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}${kept}${page.ok ? '' : `; no fleet page: ${page.detail}`}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${config.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${config.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
       },
     },
     {
@@ -607,9 +611,11 @@ export function steps() {
         if (x.dryRun) return !x.mac.tailscale && !hasKey ? noKey : { ok: true, detail: `would join as ${hostname} with ${t.tag}, unless it has already joined with that tag; turns Tailscale on first if the firmware has it off` };
         const status = async () => { try { return JSON.parse((await x.deps.ssh('tailscale status --json --peers=false')).stdout); } catch { return {}; } };
         let j = await status();
+        let turnedOn = '';
         if (!j.BackendState && (x.mac.tailscale || hasKey)) {
           const on = await x.deps.ssh(TAILSCALE_ON);
           if (on.status !== 0 && on.status !== MISSING) return { ok: false, detail: `Tailscale is off in the KVM's firmware and did not turn on (/etc/kvmd/user/tailscale.json, /etc/init.d/S99tailscale): ${String(on.stderr).trim().split('\n').at(-1).slice(0, 160) || `exit ${on.status}`}` };
+          if (on.status === 0) turnedOn = "Tailscale was off on the KVM: turned it on; ";
           for (let i = 0; on.status === 0 && i < 10 && [undefined, 'NoState', 'Starting'].includes(j.BackendState); i++) { await x.deps.sleep(1000); j = await status(); }
         }
         // One that has joined with its tag stays as it is, under the name you know it by.
@@ -626,7 +632,7 @@ export function steps() {
         if (!dns) return { ok: false, detail: `joined, but tailscale has no name yet (${j.BackendState || 'no status'})` };
         if (!(j.Self?.Tags || []).includes(t.tag)) return { ok: false, detail: `joined as ${dns} but without ${t.tag}: the auth key must be tagged` };
         x.deps.saveMac((m) => { const e = { label: 'tailnet', url: `https://${dns}` }; m.kvm.endpoints = [e, ...(m.kvm.endpoints || []).filter((v) => v.url !== e.url)]; });
-        return { ok: true, detail: `${dns} (${(j.Self?.TailscaleIPs || []).join(', ')}), ${t.tag}; recorded as the first endpoint. Your Macs, on your phone: https://${dns}:${PAGE_PORT}` };
+        return { ok: true, detail: `${turnedOn}${dns} (${(j.Self?.TailscaleIPs || []).join(', ')}), ${t.tag}; recorded as the first endpoint. Your Macs, on your phone: https://${dns}:${PAGE_PORT}` };
       },
     },
     {
@@ -703,7 +709,7 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
         return { status: 0, stdout: '', stderr: '' };
       },
       async sshOther(other) { (s.asked ||= []).push(other); return other === 'mini' ? { status: 0, stdout: 'decoder' } : { status: 255, stdout: '' }; },
-      async addKey() { s.rootKeys.push('ecdsa-sha2-nistp256 AAAAfake'); return { ok: true }; },
+      async addKey() { s.rootKeys.push('ecdsa-sha2-nistp256 AAAAfake'); return { ok: true, added: "through the KVM's API" }; },
       async ssh(cmd, input) {
         s.ssh.push(cmd.replace(/tskey-[\w-]+/g, 'tskey-…'));
         if (cmd === TAILSCALE_ON) { s.tailscaleOff = false; return { status: 0, stdout: '', stderr: '' }; }
@@ -796,12 +802,14 @@ export function realDeps(name, { secrets, saveMac }) {
       const h = { 'X-KVMD-User': 'admin', 'X-KVMD-Passwd': secrets.get(x.refs.admin) };
       const r0 = await x.deps.request({ url: `https://${x.address}/api/system/ssh_key`, pin: x.fingerprint, headers: h });
       const existing = r0.status === 200 ? (JSON.parse(r0.body.toString('utf8')).result?.ssh_key || '') : '';
+      let added = null;
       if (!existing.includes(pub)) {
         const r = r0.status === 404 ? r0 : await x.deps.request({ url: `https://${x.address}/api/system/ssh_key`, method: 'POST', pin: x.fingerprint, headers: { ...h, 'Content-Type': 'text/plain' }, body: `${[existing.trim(), pub].filter(Boolean).join('\n')}\n` });
         const key = r.status === 404 ? await x.deps.sshPassword(x, authorizeKey(pub), `${pub}\n`) : null;
         if (r.status !== 200 && key?.status !== 0) return { ok: false, detail: `could not add our SSH key through the KVM's API (HTTP ${r.status})${key ? ` or over SSH with the admin password (${key.stderr.trim().split('\n').at(-1).slice(0, 160) || `exit ${key.status}`})` : ''}; on PiKVM, add ~/.ssh/housesitter-${name}-ecdsa.pub to root's authorized_keys by hand once` };
+        added = key ? 'over SSH with the admin password' : "through the KVM's API";
       }
-      return { ok: true };
+      return { ok: true, added };
     },
     async ssh(cmd, input) { ssh ??= sshRunner(name, address); return ssh(cmd, input); },
     sshOther: (other, entry, cmd) => sshRunner(other, kvmHost(entry))(cmd),
