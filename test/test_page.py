@@ -358,6 +358,49 @@ class Push(PageCase):
             told.get(timeout=5)
         self.assertFalse(page.TALKING)
 
+    def test_a_message_starts_one_turn_across_a_restart_and_a_cancelled_one_never_does(self):
+        journal, up = [], [True]
+
+        class Line:
+            sock = type("S", (), {"settimeout": lambda self, s: None})()
+
+            def ask(self, method, **more):
+                if method == "turn.start":
+                    time.sleep(0.05)
+                    if not up[0]:
+                        raise OSError("the daemon hung up")
+                    journal.append({"turnId": more["turnId"]})
+                return {"events": list(journal), "lastSequence": len(journal)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def __iter__(self):
+                return iter(())
+        a, b, answers = "a" * 32, "b" * 32, []
+
+        def twice(turn):
+            both = [threading.Thread(target=lambda: answers.append(page.say({"text": "hi", "id": turn})[0])) for _ in range(2)]
+            [t.start() for t in both]
+            [t.join() for t in both]
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda: None):
+            up[0] = False
+            twice(a)
+            self.assertEqual((answers, journal), ([503, 503], []), "neither is told it went")
+            up[0] = True
+            del answers[:]
+            twice(a)
+            page.TALKING.clear()  # what a restart of the page forgets
+            self.assertEqual(page.say({"text": "hi", "id": a})[0], 200)
+            self.assertEqual((answers, len(journal)), ([200, 200], 1))
+            self.assertEqual(page.say({"cancel": a}), (200, {"sent": True}))
+            self.assertEqual(page.say({"cancel": b}), (200, {"sent": False}))
+            self.assertEqual((page.say({"text": "hi", "id": b})[0], len(journal)), (410, 1), "late, and refused")
+        page.TALKING.clear()
+
     def test_an_open_app_is_not_told_what_it_already_read(self):
         told = []
         with patch.object(page, "push", lambda: told.append(1)):
