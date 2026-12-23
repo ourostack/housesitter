@@ -324,6 +324,7 @@ class Agent:
 
 
 TALKING = set()  # the turns under way
+TELLING = threading.Lock()
 READ = [0.0]  # when the owner's app last read the conversation
 PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com)/[!-~]{1,1000}")
 
@@ -379,17 +380,28 @@ def tell_phones(wait=5):
         push()
 
 
-def tell(text):
-    """Send the owner's words to the agent. The daemon drops a turn when the line that started it closes, so this holds
-    the line until the turn ends, whoever is still looking."""
-    line, turn = Agent(), uuid.uuid4().hex
+def tell(text, turn):
+    """Send the owner's words to the agent, once for each `turn`: a phone that lost the answer asks again with the same one.
+    The daemon drops a turn when the line that started it closes, so this holds the line until the turn ends, whoever is
+    still looking."""
+    with TELLING:
+        if turn in TALKING:
+            return
+        TALKING.add(turn)
+    line = None
     try:
+        line = Agent()
+        if any(e.get("turnId") == turn for e in recent(line)["events"]):
+            TALKING.discard(turn)
+            line.__exit__()
+            return
         line.ask("session.subscribe")
         line.ask("turn.start", turnId=turn, channel="cli", message=text)
-    except (OSError, ValueError):
-        line.__exit__()
+    except (OSError, ValueError, KeyError):
+        TALKING.discard(turn)
+        if line:
+            line.__exit__()
         raise
-    TALKING.add(turn)
 
     def hold():
         try:
@@ -410,7 +422,7 @@ def tell(text):
 
 def say(body):
     """The owner's message, or their answer to something the agent asked leave for. Returns the HTTP status and body."""
-    text = body.get("text")
+    text, turn = body.get("text"), body.get("id", uuid.uuid4().hex)
     phone = body.get("phone")
     if phone is not None:
         if not isinstance(phone, str) or not PUSH.fullmatch(phone):
@@ -423,23 +435,29 @@ def say(body):
                 line.ask("permission.resolve", requestId=body["ask"], optionId="allow-once" if body.get("allow") is True else "reject-once")
         elif not isinstance(text, str) or not text.strip() or len(text) > 8000:
             return 400, {"error": "Write something first, up to 8,000 characters."}
+        elif not isinstance(turn, str) or not re.fullmatch(r"[0-9a-f-]{32,36}", turn):
+            return 400, {"error": "The message's id must be a UUID."}
         else:
-            tell(text)
+            tell(text, turn)
         return 200, {"ok": True}
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError):
         return 503, {"error": "It didn't get that. It may be restarting, or still answering."}
 
 
-def conversation(most=400):
+def recent(line, most=400):
+    last = line.ask("session.load", limit=1)["lastSequence"]
+    return line.ask("session.load", afterSequence=max(0, last - most), limit=most)
+
+
+def conversation():
     """What the owner and the agent said, from the agent's own record, and whether it is still working on an answer."""
     with Agent() as line:
-        last = line.ask("session.load", limit=1)["lastSequence"]
-        got = line.ask("session.load", afterSequence=max(0, last - most), limit=most)
+        got = recent(line)
     said, open_turn = [], None
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
         if kind in ("user_message", "assistant_delivery"):
-            said.append({"from": "me" if kind == "user_message" else "agent", "text": e["data"]["text"], "at": at})
+            said.append({"from": "me" if kind == "user_message" else "agent", "text": e["data"]["text"], "at": at, "id": e["turnId"]})
             open_turn = e["turnId"]
         elif kind in ENDS:
             open_turn = None
