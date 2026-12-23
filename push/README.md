@@ -8,7 +8,7 @@ A Cloudflare Worker that passes a KVM's "wake the phone" to Apple.
 
 1. The app gets its device token from Apple and posts it to `/phones`. The answer is an address with the token sealed inside, so the Worker stores nothing.
 2. The app gives that address to each KVM (`POST /api/talk {"phone": …}`, which only the owner's phone may do).
-3. The KVM posts to the address as it does to a web page's push service, with the kind of notice in `Topic`: `answer`, `leave` or `mac`. No KVM sends `mac` yet.
+3. The KVM posts to the address as it does to a web page's push service, with the kind of notice in `Topic`: `answer`, `leave` or `mac`. `mac` goes with the sitter's own message that a Mac needs you. When a KVM is silent, its Mac sends it (`housesitter watch-kvm`).
 4. The Worker adds the words for that kind and hands it to Apple. A phone that took the app off answers 410, and the KVM forgets it.
 
 **What leaves the tailnet.** Which phone, and which of three fixed notices. Never what anyone wrote, or which Mac: the app reads that from the KVM.
