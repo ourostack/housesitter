@@ -13,13 +13,14 @@ struct MacView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.verticalSizeClass) private var height
     @Environment(\.ouroFoldPosture) private var posture
+    @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var work: Work?
     @State private var raised = 0.0
     @State private var restarting = false
 
     private var mac: Mac? { fleet.macs.first { $0.id == id } }
-    private var house: House { House(scheme) }
+    private var house: Paint { Paint(scheme) }
 
     var body: some View {
         Group {
@@ -39,7 +40,7 @@ struct MacView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background { house.wall.ignoresSafeArea() }
+        .background { Wall() }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: watching) {
             guard watching, let kvm = mac?.address else { return }
@@ -66,12 +67,12 @@ struct MacView: View {
     private var watching: Bool { phase == .active && controlling == nil && mac.map { $0.mayControl } ?? false }
 
     private func window(_ mac: Mac) -> some View {
-        Window(mac: mac, corner: 14, raised: raised, screen: mac.mayControl ? screens[id] : nil)
+        Window(mac: mac, corner: 7, trim: 11, raised: raised, screen: mac.mayControl ? screens[id] : nil)
     }
 
     private func page(_ mac: Mac) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            window(mac).padding(.horizontal, 8)
+            window(mac).padding(.horizontal, 22).padding(.top, 6)
             story(mac)
         }
         .frame(maxWidth: 560).frame(maxWidth: .infinity)
@@ -85,9 +86,9 @@ struct MacView: View {
                 if let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
             }
             .font(.subheadline)
-            .padding(.horizontal, 24).padding(.top, 16)
+            .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
-                if mac.needsYou || mac.lost { Entry(text: mac.line, why: mac.note, alarm: true) }
+                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.note, alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
@@ -133,9 +134,10 @@ struct MacView: View {
                     if action.op == "power_cycle" { restarting = true } else { Task { await fleet.start(mac) } }
                 }
             }
-            HStack(spacing: 10) {
+            let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            row {
                 if let sitter = fleet.sitter { AskField("Ask about it") { asking = Asking(sitter: sitter, about: mac.name) } }
-                if mac.mayControl {
+                if mac.mayControl, !mac.lost {
                     OuroButton(name: "Control \(mac.name)", variant: mac.action == nil ? .solid : .glass, size: .lg, shape: .pill) {
                         withOuroAnimation(.base, reduceMotion: still) { controlling = mac.id }
                     } label: { Text("Control").padding(.horizontal, 8) }
@@ -147,7 +149,7 @@ struct MacView: View {
         .frame(maxWidth: .infinity)
         .background {
             // What scrolls past fades out before it gets under the buttons.
-            LinearGradient(stops: [.init(color: house.wall.opacity(0), location: 0), .init(color: house.wall, location: 0.25)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(stops: [.init(color: house.shade.opacity(0), location: 0), .init(color: house.shade, location: 0.25)], startPoint: .top, endPoint: .bottom)
                 .padding(.top, -28).ignoresSafeArea()
         }
     }
@@ -164,7 +166,7 @@ private struct Entry: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let house = House(scheme)
+        let house = Paint(scheme)
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
                 Text(text).font(.headline).foregroundStyle(alarm ? house.alarm : house.ink)
@@ -177,7 +179,7 @@ private struct Entry: View {
         .font(.subheadline).foregroundStyle(house.soft)
         .fixedSize(horizontal: false, vertical: true)
         .padding(current ? 14 : 0)
-        .background { if current { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(House.lamp.opacity(house.night ? 0.16 : 0.24)) } }
+        .background { if current { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Paint.lamp.opacity(house.night ? 0.16 : 0.24)) } }
         .padding(.horizontal, current ? -14 : 0)
         .accessibilityElement(children: .combine)
     }

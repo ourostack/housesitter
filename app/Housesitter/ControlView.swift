@@ -67,7 +67,10 @@ struct ControlView: View {
                 }
             }
         }
-        .background { Color.hex(0x05100B).ignoresSafeArea() }
+        .background {
+            // Only the screen lights the room.
+            ZStack { Color.hex(0x040B08); EllipticalGradient(colors: [Paint.lamp.opacity(0.26), Paint.lamp.opacity(0.07), .clear], center: UnitPoint(x: 0.5, y: sideways ? 0.5 : 0.3), endRadiusFraction: 0.75) }.ignoresSafeArea()
+        }
         .background { TypedText(active: $typing, type: type, press: press).frame(width: 1, height: 1).opacity(0.01) }
         .environment(\.colorScheme, .dark)
         .statusBarHidden(sideways)
@@ -107,7 +110,7 @@ struct ControlView: View {
             .offset(x: shift(at.x) * size.width * scale, y: shift(at.y) * size.height * scale)
             .frame(width: size.width, height: size.height)
             .clipShape(.rect(cornerRadius: 10, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(House.lamp, lineWidth: 3).padding(-3).shadow(color: House.lamp.opacity(0.5), radius: 18) }
+            .overlay { RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Paint.lamp, lineWidth: 3).padding(-3).shadow(color: Paint.lamp.opacity(0.5), radius: 18) }
             .contentShape(.rect)
             .overlay { if sideways, screen.state != .live { Text(words).font(.footnote).foregroundStyle(.white).padding(8).background(.black.opacity(0.7), in: .capsule) } }
             .onTapGesture { point in
@@ -165,7 +168,7 @@ struct ControlView: View {
     /// That you have it, and what Housesitter does on it meanwhile.
     private var whoHasIt: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("You’re controlling \(mac.name)").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(House.lamp)
+            Text("You’re controlling \(mac.name)").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(Paint.lamp)
             if let now = mac.work?.now, now.by != .you {
                 Text("Housesitter, now: \(now.text)").font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(sideways ? 4 : 2)
             }
@@ -174,7 +177,7 @@ struct ControlView: View {
 
     private var letGo: some View {
         Button(action: stop) {
-            Text("Stop").font(.headline).foregroundStyle(.black).padding(.horizontal, 22).frame(maxWidth: sideways ? .infinity : nil, minHeight: 44).background(House.lamp, in: .capsule)
+            Text("Stop").font(.headline).foregroundStyle(.black).padding(.horizontal, 22).frame(maxWidth: sideways ? .infinity : nil, minHeight: 44).background(Paint.lamp, in: .capsule)
         }
         .buttonStyle(.ouroPress).accessibilityLabel("Stop controlling")
     }

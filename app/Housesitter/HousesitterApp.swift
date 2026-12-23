@@ -15,6 +15,6 @@ import SwiftUI
     }
 
     var body: some Scene {
-        WindowGroup { HomeView().environment(fleet).environment(screens).environment(doorbell.alerts).ouroTheme(House.theme) }
+        WindowGroup { HomeView().environment(fleet).environment(screens).environment(doorbell.alerts).ouroTheme(Paint.theme) }
     }
 }

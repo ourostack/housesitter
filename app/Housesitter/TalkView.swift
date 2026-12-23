@@ -43,7 +43,7 @@ struct TalkView: View {
                 if talk.working, talk.asks.isEmpty {
                     // About ten seconds, most times, so it moves.
                     OuroMessage(role: .assistant, imageURL: Self.face, streaming: true) {
-                        Text(talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(House(scheme).soft)
+                        Text(talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                     }
                 }
                 if alerts.allowed == false {
@@ -52,10 +52,10 @@ struct TalkView: View {
                 }
             }
             .padding(.horizontal)
-            .background { House(scheme).wall.ignoresSafeArea() }
+            .background { Paint(scheme).wall.ignoresSafeArea() }
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(House(scheme).alarm) }
+                    if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Paint(scheme).alarm) }
                     OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: talk.canSend ? nil : "Housesitter is still on your last message") { text in
                     Task {
                         await talk.send(text)
@@ -65,7 +65,7 @@ struct TalkView: View {
                 }
                 .padding(.horizontal, 24).padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
-                .background { House(scheme).wall.ignoresSafeArea() }
+                .background { Paint(scheme).wall.ignoresSafeArea() }
             }
             .navigationTitle("Housesitter")
             .navigationBarTitleDisplayMode(.inline)

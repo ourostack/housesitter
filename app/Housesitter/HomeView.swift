@@ -13,6 +13,7 @@ struct HomeView: View {
     @State private var asking: Asking?
     @State private var controlling: Mac.ID?
     @State private var address = ""
+    @State private var sun = Sun.now
     @Namespace private var windows
 
     var body: some View {
@@ -20,7 +21,15 @@ struct HomeView: View {
             rooms(posture)
                 .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
         }
-        .preferredColorScheme(controlling == nil ? nil : .dark) // the room goes dark, the clock with it
+        .environment(\.sun, sun.dimmed(scheme == .dark))
+        // It is dark once the sun is down, and in the room you control a Mac from.
+        .preferredColorScheme(controlling == nil && sun.isUp ? nil : .dark)
+        .task(id: phase) {
+            while phase == .active, !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 2)) { sun = .now }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
         .onOpenURL { url in
             guard let kvm = KVM(link: url) else { return }
             address = kvm.url.absoluteString
@@ -44,7 +53,7 @@ struct HomeView: View {
                     HStack(spacing: book.fold.width) {
                         front(beside: true) { path = [$0] }.frame(width: book.first.width)
                         ZStack {
-                            House(scheme).wall.ignoresSafeArea()
+                            Wall()
                             if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling).id(id) }
                         }
                     }
@@ -86,19 +95,20 @@ struct HomeView: View {
     private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Housefront(words: words) { Floors(macs: fleet.macs, windows: windows, looks: phase == .active && (beside || path.isEmpty), open: open) }
+                Housefront(words: words, busy: fleet.macs.contains { $0.work?.now != nil }) { Floors(macs: fleet.macs, windows: windows, looks: phase == .active && (beside || path.isEmpty), open: open) }
                 if fleet.reachedAny == false {
-                    Text("Check that Tailscale is on. This is how things last looked.")
+                    Text(fleet.macs.isEmpty ? "Check that Tailscale is on." : "Check that Tailscale is on. This is how things last looked.")
                         .font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 40)
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.bottom, 26)
         }
+        .defaultScrollAnchor(.bottom, for: .alignment) // it stands on the ground
         .scrollBounceBehavior(.basedOnSize)
         .refreshable { await fleet.refresh() }
         .modifier(Sky())
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaBar(edge: .bottom) {
             if let sitter = fleet.sitter {
                 AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
             }
@@ -125,8 +135,27 @@ struct Asking: Identifiable {
 }
 
 struct Sky: ViewModifier {
+    @Environment(\.sun) private var sun
+    func body(content: Content) -> some View { content.background { Outdoors(sun: sun) } }
+}
+
+/// The house's wall up close, under its eave.
+struct Wall: View {
     @Environment(\.colorScheme) private var scheme
-    func body(content: Content) -> some View { content.background { House(scheme).sky.ignoresSafeArea() } }
+    var body: some View {
+        let paint = Paint(scheme)
+        Siding(paint: paint, board: 27)
+            .overlay(alignment: .top) { LinearGradient(colors: [.black.opacity(paint.night ? 0.62 : 0.24), .black.opacity(paint.night ? 0.25 : 0.07), .clear], startPoint: .top, endPoint: .bottom).frame(height: 150) }
+            .ignoresSafeArea()
+    }
+}
+
+private extension Sun {
+    /// A UI test can name the hour, so its pictures don't depend on when it runs.
+    static var now: Sun {
+        let hour = UserDefaults.standard.double(forKey: "hour")
+        return Sun(hour > 0 ? Calendar.current.startOfDay(for: .now) + hour * 3600 : .now)
+    }
 }
 
 /// Looks like the box you write in, and opens it.
@@ -155,12 +184,14 @@ private struct Floors: View {
     @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
-        let large = macs.filter { type.isAccessibilitySize || $0.showsPicture || $0.action != nil }
+        // One left over takes a row of its own, not half of one.
+        let alone = macs.filter { !$0.showsPicture && $0.action == nil }.count == 1
+        let large = macs.filter { alone || type.isAccessibilitySize || $0.showsPicture || $0.action != nil }
         let small = macs.filter { mac in !large.contains { $0.id == mac.id } }
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 22) {
             if macs.isEmpty { Window(mac: nil) }
             ForEach(large) { window($0, large: true) }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 20) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 28, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 22) {
                 ForEach(small) { window($0, large: false) }
             }
         }
@@ -170,7 +201,7 @@ private struct Floors: View {
         Button { open(mac.id) } label: { Sill(mac: mac, large: large, windows: windows, looks: looks) }
             .buttonStyle(.ouroPress)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([mac.name, mac.line, mac.whose].compactMap(\.self).joined(separator: ", "))
+            .accessibilityLabel([mac.name, mac.news ?? mac.word, mac.whose].compactMap(\.self).joined(separator: ", "))
             .accessibilityAddTraits(.isButton)
     }
 }
@@ -185,18 +216,16 @@ private struct Sill: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let house = House(scheme)
-        VStack(alignment: .leading, spacing: 9) {
-            Window(mac: mac, corner: large ? 12 : 9, screen: mac.showsPicture ? screens[mac.id] : nil)
-                .matchedTransitionSource(id: mac.id, in: windows) { $0.clipShape(.rect(cornerRadius: large ? 17 : 14, style: .continuous)) }
+        let paint = Paint(scheme)
+        VStack(alignment: .leading, spacing: 11) {
+            Window(mac: mac, screen: mac.showsPicture ? screens[mac.id] : nil)
+                .matchedTransitionSource(id: mac.id, in: windows) { $0.clipShape(.rect(cornerRadius: 9, style: .continuous)) }
             VStack(alignment: .leading, spacing: 1) {
-                Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(house.ink)
-                Text(mac.line).foregroundStyle(mac.needsYou || mac.lost ? house.alarm : house.ink)
-                if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
+                Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(paint.ink)
+                if let line = mac.news ?? mac.whose { Text(line).foregroundStyle(mac.needsYou || mac.lost ? paint.alarm : paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)
-            .padding(.leading, 5)
         }
         .contentShape(.rect)
         .task(id: looks && mac.showsPicture) {
@@ -217,14 +246,16 @@ private struct Arrival: View {
         ScrollView {
             Housefront(words: "Welcome home") {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("Paste the address of your Housesitter page. Your Macs are found from it.").foregroundStyle(House(scheme).ink)
+                    Casing(paint: Paint(scheme), lit: trying) { Room(name: "", lit: trying).aspectRatio(16 / 9, contentMode: .fit) }.ouroAnimation(.slow, value: trying).accessibilityHidden(true)
+                    Text("Paste the address of your Housesitter page. Your Macs are found from it.").foregroundStyle(Paint(scheme).ink)
                     OuroTextField("Address", text: $address, placeholder: "name.tailnet.ts.net", error: error, type: .url, onSubmit: add)
                     OuroButton("Connect", fullWidth: true, loading: trying, loadingLabel: "Knocking…", action: add).disabled(address.isEmpty)
-                    Text("Tailscale must be on, on this phone.").font(.subheadline).foregroundStyle(House(scheme).soft)
+                    Text("Tailscale must be on, on this phone.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                 }
             }
-            .frame(maxWidth: .infinity).padding(.top, 60)
+            .frame(maxWidth: .infinity).padding(.bottom, 40)
         }
+        .defaultScrollAnchor(.bottom, for: .alignment)
         .scrollBounceBehavior(.basedOnSize)
         .modifier(Sky())
     }
