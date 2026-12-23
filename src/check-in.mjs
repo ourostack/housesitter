@@ -1,0 +1,41 @@
+// `housesitter fleet check-in`: this Mac tells every KVM on the tailnet that it's here, so it is on the fleet page they
+// serve (device/page.py), KVM of its own or not. The KVMs are found through Tailscale, by their tag; nothing lists them.
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import { problems } from './fleet.mjs';
+
+export const PAGE_PORT = 8443; // HTTPS_PORT in device/page.py; the KVM's own web page keeps 443
+export const TAG = 'tag:kvm';
+const TAILSCALE = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'];
+
+export function tailnetStatus(run = spawnSync) {
+  for (const bin of TAILSCALE.filter((f) => fs.existsSync(f))) {
+    const r = run(bin, ['status', '--json'], { encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 26 });
+    if (r.status === 0) return JSON.parse(r.stdout);
+  }
+  throw new Error('Tailscale is not answering on this Mac. Open Tailscale and sign in');
+}
+
+/** The tailnet's KVMs that are up, as this Mac sees them. */
+export const kvmsOf = (status) => Object.values(status.Peer || {}).filter((p) => p.Online && p.Tags?.includes(TAG)).map((p) => p.DNSName.replace(/\.$/, '')).sort();
+
+/** What this Mac says about itself; `fleet` is the config's own words for it. */
+export function record({ fleet = {}, hostname = os.hostname(), freeGb, laptop = false }) {
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, laptop, problems: problems({ disk: { free_gb: freeGb } }) };
+}
+
+/** A laptop sleeps, so its silence is nothing to look at; a desktop's is. */
+export const isLaptop = (run = spawnSync) => /InternalBattery/.test(run('/usr/bin/pmset', ['-g', 'batt'], { encoding: 'utf8', timeout: 5000 }).stdout || '');
+
+export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir); return Math.round((s.bavail * s.bsize) / 1e9); };
+
+/** Tells each KVM; one row each: { kvm, ok, why }. One that fails never keeps the others from hearing. */
+export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
+  return Promise.all(kvms.map(async (kvm) => {
+    try {
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rec), signal: AbortSignal.timeout(20000) });
+      return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
+    } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
+  }));
+}

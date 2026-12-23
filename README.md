@@ -260,6 +260,12 @@ Housesitter and the agent on the Mac (Ouroboros) talk in free text through two s
 
 ## Every Mac at a glance
 
+**On your phone:** open `https://<your KVM>.<your tailnet>.ts.net:8443` with Tailscale on. Every KVM serves the same page: each Mac by name, whether it's awake, frozen, off or waiting for its password, what is wrong, whether it's personal or work, which agent is on it, and when it was last seen, the ones that need you first. A KVM stays up when its Mac goes down, so the page does too. `housesitter adopt` installs it. A Mac's name, kind and agent come from `"about": {"name": "Studio", "kind": "personal", "agent": "Slugger"}` in its config entry.
+
+To put a Mac on it that has no KVM, run this on that Mac once: `housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger`. It then tells every KVM on the tailnet each minute that it's here.
+
+**In a terminal:**
+
 `housesitter fleet` reads the health records the Macs publish to the fleet gist (one `<machine>.json` each) and prints one row per Mac: how old its last record is, uptime, free disk, the screen, and what is wrong, such as a kernel panic after boot, agent hub not connected, low disk, USB devices missing, no network route or system alerts waiting for a person. It exits 1 when anything is wrong, so a script can ask. `--stale-min`, `--disk-floor-gb` and `--always-on <mac>,<mac>` (Macs that must never sleep) tune what counts as wrong; `HOUSESITTER_FLEET_GIST` and `HOUSESITTER_FLEET_USER` choose the gist and the gh account that reads it; `--from <gist.json>` reads a saved copy.
 
 `housesitter fleet run <host> <step>` lets one Mac ask another to do something, through the same gist. The asking Mac writes `run.<id>.req.json` (an id, the step's name, who asked, when, and when it expires; never a command); the target's `housesitter fleet run --serve` (a launchd job, every minute, loaded by `--install-recovery`) picks it up and looks the name up in its own allowlist, `caretakers.fleet_run` in its config:

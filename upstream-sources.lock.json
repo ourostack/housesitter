@@ -256,6 +256,26 @@
           "sourcePath": "scripts/ouro-census/walkers/ts-parser.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/ts-parser.mts",
           "sha256": "0ce06b5c80a9179f6b6f178ef23bf55be0f4906bdfaa1ce8396ddb2bbd827820"
+        },
+        {
+          "sourcePath": "site/public/css/ouro-base.css",
+          "generatedPath": "device/page/ouro/ouro-base.css",
+          "sha256": "1118a062265886b740a4d22f8207646aec67c9ecfa0bd0cc3c8e388ced2e811d"
+        },
+        {
+          "sourcePath": "site/public/css/ouro-theme.css",
+          "generatedPath": "device/page/ouro/ouro-theme.css",
+          "sha256": "62a779f09eec7ec51b05b3f6d940ba64280494af4961e30a6e1a2afeb13e32ac"
+        },
+        {
+          "sourcePath": "site/public/css/ouro-plain.css",
+          "generatedPath": "device/page/ouro/ouro-plain.css",
+          "sha256": "3ec2fa34cf38fe48fed247b28ea91357d9e0752a42e01e1a933ee6d1dca32988"
+        },
+        {
+          "sourcePath": "site/public/css/ouro-fragment-focus.js",
+          "generatedPath": "device/page/ouro/ouro-fragment-focus.js",
+          "sha256": "0e033f5c7ce4c3fe7edf5b70971bf2371e44437c3caf9156560498e96f9549f6"
         }
       ]
     }

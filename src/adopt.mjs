@@ -42,7 +42,7 @@ const WRITE_CONFIG = `umask 077; cat > ${CONFIG}.new && chmod 600 ${CONFIG}.new 
 // What an update replaces is kept beside it, so going back needs no network: the sitter and the settings it ran with. Running
 // adopt again with the same sitter keeps the older copy.
 export const INSTALL_SITTER = `mkdir -p ${DIR} && chmod 700 ${DIR} && cd ${DIR} && cat > sitter.py.new && if [ -f sitter.py ] && ! cmp -s sitter.py sitter.py.new; then cp -p sitter.py sitter.py.previous && { [ ! -f config.json ] || cp -p config.json config.json.previous; }; fi && mv sitter.py.new sitter.py`;
-const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
+export const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
 const CRON_TAG = '# housesitter-boot-heal';
 const CRON_LINE = `* * * * * [ -x /etc/init.d/S99housesitter ] && { /etc/init.d/S99housesitter status >/dev/null 2>&1 || HOUSESITTER_START_SOURCE=cron /etc/init.d/S99housesitter start; } ${CRON_TAG}`;
 
@@ -78,6 +78,15 @@ export function parseIfconfig(text) {
     if (i && i[1] !== '127.0.0.1' && !/^lo|^utun|^bridge|^awdl|^llw/.test(ifc || '')) { ips.push(i[1]); if (ether) macs.push(ether); }
   }
   return { ips: [...new Set(ips)], macs: [...new Set(macs)] };
+}
+
+// The fleet page beside the sitter: page.py and the files it serves. The sitter starts it.
+export async function installPage({ ssh, readDevice }, files = fs.readdirSync(path.join(DEVICE, 'page'), { recursive: true }).map((f) => `page/${f}`).filter((f) => path.extname(f))) {
+  for (const f of ['page.py', ...files.sort()]) {
+    const r = await ssh(`mkdir -p ${path.posix.dirname(`${DIR}/${f}`)} && cat > ${DIR}/${f}.new && mv ${DIR}/${f}.new ${DIR}/${f}`, readDevice(f));
+    if (r.status !== 0) return { ok: false, detail: `could not put ${f} on the KVM: ${String(r.stderr).slice(0, 160)}` };
+  }
+  return { ok: true };
 }
 
 async function storeSecret(x, name, value) {
@@ -368,9 +377,12 @@ export function steps() {
           config.watched_by = mac.watched_by || mac.heartbeat || null;
           delete config.heartbeat;
         }
+        if (Object.hasOwn(mac, 'about')) config.about = mac.about || null;
         if (Object.hasOwn(mac, 'outbox')) config.outbox = mac.outbox?.gist ? { gist: mac.outbox.gist, inbox: mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null;
         let r = await x.deps.ssh(INSTALL_SITTER, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `ssh to the KVM failed: ${String(r.stderr).slice(0, 200)}` };
+        r = await installPage(x.deps);
+        if (!r.ok) return { ok: false, stop: true, detail: r.detail };
         r = await x.deps.ssh(WRITE_CONFIG, JSON.stringify(config, null, 2));
         if (r.status !== 0) return { ok: false, stop: true, detail: `could not write ${CONFIG} on the KVM. Check free space and permissions, then run housesitter adopt ${x.name} again` };
         installed = config;
