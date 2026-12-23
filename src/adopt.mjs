@@ -332,7 +332,8 @@ export function steps() {
           }
           return { ...last, online: false };
         });
-        x.noMac = !src.online && x.noKeyboard;
+        x.noPicture = !src.online;
+        x.noMac = x.noPicture && x.noKeyboard;
         if (x.noMac) return { ok: false, decision: true, detail: "waiting for a Mac: plug the KVM's HDMI into the Mac itself (its HDMI port, or a USB-C-to-HDMI adapter), not a dock" };
         if (!src.online) return { ok: false, detail: "no HDMI picture (no frames). Plug the KVM's HDMI into the Mac itself (its HDMI port, or a USB-C-to-HDMI adapter), not a dock. Adopt carries on: the sitter and its secrets don't need the picture" };
         const w = src.resolution?.width || 0;
@@ -426,6 +427,9 @@ export function steps() {
           power: null, notify: null, health: null, watched_by: null, outbox: null,
           ...had, name: x.name, kvmd_user: 'admin', mac_ips: net.ips, mac_macs: net.macs,
         };
+        // A KVM made ready before its Mac arrives stays quiet until it first sees that Mac. A Mac it already watched is just off.
+        delete config.awaiting_mac;
+        if (x.noMac && (!previous || had.awaiting_mac)) config.awaiting_mac = true;
         if (Object.hasOwn(mac, 'user_names')) config.user_names = mac.user_names || [];
         if (Object.hasOwn(mac, 'unlock')) config.unlock = mac.unlock;
         if (Object.hasOwn(mac, 'unlock_lock_screen')) config.unlock_lock_screen = mac.unlock_lock_screen === true || mac.unlock_lock_screen === 'on_request' ? mac.unlock_lock_screen : false;
@@ -640,8 +644,12 @@ export function steps() {
     {
       id: 'next', title: 'Prove it: restart the Mac and watch the sitter unlock it',
       async run(x) {
-        if (x.noKeyboard) return { ok: false, decision: true, detail: `waiting for a Mac. Once ${x.noMac ? 'its HDMI and USB are' : 'its USB is'} plugged into the KVM, run housesitter adopt ${x.name} again: it checks the cables and says what comes next` };
-        return { ok: true, next: true, detail: `arm one try with housesitter unlock ${x.name} --trial --why "<who asked>", start housesitter proof ${x.name} --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look ${x.name} shows the password field, teach it: housesitter learn-prompt ${x.name} --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back` };
+        const cables = [x.noPicture && 'HDMI', x.noKeyboard && 'USB'].filter(Boolean);
+        if (cables.length) return { ok: false, decision: true, detail: `waiting for a Mac. Once its ${cables.join(' and ')} ${cables.length > 1 ? 'are' : 'is'} plugged into the KVM, run housesitter adopt ${x.name} again: it checks the cables and says what comes next` };
+        const gate = x.dryRun ? {} : await x.deps.ssh(`python3 ${DIR}/sitter.py password`).then((r) => JSON.parse(r.stdout)).catch(() => ({}));
+        if (gate.trust === 'verified') return { ok: true, detail: 'already proven: the sitter has unlocked this Mac with this password' };
+        if (gate.trust === 'trial') return { ok: true, detail: `one try is already armed or under way: don't arm it again. housesitter look ${x.name} shows where it stands` };
+        return { ok: true, next: true, detail: `on a new Mac still at its setup screens, run housesitter set-up ${x.name} first. Then arm one try with housesitter unlock ${x.name} --trial --why "<who asked>", start housesitter proof ${x.name} --record ./proof, and restart the Mac (Apple menu > Restart). At the FileVault screen, once housesitter look ${x.name} shows the password field, teach it: housesitter learn-prompt ${x.name} --i-see-the-field --filevault. It types its one try within seconds, and the proof records what the KVM sees until the Mac is back` };
       },
     },
   ];
@@ -735,6 +743,8 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
           if (away && !s.ssh.some((c) => c.startsWith('tailscale up'))) return { status: 1, stdout: '', stderr: "harden: refusing tailnet-only SSH, HTTP and HTTPS: this KVM hasn't joined a running tailnet, so nothing could reach it" };
           return { status: 0, stdout: `{"gl_cloud": "off (read back)", "ingress": "SSH, HTTP and HTTPS: ${away ? 'the tailnet only (tailscale0)' : 'home: the LAN\'s private addresses and the tailnet, read back'}"}\n`, stderr: '' };
         }
+        if (/sitter\.py password$/.test(cmd)) return { status: 0, stdout: JSON.stringify(s.gate || { trust: 'unverified' }), stderr: '' };
+        if (cmd.includes('sitter.py eyes') && !w.st.video) return { status: 0, stdout: '{"frame": null, "frame_error": "no picture"}\n', stderr: '' };
         if (cmd.includes('sitter.py eyes')) return { status: 0, stdout: `${JSON.stringify({ mode: [2560, 1440], ocr: null, frame: 'desktop', size: [2560, 1440] })}\n`, stderr: '' };
         if (cmd.includes('/dev/rknpu')) {
           if (!comet) return { status: 1, stdout: '', stderr: '' };

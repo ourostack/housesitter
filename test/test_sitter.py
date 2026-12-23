@@ -1643,6 +1643,25 @@ class NpuClockReading(unittest.TestCase):
         self.assertIn("its clock reads Mon Nov 9 8:05 AM", W.plain_signs({"clock": {"text": "Mon Nov 9 8:05 AM", "on": "npu"}}))
 
 
+class AwaitingItsMac(unittest.TestCase):
+    """A KVM adopted before its Mac arrived is quiet until USB shows that Mac, and never quiet again after that."""
+
+    def test_usb_ends_the_wait_for_good(self):
+        usb = {"online": False}
+
+        class Kvmd(FakeKvmd):
+            def json(self, path):
+                return {"keyboard": dict(usb)} if path == "/hid" else FakeKvmd.json(self, path)
+
+        mem, cfg = {}, {"awaiting_mac": True}
+        look = lambda c=cfg: W.observe(c, Kvmd(online=False), None, mem, 1000).get("awaited")
+        self.assertTrue(look())
+        self.assertIsNone(look({}))
+        usb["online"] = True
+        self.assertIsNone(look())
+        usb["online"] = False
+        self.assertIsNone(look())
+
 if __name__ == "__main__":
     unittest.main()
 

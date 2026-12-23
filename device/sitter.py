@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.22"
+VERSION = "0.3.23"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -82,6 +82,8 @@ def reply_state(sample, now):
 
 def raw_state(o, cfg=DEFAULTS):
     g = o.get
+    if g("awaited") is True:
+        return "awaited"
     up = g("answers") is True or (g("beat_min") is not None and g("beat_min") <= 3 and g("presence") is not False)
     if up:
         return "degraded" if g("screen") == "filevault" or g("booting") is True else "healthy"
@@ -122,7 +124,7 @@ def advance(mem, raw, now, cfg=DEFAULTS):
     state = "degraded" if held < need else raw
     if state != m.get("state"):
         m["state"], m["since"] = state, now
-    if state == "healthy":
+    if state in ("healthy", "awaited"):
         m["incident"] = None
     elif not m.get("incident") and state != "degraded":
         m["incident"] = {"started": now, "notified_at": None, "failed": {}}
@@ -1782,7 +1784,7 @@ def gate_refusal(g):
         return None
     if g["trust"] == "trial":
         return "the one trial try is used; waiting to see whether it reached the desktop"
-    return "the stored password is unverified, so it is never typed. Arm one supervised try: housesitter unlock <mac> --trial"
+    return "the stored password is unverified, so it is never typed. Arm one supervised try: housesitter unlock <mac> --trial --why \"<who asked>\""
 
 
 def settle_trial(now, desktop, log=None):
@@ -4121,6 +4123,15 @@ def clock_ticking(mem, clock, key="clock_seen"):
 
 def observe(cfg, kvmd, power, mem, now):
     obs = {"answers": tcp_answers(cfg.get("health")), "beat_min": None, "presence": None}
+    if cfg.get("awaiting_mac") and not mem.get("mac_seen"):
+        # Adopted before its Mac was there: USB says when it arrives (HDMI can read as online with no Mac on it).
+        try:
+            hid = kvmd.json("/hid")
+            mem["mac_seen"] = bool((hid.get("keyboard") or hid).get("online"))
+        except Exception as e:  # noqa: BLE001
+            obs["hid_error"] = str(e)[:120]
+        if not mem.get("mac_seen"):
+            obs["awaited"] = True
     if (cfg.get("health") or {}).get("kind") == "json_age" and "age_min" in LAST_PROBE:
         obs["heartbeat_age_min"] = LAST_PROBE["age_min"]
     try:

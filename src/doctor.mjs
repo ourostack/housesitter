@@ -8,7 +8,7 @@ import { replyItem } from './sitter.mjs';
 
 const STATE = {
   healthy: ['ok', 'up, at its desktop'], degraded: ['warn', 'up, but something is off'], filevault: ['warn', 'waiting to be unlocked, or still starting up'],
-  hung: ['bad', 'frozen: no answer, the screen is not moving'], off: ['bad', 'off'], down: ['bad', 'not answering'], unknown: ['off', 'unknown: nothing to go on yet'],
+  hung: ['bad', 'frozen: no answer, the screen is not moving'], off: ['bad', 'off'], down: ['bad', 'not answering'], unknown: ['off', 'unknown: nothing to go on yet'], awaited: ['off', 'waiting for its Mac to be plugged in'],
 };
 
 const SCREEN = {

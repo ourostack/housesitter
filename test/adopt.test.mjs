@@ -619,18 +619,41 @@ test('an update keeps the sitter and settings it replaces, and running it again 
   assert.deepEqual([read('sitter.py'), read('sitter.py.previous'), read('config.json.previous')], ['two', 'one', '{"a":1}']);
 });
 
+const kvmConfig = (f) => JSON.parse(Object.entries(f.s.files).find(([k]) => k.endsWith('/config.json'))[1]);
+
+test('run again, adopt says a try is armed or the password is proven, never to arm it again; a missing picture waits for HDMI', async () => {
+  const f = fakeDeps({ apiClosed: false });
+  const go = () => adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] }, ...f.s.saved }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' });
+  await go();
+  for (const [trust, says] of [['trial', /already armed/], ['verified', /already proven/]]) {
+    f.s.gate = { trust };
+    const { detail } = (await go()).at(-1);
+    assert.match(detail, says);
+    assert.doesNotMatch(detail, /--trial|restart/);
+  }
+  f.world.st.video = false;
+  assert.match((await go()).at(-1).detail, /^waiting for a Mac. Once its HDMI is plugged/);
+  f.world.st.keyboard = false;
+  await go();
+  assert.equal('awaiting_mac' in kvmConfig(f), false, 'a Mac it already watched is off, not awaited');
+});
+
 test('with no Mac plugged in, the KVM is made ready and only the cables wait', async () => {
   const f = fakeDeps({ apiClosed: false });
   Object.assign(f.world.st, { keyboard: false, video: false });
   const x = { name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] } }, refs: defaultRefs('studio'), say: () => {}, deps: f.deps, notify: 'ntfy' };
   const results = await adopt(x);
   assert.deepEqual(results.filter((r) => !r.ok).map((r) => [r.id, r.decision]), [['keyboard', true], ['video', true], ['next', true]]);
+  assert.equal(results.find((r) => r.id === 'eyes').skipped, true);
+  assert.equal(kvmConfig(f).awaiting_mac, true, 'the sitter stays quiet until the Mac is there');
   assert.equal(f.s.secretsOnKvm.mac, 'correct horse');
   assert.match(results.at(-1).detail, /run housesitter adopt studio again/);
   assert.doesNotMatch(results.at(-1).detail, /restart|--trial/, 'nothing to restart yet');
   Object.assign(f.world.st, { keyboard: true, video: true });
   const again = await adopt({ ...x, mac: { ...x.mac, ...f.s.saved } });
   assert.ok(again.every((r) => r.ok), JSON.stringify(again.filter((r) => !r.ok)));
+  assert.equal('awaiting_mac' in kvmConfig(f), false);
+  assert.match(again.at(-1).detail, /set-up studio first/);
   const arm = again.at(-1).detail.match(/housesitter (unlock studio --trial.*?"[^"]*")/)?.[1];
   const call = parseCall(arm.match(/"[^"]*"|\S+/g).map((w) => w.replaceAll('"', '')));
   assert.equal(needsWhy(call), false, 'the command it prints runs as printed');

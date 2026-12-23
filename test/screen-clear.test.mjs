@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { actorOf, mergeReadings, readActions, readScreen, recordAction, verdict, visionText } from '../src/screen-clear.mjs';
+import { actorOf, blueAt, mergeReadings, readActions, readScreen, recordAction, verdict, visionText } from '../src/screen-clear.mjs';
 import { driver } from '../src/hands.mjs';
 
 const at = (text, x, y) => ({ text, x, y, w: 0.2, h: 0.012 });
@@ -85,4 +85,11 @@ test('visionText finds a word where it is', { skip: process.platform !== 'darwin
   const [word] = visionText(new URL('./fixtures/top-left-word.png', import.meta.url).pathname);
   assert.equal(word.text, 'Continue');
   assert.ok(word.x < 0.1 && word.y < 0.1, JSON.stringify(word));
+});
+
+test('blueAt tells a switch that is on from plain background, and from a picture it cannot read', { skip: process.platform !== 'darwin' }, () => {
+  const file = new URL('./fixtures/blue-switch.png', import.meta.url).pathname;
+  assert.ok(blueAt(file, [0.25, 0.5]) > 0.5);
+  assert.equal(blueAt(file, [0.75, 0.5]), 0);
+  assert.equal(blueAt('/no/such/picture.png', [0.25, 0.5]), null);
 });
