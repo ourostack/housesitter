@@ -110,6 +110,7 @@ export const DP = {
   buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
   // `housesitter build-sweep` (only the build-output stage) runs daily, and on every pass of its job under the floor, with this shorter quiet.
   buildSweepLowQuiet: 30 * 60000,
+  sessionScratchQuiet: 6 * 3600000, // under the floor, a Claude session's scratch goes once it and the transcript were untouched this long
   buildSweepEvery: 24 * 3600000,
   buildSweepBudget: 30 * 60000,
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
@@ -829,16 +830,17 @@ const sizeOf = (p) => {
 // ~/code; dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
 // no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open in
 // (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
-// the next build makes the folder again. Returns { removed, bytes, open }, `open` naming the processes that kept a folder.
+// the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
+// Returns { removed, bytes, open, scratchKept }: `open` names the processes that kept a folder, `scratchKept` why quiet scratch stayed.
 export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false }) {
-  const K = 'idle build output', stageEnd = Date.now() + t.buildOutputBudget, removed = [], open = [], quiet = new Map();
+  const K = 'idle build output', stageEnd = Date.now() + t.buildOutputBudget, removed = [], open = [], scratchKept = [], quiet = new Map();
   let bytes = 0, waiting = 0;
   const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
   // Sized first, so the open-file check is the last thing before the removal.
-  const take = (dir, what, scope = dir, whose = 'it') => {
+  const take = (dir, what, scope = dir, whose = 'it', remove = deps.remove) => {
     const n = deps.size(dir), by = isOpen(scope), pids = [by].flat().filter(Number.isInteger);
     if (by) { keep(K, `a process has ${whose} open`); open.push({ dir, pids }); out(`kept ${what} ${dir}: ${pids.length ? `pid ${pids.join(', ')} has` : 'a process may have'} ${whose} open`); return; }
-    if (!dry) { try { deps.remove(dir); } catch (e) { out(`could not remove ${what} ${dir}: ${e.message}`); return; } }
+    if (!dry) { try { remove(dir); } catch (e) { out(`could not remove ${what} ${dir}: ${e.message}`); return e.message; } }
     bytes += n; removed.push({ dir, bytes: n });
     out(`${dry ? 'would remove' : 'removed'} ${what} ${dir}: ${gib(n)}`);
   };
@@ -864,15 +866,23 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     if (!x.standalone && !deps.ignored?.(x.dir)) { keep(K, 'git does not ignore it'); continue; }
     take(x.dir, 'idle build output', scope, what);
   }
-  if (removed.length) out(`${dry ? 'would reclaim' : 'reclaimed'} ${gib(bytes)} from ${removed.length} idle build output folder(s)`);
+  for (const dir of (t.folderOnly && deps.sessionScratch?.()) || []) {
+    if (late()) break;
+    if (Date.now() > stageEnd) { waiting++; continue; }
+    const kept = held(dir) || deps.sessionKeep(dir, t.sessionScratchQuiet), why = kept || take(dir, 'quiet session scratch', dir, 'it', (d) => deps.removeSession(d));
+    if (!why) continue;
+    keep(K, `session scratch: ${why}`);
+    if (!/ changed within /.test(why)) { scratchKept.push({ dir, why }); out(`kept session scratch ${dir}: ${why}`); }
+  }
+  if (removed.length) out(`${dry ? 'would reclaim' : 'reclaimed'} ${gib(bytes)} from ${removed.length} idle folder(s)`);
   if (waiting) out(`build output stage ended after ${Math.round(t.buildOutputBudget / 60000)} min; ${waiting} folder(s) wait for the next run`);
-  return { removed, bytes, open };
+  return { removed, bytes, open, scratchKept };
 }
 
 // `housesitter build-sweep`: only the idle-build-output stage, for a Mac that runs no full disk prune. With `if_due` (its launchd
 // job, every ten minutes) it runs daily, and every time free space is under the floor. There an agent sitting in a checkout does not
 // keep a build nobody uses: each folder, package caches included, is judged by itself after `buildSweepLowQuiet`, until free space is
-// back at floor + margin. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
+// back at floor + margin; quiet scratch of ended Claude sessions goes last. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
   const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0, floor = floorOf(t, before.size), sources = deps.buildOutputs;
@@ -887,7 +897,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const keeps = {};
   const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
   const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out: (m) => say(`${iso(now)} build-sweep: ${m}`), keep, isOpen: deps.openFresh, late });
-  const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open };
+  const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (opts.dry_run) return { action: 'preview', ...row };
   deps.writeSweep({ at: now }); deps.sweepLog(row);
   return { action: 'swept', ...row };
@@ -1075,7 +1085,7 @@ export function realOpenSnapshot({ ignoreHardLinks = false } = {}) {
   }
   return (p) => { let real = p; try { real = fs.realpathSync(p); } catch { /* gone */ } return !open.size || open.has(p) || open.has(real); };
 }
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, claudeTmp = `/private/tmp/claude-${process.getuid?.()}`, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -1134,6 +1144,40 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   let protectedPaths = null;
   const commons = new Map();
   const gitCommon = (d) => { if (!commons.has(d)) commons.set(d, gitCommonDir(d)); return commons.get(d); };
+  // Every git repository and worktree inside a folder: { dir, common, own } (own: its history lives here, not in another checkout; null
+  // when git did not say). Null when a folder could not be read. A bare repository is found by its HEAD, objects and refs.
+  const gitsIn = (d) => {
+    try { if (!fs.lstatSync(d).isDirectory()) return []; } catch { return null; }
+    const found = [], stack = [d];
+    while (stack.length) {
+      const cur = stack.pop();
+      let ents; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return null; }
+      const names = new Set(ents.map((e) => e.name));
+      if (names.has('.git') || ['HEAD', 'objects', 'refs'].every((n) => names.has(n))) {
+        const r = git(cur, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']), [dir, common] = r.stdout?.trim().split('\n') || [];
+        found.push({ dir: cur, common, own: r.status === 0 && common ? dir === common : null });
+      }
+      for (const e of ents) if (e.isDirectory() && e.name !== '.git') stack.push(path.join(cur, e.name));
+    }
+    return found;
+  };
+  // Why a session counts as running, or null. Claude Code names each session it runs in ~/.claude/sessions/<pid>.json, but not every
+  // one: a `claude` process missing there protects every session of the project it works in. No answer counts as running.
+  const sessionRunning = (d) => {
+    const unknown = 'the running Claude sessions could not be listed', reg = path.join(home, '.claude', 'sessions'), known = new Map();
+    const r = sh('/bin/ps', ['-axo', 'pid=,comm='], { timeout: 60000 });
+    if (r.status !== 0) return unknown;
+    try { for (const f of fs.readdirSync(reg)) if (f.endsWith('.json')) { const x = JSON.parse(fs.readFileSync(path.join(reg, f), 'utf8')); known.set(Number(x.pid), x.sessionId); } } catch { return unknown; }
+    for (const [, id, comm] of r.stdout.matchAll(/^ *(\d+) (.*)$/gm)) {
+      const pid = Number(id);
+      if (known.has(pid)) { if (known.get(pid) === path.basename(d)) return `its session is running (pid ${pid})`; continue; }
+      if (path.basename(comm.trim()) !== 'claude' && !comm.includes('/claude/versions/')) continue;
+      const cwd = sh(LSOF, ['-a', '-p', id, '-d', 'cwd', '-Fn'], { timeout: 60000 }).stdout?.match(/^n(\/.*)$/m)?.[1];
+      if (!cwd) { if (pidNumAlive(pid)) return unknown; continue; }
+      if (path.basename(path.dirname(d)).startsWith(cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 150))) return `an unlisted Claude session is running in its project (pid ${pid})`;
+    }
+    return null;
+  };
   // Every worktree git lists for these checkouts, one listing per repository: { dir, repo, primary, locked }; bare and missing ones left out.
   const worktreesOf = (checkouts) => {
     const seen = new Set(), out = [];
@@ -1714,38 +1758,46 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return worktreesOf(clones).filter((w) => !w.primary && !w.locked && !isOffLimits(w.dir, wt, { includePools: Boolean(pruneWorktreePools) })).map(({ dir, repo }) => ({ dir, repo }));
     },
     // True when every git checkout inside a scratch folder is clean (nothing uncommitted, nothing untracked that is not ignored) and
-    // pushed (HEAD on a remote; for a repository of its own, also every local branch, and no stash); otherwise why it is kept.
+    // pushed (HEAD on a remote; for a repository of its own, also every local branch, no stash, and no worktree of it elsewhere);
+    // otherwise why it is kept.
     scratchSaved: (d) => {
-      let rootSt; try { rootSt = fs.lstatSync(d); } catch { return 'its git checkouts could not be listed'; }
-      if (!rootSt.isDirectory()) return true;
-      const gits = [];
-      const stack = [d];
-      while (stack.length) {
-        const cur = stack.pop();
-        let ents; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return 'its git checkouts could not be listed'; }
-        for (const e of ents) {
-          if (e.name === 'node_modules') continue;
-          const p = path.join(cur, e.name);
-          if (e.name === '.git') { gits.push(p); continue; }
-          if (e.isDirectory() && !e.isSymbolicLink()) stack.push(p);
-        }
-      }
-      for (const g of gits) {
-        const c = path.dirname(g);
-        let own; try { own = fs.lstatSync(g).isDirectory(); } catch { return 'a git checkout in it could not be read'; }
-        const st = git(c, ['status', '--porcelain']);
-        if (st.status !== 0 || hung.has(c)) return 'a git checkout in it could not be read';
-        if (st.stdout.trim()) return 'a git checkout in it has uncommitted or untracked changes';
-        const lg = git(c, ['log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes']);
-        if (lg.status !== 0 || hung.has(c)) return 'a git checkout in it could not be read';
-        if (lg.stdout.trim()) return 'a git checkout in it has commits that are not on a remote';
-        if (own) {
-          const sl = git(c, ['stash', 'list']);
-          if (sl.status !== 0 || hung.has(c)) return 'a git checkout in it could not be read';
-          if (sl.stdout.trim()) return 'a git checkout in it has a stash';
-        }
+      const gits = gitsIn(d);
+      if (!gits) return 'its git checkouts could not be listed';
+      for (const { dir: c, own } of gits) {
+        const bad = 'a git checkout in it could not be read', ask = (...a) => { const r = git(c, ['--no-optional-locks', ...a]); return r.status !== 0 || hung.has(c) ? null : r.stdout.trim(); };
+        if (own == null) return bad;
+        const st = ask('status', '--porcelain'), lg = ask('log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes');
+        if (st) return 'a git checkout in it has uncommitted or untracked changes';
+        if (lg) return 'a git checkout in it has commits that are not on a remote';
+        const sl = own ? ask('stash', 'list') : '', wl = own ? ask('worktree', 'list', '--porcelain') : '';
+        if (sl) return 'a git checkout in it has a stash';
+        if ([st, lg, sl, wl].includes(null)) return bad;
+        if ([...wl.matchAll(/^worktree (.+)$/gm)].some((m) => fs.existsSync(m[1]) && !`${canon(m[1])}/`.startsWith(`${canon(d)}/`))) return 'a git repository in it has a worktree elsewhere';
       }
       return true;
+    },
+    // Scratch folders of Claude Code sessions: <claudeTmp>/<project>/<session id>.
+    sessionScratch: () => {
+      const dirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
+      return dirs(claudeTmp).flatMap(dirs).filter((d) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(path.basename(d)));
+    },
+    // Why a session's scratch stays, or null: the session (its transcript too) must be quiet and ended, and its git work saved.
+    sessionKeep(d, ms) {
+      const log = path.join(home, '.claude', 'projects', path.basename(path.dirname(d)), path.basename(d)), h = `${ms / 3600000} h`;
+      if (!fs.existsSync(`${log}.jsonl`)) return 'its transcript could not be found';
+      if ([`${log}.jsonl`, log].some((p) => fs.existsSync(p) && !this.quietSince(p, ms))) return `its transcript changed within ${h}`;
+      if (!this.quietSince(d, ms)) return `it changed within ${h}`;
+      const saved = sessionRunning(d) || this.scratchSaved(d);
+      return saved === true ? null : saved;
+    },
+    // Asked again whether the session runs, last thing before removal. A worktree of a repository elsewhere goes through git, which refuses a locked or changed one.
+    removeSession(d) {
+      const why = sessionRunning(d), gits = gitsIn(d);
+      if (why || !gits) throw new Error(why || 'its git checkouts could not be listed');
+      for (const g of gits.filter((x) => !x.own && !`${canon(x.common)}/`.startsWith(`${canon(d)}/`)).sort((a, b) => b.dir.length - a.dir.length)) {
+        if (gitAt(g.common, ['worktree', 'remove', g.dir], { timeout: removeMs }).status !== 0) throw new Error('git would not remove a worktree in it');
+      }
+      this.remove(d);
     },
     dirty: (d) => { const r = git(d, ['status', '--porcelain']); return r.status !== 0 || r.stdout.trim() !== '' || ignoredData(d); },
     // True when a git on this worktree timed out this pass: what it said is unknown, so the worktree is kept.
