@@ -43,3 +43,7 @@
 .row .ouro-button {
   padding-inline: 1rem;
 }
+
+.busy {
+  opacity: 0.5;
+}

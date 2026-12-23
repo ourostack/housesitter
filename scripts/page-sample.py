@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The fleet page with made-up Macs, one in each state a person can meet, on http://127.0.0.1:<port> (default 4173): for
 Ouro check and for looking at it. Only here does it answer without Tailscale's sign-in, and anyone is the owner.
-With --kvm <socket>, its screen and controls go to the KVM on that socket (test/page-control.test.mjs: the fake one)."""
+With --config '<json>', the sitter's config, its controls work a KVM (test/page-control.test.mjs: the fake one)."""
 import importlib.util
 import json
 import os
@@ -16,16 +16,16 @@ spec.loader.exec_module(page)
 page.HOME = tempfile.mkdtemp(prefix="page-sample-")
 page.Handler.person = page.Handler.owner = lambda self: True
 args = sys.argv[1:]
-kvm = args.pop(args.index("--kvm") + 1) if "--kvm" in args else None
+config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args else {}
 
 now = int(time.time() * 1000)
 for name, value in {
-    "config.json": {"name": "studio", "about": {"name": "Studio", "kind": "personal", "agent": "Ada's agent"}, **({"kvmd_socket": kvm} if kvm else {})},
+    "config.json": {"name": "studio", "about": {"name": "Studio", "kind": "personal", "agent": "Ada's agent"}, **config},
     "status.json": {"state": "hung", "at": now, "since": now - 25 * 60000, "obs": {"watts": 11.6}, "can": {"plug": True}},
 }.items():
     with open(os.path.join(page.HOME, name), "w") as f:
         json.dump(value, f)
-if kvm:
+if config:
     os.environ["HOUSESITTER_HOME"] = page.HOME
 page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
 page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)

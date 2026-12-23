@@ -1889,21 +1889,30 @@ def save_state(st, keys=()):
     else in state.json stays as the file has it, so a slow writer can't roll back another's inbox ETag, seen ids,
     boot watch or rules memory."""
     with _Locked():
-        disk = load("state.json", {"mem": None, "ledger": []})
-        disk["ledger"] = merge_ledger(disk.get("ledger"), st.get("ledger"))
-        for k in keys:
-            if k in st:
-                disk[k] = st[k]
-        save("state.json", disk)
+        _save_state(st, keys)
+
+
+def _save_state(st, keys=()):
+    disk = load("state.json", {"mem": None, "ledger": []})
+    disk["ledger"] = merge_ledger(disk.get("ledger"), st.get("ledger"))
+    for k in keys:
+        if k in st:
+            disk[k] = st[k]
+    save("state.json", disk)
     st["ledger"] = disk["ledger"]
 
 
-def write_ahead(st, entry):
+def write_ahead(st, entry, refusal=lambda ledger: None):
     """Record an unlock or power action as started, on disk, before doing it: a crash or a KVM reboot mid-action still
-    counts it against every budget."""
+    counts it against every budget. `refusal` reads the ledger as it is on disk at that moment, with what another
+    process has just started; if it gives a reason, nothing is recorded and the reason comes back instead."""
     entry = dict(entry, result="started", id="%s-%d-%s" % (entry["kind"], entry["at"], base64.b16encode(os.urandom(3)).decode("ascii").lower()))
-    st.setdefault("ledger", []).append(entry)
-    save_state(st)
+    with _Locked():
+        why = refusal(merge_ledger(load("state.json", {}).get("ledger"), st.get("ledger")))
+        if why:
+            return why
+        st.setdefault("ledger", []).append(entry)
+        _save_state(st)
     return entry
 
 
@@ -2139,9 +2148,9 @@ def _dump_frame(kvmd, run):
         return run(["sh", "-c", FRAME_RAW], capture_output=True, timeout=20).stdout
 
 
-def frame_raw(kvmd, run=subprocess.run):
+def frame_raw(kvmd, run=subprocess.run, nudge=True):
     out = _dump_frame(kvmd, run)
-    if not SIZES.get(len(out)):
+    if nudge and not SIZES.get(len(out)):
         # No keyframe from a motionless screen: nudge the pointer to force one, then try once more.
         nudge_pointer(kvmd)
         out = _dump_frame(kvmd, run)
@@ -2224,9 +2233,9 @@ def keep_screen(why, now=None, run=subprocess.run):
         return None
 
 
-def frame_jpeg(kvmd, run=subprocess.run, width=None):
+def frame_jpeg(kvmd, run=subprocess.run, width=None, nudge=True):
     if width:
-        got = frame_raw(kvmd, run=run)
+        got = frame_raw(kvmd, run=run, nudge=nudge)
         if got and LAST_FRAME:
             yuv, w, h = shrink_yuv420(*LAST_FRAME, width)
             out = run(["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h),
@@ -3320,6 +3329,16 @@ def off_guard(cfg, kvmd):
     return None
 
 
+def power_budget(ledger, kind, now, rules):
+    """Why this power action may not run again yet, or None."""
+    if kind == "power_on":
+        return "refused: switched on less than %d min ago" % rules["on_gap_min"] if _recent(ledger, kind, now, rules["on_gap_min"]) else None
+    cycles = _recent(ledger, kind, now, 24 * 60)
+    if _recent(ledger, kind, now, rules["cycle_gap_min"]) or len(cycles) >= rules["cycles_per_day"]:
+        return "refused: power-cycle budget used (%d today; one per %d min)" % (len(cycles), rules["cycle_gap_min"])
+    return None
+
+
 def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda m: None, expired=None):
     """The only way power is touched: budgets, the guard (for a cycle or a forced press), a write-ahead entry, then
     the plug or the Fingerbot."""
@@ -3334,20 +3353,21 @@ def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda
         r = off_guard(cfg, kvmd)
         if r:
             return "refused: %s; pressing the power button of a running Mac would sleep it or ask it to shut down" % r
+    r = power_budget(ledger, kind, now, rules)
+    if r:
+        return r
     if kind in ("power_cycle", "press_power"):
-        cycles = _recent(ledger, kind, now, 24 * 60)
-        if _recent(ledger, kind, now, rules["cycle_gap_min"]) or len(cycles) >= rules["cycles_per_day"]:
-            return "refused: power-cycle budget used (%d today; one per %d min)" % (len(cycles), rules["cycle_gap_min"])
         r = cycle_guard(cfg, kvmd, now, attended)
         if r:
             return "refused: %s. If you have looked and want it anyway: housesitter power-cycle <mac> --attended" % r
-    elif _recent(ledger, "power_on", now, rules["on_gap_min"]):
-        return "refused: switched on less than %d min ago" % rules["on_gap_min"]
     if expired and expired():
         return "refused: request expired during the safety check"
     if cfg.get("dry_run"):
         return "dry-run: would %s" % kind
-    entry = write_ahead(st, {"at": now, "kind": kind, "by": by, "attended": bool(attended)})
+    # The guard takes minutes, long enough for someone else to have started the same thing.
+    entry = write_ahead(st, {"at": now, "kind": kind, "by": by, "attended": bool(attended)}, lambda ledger: power_budget(ledger, kind, now, rules))
+    if isinstance(entry, str):
+        return entry
     if expired and expired():
         return finish(st, entry, "refused: request expired before acting", refused=True)
     try:
@@ -3885,7 +3905,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     if op in ("click", "key", "type"):
         escape = op == "key" and "Escape" in names
         # On the fleet page a person looks at the picture and taps it, so any screen goes, like a mouse on the desk.
-        why = hands_refusal(cfg, kvmd, st, via, escape=escape) if escape or via != "page" else None
+        why = hands_refusal(cfg, kvmd, st, via, escape=escape) if via != "page" else None
         if why:
             if escape:
                 why += ". And never Escape there: at a login window it switches to the list of users, where no password field has focus (2026-11-08)"
@@ -3972,7 +3992,8 @@ def from_page(cmd, cfg, kvmd, power, log, now, st):
         rep = handle({"op": op, "args": args}, cfg, kvmd, power, log, now, st, via="page")
         SLEEP(0.4)  # let the Mac draw what it did
     jpg = None
-    for take in (lambda: frame_jpeg(kvmd, width=1280), lambda: snapshot_jpeg(kvmd)):
+    # A still screen may have no frame to give until the pointer moves. Someone may have a menu open, so that comes last.
+    for take in (lambda: frame_jpeg(kvmd, width=1280, nudge=False), lambda: snapshot_jpeg(kvmd, frame=lambda k: frame_jpeg(k, width=1280))) if video_live(kvmd) else ():
         try:
             jpg = take()
             break
@@ -4754,6 +4775,12 @@ def main(argv):
         st = load("state.json", {"mem": None, "ledger": []})
         now = int(time.time() * 1000)
         cmd = json.load(sys.stdin) if argv == ["page"] else {"op": argv[1], "args": json.loads(argv[2]) if len(argv) > 2 else {}}
+        if argv == ["page"] and cmd.get("op"):
+            try:
+                with open("/proc/self/oom_score_adj", "w") as f:
+                    f.write("0")  # the page's own processes go first when memory runs out, but never halfway through an action
+            except OSError:
+                pass
         try:
             rep = (from_page if argv == ["page"] else handle)(cmd, cfg, kvmd, power, log, now, st)
         except Exception as e:  # noqa: BLE001

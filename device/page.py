@@ -6,7 +6,7 @@ It listens on loopback only. `tailscale serve` puts it at https://<this KVM>:844
 identity header of the person asking; a request without one is refused. Python 3 standard library only.
 
 Reading is for anyone signed in to the tailnet. The screen and the controls are for the KVM's owner (config.json's
-"owner"), on a phone or tablet: every Mac's agents carry the same sign-in as the person, and none of them holds a phone.
+"owner"), on a phone or tablet: every Mac's agents carry the same sign-in as the person, on a Mac.
 
 What it knows: this KVM's own Mac, from the sitter's status.json, and the Macs that check in (`housesitter fleet
 check-in`, every minute), one record for each tailnet device, kept in macs.json. A KVM never asks another device for anything."""
@@ -28,6 +28,7 @@ GONE_MS = 30 * 86400000  # a Mac that is never seen again leaves the page
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 SAVING = threading.Lock()
+TURN = threading.Lock()  # one sitter process at a time: this KVM has 1 GB of memory
 
 # The watchdog's states (src/watchdog.mjs) in a person's words: what to call it, how it reads, and what to know.
 WORDS = {
@@ -56,7 +57,7 @@ def action(s):
     if s.get("setup"):
         return None
     if state == "filevault" or (s.get("obs") or {}).get("screen") == "login":
-        return ("unlock", "Unlock") if (s.get("secrets") or {}).get("mac") else None
+        return ("unlock", "Unlock") if s.get("password") in ("verified", "trial") else None
     return ("power_cycle", "Restart") if state == "hung" and power else ("power_on", "Turn on") if state == "off" and power else None
 
 
@@ -149,14 +150,58 @@ def may_control(login, address, run=subprocess.run):
         return False
 
 
+# What the sitter says (device/sitter.py), in words for a phone.
+SAID = (
+    ("desktop is back", "Unlocked."),
+    ("no password prompt", "There's no password field on its screen that it knows."),
+    ("typed the password", "Password typed. It may still be starting."),
+    ("already at the desktop", "It's already unlocked."),
+    ("budget used", "Not done: it was restarted too recently, or too often today."),
+    ("switched on less than", "Not done: it was turned on a few minutes ago. Give it time to start."),
+    ("still moving", "Not restarted: it doesn't look frozen."),
+    ("still answers on the network", "Not done: it still answers on the network, so it's running."),
+    ("only a frozen desktop", "Not restarted: its screen isn't a frozen desktop. It may be starting, updating or waiting for its password."),
+    ("is booting", "Not restarted: it's already starting."),
+    ("nothing confirms the hang", "Not restarted: nothing but its picture says it's frozen."),
+    ("still sees a picture", "Not turned on: it already shows a picture."),
+    ("setup mode", "Not done: a Mac is being set up on this KVM."),
+)
+LONG = {"unlock": None, "power_cycle": "Its power went off and on. It's starting.", "power_on": "Its power is on. It's starting."}
+JOB = {}  # the one long action under way ("doing"), or how the last one ended ("did")
+
+
+def in_words(op, rep):
+    text = str(rep.get("result"))
+    return next((say for part, say in SAID if part in text), LONG.get(op) if rep.get("ok") else "It didn't work: %s." % text.rstrip("."))
+
+
+def do(cmd, start=lambda work: threading.Thread(target=work).start()):
+    """One command from the phone. Unlock, restart and turn on take longer than a phone stays awake, so they run here
+    whoever is still looking: every answer says what is under way, then how it ended. Meanwhile nothing else is done."""
+    op = cmd.get("op")
+    with TURN:
+        if not JOB.get("doing") and op in LONG:
+            JOB.update(doing=op)
+
+            def work():
+                rep = ask_sitter(cmd)
+                JOB.update(doing=None, did={"text": in_words(op, rep), "at": int(time.time() * 1000)})
+            start(work)
+        if JOB.get("doing"):
+            return {"ok": op in (None, JOB["doing"]), "doing": JOB["doing"]}
+        rep = ask_sitter(cmd)
+    did = JOB.get("did")
+    return dict(rep, result=None if rep.get("ok") else in_words(op, rep), did=dict(did, ago=int(time.time() * 1000) - did["at"]) if did else None)
+
+
 def ask_sitter(cmd):
     """One command to the sitter, in a process of its own. It has no time limit here: a restart looks at the screen for two
     minutes first, and cutting it off halfway could leave the plug off."""
-    r = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sitter.py"), "page"],
-                       input=json.dumps(cmd).encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
+        r = subprocess.run([sys.executable, "-B", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sitter.py"), "page"],
+                           input=json.dumps(cmd).encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         return json.loads(r.stdout)
-    except ValueError:
+    except (OSError, ValueError):
         return {"ok": False, "result": "the sitter gave no answer"}
 
 
@@ -203,9 +248,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def seen(self):
         """The Macs, with this KVM's own marked for the person who may control it."""
         out = {"macs": macs()}
-        if not self.owner():
-            for m in out["macs"]:
+        owner = self.owner()
+        for m in out["macs"]:
+            if not owner:
                 m.pop("action", None)
+            elif "action" in m:
+                m["doing"] = JOB.get("doing")
         return out
 
     def do_GET(self):
@@ -241,7 +289,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(size)) if 0 <= size <= 65536 else None
             if self.path == "/api/do" and isinstance(body, dict):
-                return self.answer(200, ask_sitter(body))
+                return self.answer(200, do(body))
             # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
             wrong = check_in(body, self.headers.get("X-Forwarded-For", ""))
         except (ValueError, RecursionError):

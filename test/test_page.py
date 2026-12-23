@@ -183,8 +183,8 @@ class Control(ServerCase):
         self.assertEqual(self.ask("POST", "/api/do", "{}", mine)[0], 403)
 
     def test_each_state_offers_the_one_thing_it_needs(self):
-        plug, key = {"can": {"plug": True}}, {"secrets": {"mac": True}}
-        for state, more, want in (("healthy", plug, None), ("filevault", key, "unlock"), ("filevault", {}, None), ("healthy", dict(key, obs={"screen": "login"}), "unlock"),
+        plug, key = {"can": {"plug": True}}, {"password": "verified"}
+        for state, more, want in (("healthy", plug, None), ("filevault", key, "unlock"), ("filevault", {"password": "unverified", "secrets": {"mac": True}}, None), ("healthy", dict(key, obs={"screen": "login"}), "unlock"),
                                   ("hung", plug, "power_cycle"), ("hung", {}, None), ("off", plug, "power_on"), ("off", dict(plug, setup={"mac": "new"}), None)):
             self.see(state, **more)
             got = page.own_mac(NOW)["action"]
@@ -194,7 +194,7 @@ class Control(ServerCase):
 class FromPage(PageCase):
     def ask(self, cmd, answer="typed the password"):
         seen = []
-        with patch.object(sitter, "unlock_steps", lambda *a, **k: seen.append(a[5]) or answer), patch.object(sitter, "SLEEP", lambda s: None), \
+        with patch.object(sitter, "unlock_steps", lambda *a, **k: seen.append(a[5]) or answer), patch.object(sitter, "SLEEP", lambda s: None), patch.object(sitter, "video_live", lambda k: True), \
                 patch.object(sitter, "power_action", lambda kind, *a, **k: seen.append((kind, k["attended"])) or "refused: the Mac is booting"), \
                 patch.object(sitter, "frame_jpeg", side_effect=RuntimeError("no picture")), patch.object(sitter, "snapshot_jpeg", side_effect=RuntimeError("no picture")):
             return sitter.from_page(cmd, {"name": "mini"}, None, object(), print, NOW, {}), seen
@@ -207,6 +207,23 @@ class FromPage(PageCase):
         rep, seen = self.ask({"op": "power_cycle"})
         self.assertEqual((rep["ok"], rep["result"], seen), (False, "refused: the Mac is booting", [("power_cycle", False)]))
         self.assertEqual(self.ask({"op": "power_cycle", "args": {"attended": True}})[1], [])
+
+
+    def test_what_the_sitter_says_reads_well_on_a_phone(self):
+        for op, ok, result, want in (("unlock", True, "typed the password at the FileVault prompt; the desktop is back (typed)", "Unlocked."),
+                                     ("unlock", False, "typed the password at the FileVault prompt, but no desktop within 20 s (typed)", "Password typed. It may still be starting."),
+                                     ("power_cycle", False, "refused: the desktop's clock is still moving (or unreadable): it isn't frozen. If you have looked and want it anyway: housesitter power-cycle <mac> --attended", "Not restarted: it doesn't look frozen."),
+                                     ("power_on", True, "plug: on", "Its power is on. It's starting."), ("click", False, "failed: no route", "It didn't work: failed: no route.")):
+            self.assertEqual(page.in_words(op, {"ok": ok, "result": result}), want)
+
+    def test_escape_goes_to_any_screen_a_person_is_looking_at(self):
+        keys = []
+
+        class K:
+            def post(self, p, body=None, timeout=60):
+                keys.append(p)
+        self.assertTrue(sitter.handle({"op": "key", "args": {"combo": "Escape"}}, {}, K(), None, print, NOW, {}, via="page")["ok"])
+        self.assertEqual(len(keys), 1)
 
 
 class Shared(unittest.TestCase):

@@ -264,7 +264,7 @@ Housesitter and the agent on the Mac (Ouroboros) talk in free text through two s
 
 A KVM knows its own Mac, and every Mac that checks in. So run this once on each Mac: `housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger`. It then tells every KVM on the tailnet each minute that it's here.
 
-**To control a Mac**, open its own KVM's page on your phone or tablet. **See its screen** shows a fresh picture every few seconds: tap it to click there, or type. When the Mac waits for its password, is frozen or is off, the page offers the one button for it: Unlock, Restart or Turn on. Restart and Turn on need a smart plug or a Fingerbot, and Restart first makes sure the Mac is really frozen, about two minutes. Only you can control it, and only from a phone or tablet: every Mac's agents carry your Tailscale sign-in too. `adopt` records you as the owner when it runs on a Mac signed in to your tailnet.
+**To control a Mac**, open its own KVM's page on your phone or tablet. **See its screen** shows a fresh picture every few seconds: tap it to click there, or type. When the Mac waits for its password, is frozen or is off, the page offers the one button for it: Unlock, Restart or Turn on. Restart and Turn on need a smart plug or a Fingerbot, and Restart first makes sure the Mac is really frozen, about two minutes. You can put the phone away meanwhile; the page says how it ended when you come back. Only you can control it, and only from a phone or tablet: every Mac's agents carry your Tailscale sign-in too. `adopt` records you as the owner when it runs on a Mac signed in to your tailnet.
 
 **In a terminal:**
 

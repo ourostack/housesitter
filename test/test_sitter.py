@@ -1933,6 +1933,19 @@ class Safety(unittest.TestCase):
         self.assertEqual(seen, [["started"]])
         self.assertEqual([e["result"] for e in W.load("state.json", {})["ledger"]], ["plug: ok"])
 
+    def test_two_requests_past_the_same_guard_cut_the_power_once(self):
+        cuts = []
+
+        class P:
+            def cycle(self, s=10):
+                cuts.append(s)
+                return "ok"
+        late = {"ledger": []}  # read before the other one wrote anything
+        with unittest.mock.patch.object(W, "cycle_guard", lambda *a: None):
+            self.assertEqual(W.power_action("power_cycle", {}, self.kvmd, P(), {"ledger": []}, 10**6, "request"), "plug: ok")
+            self.assertIn("budget used", W.power_action("power_cycle", {}, self.kvmd, P(), late, 10**6 + 500, "request"))
+        self.assertEqual(len(cuts), 1)
+
     def test_merge_never_loses_another_writer_s_entry(self):
         W.save("state.json", {"ledger": [{"id": "a", "at": 1, "kind": "unlock", "result": "started"}]})
         mine = {"ledger": [{"id": "a", "at": 1, "kind": "unlock", "result": "typed"}, {"id": "b", "at": 2, "kind": "notify", "result": "x"}]}
