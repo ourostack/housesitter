@@ -225,7 +225,7 @@ test('--now: the safe point at once, one message to restart the Mac, then it sta
   assert.equal(r.decision.code, 'manual');
   assert.equal(w.armed.length, 1);
   assert.equal(w.told.length, 1);
-  assert.match(w.told[0], /^Ready for the restart: every working session is at a safe point\. Install macOS 27\.2\.2 now in System Settings/);
+  assert.match(w.told[0], /^Ready for the restart: every working session is at a safe point\. Install macOS 27\.2\.2 now: press Restart Now \(or Update Now\) in System Settings/);
   assert.equal(w.opens, 0);
   assert.equal(w.app.received.filter((m) => /was called off/.test(m.prompt)).length, 2);
   await w.done();

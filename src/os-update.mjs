@@ -132,7 +132,7 @@ export function askText({ update, enforced, compliance, version }) {
   if (!install && !bad) return null;
   return [
     bad && `This Mac's management says it is not compliant (Company Portal, ${iso(bad.at)}):\n${bad.items.map((i) => `- ${i}`).join('\n') || '- it gives no reason'}`,
-    install && `${update.title} is waiting${due ? `, and this Mac's management requires it (it restarts the Mac itself at ${due}, local time)` : ''}. Install it now, unless a person is using the Mac: don't wait for a deadline, because the Mac can be marked non-compliant before it.\n1. Run: housesitter restart-copilot --os-updates --now --why "install ${update.title}". It brings every working session to a safe point and tells you when to restart.\n2. Then restart it from System Settings > General > Software Update. If that asks for the Mac's password, have the sitter type its copy (sitter_type_secret, name "mac"); never type it yourself.\n3. The sitter unlocks the Mac afterwards, and the sessions resume by themselves.`,
+    install && `${update.title} is waiting${due ? `, and this Mac's management requires it (it restarts the Mac itself at ${due}, local time)` : ''}. Install it now, unless a person is using the Mac: don't wait for a deadline, because the Mac can be marked non-compliant before it.\n1. Run: housesitter restart-copilot --os-updates --now --why "install ${update.title}". It brings every working session to a safe point, which can take an hour, and tells you when to restart.\n2. Then press Restart Now (or Update Now) in System Settings > General > Software Update. If that asks for the Mac's password, have the sitter type its copy (sitter_type_secret, name "mac"); never type it yourself.\n3. The sitter unlocks the Mac afterwards, and the sessions resume by themselves.`,
     bad && `Put each item right${install ? ' (the update may clear only its own)' : ''}, then press Check Status in Company Portal and read every item again: it is done when Company Portal says compliant. If only IT can change an item, tell the person who looks after this Mac, in the item's exact words.`,
   ].filter(Boolean).join('\n\n');
 }
@@ -321,7 +321,7 @@ export async function pass(opts, deps, say = () => {}) {
     Object.assign(st, { reboot: { at: safeAt, label: update.label, planned: true, trigger: d.code }, verified: null, safe: { key: d.key, label: update.label, at: safeAt, outcome: 'holding' } });
     save(); // into st too: the looks taken while holding save it again
     deps.expectReboot?.(`the ${why} reboot`);
-    if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Install ${update.title || update.label} now in System Settings > General > Software Update; the Mac restarts, the app and every job come back and the sessions resume by themselves. If it has not restarted within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
+    if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Install ${update.title || update.label} now: press Restart Now (or Update Now) in System Settings > General > Software Update. The Mac restarts, the app and every job come back and the sessions resume by themselves. If it has not restarted within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
     out(`safe point reached (${d.code}); holding until ${hhmm(d.until)} for the Mac to restart`);
     for (let armed = deps.now(), looked = armed; deps.now() < d.until;) {
       await deps.sleep(10000);

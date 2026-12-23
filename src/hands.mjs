@@ -176,7 +176,7 @@ export function driver(t, { mac = null, log = recordAction } = {}) {
       const s = await t.screenshot({ maxWidth });
       seen = { width: s.width, height: s.height };
       real = s.real || seen;
-      return { image: s.image, mime: s.image[0] === 0x89 ? 'image/png' : 'image/jpeg', width: s.width, height: s.height, real, via: t.via, frame: s.frame || null };
+      return { image: s.image, mime: s.image[0] === 0x89 ? 'image/png' : 'image/jpeg', width: s.width, height: s.height, real, via: t.via, frame: s.frame || null, ...(s.older_sitter ? { older_sitter: true } : {}) };
     },
     async click(x, y, { button = 'left', double = false, count = double ? 2 : 1 } = {}) {
       if (!['left', 'right', 'middle'].includes(button)) throw new Refusal('input-invalid', `button must be left, right or middle (got ${button})`, { path: '$.button' });
