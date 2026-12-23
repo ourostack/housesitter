@@ -126,7 +126,7 @@ def kvm_macs(now):
         elif m:
             out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "No Mac has passed on what its KVM sees.", since=None, watts=None))
         elif k["online"]:
-            out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This KVM is on your tailnet. If it's new, ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
+            out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This KVM is new here. Ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
     return out
 
 
@@ -243,7 +243,7 @@ JOB = {}  # what is under way ("doing"), or how the last one ended ("did")
 
 def in_words(op, rep):
     text = str(rep.get("result"))
-    return next((say for part, say in SAID if part in text), DONE.get(op) if rep.get("ok") else "It didn't work: %s." % text.rstrip("."))
+    return next((say for part, say in SAID if part in text), DONE.get(op) if rep.get("ok") else "That didn't work: %s." % text.rstrip("."))
 
 
 def do(op, start=lambda work: threading.Thread(target=work).start()):
@@ -267,7 +267,7 @@ def ask_sitter(cmd):
                            input=json.dumps(cmd).encode("utf-8"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         return json.loads(r.stdout)
     except (OSError, ValueError):
-        return {"ok": False, "result": "the sitter gave no answer"}
+        return {"ok": False, "result": "its KVM gave no answer"}
 
 
 def housesitter():

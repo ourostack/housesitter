@@ -272,7 +272,7 @@ class FromPage(PageCase):
         for op, ok, result, want in (("unlock", True, "typed the password at the FileVault prompt; the desktop is back (typed)", "Unlocked."),
                                      ("unlock", False, "typed the password at the FileVault prompt, but no desktop within 20 s (typed)", "Password typed. It may still be starting."),
                                      ("power_cycle", False, "refused: the desktop's clock is still moving (or unreadable): it isn't frozen. If you have looked and want it anyway: housesitter power-cycle <mac> --attended", "Not restarted: it doesn't look frozen."),
-                                     ("power_on", True, "plug: on", "Its power is on. It's starting."), ("click", False, "failed: no route", "It didn't work: failed: no route.")):
+                                     ("power_on", True, "plug: on", "Its power is on. It's starting."), ("click", False, "failed: no route", "That didn't work: failed: no route.")):
             self.assertEqual(page.in_words(op, {"ok": ok, "result": result}), want)
 
 

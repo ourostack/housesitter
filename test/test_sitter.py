@@ -3650,6 +3650,22 @@ class BootStartAndCronHeal(unittest.TestCase):
             lines = open(starts_log).read().strip().splitlines()
             self.assertEqual(len(lines), 2, lines)
             self.assertTrue(lines[1].endswith(":adopt"), lines)
+            # A sitter the PID file has lost, and its page, which ignores being asked to stop, go too: one of each is left.
+            with open(os.path.join(self.dir, "page.py"), "w") as f:
+                f.write("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint(1, flush=True)\ntime.sleep(60)\n")
+            page = subprocess.Popen([sys.executable, os.path.join(self.dir, "page.py")], stdout=subprocess.PIPE)
+            page.stdout.readline()
+            open(pidf, "w").close()
+            self.assertEqual(subprocess.run(["sh", script, "start"], env=env, capture_output=True).returncode, 0)
+            for _ in range(2):
+                self.assertEqual(subprocess.run(["sh", script, "restart"], env=env, capture_output=True).returncode, 0)
+            self.assertEqual(page.wait(timeout=5), -9)
+            for _ in range(50):
+                left = subprocess.run(["pgrep", "-f", self.dir + "/sitter.py run"], capture_output=True, text=True).stdout.split()
+                if left:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(len(left), 1, left)
             # Stop cleanly ends it.
             self.assertEqual(subprocess.run(["sh", script, "stop"], env=env, capture_output=True).returncode, 0)
             self.assertEqual(subprocess.run(["sh", script, "status"], env=env, capture_output=True).returncode, 3)

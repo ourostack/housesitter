@@ -3,7 +3,8 @@
 # by `housesitter adopt`, which picks this or housesitter.service by what the KVM runs. On BusyBox KVMs, adopt also
 # installs an every-minute root crontab entry that calls `status || start`, because some firmware builds skip added
 # S99 scripts during rcS. A small supervisor loop restarts the sitter if it ever exits; an atomic lock in /var/run
-# prevents concurrent start/restart calls from spawning two sitters; stop ends the whole process group by its PID file.
+# prevents concurrent start/restart calls from spawning two sitters; stop ends every sitter and page run from this folder,
+# so one the PID file has lost can't keep watching, or keep the page's port, beside the next.
 PATH="${PATH:+$PATH:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH
 
@@ -69,11 +70,14 @@ do_start() {
   echo $! > "$PIDF"
 }
 
+ours() { pgrep -f "_ $DIR\$|$DIR/(sitter\.py run|page\.py)\$"; }
+
 do_stop() {
-  if running; then
-    pid=$(cat "$PIDF" 2>/dev/null)
-    kill -TERM -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
-  fi
+  # The loop that restarts a sitter ends with it. One that doesn't go when asked is made to.
+  ours | xargs kill -TERM 2>/dev/null
+  i=0
+  while [ -n "$(ours)" ] && [ "$i" -lt 5 ]; do i=$((i + 1)); sleep 1; done
+  ours | xargs kill -KILL 2>/dev/null
   : > "$PIDF"
 }
 
@@ -92,7 +96,6 @@ case "$1" in
   restart)
     acquire_lock || true
     do_stop
-    sleep 1
     do_start
     release_lock
     ;;

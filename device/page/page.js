@@ -45,6 +45,7 @@ const kvmOf = (m) => { const at = m.page?.replace(/\/$/, ''); return at === loca
 const answers = new Map();
 let known = JSON.parse(localStorage.getItem('macs') || '[]');
 let peeks = {};
+const failed = {}; // what kept the last thing you started from reaching a KVM, until the next try
 
 function gather() {
   const [from, list] = [...answers].find(([, macs]) => macs) || [];
@@ -83,8 +84,10 @@ const DOING = { unlock: 'Unlocking it…', power_cycle: "Making sure it's really
 
 function draw() {
   const need = known.filter((m) => ['bad', 'warn'].includes(m.tone));
-  const rest = need.length - 1;
-  say('summary', !known.length ? 'Looking for your Macs…' : !need.length ? 'All well.' : `${need[0].name}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`);
+  const same = need.filter((m) => m.word === need[0].word);
+  const rest = need.length - same.length;
+  const names = same.length > 2 ? `${same[0].name} and ${same.length - 1} others` : same.map((m) => m.name).join(' and ');
+  say('summary', !known.length ? 'Looking for your Macs…' : !need.length ? 'All well.' : `${names}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`);
   const next = el('div', '');
   next.append(...known.map((m, i) => {
     const box = el('section', '');
@@ -93,14 +96,15 @@ function draw() {
     const p = el('p', '');
     p.append(el('strong', `${m.word}${m.since ? ` since ${when(m.since)}` : ''}${m.note ? '.' : ''}`, m.tone), m.note ? ` ${m.note}` : '', el('br', ''), el('span', facts, 'quiet'));
     box.append(Object.assign(el('h2', m.name), { id: `mac-${i}` }), p);
-    if (m.page && m.reach === false) p.append(el('br', ''), "Your phone can't reach its KVM right now.");
+    if (m.page && m.reach === false) p.append(el('br', ''), "Your phone can't reach its KVM, so this is what another one heard. If it stays this way, check the KVM's power and network.");
+    if (!m.page && !m.note?.includes('KVM')) p.append(el('br', ''), el('span', "It has no KVM, so you can't take it over from here.", 'quiet'));
     if (!('action' in m)) return box;
     const row = el('p', '', 'ouro-button-row');
-    const news = m.doing ? DOING[m.doing] : m.did && Date.now() - m.did.at < 600000 && m.did.text;
+    const news = m.doing ? DOING[m.doing] : failed[m.kvm] || m.did && Date.now() - m.did.at < 600000 && m.did.text;
     if (news) p.append(el('br', ''), news);
     if (peeks[m.kvm] && !m.doing) {
       const pic = el('p', '');
-      pic.append(Object.assign(el('img', ''), { src: peeks[m.kvm], alt: `The screen of ${m.name} when you opened this page` }));
+      pic.append(Object.assign(el('img', ''), { src: peeks[m.kvm].src, alt: `The screen of ${m.name}` }), el('br', ''), el('span', `Its screen at ${when(peeks[m.kvm].at)}`, 'quiet'));
       box.append(pic);
     }
     if (m.action && !m.doing) row.append(button(m.action[1], '', () => start(m)));
@@ -116,7 +120,10 @@ function draw() {
 async function start(m) {
   const [op] = m.action;
   if (op === 'power_cycle' && !confirm(`Restart ${m.name}? Anything unsaved on it is lost.`)) return;
-  try { await ask(m.kvm, '/api/do', { op }); await refresh(); } catch (e) { say('summary', e.said || `${m.name}'s KVM didn't answer. Nothing was started.`); }
+  delete failed[m.kvm];
+  try { await ask(m.kvm, '/api/do', { op }); } catch (e) { failed[m.kvm] = e.said || `${m.name}'s KVM didn't answer. Look again in a moment, before you try once more.`; }
+  await refresh();
+  draw();
 }
 
 /** A personal Mac's screen is on the list from the start, for its owner. A work Mac's opens only on tap. */
@@ -126,7 +133,7 @@ function peek() {
     const live = watch(wss(m.kvm), canvas, (s) => {
       if (s === 'waiting') return;
       live.close();
-      peeks = { ...peeks, [m.kvm]: s === 'live' ? canvas.toDataURL('image/jpeg', 0.6) : null };
+      peeks = { ...peeks, [m.kvm]: s === 'live' && { src: canvas.toDataURL('image/jpeg', 0.6), at: Date.now() } };
       draw();
     });
   }
@@ -145,15 +152,14 @@ function show(name, mac) {
   if (name) view = { name, mac, close: VIEWS[name](mac) };
 }
 function go(name, mac) { history.pushState(null, ''); show(name, mac); }
-addEventListener('popstate', () => { show(); refresh(); });
+addEventListener('popstate', () => { show(); refresh().then(peek); });
 for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => history.back());
 
 // The conversation. It is the agent's own record, read again while the view is open.
 function talk(m) {
   const name = `${m.name}'s Housesitter`;
-  say('who', name);
+  $('who').replaceChildren(el('span', m.name), ' ', el('span', 'Housesitter'));
   $('words').setAttribute('aria-label', `Message ${name}`);
-  $('words').placeholder = `Message ${name}`;
   $('said').replaceChildren(el('p', 'Getting your conversation…', 'ouro-message-note'));
   let over = false;
   let timer;
@@ -183,12 +189,12 @@ function talk(m) {
     }
     if (had.working && !had.asks.length) rows.push(el('p', 'Housesitter is working on it…', 'ouro-message-note'));
     if (trouble) rows.push(el('p', trouble, 'ouro-message-note'));
-    const box = $('said');
     const next = el('div', '');
     next.append(...rows);
-    if (next.innerHTML === box.innerHTML) return;
+    if (next.innerHTML === $('said').innerHTML) return;
+    const box = $('said').parentElement;
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    box.replaceChildren(...rows);
+    $('said').replaceChildren(...rows);
     if (atEnd || sending) box.scrollTop = box.scrollHeight;
   };
   const read = async () => {
@@ -243,6 +249,8 @@ const STATES = {
 
 function screen(m) {
   say('whose', m.name);
+  $('pad').textContent = 'Slide to move, tap to click, hold to right-click. Two fingers scroll. Tap, then slide, to drag.';
+  $('zoom').setAttribute('aria-pressed', 'false');
   const picture = $('picture');
   const stage = $('stage');
   picture.setAttribute('aria-label', `The screen of ${m.name}, live`);
@@ -260,7 +268,8 @@ function screen(m) {
     const shift = (v) => (0.5 - Math.min(1 - 0.5 / scale, Math.max(0.5 / scale, v))) * 100 * scale;
     picture.style.transform = `translate(${shift(mouse.at.x)}%, ${shift(mouse.at.y)}%) scale(${scale})`;
   }
-  const move = (x, y) => { mouse.move(x, y); aim(); };
+  let placed = false; // the KVM can't say where the pointer is, so the first touch only puts it in the middle
+  const move = (x, y) => { placed = true; mouse.move(x, y); aim(); };
   const held = () => [...document.querySelectorAll('[data-hold][aria-pressed="true"]')];
   const letGo = () => { for (const b of held()) b.setAttribute('aria-pressed', 'false'); };
   const press = (code) => { mouse.press(code, held().map((b) => b.dataset.hold)); letGo(); };
@@ -282,12 +291,15 @@ function screen(m) {
   let wheel = 0;
   on($('pad'), 'pointerdown', (e) => {
     $('pad').setPointerCapture(e.pointerId);
+    $('pad').textContent = '';
+    const first = !placed;
+    if (first) move(0.5, 0.5);
     if (!fingers.size) {
       moved = 0;
-      many = 1;
-      dragging = Date.now() - tapped < 300;
+      many = first ? 0 : 1;
+      dragging = !first && Date.now() - tapped < 300;
       if (dragging) mouse.button('left', true);
-      else hold = setTimeout(() => { hold = 0; many = 0; mouse.click('right'); }, 600);
+      else if (!first) hold = setTimeout(() => { hold = 0; many = 0; mouse.click('right'); }, 600);
     } else { many = 2; wheel = 0; clearTimeout(hold); }
     fingers.set(e.pointerId, [e.clientX, e.clientY]);
   });
@@ -303,7 +315,7 @@ function screen(m) {
       wheel += dy / fingers.size;
       const lines = Math.trunc(wheel / 12);
       if (lines) { mouse.scroll(0, lines); wheel -= lines * 12; }
-    } else if (many === 1) {
+    } else if (many < 2) {
       const speed = 1.4 + Math.min(2, Math.hypot(dx, dy) / 12);
       const { width, height } = picture.getBoundingClientRect();
       move(mouse.at.x + (dx * speed) / width, mouse.at.y + (dy * speed) / height);

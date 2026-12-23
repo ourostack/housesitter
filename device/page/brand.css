@@ -96,15 +96,67 @@
   font-size: 16px;
 }
 
-/* On its side, a phone has room for the picture and little else. */
+/* On its side, a phone has the pad beside the picture. */
 @media (orientation: landscape) and (max-height: 30rem) {
-  #screen #pad {
+  #screen {
+    display: grid;
+    container-type: size;
+    grid-template-columns: auto minmax(8rem, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto auto;
+  }
+
+  #screen[hidden] {
     display: none;
   }
 
-  #picture {
-    max-height: calc(var(--ouro-seen-height, 100dvh) - 9rem);
+  #stage {
+    margin-inline-end: 0;
+    min-height: 0;
   }
+
+  #picture {
+    width: auto;
+    height: 100%;
+    max-width: 60vw;
+    max-height: none;
+  }
+
+  #screen #pad {
+    grid-area: 1 / 2;
+    min-height: 0;
+  }
+
+  #state, #keys {
+    grid-column: 1 / -1;
+  }
+
+  /* With the keyboard up there is no height to spare: the picture and the pad take the title's. */
+  @container (max-height: 15rem) {
+    #screen > header, #state {
+      display: none;
+    }
+
+    #stage, #screen #pad {
+      margin-block-start: calc(0.5rem - var(--ouro-full-view-head));
+    }
+
+    #pad {
+      font-size: 0;
+    }
+  }
+}
+
+/* Whose Housesitter this is, on two lines, so that neither hides the other. */
+#who span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#who span + span {
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  font-weight: 400;
 }
 
 /* With room, what you can do with a Mac sits beside how it is doing. */

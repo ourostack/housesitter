@@ -28,11 +28,13 @@
         <button class="ouro-button ouro-button-secondary" type="button" data-back>Macs</button>
         <h1 id="who"></h1>
       </header>
-      <div id="said" class="ouro-messages" role="log" tabindex="0" aria-labelledby="who"></div>
-      <form id="write" class="ouro-composer">
-        <textarea id="words" class="ouro-field" rows="1" maxlength="8000" required></textarea>
-        <button class="ouro-button">Send</button>
-      </form>
+      <div class="ouro-messages" tabindex="0" aria-labelledby="who">
+        <div id="said" class="ouro-messages-log" role="log" aria-labelledby="who"></div>
+        <form id="write" class="ouro-composer">
+          <textarea id="words" class="ouro-field" rows="1" maxlength="8000" placeholder="Message" required></textarea>
+          <button class="ouro-button">Send</button>
+        </form>
+      </div>
     </main>
     <main id="screen" class="ouro-page ouro-full-view" hidden>
       <header class="ouro-full-view-head">
@@ -41,7 +43,7 @@
       </header>
       <div id="stage"><canvas id="picture" role="img"></canvas></div>
       <p id="state" role="status"></p>
-      <div id="pad">Slide to move the pointer, tap to click. Hold for a right click, two fingers to scroll.</div>
+      <div id="pad"></div>
       <div id="keys" class="ouro-button-row" role="toolbar" aria-label="Keys">
         <button class="ouro-toggle" type="button" id="keyboard" aria-pressed="false">Keyboard</button>
         <button class="ouro-toggle" type="button" id="zoom" aria-pressed="false">Zoom</button>
