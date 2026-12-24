@@ -20,9 +20,9 @@ import XCTest
         app.launchEnvironment["PROBE_FILE"] = file
         let whole = app.buttons["Full screen"].firstMatch, done = app.buttons["Close full screen"].firstMatch, seen = one("The screen of Studio")
         let ask = app.buttons["Ask Housesitter"].firstMatch, close = app.buttons["Close"].firstMatch
-        for round in 1...8 {
-            let watch = round % 2 == 1
-            log("ROUND \(round) full screen first: \(watch)")
+        for round in 1...9 {
+            let turn = round % 4 != 0, watch = true
+            log("ROUND \(round) turned: \(turn)")
             app.terminate()
             try hinge.set(.closed)
             sleep(2)
@@ -32,7 +32,14 @@ import XCTest
             one("Studio").tap()
             _ = whole.waitForExistence(timeout: 20)
             if watch {
-                whole.tap(); sleep(6)
+                whole.tap(); sleep(3)
+                try hinge.shot("a-\(round)")
+                if turn {
+                    try hinge.rotateRight(); sleep(3)
+                    try hinge.shot("b-\(round)")
+                    log("turned: seen \(seen.frame)")
+                    for _ in 1...3 { try hinge.rotateRight() }
+                }
                 if !done.isHittable { seen.tap(); sleep(1) }
                 done.tap(); sleep(1)
             }
@@ -44,7 +51,9 @@ import XCTest
                 log("tapped"); sleep(2)
                 log("chat \(close.exists)")
                 if close.exists { close.tap(); break }
+                log("missed; Control hittable \(app.buttons["Control Studio"].firstMatch.isHittable), full screen there \(seen.exists)")
                 if n == 1 { try hinge.shot("miss-\(round)") }
+                sleep(5)
             }
             sleep(1)
         }
