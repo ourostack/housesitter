@@ -349,7 +349,7 @@ private struct Arrival: View {
                     Casing(paint: Paint(scheme), lit: !fleet.tailscaleOff) { Room(name: "", lit: !fleet.tailscaleOff).aspectRatio(16 / 9, contentMode: .fit) }.ouroAnimation(.slow, value: fleet.tailscaleOff).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(fleet.tailscaleOff ? "Tailscale is off on this phone." : long ? "No Mac has answered yet." : "Looking for your Macs…").font(.headline).foregroundStyle(Paint(scheme).ink)
-                        Text(fleet.tailscaleOff ? "Turn it on and your Macs show up here by themselves." : long ? "Tailscale is on, so this phone is ready. Housesitter may be off, or on another Tailscale account. This keeps looking." : "They’re found through Tailscale.").foregroundStyle(Paint(scheme).soft)
+                        Text(more).foregroundStyle(Paint(scheme).soft)
                     }
                     if fleet.tailscaleOff { OuroButton("Open Tailscale", fullWidth: true, action: tailscale) }
                 }
@@ -363,6 +363,13 @@ private struct Arrival: View {
             try? await Task.sleep(for: .seconds(15))
             long = !Task.isCancelled
         }
+    }
+
+    private var more: String {
+        if fleet.tailscaleOff { return "Turn it on and your Macs show up here by themselves." }
+        guard long else { return "They’re found through Tailscale." }
+        return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying. Turning Tailscale off and on again may help."
+            : "Tailscale is on, so this phone is ready. Housesitter may be off, or on another Tailscale account. This keeps looking."
     }
 
     /// The app itself, or its App Store page on a phone without it.

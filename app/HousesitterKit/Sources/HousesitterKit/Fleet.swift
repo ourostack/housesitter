@@ -21,6 +21,8 @@ import Observation
     private var askedAt = Date.distantPast
     /// Tailscale is off on this phone, or signed out. Only looked at while no KVM answers.
     public private(set) var tailscaleOff = false
+    /// Tailscale is on, but nothing on this phone says which network it is on, so there is nowhere to look.
+    public private(set) var unnamed = false
     private let store: UserDefaults
     private let find: @Sendable () async -> [KVM]?
     private var asking: Task<Void, Never>?
@@ -30,7 +32,7 @@ import Observation
         public var mac: String
     }
 
-    /// `find` is the KVMs that may be on the tailnet, or nil with Tailscale off.
+    /// `find` is the KVMs that may be on the tailnet, or nil with Tailscale off. None at all: the network's name can't be learned.
     public init(store: UserDefaults = .standard, find: (@Sendable () async -> [KVM]?)? = nil) {
         self.store = store
         self.find = find ?? { await Tailnet.candidates() }
@@ -103,7 +105,7 @@ import Observation
     /// The first KVM to answer by the name they all ask for. It names the rest.
     private func look() async -> [KVM] {
         let places = await find()
-        tailscaleOff = places == nil
+        (tailscaleOff, unnamed) = (places == nil, places?.isEmpty == true)
         return await withTaskGroup(of: KVM?.self) { group in
             for kvm in places ?? [] { group.addTask { (try? await kvm.ask("/api/macs", timeout: 5, as: Answer.self)) == nil ? nil : kvm } }
             for await kvm in group { if let kvm { group.cancelAll(); return [kvm] } }

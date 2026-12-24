@@ -29,6 +29,17 @@ import Testing
         for no in ["phone", "phone.local", "a.b.example.com", "quiet-otter.ts.net"] { #expect(Tailnet.network(of: no) == nil, "\(no)") }
         #expect(Tailnet.isTailscale(in_addr(s_addr: inet_addr("100.127.255.254"))) && !Tailnet.isTailscale(in_addr(s_addr: inet_addr("100.128.0.1"))))
     }
+
+    @Test func readsTailscalesOwnAnswer() {
+        let question = Tailnet.question([100, 64, 0, 7])
+        #expect(String(decoding: question[12...], as: UTF8.self).hasPrefix("\u{1}7\u{1}0\u{2}64\u{3}100\u{7}in-addr\u{4}arpa"))
+        let head: [UInt8] = [0x48, 0x53, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0], name = Array("\u{5}phone\u{b}quiet-otter\u{2}ts\u{3}net\0".utf8)
+        let record: [UInt8] = [0xc0, 12, 0, 12, 0, 1, 0, 0, 2, 88, 0, UInt8(name.count)]
+        let said = head + Array(question[12...]) + record + name
+        #expect(Tailnet.answer(said, to: question.count) == "phone.quiet-otter.ts.net")
+        for cut in 0..<said.count { #expect(Tailnet.answer(Array(said.prefix(cut)), to: question.count) == nil) }
+        #expect(Tailnet.answer(head + Array(question[12...]) + [0xc0, UInt8(question.count)], to: question.count) == nil, "a name that points at itself")
+    }
 }
 
 @MainActor @Suite struct FleetTests {
@@ -79,9 +90,9 @@ import Testing
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
         store.set(["http://127.0.0.1:9"], forKey: "kvms")
         store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
-        let fleet = Fleet(store: store)
+        let fleet = Fleet(store: store) { [] }
         await fleet.refresh()
-        #expect(fleet.reachedAny == nil)
+        #expect(fleet.reachedAny == nil && fleet.unnamed && !fleet.tailscaleOff)
         #expect(fleet.macs.map(\.lost) == [false])
         #expect(fleet.macs.map(\.word) == ["Up"], "what was last seen stays")
     }
