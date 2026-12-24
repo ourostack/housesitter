@@ -119,8 +119,8 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
-export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false }) {
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, sleeps, gone, problems: problems({ disk: { free_gb: freeGb } }) };
+export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null }) {
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...(spotlight ? [spotlight] : [])] };
 }
 
 /** A laptop that is let sleep goes silent for good reasons; any other Mac's silence is something to look at. */
