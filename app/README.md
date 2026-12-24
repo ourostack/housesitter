@@ -31,3 +31,5 @@ Every Mac with its real screen, what Housesitter is doing there and why, your ha
 python3 scripts/page-sample.py 4173   # made-up Macs
 cd app && xcodegen && open Housesitter.xcodeproj   # then connect to http://127.0.0.1:4173
 ```
+
+To put a build on TestFlight, `app/ship.sh 7` signs build 7 and checks it can be sent notifications; `app/ship.sh 7 upload` uploads it too. It needs [Apple Distribution Kit](https://github.com/ourostack/apple-distribution-kit)'s App Store Connect key on that Mac, and adds the build to nobody's group.
