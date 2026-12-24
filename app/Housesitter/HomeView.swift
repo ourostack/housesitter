@@ -1,0 +1,374 @@
+import CoreMotion
+import HousesitterKit
+import OuroHX
+import SwiftUI
+
+/// The house: every Mac a window, and Housesitter to ask.
+struct HomeView: View {
+    @Environment(Fleet.self) private var fleet
+    @Environment(Alerts.self) private var alerts
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
+    /// An alert or Control Center over the app is not leaving it.
+    private var here: Bool { phase != .background }
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var path: [Mac.ID] = []
+    @State private var asking: Asking?
+    @State private var controlling: Mac.ID?
+    /// Whether you have been to a window before, on this phone.
+    @AppStorage("looked") private var looked = false
+    @State private var address = ""
+    @State private var sun = Sun.now
+    @Namespace private var windows
+
+    var body: some View {
+        OuroFoldReader { posture, _ in
+            rooms(posture)
+                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
+        }
+        .environment(\.sun, sun.dimmed(scheme == .dark))
+        // It is dark once the sun is down, and in the room you control a Mac from.
+        .preferredColorScheme(controlling == nil && sun.isUp ? nil : .dark)
+        .task(id: here) {
+            while here, !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 2)) { sun = .now }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        .onOpenURL { url in
+            guard let kvm = KVM(link: url) else { return }
+            address = kvm.url.absoluteString
+            Task { try? await fleet.add(kvm) }
+        }
+        .task(id: here) { if here { await fleet.follow() } }
+        .task(id: here) {
+            guard here else { return }
+            await alerts.start() // it may have been turned on or off in Settings meanwhile
+            await alerts.follow(fleet)
+        }
+        .onChange(of: alerts.tapped, initial: true) { follow() }
+        .onChange(of: fleet.sitter == nil) { follow() }
+    }
+
+    /// Open like a book, a foldable has the house on one page and the Mac you are at on the other.
+    private func rooms(_ posture: OuroFoldPosture) -> some View {
+        ZStack {
+            Group {
+                if let book = posture.book, !fleet.added.isEmpty {
+                    HStack(spacing: book.fold.width) {
+                        front(beside: true) { path = [$0] }.frame(width: book.first.width)
+                        ZStack {
+                            Wall()
+                            if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling).id(id) }
+                        }
+                    }
+                    .modifier(Sky())
+                } else {
+                    NavigationStack(path: $path) {
+                        Group { if fleet.added.isEmpty { Arrival(address: $address) } else { front { path.append($0) } } }
+                            .toolbarVisibility(.hidden, for: .navigationBar)
+                            .navigationDestination(for: Mac.ID.self) { id in
+                                MacView(id: id, asking: $asking, controlling: $controlling)
+                                    .navigationTransition(.zoom(sourceID: id, in: windows))
+                            }
+                    }
+                }
+            }
+            .accessibilityHidden(controlling != nil)
+            if let controlling, let mac = fleet.macs.first(where: { $0.id == controlling }), let kvm = mac.address {
+                ControlView(mac: mac, kvm: kvm) { withOuroAnimation(.base, reduceMotion: still) { self.controlling = nil } }
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// The Mac beside the house before you pick one: one that needs you, else one whose screen isn't private.
+    private var facing: Mac.ID? {
+        (fleet.macs.first { $0.needsYou && !($0.kvm != nil && $0.isPrivate) } ?? fleet.macs.first(where: \.showsPicture))?.id
+    }
+
+    /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
+    private func follow() {
+        guard let tapped = alerts.tapped else { return }
+        if tapped == .mac { (asking, path) = (nil, []) } else {
+            guard let sitter = fleet.sitter else { return }
+            if asking == nil { asking = Asking(sitter: sitter) }
+        }
+        (controlling, alerts.tapped) = (nil, nil)
+    }
+
+    private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                Housefront(words: words, short: short, busy: fleet.macs.contains { $0.work?.now != nil }) {
+                    if !looked, fleet.macs.contains(where: \.mayControl) {
+                        Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.kvm != nil && $0.isPrivate } ? " A work Mac’s blinds stay down until you do." : "")")
+                            .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
+                    // Not before the first look: one thing to read at a time.
+                    if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: \.mayControl) {
+                        offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 26)
+            .modifier(OnTheGround())
+        }
+        .refreshable { await fleet.refresh() }
+        .modifier(Grounds())
+        .safeAreaBar(edge: .bottom) {
+            if let sitter = fleet.sitter {
+                AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
+            }
+        }
+        .ignoresSafeArea(.keyboard) // nothing is typed here
+    }
+
+    /// Notifications, until they are on. After a no, iOS leaves only its Settings to turn them on.
+    @ViewBuilder private var offer: some View {
+        if let trouble = alerts.trouble { Text(trouble) } else if alerts.allowed == nil {
+            Button { Task { await alerts.ask() } } label: { Label("Get told when a Mac needs you", systemImage: "bell").multilineTextAlignment(.leading) }
+                .fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
+        } else if alerts.allowed == false {
+            ViewThatFits(in: .horizontal) { HStack { off }; VStack(alignment: .leading, spacing: 0) { off } }
+        }
+    }
+
+    @ViewBuilder private var off: some View {
+        Text("Notifications are off.")
+        Button("Open Settings") { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
+    }
+
+    private var short: String? {
+        guard fleet.reachedAny != false else { return nil }
+        let need = fleet.macs.filter { $0.needsYou || $0.lost }
+        if let one = need.first { return need.count > 1 ? nil : one.lost ? "Can’t reach one Mac" : "One Mac: \(one.word.lowercased())" }
+        return fleet.macs.contains { $0.work?.now != nil } ? "Housesitter is busy" : nil
+    }
+
+    /// How they all are, short enough for the gable.
+    private var words: String {
+        if fleet.reachedAny == false { return "Can’t reach home" }
+        let need = fleet.macs.filter { $0.needsYou || $0.lost }
+        if need.count > 1 { return "\(need.count) Macs need a look" }
+        if let one = need.first { return one.lost ? "Can’t reach \(one.name)" : "\(one.name): \(one.word.lowercased())" }
+        if fleet.reachedAny == nil || fleet.macs.contains(where: { !$0.reached }) { return "Connecting…" }
+        if let busy = fleet.macs.first(where: { $0.work?.now != nil }) { return "Busy with \(busy.name)" }
+        return "All is well"
+    }
+}
+
+/// What the conversation was opened from.
+struct Asking: Identifiable {
+    var sitter: Fleet.Sitter
+    var about: String?
+    var id: String { about ?? "" }
+}
+
+struct Sky: ViewModifier {
+    @Environment(\.sun) private var sun
+    func body(content: Content) -> some View { content.background { Leaning(sun: sun) } }
+}
+
+/// The view outside, which shifts a little behind the house as you turn the phone.
+private struct Leaning: View {
+    let sun: Sun
+    @State private var lean = CGPoint.zero
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        Outdoors(sun: sun, lean: lean)
+            .task(id: still || phase != .active) {
+                guard !still, phase == .active else { return withAnimation(.easeOut) { lean = .zero } }
+                let motion = CMMotionManager()
+                guard motion.isDeviceMotionAvailable else { return }
+                motion.startDeviceMotionUpdates()
+                defer { motion.stopDeviceMotionUpdates() }
+                var usual: CGPoint?
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(33))
+                    guard let g = motion.deviceMotion?.gravity else { continue }
+                    // However it is held becomes the middle again within a few seconds.
+                    var held = usual ?? CGPoint(x: g.x, y: g.y)
+                    held.x += (g.x - held.x) * 0.012; held.y += (g.y - held.y) * 0.012
+                    usual = held
+                    let to = { (v: Double) in max(-1, min(1, v * 2.4)) }
+                    let next = CGPoint(x: lean.x + (to(g.x - held.x) - lean.x) * 0.18, y: lean.y + (to(held.y - g.y) - lean.y) * 0.18)
+                    if abs(next.x - lean.x) + abs(next.y - lean.y) > 0.002 { lean = next }
+                }
+            }
+    }
+}
+
+/// A house stands on the ground, and one too tall for the screen opens at its roof.
+private struct OnTheGround: ViewModifier {
+    @Environment(\.viewport) private var viewport
+    func body(content: Content) -> some View { content.frame(minHeight: viewport, alignment: .bottom) }
+}
+
+extension EnvironmentValues {
+    /// How tall the screen a house stands in is.
+    @Entry var viewport = 0.0
+}
+
+/// Outside, behind a house that scrolls. Once it does, the sky comes down over it, so the clock can still be read.
+private struct Grounds: ViewModifier {
+    @Environment(\.sun) private var sun
+    @State private var viewport = 0.0
+    @State private var under = false
+    func body(content: Content) -> some View {
+        content
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 24 } action: { _, now in withAnimation(.easeOut(duration: 0.2)) { under = now } }
+            .onGeometryChange(for: Double.self) { $0.size.height } action: { viewport = $0 }
+            .environment(\.viewport, viewport)
+            .overlay(alignment: .top) {
+                Color.clear.frame(height: 0).background(alignment: .bottom) {
+                    LinearGradient(stops: [.init(color: sun.zenith, location: 0.72), .init(color: sun.zenith.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 100).offset(y: 22)
+                }
+                .opacity(under ? 1 : 0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .modifier(Sky())
+    }
+}
+
+/// The house's wall up close, under its eave.
+struct Wall: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let paint = Paint(scheme)
+        Siding(paint: paint, board: 27)
+            .overlay(alignment: .top) { LinearGradient(colors: [.black.opacity(paint.night ? 0.62 : 0.24), .black.opacity(paint.night ? 0.25 : 0.07), .clear], startPoint: .top, endPoint: .bottom).frame(height: 150) }
+            .ignoresSafeArea()
+    }
+}
+
+private extension Sun {
+    /// A UI test can name the hour, so its pictures don't depend on when it runs.
+    static var now: Sun {
+        let hour = UserDefaults.standard.double(forKey: "hour")
+        return Sun(hour > 0 ? Calendar.current.startOfDay(for: .now) + hour * 3600 : .now)
+    }
+}
+
+/// Looks like the box you write in, and opens it.
+struct AskField: View {
+    let words: String
+    let open: () -> Void
+    init(_ words: String, open: @escaping () -> Void) { (self.words, self.open) = (words, open) }
+
+    var body: some View {
+        Button(action: open) {
+            Label(words, systemImage: "bubble.left.fill").labelStyle(.titleAndIcon).lineLimit(1).foregroundStyle(.primary)
+                .padding(.horizontal, 20).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.ouroPress)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2) // it floats over the rest, so it leaves room for it
+    }
+}
+
+/// The windows: a large one for each Mac whose screen may show or that needs you, the rest side by side. The first KVM to answer
+/// knows that of every Mac, so no window moves under your finger when the others do.
+private struct Floors: View {
+    let macs: [Mac]
+    let windows: Namespace.ID
+    let looks: Bool
+    /// None of them can be reached: the gable says so once, for all.
+    let away: Bool
+    let open: (Mac.ID) -> Void
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        // One left over takes a row of its own, not half of one.
+        let big = { (mac: Mac) in mac.kvm != nil && (!mac.isPrivate || mac.needsYou) }
+        let alone = macs.filter { !big($0) }.count == 1
+        let large = macs.filter { alone || type.isAccessibilitySize || big($0) }
+        let small = macs.filter { mac in !large.contains { $0.id == mac.id } }
+        VStack(alignment: .leading, spacing: 22) {
+            if macs.isEmpty { Window(mac: nil) }
+            ForEach(large) { window($0, large: true) }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 28, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 22) {
+                ForEach(small) { window($0, large: false) }
+            }
+        }
+    }
+
+    private func window(_ mac: Mac, large: Bool) -> some View {
+        Button { open(mac.id) } label: { Sill(mac: mac, large: large, windows: windows, looks: looks, away: away) }
+            .buttonStyle(.ouroPress)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([mac.name, mac.news ?? mac.word, mac.whose].compactMap(\.self).joined(separator: ", "))
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// A window with its Mac's name under it.
+private struct Sill: View {
+    let mac: Mac
+    let large: Bool
+    let windows: Namespace.ID
+    let looks: Bool
+    let away: Bool
+    @Environment(Screens.self) private var screens
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let paint = Paint(scheme)
+        VStack(alignment: .leading, spacing: 11) {
+            Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(paint.ink)
+                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost) ? paint.alarm : paint.soft) }
+            }
+            .font(.subheadline)
+            .multilineTextAlignment(.leading)
+        }
+        .contentShape(.rect)
+        .task(id: looks && mac.showsPicture) {
+            if looks, mac.showsPicture, let kvm = mac.address { await screens[mac.id].glance(kvm) }
+        }
+    }
+}
+
+/// The first time: where Housesitter lives. The Macs are found from there.
+private struct Arrival: View {
+    @Environment(Fleet.self) private var fleet
+    @Environment(\.colorScheme) private var scheme
+    @Binding var address: String
+    @State private var error: String?
+    @State private var trying = false
+
+    var body: some View {
+        ScrollView {
+            Housefront(words: "Welcome home") {
+                VStack(alignment: .leading, spacing: 18) {
+                    Casing(paint: Paint(scheme), lit: trying) { Room(name: "", lit: trying).aspectRatio(16 / 9, contentMode: .fit) }.ouroAnimation(.slow, value: trying).accessibilityHidden(true)
+                    Text("Paste the address of your Housesitter page. Your Macs are found from it.").foregroundStyle(Paint(scheme).ink)
+                    OuroTextField("Address", text: $address, placeholder: "name.tailnet.ts.net", error: error, type: .url, onSubmit: add)
+                    OuroButton("Connect", fullWidth: true, loading: trying, loadingLabel: "Knocking…", action: add).disabled(address.isEmpty)
+                    Text("Tailscale must be on, on this phone.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+                }
+            }
+            .frame(maxWidth: .infinity).padding(.bottom, 40)
+            .modifier(OnTheGround())
+        }
+        .modifier(Grounds())
+    }
+
+    private func add() {
+        guard !trying else { return }
+        guard let kvm = KVM(address) else { error = "That isn’t an address. It looks like name.tailnet.ts.net"; return }
+        (trying, error) = (true, nil)
+        Task {
+            do { try await fleet.add(kvm) } catch { self.error = "No answer from it. Check the address, and that Tailscale is on." }
+            trying = false
+        }
+    }
+}
