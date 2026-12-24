@@ -115,6 +115,9 @@ import XCTest
     func testOffersToTellYouWhenAMacNeedsYou() {
         launch()
         let offer = app.buttons["Notify me"].firstMatch
+        see("Studio").tap()
+        XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
+        app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(offer.waitForExistence(timeout: 20))
         app.swipeUp()
         picture("offer")
