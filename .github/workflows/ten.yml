@@ -1,0 +1,34 @@
+name: Ten
+# Never merged. The control test ten times on one exact commit of the app, no retries: it was a race once.
+on: { push: { branches: ["probe/ten-*"] } }
+permissions: { contents: read }
+jobs:
+  ten:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 2 }
+      - name: Only this file differs from the commit under test
+        run: |
+          git log -2 --format='%H %s'
+          test "$(git diff --name-only HEAD~1 HEAD)" = ".github/workflows/ten.yml"
+      - run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/i.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/i.sh" --prefix "$RUNNER_TEMP/xcodegen"
+      - working-directory: app
+        run: |
+          python3 ../scripts/page-sample.py 4173 &
+          xcodegen -q
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          args=(-project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -derivedDataPath dd)
+          xcodebuild build-for-testing "${args[@]}" | grep -E "error:|\*\* "; test "${PIPESTATUS[0]}" = 0
+          # A phone still starting up can take longer to open its first app than a test waits. That is no word on the app.
+          xcrun simctl boot "$phone" || true; xcrun simctl bootstatus "$phone"; sleep 30
+          xcrun simctl install "$phone" dd/Build/Products/Debug-iphonesimulator/Housesitter.app; xcrun simctl launch "$phone" bot.ouro.housesitter; sleep 10; xcrun simctl terminate "$phone" bot.ouro.housesitter
+          xcodebuild test-without-building "${args[@]}" -only-testing:HousesitterUITests/AppUITests/testLooksFirstAndControlsWhenAsked -test-iterations 10 -resultBundlePath "$RUNNER_TEMP/ten.xcresult" | tee "$RUNNER_TEMP/log" | grep -E "error:|Test Case.*(passed|failed)|\*\* "
+          test "${PIPESTATUS[0]}" = 0
+          test "$(grep -cE "Test Case.*testLooksFirstAndControlsWhenAsked.*passed" "$RUNNER_TEMP/log")" = 10
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ten, path: "${{ runner.temp }}/ten.xcresult" }
