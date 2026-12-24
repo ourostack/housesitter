@@ -174,15 +174,16 @@ import XCTest
         picture("said no")
     }
 
-    /// Its own work is on the house, and opens to what it did before, each with why.
+    /// Its own work is on the house, and opens to what is on hold and what it did before, each with why.
     func testShowsWhatHousesitterIsWorkingOn() {
         launch(adding: true, ["-looked", "YES"])
         let note = see("Housesitter is working on")
-        XCTAssertTrue(note.label.contains("Making room"))
+        XCTAssertTrue(note.label.contains("Making room") && note.label.contains("on hold"))
         for _ in 0..<4 where !note.isHittable { app.swipeUp() }
         note.tap()
-        _ = see("Finding out why the clock was wrong after a restart")
-        _ = see("It said 1970")
+        _ = see("Setting up the kitchen iMac")
+        _ = see("Its power cord has to go in the smart plug")
+        _ = see("Found out why the clock was wrong after a restart")
         picture("its own work")
         app.buttons["Close"].firstMatch.tap()
         see("Studio").tap()

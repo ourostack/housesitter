@@ -177,6 +177,8 @@ struct MacView: View {
 struct Entry: View {
     let text: String
     var why: String?
+    /// What it can't go on without.
+    var needs: String?
     var when: String?
     var by: Work.By?
     var current = false
@@ -194,6 +196,7 @@ struct Entry: View {
                 if let when { Text(when).font(.subheadline.weight(current ? .semibold : .regular)).foregroundStyle(current ? house.ink : house.soft) }
             }
             if let why { Text(why) }
+            if let needs { Text(needs).fontWeight(.medium).foregroundStyle(house.ink) }
             if let asker, asker != why { Text(asker) }
         }
         .font(.subheadline).foregroundStyle(house.soft)

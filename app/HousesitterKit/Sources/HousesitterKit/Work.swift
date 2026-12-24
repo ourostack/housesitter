@@ -32,9 +32,20 @@ public struct Work: Decodable, Equatable, Sendable {
         public var date: Date { Date(timeIntervalSince1970: at / 1000) }
     }
 
+    /// Work it began and can't go on with yet.
+    public struct Held: Decodable, Equatable, Sendable {
+        public var text: String
+        public var why: String?
+        /// What has to happen first, and not always by you.
+        public var needs: String?
+    }
+
     /// Nil when nothing is under way.
     public var now: Now?
     public var past: [Deed]
+    private var waiting: [Held]?
+    /// What is on hold, newest first. Only its own desk has any.
+    public var held: [Held] { waiting ?? [] }
     private var looked: Double?
     /// How many seconds pass between looks.
     public var every: Double?

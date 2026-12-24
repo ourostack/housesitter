@@ -130,10 +130,14 @@ struct HomeView: View {
         .ignoresSafeArea(.keyboard) // nothing is typed here
     }
 
-    /// What Housesitter itself is working on, or did last and when.
+    /// What Housesitter itself is working on, else what is on hold, else what it did last and when.
     @ViewBuilder private var desk: some View {
         if looked, fleet.reachedAny != false, fleet.sitterDown == nil, let desk = fleet.desk {
-            if let now = desk.now { DeskNote(lead: "Housesitter is working on", text: now.text) { atDesk = true } } else if let last = desk.past.first {
+            if let now = desk.now {
+                DeskNote(lead: "Housesitter is working on", text: now.text, held: desk.held.count) { atDesk = true }
+            } else if let held = desk.held.first {
+                DeskNote(lead: "Housesitter has this on hold", text: held.text, held: desk.held.count - 1) { atDesk = true }
+            } else if let last = desk.past.first {
                 DeskNote(lead: "Housesitter’s latest work, \(last.date.short)", text: last.text) { atDesk = true }
             }
         }

@@ -100,7 +100,9 @@ import Testing
     @Test func readsHousesittersOwnWorkAndNeverLosesTheMacsOverIt() throws {
         let read = { (own: String) in try JSONDecoder().decode(Fleet.Answer.self, from: Data(#"{"macs":[{"name":"A","word":"Up","tone":"good"}],"own_work":\#(own)}"#.utf8)) }
         let desk = try read(#"{"now":{"text":"Tidying the attic","why":null,"since":1000},"past":[{"text":"Fixed the gate","why":"It squeaked.","at":1000}]}"#).desk
-        #expect(desk?.now?.text == "Tidying the attic" && desk?.past.first?.why == "It squeaked.")
+        #expect(desk?.now?.text == "Tidying the attic" && desk?.past.first?.why == "It squeaked." && desk?.held.isEmpty == true)
+        let held = try read(#"{"now":null,"waiting":[{"text":"Hanging the door","why":null,"needs":"The hinges have to arrive.","since":1000}],"past":[]}"#).desk?.held
+        #expect(held?.map(\.needs) == ["The hinges have to arrive."])
         #expect(try read("null").desk == nil)
         let odd = try read("[1]")
         #expect(odd.desk == nil && odd.macs.count == 1)
