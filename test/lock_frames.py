@@ -32,7 +32,7 @@ def picture(wallpaper=0, dx=0, dy=0, field=True, hint=True, hint_dy=0, desktop=F
     for row in range(h):
         for col in range(w):
             # Two unrelated, textured wallpapers. Their absolute luminances differ too.
-            v = (65 + 25 * math.sin(col / 55) + 15 * math.cos(row / 19)) if wallpaper == 0 else (
+            v = 65 + 50 * math.sin(col * 2.1) * math.cos(row * 1.7) if wallpaper == "grass" else (65 + 25 * math.sin(col / 55) + 15 * math.cos(row / 19)) if wallpaper == 0 else (
                 175 + 30 * math.sin((col + row) / 37) + 12 * math.cos(col / 9))
             y[row * w + col] = int(v)
 

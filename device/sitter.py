@@ -517,8 +517,12 @@ def shrink_jpeg(jpg, width, run=subprocess.run):
     return out if is_jpeg(out) else jpg
 
 
+def no_ocr():
+    return is_gl() and not os.path.isdir("/usr/share/tessdata")
+
+
 def ocr_text(kvmd, box=None):
-    if is_gl() and not os.path.isdir("/usr/share/tessdata"):
+    if no_ocr():
         raise RuntimeError("no OCR on this KVM")  # GL.iNet's kvmd has the request and not the engine: it answered 500 at every look
     q = "ocr=1&allow_offline=1" + ("&ocr_left=%d&ocr_top=%d&ocr_right=%d&ocr_bottom=%d" % tuple(box) if box else "")
     with StreamWarm(kvmd):
@@ -2404,9 +2408,10 @@ def frame_or_revive(cfg, kvmd, st, now, log, run=subprocess.run):
     except Exception as e:  # noqa: BLE001
         raw, failed = None, e
     if not raw and stream_wedged(kvmd, run):
-        log("video: HDMI has a signal, but the KVM's encoder repeats one old frame and no keyframe; restarting the stream")
-        if revive(cfg, kvmd, st, now, "sitter", run, log)["ok"]:
-            return frame_raw(kvmd, run=run)
+        done = revive(cfg, kvmd, st, now, "sitter", run, log, why="video: HDMI has a signal, but the KVM's encoder repeats one old frame and no keyframe; restarting the stream")
+        if not done["ok"]:
+            raise RuntimeError("the KVM's video is wedged: %s" % done["result"])
+        return frame_raw(kvmd, run=run)
     if failed:
         raise failed
     return raw
@@ -2589,6 +2594,10 @@ def lock_lesson(frames):
     boxes = lock_form(lums[0], gx, gy)
     if not boxes:
         raise ValueError("no password form found: the account's name, the empty password field and the hint below it must all be on the KVM's picture")
+    x0, y0, x1, y1 = boxes["field"]
+    end = sorted(lums[0][y * gx + x] for y in range(y0, y1) for x in range(x0 + (x1 - x0) * 3 // 4, x1 - (x1 - x0) // 20))
+    if end[-len(end) // 20] - end[len(end) // 20] > 20:  # 3 to 5 on real fields; 27 and 77 on photos with texture there
+        raise ValueError("no empty password field between the name and the hint: click the picture of the account so the field shows")
     widgets, d = [], max(2, 2 * (gx // 1000))
     for name in ("hint", "field"):
         seen = [set(strokes(l, gx, boxes[name], d, 24)) for l in lums]
@@ -4224,17 +4233,23 @@ def ping(a, cfg, kvmd, st, now, via, log=lambda m: None, opener=urllib.request.u
 REVIVE_SETTLE_SEC = 8  # after a kvmd restart, ustreamer needs a few seconds to re-lock HDMI and emit a first keyframe
 
 
-def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None, expired=None):
+def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None, expired=None, why=None):
     """Restart the KVM's own video stream (kvmd/ustreamer) when the picture has wedged. After an HDMI signal drops and
     returns, the encoder can stop handing out keyframes, so every frame grab fails and the sitter goes blind — it can't
     classify a screen or unlock a Mac it cannot see. The sitter is root on the KVM and restarts kvmd itself, so the eyes
     come back with no controller Mac and no KVM root key: that is the whole point when a Mac is down. It touches no Mac,
     types nothing, and presses no power. Budgeted, because a restart drops the stream for a few seconds."""
     rules = dict(DEFAULTS, **cfg.get("rules", {}))
-    used = _recent(st.get("ledger") or [], "revive", now, 60)
-    if len(used) >= rules["revives_per_hour"]:
-        return {"ok": False, "code": "action-unavailable", "result": "revive budget used (%d in the last hour); one frees up in %d min" % (rules["revives_per_hour"], max(1, (min(e["at"] for e in used) + 3600000 - now + 59999) // 60000))}
-    entry = write_ahead(st, {"at": now, "kind": "revive", "by": by})
+
+    def refusal(ledger):
+        used = _recent(ledger, "revive", now, 60)
+        if len(used) >= rules["revives_per_hour"]:
+            return "revive budget used (%d in the last hour); one frees up in %d min" % (rules["revives_per_hour"], max(1, (min(e["at"] for e in used) + 3600000 - now + 59999) // 60000))
+    entry = write_ahead(st, {"at": now, "kind": "revive", "by": by}, refusal)
+    if isinstance(entry, str):
+        return {"ok": False, "code": "action-unavailable", "result": entry}
+    if why:
+        log(why)
     if expired and expired():
         return {"ok": False, "code": "action-unavailable", "result": finish(st, entry, "refused: request expired before acting", refused=True)}
     if not restart_kvmd(run):
@@ -4824,7 +4839,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if setup:
         caps.update(unlock=False, plug=False, fingerbot=False)  # it acts on nothing by itself; it can still tell you
     # What status.json says: without OCR the boot watch types, after a boot, at the FileVault screen it was taught.
-    can_unlock = caps["unlock"] and (obs.get("eyes") != "frame" or lesson_counts()["boot"] > 0)
+    can_unlock = caps["unlock"] and (not (no_ocr() or obs.get("eyes") == "frame") or (cfg.get("boot_watch", True) is not False and lesson_counts()["boot"] > 0))
     if not after_boot(cfg, obs, st.get("boot"), now):
         caps["unlock"] = False
     if obs.get("eyes") == "frame":
@@ -4849,7 +4864,8 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if inc and inc.get("notified_at") is None and boot.get("told_at") and boot["told_at"] >= inc.get("started", now) - BOOT["armed_min"] * 60000:
         inc["notified_at"] = boot["told_at"]  # the boot watch already told you about this one
     # A typed secret or an agent's message is an agent's act, not the rules': it neither settles nor is judged as a fix.
-    rules_ledger = [e for e in ledger if e.get("kind") not in ("type_secret", "ping")]
+    # Nor is a restart of the KVM's own stream: seen as the last act, it would hide a power cycle that didn't help.
+    rules_ledger = [e for e in ledger if e.get("kind") not in ("type_secret", "ping", "revive")]
     signs = {k: v for k, v in obs.items() if not k.endswith("_error") and (k not in ("watts", "plug_on") or feeds(power, st))}
     if not setup and not cfg.get("dry_run"):
         signs["watcher_at"] = watch_time(st, mem, now)

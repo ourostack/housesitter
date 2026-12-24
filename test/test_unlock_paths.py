@@ -224,6 +224,10 @@ class StructuredLockLesson(Base):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 W.learn_prompt([W.frame_features(*picture(**changes))] * 3, "not a password form")
         self.assertEqual(W.lessons(), [])
+        # A fine texture between the name and the hint isn't a field, and is no trouble behind one.
+        with self.assertRaisesRegex(ValueError, "no empty password field"):
+            W.lock_lesson([W.frame_features(*picture(wallpaper="grass", field=False))] * 3)
+        W.lock_lesson([W.frame_features(*picture(wallpaper="grass"))] * 3)
 
 
 class FileVaultByContrast(Base):

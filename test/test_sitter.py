@@ -251,6 +251,14 @@ class Io(unittest.TestCase):
                 "eth0\t0000000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\n"
         self.assertEqual(W.local_ips(["10.0.0.20", "192.168.50.86"], read_route=lambda: route), ["10.0.0.20"])
 
+    def test_the_rules_never_see_a_restart_of_the_kvms_own_stream(self):
+        # As the last act, it would hide the power cycle before it that didn't help.
+        old = [{"at": 1, "kind": k, "id": k} for k in ("power_cycle", "revive")]
+        W.save("state.json", {"mem": None, "ledger": old})
+        with patch.object(W, "tick", side_effect=W.tick) as tick:
+            W.once({"name": "studio", "mac_ips": []}, FakeKvmd(online=True, text="Finder File Edit View Go Window Help", clocks=("9:41",)), None, self.logs.append, now=60000)
+        self.assertEqual([e["kind"] for e in tick.call_args[0][1]], ["power_cycle"])
+
     def test_hang_power_cycles_through_the_plug_once(self):
         cfg = {"name": "studio", "mac_ips": []}
         kvmd = FakeKvmd(online=True, text="Finder File Edit View Go Window Help", clocks=("9:41",))
@@ -2046,6 +2054,13 @@ class WedgedVideo(unittest.TestCase):
             W.observe({}, kvmd, None, {}, 1, st, self.log.append)
         self.assertIs(seen[0][0], st)
         self.assertEqual(seen[0][1], self.log.append)
+
+    def test_with_the_restart_budget_used_it_says_so_and_restarts_nothing(self):
+        now = 1_800_000_000_000
+        W.save("state.json", {"ledger": [{"at": now - i * 60000, "kind": "revive", "id": str(i)} for i in range(1, 7)]})
+        with self.assertRaisesRegex(RuntimeError, "wedged: revive budget used"):
+            self.look([self.WEDGE, self.WEDGE])
+        self.assertEqual((self.revived, self.log), ([], []))
 
     def test_a_slow_or_silent_stream_is_left_alone(self):
         for dumps in ([self.WEDGE, self.WEDGE + b"more"], [self.LIVE, self.LIVE], [b"", b""]):
