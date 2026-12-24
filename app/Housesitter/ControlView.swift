@@ -45,7 +45,7 @@ struct ControlView: View {
                             letGo
                             ScrollView(showsIndicators: false) { VStack(alignment: .leading, spacing: 8) { whoHasIt; keys } }
                         }
-                        .frame(width: 102)
+                        .frame(width: 102).dynamicTypeSize(...DynamicTypeSize.xLarge)
                     }
                 }
                 .padding(.vertical, 6)
@@ -56,7 +56,7 @@ struct ControlView: View {
                     let layout = posture.book != nil ? AnyLayout(HStackLayout(spacing: split?.fold.width)) : AnyLayout(VStackLayout(spacing: split?.fold.height ?? 14))
                     layout {
                         VStack(spacing: 0) {
-                            HStack(alignment: .top) { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
+                            HStack { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
                             if split == nil { picture(fitted(in: CGSize(width: space.size.width, height: space.size.height * 0.5))) } else {
                                 GeometryReader { half in picture(fitted(in: half.size)).frame(maxHeight: .infinity) }
                             }
@@ -66,7 +66,7 @@ struct ControlView: View {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.06))
                                 if words.isEmpty { howTo.opacity(touched ? 0 : 1).animation(.easeOut(duration: 0.5), value: touched) } else {
-                                    Text(words).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).padding(24)
+                                    Text(words).font(.body).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.92)).minimumScaleFactor(0.6).padding(24)
                                 }
                                 touches()
                                 if touched, words.isEmpty {
@@ -202,7 +202,7 @@ struct ControlView: View {
     /// That you have it, and what Housesitter does on it meanwhile.
     private var whoHasIt: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("You’re controlling \(mac.name)").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(Paint.lamp)
+            Text(hands?.trouble == nil ? "You’re controlling \(mac.name)" : "Can’t control \(mac.name) right now").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(Paint.lamp)
             Group {
                 if mac.frozen { Text("It’s frozen, so it may not answer you.") }
                 // Nothing stops it while you have the Mac.
