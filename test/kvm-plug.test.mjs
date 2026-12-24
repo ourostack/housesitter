@@ -147,13 +147,11 @@ test('kvm plug: a KVM that takes the connection and never answers is dead, in bo
   } finally { held.forEach((c) => c.destroy()); server.close(); }
 });
 
-test("kvm plug: never the Mac's own plug, known by its MAC or its address", () => {
-  const plug = { mac: 'AABBCC001122', ip: '10.0.0.9' };
-  assert.equal(K.plugTaken(plug, null, undefined), null);
-  assert.equal(K.plugTaken(plug, { url: 'http://10.0.0.8', mac: 'ff:ff:ff:ff:ff:ff' }), null);
-  assert.match(K.plugTaken(plug, { url: 'http://10.0.0.8', mac: 'aa:bb:cc:00:11:22' }), /the Mac's own/);
-  assert.match(K.plugTaken(plug, { url: 'http://10.0.0.9' }), /the Mac's own/);
-  assert.match(K.plugTaken(plug, null, { url: 'http://10.0.0.9' }), /the Mac's own/);
+test("kvm plug: never the Mac's own plug, known by its id", () => {
+  const plug = { id: 'shellyplugusg4-aabbcc001122', ip: '10.0.0.9' };
+  assert.equal(K.plugTaken(plug, null), null);
+  assert.equal(K.plugTaken(plug, { kind: 'shelly-ble', id: 'shellyplugusg4-ffffffffffff' }), null);
+  assert.match(K.plugTaken(plug, { kind: 'shelly-ble', id: 'ShellyPlugUSG4-AABBCC001122' }), /the Mac's own/);
   assert.match(K.plugTaken(plug, undefined), /can't be asked/);
 });
 
