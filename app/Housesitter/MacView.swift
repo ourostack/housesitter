@@ -37,11 +37,12 @@ struct MacView: View {
                         }
                     }
                 } else if height == .compact { window(mac).padding(8).frame(maxWidth: .infinity) } else {
-                    ScrollView { page(mac) }.scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
+                    ScrollView { page(mac) }.scrollIndicatorsFlash(onAppear: true).scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea(.keyboard) // nothing is typed here
         .background { Wall() }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: watching) {
@@ -63,7 +64,7 @@ struct MacView: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
-        .ouroConfirmDialog("Restart \(mac?.name ?? "this Mac")?", isPresented: $restarting, description: "Anything unsaved on it is lost.", confirmLabel: "Restart", tone: .destructive) {
+        .ouroConfirmDialog("Restart \(mac?.name ?? "this Mac")?", isPresented: $restarting, description: "This cuts its power. Anything unsaved on it is lost.", confirmLabel: "Restart", tone: .destructive) {
             if let mac { await fleet.start(mac) }
         }
     }
@@ -112,6 +113,7 @@ struct MacView: View {
 
     private func looking(_ mac: Mac) -> String? {
         guard watching else { return nil }
+        if let trouble = screens[id].live.trouble { return trouble }
         switch screens[id].live.state {
         case .waiting: return "Getting its screen…"
         case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : "Live. You’re only watching."
@@ -171,13 +173,15 @@ private struct Entry: View {
     var current = false
     var alarm = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         let house = Paint(scheme)
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
+            let line = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+            line {
                 Text(text).font(.headline).foregroundStyle(alarm ? house.alarm : house.ink)
-                Spacer(minLength: 12)
+                if !type.isAccessibilitySize { Spacer(minLength: 12) }
                 if let when { Text(when).font(.subheadline.weight(current ? .semibold : .regular)).foregroundStyle(current ? house.ink : house.soft) }
             }
             if let why { Text(why) }

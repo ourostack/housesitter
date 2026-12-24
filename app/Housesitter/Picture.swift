@@ -76,6 +76,7 @@ private final class Glass: UIView {
     private var renderer: AVSampleBufferVideoRenderer { (layer as! AVSampleBufferDisplayLayer).sampleBufferRenderer }
     /// Whether it has every frame since a key frame.
     private var following = false
+    private var began: Date?
 
     func start(with key: CMSampleBuffer) { renderer.enqueue(key) }
 
@@ -83,7 +84,9 @@ private final class Glass: UIView {
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding { renderer.flush(); following = false }
         if isKey { following = true }
         if following { renderer.enqueue(sample) }
-        return following
+        // A decoder that can't read the video may never say so. Then the glass stays black however much it is given.
+        began = began ?? .now
+        return following && ((layer as! AVSampleBufferDisplayLayer).isReadyForDisplay || began!.timeIntervalSinceNow > -3)
     }
 }
 

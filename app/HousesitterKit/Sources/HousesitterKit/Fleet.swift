@@ -16,6 +16,9 @@ import Observation
     /// Where the one Housesitter you talk to is: on the KVM you added first, if it has one, or else the first there is. It stays
     /// while its KVM doesn't answer, so its row doesn't come and go.
     public private(set) var sitter: Sitter?
+    /// What you started on each KVM, and when it said yes. A list asked for before then can't know of it.
+    private var started: [URL: (doing: String, at: Date)] = [:]
+    private var askedAt = Date.distantPast
     private let store: UserDefaults
     private var asking: Task<Void, Never>?
 
@@ -61,6 +64,7 @@ import Observation
     struct Answer: Decodable, Sendable { var macs: [Mac] }
 
     private func round() async {
+        askedAt = .now
         var asked: [KVM] = [], answers: [KVM: [Mac]] = [:]
         // What one KVM says may name another, so ask until there is none new.
         while true {
@@ -104,6 +108,12 @@ import Observation
             (mac.reached, mac.lost) = (mac.reached && !over, old[kvm] != nil)
             return mac
         }
+            .map { mac in
+                guard let kvm = mac.kvm, let mine = started[kvm], mine.at > askedAt else { return mac }
+                var mac = mac
+                mac.doing = mine.doing
+                return mac
+            }
         // Those that need a person come first; the rest keep their order.
         macs = list.filter(\.needsYou) + list.filter { !$0.needsYou }
         sitter = Self.sitter(added, list, was: sitter)
@@ -152,11 +162,19 @@ import Observation
     public func start(_ mac: Mac) async {
         guard let action = mac.action, let kvm = mac.address else { return }
         failed[mac.id] = nil
-        do { _ = try await kvm.ask("/api/do", ["op": action.op], as: Nothing.self) } catch {
+        do {
+            if let doing = try await kvm.ask("/api/do", ["op": action.op], as: Started.self).doing {
+                started[kvm.url] = (doing, .now)
+                for i in macs.indices where macs[i].kvm == kvm.url { macs[i].doing = doing }
+            }
+        } catch {
             failed[mac.id] = (error as? KVMError)?.said ?? "\(mac.name) didn't answer. Look again in a moment, before you try once more."
         }
+        await asking?.value
         await refresh()
     }
+
+    private struct Started: Decodable, Sendable { var doing: String? }
 
     /// One line on how they all are.
     public static func summary(_ macs: [Mac]) -> String {

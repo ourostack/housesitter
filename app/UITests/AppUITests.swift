@@ -66,7 +66,7 @@ import XCTest
         picture("looking")
         control.tap()
         let pad = see("Trackpad")
-        _ = see("The screen of Studio, live")
+        _ = see("The screen of Studio")
         sleep(3)
         picture("controlling")
         pad.tap()
@@ -86,6 +86,51 @@ import XCTest
         XCTAssertTrue(control.waitForExistence(timeout: 10))
     }
 
+    /// iOS 26 brings a closed keyboard's space back with the app, if you had turned the phone while it was up.
+    func testNothingStaysRaisedAfterTyping() {
+        launch()
+        see("Studio").tap()
+        let control = app.buttons["Control Studio"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        sleep(2)
+        let before = control.frame.maxY
+        control.tap()
+        _ = see("The screen of Studio")
+        app.buttons["Keyboard"].firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        XCUIDevice.shared.orientation = .portrait
+        sleep(3)
+        app.buttons["Stop controlling"].firstMatch.tap()
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        app.activate()
+        sleep(2)
+        picture("back after typing")
+        XCTAssertEqual(control.frame.maxY, before, accuracy: 2, "the bar is still at the bottom")
+    }
+
+    func testOffersToTellYouWhenAMacNeedsYou() {
+        launch()
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        see("Studio").tap()
+        XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(offer.waitForExistence(timeout: 20))
+        app.swipeUp()
+        picture("offer")
+        offer.tap()
+        // No, so a simulator never signs up for real notifications.
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        XCTAssertTrue(no.waitForExistence(timeout: 20), "iOS asks only once you want it")
+        no.tap()
+        XCTAssertTrue(app.buttons["Open Settings"].firstMatch.waitForExistence(timeout: 10), "a no can be changed in Settings")
+        XCTAssertFalse(offer.exists)
+        picture("said no")
+    }
+
     func testHousesitterAnswers() {
         launch()
         see("Ask Housesitter").tap()
@@ -95,10 +140,6 @@ import XCTest
         words.tap()
         words.typeText("How is Studio?")
         app.buttons["Send"].firstMatch.tap()
-        // No, so a simulator never signs up for real notifications.
-        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        XCTAssertTrue(no.waitForExistence(timeout: 20), "it asks whether it may tell you, once there is something to tell")
-        no.tap()
         _ = see("How is Studio?")
         picture("sent")
         _ = see("Studio froze at 9:16")

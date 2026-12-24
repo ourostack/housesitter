@@ -29,7 +29,7 @@ struct Housefront<Inside: View>: View {
             VStack(spacing: 16) {
                 ViewThatFits(in: .horizontal) { Text(words); if let short { Text(short) }; Text(words).minimumScaleFactor(0.5) }
                     .font(.title2.bold()).foregroundStyle(paint.ink).lineLimit(1)
-                    .contentTransition(.opacity).padding(.horizontal, 38).frame(height: 40)
+                    .contentTransition(.opacity).padding(.horizontal, 38).frame(height: 40).dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .accessibilityAddTraits(.isHeader)
                 inside
             }
