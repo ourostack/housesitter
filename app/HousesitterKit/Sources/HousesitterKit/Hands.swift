@@ -1,22 +1,43 @@
 import CoreGraphics
 import Foundation
+import Observation
 
 /// A Mac's mouse and keyboard. The pointer is a point on its screen, each way from 0 to 1.
-@MainActor public final class Hands {
+@MainActor @Observable public final class Hands {
     public enum Button: String, Sendable { case left, right }
+    /// Why taps and keys don't get there, for as long as they don't.
+    public private(set) var trouble: String?
     public private(set) var at = CGPoint(x: 0.5, y: 0.5)
-    private let send: (String, [String: Any]) -> Void
-    private let end: () -> Void
-    private var turn: Task<Void, Never>?
+    @ObservationIgnored private var send: (String, [String: Any]) -> Void
+    @ObservationIgnored private var end: () -> Void
+    @ObservationIgnored private var turn: Task<Void, Never>?
+    @ObservationIgnored private var slow: Task<Void, Never>?
 
     public convenience init(_ kvm: KVM) {
-        let line = Line(kvm, "/api/hands") { _ in }
-        self.init(send: line.send, end: line.close)
+        self.init { _, _ in }
+        // The KVM says how it is as soon as it takes us, so hearing nothing means it hasn't.
+        slow = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { self?.trouble = Self.away }
+        }
+        let line = Line(kvm, "/api/hands") { [weak self] in self?.hear($0) }
+        (send, end) = (line.send, line.close)
     }
 
     init(send: @escaping (String, [String: Any]) -> Void, end: @escaping () -> Void = {}) {
         self.send = send
         self.end = end
+    }
+
+    private static let away = "Your taps and keys aren’t reaching it. Trying again…"
+
+    func hear(_ heard: Line.Heard) {
+        slow?.cancel()
+        switch heard {
+        case .lost: trouble = Self.away
+        case .refused: trouble = "It takes control only from its owner’s phone, and doesn’t take this one for that."
+        case .opened, .text, .bytes: if trouble != nil { trouble = nil }
+        }
     }
 
     static func place(_ v: Double) -> Int { Int((min(1, max(0, v)) * 65534 - 32767).rounded()) }
@@ -69,5 +90,5 @@ import Foundation
     /// For a test: everything asked so far has been sent.
     func settled() async { await turn?.value }
 
-    public func close() { end() }
+    public func close() { slow?.cancel(); end() }
 }

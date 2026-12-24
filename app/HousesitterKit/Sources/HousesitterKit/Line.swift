@@ -2,7 +2,8 @@ import Foundation
 
 /// A WebSocket to a KVM that comes back until it is closed, and says something every few seconds so the KVM knows we're here.
 @MainActor final class Line {
-    enum Heard { case opened, text(Data), bytes(Data), lost }
+    /// Refused: it answered, and won't take this from us. Asking goes on, since the answer can change.
+    enum Heard { case opened, text(Data), bytes(Data), lost, refused }
     private let request: URLRequest
     private let heard: (Heard) -> Void
     private var task: URLSessionWebSocketTask?
@@ -42,7 +43,7 @@ import Foundation
                 @unknown default: break
                 }
             }
-        } catch { if !Task.isCancelled { heard(.lost) } }
+        } catch { if !Task.isCancelled { heard((task.response as? HTTPURLResponse)?.statusCode == 403 ? .refused : .lost) } }
     }
 
     func send(_ type: String, _ event: [String: Any]) {

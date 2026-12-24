@@ -64,26 +64,35 @@ public struct VideoFrame: Sendable {
 @MainActor @Observable public final class LiveScreen {
     public enum State: Sendable { case waiting, live, dark, lost }
     public private(set) var state = State.waiting
+    /// Why there is no picture, when it's known and isn't the Mac's doing. Shown in place of what ``state`` would say.
+    public private(set) var trouble: String?
     public private(set) var size = CGSize(width: 16, height: 9)
     /// Takes each frame, and says whether it could.
     @ObservationIgnored public var show: ((CMSampleBuffer) -> Bool)?
     @ObservationIgnored private var line: Line?
     @ObservationIgnored private var format: CMVideoFormatDescription?
+    /// How often a frame couldn't be shown, and how many were since.
+    @ObservationIgnored private var unshown = 0
+    @ObservationIgnored private var shown = 0
     @ObservationIgnored private var quiet: Task<Void, Never>?
 
     public init() {}
 
     public func open(_ kvm: KVM) {
         close()
-        state = .waiting
+        (state, trouble, unshown, shown) = (.waiting, nil, 0, 0)
         expect()
         line = Line(kvm, "/api/screen") { [weak self] in self?.hear($0) }
     }
 
-    private func hear(_ heard: Line.Heard) {
+    func hear(_ heard: Line.Heard) {
         switch heard {
-        case .opened: expect()
-        case .lost: quiet?.cancel(); format = nil; state = .lost
+        case .opened: trouble = nil; expect()
+        case .lost, .refused:
+            quiet?.cancel()
+            format = nil
+            state = .lost
+            if case .refused = heard { trouble = "It shows its screen only to its owner’s phone, and doesn’t take this one for that." } else { trouble = nil }
         case .text(let text):
             struct Event: Decodable { var event_type: String }
             if (try? JSONDecoder().decode(Event.self, from: text))?.event_type == "media" { line?.send("start", ["type": "video", "format": "h264"]) }
@@ -95,7 +104,17 @@ public struct VideoFrame: Sendable {
                 size = CGSize(width: Int(d.width), height: Int(d.height))
             }
             guard let format, let sample = frame.sample(format) else { return }
-            guard show?(sample) == true else { self.format = nil; return } // from the next key frame on, it's now again
+            guard show?(sample) == true else {
+                self.format = nil // from the next key frame on, it's now again
+                (unshown, shown) = (unshown + 1, 0)
+                // Frames keep coming and can't be shown. The Mac is fine.
+                if unshown > 3 { quiet?.cancel(); state = .dark; trouble = "Its picture arrives, but this phone can’t show it. Trying again…" }
+                return
+            }
+            // A frame taken is no proof: a decoder that fails says so a few frames later. A second of them is.
+            shown += 1
+            if shown == 30 { (unshown, trouble) = (0, nil) }
+            guard trouble == nil else { return }
             state = .live
             expect()
         }

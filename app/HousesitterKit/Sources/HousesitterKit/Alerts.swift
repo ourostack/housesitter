@@ -16,8 +16,12 @@ import UIKit
     @ObservationIgnored public var talking = false
     /// Nil until iOS has said whether it may tell you.
     public private(set) var allowed: Bool?
+    /// Why none would come though iOS allows them, once it has had a moment to set them up.
+    public private(set) var trouble: String?
     private var address: String?
     @ObservationIgnored private var told: Set<URL> = []
+    @ObservationIgnored private var took: Set<URL> = []
+    @ObservationIgnored private var since: Date?
     private let sender: URL
     private let store: UserDefaults
 
@@ -52,15 +56,30 @@ import UIKit
         struct Given: Decodable { var address: String }
         guard let (data, _) = try? await KVM.session.data(for: request), let given = try? JSONDecoder().decode(Given.self, from: data) else { return }
         store.set([hex, given.address], forKey: "push")
-        (address, told) = (given.address, [])
+        (address, told, took) = (given.address, [], [])
     }
 
     /// Offers the address once to each KVM since the app started, as they and it turn up.
     public func follow(_ fleet: Fleet) async {
+        since = nil
         while !Task.isCancelled {
             await tell(fleet.macs)
+            check(allowed: allowed, now: .now)
             try? await Task.sleep(for: .seconds(3))
         }
+    }
+
+    /// Set up means Apple knows this phone, the sender gave it an address, and a KVM has that.
+    func check(allowed: Bool?, now: Date) {
+        guard allowed == true, took.isEmpty else { (since, trouble) = (nil, nil); return }
+        since = since ?? now
+        guard now.timeIntervalSince(since!) >= Fleet.patience else { return }
+        trouble = address == nil ? "Notifications are on, but couldn’t be set up yet. Trying again…" : "Notifications are on, but no Mac’s Housesitter could take this phone’s address yet."
+        guard address == nil else { return }
+        since = now // and once more after as long again
+        #if canImport(UIKit)
+        UIApplication.shared.registerForRemoteNotifications()
+        #endif
     }
 
     func tell(_ macs: [Mac]) async {
@@ -69,6 +88,7 @@ import UIKit
             do {
                 _ = try await kvm.ask("/api/talk", ["phone": address], as: Nothing.self)
                 told.insert(kvm.url)
+                took.insert(kvm.url)
             } catch {
                 // One that won't take it from this device won't in three seconds either.
                 if (error as? KVMError)?.refused == true { told.insert(kvm.url) }
