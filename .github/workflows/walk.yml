@@ -1,0 +1,41 @@
+name: Walk
+# Someone here uses the app on a simulator over there: a line in on walk-in/<run>/<seat>, a picture back on walk-out/<run>/<seat>.
+on: { push: { branches: [probe/walk] } }
+permissions: { contents: write }
+jobs:
+  walk:
+    runs-on: macos-26
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { seat: phone, fleet: frozen, hour: "8.2", big: "0" }
+          - { seat: large, fleet: busy, hour: "21", big: "1" }
+          - { seat: doubter, fleet: busy, hour: "13", big: "0" }
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/i.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/i.sh" --prefix "$RUNNER_TEMP/xcodegen"
+      - working-directory: app
+        env:
+          SEAT: ${{ github.run_number }}/${{ matrix.seat }}
+          FLEET: ${{ matrix.fleet }}
+          TOKEN: ${{ github.token }}
+          HAND: /tmp/hand
+          TEST_RUNNER_HAND: /tmp/hand
+          TEST_RUNNER_PORT: "4190"
+          TEST_RUNNER_HOUR: ${{ matrix.hour }}
+          TEST_RUNNER_BIG: ${{ matrix.big }}
+        run: |
+          python3 ../scripts/fleet-look.py 4190 "$FLEET" & sleep 2
+          xcodegen -q
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("^iPhone 1[78] Pro$"))][0].udid')
+          xcodebuild build-for-testing -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -derivedDataPath dd | grep -E "error:|\*\* "; test "${PIPESTATUS[0]}" = 0
+          xcrun simctl boot "$phone" || true; xcrun simctl bootstatus "$phone"
+          mkdir -p "$HAND"
+          bash ../scripts/walk-post.sh &
+          xcodebuild test-without-building -only-testing:HousesitterUITests/Hand -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -derivedDataPath dd | grep -E "error:|Test Case|\*\* "
+          sleep 8
