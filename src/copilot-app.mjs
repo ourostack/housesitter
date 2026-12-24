@@ -12,8 +12,8 @@
 //   2. Quit: through the app's own Quit menu item with hackamore (which refuses while a person is using the Mac), or
 //      SIGTERM to the exact pid with --sigterm, or when hackamore sees no Quit menu item (the app's UI is frozen). Wait until every process of the app has exited.
 //   3. Relaunch: open -a, then wait until the app answers on its local socket.
-//   4. After: every session that was working, was interrupted by the quit, or was named with --also (and is not named with --skip) gets one resume
-//      message through the app's socket, unless something already continued it. Each one must then take a turn. Shepherd's resume() sends and checks them and keeps the record its six-hour health watch follows.
+//   4. After: Shepherd checks the candidates for finished turns, sends one resume message for unfinished work or an
+//      explicit request, and verifies each turn. It keeps the record its six-hour health watch follows.
 //
 // A session is left out when it is named with --skip or in ~/.config/housesitter/restart-copilot.json ({ "skip": ["<session id or its first 8+ characters>"] }),
 // which the planned restart and the crash resume share; and a session whose last turn was over 24 h before the stop is never resumed.
@@ -116,7 +116,7 @@ export function liveSessions(deps, sessions, startedAt) {
   return sessions.map((s) => (s.state === 'busy' && !s.running && !(startedAt && tookTurnSince(deps.history(s.id).lines, startedAt)) ? { ...s, state: 'idle', why: 'cut off before this app process started' } : s));
 }
 
-export const settleText = ({ by, stallSec, why, what = 'the GitHub Copilot app restarts', own = false }) => `Heads up: ${what}${why ? ` for ${why}` : ''}, as soon as every working session is ready and no later than about ${hhmm(by)}. Keep working normally; do not stop, drop background watches, or sit idle waiting for other sessions. Save a checkpoint soon (commit and push, or save to your task notes, anything not yet in git or your session), then put a line of its own that is exactly ${READY} in a message and keep going, committing and pushing incrementally until the restart happens. If stopping your background lanes (subagents, shell jobs) right now would lose work you cannot redo from pushed state, put instead a line of its own, ${DEFER}: <n> lanes running, about <m> min, and keep working; the restart waits for you and asks again when your estimate is up. A session that has not deferred and goes ${stallSec < 120 ? `${stallSec} seconds` : `${Math.round(stallSec / 60)} minutes`} without a step is not waited for. ${own ? 'The app reopens its own sessions afterwards, and no message to resume is sent.' : 'You will be sent a message to resume once the app is back.'}`;
+export const settleText = ({ by, stallSec, why, what = 'the GitHub Copilot app restarts', own = false }) => `Heads up: ${what}${why ? ` for ${why}` : ''}, as soon as every working session is ready and no later than about ${hhmm(by)}. Keep working normally; do not stop, drop background watches, or sit idle waiting for other sessions. Save a checkpoint soon (commit and push, or save to your task notes, anything not yet in git or your session), then put a line of its own that is exactly ${READY} in a message and keep going, committing and pushing incrementally until the restart happens. If stopping your background lanes (subagents, shell jobs) right now would lose work you cannot redo from pushed state, put instead a line of its own, ${DEFER}: <n> lanes running, about <m> min, and keep working; the restart waits for you and asks again when your estimate is up. A session that has not deferred and goes ${stallSec < 120 ? `${stallSec} seconds` : `${Math.round(stallSec / 60)} minutes`} without a step is not waited for. ${own ? 'The app reopens its own sessions afterwards, and no message to resume is sent.' : 'If work is still in flight, you will get a message to resume once the app is back.'}`;
 export const recheckText = ({ by, why }) => `Recheck for the restart${why ? ` for ${why}` : ''}: have you saved a checkpoint yet? Put a line of its own, ${READY} or ${DEFER}: <n> lanes running, about <m> min again, and keep working normally until the restart happens; do not sit idle waiting. The restart goes ahead at about ${hhmm(by)} whatever the answers.`;
 export const cancelText = ({ why }) => `The restart${why ? ` for ${why}` : ''} was called off: the app did not quit and is still running, so nothing was stopped. Carry on with what you were doing; there is nothing to resume.`;
 
@@ -242,6 +242,11 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
   const given = hackamore || process.env.HOUSESITTER_HACKAMORE || which('hackamore');
   const cmd = hackamoreArgv(given) || bundledHackamore();
   const app = shepherdDeps({ copilotHome });
+  const owedFile = path.join(state, 'owed-resume.json');
+  const pending = (key) => {
+    const record = readJson(owedFile);
+    return record && Date.now() - Date.parse(record.at) < 6 * 3600000 && Array.isArray(record[key]) ? record[key] : [];
+  };
   return {
     home: copilotHome,
     selfPid: process.pid,
@@ -297,11 +302,14 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
       try { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(f, new Date().toISOString()); for (const old of fs.readdirSync(state)) if (/^login-\d+$/.test(old) && old !== `login-${id}`) fs.rmSync(path.join(state, old), { force: true }); } catch { return false; }
       return true;
     },
-    // Sessions owed a resume that a job could not finish (it died, the Mac restarted): the resume watcher sends them.
+    // Only ids are owed a message. A crash snapshot's candidates still need Shepherd's finished-turn check.
     owed: {
-      get: () => { try { const o = JSON.parse(fs.readFileSync(path.join(state, 'owed-resume.json'), 'utf8')); return Date.now() - Date.parse(o.at) < 6 * 3600000 ? o.ids || [] : []; } catch { return []; } },
-      set: (ids, why) => { fs.mkdirSync(state, { recursive: true }); if (ids.length) fs.writeFileSync(path.join(state, 'owed-resume.json'), JSON.stringify({ ids, why, at: new Date().toISOString() })); },
-      clear: () => { try { fs.rmSync(path.join(state, 'owed-resume.json'), { force: true }); } catch { /* none */ } },
+      get: () => pending('ids'),
+      candidates: () => pending('candidates'),
+      set: (ids, why, candidates = []) => {
+        if (ids.length || candidates.length) writeJson(owedFile, { ids, candidates, why, at: new Date().toISOString() });
+      },
+      clear: () => fs.rmSync(owedFile, { force: true }),
     },
     restartState: () => readJson(path.join(state, 'status.json')),
     // Every pass is recorded. Shepherd keeps the resume record (resume-last.json) when a resume sent anything, so a later "already resumed" pass never replaces it.
@@ -374,6 +382,25 @@ export function clearDeadScratch(deps) {
   return { removed, kept };
 }
 
+const previewTarget = ({ id, title, why, checkFinished }) => ({ id, title, why, check_finished: Boolean(checkFinished) });
+
+function resumeTargets({ before, after, opts, skip, startedAt }, deps) {
+  const own = appRestores(deps);
+  const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => after.find((s) => s.id.startsWith(id))?.id || id);
+  const prior = new Map(before.map((s) => [s.id, s]));
+  if (!own) {
+    const owed = new Set(deps.owed?.get?.());
+    const candidates = new Set(deps.owed?.candidates?.());
+    for (const s of after) {
+      if (s.stale || (!owed.has(s.id) && !candidates.has(s.id))) continue;
+      if (startedAt && !s.oversize && tookTurnSince(deps.history(s.id).lines, startedAt)) continue;
+      if (owed.has(s.id)) also.push(s.id);
+      else if (prior.get(s.id)?.state !== 'busy') prior.set(s.id, { ...s, state: 'busy', why: 'appeared busy before recovery' });
+    }
+  }
+  return pickTargets({ before: [...prior.values()], after, also }).filter((x) => !own || also.includes(x.id));
+}
+
 export async function plan(opts, deps) {
   const app = opts.app || DEFAULT_APP;
   const dir = deps.appDir(app);
@@ -383,8 +410,7 @@ export async function plan(opts, deps) {
   const skip = skipOf(opts, deps);
   const sessions = opts.stand_in ? [] : liveSessions(deps, await snapshot(deps, undefined, skip), main && await deps.startedAt(main.pid));
   const busy = sessions.filter((s) => s.state === 'busy');
-  const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => sessions.find((s) => s.id.startsWith(id))?.id || id);
-  const targets = pickTargets({ before: sessions, after: [], also }).filter((x) => !appRestores(deps) || also.includes(x.id));
+  const targets = resumeTargets({ before: sessions, after: sessions, opts, skip }, deps);
   let quit;
   if (opts.sigterm) quit = { method: 'sigterm', pid: main?.pid || null };
   else if (!deps.hackamore) quit = { method: 'unavailable', why: 'hackamore is not on PATH: install it, pass --hackamore "<command>", or pass --sigterm' };
@@ -401,7 +427,7 @@ export async function plan(opts, deps) {
     app, bundle: dir, pid: main?.pid || null, running: Boolean(main), family: main ? family(procs, main.pid, dir).length : 0,
     sessions: { total: sessions.length, busy: busy.length, idle: sessions.length - busy.length, by_mode: sessions.reduce((m, s) => { m[s.mode || 'default'] = (m[s.mode || 'default'] || 0) + 1; return m; }, {}) },
     ask_to_settle: busy.map((s) => ({ id: s.id, title: s.title, mode: s.mode, why: s.why })),
-    resume: targets.map(({ id, title, why }) => ({ id, title, why })),
+    resume: targets.map(previewTarget),
     quit,
     relaunch: `open -a "${app}"`,
     resume_enabled: Boolean(opts.resume),
@@ -410,7 +436,7 @@ export async function plan(opts, deps) {
       quit.method === 'menu' ? `quit with hackamore: do menu "${quit.item}"` : quit.method === 'sigterm' ? `quit with SIGTERM to pid ${quit.pid}${quit.fallback ? ` (${quit.fallback})` : ''}` : `cannot quit: ${quit.why}`,
       `wait until all ${main ? family(procs, main.pid, dir).length : 0} process(es) of ${app} have exited`,
       `relaunch: open -a "${app}", wait for its socket`,
-      opts.resume && appRestores(deps) ? `the app reopens its own sessions (keep_app_open); resume only the ${also.length} named with --also` : opts.resume ? `resume ${targets.length} session(s) (more if the restart interrupts others), then verify each took a turn` : 'no resume (add --resume)',
+      opts.resume && appRestores(deps) ? `the app reopens its own sessions (keep_app_open); resume only the ${targets.length} named with --also` : opts.resume ? 'check for finished turns after relaunch, resume unfinished work and sessions owed a message or named with --also, then verify each took a turn' : 'no resume (add --resume)',
     ],
   };
 }
@@ -469,7 +495,7 @@ async function runRestart(opts, deps, log, run) {
   if (opts.takeover) {
     deps.lastWrite?.(r);
     recordIncident(deps.restartDir, { kind: r.kind, at: new Date(deps.now()).toISOString(), restarted_at: r.restarted_at, ok: r.ok, failed: r.failed,
-      resumed: (r.resume || []).filter((s) => isDone(s.outcome) && !isGone(s.outcome)).length, not_resumed: not });
+      resumed: r.resume_summary?.resumed ?? 0, already_continued: r.resume_summary?.already_continued ?? 0, not_resumed: not });
   }
   return r;
 }
@@ -725,15 +751,49 @@ async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, main
   return finishResumes({ opts, deps, log, report, step, t, before, lanes, startedAt });
 }
 
-async function finishResumes({ opts, deps, log, report, step, t, before, lanes, startedAt }) {
+export async function finishResumes({ opts, deps, log, report, step, t, before, lanes, startedAt }) {
   if (!opts.resume) { report.ok = true; return report; }
   // 4. Resume and verify.
-  const res = await resumeAfter({ before, opts, startedAt, restartedAt: deps.now(), t, lanes, includeHeld: true }, deps, log);
+  const leftAlone = [], held = [];
+  const res = await resumeAfter({ before, opts, startedAt, restartedAt: deps.now(), t, lanes, includeHeld: true, leftAlone, held }, deps, log);
   report.resume = res;
-  report.ok = res.every((r) => isDone(r.outcome));
-  if (report.ok) deps.owed?.clear?.();
-  step(!res.length && appRestores(deps) ? 'the app reopens its own sessions' : report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
+  report.left_alone = leftAlone;
+  report.held = held;
+  report.resume_summary = resumeSummary(res, leftAlone, held);
+  report.ok = !report.resume_summary.not_resumed && !report.resume_summary.held;
+  const not = unheldResults(res, held).filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`);
+  step(!res.length && !leftAlone.length && appRestores(deps) ? 'the app reopens its own sessions' : renderSummary(report.resume_summary), { not });
   return report;
+}
+
+// Restart keeps a NOT RESUMED row for older callers. Count and display that history only as held.
+export function unheldResults(results, held = []) {
+  if (!held.length) return results;
+  const ids = new Set(held.map((s) => s.id));
+  return results.filter((r) => !ids.has(r.id));
+}
+
+export function resumeSummary(results, leftAlone = [], held = []) {
+  return {
+    resumed: results.filter((r) => r.outcome === 'resumed').length,
+    already_continued: results.filter((r) => r.outcome === 'already continued').length,
+    handed_off: results.filter((r) => r.outcome === 'handed off').length,
+    gone: results.filter((r) => isGone(r.outcome)).length,
+    left_alone: leftAlone.length,
+    held: held.length,
+    not_resumed: unheldResults(results, held).filter((r) => !isDone(r.outcome)).length,
+  };
+}
+
+function renderSummary(s) {
+  const counts = [`resumed ${s.resumed}`];
+  if (s.already_continued) counts.push(`already continued: ${s.already_continued}`);
+  if (s.handed_off) counts.push(`handed off: ${s.handed_off}`);
+  if (s.gone) counts.push(`archived or deleted: ${s.gone}`);
+  if (s.left_alone) counts.push(`left alone: ${s.left_alone}`);
+  if (s.held) counts.push(`held: ${s.held}`);
+  if (s.not_resumed) counts.push(`not resumed: ${s.not_resumed}`);
+  return counts.join('; ');
 }
 
 // Whether the app has a window, from `hackamore ls <app>` (which holds the Accessibility grant): true or false, or null when
@@ -748,20 +808,34 @@ export function windowFromLs(r, pid) {
 // One message to the agent when a restart cannot finish on its own; best effort.
 async function told(deps, text) { try { await deps.tell?.(text); } catch { /* the failure is in the run log too */ } }
 
-export async function resumeAfter({ before, opts, startedAt, restartedAt, t, lanes = new Map(), includeHeld = false }, deps, log = () => {}) {
+export async function resumeAfter({ before, opts, startedAt, restartedAt, t, lanes = new Map(), includeHeld = false, leftAlone = [], held = [] }, deps, log = () => {}) {
   await deps.sleep(t.grace);
   const skip = skipOf(opts, deps);
   const after = await snapshot(deps, undefined, skip);
-  const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => after.find((s) => s.id.startsWith(id))?.id || id);
-  const targets = pickTargets({ before, after, also }).filter((x) => !appRestores(deps) || also.includes(x.id));
+  const targets = resumeTargets({ before, after, opts, skip, startedAt }, deps);
   // Shepherd sends each resume, checks each turn and writes the record its health watch follows. An over-cap history is
   // held, never resumed: Shepherd's size watch asks its coordinator for a hand-off, or hands off a giant nobody can ask.
   // A caller may still pass deps.handoff to hand it off here.
   const handoff = deps.handoff ? (tg) => deps.handoff(tg, opts.why) : null;
   const results = await resume({ ...deps, handoff, state: deps.shepherdState }, { targets, startedAt, restartedAt, why: opts.why, lanes, t, log, handoff });
-  // Without auto-handoff Shepherd logs held histories but omits them from its results.
-  if (includeHeld && !handoff) for (const { id, title, why, oversize } of targets) {
-    if (oversize && !results.some((x) => x.id === id)) results.push({ id, title, why, outcome: 'NOT RESUMED (history over the cap; needs a hand-off)' });
+  // Shepherd omits two kinds of targets: held histories without a hand-off, and turns it confirmed finished.
+  const returned = new Set(results.map((r) => r.id));
+  for (const { id, title, why, oversize, sizeWhy, known, checkFinished } of targets) {
+    if (returned.has(id)) continue;
+    if (oversize) {
+      held.push({ id, title, bytes: oversize, why: sizeWhy });
+      if (includeHeld && !handoff) results.push({ id, title, why, outcome: 'NOT RESUMED (history over the cap; needs a hand-off)' });
+    } else if (known && checkFinished && !lanes.has(id)) {
+      leftAlone.push({ id, title, why: 'its last turn finished and no new work followed' });
+    }
+  }
+  if (deps.owed && !appRestores(deps)) {
+    const skipped = (id) => skip.some((p) => id.startsWith(p));
+    const unresolved = results.filter((r) => !isDone(r.outcome)).map((r) => r.id);
+    const ids = [...(deps.owed.get?.() || []).filter(skipped), ...unresolved, ...held.map((s) => s.id)];
+    const candidates = (deps.owed.candidates?.() || []).filter(skipped);
+    if (ids.length || candidates.length) deps.owed.set([...new Set(ids)], 'unfinished recovery', candidates);
+    else deps.owed.clear?.();
   }
   return results;
 }
@@ -786,13 +860,17 @@ export async function appLiveness(deps, app = DEFAULT_APP) {
 
 export const renderLive = (v) => `app: ${v.pid ? `running (pid ${v.pid}, ${v.footprint_mb == null ? 'its memory could not be read' : `${v.footprint_mb} MB of memory`})` : 'NOT RUNNING'}; ${v.keep_open ? 'the heartbeat opens it whenever it is down' : 'not kept open (config keep_app_open)'}`;
 
+export function renderCandidates(targets) {
+  return `resume candidates (${targets.length}): ${targets.map((s) => `${short(s.id)}${s.title ? ` ${s.title}` : ''}${s.check_finished ? ' (only if unfinished)' : ''}`).join('; ') || 'none'}`;
+}
+
 export function render(r) {
   const L = [];
   L.push(`${r.dry_run ? 'DRY RUN: nothing is changed. ' : ''}${r.app}${r.running ? ` is running (pid ${r.pid}, ${r.family} process(es))` : ' is not running'}`);
   L.push(`sessions: ${r.sessions.total} local, ${r.sessions.busy} working, ${r.sessions.idle} idle; modes ${Object.entries(r.sessions.by_mode).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`);
   r.steps.forEach((s, i) => L.push(`  ${i + 1}. ${s}`));
   L.push(`would ask to settle (${r.ask_to_settle.length}): ${r.ask_to_settle.map((s) => `${short(s.id)} ${s.title || ''}`.trim()).join('; ') || 'none'}`);
-  L.push(`would resume (${r.resume.length}): ${r.resume.map((s) => `${short(s.id)} ${s.title || ''}`.trim()).join('; ') || 'none'}`);
+  if (r.resume_enabled) L.push(renderCandidates(r.resume));
   return L.join('\n');
 }
 
@@ -856,26 +934,22 @@ export async function resumeOnly(opts, deps, log = () => {}) {
   const startedAt = g.startedAt || deps.now();
   const skip = skipOf(opts, deps);
   const sessions = await snapshot(deps, undefined, skip);
-  // An owed session that is gone (archived) or has taken a turn since this app process started is not owed anything.
-  const owed = (appRestores(deps) ? [] : deps.owed?.get?.() || []).filter((id) => !skip.some((p) => id.startsWith(p)) && sessions.some((s) => s.id === id) && !tookTurnSince(deps.history(id).lines, startedAt));
-  opts = { ...opts, also: [...new Set([...(opts.also || []), ...owed])] };
   // Working now because something started a turn after the app came up: not left over from the stop.
   const before = sessions.map((s) => (s.state === 'busy' && tookTurnSince(deps.history(s.id).lines, startedAt) ? { ...s, state: 'idle', why: 'took a turn since the app started' } : s));
-  log(`app process ${g.key}: ${before.filter((s) => s.state === 'busy').length} of ${sessions.length} session(s) were working when the app stopped`);
+  log(`app process ${g.key}: ${before.filter((s) => s.state === 'busy').length} of ${sessions.length} session(s) appeared busy when the app stopped`);
   if (opts.dry_run) {
-    const also = (opts.also || []).filter((id) => !skip.some((p) => id.startsWith(p))).map((id) => sessions.find((s) => s.id.startsWith(id))?.id || id);
-    const picked = pickTargets({ before, after: sessions, also }).filter((x) => !appRestores(deps) || also.includes(x.id));
+    const picked = resumeTargets({ before, after: sessions, opts, skip, startedAt }, deps);
     const heldOf = (tg) => sessions.find((s) => s.id === tg.id)?.oversize;
     const held = picked.filter((tg) => tg.known && heldOf(tg));
     for (const tg of held) log(`${short(tg.id)}${tg.title ? ` "${tg.title}"` : ''}: would NOT resume: history over the cap`);
-    return { ok: true, dry_run: true, key: g.key, resume: picked.filter((tg) => tg.known && !heldOf(tg)).map(({ id, title, why }) => ({ id, title, why })), held: held.map(({ id, title }) => ({ id, title, bytes: heldOf({ id }) })), gone: picked.filter((tg) => !tg.known).map(({ id }) => id) };
+    return { ok: true, dry_run: true, key: g.key, resume: picked.filter((tg) => tg.known && !heldOf(tg)).map(previewTarget), held: held.map(({ id, title }) => ({ id, title, bytes: heldOf({ id }) })), gone: picked.filter((tg) => !tg.known).map(({ id }) => id) };
   }
   deps.generation?.set(g.key, 'resume-only');
-  const res = await resumeAfter({ before, opts: { ...opts, also: opts.also || [] }, startedAt, restartedAt: startedAt, t }, deps, log);
-  const not = res.filter((r) => !isDone(r.outcome));
-  if (!not.length) deps.owed?.clear?.();
-  log(not.length ? `some sessions did not resume ${JSON.stringify(not.map((r) => `${short(r.id)}: ${r.outcome}`))}` : `resumed ${res.length} session(s)`);
-  return { ok: not.length === 0, key: g.key, resume: res };
+  const leftAlone = [], held = [];
+  const res = await resumeAfter({ before, opts, startedAt, restartedAt: startedAt, t, leftAlone, held }, deps, log);
+  const summary = resumeSummary(res, leftAlone, held);
+  log(renderSummary(summary));
+  return { ok: !summary.not_resumed && !summary.held, key: g.key, resume: res, left_alone: leftAlone, held, resume_summary: summary };
 }
 
 // Resume-only for every new app process, for as long as this runs (launchd keeps it up; see installKeeper).
@@ -894,7 +968,7 @@ export async function watch(opts, deps, log = () => {}, { every = 5000, stop = (
       if (key && key !== last) {
         const r = await resumeOnly(opts, deps, log);
         if (!r.retry) last = key;
-        deps.recorded?.({ at: new Date(deps.now()).toISOString(), key, ok: r.ok, skipped: r.skipped || null, resumed: (r.resume || []).map((x) => ({ id: x.id, title: x.title, outcome: x.outcome })), failed: r.failed || null });
+        deps.recorded?.({ at: new Date(deps.now()).toISOString(), key, ok: r.ok, skipped: r.skipped || null, resumed: (r.resume || []).map((x) => ({ id: x.id, title: x.title, outcome: x.outcome })), left_alone: r.left_alone, held: r.held, resume_summary: r.resume_summary, failed: r.failed || null });
       }
       if (!key) last = null;
     } catch (e) { log(`watch: ${e.message || e}`); }
@@ -943,12 +1017,15 @@ export function renderState(s) {
   L.push(`  started ${s.started}${s.updated ? `, last step ${s.age_s} s ago (${s.updated})` : ''}`);
   if (s.stale) L.push(`  no step for ${Math.round(s.age_s / 60)} min: the job may have died${s.log ? '; read the log below' : ''}`);
   if (s.failed) L.push(`  failed at ${s.failed.stage}: ${s.failed.why}`);
-  if (s.not_resumed?.length) L.push(`  not resumed: ${s.not_resumed.map((id) => id.slice(0, 8)).join(', ')}`);
+  const not = s.not_resumed?.filter((id) => !s.result?.held?.some((h) => h.id === id));
+  if (not?.length) L.push(`  not resumed: ${not.map(short).join(', ')}`);
   if (s.archived?.length) L.push(`  archived, not resumed: ${s.archived.map((id) => id.slice(0, 8)).join(', ')}`);
   const r = s.result;
   if (r) {
     L.push(`  steps: ${r.steps.map((x) => x.step.split(' {')[0]).join(' → ')}`);
-    for (const x of r.resume || []) L.push(`  ${x.id.slice(0, 8)} ${x.title || ''}: ${x.outcome}`);
+    for (const x of unheldResults(r.resume || [], r.held)) L.push(`  ${x.id.slice(0, 8)} ${x.title || ''}: ${x.outcome}`);
+    for (const x of r.held || []) L.push(`  ${short(x.id)}: held: ${x.why}`);
+    for (const x of r.left_alone || []) L.push(`  ${leftAloneText(x)}`);
   }
   if (s.log) L.push(`  log: ${s.log}`);
   if (s.state === 'running') for (const l of s.tail) L.push(`    ${l}`);
@@ -956,7 +1033,16 @@ export function renderState(s) {
   return L.join('\n');
 }
 
-const renderResumer = (r) => `resume watcher: its last look, at ${r.at}, was at app process ${r.key}: ${r.skipped ? r.skipped : r.ok ? `resumed ${r.resumed.length}` : `NOT everything resumed (${(r.resumed || []).filter((x) => !/^(resumed|already continued|gone)/.test(x.outcome)).map((x) => `${short(x.id)}: ${x.outcome}`).join('; ') || r.failed?.why})`}`;
+const leftAloneText = (s) => `${short(s.id)}${s.title ? ` ${s.title}` : ''}: left alone: ${s.why}`;
+
+function renderResumer(r) {
+  const summary = r.skipped || r.failed?.why || renderSummary(r.resume_summary || resumeSummary(r.resumed || [], r.left_alone, r.held));
+  const lines = [`resume watcher: its last look, at ${r.at}, was at app process ${r.key}: ${summary}`];
+  for (const s of unheldResults(r.resumed || [], r.held)) if (!isDone(s.outcome)) lines.push(`  ${short(s.id)}: ${s.outcome}`);
+  for (const s of r.left_alone || []) lines.push(`  ${leftAloneText(s)}`);
+  for (const s of r.held || []) lines.push(`  ${short(s.id)}: held: ${s.why}`);
+  return lines.join('\n');
+}
 
 // ---------- the launchd agent for the resume watcher ----------
 

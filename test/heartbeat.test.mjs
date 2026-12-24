@@ -6,11 +6,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { classifyGap, jobErrors, crashSummary, heaviestPath, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
+import { classifyGap, jobErrors, crashSummary, heaviestPath, jsonPass, judge, parseHistory, pass, recoveryMessage, settleStall } from '../src/heartbeat.mjs';
 import { realHeartbeatDeps } from '../src/heartbeat.mjs';
 import { readIncidents, readRecovery, renderRecovery } from '../src/recovery.mjs';
 import { findMain, readState, renderState, restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
-import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
+import { DONE, FINISHED, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
 const BUNDLE = '/Applications/Fake Copilot.app';
@@ -457,8 +457,74 @@ test('drill: on a Mac that keeps the app open, a crash or a reboot brings the ap
   }
 });
 
+test('crash recovery: a frozen running flag is not an explicit resume request, but earlier debt still counts', { skip }, async (t) => {
+  const w = await world({ sessions: [
+    { id: A, running: true, events: FINISHED },
+    { id: B, running: true, events: FINISHED },
+    { id: C, running: true, events: MID_TURN },
+  ] });
+  t.after(w.done);
+  w.deps.owed.set([B], 'an earlier recovery');
+  await w.beat();
+  w.procs = [];
+  const r = await w.beat(310000);
+  assert.deepEqual(w.app.received.map((m) => m.id).sort(), [B, C]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.left_alone.map((s) => s.id), [A]);
+  assert.match(r.lines.at(-1), /resumed 2.*left alone: 1/);
+  assert.match(w.told[0], /aaaaaaaa.*last turn finished/);
+  assert.deepEqual(w.deps.owed.get(), []);
+});
+
+test('failed relaunch: the keeper rechecks provisional work and honors only genuine earlier debt', { skip }, async (t) => {
+  const w = await world({ sessions: [
+    { id: A, running: true, events: FINISHED },
+    { id: B, events: FINISHED },
+    { id: C, running: true, events: MID_TURN },
+  ] });
+  t.after(w.done);
+  w.deps.owed.set([B], 'an earlier recovery');
+  await w.beat();
+  w.procs = [];
+  const open = w.deps.open;
+  w.deps.open = async () => ({ code: 1, stderr: 'relaunch failed' });
+  assert.equal((await w.beat(310000)).failed.stage, 'relaunch');
+  // The new process cleared the flags. C's history no longer proves what happened.
+  makeHome(w.home, [{ id: A, events: FINISHED }, { id: B, events: FINISHED }, { id: C, events: [] }]);
+  await open();
+  const keeper = await resumeOnly(w.opts, w.deps);
+  assert.deepEqual(w.app.received.map((m) => m.id).sort(), [B, C]);
+  assert.deepEqual(keeper.left_alone.map((s) => s.id), [A]);
+  assert.deepEqual(w.deps.owed.get(), []);
+});
+
+test('heartbeat report: a turn already continued is not a resume, and JSON includes the reason for leaving a turn alone', { skip }, async (t) => {
+  const w = await world({ sessions: [{ id: A, running: true, events: FINISHED }, { id: B, events: MID_TURN }, { id: C, events: MID_TURN }] });
+  t.after(w.done);
+  await w.beat();
+  w.procs = [];
+  const open = w.deps.open;
+  w.deps.open = async () => {
+    const result = await open();
+    const turn = ['user.message', 'assistant.turn_start'].map((type) => JSON.stringify({ type, data: {}, timestamp: new Date(w.startedAt + 10).toISOString() }));
+    fs.appendFileSync(w.deps.historyPath(C), `${turn.join('\n')}\n`);
+    return result;
+  };
+  const r = await w.beat(310000);
+  assert.deepEqual(w.app.received.map((m) => m.id), [B]);
+  assert.match(w.told[0], /1 of 2 sessions resumed.*already continued: 1.*aaaaaaaa.*last turn finished/);
+  const incident = readIncidents(w.deps.state).find((i) => i.kind === 'crash');
+  assert.deepEqual([incident.resumed, incident.already_continued], [1, 1]);
+  const json = JSON.parse(JSON.stringify(jsonPass(r)));
+  assert.deepEqual([json.ok, json.resume_summary.resumed, json.resume_summary.already_continued, json.resume_summary.left_alone], [true, 1, 1, 1]);
+  assert.deepEqual(json.resume.map((s) => [s.id, s.outcome]), [[B, 'resumed'], [C, 'already continued']]);
+  assert.equal(json.left_alone[0].id, A);
+  assert.match(json.left_alone[0].why, /last turn finished.*no new work/);
+});
+
 test('partial crash recovery leaves only failed and held turns owed', { skip }, async (t) => {
-  const w = await world({ sessions: sessions(), drop: [A] });
+  const D = 'dddddddd-0000-4000-8000-000000000004';
+  const w = await world({ sessions: [...sessions(), { id: D, running: true, events: FINISHED }], drop: [A] });
   t.after(w.done);
   await w.beat();
   w.procs = [];
@@ -470,7 +536,13 @@ test('partial crash recovery leaves only failed and held turns owed', { skip }, 
   w.opts.also = [B];
   const r = await w.beat(310000);
   assert.equal(r.ok, false);
+  assert.deepEqual(r.left_alone.map((s) => s.id), [D]);
   assert.deepEqual(w.deps.owed.get().sort(), [A, C]);
+  const json = jsonPass(r);
+  assert.deepEqual([json.resume_summary.held, json.resume_summary.not_resumed], [1, 1]);
+  assert.deepEqual(json.held.map((s) => s.id), [C]);
+  assert.match(w.told[0], /not: aaaaaaaa.*held: 1 \(cccccccc/);
+  assert.equal(w.told[0].match(/cccccccc/g).length, 1);
 });
 
 test('a takeover that cannot open the app does not claim a generation or replace earlier verification', { skip }, async (t) => {

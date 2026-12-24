@@ -17,9 +17,9 @@ export function makeHome(home, sessions) {
   fs.mkdirSync(path.join(home, 'run'), { recursive: true });
   const db = path.join(home, 'data.db');
   const q = [
-    'CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, mode TEXT, is_running INTEGER, was_interrupted INTEGER, execution_location TEXT, archived_at TEXT);',
+    'CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, mode TEXT, is_running INTEGER, was_interrupted INTEGER, execution_location TEXT, archived_at TEXT, model TEXT, reasoning_effort TEXT, context_tier TEXT);',
     'CREATE TABLE workspaces (id TEXT, session_id TEXT, archived_at TEXT);',
-    ...sessions.map((s) => `INSERT INTO sessions VALUES ('${s.id}', '${s.title || s.id}', ${s.mode ? `'${s.mode}'` : 'NULL'}, ${s.running ? 1 : 0}, ${s.interrupted ? 1 : 0}, '${s.loc || 'local'}', ${s.archived ? "'2026-11-01'" : 'NULL'});`),
+    ...sessions.map((s) => `INSERT INTO sessions (id, title, mode, is_running, was_interrupted, execution_location, archived_at) VALUES ('${s.id}', '${s.title || s.id}', ${s.mode ? `'${s.mode}'` : 'NULL'}, ${s.running ? 1 : 0}, ${s.interrupted ? 1 : 0}, '${s.loc || 'local'}', ${s.archived ? "'2026-11-01'" : 'NULL'});`),
   ].join('\n');
   fs.rmSync(db, { force: true });
   const r = spawnSync('/usr/bin/sqlite3', [db], { input: q, encoding: 'utf8' });
@@ -33,6 +33,7 @@ export function makeHome(home, sessions) {
 }
 
 export const MID_TURN = [['user.message'], ['assistant.turn_start']];
+export const FINISHED = [...MID_TURN, ['session.task_complete'], ['assistant.turn_end']];
 export const DONE = [['user.message'], ['assistant.turn_start'], ['assistant.message', { toolRequests: [] }], ['assistant.turn_end']];
 
 function frame(text) {

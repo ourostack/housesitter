@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appRestores, liveSessions, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
-import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
+import { appRestores, liveSessions, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, render, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
+import { DONE, FINISHED, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 // The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
@@ -121,6 +121,81 @@ const sessions = () => [
   { id: C, title: 'busy c', mode: 'interactive', events: MID_TURN },
   { id: D, title: 'old crash', interrupted: true, events: DONE },
 ];
+
+test('restart: a frozen running flag still earns a checkpoint request, but a finished turn gets no resume prompt', { skip }, async (t) => {
+  const refuse = [A, B, C];
+  const w = await world({ noQuitItem: true, appOpts: { refuse }, sessions: [
+    { id: A, title: 'Finished', running: true, events: FINISHED },
+    { id: B, title: 'Interrupted', running: true, events: MID_TURN },
+    { id: C, title: 'New prompt', running: true, events: [...FINISHED, ['user.message']] },
+  ] });
+  t.after(w.done);
+  const preview = await plan(w.opts, w.deps);
+  assert.deepEqual(preview.ask_to_settle.map((s) => s.id), [A, B, C]);
+  assert.deepEqual(w.app.received, []);
+  const open = w.deps.open;
+  let atRelaunch;
+  w.deps.open = () => { atRelaunch = w.app.received.length; refuse.length = 0; return open(); };
+  w.deps.restartSnapshot = async () => ({ sessions: [{ id: A }, { id: B }, { id: C }] });
+  const lines = [];
+  const r = await restart(w.opts, w.deps, (line) => lines.push(line));
+  assert.deepEqual(w.app.received.filter((m) => /Heads up/.test(m.prompt)).map((m) => m.id).sort(), [A, B, C]);
+  assert.deepEqual(w.app.received.slice(atRelaunch).map((m) => m.id).sort(), [B, C]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.resume.map((s) => [s.id, s.outcome]), [[B, 'resumed'], [C, 'resumed']]);
+  assert.deepEqual(r.left_alone.map((s) => s.id), [A]);
+  assert.match(r.left_alone[0].why, /last turn finished.*no new work/);
+  assert.match(lines.join('\n'), /aaaaaaaa.*Finished.*left alone.*last turn finished/);
+  assert.match(lines.at(-1), /resumed 2.*left alone: 1/);
+  assert.doesNotMatch(lines.join('\n'), /every session resumed|NOT RESUMED/);
+  w.deps.lastWrite(r);
+  const status = readState(w.state);
+  assert.equal(status.not_resumed, undefined);
+  assert.deepEqual(status.result.left_alone, r.left_alone);
+  assert.match(renderState(status), /aaaaaaaa.*Finished.*left alone.*last turn finished/);
+  const { verified } = JSON.parse(fs.readFileSync(path.join(w.state, 'restart-verified.json')));
+  assert.deepEqual([verified.resumed, verified.not_resumed], [2, []]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(w.deps.shepherdState, 'resume-last.json'))).resumed, [B, C]);
+  assert.equal(preview.resume.find((s) => s.id === A).check_finished, true);
+  assert.match(render(preview), /resume candidates.*aaaaaaaa/);
+  assert.doesNotMatch(render(preview), /would resume|resume 3 session/);
+});
+
+test('restart: an ended turn still waits on the running flag, and a deferral still earns a resume', { skip }, async (t) => {
+  const drop = [A, B];
+  const w = await world({ sessions: [A, B].map((id) => ({ id, running: true, events: FINISHED })), appOpts: {
+    drop, react: (id, prompt, append) => {
+      if (!/Heads up/.test(prompt)) return;
+      append('assistant.turn_start');
+      if (id === B) append('assistant.message', { content: 'DEFER: 2 lanes running, about 1 min' });
+      append('session.task_complete');
+      append('assistant.turn_end');
+    },
+  } });
+  t.after(w.done);
+  const open = w.deps.open;
+  w.deps.open = () => { drop.length = 0; return open(); };
+  w.opts.t.settleMax = 500;
+  const r = await restart(w.opts, w.deps);
+  assert.deepEqual(r.interrupted_at_quit, [A, B]);
+  assert.deepEqual(r.deferred_at_quit, [{ id: B, lanes: 2, minutes: 1 }]);
+  assert.deepEqual(r.left_alone.map((s) => s.id), [A]);
+  assert.deepEqual(w.app.received.filter((m) => /restarted at/.test(m.prompt)).map((m) => m.id), [B]);
+});
+
+test('restart: a planned success honors earlier debt and leaves skipped debt intact', { skip }, async (t) => {
+  const w = await world({ sessions: [A, B].map((id) => ({ id, events: FINISHED })) });
+  t.after(w.done);
+  w.deps.owed.set([A, B], 'an earlier recovery');
+  const opts = { ...w.opts, skip: [B.slice(0, 8)] };
+  const preview = await plan(opts, w.deps);
+  const r = await restart(opts, w.deps);
+  assert.deepEqual(w.app.received.map((m) => m.id), [A]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(preview.ask_to_settle, []);
+  assert.deepEqual(preview.resume.map((s) => [s.id, s.check_finished]), [[A, false]]);
+  assert.deepEqual(w.deps.owed.get(), [B]);
+});
 
 test('restart: asks working sessions to settle, quits, relaunches, resumes the working ones and checks they took a turn', { skip }, async () => {
   const w = await world({ sessions: sessions() });
@@ -253,6 +328,7 @@ test('restart: a session that checkpoints and keeps working stays active while a
 
 test('restart: a session something already continued is not messaged twice, and one the app drops is reported', { skip }, async () => {
   const w = await world({ sessions: sessions(), appOpts: { drop: [C] } });
+  w.deps.restartSnapshot = async () => ({ sessions: [{ id: A }, { id: C }] });
   // After the relaunch a resumer (not us) has already written to A.
   const open = w.deps.open;
   w.deps.open = async (...a) => { const x = await open(...a); fs.appendFileSync(path.join(w.home, 'session-state', A, 'events.jsonl'), `${ev('user.message', {}, Date.now() + 5000)}\n${ev('assistant.turn_start', {}, Date.now() + 5001)}\n`); return x; };
@@ -260,6 +336,8 @@ test('restart: a session something already continued is not messaged twice, and 
   await w.done();
   assert.equal(r.ok, false);
   assert.equal(r.resume.find((x) => x.id === A).outcome, 'already continued');
+  const { verified } = JSON.parse(fs.readFileSync(path.join(w.state, 'restart-verified.json')));
+  assert.deepEqual([verified.resumed, verified.already_continued, verified.not_resumed.map((s) => s.id)], [0, 1, [C]]);
   assert.match(r.resume.find((x) => x.id === C).outcome, /^NOT RESUMED after 2 tries \(delivered but no new turn\)/);
   assert.equal(w.app.received.filter((m) => m.id === A && /restarted at/.test(m.prompt)).length, 0);
 });
@@ -657,6 +735,55 @@ test('readState: --status reports a run in progress from status.json, not the pr
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('resumeOnly: a stale running flag is left alone unless explicitly named or owed, and the watcher records why', { skip }, async (t) => {
+  const w = await world({ sessions: [A, B, C, D].map((id) => ({ id, running: true, events: FINISHED })) });
+  t.after(w.done);
+  w.startedAt = Date.now() - 300000;
+  w.deps.owed.set([C], 'an earlier recovery');
+  const size = w.deps.historySize;
+  w.deps.historySize = (id) => id === D ? 600 * 1024 * 1024 : size(id);
+  const opts = { ...w.opts, also: [B.slice(0, 8), D] };
+  const dry = await resumeOnly({ ...opts, dry_run: true }, w.deps);
+  assert.deepEqual(w.app.received, []);
+  assert.deepEqual(dry.held.map((s) => s.id), [D]);
+  const lines = [];
+  let passes = 0;
+  await watch(opts, w.deps, (line) => lines.push(line), { every: 1, stop: () => passes++ > 0 });
+  assert.deepEqual(w.app.received.map((m) => m.id).sort(), [B, C]);
+  const status = readState(w.state);
+  assert.deepEqual(status.resumer.left_alone.map((s) => s.id), [A]);
+  assert.match(renderState(status), /resumed 2.*left alone: 1[\s\S]*aaaaaaaa.*last turn finished/);
+  assert.match(lines.at(-1), /resumed 2.*left alone: 1/);
+  assert.deepEqual(dry.resume.map((s) => [s.id, s.check_finished]), [[A, true], [B, false], [C, false]]);
+});
+
+test('resumeOnly and restart: a held history stays owed and counts once when another session resumes', { skip }, async (t) => {
+  for (const run of [resumeOnly, restart]) {
+    const w = await world({ sessions: [A, B].map((id) => ({ id, events: FINISHED })) });
+    t.after(w.done);
+    w.startedAt = Date.now() - 300000;
+    w.deps.owed.set([A, B], 'an earlier recovery');
+    const size = w.deps.historySize;
+    w.deps.historySize = (id) => id === A ? 600 * 1024 * 1024 : size(id);
+    const lines = [];
+    const r = await run(w.opts, w.deps, (line) => lines.push(line));
+    assert.deepEqual(w.app.received.map((m) => m.id), [B]);
+    assert.deepEqual(w.deps.owed.get(), [A]);
+    assert.equal(r.ok, false);
+    assert.deepEqual([r.resume_summary.resumed, r.resume_summary.held, r.resume_summary.not_resumed], [1, 1, 0], run.name);
+    assert.deepEqual(r.held.map((s) => s.id), [A]);
+    assert.deepEqual(r.left_alone, []);
+    assert.match(lines.at(-1), /resumed 1; held: 1/);
+    if (run === restart) {
+      assert.match(r.resume.find((s) => s.id === A).outcome, /^NOT RESUMED .*over the cap/);
+      w.deps.lastWrite(r);
+      const status = renderState(readState(w.state));
+      assert.match(status, /aaaaaaaa: held: .*over the .*cap/);
+      assert.doesNotMatch(status, /not resumed: aaaaaaaa|aaaaaaaa.*NOT RESUMED/);
+    } else assert.deepEqual(r.resume.map((s) => s.id), [B]);
+  }
+});
+
 test('resumeOnly: resumes what was working when the app stopped, once per app process, and never over a running restart job', { skip }, async () => {
   const w = await world({ sessions: sessions() });
   w.startedAt = Date.now() - 300000;
@@ -733,10 +860,13 @@ test('the skip list file is shared by the crash resume and the planned restart, 
   await w.done();
 });
 
-test('resume: sends go out concurrently up to a small limit, a failed send is retried after a pause, and a session that still fails is named with its reason', { skip }, async () => {
+test('resume: sends go out concurrently up to a small limit, a failed send is retried after a pause, and a session that still fails is named with its reason', { skip }, async (t) => {
   const ids = Array.from({ length: 6 }, (_, i) => `1000000${i}-0000-4000-8000-00000000000${i}`);
   const [FLAKY, DEAD] = [ids[1], ids[2]];
   const w = await world({ sessions: ids.map((id, i) => ({ id, title: `s${i}`, mode: 'autopilot', events: MID_TURN })) });
+  t.after(w.done);
+  // Each send has its own SQLite lookup. Hold the first send until another reaches the socket.
+  const pair = Promise.withResolvers();
   let live = 0, peak = 0;
   const failures = new Map([[FLAKY, 1], [DEAD, 99]]);
   const sleeps = [];
@@ -747,14 +877,17 @@ test('resume: sends go out concurrently up to a small limit, a failed send is re
     if (id && /restarted at/.test(messages[0].prompt) && failures.get(id) > 0) { failures.set(id, failures.get(id) - 1); return [{ type: 'socket_error' }]; }
     if (!/restarted at/.test(messages[0]?.prompt || '')) return exchange(messages, o);
     live++; peak = Math.max(peak, live);
-    await new Promise((r) => setTimeout(r, 40));
-    try { return await exchange(messages, o); } finally { live--; }
+    if (live === 2) pair.resolve();
+    const deadline = setTimeout(() => pair.reject(new Error('no second resume send reached the socket')), 10000);
+    try {
+      await pair.promise;
+      return await exchange(messages, o);
+    } finally { clearTimeout(deadline); live--; }
   };
   const log = [];
   // A stalled runner must not outlast the wait for a turn: that would resend, and count one more try.
-  const t = { ...w.opts.t, grace: 0, retry: 60000, concurrency: 3, tries: 3, backoff: [111, 222] };
-  const res = await restart({ ...w.opts, t }, w.deps, (m) => log.push(m));
-  await w.done();
+  const timing = { ...w.opts.t, grace: 0, retry: 60000, concurrency: 3, tries: 3, backoff: [111, 222] };
+  const res = await restart({ ...w.opts, t: timing }, w.deps, (m) => log.push(m));
   assert.ok(peak > 1 && peak <= 3, `peak in flight ${peak}`);
   assert.equal(res.resume.find((x) => x.id === FLAKY).tries, 2);
   assert.ok(sleeps.includes(111) && sleeps.includes(222), `backoff between tries: ${sleeps}`);
