@@ -23,8 +23,9 @@ import XCTest
         func watched(_ name: String) throws {
             sleep(3)
             try hinge.shot(name)
-            XCTAssertEqual(seen.frame.width, app.frame.width, accuracy: 1, name)
-            XCTAssertEqual(seen.frame.height, app.frame.height, accuracy: 1, name)
+            // Unfolded, `app.frame` can still be as it was before the last turn. The picture says which way it lies.
+            XCTAssertEqual(max(seen.frame.width, seen.frame.height), max(app.frame.width, app.frame.height), accuracy: 1, name)
+            XCTAssertEqual(min(seen.frame.width, seen.frame.height), min(app.frame.width, app.frame.height), accuracy: 1, name)
         }
         func leave() {
             if !done.isHittable { seen.tap() }
@@ -73,6 +74,7 @@ import XCTest
         XCTAssertTrue(pad.frame.insetBy(dx: -1, dy: -1).contains(screen.frame), "and is the pad")
         XCTAssertGreaterThan(app.buttons["Zoom"].firstMatch.frame.minY, screen.frame.maxY, "the keys are clear of it")
         XCTAssertEqual(app.buttons["Return"].firstMatch.frame.minY, app.buttons["Keyboard"].firstMatch.frame.minY, accuracy: 1, "in one row, so the picture has the height")
+        XCTAssertEqual(app.buttons["Option"].firstMatch.frame.height, app.buttons["Shift"].firstMatch.frame.height, accuracy: 1, "no word is broken")
         app.buttons["Keyboard"].firstMatch.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         let tip = app.buttons["Continue"].firstMatch // iOS shows how to swipe-type, once, over the keyboard
