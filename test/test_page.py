@@ -573,7 +573,7 @@ class Push(PageCase):
 
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
-        for about, says, never in ((None, "The only Mac you can see or touch is Mac mini.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),
+        for about, says, never in ((None, "The only Mac you can see or touch is Mac mini, where Copilot lives.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),
                                    ("Ada's [old] iMac", "do nothing to that for this", "The only Mac you"), ("One nobody knows", "to whoever looks after it", "The only Mac you")):
             heard = page.asked("tidy it up\n\n[please]", about)
             self.assertIn(says, heard)

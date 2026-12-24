@@ -572,19 +572,21 @@ def cancel(turn):
         return False
 
 
-ASKED = re.compile(r"\A\[Asked in the app(?:, about “([^”\n]{1,64})”)?\.[^\n]*\]\n\n")
+ASKED = re.compile(r"\A\[Asked in the app(?:, about “([^”\n]{1,64})”)?[.,][^\n]*\]\n\n")
 
 
 def asked(text, about):
     """The owner's words as the agent hears them, after a line that says which Mac they are about. On 2026-12-24 it was asked to
     tidy another Mac's desktop, and tidied its own."""
     own = own_mac(int(time.time() * 1000))
-    if about in (None, own["name"]):
-        return "[Asked in the app%s. The only Mac you can see or touch is %s.]\n\n%s" % (", about “%s”" % about if about else "", own["name"], text)
-    who = next((m.get("agent") for m in macs() if m["name"] == about), None)
-    return ("[Asked in the app, about “%s”. That isn't your Mac, and you can't see or touch it. The only one you can is %s, so do nothing to that for this: no unlock, click, key, typing or restart. "
+    name, agent = own["name"], own.get("agent")
+    mine = "%s, where %s lives" % (name, agent) if agent else name
+    if about in (None, name):
+        return "[Asked in the app%s. The only Mac you can see or touch is %s.]\n\n%s" % (", about “%s”" % about if about else "", mine, text)
+    whose = next((m.get("agent") for m in macs() if m["name"] == about), None)
+    return ("[Asked in the app, about “%s”%s. That isn't your Mac, and you can't see or touch it. The only one you can is %s, so do nothing to that for this: no unlock, click, key, typing or restart. "
             "If something has to be done or found out on %s, send these exact words to %s with peer_send, to pass on to %s. Then answer that you can't reach %s, and only if they went, who has them.]\n\n%s"
-            % (about, own["name"], about, own.get("agent") or "the agent on your Mac", who or "whoever looks after it", about, text))
+            % (about, ", where %s lives" % whose if whose else "", mine, about, agent or "the agent on your Mac", whose or "whoever looks after it", about, text))
 
 
 def about_and_words(text):
