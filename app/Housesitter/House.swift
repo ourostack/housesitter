@@ -82,6 +82,7 @@ extension Mac {
     /// Whether it answered, and is awake. A window lights up when it does.
     var lit: Bool { reached && !lost && (tone == .good || tone == .warn) }
     var frozen: Bool { word == "Frozen" && !lost }
+    var off: Bool { word == "Off" && !lost }
     /// A work Mac's screen is fetched only once you go to its window.
     var isPrivate: Bool { kind != "personal" }
     var showsPicture: Bool { mayControl && !isPrivate }

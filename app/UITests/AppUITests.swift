@@ -222,6 +222,8 @@ import XCTest
         let note = see("Housesitter is working on")
         XCTAssertTrue(note.label.contains("Making room") && note.label.contains("on hold"))
         for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        sleep(1)
+        picture("the note on the house")
         note.tap()
         _ = see("Setting up the kitchen iMac")
         _ = see("Its power cord has to go in the smart plug")

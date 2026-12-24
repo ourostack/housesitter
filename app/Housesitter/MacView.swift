@@ -139,7 +139,7 @@ struct MacView: View {
         if let trouble = screens[id].live.trouble { return trouble }
         switch screens[id].live.state {
         case .waiting: return "Getting its screen…"
-        case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : "Live. You’re only watching."
+        case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : mac.off ? "You’re only watching." : "Live. You’re only watching."
         case .dark: return "No picture. It may be off, or its display asleep."
         case .lost: return "Lost its picture. Trying again…"
         }
