@@ -1911,6 +1911,16 @@ def want_desktop(minutes=10, by="agent", now=None, deadline=None):
     return {"until": until, "minutes": minutes}
 
 
+def desktop_given(now):
+    """An agent asks for the desktop once. When it has been there, the request is spent: a Mac locked after that was locked
+    on purpose, and stays so until somebody asks again."""
+    w = load("desktop_wanted.json", {})
+    if isinstance(w, dict) and type(w.get("at")) is int and w["at"] <= now:  # not one made since that look at the screen
+        with _Locked():
+            if load("desktop_wanted.json", None) == w:
+                save("desktop_wanted.json", {})
+
+
 def lock_allowed(cfg, now=None, request=None):
     p = lock_policy(cfg)
     return p is True or (p == "on_request" and desktop_wanted(now, request))
@@ -4402,13 +4412,15 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
             res += "; the screen was saved on the KVM: %s" % path if path else ""
         return {"ok": ok, "code": None if ok else "action-unavailable" if res.startswith("already") else "action-failed", "result": res}
     if op == "want_desktop":
-        # The agent-facing "unlock so I can drive the UI": a standing request for some minutes (a lock screen that
-        # comes back meanwhile is unlocked too), and one try now. Only where the config allows lock screens at all.
+        # The agent-facing "unlock so I can drive the UI": one try now, and a request that stands for some minutes if that
+        # didn't open it. Only where the config allows lock screens at all.
         if lock_policy(cfg) is False:
             return {"ok": False, "code": "action-unavailable", "result": "unlock_lock_screen is off in this sitter's config, so it unlocks a lock screen only when you ask over SSH (housesitter unlock <mac>); set \"unlock_lock_screen\": \"on_request\" to let agents ask"}
         w = want_desktop(a.get("minutes", 10), "%s:%s" % (via, a.get("by", "agent")), now, deadline)
         res = unlock_steps(cfg, kvmd, st, now, "an agent wants the desktop", "want-desktop", log, expired=expired)
         ok = "desktop is back" in res or res.startswith("already")
+        if ok:
+            desktop_given(now)
         return {"ok": ok, "code": None if ok else "action-failed", "result": dict(w, unlock=res)}
     if a.get("attended") is True and via != "ssh":
         return {"ok": False, "code": "action-unavailable", "result": "attended is an operator's override, over SSH only (housesitter power-cycle <mac> --attended from your own machine), never through the outbox"}
@@ -4858,6 +4870,8 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
         obs["lock_watch"] = res[:200]
         if "desktop is back" in res or res.startswith("already"):
             obs["screen"] = "desktop"
+    if obs.get("screen") == "desktop":
+        desktop_given(now)
     clock_seen = mem.get("clock_seen")
     open_incident = mem.get("incident")
     inc = (mem or {}).get("incident")

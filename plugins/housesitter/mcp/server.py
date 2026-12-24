@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import peer  # noqa: E402
 
-VERSION = "0.6.183"
+VERSION = "0.6.184"
 PROTOCOL = "2025-06-18"
 LONG_OPS = ("type", "type_secret", "notify", "unlock", "want_desktop", "power_cycle", "power_on")
 SCREENS_KEPT = 50
@@ -606,7 +606,7 @@ TOOLS = [
      schema({"width": WIDTH}), 100000, True),
     ("sitter_unlock", "Ask the sitter to unlock the Mac: FileVault or the lock screen, typing its own sealed copy of the password at a field it can see. Its reply comes back as it is, refusals included.",
      schema({"note": NOTE}), 130000, False),
-    ("sitter_want_desktop", "Ask the sitter for the desktop for some minutes (default 10): it unlocks now, and again if the Mac locks meanwhile.",
+    ("sitter_want_desktop", "Ask the sitter for the desktop: it unlocks now, or as soon as it can within some minutes (default 10). Once the desktop has been there the request is over; a Mac locked after that stays locked until you ask again.",
      schema({"minutes": NUM, "note": NOTE}), 130000, False),
     ("sitter_power_cycle", "Ask the sitter to power-cycle the Mac through its smart plug (it keeps its own checks).", schema({"note": NOTE}), 130000, False),
     ("sitter_power_on", "Ask the sitter to power the Mac on (it keeps its own checks).", schema({"note": NOTE}), 130000, False),

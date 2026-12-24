@@ -587,6 +587,7 @@ def tell(text, turn):
                 line.__exit__()
                 return True
             line.ask("session.subscribe")
+            began = int(time.time() * 1000)
             line.ask("turn.start", turnId=turn, channel="cli", message=text)
         except (OSError, ValueError, KeyError):
             line.__exit__()
@@ -606,6 +607,9 @@ def tell(text, turn):
         except (OSError, ValueError):
             pass
         TALKING.discard(turn)
+        w = load("desktop_wanted.json", {})
+        if w.get("by") == "ssh:housesitter" and w["at"] >= began:  # it asked for the desktop, and its job is over
+            save("desktop_wanted.json", {})
         tell_phones()
     threading.Thread(target=hold, daemon=True).start()
     return True
