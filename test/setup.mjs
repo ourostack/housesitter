@@ -69,7 +69,7 @@ const wrap = (target, name, at, kind) => {
   const orig = target[name];
   if (typeof orig !== 'function') return;
   target[name] = function (...args) {
-    const err = name === 'open' || name === 'createWriteStream'
+    const err = name === 'open' || name === 'openSync' || name === 'createWriteStream'
       ? (name === 'createWriteStream' || opensForWrite(args[1]) ? refuse(name, args, at) : null)
       : refuse(name, args, at);
     if (err) {

@@ -317,7 +317,7 @@ export async function pass(opts, deps, say = () => {}) {
   const ask = opts.force || restarting ? null : askText({ update: st.completed?.label === update?.label ? null : update, enforced, compliance: st.compliance, version: await deps.version(), now });
   const about = [update?.label, ...(st.compliance?.items || [])].filter(Boolean);
   // A restart ends the turn that was asked, so what it left undone is asked again.
-  const last = st.asked && Date.parse(st.asked.at) >= Math.max(now - t.reask, boot || 0) ? st.asked : null;
+  const last = st.asked && now - Date.parse(st.asked.at) < t.reask && Date.parse(st.asked.at) >= (boot || 0) ? st.asked : null;
   if (ask && !(last && about.every((x) => last.about.includes(x)))) {
     if (opts.dry_run) out(`would ask the agent:\n${ask}`);
     else {

@@ -78,6 +78,10 @@ These were hit on the first run and fixed upstream; each links its pull request.
 
 ## 3. Plugin, bundle repo and lanes
 
+**Updating an existing plugin:** `housesitter adopt <mac>` also updates an older Housesitter plugin in `/userdata/ouro/home/.ouro-cli/plugins/housesitter/`. It prepares the release outside `plugins/`, keeps local settings and extra files and swaps the complete directory in one operation. It skips absent, current and newer plugins. It leaves the agent and watcher running, so check `housesitter status <mac>` for the version on disk. Already running tools can keep using the previous code until their next start.
+
+**Before updating an old copy**, check `mcpServers.housesitter.env` in the KVM's `.mcp.json`. Set `HOUSESITTER_FLEET_GIST` and `HOUSESITTER_MAC` explicitly for this KVM, or use empty fallbacks if its agent environment supplies them. Old copies shipped with nonempty fallbacks that look just like local choices. If `adopt` finds one, it keeps the old plugin and names the keys to confirm. Correct those settings there, then run `housesitter adopt <mac>` again. The check never reads the agent's environment. An unresolved reference does not prove a setting is missing.
+
 - Copy `plugins/housesitter/` to `~/.ouro-cli/plugins/housesitter/` (or `ouro plugin install github:ourostack/housesitter:plugins/housesitter --agent Housesitter`). Then add `{"id":"housesitter","enabled":true,"source":"github:ourostack/housesitter:plugins/housesitter"}` to `plugins` in `agent.json`.
 - Give the bundle a private repository and sync: `git init`, `origin` over HTTPS, a root-only credential store (`git config --global credential.helper "store --file=/userdata/ouro/secrets/git-credentials"`), and `"sync": {"enabled": true, "remote": "origin", "branch": "main"}`. Ignore `state/`, `inbox/` and `desk/.state/`.
 - `ouro use --agent Housesitter --lane outward|inner --provider github-copilot --model claude-opus-5.5`, then `ouro move Housesitter here` to claim the home lease.

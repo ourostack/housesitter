@@ -38,6 +38,7 @@ FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page")
 PORT = 8787
 HTTPS_PORT = 8443
 QUIET_MS = 5 * 60000  # the sitter and the Macs both report every minute
+CHECK_IN_GAP_MS = 150000
 GONE_MS = 30 * 86400000  # a Mac that is never seen again leaves the page
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json"}
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'%s; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -127,15 +128,24 @@ def other_macs(now):
 
 
 def kvm_macs(now):
-    """The other KVMs on the tailnet, each as the Mac on it. `page` is where that Mac's own controls are."""
+    """The other KVMs on the tailnet, each as the Mac on it. `page` is where that Mac's own controls are; `silent` names a KVM hear()
+    has given up on, for the Macs that tell an agent (src/check-in.mjs)."""
     out = []
     for kvm, k in load("kvms.json", {}).items():
         m = k["mac"]
-        if m and now - k["read"] <= QUIET_MS:
-            out.append(dict(m, page="https://%s:%d/" % (kvm, HTTPS_PORT)))
-        elif m:
-            m.pop("plug", None)
-            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "Nothing has said how it is for a while.", since=None, watts=None))
+        if m:
+            read, listed = k["read"], k.get("listed")
+            if now - read <= QUIET_MS:
+                row = dict(m, page="https://%s:%d/" % (kvm, HTTPS_PORT))
+            else:
+                m.pop("plug", None)
+                checked = type(listed) is int and 0 <= now - listed <= QUIET_MS
+                row = dict(m, word="No news", tone="bad", note=NO_KVM if checked else "Nothing has said how it is for a while.", since=None, watts=None,
+                           silent={"kvm": kvm, "since": read, "checked_in": None} if k.get("silent") is True else None)
+            # A failed check still feeds hear()'s silence timer. It mustn't restore the KVM's controls.
+            if type(read) is int and type(listed) is int and 0 < read <= listed <= now and now - listed <= CHECK_IN_GAP_MS:
+                row["watch"] = {"target": kvm.split(".")[0], "at": listed, "answered_at": read, "app": None}
+            out.append(row)
         elif k["online"]:
             out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This one is new here. Ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
     return out
@@ -153,7 +163,10 @@ def macs(now=None):
         kvm = same[0] if len(same) == 1 else None
         if not kvm:
             out.append(m)
-        elif problems and kvm["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
+            continue
+        if kvm.get("silent"):
+            kvm["silent"]["checked_in"] = m["at"]
+        if problems and kvm["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
             kvm.update(word="Needs a look", tone="warn", note=sentences(problems))
         elif kvm["note"] == NO_KVM and m["word"] in ("Awake", "Needs a look"):  # the Mac is fine without its KVM
             kvm.update(word=m["word"], tone="warn", at=m["at"], note=sentences(problems + [NO_KVM[:-1]]))
@@ -189,7 +202,7 @@ def hear(kvms, here, now):
         if not tailnet or not isinstance(kvm, str) or not re.fullmatch(r"[a-z0-9-]+\." + re.escape(tailnet), kvm) or kvm == here:
             continue
         m, it = k.get("mac"), known.setdefault(kvm, {"read": 0, "mac": None, "listed": now})
-        if now - it["listed"] > 150000 and it.get("silent") is not True:  # nobody looked for a while, as when a laptop sleeps: that is no KVM's silence
+        if now - it["listed"] > CHECK_IN_GAP_MS and it.get("silent") is not True:  # nobody looked for a while, as when a laptop sleeps: that is no KVM's silence
             it["silent"] = now
         it.update(listed=now, online=k.get("online") is True)
         if isinstance(m, dict) and line(m.get("name"), 64) and m.get("kind") in (None, "personal", "work") and m.get("tone") in ("good", "warn", "bad") and line(m.get("word"), 64) \
@@ -472,6 +485,20 @@ APP = "housesitter-push.mendelow-studio.workers.dev"  # the iPhone app's: push/w
 PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com|%s)/[!-~]{1,1000}" % re.escape(APP))
 
 
+def app_registered():
+    """Only a native registration can receive a silence alert. An unreadable list is not an empty list."""
+    try:
+        with open(os.path.join(HOME, "push.json")) as f:
+            phones = json.load(f)
+    except FileNotFoundError:
+        return False  # first created when a phone registers
+    except (OSError, ValueError):
+        return None
+    if isinstance(phones, list) and all(isinstance(p, str) and PUSH.fullmatch(p) for p in phones):
+        return any(p.startswith("https://%s/" % APP) for p in phones)
+    return None
+
+
 def b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -688,6 +715,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def seen(self):
         """The Macs, with this KVM's own marked, and what the owner may do there."""
         out = {"macs": macs()}
+        login = self.headers.get("Tailscale-User-Login")
+        if login and login == load("config.json", {}).get("owner"):
+            app = app_registered()
+            # Match the caller the same way as check_in(), never by a Mac's display name.
+            device = self.headers.get("X-Forwarded-For")
+            checked = load("macs.json", {}).get(device, {}).get("at") if device else None
+            for m in out["macs"]:
+                if "watch" in m:
+                    m["watch"]["app"] = app
+                    if type(checked) is int:
+                        m["watch"]["check_in_at"] = checked
         mine = next(m for m in out["macs"] if "action" in m)
         mine["here"] = True
         if self.owner():

@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { loginStartedAt } from '../src/heartbeat.mjs';
 import { run } from '../src/recovery.mjs';
-import { pass, readAfterBoot, renderAfterBoot, startsAtLogin, switchedOffIn } from '../src/after-boot.mjs';
+import { pass, readAfterBoot, renderAfterBoot, startsAtLogin } from '../src/after-boot.mjs';
 
 const MIN = 60000;
 const LOGIN = Date.parse('2026-12-23T17:00:00Z');
@@ -22,7 +23,7 @@ function mac(t, jobs, { held = [], disabled = {}, setupAssistant = false } = {})
   for (const [label, j] of Object.entries(jobs)) fs.writeFileSync(path.join(dir, `${label}.plist`), j.raw ?? JSON.stringify({ Label: label, ...j.plist }));
   const w = { jobs, login: LOGIN, kicks: [], told: [], sendOk: true, state: path.join(home, 'state'), dir };
   w.deps = {
-    uid: 501, host: 'studio', dirs: [dir, path.join(home, 'none')], managed: async () => false, switchedOff: async () => null, held: () => held, loginStartedAt: async () => w.login, setupAssistantOpen: async () => setupAssistant,
+    uid: 501, host: 'studio', dirs: [dir, path.join(home, 'none')], managed: async () => false, held: () => held, loginStartedAt: async () => w.login, setupAssistantOpen: async () => setupAssistant,
     plutil: async (a) => ({ code: 0, stdout: fs.readFileSync(a.at(-1), 'utf8') }),
     launchctl: async ([op, target]) => {
       if (op === 'print-disabled') return { code: 0, stdout: `{\n${Object.entries(disabled).map(([l, v]) => `\t"${l}" => ${v}`).join('\n')}\n}` };
@@ -77,21 +78,38 @@ test('management jobs that are not loaded are a problem on a managed Mac, and on
     w.jobs['com.example.mine'].print = done(0);
     w.login += 60 * MIN;
     for (const m of [60, 65, 70]) await w.pass(m);
-    assert.equal(w.told.length, 1);
+    assert.equal(w.told.length, managed ? 2 : 1);
   }
 });
 
-test('a job switched off in Login Items is left alone, and one that is not is still reported', async (t) => {
-  const w = mac(t, { 'com.example.off': { plist: { RunAtLoad: true } }, 'com.example.lost': { plist: { RunAtLoad: true } } });
-  const item = (n, label, how) => ` #${n}:\n                 UUID: 00000000-0000-0000-0000-00000000000${n}\n                 Type: legacy agent (0x10008)\n          Disposition: [enabled, ${how}, notified] (0x9)\n                  URL: ${w.dir}/${label}.plist\n           Generation: 4\n\n`;
-  const head = (uid) => `========================\n Records for UID ${uid} : 00000000-0000-0000-0000-000000000${uid}\n========================\n\n Items:\n\n`;
-  const text = head(501) + item(1, 'com.example.off', 'disallowed') + item(2, 'com.example.lost', 'allowed') + head(502) + item(1, 'com.example.lost', 'disallowed');
-  assert.deepEqual([...switchedOffIn(text, 501)], [path.join(w.dir, 'com.example.off.plist')], "another user's switch is not this one's");
-  w.deps.switchedOff = async () => switchedOffIn(text, 501);
-  for (const m of [0, 5, 10]) await w.pass(m);
-  assert.equal(w.told.length, 1);
-  assert.match(w.told[0], /com\.example\.lost: not loaded/);
-  assert.doesNotMatch(w.told[0], /com\.example\.off/);
+test('it looks twice after a login and never again until the next one', async (t) => {
+  const w = mac(t, { 'com.example.a': { plist: { RunAtLoad: true }, print: done(0) }, 'com.example.lost': { plist: { RunAtLoad: true } } });
+  let looks = 0;
+  const real = w.deps.launchctl;
+  w.deps.launchctl = (a) => { if (a[0] === 'print-disabled') looks++; return real(a); };
+  for (let m = 0; m <= 120; m += 5) await w.pass(m);
+  assert.equal(looks, 2);
+  assert.match(w.told[0], /com\.example\.lost: not loaded.*leave it off and add it to launchd_disabled/);
+  const r = readAfterBoot(w.state);
+  assert.match(renderAfterBoot({ ...r, checked_at: new Date().toISOString() }), /^login jobs: 1 of 2 fine at .*, checked once after the login at /);
+  assert.match(renderAfterBoot({ ...r, checked_at: '2025-06-15T12:00:00Z' }), /^login jobs: 1 of 2 fine on Jun 15 at /, 'an old answer says its day');
+  w.login += 180 * MIN;
+  for (let m = 180; m <= 300; m += 5) await w.pass(m);
+  assert.deepEqual([looks, w.told.length], [4, 2]);
+});
+
+test('a login that began before the clock was set counts from the boot, so the next one is a new login', async () => {
+  const at = (lstart) => loginStartedAt(async (cmd) => ({ stdout: { '/usr/bin/pgrep': '187\n', '/bin/ps': `${lstart}\n`, '/usr/sbin/sysctl': '{ sec = 1798057036, usec = 629430 } Wed Dec 23 12:17:16 2026\n' }[cmd] }));
+  assert.equal(await at('Thu Jan  1 12:00:33 1970'), 1798057036000);
+  assert.equal(await loginStartedAt(async (cmd) => ({ stdout: { '/usr/bin/pgrep': '187\n', '/bin/ps': 'Thu Jan  1 12:00:33 1970\n' }[cmd] ?? '' })), null, 'no boot time is no answer, not a new login');
+  assert.equal(await at('Thu Dec 24 12:18:06 2026'), Date.parse('Thu Dec 24 12:18:06 2026'));
+});
+
+test('nothing in Housesitter reads Login Items, which can ask a person for a password', () => {
+  const root = path.join(import.meta.dirname, '..');
+  const files = ['src', 'bin', 'device'].flatMap((d) => fs.readdirSync(path.join(root, d), { recursive: true, withFileTypes: true })).filter((e) => e.isFile() && /\.(mjs|js|py|sh)$/.test(e.name)).map((e) => path.join(e.parentPath, e.name));
+  assert.ok(files.length > 20);
+  assert.deepEqual(files.filter((f) => /sfl[t]ool/.test(fs.readFileSync(f, 'utf8'))), []);
 });
 
 test("doctor's exit 3 means it found something, so the job is fine; another job's exit 3 is not", async (t) => {
@@ -122,27 +140,20 @@ test('a job kept off on purpose is never started, by any of the three ways to ke
   assert.deepEqual([w.kicks, w.told], [[], []]);
 });
 
-test('what still is not right is named with its reason; a failure already reported after an earlier login is not news by itself', async (t) => {
+test('what still is not right is named with its reason', async (t) => {
   const w = mac(t, {
-    'com.example.old': { plist: { RunAtLoad: true }, print: done(10) },
     'com.example.gone': { plist: { RunAtLoad: true }, print: UP },
     'com.example.crash': { plist: { RunAtLoad: true }, print: done(0) },
     'com.example.server': { plist: { KeepAlive: true }, print: UP },
     'com.example.stuck': { plist: { RunAtLoad: true }, print: done(0) },
     'com.example.refused': { plist: { RunAtLoad: true }, print: done(0) },
   });
-  for (const m of [0, 5, 10, 15]) await w.pass(m);
-  w.told.length = 0;
-  w.login += 60 * MIN;
-  for (const m of [60, 65, 70]) await w.pass(m);
-  assert.deepEqual(w.told, [], 'only the old failure: nothing new');
-  w.login += 60 * MIN;
   Object.assign(w.jobs['com.example.gone'], { print: null });
   Object.assign(w.jobs['com.example.crash'], { print: done(78) });
   Object.assign(w.jobs['com.example.server'], { print: done(1, 9) });
   Object.assign(w.jobs['com.example.stuck'], { print: HELD });
   Object.assign(w.jobs['com.example.refused'], { print: HELD, refuse: 'Input/output error' });
-  for (const m of [120, 125, 130, 135]) await w.pass(m);
+  for (const m of [0, 5, 10, 15]) await w.pass(m);
   assert.equal(w.told.length, 1);
   const text = w.told[0];
   assert.match(text, /com\.example\.gone: not loaded, though launchctl does not have it switched off\. To load it: launchctl bootstrap gui\/501 '.*com\.example\.gone\.plist'/);
@@ -150,7 +161,6 @@ test('what still is not right is named with its reason; a failure already report
   assert.match(text, /com\.example\.server: it should be running all the time, and is not/);
   assert.match(text, /com\.example\.stuck \(started by Housesitter\): Housesitter asked launchd to start it, and it still has not started/);
   assert.match(text, /com\.example\.refused: launchctl would not start it: Input\/output error/);
-  assert.match(text, /Reported after an earlier login and still failing, so yours too: com\.example\.old/);
   assert.match(text, /0 of 2 are fine now/);
   assert.match(renderAfterBoot(readAfterBoot(w.state)), /✗ com\.example\.gone: not loaded/);
 });
@@ -207,36 +217,6 @@ test('a valid plist JSON cannot hold is still read, and a broken one kept off on
   for (const m of [0, 5, 10]) await w.pass(m);
   assert.deepEqual(w.kicks, ['com.example.data']);
   assert.match(w.told[0], /it is fine now/);
-});
-
-test('a failure already reported stays reported while its next try runs; one launchctl could not see is news once it is seen', async (t) => {
-  const w = mac(t, { 'com.example.loop': { plist: { RunAtLoad: true, StartInterval: 60 }, print: done(4) }, 'com.example.dark': { plist: { RunAtLoad: true }, fail: 1 } });
-  for (const m of [0, 5, 10, 15, 20, 25, 30]) await w.pass(m);
-  assert.equal(w.told.length, 1);
-  w.jobs['com.example.loop'].print = `${UP}\tlast exit code = 4\n`;
-  await w.pass(35);
-  w.jobs['com.example.loop'].print = done(4, 3);
-  Object.assign(w.jobs['com.example.dark'], { fail: 0, print: done(9) });
-  w.login += 60 * MIN;
-  for (const m of [60, 65, 70]) await w.pass(m);
-  assert.equal(w.told.length, 2);
-  assert.match(w.told[1], /- com\.example\.dark: its last run exited 9/);
-  assert.match(w.told[1], /still failing, so yours too: com\.example\.loop/);
-  w.login += 60 * MIN;
-  for (const m of [120, 125, 130]) await w.pass(m);
-  assert.equal(w.told.length, 2);
-});
-
-test('reporting one job does not forget another that was running again at the time', async (t) => {
-  const w = mac(t, { 'com.example.a': { plist: { RunAtLoad: true }, print: done(4) }, 'com.example.b': { plist: { RunAtLoad: true }, print: done(0) } });
-  const login = async (h) => { w.login = LOGIN + h * 60 * MIN; for (const m of [0, 5, 10]) await w.pass(h * 60 + m); };
-  await login(0);
-  Object.assign(w.jobs['com.example.a'], { print: `${UP}\tlast exit code = 4\n` });
-  Object.assign(w.jobs['com.example.b'], { print: done(5) });
-  await login(1);
-  Object.assign(w.jobs['com.example.a'], { print: done(4, 3) });
-  await login(2);
-  assert.equal(w.told.length, 2);
 });
 
 test('a held interval job launchctl did not answer about at first is still started', async (t) => {

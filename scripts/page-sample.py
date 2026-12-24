@@ -35,7 +35,6 @@ for name, value in {
         {"at": ago(24), "kind": "notify", "state": "hung", "result": "posted 200"},
     ]},
     "config.json": {"name": "studio", "about": {"name": "Studio", "kind": "personal", "agent": "Ada's agent"}, **config},
-    "status.json": {"state": "hung", "at": now, "since": now - 25 * 60000, "obs": {"watts": 11.6}, "can": {"plug": True}},
 }.items():
     with open(os.path.join(page.HOME, name), "w") as f:
         json.dump(value, f)
@@ -45,12 +44,25 @@ page.JOURNAL = os.path.join(page.HOME, "action-journal.jsonl")
 with open(page.JOURNAL, "w") as f:
     for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
         f.write(json.dumps({"ts": ago(minutes) / 1000, "started_ts": ago(minutes) / 1000 - 2, "tool": "sitter_click", "ok": True, "note": why}) + "\n")
-page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
-page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
 page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
 frozen = {"name": "Garage mini", "kind": "personal", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
-page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
 
+
+def report():
+    """Each says how it is every half minute, as real ones do, so they don't all go quiet a few minutes in."""
+    while True:
+        now = frozen["at"] = int(time.time() * 1000)
+        page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6}, "can": {"plug": True}})
+        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
+        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+        page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
+        reported.set()
+        time.sleep(30)
+
+
+reported = threading.Event()
+threading.Thread(target=report, daemon=True).start()
+reported.wait()
 
 
 def listen(name, handler):
@@ -62,12 +74,30 @@ def listen(name, handler):
     return path
 
 
-class Video(socketserver.StreamRequestHandler):
-    """kvmd-media, with one frame: a key frame every second."""
-    def handle(self):
+class Socket(socketserver.StreamRequestHandler):
+    """A WebSocket of the KVM's."""
+    def open(self):
         key = next(x.split(b": ")[1].strip() for x in iter(self.rfile.readline, b"\r\n") if x.lower().startswith(b"sec-websocket-key"))
         self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n"
                          % base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()))
+
+    def send(self, kind, data):
+        self.wfile.write(bytes([kind]) + (bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))) + data)
+
+
+class Hands(Socket):
+    """kvmd: it says it is there, and takes what comes."""
+    def handle(self):
+        self.open()
+        self.send(0x81, b'{"event_type": "loop", "event": {}}')
+        while self.connection.recv(65536):
+            pass
+
+
+class Video(Socket):
+    """kvmd-media, with one frame: a key frame every second."""
+    def handle(self):
+        self.open()
         self.send(0x81, b'{"event_type": "media", "event": {"video": {"h264": {}}}}')
         with open(os.path.join(ROOT, "test", "screen.h264"), "rb") as f:
             frame = b"\x01\x01" + f.read()
@@ -77,9 +107,6 @@ class Video(socketserver.StreamRequestHandler):
                 time.sleep(1)
         except OSError:
             pass
-
-    def send(self, kind, data):
-        self.wfile.write(bytes([kind]) + (bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))) + data)
 
 
 SAID = []
@@ -115,7 +142,7 @@ page.AGENTS = tempfile.mkdtemp(prefix="page-agents-")
 os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro"))
 with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f:
     json.dump({"enabled": True}, f)
-page.HANDS[:] = [config.get("kvmd_socket", ""), "admin", "Fake-admin-pw-1"]
+page.HANDS[:] = [config.get("kvmd_socket") or listen("hands", Hands), "admin", "Fake-admin-pw-1"]
 
 
 

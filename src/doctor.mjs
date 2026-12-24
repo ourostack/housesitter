@@ -3,6 +3,8 @@
 // next. Every line comes from a live read (the KVM's API, the sitter's status) or says that it couldn't read it.
 
 import { age, beside, clock, glimpse, painter, rows, wordmark } from './paint.mjs';
+import { alertFacts } from './kvm-alerts.mjs';
+import { pluginItem } from './kvm-plugin.mjs';
 import { watchOnly } from './kvm-vault.mjs';
 import { replyItem, tailscaledItem } from './sitter.mjs';
 
@@ -75,7 +77,36 @@ export function tokenItem(whose, seen, now, fix) {
   return days <= 14 ? { dot: 'warn', text: `${what} expires in ${days} days (${date})`, fix } : { dot: 'ok', text: `${what} expires ${date}` };
 }
 
-export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, outboxToken = null }) {
+export function kvmAlertItems({ mac, external, external_configured, peers, plug, fleet }, now) {
+  const items = [];
+  for (const p of peers || []) {
+    if (!p.at) items.push({ dot: 'off', text: `KVM ${p.kvm} lists this KVM but hasn't confirmed a recent watch` });
+    else {
+      const who = p.app === true ? `iPhone app: phone registered with ${p.kvm}` : p.app === false ? `iPhone app: no phone registered with ${p.kvm}` : `iPhone app: registration unknown on ${p.kvm}`;
+      const last = p.answered_at < p.at ? `; last answer ${age(now - p.answered_at)} ago` : '';
+      items.push({ dot: p.app && !last ? 'ok' : 'warn', text: `KVM ${p.kvm} watches this KVM (last check ${age(now - p.at)} ago${last}) · ${who}` });
+    }
+  }
+  if (fleet) {
+    const check = fleet.active ? 'this Mac checked in recently' : fleet.scheduled ? 'recent check-in unconfirmed' : 'scheduled check-in unconfirmed';
+    const silent = peers?.some((p) => p.silent);
+    const send = fleet.send_recorded === true ? '; send recorded, receipt unknown' : fleet.send_recorded === false ? '; no send recorded' : silent ? '; send unconfirmed' : '';
+    items.push({ dot: fleet.active && (!silent || fleet.send_recorded === true) ? 'ok' : 'warn', text: `agent alerts configured here; ${check}${send}` });
+  }
+  if (mac) {
+    const by = mac.local ? ' on this Mac' : mac.by ? ` (reported as ${mac.by})` : '';
+    const who = mac.notify ? `${mac.notify} configured` : mac.local ? 'no usable ntfy destination in this config' : 'alert destination unknown';
+    if (mac.fresh) items.push({ dot: mac.notify && !mac.last_alert_failed ? 'ok' : 'warn', text: `Mac watch${by}: last check ${age(now - mac.at)} ago; ${who}${mac.last_alert_failed ? '; last alert failed' : ''}` });
+    else items.push({ dot: 'warn', text: `Mac watch${by}: ${mac.at ? `last checked ${age(now - mac.at)} ago` : 'check time unknown'}. Is housesitter watch-kvm running there?` });
+  }
+  if (plug) items.push({ dot: 'ok', text: `this Mac's KVM plug watch is configured to tell the agent${plug.agent ? ` ${plug.agent}` : ''} about problems and repairs` });
+  if (external) items.push({ dot: 'ok', text: "the sitter reports a dead man's switch for this KVM; recipients are set there" });
+  else if (external_configured) items.push({ dot: external === false ? 'warn' : 'off', text: `dead man's switch configured on this Mac; ${external === false ? 'the sitter reports none' : 'monitoring status unknown'}` });
+  if (!items.length) items.push({ dot: 'off', text: peers === null ? 'no KVM watch confirmed here; other KVMs: unknown' : 'no KVM watch or alert recipient confirmed here' });
+  return items;
+}
+
+export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, plugin, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
   const st = sit?.status || null;
   const todo = [];
   const sec = [];
@@ -145,6 +176,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   }
   const replies = replyItem(st?.agent, now);
   if (replies) kItems.push(replies);
+  if (plugin) kItems.push(pluginItem(plugin, name));
   if (st?.agent?.stops_idle === false) {
     kItems.push({ dot: 'warn', text: 'its agent stays in memory when idle, so the agent\'s own updates may never find enough' });
     todo.push({ cmd: 'ouro service install --init sysv --min-mem-available-mb 250 --max-old-space-size 160 --worker-idle-minutes 10 --oom-score-adj 900', why: 'on the KVM: writes its start script again, with an idle stop; keep the lines you added to the old one' });
@@ -159,20 +191,21 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   const pItems = [];
   if (st) {
     const has = st.secrets?.mac;
-    if (!has) { pItems.push({ dot: 'off', text: 'no password on the sitter: it never types' }); todo.push({ cmd: `housesitter secret ${name} mac-password`, why: 'then adopt again to seal it on the KVM' }); }
+    const auto = startup?.skip_boot_advice === true;
+    if (auto) pItems.push({ dot: 'ok', text: 'FileVault off · automatic login is set for this account' });
+    if (!has) { pItems.push({ dot: 'off', text: 'no password on the sitter: it never types' }); if (!auto) todo.push({ cmd: `housesitter secret ${name} mac-password`, why: 'then adopt again to seal it on the KVM' }); }
     else if (st.password === 'verified') pItems.push({ dot: 'ok', text: 'verified: our one supervised try reached the desktop' });
     else if (st.password === 'trial') pItems.push({ dot: 'warn', text: 'one supervised try is armed: restart the Mac and watch' });
-    else { pItems.push({ dot: 'off', text: 'unverified, so never typed' }); todo.push({ cmd: `housesitter unlock ${name} --trial --why "<who asked>"`, why: 'arm one supervised try, then restart and watch' }); }
+    else { pItems.push({ dot: 'off', text: 'unverified, so never typed' }); if (!auto) todo.push({ cmd: `housesitter unlock ${name} --trial --why "<who asked>"`, why: 'arm one supervised try, then restart and watch' }); }
     const pr = st.prompt;
     const ls = st.lessons || pr?.lessons;
     if (ls) {
       const have = [['FileVault', ls.boot], ['lock screen', ls.lock], ['list of users', ls.grid]].filter(([, n]) => n).map(([k]) => k);
       pItems.push({ dot: ls.boot ? 'ok' : 'off', text: have.length ? `taught: ${have.join(' · ')}` : 'not taught any screen yet' });
-      if (!ls.boot) todo.push({ cmd: `housesitter learn-prompt ${name} --i-see-the-field --filevault`, why: 'at the FileVault screen, during one restart you watch' });
     } else if (pr) {
       pItems.push({ dot: pr.taught ? 'ok' : 'off', text: pr.taught ? `taught the password prompt (${pr.taught} reference${pr.taught > 1 ? 's' : ''})` : 'not taught the password prompt yet' });
-      if (!pr.taught) todo.push({ cmd: `housesitter learn-prompt ${name} --i-see-the-field --filevault`, why: 'at the FileVault screen, during one restart you watch' });
     }
+    if (!auto && (ls ? !ls.boot : pr && !pr.taught)) todo.push({ cmd: `housesitter learn-prompt ${name} --i-see-the-field --filevault`, why: 'at the FileVault screen, during one restart you watch' });
     if ('lock_policy' in st) {
       const lp = st.lock_policy;
       pItems.push({ dot: lp ? 'ok' : 'off', text: lp === true ? 'lock screen: unlocks any lock screen it sees (unlock_lock_screen: true)' : lp === 'on_request' ? `lock screen: unlocks it when an agent asks (want-desktop)${st.desktop_wanted ? '; a request stands now' : ''}` : 'lock screen: stays locked unless you ask over SSH' });
@@ -225,16 +258,13 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
 
   // alerts
   const aItems = [];
-  if (mac.notify?.kind) aItems.push({ dot: 'ok', text: `${mac.notify.kind}${mac.notify.email ? ` and email to ${mac.notify.email}` : ''}: it messages you only when it needs you, and when the Mac is back` });
-  else { aItems.push({ dot: 'warn', text: 'nowhere to tell you' }); todo.push({ cmd: `housesitter adopt ${name} --notify ntfy`, why: 'a phone notification, no account needed' }); }
-  // Who watches the KVM: the Mac itself (housesitter watch-kvm, which checks in over SSH every minute), or a dead man's switch.
-  const w = st?.watcher;
-  const wAge = w?.at ? now - w.at : null;
-  const dms = (mac.watched_by || mac.heartbeat)?.url;
-  if (w && wAge < 180000) aItems.push({ dot: 'ok', text: `watched by the Mac itself (${w.by}): last check ${age(wAge)} ago; it tells you if the KVM goes silent` });
-  else if (w) aItems.push({ dot: 'warn', text: `the Mac's watch (${w.by}) last checked ${age(wAge)} ago: is housesitter watch-kvm running there?` });
-  if (dms) aItems.push({ dot: 'ok', text: 'watched by a dead man\'s switch: it pings every look, so you hear if the KVM itself goes quiet' });
-  if (!w && !dms) { aItems.push({ dot: 'off', text: 'nothing outside watches the KVM: if it dies, nobody hears' }); todo.push({ cmd: `housesitter watch-kvm ${name} --install`, why: 'on the Mac: it checks the KVM every minute and tells you if it goes silent (or adopt --watched-by <url>, a dead man\'s switch)' }); }
+  if (mac.notify?.kind) aItems.push({ dot: 'ok', text: `Mac problems: ${mac.notify.kind}${mac.notify.email ? ` and email to ${mac.notify.email}` : ''} configured here` });
+  else {
+    aItems.push({ dot: 'warn', text: 'Mac problems: no destination in this config' });
+    if (!mac.outbox?.gist || mac.kvm?.endpoints?.length) todo.push({ cmd: `housesitter adopt ${name} --notify ntfy`, why: 'a phone notification, no account needed' });
+  }
+  aItems.push(...kvmAlertItems(alerts, now));
+  if (alerts.install) todo.push({ cmd: `housesitter watch-kvm ${name} --install`, why: 'on this Mac: check the KVM every minute and report silence' });
   for (const t of [tokenItem("the KVM's", st?.outbox_token, now, { cmd: `housesitter secret ${name} outbox-token --kvm`, why: "a GitHub token with gist scope that doesn't expire, sealed on the KVM" }),
     tokenItem("this Mac's", mac.outbox?.gist ? outboxToken : null, now, { cmd: 'gh auth refresh -s gist', why: `or remove outbox.token from ${name}'s config, and this Mac uses gh's own token` })].filter(Boolean)) {
     const { fix, ...item } = t;

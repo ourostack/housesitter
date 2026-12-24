@@ -9,8 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { SWAP_MAX_PCT, beatsFromGist, fleetRows, parseSwapUsage, problems, readFleet, renderFleet, sampleHostHealth, summarizeCopilotProcesses } from '../src/fleet.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
-const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
-fs.mkdirSync(scratchRoot, { recursive: true });
+const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
 const scratch = fs.mkdtempSync(path.join(scratchRoot, 'fleet-'));
 
 const NOW = Date.parse('2026-11-14T20:00:00Z');

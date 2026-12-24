@@ -10,8 +10,7 @@ import { fakeSecretDeps, sealOnKvm, secretTarget } from '../src/secrets.mjs';
 import { pinnedSsh, sitterClient } from '../src/sitter.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
-const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
-fs.mkdirSync(scratchRoot, { recursive: true });
+const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
 const scratch = fs.mkdtempSync(path.join(scratchRoot, 'secrets-'));
 const cli = (args, input) => spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', input, env: { ...process.env, HOUSESITTER_CONFIG: path.join(scratch, 'config.json') } });
 const onSitter = (a) => `python3 /etc/kvmd/user/housesitter/sitter.py ${a}`;

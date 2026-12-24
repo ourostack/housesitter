@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
 import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps, kvmAddress } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
-import { accessLine, adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
+import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor } from '../src/doctor.mjs';
+import { alertFacts, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
+import { pluginItem, readKvmPlugin } from '../src/kvm-plugin.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
 import { glimpse as paintGlimpse, painter, beside } from '../src/paint.mjs';
 import { Refusal, driver, observeScreen, open, outboxTransport, passivePicture } from '../src/hands.mjs';
@@ -236,11 +238,20 @@ async function fleetCheckIn(opt, json) {
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
   }
   const cfg = loadConfig();
-  const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent }).filter(([, v]) => v));
+  const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent, tell: opt.tell }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
-  let kvms;
-  try { kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(CheckIn.tailnetStatus())); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall }), kvms);
+  if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
+    throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
+  }
+  let kvms, net;
+  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall }), kvms, net);
+  if (fleet.tell && !opt.uninstall) {
+    const f = silentKvmsPath();
+    const before = Watch.loadState(f);
+    const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
+    if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
+  }
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
@@ -674,7 +685,7 @@ async function main() {
     say(`${fake ? 'REHEARSAL (a pretend KVM; nothing leaves this computer): ' : ''}adopting the KVM for ${name}${x.dryRun ? ' (dry run: nothing changes)' : ''}\n`);
     const results = await adopt(x);
     // Run on the Mac itself, adopt also puts it on the fleet page, under the name its KVM gives it.
-    if (opt['this-mac'] && !fake && !x.dryRun && results.every((r) => r.ok || r.decision)) {
+    if (opt['this-mac'] && !fake && !x.dryRun && results.every((r) => r.ok || r.decision || r.id === 'plugin')) {
       const about = mac.about || {};
       try { await fleetCheckIn({ install: true, quiet: true, as: about.name || name, kind: about.kind, agent: about.agent }, false); } catch (e) { say(`○ not on the fleet page yet: ${e.message}`); }
     }
@@ -773,20 +784,30 @@ async function main() {
   if (cmd === 'status' || cmd === 'doctor') {
     const [kvm, sit] = await Promise.all([kvmLook(mac).catch((e) => ({ error: e.message })), sitterClient(mac).status().catch((e) => ({ errors: [e.message] }))]);
     // Both also say who can get into the KVM right now, each way tried (src/kvm-access.mjs).
-    const shell = fs.existsSync(sshKeyPath(name)) ? await sshRunner(name, kvmHost(mac), { check: true })('true') : { status: 255, stderr: 'no root key here' };
+    const root = fs.existsSync(sshKeyPath(name)) ? sshRunner(name, kvmHost(mac), { check: true }) : null;
+    const shell = root ? await root('true') : { status: 255, stderr: 'no root key here' };
+    const plugin = await readKvmPlugin(shell.status === 0 ? root : null);
     const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name) });
     const access = await Access.kvmAccess({ name, mac, mine: Access.here({ facts: admin, shell, kvmError: kvm.error }), local: Boolean(opt.local), vaultOf });
-    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
+    const peers = opt.local ? null : await CheckIn.watchingKvms(targetKvm(mac, sit));
+    const now = Date.now();
+    const local = localChecks({ mac, cfg: loadConfig(), here: admin.here, sit, now });
+    const alerts = alertFacts({ mac, sit, local, peers, now });
+    const startup = startupFacts(sit.status, local.automatic);
+    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, kvm_plugin: plugin, kvm_alerts: alerts, startup, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
     if (opt.plain) {
       console.log(kvm.error ? `KVM: not reached (${kvm.error})` : `KVM via ${kvm.via}: ${kvm.model || 'kvmd'}; video ${kvm.video.online ? `on, ${kvm.video.resolution}` : 'no signal'}; keyboard ${kvm.hid.keyboard_online ? 'online' : 'offline'}`);
       console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: no status (${(sit.errors || []).join('; ') || 'no route'})`);
       console.log(`KVM access: ${accessLine(access)}`);
+      console.log(pluginItem(plugin, name).text);
+      for (const item of kvmAlertItems(alerts, now)) console.log(`KVM alerts: ${item.text}`);
+      if (alerts.install) console.log(`On this Mac: housesitter watch-kvm ${name} --install`);
       return 0;
     }
     // This Mac's outbox token, as GitHub sees it now: one read of the status gist.
     const gh = mac.outbox?.gist ? O.gistClient({ token: () => (mac.outbox.token && secretStore().get(mac.outbox.token)) || O.ghCliToken() }) : null;
     if (gh) await gh.get(mac.outbox.gist).catch(() => {});
-    const model = buildDoctor({ name, mac, kvm, sit, access, outboxToken: gh?.seen });
+    const model = buildDoctor({ name, mac, kvm, sit, access, plugin, outboxToken: gh?.seen, alerts, startup, now });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
     return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked || model.agentBlocked) ? 3 : 0;
   }
@@ -833,21 +854,12 @@ async function main() {
     if (!opt['i-see-the-field']) throw new Refusal('input-invalid', `Teach the sitter ${name}'s password prompt only while you can see the FileVault or login password field (or, with --grid, the login window's list of users) on the KVM's own picture (housesitter screenshot ${name}). Then run again with --i-see-the-field.`);
     let grid = '';
     if (!!opt.grid && !!opt.filevault) throw new Refusal('input-invalid', '--grid and --filevault are two different lessons: a list of users is only ever clicked, never typed into. Teach each on its own.');
-    if (opt.regions && opt.grid) throw new Refusal('input-invalid', '--regions is for a password prompt (the lock screen, or --filevault), not --grid.');
-    if (!opt.grid && !opt.filevault && !opt.regions) throw new Refusal('input-invalid', 'Lock lessons need --regions with tight field and hint rectangles [left, top, right, bottom], as fractions of the whole KVM picture. Show the empty password field and Touch ID or Enter Password text; do not include wallpaper.');
-    let regions = '';
-    if (opt.regions) {
-      let parsed;
-      try { parsed = JSON.parse(opt.regions); } catch { throw new Refusal('input-invalid', '--regions needs a JSON object with field and hint rectangles.'); }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Refusal('input-invalid', '--regions needs a JSON object with field and hint rectangles.');
-      regions = ` --regions '${JSON.stringify(parsed).replace(/'/g, "'\\''")}'`;
-    }
     if (opt.grid) {
       const [gx, gy] = [Number(rest[0]), Number(rest[1])];
       if (!(gx > 0 && gx < 1 && gy > 0 && gy < 1)) throw new Refusal('input-invalid', '--grid needs your account tile as two fractions of the screen, like --grid 0.48 0.87 (x then y, from housesitter screenshot)');
       grid = ` --grid ${gx} ${gy}`;
     }
-    const r = await sitterSsh(mac)(onSitter(mac, `learn-prompt${opt.filevault ? ' --filevault' : ''}${grid}${regions} taught over SSH by an operator who saw the screen`));
+    const r = await sitterSsh(mac)(onSitter(mac, `learn-prompt${opt.filevault ? ' --filevault' : ''}${grid} taught over SSH by an operator who saw the screen`));
     if (r.status !== 0) throw new Refusal(r.status === 2 ? 'input-invalid' : 'action-failed', sshWhy(r, 'learn-prompt'));
     say(`learned: ${String(r.stdout).trim()}. The sitter types only where a frame matches this.`);
     return 0;

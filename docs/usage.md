@@ -10,6 +10,8 @@ housesitter demo night                   one bad night, rehearsed: a panic, a fr
 housesitter adopt <mac> --address <ip>   set up a new KVM next to <mac>: three cables in, then this
     [--notify ntfy|<url>] [--email <you@example.com>] [--watched-by <url>] [--location home|away] [--fingerprint <sha256>]
     [--this-mac] [--outbox] [--dry-run] [--fake]
+                                         also update an existing older Housesitter plugin; leave its agent running.
+                                         A plugin failure returns nonzero but does not block sitter startup or hardening.
 housesitter secret <mac> <mac-password|kvm-admin|outbox-token|ntfy-token|apple-account|<name>> [--kvm] [--fake]
                                          store a secret (read from stdin, no echo) in this Mac's Keychain; any <name> of
                                          lower-case letters, digits and dashes (like setup-password) is housesitter/<mac>-<name>.
@@ -41,6 +43,11 @@ housesitter plug <mac> adopt <ip>|status|prove|watch --kvm   a plug on the KVM's
                                          on lasting evidence that the KVM is dead or blind (--uninstall stops it;
                                          --agent <agent> says who is told)
 
+housesitter status <mac> [--plain|--private|--json] [--local]
+                                         ALERTS says who watches this KVM and who can hear if it goes silent.
+                                         --local skips other controllers and KVMs. --json includes kvm_alerts and kvm_plugin.
+                                         The plugin version is the installed copy, compared with this CLI's release.
+                                         Without KVM admin access its version is unknown, not necessarily absent.
 housesitter doctor <mac> [--private]     everything in one screen: what the KVM sees, the Mac, the budgets
                                          (--private hides the picture, for a screenshot or a screen share)
                                          KVM ACCESS says whose root key and password get into the KVM right now, each one
@@ -65,8 +72,7 @@ housesitter watch-kvm <mac> --install   on the Mac: a LaunchAgent that checks th
                                          [--silent-min 5] [--test]; also --once, --status, --uninstall
 housesitter alert-test <mac> [--again]  one real "I'm stuck" message through the rules, marked TEST (over SSH; once a day)
 housesitter learn-prompt <mac> --i-see-the-field --filevault  teach FileVault during a restart
-housesitter learn-prompt <mac> --i-see-the-field --regions '<json>'
-                                         teach the lock screen's empty field and hint (see Lock lessons below)
+housesitter learn-prompt <mac> --i-see-the-field  teach the lock screen (see Password lessons below)
 housesitter learn-prompt <mac> --i-see-the-field --grid <x> <y>  the login window's list of users: x y is your
                                          account's tile, as fractions of the screen (0.48 0.87)
 housesitter power-cycle <mac> --attended  you have looked: skip the frozen-desktop check (never the budgets)
@@ -143,7 +149,7 @@ housesitter laptop-arrival <mac> [--config <file>] [--dry-run] [--status] [--ins
                                          date and tell the agent once: update and restart its Copilot app (sessions saved and resumed), unload the jobs
                                          this Mac took over, verify its Hub daemon; every step checks first, so a second run changes nothing
 housesitter fleet [--stale-min 15] [--disk-floor-gb 20] [--always-on <mac>,<mac>] [--from <gist.json>]   every Mac side by side from the fleet
-housesitter fleet check-in [--install | --uninstall] [--as <name>] [--kind personal|work] [--agent <name>]   put this Mac on the fleet page every KVM serves to your phone; --install checks in every minute
+housesitter fleet check-in [--install | --uninstall] [--as <name>] [--kind personal|work] [--agent <name>] [--tell <agent>]   put this Mac on the fleet page every KVM serves to your phone; --install checks in every minute; --tell messages that agent on this Mac when a KVM goes silent and when it is back
 housesitter fleet run <host> <step> [--wait <s>] --why "<reason>"   ask another Mac, through the fleet gist, to run one step on its allowlist (`caretakers.fleet_run` in its config); it runs once, expires after a day, and posts its exit code and last lines back
 housesitter fleet run --status [--id <id>]   the requests and what became of each; exit 1 when one failed, timed out, was refused or expired
 housesitter fleet run --serve [--quiet]   one serving pass on this Mac: run what is asked of it and allowed (bot.ouro.housesitter.fleet-run runs it every minute; installed by --install-recovery)
@@ -154,20 +160,14 @@ housesitter doctor                       check this computer's setup and report 
                                          If the command won't start, run node bin/housesitter.mjs doctor from the Housesitter clone
 ```
 
-## Lock lessons
+## Password lessons
 
-Lock lessons now use two marked widgets, not a screen-wide collection of bright pixels. On the KVM's own picture, show the **empty password field** and its **hint text** (for example, “Touch ID or Enter Password”). An avatar or wallpaper alone is not enough. Mark each widget with `[left, top, right, bottom]` as fractions of the whole HDMI picture. Keep the field rectangle on its border and the hint rectangle tight around its text; exclude surrounding wallpaper. The hint may be inside the field, but its rectangle must leave room for the field's border.
+Get the password form on the KVM's own picture: the account's name, the **empty password field** and the **hint** below it (for example, “Touch ID or Enter Password”). Then run `housesitter learn-prompt studio --i-see-the-field`, with `--filevault` at the screen a restart shows. There is nothing to measure: the sitter finds the name and the hint, which macOS centres on the screen, and the field between them.
 
-```sh
-# Synthetic coordinates, NOT a lesson for your Mac: measure its own KVM picture.
-housesitter learn-prompt studio --i-see-the-field \
-  --regions '{"field":[0.43,0.85,0.57,0.8933],"hint":[0.42,0.907,0.58,0.927]}'
-```
+From three frames it keeps only drawn text: pixels brighter than what is on both sides of them. So a photo behind the form isn't part of the lesson, and the lesson still matches after the wallpaper changes. The field's text and the whole hint must each match at least 90%, at one common offset of up to 1.2% of the screen's width and 4.56% of its height. A missing widget, another layout or an unknown screen refuses typing; a changed form needs a new lesson.
 
-The sitter takes three frames. It learns signed local contrast within each marked widget and requires both widgets to match at least 90%, at one common offset. It searches up to 1.2% of screen width and 4.56% of screen height in either direction. Reference pixel centres scale with the picture's resolution; the search uses native HDMI pixels, so a one-pixel movement does not disappear between coarse samples. It does not lower the threshold or search for the field and hint independently. Missing widgets, changed relative layout and an unknown screen still refuse typing. macOS can hide the password field until a key is pressed, and Shift is not enough: where the taught hint is in its place and the field is not, the sitter presses Backspace, which shows the field and types nothing, and looks again. It presses that key on no other screen, and types the password only once the field shows. A larger redesign needs another trusted lesson.
+macOS can hide the password field until a key is pressed, and Shift is not enough: where the taught hint is in its place and the field is not, the sitter presses Backspace, which shows the field and types nothing, and looks again. It presses that key on no other screen, and types the password only once the field shows.
 
-Existing FileVault, user-list and lock lessons remain readable. Once a new widget-based lock lesson exists, the sitter ignores old lock lessons, so an avatar-only match cannot bypass the field and hint. An upgrade alone cannot recover features an old lesson never stored: teach the new lesson on the KVM before relying on wallpaper tolerance. The watch-only SSH key remains limited to `watch_check` and `status`; use an already-authorized operator connection or run `sitter.py learn-prompt --regions '<json>'` locally on the KVM. Do not widen the watch key.
-
-Tests use synthetic fields and text over two unrelated wallpapers, joint movement and a doubled resolution; they check missing widgets, independent movement, noisy/bright pictures, a desktop, password trust and lock policy. These tests are not a live-device unlock or a replay of the November 17 incident.
+Lessons from before 0.3.32 are still read. One learned from marked rectangles can hold bits of the wallpaper, and one learned from bright pixels can hold the avatar: teach those screens again. A new lesson replaces the bright-pixel ones for its screen. The watch-only SSH key can't teach.
 
 Add `--json` to any command for machine output. `version --json` returns `{"version":"..."}` and `tailnet-policy --json` returns `{"policy":"..."}`, with the full policy text. The config file is `~/.config/housesitter/config.json`, or `$HOUSESITTER_CONFIG`.

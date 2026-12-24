@@ -14,7 +14,6 @@ sys.path.insert(0, PLUGIN)
 sys.path.insert(0, HERE)
 from fake_gist import FakeGists  # noqa: E402
 
-SCRATCH = os.path.join(ROOT, ".scratch")
 IN, OUT, FLEET = "in0000", "out000", "fleet0"
 
 
@@ -33,8 +32,7 @@ def iso(ts):
 
 class PluginCase(unittest.TestCase):
     def setUp(self):
-        os.makedirs(SCRATCH, exist_ok=True)
-        self.dir = tempfile.mkdtemp(dir=SCRATCH, prefix="plugin-")
+        self.dir = tempfile.mkdtemp(prefix="plugin-")
         self.state = os.path.join(self.dir, "state")
         self.home = os.path.join(self.dir, "home")
         os.makedirs(self.home)

@@ -180,6 +180,18 @@ test('check-in dry-run refuses before doing anything and does not suggest a real
 });
 
 
+test('check-in leaves a config that another tool generates alone, and says what to add at its source', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-generated-')), config = path.join(dir, 'config.json');
+  const text = JSON.stringify({ _generated: 'generated from settings/config.json; edit there', macs: {}, fleet: { name: 'Studio' } });
+  fs.writeFileSync(config, text);
+  const r = spawnSync(process.execPath, [BIN, 'fleet', 'check-in', '--install', '--tell', 'sam'], { encoding: 'utf8', env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: config } });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /nothing was sent or installed.*generated from settings\/config\.json; edit there.*"fleet": \{"name":"Studio","tell":"sam"\} at the source/s);
+  assert.equal(fs.readFileSync(config, 'utf8'), text);
+  assert.equal(fs.existsSync(path.join(dir, 'Library')), false, 'no job');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('a peer link names a Mac the config knows; a returning Mac is the one laptop-arrival.json names; an unknown one is refused with the known names', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-'));
   const config = path.join(dir, 'config.json');

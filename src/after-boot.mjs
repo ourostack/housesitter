@@ -28,12 +28,6 @@ export function startsAtLogin(p) {
   return p.RunAtLoad === true || k === true || Boolean(k && typeof k === 'object' && 'SuccessfulExit' in k);
 }
 
-// The plists that Login Items has switched off for this user, from `sfltool dumpbtm`, which only answers an administrator.
-export function switchedOffIn(text, uid) {
-  const mine = String(text).split(/^ *Records for UID /m).find((s) => s.startsWith(`${uid} `)) || '';
-  return new Set(mine.split(/^ *#\d+:/m).filter((r) => /Disposition: \[.*\bdisallowed\b/.test(r)).map((r) => r.match(/^ *URL: (?:file:\/\/)?(\/.*\.plist)$/m)?.[1]).filter(Boolean));
-}
-
 // `ouro-v2 doctor` exits 3 when it ran and found something, which it reports itself.
 const foundSomething = (p, a) => a.exit === 3 && Array.isArray(p.ProgramArguments) && /(^|\/)ouro(-v2)?$/.test(p.ProgramArguments[0]) && p.ProgramArguments[1] === 'doctor';
 
@@ -44,7 +38,6 @@ export function realDeps({ home = os.homedir(), uid = process.getuid(), loginSta
     launchctl: (a) => run('/bin/launchctl', a),
     plutil: (a) => run('/usr/bin/plutil', a),
     held: () => loadConfig().launchd_disabled,
-    switchedOff: async () => { const r = await run('/usr/bin/sudo', ['-n', '/usr/bin/sfltool', 'dumpbtm']); return r.code === 0 ? switchedOffIn(r.stdout, uid) : null; },
     managed: async () => !/^MDM enrollment: No/m.test((await run('/usr/bin/profiles', ['status', '-type', 'enrollment'])).stdout),
     host: os.hostname().replace(/\.local$/, ''),
     setupAssistantOpen: async () => (await run('/usr/bin/pgrep', ['-x', '-U', String(uid), 'Setup Assistant'])).code === 0,
@@ -68,7 +61,7 @@ async function readJob(file, plutil) {
   }
 }
 
-// Every job of this login that should have started: { label, file, state, why, waiting, held_start, no_answer, unproven }. `also` names
+// Every job of this login that should have started: { label, file, state, why, waiting, held_start, no_answer }. `also` names
 // the jobs Housesitter started: an interval job is no longer held then, and still has to be judged.
 export async function lookAtJobs(d, also = []) {
   const held = new Set([].concat(d.held() || []));
@@ -76,7 +69,7 @@ export async function lookAtJobs(d, also = []) {
   if (off.code !== 0) throw new Error('launchctl print-disabled failed');
   const disabled = disabledMap(off.stdout);
   const jobs = new Map();
-  let loginItems, managed;
+  let managed;
   for (const dir of d.dirs) {
     if (!fs.existsSync(dir)) continue;
     for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.plist')).sort()) {
@@ -95,15 +88,12 @@ export async function lookAtJobs(d, also = []) {
       if (!startsAtLogin(p) && !a.held_start && !also.includes(p.Label)) continue; // an interval job is late only when launchd says it is holding a due start
       const row = judgeAgent({ label: p.Label, held: held.has(p.Label), disabled: disabled.get(p.Label) ?? p.Disabled === true, keepAlive: p.KeepAlive === true, a });
       // Running now is what matters here, however the run before it ended.
-      if (row.state === 'failing' && a.running) Object.assign(row, { state: 'ok', why: `running (pid ${a.pid})`, unproven: true });
+      if (row.state === 'failing' && a.running) Object.assign(row, { state: 'ok', why: `running (pid ${a.pid})` });
       const waiting = row.state === 'failing' && a.loaded && !a.runs && a.pid === null;
       if (row.state === 'failing' && foundSomething(p, a)) Object.assign(row, { state: 'ok', why: 'its last run found something, and reported it' });
-      if (row.why === 'not loaded') {
-        if (loginItems === undefined) loginItems = await d.switchedOff();
-        if (loginItems?.has(file)) Object.assign(row, { state: 'off', why: 'Login Items' });
-        // Where Login Items cannot be read: management's software installs its jobs for every user, and on a Mac that is not enrolled they stay unloaded.
-        else if (!loginItems && dir !== d.dirs[0] && !(managed ??= await d.managed())) row.state = 'info';
-      }
+      // Management's software installs its jobs for every user, and on a Mac that is not enrolled they stay unloaded. (Whether a person
+      // switched a job off in Login Items is not asked: macOS tells only an administrator, and may ask the person for a password.)
+      if (row.why === 'not loaded' && dir !== d.dirs[0] && !(managed ??= await d.managed())) row.state = 'info';
       jobs.set(p.Label, { ...row, file, waiting, held_start: Boolean(a.held_start) });
     }
   }
@@ -113,7 +103,7 @@ export async function lookAtJobs(d, also = []) {
 const jobsN = (n) => `${n} job${n === 1 ? '' : 's'}`;
 
 // One pass. The first after a login has settled starts what login never started, once each; the next one judges and tells the
-// agent, once per login and only when something had to be started or is not right. Later passes keep the list current for --status.
+// agent, only when something had to be started or is not right. Then nothing is looked at until the next login.
 export async function pass({ state, now = Date.now(), dryRun = false, tell, deps: d, log = () => {} }) {
   const file = fileOf(state);
   let st = readJson(file, {});
@@ -125,14 +115,13 @@ export async function pass({ state, now = Date.now(), dryRun = false, tell, deps
   const login = await d.loginStartedAt();
   if (!login) return { action: 'no-login' };
   if (Math.abs(login - Date.parse(st.login_at || 0)) > SAME_LOGIN_MS) {
-    st = { login_at: iso(login), seen_at: iso(now), stage: 'start', started: {}, reported: st.reported || [], unsent: st.unsent || [], jobs: [] };
+    st = { login_at: iso(login), seen_at: iso(now), stage: 'start', started: {}, unsent: st.unsent || [], jobs: [] };
   }
   if (dryRun ? now - login < SETTLE_MS : now - Date.parse(st.seen_at) < SETTLE_MS) { save(); await send(); return { action: 'settling' }; }
 
+  if (st.stage === 'done' && !dryRun) { await send(); return { action: 'done' }; }
+
   const jobs = await lookAtJobs(d, Object.keys(st.started));
-  const failing = jobs.filter((j) => j.state === 'failing').map((j) => j.label);
-  // Mended, so that failing again is news: it ended well or stays up. Running again after a bad run is not that yet.
-  st.reported = st.reported.filter((l) => failing.includes(l) || jobs.some((j) => j.label === l && j.unproven));
   const wait = jobs.some((j) => j.no_answer) && (st.tries = (st.tries || 0) + 1) < TRIES;
   if (st.stage === 'start') {
     const waiting = jobs.filter((j) => j.waiting && !st.started[j.label]);
@@ -146,16 +135,15 @@ export async function pass({ state, now = Date.now(), dryRun = false, tell, deps
       log(`${r.code === 0 ? 'started' : 'could not start'} ${j.label}`);
     }
     if (!wait) Object.assign(st, { stage: 'judge', tries: 0 });
-  } else if (st.stage === 'judge') {
-    if (dryRun) return { action: 'would-judge', jobs };
+  } else {
+    if (dryRun) return { action: st.stage === 'done' ? 'checked' : 'would-judge', jobs };
     const text = wait ? null : report({ st, jobs, d });
     if (!wait) st.stage = 'done';
     if (text) {
-      st.reported = [...new Set([...st.reported, ...jobs.filter((j) => j.state === 'failing' && !j.no_answer).map((j) => j.label)])];
       st.unsent.push(text);
       recordIncident(state, { at: iso(now), kind: 'after-login', evidence: text.split('\n')[0] });
     }
-  } else if (dryRun) return { action: 'checked', jobs };
+  }
   st.checked_at = iso(now);
   st.jobs = jobs;
   save(); // before the message, which can take a minute
@@ -167,10 +155,7 @@ export async function pass({ state, now = Date.now(), dryRun = false, tell, deps
 export function report({ st, jobs, d }) {
   const started = Object.entries(st.started);
   const bad = jobs.filter((j) => j.state === 'failing');
-  // One the agent was told about after an earlier login, failing ever since, is not news.
-  const known = bad.filter((j) => st.reported.includes(j.label) && !st.started[j.label]);
-  const news = bad.filter((j) => !known.includes(j));
-  if (!started.length && !news.length) return null;
+  if (!started.length && !bad.length) return null;
   const L = [];
   if (started.length) {
     const stateOf = (l) => jobs.find((j) => j.label === l)?.state;
@@ -180,17 +165,16 @@ export function report({ st, jobs, d }) {
     L.push(`${d.host}: the login Housesitter saw at ${hhmm(Date.parse(st.seen_at))} had left ${jobsN(started.length)} unstarted by ${hhmm(Date.parse(started[0][1].at))}. Housesitter started ${up === started.length ? (up === 1 ? 'it, and it is' : 'them, and all are') + ' fine now' : `them; ${up} of ${started.length} are fine now`}.`);
     L.push(held ? `Cause: macOS had not finished logging in, and launchd said it was holding ${held === started.length ? 'them' : `${held} of them`}.${st.setup_assistant ? ' Setup Assistant was open at the time, which may be why.' : ''}` : 'Cause: not known; launchd gave no reason.');
     if (gone.length) L.push(`Switched off or removed since: ${gone.join(', ')}.`);
-  } else L.push(`${d.host}: after the login Housesitter saw at ${hhmm(Date.parse(st.seen_at))}, ${jobsN(news.length)} that should be running ${news.length === 1 ? 'is' : 'are'} not right.`);
-  for (const j of news) {
+  } else L.push(`${d.host}: after the login Housesitter saw at ${hhmm(Date.parse(st.seen_at))}, ${jobsN(bad.length)} that should be running ${bad.length === 1 ? 'is' : 'are'} not right.`);
+  for (const j of bad) {
     const s = st.started[j.label];
     const why = s?.error ? `launchctl would not start it: ${s.error}` : j.waiting && s ? 'Housesitter asked launchd to start it, and it still has not started' : j.why;
     const fix = j.why === 'not loaded' ? `launchctl bootstrap gui/${d.uid} '${j.file}'` : !j.waiting && !j.no_answer && j.file.endsWith(`${j.label}.plist`) ? `read its log, at the path after StandardErrorPath in ${j.file}` : null;
-    L.push(`- ${j.label}${s && !s.error ? ' (started by Housesitter)' : ''}: ${why}${j.why === 'not loaded' ? ', though launchctl does not have it switched off' : ''}${fix ? `. ${j.why === 'not loaded' ? 'To load it' : 'Next'}: ${fix}` : ''}`);
+    L.push(`- ${j.label}${s && !s.error ? ' (started by Housesitter)' : ''}: ${why}${j.why === 'not loaded' ? ', though launchctl does not have it switched off' : ''}${fix ? `. ${j.why === 'not loaded' ? 'To load it' : 'Next'}: ${fix}` : ''}${j.why === 'not loaded' ? '. If a person switched it off in Login Items, leave it off and add it to launchd_disabled in config.json' : ''}`);
   }
-  if (known.length) L.push(`Reported after an earlier login and still failing, so yours too: ${known.map((j) => `${j.label} (${j.why})`).join(', ')}.`);
   const info = jobs.filter((j) => j.state === 'info').map((j) => j.label);
   if (info.length) L.push(`For information only, leave these as they are: ${info.join(', ')}. They are not loaded; they were installed for every user of this Mac, which is not enrolled in management.`);
-  L.push(news.length ? 'The jobs marked - are yours to fix, without asking a person. The list now (this only reads): housesitter restart-copilot --status' : 'Nothing is left to do.');
+  L.push(bad.length ? 'The jobs marked - are yours to fix, without asking a person. Housesitter looks once per login, so check one now with: launchctl print gui/' + d.uid + '/<job>' : 'Nothing is left to do.');
   return L.join('\n');
 }
 
@@ -199,9 +183,11 @@ export function readAfterBoot(state) {
   return st && { login_at: st.seen_at, checked_at: st.checked_at || null, started: Object.keys(st.started || {}), failing: (st.jobs || []).filter((j) => j.state === 'failing').map(({ label, why }) => ({ label, why })), info: (st.jobs || []).filter((j) => j.state === 'info').map((j) => j.label), should_run: (st.jobs || []).filter((j) => ['ok', 'failing'].includes(j.state)).length, unsent: st.unsent?.length || 0 };
 }
 
+const when = (at) => { const d = new Date(at); return `${d.toDateString() === new Date().toDateString() ? '' : `on ${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} `}at ${hhmm(d.getTime())}`; };
+
 export function renderAfterBoot(r) {
   if (!r?.checked_at) return 'login jobs: not checked yet since the last login';
-  const L = [`login jobs: ${r.should_run - r.failing.length} of ${r.should_run} fine at ${hhmm(Date.parse(r.checked_at))}${r.started.length ? `; Housesitter started ${r.started.length} that the ${hhmm(Date.parse(r.login_at))} login had not` : ''}${r.unsent ? '; the report has not reached the agent yet and is sent again each check' : ''}`];
+  const L = [`login jobs: ${r.should_run - r.failing.length} of ${r.should_run} fine ${when(r.checked_at)}, checked once after the login at ${hhmm(Date.parse(r.login_at))}${r.started.length ? `; Housesitter started ${r.started.length} that the login had not` : ''}${r.unsent ? '; the report has not reached the agent yet and is sent again each check' : ''}`];
   for (const f of r.failing) L.push(`  ✗ ${f.label}: ${f.why}`);
   if (r.info?.length) L.push(`  not loaded, for information: ${r.info.join(', ')}`);
   return L.join('\n');

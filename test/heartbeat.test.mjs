@@ -14,8 +14,7 @@ import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = !haveSqlite() || typeof WebSocket !== 'function';
 const BUNDLE = '/Applications/Fake Copilot.app';
-const SCRATCH = path.join(path.dirname(new URL(import.meta.url).pathname), '.scratch');
-fs.mkdirSync(SCRATCH, { recursive: true });
+const SCRATCH = process.env.TMPDIR; // the sandbox setup.mjs removes
 const A = 'aaaaaaaa-0000-4000-8000-000000000001', B = 'bbbbbbbb-0000-4000-8000-000000000002', C = 'cccccccc-0000-4000-8000-000000000003';
 
 const SAMPLE = `Call graph:

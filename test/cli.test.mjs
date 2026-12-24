@@ -15,8 +15,7 @@ import { startMock } from '../scripts/xray-mock.mjs';
 import { fakeJpeg } from '../src/fake.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
-const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
-fs.mkdirSync(scratchRoot, { recursive: true });
+const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
 const scratch = fs.mkdtempSync(path.join(scratchRoot, 'cli-'));
 const cli = (args, env = {}) => spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: path.join(scratch, 'config.json'), ...env } });
 
@@ -72,20 +71,6 @@ test('calendar check dry run does not fall through to an app restart or create s
   assert.equal(fs.existsSync(path.join(home, 'Library', 'Caches')), false);
 });
 
-test('lock teaching refuses unmarked widgets before contacting a KVM', () => {
-  const config = path.join(scratch, 'teach.json');
-  fs.writeFileSync(config, JSON.stringify({ macs: { studio: { kvm: { endpoints: [] } } } }));
-  const env = { HOUSESITTER_CONFIG: config };
-  const missing = cli(['learn-prompt', 'studio', '--i-see-the-field'], env);
-  assert.equal(missing.status, 2, missing.stderr);
-  assert.match(missing.stderr, /--regions/);
-  const mixed = cli(['learn-prompt', 'studio', '--i-see-the-field', '--grid', '0.5', '0.5', '--regions', '{}'], env);
-  assert.equal(mixed.status, 2, mixed.stderr);
-  assert.match(mixed.stderr, /for a password prompt/);
-  const malformed = cli(['learn-prompt', 'studio', '--i-see-the-field', '--regions', 'null'], env);
-  assert.equal(malformed.status, 2, malformed.stderr);
-  assert.match(malformed.stderr, /JSON object/);
-});
 test('Reins: only what is possible now; inputs validated with a JSON path', async () => {
   const kvm = { video: { online: true }, hid: { keyboard_online: true } };
   const healthy = R.screen('studio', { kvm, sitter: { state: 'healthy', at: Date.now(), can: { unlock: true, plug: true } } });

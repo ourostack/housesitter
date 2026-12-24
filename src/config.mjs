@@ -46,17 +46,20 @@ export function loadConfig(file = configPath()) {
   return { macs: {}, ...j };
 }
 
+// A config another tool writes says so in `_generated`, and that tool replaces what is saved here.
 export function saveConfig(cfg, file = configPath()) {
+  if (cfg._generated) console.error(`housesitter: this change to ${file} will be lost, so make it at the source too: the file is ${cfg._generated}`);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(`${file}.new`, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(`${file}.new`, file);
 }
 
+export const macHost = (s) => String(s).toLowerCase().replace(/\.(local|[a-z0-9-]+\.ts\.net)\.?$/, '');
+
 // A Mac answers to its config name, its hostname (watch.by) and that hostname's .local and tailnet forms. Returns the
 // config name, or `name` unchanged when no Mac, or more than one, answers to it.
 export function macName(name, cfg = loadConfig()) {
-  const host = (s) => String(s).toLowerCase().replace(/\.(local|[a-z0-9-]+\.ts\.net)\.?$/, '');
-  const found = Object.hasOwn(cfg.macs, name) ? [] : Object.keys(cfg.macs).filter((k) => host(cfg.macs[k].watch?.by ?? k) === host(name));
+  const found = Object.hasOwn(cfg.macs, name) ? [] : Object.keys(cfg.macs).filter((k) => macHost(cfg.macs[k].watch?.by ?? k) === macHost(name));
   return found.length === 1 ? found[0] : name;
 }
 
