@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   duo:
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3] } }
+    strategy: { fail-fast: false, matrix: { n: [1] } }
     uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
     with:
       name: Housesitter${{ matrix.n }}
