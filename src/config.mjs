@@ -46,7 +46,9 @@ export function loadConfig(file = configPath()) {
   return { macs: {}, ...j };
 }
 
+// A config another tool writes says so in `_generated`, and that tool replaces what is saved here.
 export function saveConfig(cfg, file = configPath()) {
+  if (cfg._generated) console.error(`housesitter: this change to ${file} will be lost, so make it at the source too: the file is ${cfg._generated}`);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(`${file}.new`, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
   fs.renameSync(`${file}.new`, file);
