@@ -585,8 +585,8 @@ def asked(text, about):
         return "[Asked in the app%s. The only Mac you can see or touch is %s.]\n\n%s" % (", about “%s”" % about if about else "", mine, text)
     whose = next((m.get("agent") for m in macs() if m["name"] == about), None)
     return ("[Asked in the app, about “%s”%s. That isn't your Mac, and you can't see or touch it. The only one you can is %s, so do nothing to that for this: no unlock, click, key, typing or restart. "
-            "If something has to be done or found out on %s, send these exact words to %s with peer_send, to pass on to %s. Then answer that you can't reach %s, and only if they went, who has them.]\n\n%s"
-            % (about, ", where %s lives" % whose if whose else "", mine, about, agent or "the agent on your Mac", whose or "whoever looks after it", about, text))
+            "If something has to be done or found out on %s, send these exact words to %s with peer_send, to pass on to %s. Then answer that you can't reach %s, and only if they went, that %s has been asked to pass them on: you can't see whether they arrive or what comes of them.]\n\n%s"
+            % (about, ", where %s lives" % whose if whose else "", mine, about, agent or "the agent on your Mac", whose or "whoever looks after it", about, agent or "it", text))
 
 
 def about_and_words(text):
