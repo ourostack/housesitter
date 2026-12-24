@@ -2,16 +2,6 @@ name: Probe
 on: { push: { branches: ["probe/hands"] } }
 permissions: { contents: read }
 jobs:
-  duo:
-    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
-    with:
-      name: Housesitter
-      project: app/Housesitter.xcodeproj
-      scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests
-      prepare: |
-        nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
-        cd app && xcodegen -q
   over:
     runs-on: macos-26
     timeout-minutes: 30
@@ -26,6 +16,7 @@ jobs:
           TZ=UTC python3 ../scripts/page-sample.py 4173 2> "$RUNNER_TEMP/over/lines" &
           xcodegen -q
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$phone" -b >/dev/null; sleep 30
           echo '{"aps":{"alert":{"title":"Probe banner","body":"over the app"}}}' > "$RUNNER_TEMP/p.json"
           (while sleep 12; do xcrun simctl push "$phone" bot.ouro.housesitter "$RUNNER_TEMP/p.json" >/dev/null 2>&1; done) &
           xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -only-testing:HousesitterUITests/ProbeTests -resultBundlePath "$RUNNER_TEMP/over/over.xcresult" 2>&1 | grep -E "error:|PROBE|Test Case|\*\* " | tee "$RUNNER_TEMP/over/log"
