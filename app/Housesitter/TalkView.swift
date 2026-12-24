@@ -6,9 +6,9 @@ import SwiftUI
 struct TalkView: View {
     @State private var talk: Talk
     @State private var answering = false
-    /// What you answered while this was open, each after the message it came under. The record doesn't keep the questions.
+    /// What you answered while this was open, each with how many messages stood above it. The record doesn't keep the questions.
     @State private var answers: [Answer] = []
-    private struct Answer { var ask: Talk.Ask, allow: Bool, after: Talk.Said? }
+    private struct Answer { var ask: Talk.Ask, allow: Bool, after: Int }
     @Environment(Alerts.self) private var alerts
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
@@ -27,21 +27,21 @@ struct TalkView: View {
 
     var body: some View {
         NavigationStack {
-            OuroMessageList("Conversation with Housesitter") {
+            OuroMessageList("Conversation with Housesitter", sent: talk.outgoing?.id) {
                 if !talk.read, talk.trouble == nil {
                     note("Getting your conversation…")
                 } else if talk.said.isEmpty, talk.outgoing == nil, talk.read {
                     note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
                 }
-                answered(after: nil)
+                answered(after: 0)
                 ForEach(rows, id: \.offset) { row in
                     if let day = row.day { note(day) }
                     message(row.said, continued: row.continued)
-                    answered(after: row.said)
+                    answered(after: row.offset + 1)
                 }
                 if let sent = talk.outgoing { outgoing(sent) }
                 ForEach(talk.asks.filter { ask in !answers.contains { $0.ask.id == ask.id } }) { ask in
-                    question(ask, after: talk.said.last, open: true)
+                    question(ask, after: talk.said.count, open: true)
                 }
                 if talk.working, talk.asks.isEmpty {
                     // About ten seconds, most times, so it moves.
@@ -56,7 +56,7 @@ struct TalkView: View {
                     }
                     .frame(maxWidth: .infinity).padding(.top, 28)
                 }
-                if alerts.allowed == false {
+                if alerts.allowed == false, talk.asks.isEmpty {
                     VStack(spacing: 0) {
                         note("Notifications are off, so you’ll see answers only here.")
                         OuroButton("Open Settings", variant: .plain, size: .sm) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }
@@ -94,10 +94,10 @@ struct TalkView: View {
 
     private func answer(_ ask: Talk.Ask, allow: Bool) {
         answering = true
-        let last = talk.said.last
+        let above = talk.said.count
         Task {
             await talk.answer(ask, allow: allow)
-            if talk.trouble == nil { answers.append(Answer(ask: ask, allow: allow, after: last)) }
+            if talk.trouble == nil { answers.append(Answer(ask: ask, allow: allow, after: above)) }
             answering = false
         }
     }
@@ -121,12 +121,12 @@ struct TalkView: View {
         return talk.said.enumerated().map { i, said in
             defer { last = said.date ?? last }
             let day = said.date.flatMap { date in last.map { date.timeIntervalSince($0) > 3600 } ?? true ? date.short : nil }
-            return Row(offset: i, said: said, day: day, continued: day == nil && i > 0 && talk.said[i - 1].from == said.from && !answers.contains { $0.after == talk.said[i - 1] })
+            return Row(offset: i, said: said, day: day, continued: day == nil && i > 0 && talk.said[i - 1].from == said.from && !answers.contains { $0.after == i })
         }
     }
 
-    private func question(_ ask: Talk.Ask, after: Talk.Said?, open: Bool) -> some View {
-        OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: after?.from == .agent) {
+    private func question(_ ask: Talk.Ask, after: Int, open: Bool) -> some View {
+        OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: after > 0 && after <= talk.said.count && talk.said[after - 1].from == .agent) {
             VStack(alignment: .leading, spacing: 14) {
                 Text(ask.text.contains("?") ? ask.text : ask.text + "?")
                 if open {
@@ -140,8 +140,8 @@ struct TalkView: View {
         }
     }
 
-    private func answered(after said: Talk.Said?) -> some View {
-        ForEach(answers.filter { $0.after == said }, id: \.ask.id) { answer in
+    private func answered(after above: Int) -> some View {
+        ForEach(answers.filter { $0.after == above }, id: \.ask.id) { answer in
             question(answer.ask, after: answer.after, open: false)
             OuroMessage(role: .user) { Text(answer.allow ? "Allow once" : "Don’t") }
         }
