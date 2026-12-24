@@ -73,6 +73,8 @@ So housesitter types only where it sees the password prompt on its own picture, 
 
 **Password lessons:** the sitter finds the password form on the picture by itself and learns only its text, never the wallpaper; see [Password lessons](docs/usage.md#password-lessons). Teach a screen again if its lesson is from before 0.3.32: upgrading can't take the wallpaper out of an old one.
 
+On the Mac itself, `status` and `doctor` skip the restart trial and FileVault lesson when macOS confirms FileVault is off and automatic login is set for the current desktop account. This doesn't change what the sitter may type at a lock screen.
+
 <p align="center"><img src="docs/img/doctor.png" alt="housesitter doctor mini --private, a real run at 09:32 on 9 November against our mini and its Comet, with the gradient pixel wordmark. The picture is hidden; it reads as a desktop from a decoded frame, the taught prompt not on the picture, and the clock moving: it reads 9:32 AM, on the KVM's NPU in 1.39 ms. Looked 20 seconds ago, next look in 39 seconds, and it answers: the Mac's own heartbeat is 1.2 minutes old. The Mac is up at its desktop for at least 10 hours (since 22:57). The KVM is a GL.iNet Comet on kvmd 4.82 over the LAN, keyboard online, HDMI 2560 by 1440 read by the sitter with no viewer open. The password is verified; it has been taught FileVault, the lock screen and the list of users; the lock screen is unlocked when an agent asks. Budgets: 2 of 2 tries left before it stops, 3 of 3 this hour; no plug, so a frozen Mac is reported, never cycled, an open dot. Last incident 22:56: a restart's FileVault, unlocked by the sitter, nobody woken. Recent: 01:19 and 01:18, the Mac's TEST messages that its KVM went silent and came back, emailed; 23:30, a TEST alert, posted and emailed. Alerts go to ntfy and by email, the address shortened to its first letter; and the KVM is watched by the Mac itself, aris-mac-mini, last check 70 seconds ago." width="100%"></p>
 
 *The real `housesitter doctor` of our mini and its Comet at 09:32 on 9 November, drawn with `--private`, so my desktop stays out and my email address is cut to its first letter. The clock line is the new part: the KVM's NPU read 9:32 AM off the menu bar in 1.39 ms. Its last incident is still the 70-second restart it unlocked at 22:56, by itself; the one open dot is true: no plug yet.*
@@ -153,7 +155,7 @@ Then, on the agent Mac (or any Mac on the same network), with Node 22.18 or late
 npm install -g github:ourostack/housesitter
 housesitter secret studio mac-password            # once, into your Keychain; typed, never shown
 housesitter adopt studio --address 192.168.1.50 --this-mac --notify ntfy
-housesitter watch-kvm studio --install           # the Mac checks on its KVM every minute
+housesitter status studio                        # who watches the KVM and who can hear if it goes silent
 sudo pmset -a $(pmset -g cap | grep -ow autorestartatconnect || echo autorestart) 1 displaysleep 0 sleep 0  # on the Mac: starts when it gets power, awake, picture kept alive
 ```
 
@@ -434,7 +436,13 @@ A free ntfy.sh account may send 5 emails a day, counted per IP address. The sitt
 
 ### Who watches the KVM
 
-The sitter watches the Mac. Something has to watch the sitter, or a KVM that loses power, drops off the network or crashes leaves the Mac unguarded and nobody knows. The Mac does it:
+`housesitter status studio` and `housesitter doctor studio` show who watches the KVM under **ALERTS**. Each Mac that checks in tells the other KVMs which KVMs answered. After five minutes of missed answers, another KVM can alert the [iPhone app](app/README.md). That takes a Mac still checking in and a phone registered with the **watching** KVM. A browser subscription doesn't count.
+
+Status asks the other KVMs on the tailnet which ones are still checking this KVM. If it stops answering, the last check and the last answer have different times. An older page can list it without confirming a watch. Only the owner's sign-in can see whether a phone is registered. An unreadable list means unknown; a KVM where no phone has signed up has no app recipient. Registration doesn't prove delivery. `--local` skips the other KVMs. A local KVM plug watch can be configured to tell an agent about problems and repairs.
+
+For `fleet check-in --tell`, status distinguishes a setting on this Mac from a running job with a recent check-in on a watching KVM. During silence it also shows whether this Mac recorded sending an alert. That record doesn't say who read it.
+
+For a separate alert from the Mac, first check that `studio` is in that Mac's own config, that it can read the sitter, and that it has an ntfy topic. The Mac's watch doesn't send the sitter's JSON webhooks. Then, on that Mac:
 
 ```sh
 housesitter watch-kvm studio --install    # on the agent Mac itself
@@ -450,9 +458,9 @@ Give the watch its own SSH key, one that can't do anything else. Add it to the K
 command="python3 /etc/kvmd/user/housesitter/sitter.py watch-only",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ecdsa-sha2-nistp256 AAAA… aris-mac-mini watch
 ```
 
-With that line, the key may ask `watch_check` or `status` and nothing else, so watching the KVM never means root on it. Point the Mac's config at it with `"kvm": {"ssh_key": "~/.ssh/housesitter-watch"}`. That key only reads the sitter; commands that need root, and `doctor`'s check of whether this Mac can administer the KVM, always use `~/.ssh/housesitter-<mac>-ecdsa`.
+With that line, the key may ask `watch_check` or `status` and nothing else, so watching the KVM never means root on it. `watch-kvm` uses `~/.ssh/housesitter-<mac>-ecdsa` for SSH. A `kvm.ssh_key` override can let `status` read the sitter without proving that the watch can reach it. `doctor` checks administrative access with the default key.
 
-The messages go the way the sitter's do: the same ntfy topic, the same email address, with the token from the Mac's Keychain (`housesitter secret studio ntfy-token`). Both sides share one daily email cap: the sitter tells the Mac how many it has sent today, and the Mac hands over what it sent while the KVM was quiet, so they never go over 5 together. `doctor` shows the watch: "watched by the Mac itself, last check 40 s ago", or a warning when the Mac's checks stop. `--status` prints what the Mac last saw, `--uninstall` stops it, and its log is `~/Library/Logs/housesitter-watch-studio.log`.
+The messages go the way the sitter's do: the same ntfy topic, the same email address, with the token from the Mac's Keychain (`housesitter secret studio ntfy-token`). Both sides share one daily email cap: the sitter tells the Mac how many it has sent today, and the Mac hands over what it sent while the KVM was quiet, so they never go over 5 together. `doctor` shows the Mac watch's last check and warns when the checks stop. The name it reports doesn't prove where it sends alerts. `--status` prints what the Mac last saw, `--uninstall` stops it, and its log is `~/Library/Logs/housesitter-watch-studio.log`.
 
 If the Mac and the KVM die together (a power cut to both), neither can tell you. For that, `adopt --watched-by <url>` also has the sitter ping a dead man's switch you choose, such as a [healthchecks.io](https://healthchecks.io) check, every minute.
 

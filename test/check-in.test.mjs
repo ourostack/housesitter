@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { checkIn, fetchThrough, heardFrom, kvmsOf, maySleep, record, tailnet, tellOfSilence } from '../src/check-in.mjs';
+import { checkIn, fetchThrough, heardFrom, kvmsOf, maySleep, record, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
@@ -105,6 +105,36 @@ test('an agent hears once that a KVM is silent and once that it is back, also wh
   assert.match(said[3], /nothing here says whether the Mac is up/);
   assert.deepEqual(await pass(ask([down], true), {}), {}, 'one that answers this Mac is not silent');
   assert.equal(said.length, 4);
+});
+
+test('only the observing KVM can confirm a fresh watch of the exact target and its app registration', async () => {
+  const now = Date.now();
+  const target = 'studio.example.ts.net';
+  const peer = (dns) => ({ DNSName: `${dns}.`, Tags: ['tag:kvm'], Online: true });
+  const listed = () => ({ Peer: { a: peer(target), b: peer('desk.example.ts.net'), other: peer('desk.other.ts.net') } });
+  const own = { name: 'Studio', agent: 'some agent' };
+  const ask = (fetchFn) => watchingKvms(target, { network: () => ({ status: listed(), fetchFn }), now });
+  const read = (page, watch) => ask(async (url) => {
+    if (url !== 'https://desk.example.ts.net:8443/api/macs') throw new Error('not the observing KVM');
+    return Response.json({ own, macs: [{ ...own, page: page && `https://${page}:8443/`, watch }] });
+  });
+  const check = { target: 'studio', at: now, answered_at: now, app: true };
+  for (const app of [true, false, null]) {
+    assert.deepEqual(await read(target, { ...check, app }), [{ kvm: 'desk', at: now, answered_at: now, app }]);
+  }
+  for (const watch of [undefined, { ...check, at: now - 150001, answered_at: now - 150001 }, { ...check, at: now + 1 }, { ...check, target: 'other' }, { ...check, answered_at: 0 }]) {
+    assert.deepEqual(await read(target, watch), [{ kvm: 'desk', at: null, answered_at: null, app: null }]);
+  }
+  assert.deepEqual(await read('studio.other.ts.net', check), []);
+  assert.deepEqual(await read(null, { ...check, target: 'other' }), []);
+  for (const check_in_at of [now - 150001, now + 1]) {
+    const [peer] = await read(target, { ...check, check_in_at });
+    assert.equal(peer.check_in_at, undefined, 'another check may keep the watch fresh, but not this Mac');
+  }
+  const silent = (kvm) => ask(async () => Response.json({ macs: [{ silent: { kvm }, watch: check }] }));
+  assert.equal((await silent(target))[0].silent, true);
+  assert.deepEqual(await silent('studio.other.ts.net'), []);
+  assert.equal(await ask(async () => { throw new Error('offline'); }), null);
 });
 
 test('every KVM is told, and one that fails says why', async () => {

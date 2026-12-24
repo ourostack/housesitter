@@ -83,6 +83,38 @@ export async function tellOfSilence(kvms, told, tell, now = Date.now()) {
   return out;
 }
 
+// Only the other KVM's page can say that it watches this one. Display names need not be unique.
+// A page link on its own (older KVMs) proves neither a current watch nor a phone registration.
+export async function watchingKvms(target, { network = tailnet, now } = {}) {
+  const dns = /^([a-z0-9-]+)\.([a-z0-9-]+\.ts\.net)$/;
+  const tailnet = dns.exec(target)?.[2];
+  if (!tailnet) return null;
+  let kvms, net;
+  try { net = network(); kvms = kvmsOf(net.status); } catch { return null; } // no tailnet inventory here
+  if (!kvms.some((k) => k.kvm === target)) return null;
+  const others = kvms.filter(({ kvm }) => kvm !== target && dns.exec(kvm)?.[2] === tailnet);
+  const answers = await Promise.all(others.map(async ({ kvm, online }) => {
+    if (!online) return null;
+    try {
+      const r = await net.fetchFn(`https://${kvm}:${PAGE_PORT}/api/macs`, { redirect: 'error', signal: AbortSignal.timeout(3000) });
+      if (!r.ok) return null;
+      const page = `https://${target}:${PAGE_PORT}/`;
+      const name = target.split('.')[0];
+      const row = (await r.json()).macs.find((m) => m.page ? m.page === page : m.silent ? m.silent.kvm === target : m.watch?.target === name);
+      if (!row) return false;
+      const { at, app, answered_at: answer, target: watched, check_in_at: here } = row.watch || {};
+      const when = now ?? Date.now();
+      const fresh = watched === name && Number.isSafeInteger(answer) && answer > 0 && answer <= at &&
+        Number.isSafeInteger(at) && at <= when && when - at <= 150000;
+      const checked = fresh && Number.isSafeInteger(here) && here > 0 && here <= when && when - here <= 150000;
+      return { kvm: kvm.split('.')[0], at: fresh ? at : null, answered_at: fresh ? answer : null, app: fresh && typeof app === 'boolean' ? app : null,
+        ...(checked ? { check_in_at: here } : {}), ...(fresh && row.silent?.kvm === target ? { silent: true } : {}) };
+    } catch { return null; } // a missing page or invalid reply cannot rule out a watch
+  }));
+  const seen = answers.filter(Boolean);
+  return !seen.length && answers.includes(null) ? null : seen;
+}
+
 /** Whose tailnet sign-in this Mac has, or null on a tagged one: the person who may control a KVM from their phone. */
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
