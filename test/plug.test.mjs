@@ -1,5 +1,6 @@
 // The smart plug (src/plug.mjs), want_desktop in the Reins layer, and doctor's new lines, with fakes.
 import './setup.mjs';
+import http from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -118,4 +119,20 @@ test('over Wi-Fi, when the KVM is down: reads and switches, and off never cuts w
   assert.equal(busy.sets, 0);
   assert.equal((await Plug.overWifi('off', at, 'pw', { ...busy, attended: true })).on, false);
   await assert.rejects(Plug.overWifi('off', at, 'pw', plug(null)), /draws null W/);
+});
+
+test('a Mac that keeps Node off the home network still reaches the plug, through curl', async (t) => {
+  const seen = [];
+  const srv = http.createServer((q, a) => {
+    let b = '';
+    q.on('data', (c) => { b += c; });
+    q.on('end', () => { seen.push(q.headers.authorization); if (!q.headers.authorization) { a.writeHead(401, { 'WWW-Authenticate': 'Digest qop="auth", realm="plug", nonce="7", algorithm=SHA-256' }); a.end(); } else a.end(JSON.stringify({ result: { said: JSON.parse(b).params.say } })); });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const blocked = async () => { throw Object.assign(new Error('connect EHOSTUNREACH'), { code: 'EHOSTUNREACH' }); };
+  const request = (q) => Plug.httpReq({ ...q, host: `127.0.0.1:${srv.address().port}` }, { first: blocked, platform: 'darwin' });
+  assert.deepEqual(await Plug.rpc('plug', 'Echo', { say: 'a "quote" \\ é' }, { password: 'pw', request }), { said: 'a "quote" \\ é' });
+  assert.equal(seen.length, 2);
+  await assert.rejects(Plug.httpReq({ host: 'x', path: '/' }, { first: blocked, platform: 'linux' }), /EHOSTUNREACH/);
 });
