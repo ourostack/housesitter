@@ -226,13 +226,15 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
 }
 
 // `-u` is the effective user: loginwindow's real user stays root, so `-U` never finds it.
-export async function loginStartedAt() {
-  const pid = (await run('/usr/bin/pgrep', ['-x', '-u', String(process.getuid()), 'loginwindow'])).stdout.trim().split('\n')[0];
-  const at = pid ? Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', pid])).stdout.trim()) : NaN;
-  return Number.isFinite(at) ? at : null;
+export async function loginStartedAt(sh = run) {
+  const pid = (await sh('/usr/bin/pgrep', ['-x', '-u', String(process.getuid()), 'loginwindow'])).stdout.trim().split('\n')[0];
+  const at = pid ? Date.parse((await sh('/bin/ps', ['-o', 'lstart=', '-p', pid])).stdout.trim()) : NaN;
+  // At startup loginwindow can start before the clock is set, and then says 1970 on every boot.
+  const boot = await sysctlBoot(sh);
+  return Number.isFinite(at) && boot ? Math.max(at, boot) : null;
 }
 
-const sysctlBoot = async () => { const m = (await run('/usr/sbin/sysctl', ['-n', 'kern.boottime'])).stdout.match(/sec = (\d+)/); return m ? Number(m[1]) * 1000 : null; };
+const sysctlBoot = async (sh = run) => { const m = (await sh('/usr/sbin/sysctl', ['-n', 'kern.boottime'])).stdout.match(/sec = (\d+)/); return m ? Number(m[1]) * 1000 : null; };
 
 // Parse `softwareupdate --history` (local times, "MM/DD/YYYY, HH:MM:SS").
 export function parseHistory(text) {

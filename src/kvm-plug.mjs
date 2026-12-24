@@ -167,12 +167,10 @@ export async function pass({ name, look: see, cut: doCut, on, revive, tell, load
 }
 
 // Why this plug can't be the KVM's, or null: it is the one the sitter switches for the Mac. `power` is the sitter's own
-// setting (undefined when it couldn't be asked), `local` this Mac's record of the same.
-export function plugTaken(plug, power, local) {
+// setting (undefined when it couldn't be asked).
+export function plugTaken(plug, power) {
   if (power === undefined) return "the KVM can't be asked which plug is the Mac's, so this one might be it";
-  const bare = (v) => String(v || '').replace(/[:-]/g, '').toUpperCase();
-  const host = (p) => { try { return new URL(p.url).hostname; } catch { return null; } };
-  return [power, local].some((p) => p && ((p.mac && bare(p.mac) === bare(plug.mac)) || (host(p) && host(p) === plug.ip))) ? "that plug is the Mac's own, and one plug never does both" : null;
+  return power?.id && power.id.toLowerCase() === String(plug.id || '').toLowerCase() ? "that plug is the Mac's own, and one plug never does both" : null;
 }
 
 // One attended cut, watched until the KVM is back: a new boot of the KVM, then a look by its sitter that is newer than the

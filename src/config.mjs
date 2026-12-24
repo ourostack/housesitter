@@ -10,8 +10,7 @@
 //       "mac_password": "keychain:housesitter/studio-mac",        // copied once to the sitter, sealed there
 //       "user_names": ["Ada"],                                    // what the FileVault screen shows, to read it
 //       "unlock_lock_screen": false,                              // or "on_request" (an agent's want-desktop) or true
-//       "power":  { "kind": "shelly", "url": "http://192.168.1.60", "mac": "…", "auth": true },  // housesitter plug <mac> adopt
-//       "plug_password": "keychain:housesitter/studio-plug",      // made by plug adopt; or shelly-ble, fingerbot, command
+//       "power":  { "kind": "command", "cycle": "…" },            // optional: a relay of your own, or "fingerbot"; a smart plug is set up on the KVM (housesitter plug <mac> adopt)
 //       "health": { "kind": "json_age", "url": "https://…/heartbeat.json", "field": "at", "max_age_min": 3 },  // or { "host", "port" }
 //       "notify": { "kind": "ntfy", "url": "https://ntfy.sh/<your topic>", "email": "you@example.com" },  // or webhook; email needs an ntfy.sh account token
 //       "watched_by": { "url": "https://hc-ping.com/<uuid>" },    // a dead man's switch for the KVM, pinged every look

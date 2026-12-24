@@ -429,6 +429,62 @@
       ]
     },
     {
+      "name": "a frozen Mac on a plug whose restart isn't proven yet: tell you, never cut its power",
+      "caps": {
+        "unlock": true,
+        "plug": true,
+        "ask": true,
+        "fingerbot": false,
+        "notify": true
+      },
+      "steps": [
+        {
+          "t": 0,
+          "obs": {
+            "answers": false,
+            "beat_min": 4,
+            "presence": false,
+            "screen": "desktop",
+            "clock_ticking": false,
+            "video": true,
+            "watts": 14
+          },
+          "state": "degraded",
+          "actions": []
+        },
+        {
+          "t": 5,
+          "obs": {
+            "answers": false,
+            "beat_min": 9,
+            "presence": false,
+            "screen": "desktop",
+            "clock_ticking": false,
+            "video": true,
+            "watts": 14
+          },
+          "state": "hung",
+          "actions": [
+            "notify"
+          ]
+        },
+        {
+          "t": 10,
+          "obs": {
+            "answers": false,
+            "beat_min": 14,
+            "presence": false,
+            "screen": "desktop",
+            "clock_ticking": false,
+            "video": true,
+            "watts": 14
+          },
+          "state": "hung",
+          "actions": []
+        }
+      ]
+    },
+    {
       "name": "hang that power cycles don't fix: two cycles, then tell you",
       "caps": {
         "unlock": false,

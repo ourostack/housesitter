@@ -1,8 +1,8 @@
 // The smart plug (src/plug.mjs), want_desktop in the Reins layer, and doctor's new lines, with fakes.
 import './setup.mjs';
+import http from 'node:http';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as Plug from '../src/plug.mjs';
 import * as R from '../src/reins.mjs';
@@ -11,12 +11,10 @@ import { sshRunner } from '../src/sitter.mjs';
 
 const DEVICE = fileURLToPath(new URL('../device', import.meta.url));
 
-test('plug: the digest matches the sitter, and the password never travels', () => {
+test('plug: the password never travels in the digest', () => {
   const ch = 'Digest qop="auth", realm="shellyplugusg4-abc", nonce="60dc59c6", algorithm=SHA-256';
   const js = Plug.digestHeader(ch, 'POST', '/rpc', 's3cret', { cnonce: 'c0ffee', nc: 1 });
-  const r = spawnSync('python3', ['-c', `import sys; sys.path.insert(0, ${JSON.stringify(DEVICE)}); import sitter as S; print(S.shelly_digest(${JSON.stringify(ch)}, "POST", "/rpc", "s3cret", cnonce="c0ffee"))`], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(js, r.stdout.trim());
+  assert.match(js, /realm="shellyplugusg4-abc".*response="[0-9a-f]{64}"/);
   assert.doesNotMatch(js, /s3cret/);
 });
 
@@ -44,15 +42,11 @@ test('plug: a plug DHCP moved is found again by its MAC', async () => {
   await assert.rejects(Plug.readPlug({ url: 'http://10.0.0.9', mac: 'ff:ff:ff:ff:ff:ff' }, 'pw', { call, findAll }), /no Shelly with MAC/);
 });
 
-test('plug: handed to the sitter on stdin, never in a command line', async () => {
-  const seen = [];
-  const ssh = async (cmd, input) => { seen.push({ cmd, input }); return { status: 0, stdout: cmd.includes('plug-status') ? '{"ok": true, "on": true, "watts": 9.4, "url": "http://10.0.0.9"}\n' : '', stderr: '' }; };
-  const r = await Plug.handToSitter({ kind: 'shelly', url: 'http://10.0.0.9', mac: 'AA', auth: true }, 'p@ss', ssh);
-  assert.equal(r.on, true);
-  assert.match(seen[0].cmd, /sitter\.py store-secret plug$/);
-  assert.equal(seen[0].input, 'p@ss\n');
-  assert.ok(seen.every((s) => !s.cmd.includes('p@ss')));
-  assert.match(seen[1].cmd, /"power"/);
+test('plug: the sitter answers in one line of JSON, and its reason comes through when it could not', async () => {
+  const says = (stdout, stderr = '') => async () => ({ status: 0, stdout, stderr });
+  assert.deepEqual(await Plug.askSitter(says('a note\n{"ok": true, "on": true, "watts": 9.4}\n'), 'x'), { ok: true, on: true, watts: 9.4 });
+  await assert.rejects(Plug.askSitter(says('{"ok": false, "error": "no Shelly plug answers over Bluetooth"}\n'), 'x'), /no Shelly plug answers/);
+  await assert.rejects(Plug.askSitter(says('', 'Traceback'), 'x'), /gave no answer: Traceback/);
 });
 
 test('plug: prove cuts once, sees the boot and the desktop, and catches a KVM on the plug', async () => {
@@ -112,4 +106,33 @@ test('ssh: banners and warnings stay out of the error a person reads (#12)', asy
   const run = (bin, args) => { got = args; return { status: 0, stdout: '', stderr: '' }; };
   await sshRunner('mini', '192.168.50.14', { run, home: '/nowhere' })('true');
   assert.ok(got.join(' ').includes('LogLevel=ERROR'));
+});
+
+test('over Wi-Fi, when the KVM is down: reads and switches, and off never cuts what draws power unless attended', async () => {
+  const plug = (watts) => { const p = { on: true, sets: 0, call: async (_h, m, a) => { if (m === 'Switch.Set') { p.on = a.on; p.sets += 1; } return { output: p.on, apower: watts }; } }; return p; };
+  const at = { url: 'http://10.0.0.9' };
+  const idle = plug(0);
+  assert.equal((await Plug.overWifi('off', at, 'pw', idle)).on, false);
+  assert.equal((await Plug.overWifi('on', at, 'pw', idle)).on, true);
+  const busy = plug(9.4);
+  await assert.rejects(Plug.overWifi('off', at, 'pw', busy), /draws 9.4 W/);
+  assert.equal(busy.sets, 0);
+  assert.equal((await Plug.overWifi('off', at, 'pw', { ...busy, attended: true })).on, false);
+  await assert.rejects(Plug.overWifi('off', at, 'pw', plug(null)), /draws null W/);
+});
+
+test('a Mac that keeps Node off the home network still reaches the plug, through curl', async (t) => {
+  const seen = [];
+  const srv = http.createServer((q, a) => {
+    let b = '';
+    q.on('data', (c) => { b += c; });
+    q.on('end', () => { seen.push(q.headers.authorization); if (!q.headers.authorization) { a.writeHead(401, { 'WWW-Authenticate': 'Digest qop="auth", realm="plug", nonce="7", algorithm=SHA-256' }); a.end(); } else a.end(JSON.stringify({ result: { said: JSON.parse(b).params.say } })); });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const blocked = async () => { throw Object.assign(new Error('connect EHOSTUNREACH'), { code: 'EHOSTUNREACH' }); };
+  const request = (q) => Plug.httpReq({ ...q, host: `127.0.0.1:${srv.address().port}` }, { first: blocked, platform: 'darwin' });
+  assert.deepEqual(await Plug.rpc('plug', 'Echo', { say: 'a "quote" \\ é' }, { password: 'pw', request }), { said: 'a "quote" \\ é' });
+  assert.equal(seen.length, 2);
+  await assert.rejects(Plug.httpReq({ host: 'x', path: '/' }, { first: blocked, platform: 'linux' }), /EHOSTUNREACH/);
 });

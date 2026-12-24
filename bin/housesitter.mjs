@@ -802,7 +802,7 @@ async function main() {
   if (cmd === 'proof') return proof(mac);
 
   if (cmd === 'forget') {
-    if (!opt.yes) throw new Refusal('input-invalid', `This wipes the Mac's password, the KVM's admin password and the outbox token from ${name}'s KVM and stops the sitter. Run again with --yes.`);
+    if (!opt.yes) throw new Refusal('input-invalid', `This wipes the Mac's password, the KVM's admin password, the outbox token and the plug's password from ${name}'s KVM and stops the sitter. If it has a plug, run housesitter plug ${name} wifi first, which keeps the password on this Mac; without it the plug needs its button held for 10 seconds before it can be set up again. Run again with --yes.`);
     const sh = sitterSsh(mac);
     const r = await sh(`python3 /etc/kvmd/user/housesitter/sitter.py forget && (systemctl disable --now housesitter 2>/dev/null || { python3 /etc/kvmd/user/housesitter/sitter.py cron-heal remove >/dev/null 2>&1; /etc/init.d/S99housesitter stop; }; true)`);
     if (r.status !== 0) throw new Refusal('action-failed', sshWhy(r, 'forget'));
@@ -1098,6 +1098,11 @@ async function peerCmd() {
 
 // `housesitter plug <mac> adopt [ip]|status|prove|watch --kvm`: the plug on the KVM's own cord (src/kvm-plug.mjs).
 async function kvmPlugCmd(mac, sub) {
+  if (sub === 'find') {
+    const all = await Plug.find();
+    if (json) emit(all); else say(all.length ? all.map((d) => `${d.ip}  ${d.id}  ${d.model || ''} gen ${d.gen ?? '?'}  mac ${d.mac}${Plug.isPlug(d) ? '  (a plug)' : ''}${d.auth_en ? '  password set' : ''}`).join('\n') : 'no Shelly answered on this network (is the plug on this Wi-Fi yet? In the Shelly app: Add device, then this network)');
+    return all.length ? 0 : 1;
+  }
   const name = mac.name;
   const store = secretStore();
   const ref = mac.kvm?.plug_password || `keychain:housesitter/${name}-kvm-plug`;
@@ -1108,10 +1113,10 @@ async function kvmPlugCmd(mac, sub) {
   const macPlug = async () => { const r = await quick(`cat ${sitterDir(mac)}/config.json`); try { return JSON.parse(r.stdout).power ?? null; } catch { return undefined; } };
   if (sub === 'adopt') {
     // By address, always: the only plug that answers could be the Mac's.
-    if (!rest[1]) throw new Refusal('input-invalid', `name the plug on the KVM's cord: housesitter plug ${name} adopt <ip> --kvm (housesitter plug ${name} find lists them)`);
+    if (!rest[1]) throw new Refusal('input-invalid', `name the plug on the KVM's cord: housesitter plug ${name} adopt <ip> --kvm (housesitter plug ${name} find --kvm lists them)`);
     const d = await Plug.shellyInfo(rest[1]);
-    if (!d || !Plug.isPlug(d)) throw new Refusal('action-unavailable', `no Shelly plug answered at ${rest[1]} (housesitter plug ${name} find lists the ones on this network)`);
-    const taken = KvmPlug.plugTaken(d, await macPlug(), mac.power);
+    if (!d || !Plug.isPlug(d)) throw new Refusal('action-unavailable', `no Shelly plug answered at ${rest[1]} (housesitter plug ${name} find --kvm lists the ones on this network)`);
+    const taken = KvmPlug.plugTaken(d, await macPlug());
     if (taken) throw new Refusal('input-invalid', `not adopted: ${taken}`);
     let pw = store.has(ref) ? store.get(ref) : null;
     if (!pw) { pw = Plug.newPassword(); store.set(ref, pw); }
@@ -1149,7 +1154,7 @@ async function kvmPlugCmd(mac, sub) {
   if (sub === 'prove') {
     if (!opt.attended) throw new Refusal('input-invalid', `this cuts the power of ${name}'s KVM for ${KvmPlug.CUT_SEC} s. Run it while someone is watching, with --attended, and only once the KVM's cord alone is on the plug.`);
     await read();
-    const taken = KvmPlug.plugTaken({ mac: p.mac, ip: at() }, await macPlug(), mac.power);
+    const taken = KvmPlug.plugTaken(p, await macPlug());
     if (taken) throw new Refusal('action-unavailable', `nothing was cut: ${taken}`);
     const r = await KvmPlug.prove({ bootId: async () => { const b = await quick('cat /proc/sys/kernel/random/boot_id'); return b.status === 0 ? b.stdout.trim() : null; }, sitterAt: async () => (await sitterNow())?.at ?? null, cut });
     if (!r.ok) throw new Refusal('action-failed', `the KVM's power-cut proof did not pass: ${r.why}`);
@@ -1189,57 +1194,69 @@ async function kvmPlugCmd(mac, sub) {
   return 0;
 }
 
-// `housesitter plug <mac> find|adopt [ip]|status|prove`: see src/plug.mjs.
+// `housesitter plug <mac> find|adopt [address]|status|on|off|prove`: the plug on the Mac's cord. The sitter does all of it, over
+// Bluetooth; this asks it and says what it answered. See src/plug.mjs.
 async function plugCmd(mac) {
   const sub = rest[0] || 'status';
-  if (opt.kvm && sub !== 'find') return kvmPlugCmd(mac, sub);
-  const store = secretStore();
-  const ref = mac.plug_password || `keychain:housesitter/${mac.name}-plug`;
+  if (opt.kvm) return kvmPlugCmd(mac, sub);
+  const ask = (args) => Plug.askSitter(sitterSsh(mac), onSitter(mac, args));
+  const reads = (r) => `${r.on ? 'on' : 'OFF'}, ${r.watts ?? '?'} W`;
   if (sub === 'find') {
-    const all = await Plug.find();
-    if (json) emit(all); else say(all.length ? all.map((d) => `${d.ip}  ${d.id}  ${d.model || ''} gen ${d.gen ?? '?'}  mac ${d.mac}${Plug.isPlug(d) ? '  (a plug)' : ''}${d.auth_en ? '  password set' : ''}`).join('\n') : 'no Shelly answered on this network (is the plug on this Wi-Fi yet? In the Shelly app: Add device, then this network)');
-    return all.length ? 0 : 1;
+    const all = await ask('plug-find');
+    if (json) emit(all); else say(Object.entries(all).map(([address, id]) => `${address}  ${id}`).join('\n') || `no Shelly plug answers ${mac.name}'s KVM over Bluetooth: is it plugged in, near the KVM?`);
+    return Object.keys(all).length ? 0 : 1;
   }
   if (sub === 'adopt') {
-    const ip = rest[1];
-    const cands = (ip ? [await Plug.shellyInfo(ip)].filter(Boolean) : (await Plug.find()).filter(Plug.isPlug)).filter((d) => !mac.kvm?.plug || !Plug.sameMac(d.mac, mac.kvm.plug.mac)); // never the one on the KVM
-    if (cands.length > 1) throw new Refusal('input-invalid', `more than one plug answered (${cands.map((d) => d.ip).join(', ')}): name it, housesitter plug ${mac.name} adopt <ip>`);
-    if (cands.length === 0) throw new Refusal('action-unavailable', 'no Shelly plug answered on this network yet (Shelly app > Add device > this Wi-Fi, then run this again)');
-    const d = cands[0];
-    if (opt['dry-run']) { say(`would adopt ${d.id} (${d.model || 'Shelly'}) at ${d.ip}: on after an outage, no auto-off, cloud off, Bluetooth RPC on, a password of its own at ${ref}; record it; hand it to the sitter. Nothing is switched.`); return 0; }
-    let pw = store.has(ref) ? store.get(ref) : null;
-    if (!pw) { pw = Plug.newPassword(); store.set(ref, pw); }
-    const c = await Plug.configure(d.ip, d, pw, { name: `${mac.name}-power` });
-    const marks = Object.entries(c.checks).map(([k, v]) => `${v ? '✓' : '✗'} ${k}`).join(' · ');
-    if (!c.ok) throw new Refusal('action-failed', `the plug didn't read back as set: ${marks}. Run housesitter plug ${mac.name} adopt ${d.ip} again`);
-    const power = { kind: 'shelly', url: `http://${d.ip}`, mac: c.mac || d.mac, id: d.id, model: d.model || null, gen: d.gen ?? null, auth: true, ble_mac: null, adopted_at: new Date().toISOString() };
-    updateMac(mac.name, (m) => { m.power = power; m.plug_password = ref; });
-    const seen = await Plug.handToSitter(power, pw, sitterSsh(mac), { dir: sitterDir(mac) });
-    say(`✓ ${d.id} at ${d.ip}: ${marks}. From here: ${c.on ? 'on' : 'OFF'}, ${c.watts ?? '?'} W.\n  The sitter reads it: ${seen.ok ? `${seen.on ? 'on' : 'OFF'}, ${seen.watts ?? '?'} W` : `✗ ${seen.error}`}. Password at ${ref}, sealed on the KVM as "plug".\n  Next, with the Mac's cord (and only that) on the plug: housesitter plug ${mac.name} prove --attended`);
-    return seen.ok ? 0 : 1;
+    if (rest[1] && !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/i.test(rest[1])) throw new Refusal('input-invalid', `${rest[1]} is not a Bluetooth address; housesitter plug ${mac.name} find lists the plugs`);
+    if (opt['dry-run']) { say(`would set up ${rest[1] || 'the one plug in reach'} from ${mac.name}'s KVM over Bluetooth: a password of its own, on after an outage, no auto-off, its cloud, Matter and own open Wi-Fi off, each read back; with nothing on it, switch it off for 4 s; then restart the sitter.`); return 0; }
+    const r = await ask(`plug-adopt ${(rest[1] || '').toUpperCase()}`);
+    const marks = Object.entries(r.checks).map(([k, v]) => `${v ? '✓' : '✗'} ${k}`).join('\n  ');
+    if (!r.ok) throw new Refusal('action-failed', `the plug is not as it should be:\n  ${marks}\nRun housesitter plug ${mac.name} adopt again`);
+    await sitterSsh(mac)('systemctl restart housesitter 2>/dev/null || /etc/init.d/S99housesitter restart >/dev/null 2>&1');
+    if (json) emit(r); else say(`✓ ${r.power.id}: ${reads(r)}\n  ${marks}\n  Next: put the Mac's cord, and only that, on it after a clean shutdown. housesitter plug ${mac.name} status then says the Mac draws from it.`);
+    return 0;
   }
+  const plugRef = `keychain:housesitter/${mac.name}-plug`;
+  if (sub === 'wifi') {
+    // Two lines on stdin join it; with nothing there, this Mac learns where an already joined plug is.
+    let typed = '';
+    if (!process.stdin.isTTY) for await (const part of process.stdin) typed += part;
+    const [ssid, pass] = typed.split('\n');
+    if (ssid && !pass) throw new Refusal('input-invalid', 'give two lines on stdin: the network\'s name, then its password');
+    const r = await Plug.askSitter(sitterSsh(mac), onSitter(mac, 'plug-wifi'), ssid ? JSON.stringify({ ssid, pass }) : '');
+    secretStore().set(plugRef, r.password);
+    const url = `http://${r.ip}`;
+    const info = await Plug.shellyInfo(r.ip, { timeoutMs: 5000 });
+    updateMac(mac.name, (m) => { m.plug = { url, mac: info?.mac ?? null }; });
+    const now = await Plug.overWifi('status', { url }, r.password);
+    if (json) emit({ ok: true, url, ...now }); else say(`✓ the plug answers this Mac at ${url} with its password: ${reads(now)}\n  When ${mac.name}'s KVM is down, housesitter plug ${mac.name} status, on and off go this way by themselves.`);
+    return 0;
+  }
+  // The KVM first; when it doesn't answer at all, the plug itself over Wi-Fi, if this Mac knows the way.
+  const reach = (args) => ask(args).catch(async (e) => {
+    if (!e.silent || !mac.plug) throw e;
+    return { ...await Plug.overWifi(sub, mac.plug, secretStore().get(plugRef), { attended: Boolean(opt.attended) }), over: 'wifi' };
+  });
   if (sub === 'status') {
-    const p = mac.power;
-    if (!p || p.kind !== 'shelly') throw new Refusal('action-unavailable', p ? `${mac.name}'s power is ${p.kind}; status reads Shelly plugs` : `${mac.name} has no plug yet; when it's on the Mac's cord: housesitter plug ${mac.name} adopt`);
-    const pw = p.auth ? store.get(ref) : null;
-    const [here, there] = await Promise.all([
-      Plug.readPlug(p, pw).catch((e) => ({ error: e.message })),
-      sitterSsh(mac)(onSitter(mac, 'plug-status')).then((r) => JSON.parse(String(r.stdout).trim().split('\n').at(-1))).catch((e) => ({ ok: false, error: e.message })),
-    ]);
-    if (here.moved) updateMac(mac.name, (m) => { m.power.url = here.url; });
-    if (json) emit({ name: mac.name, plug: p.id, here, sitter: there });
-    else say(`${mac.name}'s plug ${p.id || ''}\n  from here:   ${here.error ? `✗ ${here.error}` : `${here.on ? 'on' : 'OFF'}, ${here.watts ?? '?'} W${here.moved ? ` (it moved: now ${here.url}, saved)` : ''}`}\n  the sitter:  ${there.ok ? `${there.on ? 'on' : 'OFF'}, ${there.watts ?? '?'} W at ${there.url || '?'}` : `✗ ${there.error}`}`);
-    return here.error || !there.ok ? 1 : 0;
+    const r = await reach('plug-status');
+    if (json) emit(r); else if (r.over) say(`${mac.name}'s plug: ${reads(r)}, read over Wi-Fi: its KVM doesn't answer`);
+    else say(`${mac.name}'s plug ${r.id}: ${reads(r)}\n  ${!r.feeds ? 'The Mac has not been seen drawing power from it, so it is never used on the Mac.' : r.proven_at ? "The Mac is on it, and the sitter may restart a frozen Mac with it by itself." : `The Mac is on it. A person starts every restart until this has passed: housesitter plug ${mac.name} prove --attended`}`);
+    return 0;
+  }
+  if (sub === 'on' || sub === 'off') {
+    const r = await reach(`plug-set ${sub}${opt.attended ? ' --attended' : ''}`);
+    if (json) emit(r); else say(`${r.on === (sub === 'on') ? '✓' : '✗'} the plug reads ${reads(r)}${r.over ? ', over Wi-Fi: its KVM doesn\'t answer' : ''}`);
+    return r.on === (sub === 'on') ? 0 : 1;
   }
   if (sub === 'prove') {
     if (!opt.attended) throw new Refusal('input-invalid', `this cuts ${mac.name}'s power for 10 s. Run it while you (or your agent) are watching, with --attended, and only once the Mac's cord alone is on the plug.`);
-    if (!mac.power) throw new Refusal('action-unavailable', `${mac.name} has no plug yet: housesitter plug ${mac.name} adopt`);
     const r = await Plug.prove({ ssh: sitterSsh(mac), dir: sitterDir(mac), say });
     if (!r.ok) throw new Refusal('action-failed', `the power-cut proof did not pass: ${r.why}`);
-    if (json) emit(r); else say(`✓ power cut → boot seen in ${r.boot_s} s → desktop in ${r.desktop_s} s, unlocked by the sitter; the KVM stayed up`);
+    await ask('plug-proven');
+    if (json) emit(r); else say(`✓ power cut → boot seen in ${r.boot_s} s → desktop in ${r.desktop_s} s, unlocked by the sitter; the KVM stayed up. From now on the sitter may restart a frozen Mac by itself.`);
     return 0;
   }
-  throw new Refusal('input-invalid', `plug: unknown subcommand ${sub} (find, adopt, status, prove)`);
+  throw new Refusal('input-invalid', `plug: unknown subcommand ${sub} (find, adopt, status, on, off, wifi, prove)`);
 }
 
 // process.exit drops what a pipe has not taken yet (doctor --json reached a busy reader cut at 512 bytes), so wait for stdout.
