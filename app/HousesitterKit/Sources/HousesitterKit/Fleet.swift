@@ -79,13 +79,13 @@ import Observation
                 }
             }
         }
-        settle(asked, answers)
+        settle(asked, answers, over: true)
         guard !answers.isEmpty else { return }
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
         store.set(try? JSONEncoder().encode(macs), forKey: "macs")
     }
 
-    private func settle(_ asked: [KVM], _ answers: [KVM: [Mac]]) {
+    private func settle(_ asked: [KVM], _ answers: [KVM: [Mac]], over: Bool = false) {
         let old = silent.filter { -$0.value.timeIntervalSinceNow >= Self.patience }
         guard let merged = Self.merge(asked, answers) else {
             for i in macs.indices {
@@ -97,10 +97,11 @@ import Observation
         }
         reachedAny = true
         // One that hasn't answered this time keeps what it said of itself; only `lost` says it has been too long.
-        let list = merged.map { mac in
-            guard !mac.reached, let kvm = mac.kvm else { return mac }
+        let waiting = asked.contains { answers[$0] == nil && old[$0.url] == nil }
+        let list = Self.keep(merged, macs, added: added, waiting: waiting).map { mac in
+            guard let kvm = mac.kvm, !answers.keys.contains(where: { $0.url == kvm }) else { return mac }
             var mac = old[kvm] == nil ? macs.first { $0.kvm == kvm } ?? mac : mac
-            (mac.reached, mac.lost) = (false, old[kvm] != nil)
+            (mac.reached, mac.lost) = (mac.reached && !over, old[kvm] != nil)
             return mac
         }
         // Those that need a person come first; the rest keep their order.
@@ -118,7 +119,7 @@ import Observation
     /// Each KVM speaks for its own Mac; the rest of the list is what the first to answer has heard.
     static func merge(_ order: [KVM], _ answers: [KVM: [Mac]]) -> [Mac]? {
         guard let from = order.first(where: { answers[$0] != nil }), let list = answers[from] else { return nil }
-        return list.map { heard in
+        let known = list.map { heard in
             guard let kvm = heard.here ? from : heard.page.flatMap({ KVM($0.absoluteString) }) else { return heard }
             let own = answers[kvm]?.first(where: \.here)
             var mac = own ?? heard
@@ -127,6 +128,24 @@ import Observation
             mac.reached = own != nil
             return mac
         }
+        // KVMs hear of each other only through the Macs, so one may not know of another that has answered here.
+        let unheard = order.compactMap { kvm -> Mac? in
+            guard !known.contains(where: { $0.kvm == kvm.url }), var mac = answers[kvm]?.first(where: \.here) else { return nil }
+            (mac.kvm, mac.page) = (kvm.url, kvm.url)
+            return mac
+        }
+        return known.filter { mac in mac.kvm != nil || !unheard.contains { $0.name == mac.name } } + unheard
+    }
+
+    /// The new list, each Mac where it was. One it leaves out stays while a KVM that may know it is still being asked, and for
+    /// as long as you have its KVM added: a Mac must not vanish under your hands because another KVM answered first.
+    static func keep(_ list: [Mac], _ was: [Mac], added: [KVM], waiting: Bool) -> [Mac] {
+        let left = was.filter { mac in
+            !list.contains { $0.id == mac.id || mac.kvm == nil && $0.name == mac.name } && (waiting || added.contains { $0.url == mac.kvm })
+        }
+        let all = list.filter { mac in mac.kvm != nil || !left.contains { $0.name == mac.name } } + left
+        let place = { (mac: Mac) in was.firstIndex { $0.id == mac.id } ?? was.firstIndex { $0.name == mac.name } ?? was.count }
+        return all.enumerated().sorted { (place($0.element), $0.offset) < (place($1.element), $1.offset) }.map(\.element)
     }
 
     /// Starts what the Mac needs, such as Restart. The KVM checks again before it does anything.

@@ -45,6 +45,24 @@ import Testing
         #expect(Fleet.merge([studio], [:]) == nil)
     }
 
+    /// Garage answers first and has never heard of Studio: whoever is controlling Studio must not lose it for that.
+    @Test func aMacStaysWhileItsKVMIsStillBeingAsked() throws {
+        var was = Self.macs(#"[{"name":"Studio","word":"Up","tone":"good"},{"name":"Garage","word":"Up","tone":"good"},{"name":"iMac","word":"Up","tone":"good"}]"#)
+        (was[0].kvm, was[1].kvm) = (studio.url, garage.url)
+        let own = Self.macs(#"[{"name":"Garage","word":"Off","tone":"bad","here":true},{"name":"Studio","word":"Up","tone":"good"}]"#)
+        let list = try #require(Fleet.merge([studio, garage], [garage: own]))
+        let during = Fleet.keep(list, was, added: [garage], waiting: true)
+        #expect(during.map(\.id) == was.map(\.id), "all of them, once each, where they were")
+        #expect(during[1].word == "Off", "and what is new is shown at once")
+        #expect(Fleet.keep(list, was, added: [garage], waiting: false).map(\.name) == ["Studio", "Garage"], "one no KVM lists any more goes")
+        #expect(Fleet.keep(list, was, added: [studio], waiting: false).map(\.id).contains(studio.url.absoluteString), "one you added stays")
+    }
+
+    @Test func aKVMYouAddedIsShownThoughTheFirstHasNotHeardOfIt() throws {
+        let one = Self.macs(#"[{"name":"Studio","word":"Up","tone":"good","here":true}]"#), two = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true}]"#)
+        #expect(Fleet.merge([studio, garage], [studio: one, garage: two])?.map(\.kvm) == [studio.url, garage.url])
+    }
+
     /// Tailscale waking up is not a fault.
     @Test func aFirstOpenIsConnectingAndNotAFault() async throws {
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
