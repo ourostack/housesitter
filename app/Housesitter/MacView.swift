@@ -112,10 +112,11 @@ struct MacView: View {
             .font(.subheadline)
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
-                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                // What was wrong when it last answered may not be now.
+                if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.word.lowercased())." : nil, alarm: true) } else if mac.needsYou { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
                 if mac.plugOff, !mac.needsYou { Entry(text: "Its smart plug is off", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
-                if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true) }
+                if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, current: !mac.lost) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
                 if work?.now == nil, let looked = work?.lookedAt {
                     TimelineView(.periodic(from: .now, by: 10)) { _ in
@@ -140,7 +141,7 @@ struct MacView: View {
         switch screens[id].live.state {
         case .waiting: return "Getting its screen…"
         case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : mac.off ? "You’re only watching." : "Live. You’re only watching."
-        case .dark: return "No picture. It may be off, or its display asleep."
+        case .dark: return mac.off ? nil : "No picture. It may be off, or its display asleep."
         case .lost: return "Lost its picture. Trying again…"
         }
     }
@@ -162,7 +163,7 @@ struct MacView: View {
 
     private func actions(_ mac: Mac) -> some View {
         VStack(spacing: 10) {
-            if mac.mayControl, mac.doing == nil, let action = mac.action {
+            if mac.mayControl, !mac.lost, mac.doing == nil, let action = mac.action {
                 OuroButton("\(action.word) \(mac.name)", size: .lg, shape: .pill, fullWidth: true) {
                     if action.op == "power_cycle" { restarting = true } else { Task { await fleet.start(mac) } }
                 }
