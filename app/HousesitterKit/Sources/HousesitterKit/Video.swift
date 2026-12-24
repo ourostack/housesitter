@@ -71,16 +71,17 @@ public struct VideoFrame: Sendable {
     @ObservationIgnored public var show: ((CMSampleBuffer) -> Bool)?
     @ObservationIgnored private var line: Line?
     @ObservationIgnored private var format: CMVideoFormatDescription?
-    /// How often a frame couldn't be shown, and how many were since.
+    /// How many key frames in a row had one after them that couldn't be shown, and how many frames were since.
     @ObservationIgnored private var unshown = 0
     @ObservationIgnored private var shown = 0
+    @ObservationIgnored private var missed = false
     @ObservationIgnored private var quiet: Task<Void, Never>?
 
     public init() {}
 
     public func open(_ kvm: KVM) {
         close()
-        (state, trouble, unshown, shown) = (.waiting, nil, 0, 0)
+        (state, trouble, unshown, shown, missed) = (.waiting, nil, 0, 0, false)
         expect()
         line = Line(kvm, "/api/screen") { [weak self] in self?.hear($0) }
     }
@@ -98,6 +99,7 @@ public struct VideoFrame: Sendable {
             if (try? JSONDecoder().decode(Event.self, from: text))?.event_type == "media" { line?.send("start", ["type": "video", "format": "h264"]) }
         case .bytes(let data):
             guard let frame = VideoFrame(data) else { return }
+            if frame.isKey { missed = false }
             if frame.isKey, let new = frame.format() {
                 format = new
                 let d = CMVideoFormatDescriptionGetDimensions(new)
@@ -105,8 +107,8 @@ public struct VideoFrame: Sendable {
             }
             guard let format, let sample = frame.sample(format) else { return }
             guard show?(sample) == true else {
-                self.format = nil // from the next key frame on, it's now again
-                (unshown, shown) = (unshown + 1, 0)
+                // The next is offered all the same: this only ever changes the words.
+                (unshown, shown, missed) = (missed ? unshown : unshown + 1, 0, true)
                 // Frames keep coming and can't be shown. The Mac is fine.
                 if unshown > 3 { quiet?.cancel(); state = .dark; trouble = "Its picture arrives, but this phone can’t show it. Trying again…" }
                 return
