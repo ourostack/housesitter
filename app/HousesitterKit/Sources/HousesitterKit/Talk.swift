@@ -44,16 +44,23 @@ import Observation
     public private(set) var trouble: String?
     /// Whether the record has been read at all yet.
     public private(set) var read = false
-    public var draft: String { didSet { store.set(draft, forKey: "draft \(kvm.url)") } }
+    /// What you have written and not sent, kept apart for each Mac you ask about.
+    public var draft: String { didSet { store.set(draft, forKey: box) } }
+    /// Written for you when you ask from a Mac's page, since Housesitter can't tell which one you were looking at.
+    public let opening: String
+    private let box: String
     private let kvm: KVM
     private let store: UserDefaults
     private var posting = false
     private var silent: Date?
 
-    public init(kvm: KVM, store: UserDefaults = .standard) {
+    public init(kvm: KVM, about: String? = nil, store: UserDefaults = .standard) {
+        opening = about.map { "About \($0): " } ?? ""
+        box = "draft \(kvm.url)" + (about.map { " about \($0)" } ?? "")
         self.kvm = kvm
         self.store = store
-        draft = store.string(forKey: "draft \(kvm.url)") ?? ""
+        let kept = store.string(forKey: box) ?? ""
+        draft = kept.isEmpty ? opening : kept
         outgoing = store.data(forKey: "outgoing \(kvm.url)").flatMap { try? JSONDecoder().decode(Outgoing.self, from: $0) }
         if outgoing?.state == .sending { outgoing?.state = .unsure } // the app closed before it heard
     }

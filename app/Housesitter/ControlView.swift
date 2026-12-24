@@ -21,6 +21,10 @@ struct ControlView: View {
     @State private var missing: String?
     @State private var touched = false
     @State private var turned = false
+    /// How tall what stands above the picture and under the pad is. Those always fit; the picture and the pad share the rest.
+    @State private var header = 0.0
+    @State private var row = 0.0
+    @Environment(\.dynamicTypeSize) private var size
 
     private var screen: LiveScreen { screens[mac.id].live }
     private var sideways: Bool { height == .compact }
@@ -43,6 +47,7 @@ struct ControlView: View {
                         }
                         VStack(alignment: .leading, spacing: 8) {
                             letGo
+                            keyboard // where it can always be reached: it also puts the keyboard away
                             ScrollView(showsIndicators: false) { VStack(alignment: .leading, spacing: 8) { whoHasIt; keys } }
                         }
                         .frame(width: 102).dynamicTypeSize(...DynamicTypeSize.xLarge)
@@ -52,20 +57,24 @@ struct ControlView: View {
             } else {
                 GeometryReader { space in
                     // On a foldable the picture has one half and your hands the other, with nothing on the fold.
-                    let split = posture.tabletop ?? posture.book
+                    // The phone's keyboard lies on the lower half, so all of this goes above it.
+                    let tabletop = typing ? nil : posture.tabletop
+                    let split = tabletop ?? posture.book
+                    let room = space.size.height - header - row - 14
                     let layout = posture.book != nil ? AnyLayout(HStackLayout(spacing: split?.fold.width)) : AnyLayout(VStackLayout(spacing: split?.fold.height ?? 14))
                     layout {
                         VStack(spacing: 0) {
                             HStack { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
-                            if split == nil { picture(fitted(in: CGSize(width: space.size.width, height: space.size.height * 0.5))) } else {
+                                .onGeometryChange(for: Double.self) { $0.size.height } action: { header = $0 }
+                            if split == nil { picture(fitted(in: CGSize(width: space.size.width, height: max(72, min(space.size.height * 0.5, room - 84))))) } else {
                                 GeometryReader { half in picture(fitted(in: half.size)).frame(maxHeight: .infinity) }
                             }
                         }
-                        .frame(width: posture.book?.first.width, height: posture.tabletop?.first.height)
+                        .frame(width: posture.book?.first.width, height: tabletop?.first.height)
                         VStack(spacing: 0) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.06))
-                                if words.isEmpty { howTo.opacity(touched ? 0 : 1).animation(.easeOut(duration: 0.5), value: touched) } else {
+                                if words.isEmpty { ViewThatFits(in: .vertical) { howTo(); howTo(short: true); Color.clear }.opacity(touched ? 0 : 1).animation(.easeOut(duration: 0.5), value: touched) } else {
                                     Text(words).font(.body).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.92)).minimumScaleFactor(0.6).padding(24)
                                 }
                                 touches()
@@ -76,7 +85,8 @@ struct ControlView: View {
                                 }
                             }
                             .padding(.horizontal, 12)
-                            ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keys }.padding(.horizontal, 12) }.padding(.vertical, 8)
+                            ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keyboard; keys }.padding(.horizontal, 12) }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
+                                .onGeometryChange(for: Double.self) { $0.size.height } action: { row = $0 }
                         }
                     }
                 }
@@ -162,13 +172,13 @@ struct ControlView: View {
     }
 
     /// What the pad is, until you use it.
-    private var howTo: some View {
+    private func howTo(short: Bool = false) -> some View {
         VStack(spacing: 14) {
-            Image(systemName: "hand.draw").font(.system(size: 38, weight: .light)).foregroundStyle(Paint.lamp.opacity(0.9)).accessibilityHidden(true)
+            if !short { Image(systemName: "hand.draw").font(.system(size: 38, weight: .light)).foregroundStyle(Paint.lamp.opacity(0.9)).accessibilityHidden(true) }
             Text("Use this as a trackpad").font(.headline).foregroundStyle(.white.opacity(0.92))
-            Text("Slide to move, tap to click.\nHold to right-click.\nTwo fingers scroll.\nTap, then slide, to drag.").font(.subheadline).foregroundStyle(.white.opacity(0.7))
+            if !short { Text("Slide to move, tap to click.\nHold to right-click.\nTwo fingers scroll.\nTap, then slide, to drag.").font(.subheadline).foregroundStyle(.white.opacity(0.7)) }
         }
-        .multilineTextAlignment(.center).minimumScaleFactor(0.6).padding(20)
+        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(short ? 8 : 20)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
@@ -189,8 +199,9 @@ struct ControlView: View {
     private static let holds: [(String, String, String)] = [("MetaLeft", "command", "Command"), ("AltLeft", "option", "Option"), ("ControlLeft", "control", "Control"), ("ShiftLeft", "shift", "Shift")]
     private static let more: [(String, String, String)] = [("ArrowLeft", "←", "Left arrow"), ("ArrowDown", "↓", "Down arrow"), ("ArrowUp", "↑", "Up arrow"), ("ArrowRight", "→", "Right arrow"), ("Enter", "return", "Return")]
 
+    private var keyboard: some View { key("Keyboard", "Keyboard", on: typing) { typing.toggle() } }
+
     @ViewBuilder private var keys: some View {
-        key("Keyboard", "Keyboard", on: typing) { typing.toggle() }
         key("Zoom", "Zoom", on: zoomed) { zoomed.toggle() }
         ForEach(Self.keys, id: \.0) { code, word, name in key(word, name) { press(code) } }
         ForEach(Self.holds, id: \.0) { code, word, name in
@@ -202,13 +213,14 @@ struct ControlView: View {
     /// That you have it, and what Housesitter does on it meanwhile.
     private var whoHasIt: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(hands?.trouble == nil ? "You’re controlling \(mac.name)" : "Can’t control \(mac.name) right now").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(Paint.lamp)
-            Group {
+            Text(hands?.trouble == nil ? "You’re controlling \(mac.name)" : "Can’t control \(mac.name) right now").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(Paint.lamp).fixedSize(horizontal: false, vertical: true)
+            // You have read these by the time you type, and large as they are then, there is no room for both.
+            if !(typing && size.isAccessibilitySize) { Group {
                 if mac.frozen { Text("It’s frozen, so it may not answer you.") }
                 // Nothing stops it while you have the Mac.
                 if let worker { Text("\(worker) is still working on it too. You may get in each other’s way.") }
             }
-            .font(.footnote).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
+            .font(.footnote).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true) }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }

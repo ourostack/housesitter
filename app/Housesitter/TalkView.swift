@@ -15,13 +15,10 @@ struct TalkView: View {
     private var here: Bool { phase != .background }
     @Environment(\.ouroFoldSheetClose) private var close
     @Environment(\.colorScheme) private var scheme
-    /// Written for you when you ask from a Mac's page, since Housesitter can't tell which one you were looking at.
-    private let opening: String
 
     init(sitter: Fleet.Sitter, about: String? = nil) {
-        opening = about.map { "About \($0): " } ?? ""
         // The address came from a KVM that answered.
-        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!))
+        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about))
     }
 
     var body: some View {
@@ -68,11 +65,15 @@ struct TalkView: View {
         }
         .onAppear {
             alerts.talking = true
-            if talk.draft.isEmpty { talk.draft = opening }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { note in
+            // iOS starts in front of the words written for you. Yours go after them.
+            guard let box = note.object as? UITextView, box.text == talk.opening else { return }
+            Task { box.selectedTextRange = box.textRange(from: box.endOfDocument, to: box.endOfDocument) }
         }
         .onDisappear {
             alerts.talking = false
-            if talk.draft == opening { talk.draft = "" }
+            if talk.draft == talk.opening { talk.draft = "" }
         }
         .task(id: here) { if here { await talk.follow() } }
     }
@@ -92,8 +93,13 @@ struct TalkView: View {
         switch talk.outgoing?.state {
         case .failed: "Retry, edit or delete the one that didn’t go"
         case .unsure: "Checking whether your last message arrived"
-        default: talk.canSend ? nil : talk.asks.isEmpty ? "Housesitter is still on your last message" : "Housesitter is waiting for your answer"
+        default: talk.canSend ? unwritten : talk.asks.isEmpty ? "Housesitter is still on your last message" : "Housesitter is waiting for your answer"
         }
+    }
+
+    /// The words written for you are no message yet.
+    private var unwritten: String? {
+        !talk.opening.isEmpty && talk.draft.trimmingCharacters(in: .whitespacesAndNewlines) == talk.opening.trimmingCharacters(in: .whitespaces) ? "Add what you want to ask" : nil
     }
 
     private static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")

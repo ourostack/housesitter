@@ -7,8 +7,8 @@ import XCTest
 
     override func setUp() async throws { continueAfterFailure = false }
 
-    private func launch(adding: Bool = true) {
-        app.launchArguments = ["-fresh", "YES"] + (adding ? ["-kvms", "(\"\(sample)\")"] : [])
+    private func launch(adding: Bool = true, _ more: [String] = []) {
+        app.launchArguments = ["-fresh", "YES"] + more + (adding ? ["-kvms", "(\"\(sample)\")"] : [])
         app.launch()
     }
 
@@ -84,6 +84,36 @@ import XCTest
         XCUIDevice.shared.orientation = .portrait
         app.buttons["Stop controlling"].firstMatch.tap()
         XCTAssertTrue(control.waitForExistence(timeout: 10))
+    }
+
+    /// It is frozen and Housesitter is on it, so the words above the picture are at their longest.
+    func testTheKeyboardCanAlwaysBePutAway() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for (size, name) in [("UICTContentSizeCategoryL", "usual"), ("UICTContentSizeCategoryAccessibilityXXXL", "largest")] {
+            launch(["-UIPreferredContentSizeCategoryName", size])
+            see("Studio").tap()
+            let control = app.buttons["Control Studio"].firstMatch, key = app.buttons["Keyboard"].firstMatch, keys = app.keyboards.firstMatch
+            XCTAssertTrue(control.waitForExistence(timeout: 20))
+            control.tap()
+            _ = see("The screen of Studio")
+            _ = see("frozen, so it may not answer you")
+            for (way, turn) in [("upright", UIDeviceOrientation.portrait), ("sideways", .landscapeLeft)] {
+                XCUIDevice.shared.orientation = turn
+                let turned = expectation(for: NSPredicate { [app] _, _ in (app.frame.width > app.frame.height) == (turn != .portrait) }, evaluatedWith: nil)
+                wait(for: [turned], timeout: 60)
+                sleep(4) // a busy machine is still turning it, and a tap meanwhile is lost
+                key.tap()
+                XCTAssertTrue(keys.waitForExistence(timeout: 10))
+                sleep(2)
+                picture("typing \(way) \(name)")
+                XCTAssertTrue(key.isHittable && key.frame.maxY <= keys.frame.minY, "\(way), \(name): \(key.frame) is above \(keys.frame)")
+                key.tap()
+                XCTAssertTrue(keys.waitForNonExistence(timeout: 10), "it puts the keyboard away")
+            }
+            XCUIDevice.shared.orientation = .portrait
+            sleep(2)
+            picture("not typing \(name)")
+        }
     }
 
     /// iOS 26 brings a closed keyboard's space back with the app, if you had turned the phone while it was up.

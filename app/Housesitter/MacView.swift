@@ -132,6 +132,8 @@ struct MacView: View {
         case nil: break
         }
         guard let did = mac.did, Date.now.timeIntervalSince(Date(milliseconds: did.at)) < 600 else { return nil }
+        // Once it is well it has started. Why something was not done still stands.
+        if mac.tone == .good, did.text.hasSuffix("starting.") { return nil }
         return did.text
     }
 
@@ -185,7 +187,7 @@ private struct Entry: View {
                 if let when { Text(when).font(.subheadline.weight(current ? .semibold : .regular)).foregroundStyle(current ? house.ink : house.soft) }
             }
             if let why { Text(why) }
-            if let asker { Text(asker) }
+            if let asker, asker != why { Text(asker) }
         }
         .font(.subheadline).foregroundStyle(house.soft)
         .fixedSize(horizontal: false, vertical: true)
