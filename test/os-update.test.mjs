@@ -362,7 +362,7 @@ test('logSince: only entries of the last while, and whether the log goes back th
 
 test('the agent is asked at once, again after a day while it is still there, and again if asking failed', { skip }, async () => {
   const w = await world({ hour: 14, native: { install: false } });
-  let clock = Date.now();
+  let clock = Math.floor(Date.now() / 1000) * 1000; // the state keeps whole seconds, so this makes the day end to the millisecond
   w.deps.now = () => clock;
   const tell = w.deps.tell;
   w.deps.tell = async () => ({ ok: false });
