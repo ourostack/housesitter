@@ -112,7 +112,7 @@ struct HomeView: View {
                     if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: \.mayControl) {
                         offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if looked, fleet.reachedAny != false, let desk = fleet.desk, let latest = desk.now?.text ?? desk.past.first?.text {
+                    if looked, fleet.reachedAny != false, fleet.sitterDown == nil, let desk = fleet.desk, let latest = desk.now?.text ?? desk.past.first?.text {
                         DeskNote(lead: desk.now == nil ? "Housesitter last worked on" : "Housesitter is working on", text: latest) { atDesk = true }
                     }
                 }
@@ -384,7 +384,7 @@ private struct Arrival: View {
     private var more: String {
         if fleet.tailscaleOff { return "Turn it on and your Macs show up here by themselves." }
         guard long else { return "They’re found through Tailscale." }
-        return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying. Turning Tailscale off and on again may help."
+        return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying."
             : "Tailscale is on, so this phone is ready. Housesitter may be off, or on another Tailscale account. This keeps looking."
     }
 

@@ -10,6 +10,7 @@ struct TalkView: View {
     @State private var answers: [Answer] = []
     private struct Answer { var ask: Talk.Ask, allow: Bool, after: Int }
     @Environment(Alerts.self) private var alerts
+    @Environment(Fleet.self) private var fleet
     @Environment(\.scenePhase) private var phase
     /// An alert or Control Center over the app is not leaving it.
     private var here: Bool { phase != .background }
@@ -75,6 +76,7 @@ struct TalkView: View {
             alerts.talking = false
             if talk.draft == talk.opening { talk.draft = "" }
         }
+        .onChange(of: fleet.sitterDown, initial: true) { talk.down = $1 }
         .task(id: here) { if here { await talk.follow() } }
     }
 

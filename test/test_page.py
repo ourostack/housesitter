@@ -332,6 +332,47 @@ class Control(ServerCase):
         ])
         self.assertEqual(page.work(NOW + 10 * 60000)["now"], None, "it stopped, so nothing is under way")
 
+    def test_its_own_work_comes_from_the_cards_on_its_desk(self):
+        page.AGENTS = os.path.join(page.HOME, "AgentBundles")
+        self.assertIsNone(page.own_work(NOW), "no agent")
+        desk = os.path.join(page.AGENTS, "Sitter.ouro", "desk")
+        os.makedirs(desk)
+        with open(os.path.join(page.AGENTS, "Sitter.ouro", "agent.json"), "w") as f:
+            f.write("{}")
+        self.assertIsNone(page.own_work(NOW), "an empty desk")
+
+        def ago(h):
+            return page.datetime.datetime.fromtimestamp(NOW / 1000 - h * 3600, page.datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def put(path, title, status, h, body="It keeps filling up.\n", more=""):
+            os.makedirs(os.path.join(desk, path))
+            with open(os.path.join(desk, path, "task.md"), "w", encoding="utf-8") as f:
+                f.write("---\nschema_version: 1\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\ntrack: house\n%s---\n%s" % (title, status, ago(h), ago(h), more, body))
+        put("house/room", ">-\n  Making room on this\n  KVM's disk", "processing", 1)
+        put("house/left", "Left half done", "processing", 5)
+        put("house/later", "From the future", "processing", -1)
+        put("house/asked", "Waiting for someone", "collaborating", 0)
+        put("house/_archive/clock", "'Fixed the clock''s start'", "done", 2, "\n## Steps\n\n| Step | State |\n|---|---|\n| do-it | delivered |\n\nIt started\nin 1970.\n\n## Progress log\n", "flow:\n  delivered_at: '%s'\n" % ago(30))
+        put("house/list", '"Wrote the list \\U0001F389"', "done", 20, "## Message\n\nsomeone's words\n")
+        put("house/broken", '"\\x07"', "done", 1)
+        put("private/reminder", "Not for the app", "processing", 0)
+        self.assertEqual(page.own_work(NOW), {
+            "now": {"text": "Making room on this KVM's disk", "why": "It keeps filling up.", "since": NOW - 3600000},
+            "past": [{"text": "Wrote the list \U0001F389", "why": None, "at": NOW - 20 * 3600000}, {"text": "Fixed the clock's start", "why": "It started in 1970.", "at": NOW - 30 * 3600000}]})
+
+    def test_a_plug_is_said_to_be_the_macs_only_once_it_was_seen(self):
+        self.assertNotIn("plug", page.own_mac(NOW))
+        self.put("config.json", {"name": "mini", "power": {"mac": "AA:BB"}})
+        self.see("healthy", obs={"plug_on": True, "watts": 0})
+        self.assertEqual(page.own_mac(NOW)["plug"], {"on": True, "mac": None})
+        self.put("state.json", {"plug_feeds": "AA:BB"})
+        self.assertEqual(page.own_mac(NOW)["plug"], {"on": True, "mac": True})
+        self.put("config.json", {"name": "mini", "power": {"kind": "command"}})
+        self.assertIsNone(page.own_mac(NOW)["plug"]["mac"], "another plug was seen, not this one")
+        self.see("healthy", obs={"plug_on": 1})
+        self.assertNotIn("plug", page.own_mac(NOW))
+        self.assertFalse(page.plug_said({"on": 1, "mac": None}) or page.plug_said("on"))
+
     def test_a_kvm_with_no_agent_says_so(self):
         page.AGENTS = os.path.join(page.HOME, "AgentBundles")
         self.assertIsNone(page.housesitter())
