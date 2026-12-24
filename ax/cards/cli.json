@@ -156,7 +156,7 @@
     },
     {
       "id": "cli:fleet check-in", "group": "fleet", "effect": "write",
-      "when": "To put this Mac on the fleet page the person opens on their phone; --install keeps it there, checking in every minute.",
+      "when": "To put this Mac on the fleet page the person opens on their phone; --install keeps it there, checking in every minute, and keeps Spotlight out of the folders agents fill.",
       "errors": [
         { "code": "input-invalid", "means": "--kind is neither personal nor work.", "fix": "Pass --kind personal or --kind work." },
         { "code": "action-failed", "means": "Tailscale isn't answering on this Mac, or launchctl wouldn't load the job.", "fix": "Open Tailscale and sign in, then run the command again." }

@@ -27,6 +27,7 @@ child.spawnSync = (file, args, opts) => {
   if (file === '/usr/local/bin/tailscale') return { status: 0, stdout: JSON.stringify({ Peer: {
     studio: { DNSName: 'studio.example.ts.net.', Tags: ['tag:kvm'], Online: true },
   } }) };
+  if (['/usr/bin/sudo', '/usr/bin/security'].includes(file)) return { status: 1, stderr: 'no root in a test' };
   if (file !== '/usr/bin/ssh') return denied();
   if (args.at(-1).endsWith('sitter.py do status')) {
     const result = { state: 'healthy', name: 'studio', at: Date.now(), password: 'verified', secrets: { mac: true } };
