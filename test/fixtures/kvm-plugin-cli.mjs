@@ -1,0 +1,73 @@
+// Run the CLI and the device helper against one temporary plugin tree. Nothing
+// can connect to a KVM or start a service.
+import child from 'node:child_process';
+import fs from 'node:fs';
+import https from 'node:https';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
+import { defaultRefs, fakeDeps } from '../../src/adopt.mjs';
+import { PLUGIN_COMMAND } from '../../src/kvm-plugin.mjs';
+export * from '../../src/adopt.mjs';
+export * from '../../src/recovery.mjs';
+
+const spawn = child.spawnSync;
+const exists = fs.existsSync;
+const device = (input) => spawn('python3', ['-IB', '-', process.env.FAKE_PLUGIN], { input, encoding: 'utf8' });
+const denied = () => { throw new Error('unexpected host operation'); };
+os.hostname = () => 'controller.local';
+https.request = () => { throw new Error('offline'); };
+fs.existsSync = (file) => {
+  if (String(file).endsWith('/housesitter-studio-ecdsa')) return true;
+  if (String(file).endsWith('/tailscale')) return file === '/usr/local/bin/tailscale';
+  return exists(file);
+};
+child.execFile = child.spawn = denied;
+child.spawnSync = (file, args, opts) => {
+  if (file === '/usr/bin/pmset') return { status: 0, stdout: '' };
+  if (file === '/usr/local/bin/tailscale') return { status: 0, stdout: JSON.stringify({ Peer: {
+    studio: { DNSName: 'studio.example.ts.net.', Tags: ['tag:kvm'], Online: true },
+  } }) };
+  if (file !== '/usr/bin/ssh') return denied();
+  if (args.at(-1).endsWith('sitter.py do status')) {
+    const result = { state: 'healthy', name: 'studio', at: Date.now(), password: 'verified', secrets: { mac: true } };
+    return { status: 0, stdout: JSON.stringify({ ok: true, result }) };
+  }
+  if (!args.includes('StrictHostKeyChecking=yes')) return denied();
+  if (process.env.FAKE_NO_ADMIN) return { status: 255, stderr: 'no admin route' };
+  if (args.at(-1) === 'true') return { status: 0, stdout: '' };
+  if (args.at(-1) === PLUGIN_COMMAND) return device(opts.input);
+  return denied();
+};
+globalThis.fetch = async (url, opts) => {
+  if (url === 'https://studio.example.ts.net:8443/api/macs') return Response.json({ own: { name: 'studio' } });
+  if (url === 'https://studio.example.ts.net:8443/api/check-in' && opts.method === 'POST') {
+    console.error('fixture check-in');
+    return Response.json({ ok: true });
+  }
+  return denied();
+};
+syncBuiltinESMExports();
+
+export const hostIfconfig = () => '';
+export function realDeps(name) {
+  const { deps, world, s } = fakeDeps({ apiClosed: false });
+  s.rootKeys.push('fixture');
+  s.files['/etc/kvmd/user/housesitter/config.json'] = JSON.stringify({ name, unlock: false });
+  world.st.inited = true;
+  world.st.adminPassword = 'fixture';
+  deps.secrets.set(defaultRefs(name).admin, world.st.adminPassword);
+  s.hardenFails = Boolean(process.env.FAKE_HARDEN_FAILS);
+  return { ...deps, ssh: (cmd, input) => cmd === PLUGIN_COMMAND ? device(input) : deps.ssh(cmd, input) };
+}
+export async function installAgent() {
+  console.error('fixture install');
+  return { ok: true };
+}
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith('/bin/housesitter.mjs') && ['../src/adopt.mjs', '../src/recovery.mjs'].includes(specifier)) {
+      return { shortCircuit: true, url: import.meta.url };
+    }
+    return next(specifier, context);
+  },
+});

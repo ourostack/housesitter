@@ -9,6 +9,7 @@ import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps, kv
 import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor } from '../src/doctor.mjs';
 import { alertFacts, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
+import { pluginItem, readKvmPlugin } from '../src/kvm-plugin.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
 import { glimpse as paintGlimpse, painter, beside } from '../src/paint.mjs';
 import { Refusal, driver, observeScreen, open, outboxTransport, passivePicture } from '../src/hands.mjs';
@@ -684,7 +685,7 @@ async function main() {
     say(`${fake ? 'REHEARSAL (a pretend KVM; nothing leaves this computer): ' : ''}adopting the KVM for ${name}${x.dryRun ? ' (dry run: nothing changes)' : ''}\n`);
     const results = await adopt(x);
     // Run on the Mac itself, adopt also puts it on the fleet page, under the name its KVM gives it.
-    if (opt['this-mac'] && !fake && !x.dryRun && results.every((r) => r.ok || r.decision)) {
+    if (opt['this-mac'] && !fake && !x.dryRun && results.every((r) => r.ok || r.decision || r.id === 'plugin')) {
       const about = mac.about || {};
       try { await fleetCheckIn({ install: true, quiet: true, as: about.name || name, kind: about.kind, agent: about.agent }, false); } catch (e) { say(`○ not on the fleet page yet: ${e.message}`); }
     }
@@ -783,7 +784,9 @@ async function main() {
   if (cmd === 'status' || cmd === 'doctor') {
     const [kvm, sit] = await Promise.all([kvmLook(mac).catch((e) => ({ error: e.message })), sitterClient(mac).status().catch((e) => ({ errors: [e.message] }))]);
     // Both also say who can get into the KVM right now, each way tried (src/kvm-access.mjs).
-    const shell = fs.existsSync(sshKeyPath(name)) ? await sshRunner(name, kvmHost(mac), { check: true })('true') : { status: 255, stderr: 'no root key here' };
+    const root = fs.existsSync(sshKeyPath(name)) ? sshRunner(name, kvmHost(mac), { check: true }) : null;
+    const shell = root ? await root('true') : { status: 255, stderr: 'no root key here' };
+    const plugin = await readKvmPlugin(shell.status === 0 ? root : null);
     const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name) });
     const access = await Access.kvmAccess({ name, mac, mine: Access.here({ facts: admin, shell, kvmError: kvm.error }), local: Boolean(opt.local), vaultOf });
     const peers = opt.local ? null : await CheckIn.watchingKvms(targetKvm(mac, sit));
@@ -791,11 +794,12 @@ async function main() {
     const local = localChecks({ mac, cfg: loadConfig(), here: admin.here, sit, now });
     const alerts = alertFacts({ mac, sit, local, peers, now });
     const startup = startupFacts(sit.status, local.automatic);
-    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, kvm_alerts: alerts, startup, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
+    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, kvm_plugin: plugin, kvm_alerts: alerts, startup, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
     if (opt.plain) {
       console.log(kvm.error ? `KVM: not reached (${kvm.error})` : `KVM via ${kvm.via}: ${kvm.model || 'kvmd'}; video ${kvm.video.online ? `on, ${kvm.video.resolution}` : 'no signal'}; keyboard ${kvm.hid.keyboard_online ? 'online' : 'offline'}`);
       console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: no status (${(sit.errors || []).join('; ') || 'no route'})`);
       console.log(`KVM access: ${accessLine(access)}`);
+      console.log(pluginItem(plugin, name).text);
       for (const item of kvmAlertItems(alerts, now)) console.log(`KVM alerts: ${item.text}`);
       if (alerts.install) console.log(`On this Mac: housesitter watch-kvm ${name} --install`);
       return 0;
@@ -803,7 +807,7 @@ async function main() {
     // This Mac's outbox token, as GitHub sees it now: one read of the status gist.
     const gh = mac.outbox?.gist ? O.gistClient({ token: () => (mac.outbox.token && secretStore().get(mac.outbox.token)) || O.ghCliToken() }) : null;
     if (gh) await gh.get(mac.outbox.gist).catch(() => {});
-    const model = buildDoctor({ name, mac, kvm, sit, access, outboxToken: gh?.seen, alerts, startup, now });
+    const model = buildDoctor({ name, mac, kvm, sit, access, plugin, outboxToken: gh?.seen, alerts, startup, now });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
     return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked || model.agentBlocked) ? 3 : 0;
   }
