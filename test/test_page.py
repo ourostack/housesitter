@@ -579,6 +579,69 @@ class Push(PageCase):
             self.assertEqual((page.say({"text": "hi", "id": b})[0], len(journal)), (410, 1), "late, and refused")
         page.TALKING.clear()
 
+    def test_what_you_send_while_it_works_reaches_the_turn_or_starts_the_next(self):
+        journal, line_of, new = [], {}, [True]
+
+        class Line:
+            """The agent's daemon: one turn at a time, and only a newer one takes `turn.say`."""
+            sock = type("S", (), {"settimeout": lambda self, s: None})()
+
+            def ask(self, method, **more):
+                if method == "turn.start":
+                    self.events = line_of[more["turnId"]] = queue.Queue()
+                    self.note("user_message", more["turnId"], text=more["message"])
+                if method == "turn.say":
+                    if not new[0]:
+                        raise ValueError("unknown method")
+                    line_of.setdefault("said", []).append((more["turnId"], more["messageId"], more["message"]))
+                    return {"accepted": True}
+                return {"events": list(journal), "lastSequence": len(journal)}
+
+            def note(self, kind, turn, **data):
+                journal.append({"type": kind, "turnId": turn, "occurredAt": "2026-12-24T10:00:00Z", "data": data})
+                line_of[turn].put({"event": kind.replace("_", "."), "turnId": turn, **data})
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def __iter__(self):
+                return iter(self.events.get, None)
+        a, b, c, d = ("%s" % x * 32 for x in "abcd")
+        rows = lambda: [(row["text"], row.get("state")) for row in page.conversation()["said"] if row["from"] == "me"]
+
+        def until(test):
+            end = time.monotonic() + 5
+            while not test() and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertTrue(test())
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda *x: None):
+            self.assertEqual(page.say({"text": "a long job", "id": a})[0], 200)
+            for _ in range(2):  # a phone that lost the answer sends it again
+                self.assertEqual(page.say({"text": "stop", "id": b})[0], 200)
+            self.assertEqual([x[:2] for x in line_of["said"]], [(a, b)], "once, into the turn under way")
+            self.assertEqual(rows(), [("a long job", None), ("stop", "waiting")])
+            self.assertEqual(page.say({"cancel": b}), (200, {"sent": True}))
+            Line().note("user_message", a, text=line_of["said"][0][2], messageId=b)
+            until(lambda: not page.waiting())
+            self.assertEqual(rows(), [("a long job", None), ("stop", "read")])
+            self.assertEqual(page.say({"text": "stop", "id": b})[0], 200)
+            self.assertFalse(page.waiting(), "it has read it, so it isn't sent again")
+
+            new[0] = False  # one that can't take them, or whose turn ends first: they start the next turn, in order
+            page.say({"text": "and this", "id": c})
+            page.say({"text": "then that", "id": d})
+            Line().note("turn_completed", a)
+            until(lambda: page.TALKING == {c})
+            self.assertEqual(rows()[2:], [("and this", None), ("then that", "waiting")])
+            Line().note("turn_completed", c)
+            until(lambda: page.TALKING == {d})
+            self.assertEqual((rows()[2:], page.waiting()), ([("and this", None), ("then that", None)], []))
+            Line().note("turn_completed", d)
+            until(lambda: not page.TALKING)
+
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
         for about, says, never in ((None, "The only Mac you can see or touch is Mac mini, where Copilot lives.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),

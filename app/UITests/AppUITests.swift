@@ -212,6 +212,29 @@ import XCTest
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
     }
 
+    /// You can say something more, or stop it, while it works, and see that it has read it.
+    func testHearsYouWhileItWorks() {
+        launch()
+        see("Ask Housesitter").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        words.tap()
+        words.typeText("Look at them one by one")
+        app.buttons["Send"].firstMatch.tap()
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        if no.waitForExistence(timeout: 6) { no.tap() }
+        _ = see("Has your message and is working on it")
+        words.tap()
+        words.typeText("Stop")
+        let send = app.buttons["Send"].firstMatch
+        XCTAssertTrue(send.isEnabled, "it is still working, and you can send")
+        send.tap()
+        _ = see("Not read yet", 10)
+        picture("not read yet")
+        _ = see("Stopped. I had looked at", 20)
+        XCTAssertTrue(see("Read", 5).exists)
+        picture("stopped")
+    }
+
     /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
     func testHousesitterAnswers() async throws {
         launch()

@@ -302,6 +302,7 @@ function talk(m) {
       if (s.from !== 'app') row.append(el('span', s.from === 'me' ? 'You: ' : 'Housesitter: ', 'ouro-sr-only'));
       row.append(s.text);
       rows.push(row);
+      if (s.state) rows.push(el('p', s.state === 'waiting' ? 'Not read yet' : 'Read', 'ouro-message-note'));
       if (s.passed) rows.push(el('p', s.passed, 'ouro-message-note'));
     }
     if (!rows.length) rows.push(el('p', `Housesitter looks after your Macs. Ask how they are doing, or for help with one.`, 'ouro-message-note'));
@@ -318,7 +319,7 @@ function talk(m) {
       rows.push(offer);
     }
     if (trouble || unsure) rows.push(el('p', unsure ? `Checking with ${m.name}'s KVM whether this was sent. If this stays, check that Tailscale is on.` : trouble, 'ouro-message-note'));
-    $('write').querySelector('button').disabled = had.working || !!sending;
+    $('write').querySelector('button').disabled = !!sending || !!had.asks.length;
     const next = el('div', '');
     next.append(...rows);
     if (next.innerHTML === $('said').innerHTML) return;
@@ -375,7 +376,7 @@ function talk(m) {
   $('write').onsubmit = (e) => {
     e.preventDefault();
     const text = $('words').value.trim();
-    if (had.working || sending || !text) return;
+    if (sending || had.asks.length || !text) return;
     const next = { text, id: crypto.randomUUID() };
     keep(m.kvm, { draft: '', sending: next }); // saved before the first try
     sending = next;
