@@ -442,7 +442,7 @@ async function restartCopilot() {
     if (!opts.dry_run) await agentsPass();
     // After the app's own check, and never able to fail it.
     await promptsPass(r.action === 'watching');
-    if (json) emit({ action: r.action, socket: r.socket, window: r.window, failures: r.failures, evidence: r.evidence || null }); else if (!opt.quiet) say(Beat.renderPass(r));
+    if (json) emit(Beat.jsonPass(r)); else if (!opt.quiet) say(Beat.renderPass(r));
     return r.ok === false ? 1 : 0;
   }
   if (!!opt['install-plugin-updates'] || !!opt['uninstall-plugin-updates']) {
@@ -469,12 +469,12 @@ async function restartCopilot() {
   }
   if (opt['resume-only']) {
     const out = (m) => console.log(`${new Date().toISOString()} copilot-resume: ${m}`);
-    const deps0 = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, warn: out });
+    const deps0 = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir, warn: json ? console.error : out });
     deps0.tell = Rec.realTell({ state: stateDir });
     if (app === Copilot.DEFAULT_APP) deps0.restartSnapshot = RestartGuards.realGuardDeps({ app: deps0 }).state;
     if (opt.watch) { await Copilot.watch(opts, deps0, out); return 0; }
     const r = await Copilot.resumeOnly(opts, deps0, json ? () => {} : out);
-    if (json) emit(r); else if (r.dry_run) say(`DRY RUN: would resume ${r.resume.length}: ${r.resume.map((x) => `${x.id.slice(0, 8)} ${x.title || ''}`.trim()).join('; ') || 'none'}`);
+    if (json) emit(r); else if (r.dry_run) say(`DRY RUN: ${Copilot.renderCandidates(r.resume)}`);
     return r.ok ? 0 : 1;
   }
   const deps = Copilot.realDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir });
@@ -510,7 +510,7 @@ async function restartCopilot() {
     return 0;
   }
   fs.mkdirSync(stateDir, { recursive: true });
-  const log = (m) => console.log(`${new Date().toISOString()} restart-copilot: ${m}`);
+  const log = (m) => say(`${new Date().toISOString()} restart-copilot: ${m}`);
   // A stopped job leaves a record saying so, never a status stuck on "running".
   const run = {};
   const stop = (sig) => () => { Copilot.stopped({ sig, run, opts, deps, log }).finally(() => process.exit(1)); };

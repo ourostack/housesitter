@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appGeneration, appReady, appRestores, findMain, isDone, pendingRestart, restart, resumeAfter, runInProgress, skipOf, snapshot, stateDir, T, realDeps, DEFAULT_APP } from './copilot-app.mjs';
+import { appGeneration, appReady, appRestores, findMain, finishResumes, isDone, pendingRestart, restart, resumeSummary, runInProgress, skipOf, snapshot, stateDir, T, unheldResults, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
 import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
 import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, writeJson } from './recovery.mjs';
@@ -68,19 +68,27 @@ export function crashSummary(text) {
 }
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const sessionsText = (res) => {
-  const ok = res.filter((r) => ['resumed', 'already continued'].includes(r.outcome)).length;
+const sessionsText = (results, leftAlone = [], held = []) => {
+  const counts = resumeSummary(results, leftAlone, held);
+  const res = unheldResults(results, held);
   const bad = res.filter((r) => !isDone(r.outcome));
   const gone = res.filter((r) => /^gone/.test(r.outcome || ''));
-  return { ok, total: res.length, bad, text: `${ok} of ${res.length} session${res.length === 1 ? '' : 's'} resumed${bad.length ? ` (not: ${bad.map((r) => `${short(r.id)}${r.title ? ` ${r.title}` : ''}: ${r.outcome}`).join('; ')})` : ''}${gone.length ? ` (archived, not resumed: ${gone.map((r) => short(r.id)).join(', ')})` : ''}` };
+  let text = res.length ? `${counts.resumed} of ${plural(res.length, 'session')} resumed` : 'no sessions resumed';
+  if (bad.length) text += ` (not: ${bad.map((r) => `${short(r.id)}${r.title ? ` ${r.title}` : ''}: ${r.outcome}`).join('; ')})`;
+  if (gone.length) text += ` (archived, not resumed: ${gone.map((r) => short(r.id)).join(', ')})`;
+  if (counts.already_continued) text += `; already continued: ${counts.already_continued}`;
+  if (counts.handed_off) text += `; handed off: ${counts.handed_off}`;
+  if (counts.left_alone) text += `; left alone: ${counts.left_alone} (${leftAlone.map((s) => `${short(s.id)}: ${s.why}`).join('; ')})`;
+  if (counts.held) text += `; held: ${counts.held} (${held.map((s) => `${short(s.id)}: ${s.why}`).join('; ')})`;
+  return text;
 };
 
 // What the agent is told after the recovery. `prior` are the earlier ones in the last hour, oldest first.
-export function recoveryMessage({ kind, at, res, evidence, prior = [], why = null, own = false }) {
-  const s = own ? { text: 'left it to reopen its own sessions' } : sessionsText(res || []);
+export function recoveryMessage({ kind, at, res, leftAlone, held, evidence, prior = [], why = null, own = false }) {
+  const s = own ? 'left it to reopen its own sessions' : sessionsText(res || [], leftAlone, held);
   const again = prior.length ? ` It has gone down ${prior.length + 1} times in the last hour.` : '';
-  if (kind === 'crash') return `The Copilot app crashed at ${hhmm(at)}${why ? ` (${why})` : ''}; I relaunched it and ${s.text}.${again} Evidence: ${evidence}`;
-  return `The Copilot app was not running at ${hhmm(at)}; I opened it and ${s.text}.${again}`;
+  if (kind === 'crash') return `The Copilot app crashed at ${hhmm(at)}${why ? ` (${why})` : ''}; I relaunched it and ${s}.${again} Evidence: ${evidence}`;
+  return `The Copilot app was not running at ${hhmm(at)}; I opened it and ${s}.${again}`;
 }
 
 // What the person is told after a gap in the heartbeat's own runs. `facts` is what the Mac's logs say about the gap.
@@ -348,7 +356,7 @@ export async function pass(opts, deps, say = () => {}) {
       const r = await restart({ ...opts, app, takeover: intent }, deps, out);
       if (r.retry) return { action: 'hold', code: 'restart-running' };
       if (r.failed?.stage === 'verify') await deps.tell(`The planned restart of the Copilot app failed verification: ${r.failed.why}. Read the report with housesitter restart-copilot --status.`);
-      else if (!r.failed) await deps.tell(`I finished the planned restart of the Copilot app${r.resume ? `: ${sessionsText(r.resume).text}` : ''}.${r.ok ? '' : ' Read the report with housesitter restart-copilot --status.'}`);
+      else if (!r.failed) await deps.tell(`I finished the planned restart of the Copilot app${r.resume ? `: ${sessionsText(r.resume, r.left_alone, r.held)}` : ''}.${r.ok ? '' : ' Read the report with housesitter restart-copilot --status.'}`);
       save({ app: null, bad: null });
       return { ...r, action: r.kind };
     }
@@ -473,8 +481,8 @@ export async function settleStall({ st, deps, now = deps.now(), t = HB, out = ()
   const rec = deps.resumed?.();
   const done = rec && Date.parse(rec.at) >= Date.parse(p.to) - 60000;
   if (!done && now - Date.parse(p.to) < t.settleAfterBoot) return p;
-  const s = done ? sessionsText(rec.resumed || []) : null;
-  const after = s ? ` Everything came back by launchd, and ${s.text}.` : ' The sessions had not finished resuming when I looked; Shepherd\'s health watch is following them.';
+  const s = done ? sessionsText(rec.resumed || [], rec.left_alone, rec.held) : null;
+  const after = s ? ` Everything came back by launchd, and ${s}.` : ' The sessions had not finished resuming when I looked; Shepherd\'s health watch is following them.';
   await deps.tell(`${p.text}${after}`);
   out(p.mins ? `told once about the ${p.mins} min gap (${p.cause})` : `told once about the restarted login session (${p.cause})`);
   return null;
@@ -515,8 +523,14 @@ async function recoverOnce({ kind, crash = null, g, app, opts, deps, t, out }) {
   fs.mkdirSync(evidence, { recursive: true });
   if (crash) { deps.copyFile?.(crash.file, evidence); report.crash = crash.summary; }
 
-  // The working sessions are owed a resume even if this job dies from here on (a reboot): the keeper finishes it.
-  deps.owed?.set(before.filter((s) => s.state === 'busy').map((s) => s.id), `recovery of ${label(kind)} at ${iso(started)}`);
+  // If relaunch fails, the keeper must recheck this snapshot, not treat it as explicit requests.
+  if (!appRestores(deps) && deps.owed) {
+    const owed = deps.owed.get();
+    const candidates = new Set(deps.owed.candidates?.());
+    for (const s of before) if (s.state === 'busy') candidates.add(s.id);
+    for (const id of owed) candidates.delete(id);
+    deps.owed.set(owed, `recovery of ${label(kind)} at ${iso(started)}`, [...candidates]);
+  }
 
   const opened = await deps.open(app, { background: true });
   if (opened.code !== 0) return fail('relaunch', `open -a "${app}" failed: ${opened.stderr.trim().slice(0, 200)}`);
@@ -535,21 +549,23 @@ async function recoverOnce({ kind, crash = null, g, app, opts, deps, t, out }) {
   const key = `${main2.pid}:${startedAt}`;
   if (deps.generation?.get() === key) return { ...report, ok: true, retry: true, action: 'hold', code: 'already-resumed' };
   deps.generation?.set(key, 'recovery');
-  const res = await resumeAfter({ before, opts: { ...opts, why: label(kind), also: [...(opts.also || []), ...(appRestores(deps) ? [] : deps.owed?.get() || [])] }, startedAt, restartedAt: deps.now(), t: { ...T, ...(opts.t || {}) }, includeHeld: true }, deps, (m) => out(m));
-  report.resume = res;
-  report.ok = res.every((r) => isDone(r.outcome));
-  step(!res.length && appRestores(deps) ? 'the app reopens its own sessions' : report.ok ? 'every session resumed' : 'some sessions did not resume', { not: res.filter((r) => !isDone(r.outcome)).map((r) => `${short(r.id)}: ${r.outcome}`) });
-  if (report.ok) deps.owed?.clear();
-  else deps.owed?.set(res.filter((r) => !isDone(r.outcome)).map((r) => r.id), `unfinished recovery of ${label(kind)}`);
+  await finishResumes({ before, opts: { ...opts, resume: true, why: label(kind) }, startedAt, t: { ...T, ...opts.t }, deps, log: out, report, step });
+  const res = report.resume;
   deps.status?.({ started: report.started_at, updated: iso(deps.now()), state: report.ok ? 'done' : 'failed', step: 'finished', ...(report.ok ? {} : { not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) }) });
   deps.lastWrite?.(report);
 
   const prior = past.filter((r) => r.ok);
   const told = news(true);
-  recordIncident(deps.state, { kind, at: iso(started), evidence, ok: report.ok, told, crash: report.crash || null, resumed: sessionsText(res).ok, not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) });
+  const { resumed, already_continued } = report.resume_summary;
+  recordIncident(deps.state, { kind, at: iso(started), evidence, ok: report.ok, told, crash: report.crash || null, resumed, already_continued, not_resumed: res.filter((r) => !isDone(r.outcome)).map((r) => r.id) });
   const crashWhy = crash?.summary ? `${crash.summary.signal || ''} in ${crash.summary.frames.slice(0, 2).join(' ← ')}`.trim() : null;
-  if (told) await deps.tell(recoveryMessage({ own: !res.length && appRestores(deps), kind, at: started, res, evidence, prior, why: crashWhy }));
+  if (told) await deps.tell(recoveryMessage({ own: !res.length && appRestores(deps), kind, at: started, res, leftAlone: report.left_alone, held: report.held, evidence, prior, why: crashWhy }));
   return { ...report, evidence };
+}
+
+export function jsonPass(r) {
+  const { action, socket, window, failures, evidence = null, ok, failed, resume, resume_summary, left_alone, held } = r;
+  return { action, socket, window, failures, evidence, ok, failed, resume, resume_summary, left_alone, held };
 }
 
 export function renderPass(r) {
