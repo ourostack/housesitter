@@ -42,7 +42,7 @@ import XCTest
         XCTAssertTrue(control.waitForExistence(timeout: 20))
         try hinge.shot("5-tabletop-mac")
         control.tap()
-        let screen = one("The screen of Studio, live"), pad = one("Trackpad")
+        let screen = one("The screen of Studio"), pad = one("Trackpad")
         XCTAssertTrue(pad.waitForExistence(timeout: 20))
         sleep(3)
         try hinge.shot("6-tabletop-controlling")
