@@ -152,8 +152,9 @@ class Daemon(socketserver.StreamRequestHandler):
                 time.sleep(2)
                 answer = "Studio froze at 9:16. It still has power, so I'm checking the network before I restart it."
                 if "That isn't your Mac" in p["message"]:
+                    sent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                     with open(page.PEER_LOG, "a") as f:
-                        f.write(json.dumps({"dir": "sent", "msg": {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "text": p["message"].partition("]\n\n")[2]}}) + "\n")
+                        f.write(json.dumps({"logged": sent, "dir": "sent", "msg": {"at": sent, "text": p["message"].partition("]\n\n")[2]}}) + "\n")
                     answer = "I can't reach that Mac. I've asked Ada's agent to pass this on."
                 self.note("assistant_delivery", p["turnId"], text=answer)
                 self.note("turn_completed", p["turnId"])
