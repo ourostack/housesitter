@@ -54,9 +54,7 @@ struct FullScreen: View {
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
             screen.stop()
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
-        .accessibilityAction(.escape) { close?() }
+        .covers(close)
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -71,6 +69,13 @@ struct FullScreen: View {
         case .dark: return "No picture. It may be off, or its display asleep."
         case .lost: return "Lost its picture. Trying again…"
         }
+    }
+}
+
+private extension View {
+    /// VoiceOver stays in it until it is closed. Turned sideways there is nothing to close: the back button is the way out.
+    @ViewBuilder func covers(_ close: (() -> Void)?) -> some View {
+        if let close { accessibilityElement(children: .contain).accessibilityAddTraits(.isModal).accessibilityAction(.escape, close) } else { self }
     }
 }
 

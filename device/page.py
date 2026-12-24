@@ -581,6 +581,8 @@ def asked(text, about):
     own = own_mac(int(time.time() * 1000))
     name, agent = own["name"], own.get("agent")
     mine = "%s, where %s lives" % (name, agent) if agent else name
+    if about == name and sum(m["name"] == name for m in macs()) > 1:
+        return "[Asked in the app, about “%s”. More than one Mac has that name, and the only one you can see or touch is where %s lives. Ask which one is meant before you touch anything.]\n\n%s" % (name, agent or "you help", text)
     if about in (None, name):
         return "[Asked in the app%s. The only Mac you can see or touch is %s.]\n\n%s" % (", about “%s”" % about if about else "", mine, text)
     whose = next((m.get("agent") for m in macs() if m["name"] == about), None)
@@ -589,12 +591,12 @@ def asked(text, about):
             % (about, ", where %s lives" % whose if whose else "", mine, about, agent or "the agent on your Mac", whose or "whoever looks after it", about, agent or "it", text))
 
 
-def about_and_words(text):
+def about_and_words(text, names=None):
     """Which Mac a message is about, or None, and the owner's own words. The app's builds up to 6 wrote the Mac's name into the words."""
     head = ASKED.match(text)
     if head:
         return head[1], text[head.end():]
-    name = next((m["name"] for m in macs() if text.startswith("About %s: " % m["name"])), None)
+    name = next((n for n in names or [m["name"] for m in macs()] if text.startswith("About %s: " % n)), None) if text.startswith("About ") else None
     return name, text[len("About %s: " % name):] if name else text
 
 
@@ -639,7 +641,8 @@ def tell(text, turn, about=None):
 
 def say(body):
     """The owner's message, or their answer to something the agent asked leave for. Returns the HTTP status and body."""
-    text, turn = body.get("text"), body.get("cancel", body.get("id", uuid.uuid4().hex))
+    # `words` when they are about one Mac: a page that doesn't know `about` finds no `text` and refuses, instead of asking about the wrong one.
+    text, turn = body.get("words", body.get("text")), body.get("cancel", body.get("id", uuid.uuid4().hex))
     phone, about = body.get("phone"), body.get("about")
     if about is None and isinstance(text, str):
         about, text = about_and_words(text)
@@ -675,28 +678,39 @@ def recent(line, most=400):
 PEER_LOG = "/userdata/ouro/housesitter/peer-log.jsonl"  # what the agents beside the Macs have sent each other
 
 
-def passed_on(asked):
+def passed_on(asked, owners):
     """For each message about a Mac that isn't this one, whether its words really went to the agent here: from the record of
-    what was sent, never from what Housesitter says. Whether they got any further can't be seen from here."""
-    sent = []
+    what was sent while it was answered, never from what Housesitter says. Where the record can't tell, it says nothing."""
+    sent, since = [], ""
     try:
         with open(PEER_LOG, "rb") as f:
-            f.seek(max(0, os.path.getsize(PEER_LOG) - (1 << 18)))
-            for line in f:
-                if b'"sent"' in line:
-                    try:
-                        msg = json.loads(line)["msg"]
-                        sent.append((msg["at"][:19], " ".join(msg["text"].split())))
-                    except (ValueError, KeyError, TypeError):
-                        pass  # the first line is cut off
+            start = max(0, os.path.getsize(PEER_LOG) - (1 << 18))
+            f.seek(start)
+            if start:
+                f.readline()  # cut off
+                since = "9"  # until a line says when
+            for raw in f:
+                try:
+                    row = json.loads(raw)
+                    since = min(since, row["logged"])
+                    if row["dir"] == "sent":
+                        sent.append(("Sent", row["msg"]))
+                except (ValueError, KeyError, TypeError):
+                    pass
+    except FileNotFoundError:
+        pass  # nothing was ever sent
     except OSError:
-        pass
-    owners, to = {m["name"]: m.get("agent") for m in macs()}, own_mac(int(time.time() * 1000)).get("agent") or "the agent on this Mac"
-    for row, done in asked:
+        return
+    waiting = os.path.join(os.path.dirname(PEER_LOG), "peer-outbox")
+    for name in os.listdir(waiting) if os.path.isdir(waiting) else ():
+        sent.append(("Waiting to be sent", load(os.path.join(waiting, name), {})))
+    to = own_mac(int(time.time() * 1000)).get("agent") or "the agent on this Mac"
+    for row, end in asked:
         words = " ".join(row["text"].split())
-        if any(at >= row["at"][:19] and words in text for at, text in sent):
-            row["passed"] = "Sent to %s to pass to %s" % (to, owners.get(row["about"]) or "whoever looks after it")
-        elif done:
+        how = next((how for how, msg in sent if isinstance(msg, dict) and row["at"][:19] <= str(msg.get("at"))[:19] <= (end or "9")[:19] and words in " ".join(str(msg.get("text")).split())), None)
+        if how:
+            row["passed"] = "%s to %s to pass to %s" % (how, to, owners.get(row["about"]) or "whoever looks after it")
+        elif end and row["at"] >= since:
             row["passed"] = "Wasn't passed on"
 
 
@@ -704,23 +718,25 @@ def conversation():
     """What the owner and the agent said, from the agent's own record, and whether it is still working on an answer."""
     with Agent() as line:
         got = recent(line)
-    said, open_turn, others = [], None, []
+    said, open_turn, others, owners = [], None, {}, {m["name"]: m.get("agent") for m in macs()}
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
         if kind in ("user_message", "assistant_delivery"):
-            about, text = about_and_words(e["data"]["text"]) if kind == "user_message" else (None, e["data"]["text"])
+            about, text = about_and_words(e["data"]["text"], list(owners)) if kind == "user_message" else (None, e["data"]["text"])
             said.append({"from": "me" if kind == "user_message" else "agent", "text": text, "at": at, "id": e["turnId"], **({"about": about} if about else {})})
             open_turn = e["turnId"]
             if about and "That isn't your Mac" in e["data"]["text"].partition("\n")[0]:
-                others.append(said[-1])
+                others[e["turnId"]] = [said[-1], None]
         elif kind in ENDS:
             open_turn = None
+            if e["turnId"] in others:
+                others[e["turnId"]][1] = at
             if ENDS[kind]:
-                said.append({"from": "app", "text": ENDS[kind], "at": at})
+                said.append({"from": "app", "text": ENDS[kind], "at": at, "id": e["turnId"]})
     if open_turn and open_turn not in TALKING:
-        said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None})
+        said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None, "id": open_turn})
     if others:
-        passed_on([(row, row["id"] != open_turn) for row in others])
+        passed_on(others.values(), owners)
     return {"said": said, "working": bool(TALKING), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
 
 

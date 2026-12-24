@@ -107,7 +107,7 @@ extension Alerts: UNUserNotificationCenterDelegate {
     public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let told = response.notification.request.content.userInfo
         let kind = (told["kind"] as? String).flatMap(Kind.init), turn = told["turn"] as? String
-        await MainActor.run { (self.turn, tapped) = (turn, kind ?? .answer) }
+        await MainActor.run { (self.turn, tapped) = (kind == .leave ? nil : turn, kind ?? .answer) }
     }
 }
 

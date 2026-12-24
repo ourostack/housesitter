@@ -103,7 +103,8 @@ import Observation
         let id = UUID().uuidString.lowercased()
         outgoing = Outgoing(text: text, about: about, id: id, triedAt: .now, state: .sending)
         posting = true
-        var body: [String: any Sendable] = ["text": text, "id": id]
+        // `words` when they are about one Mac: a KVM that doesn't know `about` then refuses, instead of asking about the wrong Mac.
+        var body: [String: any Sendable] = [about == nil ? "text" : "words": text, "id": id]
         body["about"] = about
         do { _ = try await kvm.ask("/api/talk", body, as: Nothing.self) } catch {
             let error = error as? KVMError
@@ -137,7 +138,7 @@ import Observation
         let wait = Task { try await Task.sleep(for: .seconds(4)); late = true }
         defer { wait.cancel() }
         do {
-            let got = try await kvm.ask("/api/talk", as: Record.self)
+            let got = try await kvm.ask("/api/talk", timeout: 25, as: Record.self) // the KVM gives the agent 15
             (said, working, asks, trouble, read, silent) = (got.said, got.working, got.asks, nil, true, nil)
             late = false
             slow = working && asks.isEmpty && said.last.map { $0.from == .me && -($0.date?.timeIntervalSinceNow ?? 0) > 60 } ?? false
@@ -150,7 +151,10 @@ import Observation
             if sent { outgoing?.state = .sending } else { fail(nil) }
         } catch {
             silent = silent ?? asked
-            if -(silent?.timeIntervalSinceNow ?? 0) >= Fleet.patience { trouble = (error as? KVMError)?.said ?? unreachable }
+            if -(silent?.timeIntervalSinceNow ?? 0) >= Fleet.patience {
+                let error = error as? KVMError
+                trouble = error?.said ?? (error?.slow == true && down == nil ? "Housesitter isn’t answering right now. Its KVM is busy or restarting. Still trying." : unreachable)
+            }
         }
     }
 
