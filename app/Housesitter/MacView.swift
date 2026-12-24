@@ -20,6 +20,7 @@ struct MacView: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var work: Work?
     @State private var raised = 0.0
+    @AppStorage("raised") private var seenRaised = false
     @State private var restarting = false
 
     private var mac: Mac? { fleet.macs.first { $0.id == id } }
@@ -58,7 +59,7 @@ struct MacView: View {
         .onChange(of: screens[id].seen != nil && watching, initial: true) { _, there in
             // The blinds go up once there is something behind them.
             guard there, raised == 0 else { return }
-            if mac?.isPrivate == true { OuroHaptics.play(.turned) }
+            if mac?.isPrivate == true { OuroHaptics.play(.turned); seenRaised = true }
             withAnimation(still ? nil : .spring(duration: 0.9, bounce: 0.12)) { raised = 1 }
         }
         .task(id: here) {
@@ -89,6 +90,7 @@ struct MacView: View {
                     .buttonStyle(.plain).accessibilityLabel("Full screen").accessibilityHint("Shows only this Mac’s screen. You still don’t touch it.")
                 }
             }
+            .gesture(StaysHere())
     }
 
     private func page(_ mac: Mac) -> some View {
@@ -105,20 +107,25 @@ struct MacView: View {
                 Text(mac.name).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
                 if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
                 if let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
+                if mac.plug?.on == true, !mac.lost { Label("Runs from a smart plug, which is on", systemImage: "powerplug").foregroundStyle(house.soft) }
             }
             .font(.subheadline)
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
-                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if mac.plugOff, !mac.needsYou { Entry(text: "Its smart plug is off", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
                 if work?.now == nil, let looked = work?.lookedAt {
                     TimelineView(.periodic(from: .now, by: 10)) { _ in
-                        Text("Housesitter last looked \(looked.formatted(.relative(presentation: .named))).").font(.subheadline).foregroundStyle(house.soft)
+                        Text("Housesitter last looked \(looked.ago).").font(.subheadline).foregroundStyle(house.soft)
                     }
                 }
-                if mac.kvm == nil { Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft) } else if !mac.mayControl, !mac.lost, fleet.reachedAny != false {
+                if mac.kvm == nil {
+                    if !mac.needsYou, !mac.lost, fleet.reachedAny != false { Entry(text: mac.word, why: mac.at.map { "Last heard from it \(Date(milliseconds: $0).ago)." }) }
+                    Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft)
+                } else if !mac.mayControl, !mac.lost, fleet.reachedAny != false {
                     Text("Only the person who owns this Mac can see its screen, from their phone.").font(.subheadline).foregroundStyle(house.soft)
                 }
             }
@@ -132,7 +139,7 @@ struct MacView: View {
         if let trouble = screens[id].live.trouble { return trouble }
         switch screens[id].live.state {
         case .waiting: return "Getting its screen…"
-        case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : "Live. You’re only watching."
+        case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : mac.off ? "You’re only watching." : "Live. You’re only watching."
         case .dark: return "No picture. It may be off, or its display asleep."
         case .lost: return "Lost its picture. Trying again…"
         }
@@ -183,9 +190,11 @@ struct MacView: View {
 }
 
 /// One thing that was done, or is, and why.
-private struct Entry: View {
+struct Entry: View {
     let text: String
     var why: String?
+    /// What it can't go on without.
+    var needs: String?
     var when: String?
     var by: Work.By?
     var current = false
@@ -203,6 +212,7 @@ private struct Entry: View {
                 if let when { Text(when).font(.subheadline.weight(current ? .semibold : .regular)).foregroundStyle(current ? house.ink : house.soft) }
             }
             if let why { Text(why) }
+            if let needs { Text(needs).fontWeight(.medium).foregroundStyle(house.ink) }
             if let asker, asker != why { Text(asker) }
         }
         .font(.subheadline).foregroundStyle(house.soft)
@@ -219,6 +229,26 @@ private struct Entry: View {
         case .other(let name): "\(name.capitalizedFirst) asked for it."
         default: nil
         }
+    }
+}
+
+/// A finger slid along the window is not a swipe back: you would lose the Mac you are looking at. The edge and the button still are.
+private struct StaysHere: UIGestureRecognizerRepresentable {
+    final class Along: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let slide = (gesture as? UIPanGestureRecognizer)?.velocity(in: nil) else { return false }
+            return abs(slide.x) > abs(slide.y)
+        }
+        func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other is UIPanGestureRecognizer && !(other is UIScreenEdgePanGestureRecognizer) && !(other.view is UIScrollView)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Along { Along() }
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let slide = UIPanGestureRecognizer()
+        slide.delegate = context.coordinator
+        return slide
     }
 }
 

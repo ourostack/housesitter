@@ -67,6 +67,10 @@ import XCTest
         XCTAssertFalse(app.descendants(matching: .any)["Trackpad"].exists, "looking sends it nothing")
         sleep(3)
         picture("looking")
+        let glass = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.25))
+        glass.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.25)))
+        sleep(2)
+        XCTAssertTrue(control.exists && control.isHittable, "a finger slid along its window doesn't leave it")
         control.tap()
         let pad = see("Trackpad")
         _ = see("The screen of Studio")
@@ -210,6 +214,25 @@ import XCTest
     private var words: XCUIElement {
         // Not by its name: iOS 26 drops it until the app's Ouro has the fix (e204b1a in ouro-ui-apple).
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
+    }
+
+    /// Its own work is on the house, and opens to what is on hold and what it did before, each with why.
+    func testShowsWhatHousesitterIsWorkingOn() {
+        launch(adding: true, ["-looked", "YES"])
+        let note = see("Housesitter is working on")
+        XCTAssertTrue(note.label.contains("Making room") && note.label.contains("on hold"))
+        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        sleep(1)
+        picture("the note on the house")
+        note.tap()
+        _ = see("Setting up the kitchen iMac")
+        _ = see("Its power cord has to go in the smart plug")
+        _ = see("Found out why the clock was wrong after a restart")
+        picture("its own work")
+        app.buttons["Close"].firstMatch.tap()
+        see("Studio").tap()
+        _ = see("Runs from a smart plug")
+        picture("on a plug")
     }
 
     /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.

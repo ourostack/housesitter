@@ -16,6 +16,10 @@ import Observation
     /// Where the one Housesitter you talk to is: on the KVM you added first, if it has one, or else the first there is. It stays
     /// while its KVM doesn't answer, so its row doesn't come and go.
     public private(set) var sitter: Sitter?
+    /// What each KVM's Housesitter says it is working on, for itself rather than on a Mac.
+    private var desks: [URL: Work] = [:]
+    /// The one you talk to: what it is working on. Nil when it has written nothing down, or isn't yours.
+    public var desk: Work? { sitter.flatMap { desks[$0.kvm] } }
     /// What you started on each KVM, and when it said yes. A list asked for before then can't know of it.
     private var started: [URL: (doing: String, at: Date)] = [:]
     private var askedAt = Date.distantPast
@@ -68,7 +72,16 @@ import Observation
         asking = nil
     }
 
-    struct Answer: Decodable, Sendable { var macs: [Mac] }
+    struct Answer: Decodable, Sendable {
+        var macs: [Mac]
+        var desk: Work?
+        enum CodingKeys: String, CodingKey { case macs, desk = "own_work" }
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            macs = try c.decode([Mac].self, forKey: .macs)
+            desk = try? c.decodeIfPresent(Work.self, forKey: .desk) // the Macs matter more
+        }
+    }
 
     private func round() async {
         askedAt = .now
@@ -85,14 +98,14 @@ import Observation
                 continue
             }
             asked += next
-            await withTaskGroup(of: (KVM, [Mac]?).self) { group in
+            await withTaskGroup(of: (KVM, Answer?).self) { group in
                 for kvm in next {
                     silent[kvm.url] = silent[kvm.url] ?? .now
-                    group.addTask { (kvm, try? await kvm.ask("/api/macs", timeout: 5, as: Answer.self).macs) }
+                    group.addTask { (kvm, try? await kvm.ask("/api/macs", timeout: 5, as: Answer.self)) }
                 }
                 for await (kvm, said) in group {
-                    answers[kvm] = said
-                    if said != nil { silent[kvm.url] = nil; settle(asked, answers) } // one that is slow holds up no other
+                    answers[kvm] = said?.macs
+                    if let said { (silent[kvm.url], desks[kvm.url]) = (nil, said.desk); settle(asked, answers) } // one that is slow holds up no other
                 }
             }
         }

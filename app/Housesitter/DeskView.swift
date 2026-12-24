@@ -1,0 +1,60 @@
+import HousesitterKit
+import OuroHX
+import SwiftUI
+
+/// What Housesitter is busy with when no Mac needs it: a note on the house, which opens to the rest.
+struct DeskNote: View {
+    let lead: String
+    let text: String
+    /// How many things it can't go on with yet, besides this one.
+    var held = 0
+    let open: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        let house = Paint(scheme)
+        Button(action: open) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lead).foregroundStyle(house.soft)
+                    Text(text).fontWeight(.semibold).foregroundStyle(house.ink).lineLimit(type.isAccessibilitySize ? 4 : 2)
+                    if held > 0 { Text(held == 1 ? "One more thing is on hold" : "\(held) more things are on hold").foregroundStyle(house.soft) }
+                }
+                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                if !type.isAccessibilitySize { Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(house.soft).accessibilityHidden(true) }
+            }
+            .font(.subheadline).padding(14)
+            .background { RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Paint.lamp.opacity(house.night ? 0.16 : 0.24)) }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.ouroPress)
+        .accessibilityElement(children: .combine)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3) // larger, "Housesitter" is too long for the wall
+    }
+}
+
+/// Housesitter's own work, now, on hold and lately, in the words it wrote itself.
+struct DeskView: View {
+    @Environment(Fleet.self) private var fleet
+    @Environment(\.ouroFoldSheetClose) private var close
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    if let now = fleet.desk?.now { Entry(text: now.text, why: now.why, when: "Now", current: true) }
+                    ForEach(Array((fleet.desk?.held ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, needs: $1.needs, when: "On hold") }
+                    ForEach(Array((fleet.desk?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst) }
+                }
+                .padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background { Paint(scheme).wall.ignoresSafeArea() }
+            .navigationTitle("Housesitter’s work")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
+        }
+    }
+}
