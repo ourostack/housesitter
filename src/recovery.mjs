@@ -18,8 +18,8 @@ export const short = (id) => String(id).slice(0, 8);
 export const readJson = (f, d = null) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 export const writeJson = (f, o) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(o, null, 2)); };
 
-export const run = (file, argv, { timeoutMs = 30000 } = {}) => new Promise((res) => {
-  execFile(file, argv, { timeout: timeoutMs, maxBuffer: 64 << 20 }, (err, stdout, stderr) => res({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, timedOut: Boolean(err?.killed), stdout: String(stdout || ''), stderr: String(stderr || '') }));
+export const run = (file, argv, { timeoutMs = 30000, env } = {}) => new Promise((res) => {
+  execFile(file, argv, { timeout: timeoutMs, env, maxBuffer: 64 << 20 }, (err, stdout, stderr) => res({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, timedOut: Boolean(err?.killed), stdout: String(stdout || ''), stderr: String(stderr || '') }));
 });
 
 // ---------- the incident record: one JSON line each, in the state folder ----------
@@ -80,7 +80,8 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
   return async (text) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
-    if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000 });
+    // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.
+    if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000, env: { ...process.env, PATH: `${process.env.PATH || '/usr/bin:/bin'}:${path.dirname(process.execPath)}` } });
     // An agent on ouro-v2 does not read that queue, and the CLI says so. Its door is a turn.
     if (ON_V2(r)) r = await startTurn({ agent, text, state, notice, home });
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
