@@ -14,7 +14,7 @@ const temp = (t) => { const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpd
 
 test('the job lists hidden folders and folders with a checkout, leaves the rest, and puts back a cleared list', { skip: !fs.existsSync(buddy) && 'needs macOS' }, (t) => {
   const dir = temp(t), home = path.join(dir, 'home'), list = path.join(dir, 'list.plist'), kicked = path.join(dir, 'kicked');
-  for (const d of ['.cache', '.Trash', 'code/app/.git', 'work trees/a/b/.git', 'Documents/repo/.git', 'Notes/2026', 'Library/Caches', 'odd"name/.git']) fs.mkdirSync(path.join(home, d), { recursive: true });
+  for (const d of ['.cache', '.Trash', 'code/app/.git', 'work trees/a/b/.git', 'Documents/repo/.git', 'Notes/2026', 'Library/Caches', 'Library/Application Support/housesitter', 'Library/Application Support/Mail', 'odd"name/.git']) fs.mkdirSync(path.join(home, d), { recursive: true });
   fs.symlinkSync(path.join(home, 'Documents'), path.join(home, '.link'));
   fs.writeFileSync(path.join(dir, 'launchctl'), `#!/bin/sh\necho "$@" >> '${kicked}'\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'killall'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -28,7 +28,7 @@ test('the job lists hidden folders and folders with a checkout, leaves the rest,
   fs.writeFileSync(list, empty, { mode: 0o600 });
   assert.equal(run().status, 0);
   const first = listed();
-  assert.deepEqual(first.filter((d) => d.startsWith(home)).map((d) => d.slice(home.length + 1)), ['Library/Caches', '.cache', 'code', 'work trees']);
+  assert.deepEqual(first.filter((d) => d.startsWith(home)).map((d) => d.slice(home.length + 1)), ['Library/Caches', 'Library/Application Support/housesitter', '.cache', 'code', 'work trees']);
   assert.ok(first.includes('/mine') && first.includes('/private/tmp'));
   assert.equal(kicks(), 1);
   run();
