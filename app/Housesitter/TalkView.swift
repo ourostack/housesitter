@@ -53,6 +53,13 @@ struct TalkView: View {
                         Text(talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                     }
                 }
+                if alerts.allowed == nil, talk.asks.isEmpty, talk.outgoing != nil || !talk.said.isEmpty {
+                    VStack(spacing: 6) {
+                        note("Be told when Housesitter answers, or a Mac needs you.")
+                        OuroButton("Notify me", variant: .outline, size: .sm) { Task { await alerts.ask() } }
+                    }
+                    .frame(maxWidth: .infinity).padding(.top, 28)
+                }
                 if alerts.allowed == false {
                     VStack(spacing: 0) {
                         note("Notifications are off, so you’ll see answers only here.")
@@ -67,10 +74,7 @@ struct TalkView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Paint(scheme).alarm) }
                     OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: wait) { text in
-                    Task {
-                        await talk.send(text)
-                        await alerts.ask()
-                    }
+                        Task { await talk.send(text) }
                     }
                 }
                 .padding(.horizontal, 24).padding(.vertical, 8)

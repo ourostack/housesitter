@@ -37,11 +37,12 @@ struct MacView: View {
                         }
                     }
                 } else if height == .compact { window(mac).padding(8).frame(maxWidth: .infinity) } else {
-                    ScrollView { page(mac) }.scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
+                    ScrollView { page(mac) }.scrollIndicatorsFlash(onAppear: true).scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea(.keyboard) // nothing is typed here
         .background { Wall() }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: watching) {
@@ -171,13 +172,15 @@ private struct Entry: View {
     var current = false
     var alarm = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         let house = Paint(scheme)
         VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
+            let line = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+            line {
                 Text(text).font(.headline).foregroundStyle(alarm ? house.alarm : house.ink)
-                Spacer(minLength: 12)
+                if !type.isAccessibilitySize { Spacer(minLength: 12) }
                 if let when { Text(when).font(.subheadline.weight(current ? .semibold : .regular)).foregroundStyle(current ? house.ink : house.soft) }
             }
             if let why { Text(why) }

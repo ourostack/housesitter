@@ -66,7 +66,7 @@ import XCTest
         picture("looking")
         control.tap()
         let pad = see("Trackpad")
-        _ = see("The screen of Studio, live")
+        _ = see("The screen of Studio")
         sleep(3)
         picture("controlling")
         pad.tap()
@@ -86,6 +86,35 @@ import XCTest
         XCTAssertTrue(control.waitForExistence(timeout: 10))
     }
 
+    /// The space kept for the keyboard goes with it, whichever way the phone was held when it closed.
+    func testNothingStaysRaisedAfterTyping() {
+        launch()
+        let ask = see("Ask Housesitter")
+        XCTAssertTrue(ask.waitForExistence(timeout: 20))
+        sleep(2)
+        let before = ask.frame.maxY
+        see("Studio").tap()
+        app.buttons["Control Studio"].firstMatch.tap()
+        _ = see("The screen of Studio")
+        app.buttons["Keyboard"].firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+        picture("typing, sideways")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(3)
+        app.buttons["Stop controlling"].firstMatch.tap()
+        sleep(1)
+        picture("let go")
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        app.activate()
+        app.navigationBars.buttons.firstMatch.tap()
+        sleep(2)
+        picture("home after typing")
+        XCTAssertEqual(ask.frame.maxY, before, accuracy: 2, "the bar is back at the bottom")
+    }
+
     func testHousesitterAnswers() {
         launch()
         see("Ask Housesitter").tap()
@@ -95,9 +124,10 @@ import XCTest
         words.tap()
         words.typeText("How is Studio?")
         app.buttons["Send"].firstMatch.tap()
+        app.buttons["Notify me"].firstMatch.tap()
         // No, so a simulator never signs up for real notifications.
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        XCTAssertTrue(no.waitForExistence(timeout: 20), "it asks whether it may tell you, once there is something to tell")
+        XCTAssertTrue(no.waitForExistence(timeout: 20), "it asks whether it may tell you, once you want it to")
         no.tap()
         _ = see("How is Studio?")
         picture("sent")

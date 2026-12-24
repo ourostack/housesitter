@@ -15,6 +15,8 @@ struct HomeView: View {
     @State private var path: [Mac.ID] = []
     @State private var asking: Asking?
     @State private var controlling: Mac.ID?
+    /// Whether you have been to a window before, on this phone.
+    @AppStorage("looked") private var looked = false
     @State private var address = ""
     @State private var sun = Sun.now
     @Namespace private var windows
@@ -98,7 +100,13 @@ struct HomeView: View {
     private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Housefront(words: words, short: short, busy: fleet.macs.contains { $0.work?.now != nil }) { Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false, open: open) }
+                Housefront(words: words, short: short, busy: fleet.macs.contains { $0.work?.now != nil }) {
+                    if !looked, fleet.macs.contains(where: \.mayControl) {
+                        Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.mayControl && $0.isPrivate } ? " A work Mac’s blinds stay down until you do." : "")")
+                            .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
+                }
                 if fleet.reachedAny == false {
                     Text(fleet.macs.isEmpty ? "Check that Tailscale is on." : "Check that Tailscale is on. This is how things last looked.")
                         .font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 40)
@@ -115,6 +123,7 @@ struct HomeView: View {
                 AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
             }
         }
+        .ignoresSafeArea(.keyboard) // nothing is typed here
     }
 
     private var short: String? {

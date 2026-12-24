@@ -20,6 +20,7 @@ struct ControlView: View {
     @State private var at = CGPoint(x: 0.5, y: 0.5)
     @State private var missing: String?
     @State private var touched = false
+    @State private var turned = false
 
     private var screen: LiveScreen { screens[mac.id].live }
     private var sideways: Bool { height == .compact }
@@ -31,11 +32,18 @@ struct ControlView: View {
                     // The keys keep a narrow column; the picture has the rest.
                     let fit = fitted(in: CGSize(width: space.size.width - 116, height: space.size.height))
                     HStack(spacing: 14) {
-                        ZStack { picture(fit); touches() }
+                        ZStack {
+                            picture(fit)
+                            if !words.isEmpty || !turned {
+                                Text(words.isEmpty ? "The picture is your trackpad. Slide to move, tap to click." : words)
+                                    .font(.footnote).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.7), in: .capsule)
+                                    .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 14)
+                            }
+                            touches()
+                        }
                         VStack(alignment: .leading, spacing: 8) {
                             letGo
-                            whoHasIt
-                            ScrollView(showsIndicators: false) { VStack(alignment: .leading, spacing: 8) { keys } }
+                            ScrollView(showsIndicators: false) { VStack(alignment: .leading, spacing: 8) { whoHasIt; keys } }
                         }
                         .frame(width: 102)
                     }
@@ -48,7 +56,7 @@ struct ControlView: View {
                     let layout = posture.book != nil ? AnyLayout(HStackLayout(spacing: split?.fold.width)) : AnyLayout(VStackLayout(spacing: split?.fold.height ?? 14))
                     layout {
                         VStack(spacing: 0) {
-                            HStack { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
+                            HStack(alignment: .top) { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
                             if split == nil { picture(fitted(in: CGSize(width: space.size.width, height: space.size.height * 0.5))) } else {
                                 GeometryReader { half in picture(fitted(in: half.size)).frame(maxHeight: .infinity) }
                             }
@@ -57,10 +65,15 @@ struct ControlView: View {
                         VStack(spacing: 0) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.06))
-                                if missing == nil, screen.state == .live { howTo.opacity(touched ? 0 : 1).animation(.easeOut(duration: 0.5), value: touched) } else {
+                                if words.isEmpty { howTo.opacity(touched ? 0 : 1).animation(.easeOut(duration: 0.5), value: touched) } else {
                                     Text(words).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).padding(24)
                                 }
                                 touches()
+                                if touched, words.isEmpty {
+                                    Button("How the trackpad works", systemImage: "questionmark.circle") { touched = false }
+                                        .labelStyle(.iconOnly).font(.title3).foregroundStyle(.white.opacity(0.55)).frame(width: 48, height: 48)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                                }
                             }
                             .padding(.horizontal, 12)
                             ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keys }.padding(.horizontal, 12) }.padding(.vertical, 8)
@@ -74,9 +87,12 @@ struct ControlView: View {
             ZStack { Color.hex(0x040B08); EllipticalGradient(colors: [Paint.lamp.opacity(0.26), Paint.lamp.opacity(0.07), .clear], center: UnitPoint(x: 0.5, y: sideways ? 0.5 : 0.3), endRadiusFraction: 0.75) }.ignoresSafeArea()
         }
         .background { TypedText(active: $typing, type: type, press: press).frame(width: 1, height: 1).opacity(0.01) }
+        // iOS can bring a closed keyboard's space back with the app, so there is room for one only while you type.
+        .ignoresSafeArea(.keyboard, edges: typing ? [] : .bottom)
         .environment(\.colorScheme, .dark)
         .statusBarHidden(sideways)
         .persistentSystemOverlays(sideways ? .hidden : .automatic)
+        .onChange(of: sideways) { turned = false }
         .onChange(of: phase, initial: true) { _, now in now == .active ? open() : close() }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true; OuroHaptics.play(.started) }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; close() }
@@ -112,9 +128,11 @@ struct ControlView: View {
             .offset(x: shift(at.x) * size.width * scale, y: shift(at.y) * size.height * scale)
             .frame(width: size.width, height: size.height)
             .clipShape(.rect(cornerRadius: 10, style: .continuous))
+            .saturation(mac.frozen ? 0.4 : 1)
+            // Less ice than at its window, so you can still see what you are doing.
+            .overlay { if mac.frozen { Ice(grown: 0.6).clipShape(.rect(cornerRadius: 10, style: .continuous)) } }
             .overlay { RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Paint.lamp, lineWidth: 3).padding(-3).shadow(color: Paint.lamp.opacity(0.5), radius: 18) }
             .contentShape(.rect)
-            .overlay { if sideways, screen.state != .live { Text(words).font(.footnote).foregroundStyle(.white).padding(8).background(.black.opacity(0.7), in: .capsule) } }
             .onTapGesture { point in
                 guard !sideways, !zoomed, let hands else { return }
                 pad?.move(to: CGPoint(x: point.x / size.width, y: point.y / size.height))
@@ -126,14 +144,14 @@ struct ControlView: View {
             .onChange(of: size, initial: true) { _, now in pad?.picture = now }
             .onChange(of: pad == nil) { pad?.picture = size }
             .accessibilityElement()
-            .accessibilityLabel("The screen of \(mac.name), live")
+            .accessibilityLabel("The screen of \(mac.name), \(mac.frozen ? "frozen" : "live")")
     }
 
     private func touches() -> some View {
         Touches { touch in
             guard let pad, let hands else { return }
             switch touch {
-            case .down(let id, let point, let time): pad.down(id, point, at: time); touched = true
+            case .down(let id, let point, let time): pad.down(id, point, at: time); if sideways { turned = true } else { touched = true }
             case .slide(let id, let point): pad.slide(id, point)
             case .up(let id, let time, let cancelled): pad.up(id, at: time, cancelled: cancelled)
             }
@@ -160,8 +178,10 @@ struct ControlView: View {
         case .waiting: return "Getting its screen…"
         case .dark: return "No picture. The Mac may be off, or its display asleep. Return wakes it."
         case .lost: return "Lost touch with it. Trying again…"
-        case .live: return ""
+        case .live: break
         }
+        let names = Self.holds.filter { held.contains($0.0) }.map(\.1)
+        return names.isEmpty ? "" : "Holding \(names.formatted(.list(type: .and))) for your next tap or key"
     }
 
     private static let keys: [(String, String, String)] = [("Escape", "esc", "Escape"), ("Tab", "tab", "Tab")]
@@ -182,11 +202,22 @@ struct ControlView: View {
     private var whoHasIt: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("You’re controlling \(mac.name)").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(Paint.lamp)
-            if let now = mac.work?.now, now.by != .you {
-                Text("Housesitter, now: \(now.text)").font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(sideways ? 4 : 2)
+            Group {
+                if mac.frozen { Text("It’s frozen, so it may not answer you.") }
+                // Nothing stops it while you have the Mac.
+                if let worker { Text("\(worker) is still working on it too. You may get in each other’s way.") }
             }
+            .font(.footnote).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    private var worker: String? {
+        switch mac.work?.now.map({ $0.by }) {
+        case nil, .you: nil
+        case .other(let name): name.capitalizedFirst
+        default: "Housesitter"
+        }
     }
 
     private var letGo: some View {
