@@ -113,7 +113,7 @@ export async function askSitter(ssh, command, input) {
 export async function overWifi(sub, plug, password, { attended = false, call = rpc, findAll = find } = {}) {
   const now = await readPlug(plug, password, { call, findAll });
   if (sub === 'status') return now;
-  if (sub === 'off' && !attended && !(now.watts != null && now.watts < 2)) throw new Error(`something on the plug draws ${now.watts} W, and off would cut it`);
+  if (sub === 'off' && !attended && !(now.watts != null && now.watts < 2)) throw new Error(`something on the plug draws ${now.watts} W, and off would cut it. If you mean to, add --attended`);
   const host = new URL(now.url).hostname;
   await call(host, 'Switch.Set', { id: 0, on: sub === 'on' }, { password });
   const s = await call(host, 'Switch.GetStatus', { id: 0 }, { password });

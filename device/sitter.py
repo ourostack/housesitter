@@ -3635,7 +3635,9 @@ def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda
             res = "plug: %s" % power.cycle(cfg.get("off_sec", 10))
         elif kind == "power_on" and power:
             # A Mac that was shut down starts when its power comes back, so a person's Turn on takes it away first.
-            start = by != "rules" and feeds(power, st) and power.status()["on"] and off_guard(cfg, kvmd) is None
+            # A relay of your own with no status command can't say it is on already, so it is only turned on.
+            tells = power.kind != "command" or bool((cfg.get("power") or {}).get("status"))
+            start = by != "rules" and tells and feeds(power, st) and power.status()["on"] and off_guard(cfg, kvmd) is None
             res = "plug: %s" % (power.cycle(cfg.get("off_sec", 10)) if start else power.on())
         elif kind == "press_power":
             kvmd.get("/fingerbot/click?press_time=10000&angle_enum=2", timeout=30)
@@ -5133,7 +5135,7 @@ def main(argv):
                 # The plug itself, for whoever sets it up or moves a cord: off only with nothing drawing from it, unless --attended.
                 now = power.status()
                 if argv[1:2] == ["off"] and "--attended" not in argv and not (now["watts"] is not None and now["watts"] < DEFAULTS["idle_watts"]):
-                    raise RuntimeError("something on the plug draws %s W, and off would cut it" % now["watts"])
+                    raise RuntimeError("something on the plug draws %s W, and off would cut it. If you mean to, add --attended" % now["watts"])
                 power.rpc("Switch.Set", id=0, on=argv[1:2] != ["off"])
                 log("plug %s: was %s" % (argv[1], now))
                 print(json.dumps(dict(power.status(), ok=True)))
