@@ -65,8 +65,7 @@ housesitter watch-kvm <mac> --install   on the Mac: a LaunchAgent that checks th
                                          [--silent-min 5] [--test]; also --once, --status, --uninstall
 housesitter alert-test <mac> [--again]  one real "I'm stuck" message through the rules, marked TEST (over SSH; once a day)
 housesitter learn-prompt <mac> --i-see-the-field --filevault  teach FileVault during a restart
-housesitter learn-prompt <mac> --i-see-the-field --regions '<json>'
-                                         teach the lock screen's empty field and hint (see Lock lessons below)
+housesitter learn-prompt <mac> --i-see-the-field  teach the lock screen (see Password lessons below)
 housesitter learn-prompt <mac> --i-see-the-field --grid <x> <y>  the login window's list of users: x y is your
                                          account's tile, as fractions of the screen (0.48 0.87)
 housesitter power-cycle <mac> --attended  you have looked: skip the frozen-desktop check (never the budgets)
@@ -154,20 +153,14 @@ housesitter doctor                       check this computer's setup and report 
                                          If the command won't start, run node bin/housesitter.mjs doctor from the Housesitter clone
 ```
 
-## Lock lessons
+## Password lessons
 
-Lock lessons now use two marked widgets, not a screen-wide collection of bright pixels. On the KVM's own picture, show the **empty password field** and its **hint text** (for example, “Touch ID or Enter Password”). An avatar or wallpaper alone is not enough. Mark each widget with `[left, top, right, bottom]` as fractions of the whole HDMI picture. Keep the field rectangle on its border and the hint rectangle tight around its text; exclude surrounding wallpaper. The hint may be inside the field, but its rectangle must leave room for the field's border.
+Get the password form on the KVM's own picture: the account's name, the **empty password field** and the **hint** below it (for example, “Touch ID or Enter Password”). Then run `housesitter learn-prompt studio --i-see-the-field`, with `--filevault` at the screen a restart shows. There is nothing to measure: the sitter finds the name and the hint, which macOS centres on the screen, and the field between them.
 
-```sh
-# Synthetic coordinates, NOT a lesson for your Mac: measure its own KVM picture.
-housesitter learn-prompt studio --i-see-the-field \
-  --regions '{"field":[0.43,0.85,0.57,0.8933],"hint":[0.42,0.907,0.58,0.927]}'
-```
+From three frames it keeps only drawn text: pixels brighter than what is on both sides of them. So a photo behind the form isn't part of the lesson, and the lesson still matches after the wallpaper changes. The field's text and the whole hint must each match at least 90%, at one common offset of up to 1.2% of the screen's width and 4.56% of its height. A missing widget, another layout or an unknown screen refuses typing; a changed form needs a new lesson.
 
-The sitter takes three frames. It learns signed local contrast within each marked widget and requires both widgets to match at least 90%, at one common offset. It searches up to 1.2% of screen width and 4.56% of screen height in either direction. Reference pixel centres scale with the picture's resolution; the search uses native HDMI pixels, so a one-pixel movement does not disappear between coarse samples. It does not lower the threshold or search for the field and hint independently. Missing widgets, changed relative layout and an unknown screen still refuse typing. macOS can hide the password field until a key is pressed, and Shift is not enough: where the taught hint is in its place and the field is not, the sitter presses Backspace, which shows the field and types nothing, and looks again. It presses that key on no other screen, and types the password only once the field shows. A larger redesign needs another trusted lesson.
+macOS can hide the password field until a key is pressed, and Shift is not enough: where the taught hint is in its place and the field is not, the sitter presses Backspace, which shows the field and types nothing, and looks again. It presses that key on no other screen, and types the password only once the field shows.
 
-Existing FileVault, user-list and lock lessons remain readable. Once a new widget-based lock lesson exists, the sitter ignores old lock lessons, so an avatar-only match cannot bypass the field and hint. An upgrade alone cannot recover features an old lesson never stored: teach the new lesson on the KVM before relying on wallpaper tolerance. The watch-only SSH key remains limited to `watch_check` and `status`; use an already-authorized operator connection or run `sitter.py learn-prompt --regions '<json>'` locally on the KVM. Do not widen the watch key.
-
-Tests use synthetic fields and text over two unrelated wallpapers, joint movement and a doubled resolution; they check missing widgets, independent movement, noisy/bright pictures, a desktop, password trust and lock policy. These tests are not a live-device unlock or a replay of the November 17 incident.
+Lessons from before 0.3.32 are still read. One learned from marked rectangles can hold bits of the wallpaper, and one learned from bright pixels can hold the avatar: teach those screens again. A new lesson replaces the bright-pixel ones for its screen. The watch-only SSH key can't teach.
 
 Add `--json` to any command for machine output. `version --json` returns `{"version":"..."}` and `tailnet-policy --json` returns `{"policy":"..."}`, with the full policy text. The config file is `~/.config/housesitter/config.json`, or `$HOUSESITTER_CONFIG`.

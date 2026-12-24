@@ -19,7 +19,7 @@ ROOT = os.path.join(HERE, "..")
 sys.path.insert(0, os.path.join(ROOT, "device"))
 import sitter as W  # noqa: E402
 from fake_tables import FakeTables  # noqa: E402
-from lock_frames import picture, hdmi_picture, REGIONS  # noqa: E402
+from lock_frames import picture, hdmi_picture, old_lesson  # noqa: E402
 
 W.SLEEP = lambda sec: None
 
@@ -88,7 +88,7 @@ class Base(unittest.TestCase):
 
     def teach(self, lock=True, grid=True):
         if lock:
-            W.learn_prompt([G["field-a"], G["field-b"], G["field-c"]], "the login window's field form", kind="lock")
+            old_lesson(W, [G["field-a"], G["field-b"], G["field-c"]], "the login window's field form", kind="lock")
         if grid:
             W.learn_prompt([G["grid-a"], G["grid-b"], G["grid-c"]], "the list of users", kind="grid", click=TILE)
 
@@ -123,7 +123,7 @@ class GridLesson(Base):
 class StructuredLockLesson(Base):
     def teach_lock(self):
         frames = [W.frame_features(*picture()) for _ in range(3)]
-        W.learn_prompt(frames, "synthetic field and Touch ID hint", regions=REGIONS)
+        W.learn_prompt(frames, "synthetic field and Touch ID hint")
 
     def test_wallpaper_and_joint_layout_change_still_unlock_once(self):
         self.teach_lock()
@@ -137,7 +137,7 @@ class StructuredLockLesson(Base):
     def test_small_shifts_do_not_depend_on_the_sampling_phase(self):
         for width, height in ((1280, 720), (2560, 1440)):
             f = W.frame_features(*hdmi_picture(width, height))
-            ref = dict(W.lock_lesson([f] * 3, REGIONS), kind="lock")
+            ref = dict(W.lock_lesson([f] * 3), kind="lock")
             for dx, dy in ((0, 1), (0, 2), (0, 3), (1, 0), (-2, 3)):
                 with self.subTest(size=(width, height), shift=(dx, dy)):
                     shifted = W.frame_features(*hdmi_picture(width, height, dx=dx, dy=dy, wallpaper=1))
@@ -204,15 +204,6 @@ class StructuredLockLesson(Base):
                        bytes(rng.randrange(256) for _ in f["_lock"])):
             self.assertFalse(W.prompt_seen(dict(f, _lock=pixels))[0])
 
-    def test_hint_inside_field_cannot_substitute_for_the_field_border(self):
-        # A wider field containing the hint is another layout macOS can show.
-        regions = {"field": [0.410, 0.850, 0.590, 536 / 600], "hint": [0.420, 518 / 600, 0.580, 528 / 600]}
-        f = W.frame_features(*picture(hint_dy=-27, placeholder=False, field_width=180))
-        W.learn_prompt([f] * 3, "synthetic nested hint", regions=regions)
-        self.assertTrue(W.prompt_seen(f)[0])
-        missing = W.frame_features(*picture(field=False, hint_dy=-27))
-        self.assertFalse(W.prompt_seen(missing)[0])
-
     def test_normal_unlock_policy_and_password_trust_still_apply(self):
         self.teach_lock()
         f = W.frame_features(*picture(wallpaper=1))
@@ -228,15 +219,11 @@ class StructuredLockLesson(Base):
         self.teach_lock()
         self.assertFalse(W.prompt_seen(G["field-a"])[0])
 
-    def test_regions_must_be_separate_widgets_not_a_screen_or_wallpaper(self):
-        f = W.frame_features(*picture())
-        for regions in ({}, {"field": REGIONS["field"]}, {"field": REGIONS["field"], "hint": REGIONS["field"]},
-                        {"field": [0, 0, 1, 1], "hint": REGIONS["hint"]}):
-            with self.subTest(regions=regions), self.assertRaises(ValueError):
-                W.learn_prompt([f] * 3, "bad annotation", regions=regions)
-        f = W.frame_features(*picture(field=False, hint=False))
-        with self.assertRaises(ValueError):
-            W.learn_prompt([f] * 3, "just wallpaper", regions=REGIONS)
+    def test_a_lesson_needs_the_whole_form_and_never_learns_a_wallpaper(self):
+        for changes in ({"field": False}, {"hint": False}, {"name": False}, {"field": False, "hint": False, "name": False}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                W.learn_prompt([W.frame_features(*picture(**changes))] * 3, "not a password form")
+        self.assertEqual(W.lessons(), [])
 
 
 class FileVaultByContrast(Base):
@@ -244,15 +231,11 @@ class FileVaultByContrast(Base):
 
     def test_a_contrast_filevault_lesson_unlocks_after_a_boot_and_replaces_the_bright_one(self):
         self.teach()
-        W.learn_prompt([W.frame_features(*picture()) for _ in range(3)], "synthetic", kind="boot", regions=REGIONS)
+        W.learn_prompt([W.frame_features(*picture()) for _ in range(3)], "synthetic", kind="boot")
         f = W.frame_features(*picture(wallpaper=1))
         self.assertEqual(W.prompt_seen(f)[0::3], (True, "boot"))
         for changes in ({"field": False}, {"hint": False}, {"hint_text": "Enter Password"}, {"desktop": True}):
             self.assertFalse(W.prompt_seen(W.frame_features(*picture(wallpaper=1, **changes)))[0], changes)
-
-    def test_regions_are_never_for_a_list_of_users(self):
-        with self.assertRaises(ValueError):
-            W.learn_prompt([W.frame_features(*picture())] * 3, "x", kind="grid", click=TILE, regions=REGIONS)
 
 
 class WhatWasOnTheScreen(Base):
@@ -420,7 +403,7 @@ class TeachingSafely(Base):
     def test_a_failing_lock_watch_never_stops_the_rules(self):
         saved = W.observe, W.unlock_steps
         try:
-            W.observe = lambda cfg, kvmd, power, mem, now: {"eyes": "frame", "screen": "login", "video": True, "prompt": {"visible": True, "kind": "lock", "taught": 1, "match": 1.0, "grid": False}}
+            W.observe = lambda cfg, kvmd, power, mem, now, *_: {"eyes": "frame", "screen": "login", "video": True, "prompt": {"visible": True, "kind": "lock", "taught": 1, "match": 1.0, "grid": False}}
 
             def boom(*a, **k):
                 raise RuntimeError("kvmd /hid/events/send_mouse_move -> HTTP 503")
@@ -505,7 +488,7 @@ class LockScreenPolicy(Base):
         calls = []
         saved = W.observe, W.unlock_steps
         try:
-            W.observe = lambda cfg, kvmd, power, mem, now: {"eyes": "frame", "screen": "login", "video": True, "prompt": {"visible": True, "kind": "lock", "taught": 1, "match": 1.0, "grid": False}}
+            W.observe = lambda cfg, kvmd, power, mem, now, *_: {"eyes": "frame", "screen": "login", "video": True, "prompt": {"visible": True, "kind": "lock", "taught": 1, "match": 1.0, "grid": False}}
             W.unlock_steps = lambda cfg, kvmd, st, now, why, by, log=None, secret=None: calls.append(by) or "typed the password; the desktop is back (typed)"
             W.once({"name": "mini"}, Keys(), None, lambda m: None, now=5_000_000)
             self.assertEqual(calls, [])
@@ -666,7 +649,7 @@ class ProofFrames(unittest.TestCase):
         self.assertEqual(calls, [])
         out = W.proof_frame(Keys(), all_frames=True, run=run, now=5)
         self.assertTrue(out["jpeg"])
-        W.learn_prompt([FV["filevault-023155"], FV["filevault-023203"], FV["filevault-023210"]], "FileVault", kind="boot")
+        old_lesson(W, [FV["filevault-023155"], FV["filevault-023203"], FV["filevault-023210"]], "FileVault", kind="boot")
         self.fake(FV["filevault-023232"])
         out = W.proof_frame(Keys(), run=run, now=6)
         self.assertEqual(base64.b64decode(out["jpeg"]), jpeg)
@@ -710,7 +693,7 @@ class ProofFrames(unittest.TestCase):
     def test_a_taught_screen_is_kept_without_a_boot(self):
         jpeg = b"\xff\xd8" + b"x" * 300 + b"\xff\xd9"
         run = lambda cmd, **k: type("R", (), {"returncode": 0, "stdout": jpeg})()  # noqa: E731
-        W.learn_prompt([G["field-a"], G["field-b"], G["field-c"]], "the login window's field form", kind="lock")
+        old_lesson(W, [G["field-a"], G["field-b"], G["field-c"]], "the login window's field form", kind="lock")
         self.fake(G["field-a"])
         self.assertTrue(W.proof_frame(Keys(), run=run, now=10 ** 12)["jpeg"])
 
@@ -740,7 +723,7 @@ class ARestartInTheDark(unittest.TestCase):
         return W.frame_features(bytes(y), self.W_, self.H_)
 
     def teach(self):
-        W.learn_prompt([v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
+        old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
 
     def run_mac(self, minutes, frame, boots=(0,)):
         """Every 3 s the boot watch looks, and every minute the rules do. `boots`: the minutes at which it restarts;
@@ -753,7 +736,7 @@ class ARestartInTheDark(unittest.TestCase):
         with patch.multiple(W, usb_last_enum=usb, hdmi_mode=mode, frame_raw=lambda *a, **kw: (b"", 1280, 720),
                             frame_features=lambda *a: frame((now[0] - start) / 60000), kvm_uptime_s=lambda: 40000, kvm_boot_id=lambda: "b1",
                             notify=lambda cfg, title, body, **kw: self.sent.append(((now[0] - start) / 60000, title, body)) or "posted 200",
-                            observe=lambda cfg, kvmd, power, mem, at: {"eyes": "frame", "video": True, "screen": "desktop" if frame((at - start) / 60000) is LUM["desktop"] else "filevault" if W.boot_recent(W.load("state.json", {}).get("boot"), at) else "unknown", "clock_ticking": True},
+                            observe=lambda cfg, kvmd, power, mem, at, *_: {"eyes": "frame", "video": True, "screen": "desktop" if frame((at - start) / 60000) is LUM["desktop"] else "filevault" if W.boot_recent(W.load("state.json", {}).get("boot"), at) else "unknown", "clock_ticking": True},
                             boot_status=lambda: None, ustreamer_pids=lambda: [], streamer_forever_set=lambda: False):
             while now[0] <= start + minutes * 60000:
                 W.boot_watch(cfg, Keys(), self.log.append, now=now[0])
@@ -788,7 +771,7 @@ class ARestartInTheDark(unittest.TestCase):
 
     def test_a_lock_screen_it_knows_is_told_at_once_even_after_an_updates_logo(self):
         self.teach()
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
         logo = self.shot((620, 300, 660, 340), (540, 500, 740, 504))
         self.run_mac(5, lambda m: LUM["lock-later"] if m >= 2 else logo)
         self.assertEqual([title for _, title, _ in self.sent], ["mini is waiting at a password screen"])
@@ -851,7 +834,7 @@ class WaitingToBeTaught(unittest.TestCase):
         W.save("state.json", st)
         saved = W.observe
         try:
-            W.observe = lambda cfg, kvmd, power, mem, now: {"eyes": "frame", "screen": "filevault", "video": True}
+            W.observe = lambda cfg, kvmd, power, mem, now, *_: {"eyes": "frame", "screen": "filevault", "video": True}
             status = W.once({"name": "mini", "notify": {"url": "x"}}, Keys(), None, lambda m: None, now=told + 11 * 60000)
         finally:
             W.observe = saved

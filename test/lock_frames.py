@@ -24,12 +24,9 @@ FONT = {
     "w": ["00000", "00000", "10001", "10001", "10101", "10101", "01010"],
 }
 
-# Fractions of the whole HDMI picture, tightly surrounding the actual widgets.
-REGIONS = {"field": [0.430, 0.850, 0.570, 536 / 600], "hint": [0.420, 0.907, 0.580, 0.927]}
-
 
 def picture(wallpaper=0, dx=0, dy=0, field=True, hint=True, hint_dy=0, desktop=False, scale=1, placeholder=True, field_width=140,
-            hint_text="Touch ID or Enter Password"):
+            hint_text="Touch ID or Enter Password", name=True):
     w, h = 1000, 600
     y = bytearray(w * h)
     for row in range(h):
@@ -43,22 +40,24 @@ def picture(wallpaper=0, dx=0, dy=0, field=True, hint=True, hint_dy=0, desktop=F
         for row in range(y0, y1):
             y[row * w + x0:row * w + x1] = bytes([value]) * (x1 - x0)
 
-    def text(words, cx, top):
+    def text(words, cx, top, luma=240):
         width = sum(len(FONT[c][0]) + 1 for c in words) - 1
         x = cx - width // 2
         for c in words:
             for row, bits in enumerate(FONT[c]):
                 for col, bit in enumerate(bits):
                     if bit == "1":
-                        y[(top + row) * w + x + col] = 240
+                        y[(top + row) * w + x + col] = luma
             x += len(FONT[c][0]) + 1
 
     if field:
         left, right = 500 - field_width // 2 + dx, 500 + field_width // 2 + dx
-        rect(left, 510 + dy, right, 536 + dy, 200)
-        rect(left + 2, 512 + dy, right - 2, 534 + dy, 60)
+        # As macOS 27 draws it (2026-12-23): a flat, translucent slab with a dim placeholder at its left.
+        rect(left, 510 + dy, right, 536 + dy, 75)
         if placeholder:
-            text("Enter Password", 500 + dx, 519 + dy)
+            text("Enter Password", 480 + dx, 519 + dy, 130)
+    if name:
+        text("Aunt Pat", 500 + dx, 494 + dy)
     if hint:
         text(hint_text, 500 + dx, 546 + dy + hint_dy)
     if desktop:
@@ -86,3 +85,10 @@ def hdmi_picture(width, height, dx=0, dy=0, **changes):
         start = (row - dy) * width + x0 - dx
         shifted[row * width + x0:row * width + x1] = scaled[start:start + x1 - x0]
     return bytes(shifted), width, height
+
+
+def old_lesson(W, frames, why, kind="lock"):
+    """A password lesson as sitters before 0.3.32 kept it, the steady bright pixels. KVMs still hold these, so they are still read."""
+    refs = W.lessons() + [{"points": W.prompt_points(frames), "frames": len(frames), "why": why, "kind": kind}]
+    W.save("prompt_refs.json", refs)
+    return len(refs)
