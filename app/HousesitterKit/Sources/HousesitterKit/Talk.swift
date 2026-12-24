@@ -113,7 +113,12 @@ import Observation
         } catch { trouble = "Not sent. \((error as? KVMError)?.said ?? unreachable)" }
     }
 
-    private var unreachable: String { "Can't reach Housesitter right now. Check that Tailscale is on." }
+    /// The Mac it runs beside, when that is what can't be reached (``Fleet/sitterDown``).
+    public var down: String?
+    private var unreachable: String {
+        down.map { "Can’t reach Housesitter. It runs beside \($0), and nothing there is answering. You can still look at your other Macs." }
+            ?? "Can’t reach Housesitter right now. Check that Tailscale is on."
+    }
 
     public func refresh() async {
         do {

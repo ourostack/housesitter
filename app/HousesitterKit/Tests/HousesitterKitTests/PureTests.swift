@@ -183,4 +183,11 @@ import Testing
         #expect(Fleet.sitter([studio], macs(false, false), was: was) == was)
         #expect(Fleet.sitter([studio], macs(true, false), was: was)?.mac == "Garage")
     }
+
+    /// With another KVM answering, the phone's Tailscale is fine, so the chat must not blame it.
+    @Test(arguments: [(false, true, "Studio" as String?), (true, true, nil), (false, false, nil)]) func isDownOnlyWhenAnotherKVMAnswers(studioReached: Bool, garageReached: Bool, down: String?) {
+        var macs = macs(studioReached, true)
+        macs[0].reached = garageReached
+        #expect(Fleet.down(Fleet.Sitter(kvm: studio.url, mac: "Studio"), macs) == down)
+    }
 }
