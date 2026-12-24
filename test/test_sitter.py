@@ -2968,6 +2968,15 @@ class OnlyAfterABoot(unittest.TestCase):
         self.assertEqual([p for p in kvmd.posts if "print" in p[0]], [])
         self.assertFalse(any(e.get("kind") == "unlock" for e in W.load("state.json", {}).get("ledger", [])))
 
+    def test_without_ocr_status_says_it_can_unlock_once_filevault_is_taught(self):
+        look = lambda *a: {"eyes": "frame", "video": True, "screen": "desktop"}  # noqa: E731
+        can = lambda cfg: W.once(dict(cfg, name="studio"), FakeKvmd(online=True), None, lambda m: None, now=60000)["can"]["unlock"]  # noqa: E731
+        with patch.object(W, "observe", look):
+            self.assertFalse(can({}))
+            old_lesson(W, [FV["filevault-023210"]], "FileVault", kind="boot")
+            self.assertTrue(can({}))
+            self.assertFalse(can({"boot_watch": False}))
+
 
 class LiveFindings(unittest.TestCase):
     """From the independent review after the real restart (2026-11-08)."""

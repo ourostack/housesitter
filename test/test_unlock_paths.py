@@ -759,7 +759,7 @@ class ARestartInTheDark(unittest.TestCase):
     def test_a_sparse_prompt_on_black_is_still_recognised(self):
         prompt = self.shot((610, 560, 670, 600), (560, 630, 720, 640))
         self.assertLess(prompt["mean"], W.BOOT["video_black_mean"])
-        W.learn_prompt([prompt] * 3, "synthetic", kind="boot")
+        old_lesson(W, [prompt] * 3, "synthetic", kind="boot")
         self.assertEqual(W.prompt_seen(prompt)[0::3], (True, "boot"))
         self.assertFalse(W.prompt_seen(self.shot())[0])
 

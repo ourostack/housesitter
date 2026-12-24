@@ -2787,9 +2787,6 @@ def learn_prompt(frames, why, now=None, kind="lock", click=None):
         k = classify_frame(f)
         if k != "prompt_like":
             raise ValueError("that frame reads as %s, not a login screen; show the FileVault, lock or login screen on the KVM's display first" % k)
-    lesson = {"points": prompt_points(frames)} if kind == "grid" else lock_lesson(frames)
-    if kind == "grid" and len(lesson["points"]) < PROMPT_MIN_POINTS:
-        raise ValueError("nothing steady and bright enough to learn (%d points); is the screen on the KVM's picture?" % len(lesson["points"]))
     refs = lessons()[-6:]
     for r in refs:
         other = r.get("kind") or "lock"
@@ -2797,6 +2794,9 @@ def learn_prompt(frames, why, now=None, kind="lock", click=None):
             # If two screens look alike to the sitter, the lesson for one would also act on the other.
             names = {"boot": "FileVault", "lock": "lock screen", "grid": "list of users"}
             raise ValueError("this screen matches the %s lesson it already has, so on this Mac the sitter can't tell your %s from %s; it won't learn it as %s. Is this the screen you meant (restart and teach FileVault at FileVault, or forget the lessons and start again)?" % (LESSON[other], names[other], names[kind], names[kind]))
+    lesson = {"points": prompt_points(frames)} if kind == "grid" else lock_lesson(frames)
+    if kind == "grid" and len(lesson["points"]) < PROMPT_MIN_POINTS:
+        raise ValueError("nothing steady and bright enough to learn (%d points); is the screen on the KVM's picture?" % len(lesson["points"]))
     ref = {**lesson, "frames": len(frames), "at": now if now is not None else int(time.time() * 1000), "why": why, "kind": kind}
     if kind == "grid":
         ref["click"] = [round(float(click[0]), 4), round(float(click[1]), 4)]
@@ -4838,11 +4838,11 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     setup = setup_mode(now, log)
     if setup:
         caps.update(unlock=False, plug=False, fingerbot=False)  # it acts on nothing by itself; it can still tell you
-    # What status.json says: without OCR the boot watch types, after a boot, at the FileVault screen it was taught.
-    can_unlock = caps["unlock"] and (not (no_ocr() or obs.get("eyes") == "frame") or (cfg.get("boot_watch", True) is not False and lesson_counts()["boot"] > 0))
+    # Without OCR the boot watch types, not the rules: after a boot, at the FileVault screen it was taught.
+    watch_types = caps["unlock"] and (no_ocr() or obs.get("eyes") == "frame") and cfg.get("boot_watch", True) is not False and lesson_counts()["boot"] > 0
     if not after_boot(cfg, obs, st.get("boot"), now):
         caps["unlock"] = False
-    if obs.get("eyes") == "frame":
+    if no_ocr() or obs.get("eyes") == "frame":
         caps["unlock"] = False  # without OCR, only the boot watch types, and only at a field it can match
     boot = st.get("boot") or {}
     pr = seen.get("prompt") or {}
@@ -4926,7 +4926,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if resident:
         report_replies(cfg, st, agent, checked, log)
     status = {"v": 1, "sitter": VERSION, "at": now, "name": cfg.get("name"), "state": mem["state"], "since": mem.get("since"), "obs": obs,
-              "actions": done, "can": dict(caps, unlock=can_unlock), "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": {n: has_secret(n) for n in secret_names()},
+              "actions": done, "can": dict(caps, unlock=caps["unlock"] or watch_types), "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": {n: has_secret(n) for n in secret_names()},
               "interval_sec": cfg.get("interval_sec", 60), "budgets": budgets(st, now, dict(DEFAULTS, **cfg.get("rules", {})), dict(BOOT, **cfg.get("boot", {}))),
               "recent": [{k: e.get(k) for k in ("at", "kind", "result", "test") if k != "test" or e.get("test")} for e in (st.get("ledger") or [])[-5:]], "last_incident": st.get("last_incident"),
               "watcher": st.get("watcher"), "emails_today": emails_today(st.get("ledger"), now),
