@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { Duplex } from 'node:stream';
+import { Duplex, Writable } from 'node:stream';
 import tls from 'node:tls';
 import { problems } from './fleet.mjs';
 
@@ -35,7 +35,11 @@ export function fetchThrough([bin, ...args], tlsOptions = {}) {
     const nc = spawn(bin, [...args, 'nc', hostname, port], { stdio: ['pipe', 'pipe', 'ignore'] });
     const fail = (e) => { nc.kill(); reject(e); };
     nc.on('error', fail);
-    const createConnection = () => tls.connect({ ...tlsOptions, socket: Duplex.from({ readable: nc.stdout, writable: nc.stdin }), servername: hostname });
+    // `nc` leaves as soon as the KVM has answered, so a last write can fail with the whole answer still waiting to be read.
+    // Only the reading side says whether an answer came.
+    nc.stdin.on('error', () => {});
+    const writable = new Writable({ write: (d, _, next) => nc.stdin.write(d, () => next()), final: (next) => { nc.stdin.end(); next(); } });
+    const createConnection = () => tls.connect({ ...tlsOptions, socket: Duplex.from({ readable: nc.stdout, writable }), servername: hostname });
     https.request(url, { method, headers, signal, createConnection }, async (r) => {
       try {
         const text = Buffer.concat(await r.toArray()).toString('utf8');
