@@ -58,8 +58,16 @@ import Foundation
             if lines != 0 { hands.scroll(lines); wheel -= Double(lines * 12) }
         } else if most < 2 {
             let speed = 1.4 + min(2, far / 12)
-            move(to: CGPoint(x: hands.at.x + dx * speed / picture.width, y: hands.at.y + dy * speed / picture.height))
+            let to = CGPoint(x: hands.at.x + dx * speed / picture.width, y: hands.at.y + dy * speed / picture.height)
+            move(to: Self.clearOfCorners(to))
         }
+    }
+
+    /// A corner of a Mac can lock it or start its screen saver, so a slide stops just along the edge from one.
+    private static func clearOfCorners(_ p: CGPoint) -> CGPoint {
+        let near = 0.01
+        guard min(p.x, 1 - p.x) < near, min(p.y, 1 - p.y) < near else { return p }
+        return CGPoint(x: p.x < 0.5 ? near : 1 - near, y: p.y)
     }
 
     public func up(_ finger: Int, at now: TimeInterval, cancelled: Bool = false) {

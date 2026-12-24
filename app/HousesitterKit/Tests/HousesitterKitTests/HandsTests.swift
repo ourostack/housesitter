@@ -64,6 +64,21 @@ import Testing
         #expect(heard.hands.at.y == 0.5)
     }
 
+    /// A corner can lock the Mac. The edges can be reached, and however often you swipe, a corner can't.
+    @Test func swipesStopShortOfEveryCorner() {
+        for (x, y) in [(-1.0, 1.0), (1, 1), (1, -1), (-1, -1)] {
+            for n in 0..<3 {
+                pad.down(1, .zero, at: Double(n) * 9)
+                pad.slide(1, CGPoint(x: x * 900, y: y * 900))
+                pad.up(1, at: Double(n) * 9 + 1)
+            }
+            #expect(heard.hands.at == CGPoint(x: x < 0 ? 0.01 : 0.99, y: y < 0 ? 0 : 1))
+        }
+        pad.down(1, .zero, at: 90)
+        pad.slide(1, CGPoint(x: -900, y: 20))
+        #expect(heard.hands.at.x == 0)
+    }
+
     @Test func tapThenSlideDrags() {
         tap(at: 5)
         pad.down(1, .zero, at: 5.2)

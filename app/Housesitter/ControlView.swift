@@ -3,7 +3,7 @@ import OuroHX
 import SwiftUI
 
 /// Your hands on a Mac: the room goes dark and its frame lights up, for as long as you have it. Upright, the pad is under
-/// the picture; sideways, the picture is the pad. Only here does anything reach the Mac.
+/// the picture; sideways or open like a book, the picture has the room and is the pad. Only here does anything reach the Mac.
 struct ControlView: View {
     let mac: Mac
     let kvm: KVM
@@ -15,6 +15,8 @@ struct ControlView: View {
     @State private var hands: Hands?
     @State private var pad: Trackpad?
     @State private var held: Set<String> = []
+    @State private var watching = false
+    @State private var placed = false
     @State private var zoomed = false
     @State private var typing = false
     @State private var at = CGPoint(x: 0.5, y: 0.5)
@@ -28,6 +30,7 @@ struct ControlView: View {
 
     private var screen: LiveScreen { screens[mac.id].live }
     private var sideways: Bool { height == .compact }
+    private var pictureIsPad: Bool { sideways || posture.book != nil }
 
     var body: some View {
         Group {
@@ -36,16 +39,7 @@ struct ControlView: View {
                     // The keys keep a narrow column; the picture has the rest.
                     let fit = fitted(in: CGSize(width: space.size.width - 116, height: space.size.height))
                     HStack(spacing: 14) {
-                        ZStack {
-                            picture(fit)
-                            if !words.isEmpty || !(turned || typing && size.isAccessibilitySize) {
-                                Text(words.isEmpty ? "The picture is your trackpad. Slide to move, tap to click." : words)
-                                    .font(.footnote).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.7), in: .rect(cornerRadius: 18, style: .continuous)).padding(.horizontal, 12)
-                                    .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 14)
-                                    .dynamicTypeSize(...DynamicTypeSize.accessibility1) // it lies on the Mac's screen
-                            }
-                            touches()
-                        }
+                        pictureAsPad(fit)
                         VStack(alignment: .leading, spacing: 8) {
                             letGo
                             keyboard // where it can always be reached: it also puts the keyboard away
@@ -57,23 +51,23 @@ struct ControlView: View {
                 .padding(.vertical, 6)
             } else {
                 GeometryReader { space in
-                    // On a foldable the picture has one half and your hands the other, with nothing on the fold.
+                    // Half folded, the picture has the upper half and your hands the lower, with nothing on the fold.
                     // The phone's keyboard lies on the lower half, so all of this goes above it.
                     let tabletop = typing ? nil : posture.tabletop
-                    let split = tabletop ?? posture.book
                     let room = space.size.height - header - row - 14
-                    let layout = posture.book != nil ? AnyLayout(HStackLayout(spacing: split?.fold.width)) : AnyLayout(VStackLayout(spacing: split?.fold.height ?? 14))
-                    layout {
+                    VStack(spacing: tabletop?.fold.height ?? 14) {
                         VStack(spacing: 0) {
                             HStack { whoHasIt; Spacer(); letGo }.padding(.horizontal, 20).padding(.vertical, 8)
                                 .onGeometryChange(for: Double.self) { $0.size.height } action: { header = $0 }
-                            if split == nil { picture(fitted(in: CGSize(width: space.size.width, height: max(72, min(space.size.height * 0.5, room - 84))))) } else {
+                            if pictureIsPad { pictureAsPad(fitted(in: CGSize(width: space.size.width, height: max(72, room)))) } else if tabletop == nil {
+                                picture(fitted(in: CGSize(width: space.size.width, height: max(72, min(space.size.height * 0.5, room - 84)))))
+                            } else {
                                 GeometryReader { half in picture(fitted(in: half.size)).frame(maxHeight: .infinity) }
                             }
                         }
-                        .frame(width: posture.book?.first.width, height: tabletop?.first.height)
+                        .frame(height: tabletop?.first.height)
                         VStack(spacing: 0) {
-                            ZStack {
+                            if !pictureIsPad { ZStack {
                                 RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.06))
                                 if words.isEmpty { ViewThatFits(in: .vertical) { howTo(); howTo(short: true); Color.clear }.opacity(touched ? 0 : 1).animation(.easeOut(duration: 0.5), value: touched) } else {
                                     Text(words).font(.body).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.92)).minimumScaleFactor(0.6).padding(24)
@@ -85,7 +79,7 @@ struct ControlView: View {
                                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                                 }
                             }
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 12) }
                             ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keyboard; keys }.padding(.horizontal, 12) }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
                                 .onGeometryChange(for: Double.self) { $0.size.height } action: { row = $0 }
                         }
@@ -103,25 +97,33 @@ struct ControlView: View {
         .environment(\.colorScheme, .dark)
         .statusBarHidden(sideways)
         .persistentSystemOverlays(sideways ? .hidden : .automatic)
-        .onChange(of: sideways) { turned = false }
-        .onChange(of: phase, initial: true) { _, now in now == .active ? open() : close() }
+        .onChange(of: pictureIsPad) { turned = false }
+        // A banner or Control Center over the app takes your hands off the Mac, and leaves you its picture.
+        .onChange(of: phase, initial: true) { _, now in
+            watch(now != .background)
+            now == .active ? open() : close()
+        }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true; OuroHaptics.play(.started) }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; close() }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; close(); watch(false) }
     }
 
     private func open() {
         guard hands == nil else { return }
-        screens[mac.id].watch(kvm)
-        let hands = Hands(kvm)
-        self.hands = hands
-        pad = Trackpad(hands) { defer { held = [] }; return Array(held) }
+        let hands = Hands(kvm), pad = Trackpad(hands) { defer { held = [] }; return Array(held) }
+        if placed { pad.move(to: at) } // the pointer is where you left it
+        (self.hands, self.pad) = (hands, pad)
+    }
+
+    private func watch(_ on: Bool) {
+        guard on != watching else { return }
+        watching = on
+        on ? screens[mac.id].watch(kvm) : screens[mac.id].stop()
     }
 
     private func close() {
-        guard hands != nil else { return }
-        screens[mac.id].stop()
+        placed = pad?.placed ?? placed
         hands?.close()
-        (hands, pad) = (nil, nil)
+        (hands, pad, held) = (nil, nil, [])
     }
 
     private func fitted(in size: CGSize) -> CGSize {
@@ -145,24 +147,38 @@ struct ControlView: View {
             .overlay { RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Paint.lamp, lineWidth: 3).padding(-3).shadow(color: Paint.lamp.opacity(0.5), radius: 18) }
             .contentShape(.rect)
             .onTapGesture { point in
-                guard !sideways, !zoomed, let hands else { return }
+                guard !pictureIsPad, !zoomed, let hands else { return }
                 pad?.move(to: CGPoint(x: point.x / size.width, y: point.y / size.height))
                 at = hands.at
                 hands.click(holding: Array(held))
                 held = []
             }
-            .frame(maxWidth: .infinity, maxHeight: sideways ? .infinity : nil)
+            .frame(maxWidth: .infinity, maxHeight: pictureIsPad ? .infinity : nil)
             .onChange(of: size, initial: true) { _, now in pad?.picture = now }
             .onChange(of: pad == nil) { pad?.picture = size }
             .accessibilityElement()
             .accessibilityLabel("The screen of \(mac.name), \(mac.frozen ? "frozen" : "live")")
     }
 
+    /// Every finger on the picture works the Mac, so nothing else needs the room.
+    private func pictureAsPad(_ size: CGSize) -> some View {
+        ZStack {
+            picture(size)
+            if !words.isEmpty || !(turned || typing && self.size.isAccessibilitySize) {
+                Text(words.isEmpty ? "The picture is your trackpad. Slide to move, tap to click." : words)
+                    .font(.footnote).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.7), in: .rect(cornerRadius: 18, style: .continuous)).padding(.horizontal, 12)
+                    .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 14)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1) // it lies on the Mac's screen
+            }
+            touches()
+        }
+    }
+
     private func touches() -> some View {
         Touches { touch in
             guard let pad, let hands else { return }
             switch touch {
-            case .down(let id, let point, let time): pad.down(id, point, at: time); if sideways { turned = true } else { touched = true }
+            case .down(let id, let point, let time): pad.down(id, point, at: time); if pictureIsPad { turned = true } else { touched = true }
             case .slide(let id, let point): pad.slide(id, point)
             case .up(let id, let time, let cancelled): pad.up(id, at: time, cancelled: cancelled)
             }
