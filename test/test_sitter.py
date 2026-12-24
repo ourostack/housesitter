@@ -23,6 +23,7 @@ ROOT = os.path.join(HERE, "..")
 sys.path.insert(0, os.path.join(ROOT, "device"))
 import sitter as W  # noqa: E402
 from fake_tables import FakeTables  # noqa: E402
+from lock_frames import old_lesson  # noqa: E402
 
 W.SLEEP = lambda sec: None  # the guard waits minutes between looks on a real KVM; tests never wait
 
@@ -249,6 +250,14 @@ class Io(unittest.TestCase):
                 "eth0\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\n" \
                 "eth0\t0000000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\n"
         self.assertEqual(W.local_ips(["10.0.0.20", "192.168.50.86"], read_route=lambda: route), ["10.0.0.20"])
+
+    def test_the_rules_never_see_a_restart_of_the_kvms_own_stream(self):
+        # As the last act, it would hide the power cycle before it that didn't help.
+        old = [{"at": 1, "kind": k, "id": k} for k in ("power_cycle", "revive")]
+        W.save("state.json", {"mem": None, "ledger": old})
+        with patch.object(W, "tick", side_effect=W.tick) as tick:
+            W.once({"name": "studio", "mac_ips": []}, FakeKvmd(online=True, text="Finder File Edit View Go Window Help", clocks=("9:41",)), None, self.logs.append, now=60000)
+        self.assertEqual([e["kind"] for e in tick.call_args[0][1]], ["power_cycle"])
 
     def test_hang_power_cycles_through_the_plug_once(self):
         cfg = {"name": "studio", "mac_ips": []}
@@ -2010,6 +2019,74 @@ class AwaitingItsMac(unittest.TestCase):
         W.heartbeat({"watched_by": {"url": "https://hc-ping.com/abc"}}, {"state": "awaited"}, opener=op)
         self.assertEqual(urls, ["https://hc-ping.com/abc"])
 
+class WedgedVideo(unittest.TestCase):
+    """2026-12-24: HDMI dropped at a shutdown and came back, the encoder failed to start, and every grab hung on one old frame."""
+    WEDGE = b"\0\0\0\1\x41" + bytes(range(90)) * 6
+    LIVE = b"\0\0\0\1\x67" + bytes(80)
+
+    def setUp(self):
+        W.HOME = scratch()
+        self.revived, self.log = [], []
+
+    def look(self, dumps, signal=(2560, 1440)):
+        """One look at a KVM whose dumps are `dumps` until its streamer restarts."""
+        def run(cmd, **kw):
+            line = " ".join(map(str, cmd))
+            if "systemctl" in line:
+                self.revived.append(1)
+                return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            if self.revived:
+                return types.SimpleNamespace(returncode=0, stdout=bytes(1280 * 720 * 3 // 2) if "rawvideo" in line else self.LIVE, stderr=b"")
+            raise subprocess.TimeoutExpired("picture", kw["timeout"], b"" if "ffmpeg" in line else dumps.pop(0))
+        with patch.multiple(W, SLEEP=lambda s: None, hdmi_mode=lambda *a, **k: signal, screen_read=lambda *a: ("unknown", "")):
+            return W.frame_or_revive({}, object(), {"ledger": []}, 1_800_000_000_000, self.log.append, run)
+
+    def test_a_dead_encoder_is_restarted_and_looked_at_again(self):
+        self.assertEqual(self.look([self.WEDGE, self.WEDGE])[1:], (1280, 720))
+        self.assertEqual(len(self.revived), 1)
+        self.assertIn("one old frame", self.log[0])
+        self.assertEqual(W.load("state.json", {})["ledger"][-1]["by"], "sitter")
+
+    def test_an_ordinary_look_with_the_desktop_up_revives_too_and_keeps_it_in_the_sitters_own_ledger(self):
+        kvmd = types.SimpleNamespace(json=lambda path: {"streamer": {"source": {"online": True}}})
+        st, seen = {"ledger": []}, []
+        with patch.object(W, "ocr_text", side_effect=RuntimeError("no OCR")), patch.multiple(W, hdmi_mode=lambda *a, **k: (2560, 1440), frame_or_revive=lambda cfg, kvmd, st, now, log: seen.append((st, log))):
+            W.observe({}, kvmd, None, {}, 1, st, self.log.append)
+        self.assertIs(seen[0][0], st)
+        self.assertEqual(seen[0][1], self.log.append)
+
+    def test_with_the_restart_budget_used_it_says_so_and_restarts_nothing(self):
+        now = 1_800_000_000_000
+        W.save("state.json", {"ledger": [{"at": now - i * 60000, "kind": "revive", "id": str(i)} for i in range(1, 7)]})
+        with self.assertRaisesRegex(RuntimeError, "wedged: revive budget used"):
+            self.look([self.WEDGE, self.WEDGE])
+        self.assertEqual((self.revived, self.log), ([], []))
+
+    def test_a_slow_or_silent_stream_is_left_alone(self):
+        for dumps in ([self.WEDGE, self.WEDGE + b"more"], [self.LIVE, self.LIVE], [b"", b""]):
+            with self.subTest(dumps=dumps), self.assertRaises(subprocess.TimeoutExpired):
+                self.look(list(dumps))
+        self.assertEqual(self.revived, [])
+
+    def test_a_timed_out_grab_ends_its_whole_pipeline_and_keeps_what_it_read(self):
+        mark = "31.%d" % os.getpid()
+        with self.assertRaises(subprocess.TimeoutExpired) as t:
+            W.picture_bytes(subprocess.run, ["sh", "-c", "(echo early; sleep %s) | (cat; sleep %s)" % (mark, mark)], timeout=1)
+        self.assertEqual(t.exception.output, b"early\n")
+        self.assertNotIn("sleep " + mark, subprocess.run(["ps", "-Ao", "args"], capture_output=True, text=True).stdout)
+
+    def test_a_shutdown_is_not_a_hang_and_a_boot_with_no_picture_yet_is_a_boot(self):
+        kvmd = types.SimpleNamespace(json=lambda path: {"streamer": {"source": {"online": True}}})
+        real = os.path.exists
+        with patch.object(W, "hdmi_mode", lambda *a, **k: None), patch.object(W.os.path, "exists", lambda p: p == "/proc/gl-hw-info/hdmipatch" or real(p)):
+            dark = W.observe({}, kvmd, None, {}, 1)
+            self.assertFalse(W.video_live(kvmd))
+        self.assertIs(dark["video"], False)
+        self.assertEqual(W.raw_state(dict(dark, answers=False, arp=False)), "off")
+        boot = {"pending": int(time.time() * 1000)}
+        self.assertEqual(W.raw_state(dict(W.eyes_without_ocr({}, {}, None, boot), video=True, answers=False)), "filevault")
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -2245,7 +2322,7 @@ class Safety(unittest.TestCase):
 
     def teach(self):
         # Taught during a boot: the kind the sitter may type at by itself.
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "an operator saw the FileVault field on the KVM's picture", kind="boot")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "an operator saw the FileVault field on the KVM's picture", kind="boot")
 
     def boot(self, cfg=None, start=1_000_000, ticks=20):
         cfg = cfg or {"name": "studio"}
@@ -2776,7 +2853,7 @@ class LockScreenIsNotADesktop(unittest.TestCase):
         self.assertGreater(W.frame_features(bytes(y), w, h)["top_edges"], 40)
 
     def test_the_prompt_is_learned_through_a_moving_wallpaper(self):
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "test")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "test")
         seen, match, refs, _ = W.prompt_seen(LUM["lock-later"])
         self.assertTrue(seen)
         self.assertGreaterEqual(match, W.PROMPT_RECALL)
@@ -2784,7 +2861,7 @@ class LockScreenIsNotADesktop(unittest.TestCase):
         self.assertFalse(W.prompt_seen(LUM["desktop"])[0])
 
     def test_a_plain_bright_or_grey_frame_never_matches(self):
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "test")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "test")
         n = len(LUM["lock-a"]["_lum"])
         for luma in (255, 200, 128, 3):
             f = {"mean": luma, "top_edges": 0, "_lum": bytes([luma]) * n}
@@ -2891,6 +2968,15 @@ class OnlyAfterABoot(unittest.TestCase):
         self.assertEqual([p for p in kvmd.posts if "print" in p[0]], [])
         self.assertFalse(any(e.get("kind") == "unlock" for e in W.load("state.json", {}).get("ledger", [])))
 
+    def test_without_ocr_status_says_it_can_unlock_once_filevault_is_taught(self):
+        look = lambda *a: {"eyes": "frame", "video": True, "screen": "desktop"}  # noqa: E731
+        can = lambda cfg: W.once(dict(cfg, name="studio"), FakeKvmd(online=True), None, lambda m: None, now=60000)["can"]["unlock"]  # noqa: E731
+        with patch.object(W, "observe", look):
+            self.assertFalse(can({}))
+            old_lesson(W, [FV["filevault-023210"]], "FileVault", kind="boot")
+            self.assertTrue(can({}))
+            self.assertFalse(can({"boot_watch": False}))
+
 
 class LiveFindings(unittest.TestCase):
     """From the independent review after the real restart (2026-11-08)."""
@@ -2915,7 +3001,7 @@ class LiveFindings(unittest.TestCase):
         bw, _, _ = self.tick(None, 0, 30960.7, up=31000)
         # Power cut: the KVM reboots too, so its kernel clock restarts from zero and its boot id changes. Its own dark
         # proves nothing; the FileVault screen it was taught at a boot does.
-        W.learn_prompt([FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot")
+        old_lesson(W, [FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot")
         bw, _, note = self.tick(bw, 60000, 16.9, mode=None, kvm_boot="b2", up=40)
         self.assertFalse(bw.get("pending"), note)
         f = FV["filevault-023232"]
@@ -2926,7 +3012,7 @@ class LiveFindings(unittest.TestCase):
     def test_pulling_the_kvms_power_never_unlocks_a_lock_screen(self):
         # Morgan's review, round 2: a KVM reboot (a PoE blip, or someone pulling its cable) while the Mac sits at a
         # taught lock screen. No dark screen, so no boot, so never a type.
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "test")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "test")
         bw, _, _ = self.tick(None, 0, 30960.7, up=31000)
         for k in range(40):
             f = LUM["lock-later"]
@@ -2961,13 +3047,13 @@ class TaughtAtFileVault(unittest.TestCase):
         W.HOME = scratch()
 
     def test_a_lock_screen_lesson_does_not_open_filevault(self):
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
         for k in ("filevault-023155", "filevault-023232"):
             self.assertFalse(W.prompt_seen(FV[k])[0], k)
             self.assertLess(W.prompt_seen(FV[k])[1], W.PROMPT_RECALL, k)
 
     def test_taught_at_filevault_it_sees_filevault_and_nothing_else(self):
-        n = W.learn_prompt([FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot")
+        n = old_lesson(W, [FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot")
         self.assertEqual(n, 1)
         for k in ("filevault-023155", "filevault-023203", "filevault-023232"):
             seen = W.prompt_seen(FV[k])
@@ -2980,7 +3066,7 @@ class TaughtAtFileVault(unittest.TestCase):
         self.assertFalse(W.prompt_seen(LUM["desktop"])[0])
 
     def test_the_restart_types_once_at_the_field(self):
-        W.learn_prompt([FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot")
+        old_lesson(W, [FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot")
         bw, now = None, 1_000_000
         bw, _, _ = W.boot_tick(bw, now, {"usb": 30960.7, "mode": (2560, 1440), "frame": LUM["desktop"]}, W.BOOT, 31000)
         bw, _, _ = W.boot_tick(bw, now + 2000, {"usb": 30960.7, "mode": None, "frame": None}, W.BOOT, 31000)
@@ -2993,7 +3079,7 @@ class TaughtAtFileVault(unittest.TestCase):
         self.assertIn("type", acts)
 
     def test_a_kvm_that_just_started_sees_filevault_only_by_its_lesson(self):
-        W.learn_prompt([FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot")
+        old_lesson(W, [FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot")
         f = FV["filevault-023232"]
         seen = W.prompt_seen(f)
         bw, _, note = W.boot_tick(None, 50000, {"usb": 16.9, "mode": (2560, 1440), "frame": f, "kvm_boot": "b2", "prompt_visible": seen[0], "prompt_kind": seen[3]}, W.BOOT, 40)
@@ -3004,7 +3090,7 @@ class TaughtAtFileVault(unittest.TestCase):
         self.assertIsNone(bw.get("pending"))
 
     def test_a_lock_lesson_never_counts_as_a_boot(self):
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
         f = LUM["lock-later"]
         seen = W.prompt_seen(f)
         self.assertEqual(seen[3], "lock")
@@ -3055,7 +3141,7 @@ class OnlyTheBootLesson(unittest.TestCase):
         W.HOME = scratch()
 
     def test_a_wake_at_a_taught_lock_screen_is_reported_never_typed(self):
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
         bw, now = None, 1_000_000
         bw, _, _ = W.boot_tick(bw, now, {"usb": 900.0, "mode": (2560, 1440), "frame": LUM["desktop"]}, W.BOOT, 31000)
         bw, _, _ = W.boot_tick(bw, now + 2000, {"usb": 900.0, "mode": None, "frame": None}, W.BOOT, 31000)
@@ -3070,7 +3156,7 @@ class OnlyTheBootLesson(unittest.TestCase):
         self.assertIn("only when you ask", bw["stuck"])
 
     def test_the_rules_never_type_at_a_lock_lesson_by_themselves(self):
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
         saved = W.frame_raw, W.frame_features
         try:
             W.frame_raw = lambda kvmd, run=None: (b"", 1, 1)
@@ -3102,15 +3188,15 @@ class OnlyTheBootLesson(unittest.TestCase):
     def test_a_lock_screen_cannot_be_filed_as_filevault(self):
         # Morgan's review, round 5: after a wake looks like a boot, someone runs learn-prompt --filevault at the lock
         # screen. If the sitter already knows that screen as the lock screen, it refuses.
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
         with self.assertRaises(ValueError) as e:
             W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-later"]], "wrong", kind="boot")
         self.assertIn("can't tell your lock screen from FileVault", str(e.exception))
         # The real FileVault screen is distinct, so it is learned.
-        self.assertEqual(W.learn_prompt([FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot"), 2)
+        self.assertEqual(old_lesson(W, [FV["filevault-023210"], FV["filevault-023218"], FV["filevault-023224"]], "boot", kind="boot"), 2)
 
     def test_a_wake_reads_as_the_lock_screen_not_filevault(self):
-        W.learn_prompt([LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
+        old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")
         saved = W.LAST_FRAME
         try:
             raw = (bytes(2560 * 1440), 2560, 1440)
