@@ -7,6 +7,7 @@ From three cables to a desktop, two commands do it: `housesitter adopt`, then `h
 | Network | No | `set-up` takes Ethernet. With no internet it stops and says so. Joining Wi-Fi by hand worked once and left the pane greyed out, so it isn't in the list yet |
 | Keyboard Setup Assistant, which opens on the first desktop because macOS doesn't know the KVM's keyboard | No, and nothing needs it | Its Quit button is grey. The keyboard works with the window open |
 | Homebrew, developer tools, git, dotfiles, Dock and preferences | Yes, by a setup script | They are commands, and can be run again |
+| Spotlight kept out of agents' folders | Yes, by `housesitter adopt --this-mac` or `housesitter fleet check-in --install` on the Mac | [What it skips](../README.md#every-mac-at-a-glance). It needs the Mac's password once. Run where `adopt` ran on another computer, `sudo` asks for it in Terminal |
 | The setup script's first `sudo` | By the sitter | `type_secret` types the sealed password at a prompt an agent names. It isn't part of `set-up`: which prompts to answer depends on your script |
 | Signing in to an Apple Account | No | Apple sends a code to another device, and a person reads it. App Store apps, Xcode among them, wait for it |
 | GitHub and other device-code sign-ins | No | A person approves the code. An agent can open the page and enter it |

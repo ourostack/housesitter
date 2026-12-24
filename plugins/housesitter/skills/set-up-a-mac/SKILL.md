@@ -216,6 +216,8 @@ I note `password: mac` the moment the change succeeds. If it fails halfway, I no
 
 **Personal:** Run the configured finish command after the first pass has exited. The kit installs the selected Ouro agent and uses Ouro's own connector, not a Copilot finishing session. If the owner needs to sign in to Messages, unlock the Ouro vault, enter BlueBubbles credentials or grant macOS permissions, queue those for the owner's sitting. Stop taking pictures while they enter credentials, and never use `mac` for any of those prompts. For any profile with a selected Ouro agent, the report must name the agent and channel; a successful connector is not proof of delivery. At the owner's sitting, ask the owner to send a message from their own iMessage or Teams and check that the chosen agent answers. A blocked connector or missing reply stays pending.
 
+**Both profiles:** the Mac is not handed over until `housesitter fleet check-in --install` has run on it and exited 0. It puts the Mac on the fleet page and keeps Spotlight out of agents' folders. Its `sudo` asks for the Mac's password once, which I type like the kit's.
+
 **Work or legacy hand-off:**
 
 1. **Stop the kit's first pass**, so only one kit runs: in its Terminal window, at a moment it isn't at a password prompt, ctrl+c. Its steps are safe to rerun, and the finishing agent reruns them.
