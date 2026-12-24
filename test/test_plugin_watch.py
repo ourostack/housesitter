@@ -120,19 +120,23 @@ class WatchTest(PluginCase):
         self.w.tick()
         self.assertEqual(len(self.ouro_calls()), 3)
 
-    def test_a_message_the_agent_is_slow_to_take_up_is_not_sent_twice(self):
-        sent = []
+    def test_a_send_that_takes_too_long_is_sent_again_only_if_it_never_reached_the_inbox(self):
+        sent, inbox = [], os.path.join(self.dir, "inbox.jsonl")
 
         def slow(cmd, timeout, **_):
             sent.append(cmd)
+            if len(sent) == 2:
+                with open(inbox, "a") as f:
+                    f.write(json.dumps({"id": "msg-1", "content": cmd[cmd.index("--to") + 2]}) + "\n")
             raise subprocess.TimeoutExpired(cmd, timeout)
         self.w.run = slow
         self.put_message(IN, "20261109T100000Z-0000cc02.json", {"v": 1, "id": "cc02", "text": "are you there?"})
-        for _ in range(3):
-            self.w.tick()
-            self.now += 60
-            self.write_status(age=-60)
-        self.assertEqual(len(sent), 1)
+        with patch.dict(os.environ, HOUSESITTER_INBOX=inbox):
+            for n in (1, 2, 2, 2):  # no inbox to read, so again; then it is there
+                self.w.tick()
+                self.assertEqual(len(sent), n)
+                self.now += 60
+                self.write_status(age=-60)
 
     def test_a_refused_wake_is_tried_once_and_ouroboros_is_told_once(self):
         os.environ["FAKE_OURO_EXIT"] = "1"
