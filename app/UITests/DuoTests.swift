@@ -33,21 +33,41 @@ import XCTest
         try hinge.shot("3-book-asking")
         app.buttons["Close"].firstMatch.tap()
 
-        // Half folded: the Mac's screen stands above the fold, and your hands are below it.
-        try hinge.rotateRight()
-        try hinge.set(.partiallyOpen)
-        sleep(3)
-        try hinge.shot("4-tabletop")
-        if !control.waitForExistence(timeout: 5) { one("Studio").tap() }
-        XCTAssertTrue(control.waitForExistence(timeout: 20))
-        try hinge.shot("5-tabletop-mac")
+        // Your hands on it, open both ways: the Mac has the room.
+        let screen = one("The screen of Studio"), pad = one("Trackpad"), stop = app.buttons["Stop controlling"].firstMatch
         control.tap()
-        let screen = one("The screen of Studio"), pad = one("Trackpad")
         XCTAssertTrue(pad.waitForExistence(timeout: 20))
         sleep(3)
-        try hinge.shot("6-tabletop-controlling")
+        try hinge.shot("4-book-controlling")
+        XCTAssertGreaterThan(screen.frame.width, app.frame.width * 0.8, "the picture has the width")
+        XCTAssertTrue(pad.frame.insetBy(dx: -1, dy: -1).contains(screen.frame), "and is the pad")
+        XCTAssertGreaterThan(app.buttons["Zoom"].firstMatch.frame.minY, screen.frame.maxY, "the keys are clear of it")
+        app.buttons["Keyboard"].firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        sleep(2)
+        try hinge.shot("5-book-typing")
+        XCTAssertLessThan(screen.frame.maxY, app.keyboards.firstMatch.frame.minY, "what you type shows")
+        app.buttons["Keyboard"].firstMatch.tap()
+        try hinge.rotateRight()
+        sleep(3)
+        try hinge.shot("6-tall-controlling")
+        XCTAssertGreaterThan(screen.frame.width, app.frame.width * 0.8, "the picture has the width")
         XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
-        app.buttons["Stop controlling"].firstMatch.tap()
+        stop.tap()
+
+        // Half folded: the Mac's screen stands above the fold, and your hands are below it.
+        try hinge.set(.partiallyOpen)
+        sleep(3)
+        try hinge.shot("7-tabletop")
+        if !control.waitForExistence(timeout: 5) { one("Studio").tap() }
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        try hinge.shot("8-tabletop-mac")
+        control.tap()
+        XCTAssertTrue(pad.waitForExistence(timeout: 20))
+        sleep(3)
+        try hinge.shot("9-tabletop-controlling")
+        XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
+        stop.tap()
         XCTAssertTrue(control.waitForExistence(timeout: 20))
     }
 }
