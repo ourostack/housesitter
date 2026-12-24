@@ -46,9 +46,9 @@ test('structured lock lessons: Node and the dependency-free sitter agree on wall
 import json, sys, base64
 sys.path[:0] = [${JSON.stringify(DEVICE)}, "test"]
 import sitter as S
-from lock_frames import picture, REGIONS
+from lock_frames import picture
 f = S.frame_features(*picture())
-ref = dict(S.lock_lesson([f] * 3, REGIONS), kind="lock")
+ref = dict(S.lock_lesson([f] * 3), kind="lock")
 out = []
 for changes in ({}, {"wallpaper": 1}, {"wallpaper": 1, "dx": 8, "dy": -12, "scale": 2},
                 {"field": False}, {"hint": False}, {"hint_dy": -35}, {"desktop": True}, {"wallpaper": 1, "dy": 1}):

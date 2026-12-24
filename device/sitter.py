@@ -39,6 +39,7 @@ sitter.log. Python 3 standard library only: nothing to pip-install, so a firmwar
 https://github.com/ourostack/housesitter
 """
 import base64
+import collections
 import ctypes
 import datetime
 import errno
@@ -51,6 +52,7 @@ import math
 import os
 import re
 import select
+import signal
 import socket
 import struct
 import subprocess
@@ -60,7 +62,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.31"
+VERSION = "0.3.32"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -455,8 +457,24 @@ def is_jpeg(b):
     return isinstance(b, (bytes, bytearray)) and b[:2] == b"\xff\xd8"
 
 
+def run_group(cmd, timeout, input=None, **_):
+    """subprocess.run in a process group of its own, so what a timeout ends is the whole pipeline. subprocess.run ends
+    only the shell: on 2026-12-24 each timed-out grab left its ustreamer-dump running, 18 of them in four minutes."""
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, err = p.communicate(input, timeout)
+    except BaseException as e:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, _err = p.communicate()
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise subprocess.TimeoutExpired("picture", timeout, out) from None
+        raise
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 def picture_bytes(run, cmd, timeout=20, **kwargs):
     """Make only the child expendable, before exec: both sides of a pipeline inherit the score."""
+    run = run_group if run is subprocess.run else run
     if sys.platform == "linux":
         cmd = ["sh", "-c", 'echo 1000 > /proc/self/oom_score_adj || exit 1; exec "$@"', "picture", *cmd]
     result = run(cmd, capture_output=True, timeout=timeout, **kwargs)
@@ -499,8 +517,12 @@ def shrink_jpeg(jpg, width, run=subprocess.run):
     return out if is_jpeg(out) else jpg
 
 
+def no_ocr():
+    return is_gl() and not os.path.isdir("/usr/share/tessdata")
+
+
 def ocr_text(kvmd, box=None):
-    if is_gl() and not os.path.isdir("/usr/share/tessdata"):
+    if no_ocr():
         raise RuntimeError("no OCR on this KVM")  # GL.iNet's kvmd has the request and not the engine: it answered 500 at every look
     q = "ocr=1&allow_offline=1" + ("&ocr_left=%d&ocr_top=%d&ocr_right=%d&ocr_bottom=%d" % tuple(box) if box else "")
     with StreamWarm(kvmd):
@@ -2343,9 +2365,9 @@ def longer(cmd):
     return cmd.replace("--count %d " % KEY_DUMP, "--count %d " % LONG_DUMP)
 
 
-def _dump_frame(kvmd, run, cmd=FRAME_RAW):
+def _dump_frame(kvmd, run, cmd=FRAME_RAW, **how):
     with StreamWarm(kvmd):
-        return picture_bytes(run, ["sh", "-c", cmd])
+        return picture_bytes(run, ["sh", "-c", cmd], **how)
 
 
 def frame_raw(kvmd, run=subprocess.run, nudge=True):
@@ -2362,6 +2384,37 @@ def frame_raw(kvmd, run=subprocess.run, nudge=True):
     global LAST_FRAME
     LAST_FRAME = (out, wh[0], wh[1])  # the whole yuv420p frame, for glimpse(): colour lives past the luma plane
     return (out[:wh[0] * wh[1]], wh[0], wh[1])
+
+
+def stream_wedged(kvmd, run=subprocess.run):
+    """Is the encoder dead rather than slow? Then two reads of its stream, seconds apart, give the same few bytes and no
+    keyframe (no SPS): the last frame before HDMI dropped. A busy KVM's stream still moves, and restarting it won't help."""
+    reads = []
+    for _ in range(2):
+        try:
+            reads.append(_dump_frame(kvmd, run, H264_DUMP, timeout=5))
+        except subprocess.TimeoutExpired as e:
+            reads.append(e.output)
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(reads[0]) and reads[0] == reads[1] and not re.search(rb"\x00\x00\x01[\x07\x27\x47\x67]", reads[0])
+
+
+def frame_or_revive(cfg, kvmd, st, now, log, run=subprocess.run):
+    """frame_raw for the sitter's own looks, at a boot or any other time: if HDMI has a signal but the KVM's encoder has
+    wedged, it restarts the stream itself (revive, with its budget) and looks again."""
+    try:
+        raw, failed = frame_raw(kvmd, run=run), None
+    except Exception as e:  # noqa: BLE001
+        raw, failed = None, e
+    if not raw and stream_wedged(kvmd, run):
+        done = revive(cfg, kvmd, st, now, "sitter", run, log, why="video: HDMI has a signal, but the KVM's encoder repeats one old frame and no keyframe; restarting the stream")
+        if not done["ok"]:
+            raise RuntimeError("the KVM's video is wedged: %s" % done["result"])
+        return frame_raw(kvmd, run=run)
+    if failed:
+        raise failed
+    return raw
 
 
 LAST_FRAME = None
@@ -2488,55 +2541,77 @@ PROMPT_MAX_BRIGHT = 0.15
 LOCK_SHIFT = (0.012, 0.0456)
 
 
-def lock_lesson(frames, regions):
-    """Learn only operator-marked widgets, using signed local contrast rather than wallpaper luminance."""
+def strokes(lum, gx, box, d, contrast, luma=0):
+    """Pixels of drawn text in a box: brighter than what is on both sides of them, across or down. The edges and gradients
+    of a photo behind the text are bright on one side only."""
+    x0, y0, x1, y1 = box
+    for y in range(max(y0, d), y1):
+        for i in range(y * gx + x0, y * gx + x1):
+            v = lum[i]
+            if v >= luma:
+                for o in (d, d * gx):
+                    if i + o < len(lum) and v - lum[i - o] >= contrast and v - lum[i + o] >= contrast:
+                        yield i, o
+
+
+def lock_form(lum, gx, gy):
+    """Where macOS drew its password form: {"field", "hint"} boxes in pixels, or None. The account's name and, below the
+    field, the hint are near-white lines centred on the screen; the field is the gap between them. Real frames, 2026-12-23."""
+    d = max(2, 2 * (gx // 1000))
+    x0, x1, y0, y1 = int(gx * 0.42), int(gx * 0.58), int(gy * PROMPT_REGION[2]), int(gy * PROMPT_REGION[3])
+    rows = {}
+    for i, _ in strokes(lum, gx, (x0, y0, x1, y1), d, 48, 170):
+        rows.setdefault(i // gx, set()).add(i % gx)
+    lines, y = [], y0
+    while y < y1:
+        top = y
+        while len(rows.get(y, ())) >= 4 or (y > top and len(rows.get(y + 1, ())) >= 4):
+            y += 1
+        if y - top >= 5:
+            xs = set().union(*(rows.get(r, ()) for r in range(top, y)))
+            left, right = min(xs), max(xs) + 1
+            if abs(left + right - gx) <= gx * 0.01 and right - left >= gx * 0.01:
+                lines.append((left, top, right, y))
+        y += 1
+    for n, (name, hint) in reversed(list(enumerate(zip(lines, lines[1:]), 2))):
+        gap = hint[1] - name[3]
+        if 2.5 * (name[3] - name[1]) <= gap <= gy * 0.08:
+            inset = (hint[2] - hint[0]) // 20  # inside the field: its outline and the wallpaper around it are not its text
+            return {"field": [hint[0] + inset, name[3] + gap * 2 // 5, hint[2] - inset, name[3] + gap * 3 // 4],
+                    # Every line of it: FileVault's and the lock screen's hints begin with the same words.
+                    "hint": [hint[0] - d, hint[1] - d, hint[2] + d, max(ln[3] for ln in lines[n - 1:]) + d]}
+    return None
+
+
+def lock_lesson(frames):
+    """Learn the password field's text and the hint from what macOS drew, never the wallpaper behind them."""
     if len(frames) < 3:
-        raise ValueError("a lock lesson needs at least three fresh frames")
-    if not isinstance(regions, dict) or set(regions) != {"field", "hint"}:
-        raise ValueError("lock regions need field and hint rectangles: [left, top, right, bottom], fractions of the whole picture")
-    boxes = {}
-    sizes = [f.get("size") for f in frames]
-    if not sizes[0] or any(s != sizes[0] for s in sizes):
-        raise ValueError("lock lesson frames must have the same decoded resolution")
-    gx, gy = sizes[0]
-    rx0, rx1, ry0, ry1 = PROMPT_REGION
-    for name, box in regions.items():
-        if (not isinstance(box, (list, tuple)) or len(box) != 4
-                or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in box)):
-            raise ValueError("%s needs four numeric screen fractions" % name)
-        x0, y0, x1, y1 = box
-        if not (rx0 <= x0 < x1 <= rx1 and ry0 <= y0 < y1 <= ry1
-                and 0.04 <= x1 - x0 <= 0.30 and 0.006 <= y1 - y0 <= 0.10):
-            raise ValueError("%s must tightly enclose one widget in the lower middle of the picture" % name)
-        boxes[name] = [math.ceil(x0 * gx), math.ceil(y0 * gy), int(x1 * gx), int(y1 * gy)]
-    a, b = boxes["field"], boxes["hint"]
-    if max(a[0], b[0]) < min(a[2], b[2]) and max(a[1], b[1]) < min(a[3], b[3]):
-        if not (a[0] + 2 <= b[0] < b[2] <= a[2] - 2 and a[1] + 2 <= b[1] < b[3] <= a[3] - 2):
-            raise ValueError("hint must be separate from the field, or strictly inside it with room for its border")
-    lums = [f.get("_lock") for f in frames]
-    if not lums or any(not l or len(l) != gx * gy for l in lums):
-        raise ValueError("new lock lessons need freshly decoded luma planes")
-    widgets = []
-    step = max(1, gx // 1000)
+        raise ValueError("a lesson needs at least three fresh frames")
+    size, lums = frames[0].get("size"), [f.get("_lock") for f in frames]
+    if not size or any(f.get("size") != size for f in frames) or any(not l or len(l) != size[0] * size[1] for l in lums):
+        raise ValueError("a lesson needs freshly decoded frames of one resolution")
+    gx, gy = size
+    boxes = lock_form(lums[0], gx, gy)
+    if not boxes:
+        raise ValueError("no password form found: the account's name, the empty password field and the hint below it must all be on the KVM's picture")
+    x0, y0, x1, y1 = boxes["field"]
+    end = sorted(lums[0][y * gx + x] for y in range(y0, y1) for x in range(x0 + (x1 - x0) * 3 // 4, x1 - (x1 - x0) // 20))
+    if end[-len(end) // 20] - end[len(end) // 20] > 20:  # 3 to 5 on real fields; 27 and 77 on photos with texture there
+        raise ValueError("no empty password field between the name and the hint: click the picture of the account so the field shows")
+    widgets, d = [], max(2, 2 * (gx // 1000))
     for name in ("hint", "field"):
-        x0, y0, x1, y1 = boxes[name]
-        pairs = []
-        for y in range(y0, y1 - 2 * step, step):
-            for x in range(x0, x1 - 2 * step, step):
-                i = y * gx + x
-                for j in (i + 2 * step, i + 2 * step * gx):
-                    if name == "field" and any(b[0] <= p % gx < b[2] and b[1] <= p // gx < b[3] for p in (i, j)):
-                        continue
-                    diffs = [l[i] - l[j] for l in lums]
-                    sign = 1 if min(diffs) >= 32 else -1 if max(diffs) <= -32 else 0
-                    if sign:
-                        pairs.append([i, j, sign])
-        if any(sum(1 for p in pairs if p[2] == sign) < 12 for sign in (-1, 1)):
-            raise ValueError("%s has too little stable, two-sided contrast; show the empty password field and the hint clearly" % name)
+        seen = [set(strokes(l, gx, boxes[name], d, 24)) for l in lums]
+        steady = sorted(set.intersection(*seen))
+        if name == "field":  # the blinking cursor is taller than any letter
+            tall, half = collections.Counter(i % gx for i, o in steady if o == d), (boxes[name][3] - boxes[name][1]) // 2
+            steady = [(i, o) for i, o in steady if tall[i % gx] <= half]
+        pairs = [p for i, o in steady for p in ([i, i - o, 1], [i + o, i, -1])]
+        if len(pairs) < 48:
+            raise ValueError("the %s has too little steady text; show the empty password field and its hint clearly" % name)
         # Bound both lesson size and work per look, sampling across the whole widget.
         pairs = [pairs[i * len(pairs) // 256] for i in range(256)] if len(pairs) > 256 else pairs
         widgets.append({"name": name, "box": boxes[name], "pairs": pairs})
-    return {"v": 2, "size": sizes[0], "widgets": widgets}
+    return {"v": 2, "size": size, "widgets": widgets}
 
 
 def lock_match(ref, f, only=("field", "hint")):
@@ -2698,15 +2773,12 @@ def prompt_visible(f):
     return prompt_seen(f)[0]
 
 
-def learn_prompt(frames, why, now=None, kind="lock", click=None, regions=None):
-    """Keep the steady bright pixels of a screen from several frames a few seconds apart (one frame is accepted too)
-    as a lesson. Only an operator who is looking at the KVM's picture runs this (housesitter learn-prompt <mac>).
+def learn_prompt(frames, why, now=None, kind="lock", click=None):
+    """Keep a screen from several frames a few seconds apart as a lesson: a password form's own text (lock_lesson), or the
+    steady bright pixels of the list of users. Only an operator who is looking at the KVM's picture runs this (housesitter learn-prompt <mac>).
     kind "boot": the FileVault screen; "lock": the lock screen's password prompt; "grid": the login window's list of
-    users, with `click` the account's tile as [fx, fy] fractions of the screen (a grid lesson only ever clicks).
-    The CLI requires `regions` for new lock lessons. No regions preserves the legacy library contract."""
+    users, with `click` the account's tile as [fx, fy] fractions of the screen (a grid lesson only ever clicks)."""
     frames = frames if isinstance(frames, list) else [frames]
-    if regions is not None and kind not in PASSWORD_KINDS:
-        raise ValueError("widget regions are for a password prompt, not the list of users")
     if kind not in LESSON:
         raise ValueError("kind is boot, lock or grid")
     if kind == "grid" and not (isinstance(click, (list, tuple)) and len(click) == 2 and all(0 < float(c) < 1 for c in click)):
@@ -2715,10 +2787,6 @@ def learn_prompt(frames, why, now=None, kind="lock", click=None, regions=None):
         k = classify_frame(f)
         if k != "prompt_like":
             raise ValueError("that frame reads as %s, not a login screen; show the FileVault, lock or login screen on the KVM's display first" % k)
-    widget_ref = lock_lesson(frames, regions) if regions is not None else None
-    pts = prompt_points(frames)
-    if widget_ref is None and len(pts) < PROMPT_MIN_POINTS:
-        raise ValueError("nothing steady and bright enough to learn (%d points); is the screen on the KVM's picture?" % len(pts))
     refs = lessons()[-6:]
     for r in refs:
         other = r.get("kind") or "lock"
@@ -2726,10 +2794,10 @@ def learn_prompt(frames, why, now=None, kind="lock", click=None, regions=None):
             # If two screens look alike to the sitter, the lesson for one would also act on the other.
             names = {"boot": "FileVault", "lock": "lock screen", "grid": "list of users"}
             raise ValueError("this screen matches the %s lesson it already has, so on this Mac the sitter can't tell your %s from %s; it won't learn it as %s. Is this the screen you meant (restart and teach FileVault at FileVault, or forget the lessons and start again)?" % (LESSON[other], names[other], names[kind], names[kind]))
-    ref = {"points": pts, "frames": len(frames), "at": now if now is not None else int(time.time() * 1000), "why": why, "kind": kind}
-    if widget_ref:
-        ref.pop("points")
-        ref.update(widget_ref)
+    lesson = {"points": prompt_points(frames)} if kind == "grid" else lock_lesson(frames)
+    if kind == "grid" and len(lesson["points"]) < PROMPT_MIN_POINTS:
+        raise ValueError("nothing steady and bright enough to learn (%d points); is the screen on the KVM's picture?" % len(lesson["points"]))
+    ref = {**lesson, "frames": len(frames), "at": now if now is not None else int(time.time() * 1000), "why": why, "kind": kind}
     if kind == "grid":
         ref["click"] = [round(float(click[0]), 4), round(float(click[1]), 4)]
     refs.append(ref)
@@ -2916,7 +2984,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     obs["frame"] = None
     if obs["mode"] and (armed or new_usb or bw.get("pending")) and now - bw.get("frame_at", 0) >= bcfg["frame_every_sec"] * 1000:
         try:
-            raw = frame_raw(kvmd, run=run)
+            raw = frame_or_revive(cfg, kvmd, st, now, log, run)
             obs["frame"] = frame_features(*raw) if raw else None
         except Exception as e:  # noqa: BLE001
             log("boot-watch: frame failed: %s" % str(e)[:120])
@@ -3109,12 +3177,12 @@ FRAME_FLAT_STD = 6  # minimum spread in grey levels, on the ordinary grid or the
 
 
 def video_live(kvmd):
-    """Does kvmd (or, where its streamer says nothing, the KVM's own HDMI receiver) say there is live video now? A
+    """Do kvmd and, where the KVM has one, its own HDMI receiver say there is live video now? A
     picture taken without it may be kvmd's "NO LIVE VIDEO" placeholder or a stale frame, not the Mac's screen."""
     try:
         src = ((kvmd.json("/streamer") or {}).get("streamer") or {}).get("source") or {}
         if "online" in src:
-            return src["online"] is True
+            return src["online"] is True and (hdmi_mode() is not None or not os.path.exists("/proc/gl-hw-info/hdmipatch"))
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -3658,8 +3726,12 @@ def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda
 
 def eyes_without_ocr(cfg, mem, raw, boot):
     """What the rules see when kvmd can't OCR: a decoded frame, read for a menu bar, and the boot watch's memory."""
+    # A start that hasn't reached a desktop: the boot watch types, and the rules only wait and tell, whatever shows.
+    start = {"booting": True} if boot_recent(boot) else {}
+    if start and boot.get("stuck"):
+        start["boot"] = boot["stuck"].replace("<mac>", cfg.get("name", "<mac>"))
     if not raw:
-        return {"screen": "unknown", "eyes": "frame"}
+        return {"screen": "unknown", "eyes": "frame", **start}
     y, w, h = raw
     f = frame_features(y, w, h)
     kind = classify_frame(f, dict(BOOT, **cfg.get("boot", {})))
@@ -3682,11 +3754,7 @@ def eyes_without_ocr(cfg, mem, raw, boot):
         out["screen"] = "filevault" if seen[3] == "boot" else "login"
     elif grid or prompt["hidden"]:
         out["screen"] = "login"
-    if boot_recent(boot):
-        # A start that hasn't reached a desktop: the boot watch types, and the rules only wait and tell, whatever shows.
-        out["booting"] = True
-        if boot.get("stuck"):
-            out["boot"] = boot["stuck"].replace("<mac>", cfg.get("name", "<mac>"))
+    out.update(start)
     if (out["screen"] in ("filevault", "login") or "booting" in out) and len(y) >= w * h and h >= 64 and cfg.get("npu", True) is not False:
         # The big time on the lock screen, the login window and FileVault. Read for the record and for messages only
         # ("stuck at FileVault, and its clock has stopped": frozen, not waiting). It never changes the state, which
@@ -4165,17 +4233,23 @@ def ping(a, cfg, kvmd, st, now, via, log=lambda m: None, opener=urllib.request.u
 REVIVE_SETTLE_SEC = 8  # after a kvmd restart, ustreamer needs a few seconds to re-lock HDMI and emit a first keyframe
 
 
-def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None, expired=None):
+def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None, expired=None, why=None):
     """Restart the KVM's own video stream (kvmd/ustreamer) when the picture has wedged. After an HDMI signal drops and
     returns, the encoder can stop handing out keyframes, so every frame grab fails and the sitter goes blind — it can't
     classify a screen or unlock a Mac it cannot see. The sitter is root on the KVM and restarts kvmd itself, so the eyes
     come back with no controller Mac and no KVM root key: that is the whole point when a Mac is down. It touches no Mac,
     types nothing, and presses no power. Budgeted, because a restart drops the stream for a few seconds."""
     rules = dict(DEFAULTS, **cfg.get("rules", {}))
-    used = _recent(st.get("ledger") or [], "revive", now, 60)
-    if len(used) >= rules["revives_per_hour"]:
-        return {"ok": False, "code": "action-unavailable", "result": "revive budget used (%d in the last hour); one frees up in %d min" % (rules["revives_per_hour"], max(1, (min(e["at"] for e in used) + 3600000 - now + 59999) // 60000))}
-    entry = write_ahead(st, {"at": now, "kind": "revive", "by": by})
+
+    def refusal(ledger):
+        used = _recent(ledger, "revive", now, 60)
+        if len(used) >= rules["revives_per_hour"]:
+            return "revive budget used (%d in the last hour); one frees up in %d min" % (rules["revives_per_hour"], max(1, (min(e["at"] for e in used) + 3600000 - now + 59999) // 60000))
+    entry = write_ahead(st, {"at": now, "kind": "revive", "by": by}, refusal)
+    if isinstance(entry, str):
+        return {"ok": False, "code": "action-unavailable", "result": entry}
+    if why:
+        log(why)
     if expired and expired():
         return {"ok": False, "code": "action-unavailable", "result": finish(st, entry, "refused: request expired before acting", refused=True)}
     if not restart_kvmd(run):
@@ -4416,20 +4490,19 @@ def clock_ticking(mem, clock, key="clock_seen"):
     return len(set(seen)) > 1
 
 
-def observe(cfg, kvmd, power, mem, now):
+def observe(cfg, kvmd, power, mem, now, st=None, log=lambda m: None):
     obs = {"answers": tcp_answers(cfg.get("health")), "beat_min": None, "presence": None}
     try:
-        st = kvmd.json("/streamer")
-        src = (st.get("streamer") or {}).get("source") or {}
+        src = (kvmd.json("/streamer").get("streamer") or {}).get("source") or {}
         obs["video"] = bool(src.get("online")) if "online" in src else None
     except Exception as e:  # noqa: BLE001
         obs["video"], obs["kvmd_error"] = None, str(e)[:120]
     mode = hdmi_mode()
     if mode:
         obs["hdmi"] = "%dx%d" % mode
-    if obs.get("video") is None and (mode is not None or os.path.exists("/proc/gl-hw-info/hdmipatch")):
-        # GLKVM reports "streamer": null while nobody is watching; its HDMI receiver still knows. frame_raw below warms
-        # the stream itself, so the screen is read (and a frozen desktop noticed) with no viewer open.
+    if mode is not None or os.path.exists("/proc/gl-hw-info/hdmipatch"):
+        # GLKVM's streamer says nothing while nobody is watching, and "online" for minutes after the Mac has shut down
+        # (2026-12-24: that read as a hung Mac). Its HDMI receiver knows. The look below warms the stream itself.
         obs["video"] = mode is not None
     if obs.get("video"):
         try:
@@ -4443,7 +4516,7 @@ def observe(cfg, kvmd, power, mem, now):
         except Exception as e:  # noqa: BLE001
             obs["ocr_error"] = str(e)[:120]
             try:
-                raw = frame_raw(kvmd)
+                raw = frame_or_revive(cfg, kvmd, st if st is not None else {}, now, log)
             except Exception as e2:  # noqa: BLE001
                 raw, obs["frame_error"] = None, str(e2)[:120]
             obs.update(eyes_without_ocr(cfg, mem, raw, load("state.json", {}).get("boot")))
@@ -4751,7 +4824,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
         if st["tailscaled"] is not None:
             st["tailscaled"]["checked_at"] = now
     mem, ledger = restamp(st.get("mem") or {}, now), st.get("ledger") or []
-    obs = observe(cfg, kvmd, power, mem, now)
+    obs = observe(cfg, kvmd, power, mem, now, st, log)
     if expired and expired():
         raise TimeoutError("request expired while taking a look")
     seen = {"glimpse": obs.pop("glimpse", None), "prompt": obs.pop("prompt", None)}
@@ -4765,9 +4838,11 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     setup = setup_mode(now, log)
     if setup:
         caps.update(unlock=False, plug=False, fingerbot=False)  # it acts on nothing by itself; it can still tell you
+    # Without OCR the boot watch types, not the rules: after a boot, at the FileVault screen it was taught.
+    watch_types = caps["unlock"] and (no_ocr() or obs.get("eyes") == "frame") and cfg.get("boot_watch", True) is not False and lesson_counts()["boot"] > 0
     if not after_boot(cfg, obs, st.get("boot"), now):
         caps["unlock"] = False
-    if obs.get("eyes") == "frame":
+    if no_ocr() or obs.get("eyes") == "frame":
         caps["unlock"] = False  # without OCR, only the boot watch types, and only at a field it can match
     boot = st.get("boot") or {}
     pr = seen.get("prompt") or {}
@@ -4789,7 +4864,8 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if inc and inc.get("notified_at") is None and boot.get("told_at") and boot["told_at"] >= inc.get("started", now) - BOOT["armed_min"] * 60000:
         inc["notified_at"] = boot["told_at"]  # the boot watch already told you about this one
     # A typed secret or an agent's message is an agent's act, not the rules': it neither settles nor is judged as a fix.
-    rules_ledger = [e for e in ledger if e.get("kind") not in ("type_secret", "ping")]
+    # Nor is a restart of the KVM's own stream: seen as the last act, it would hide a power cycle that didn't help.
+    rules_ledger = [e for e in ledger if e.get("kind") not in ("type_secret", "ping", "revive")]
     signs = {k: v for k, v in obs.items() if not k.endswith("_error") and (k not in ("watts", "plug_on") or feeds(power, st))}
     if not setup and not cfg.get("dry_run"):
         signs["watcher_at"] = watch_time(st, mem, now)
@@ -4850,7 +4926,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if resident:
         report_replies(cfg, st, agent, checked, log)
     status = {"v": 1, "sitter": VERSION, "at": now, "name": cfg.get("name"), "state": mem["state"], "since": mem.get("since"), "obs": obs,
-              "actions": done, "can": caps, "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": {n: has_secret(n) for n in secret_names()},
+              "actions": done, "can": dict(caps, unlock=caps["unlock"] or watch_types), "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": {n: has_secret(n) for n in secret_names()},
               "interval_sec": cfg.get("interval_sec", 60), "budgets": budgets(st, now, dict(DEFAULTS, **cfg.get("rules", {})), dict(BOOT, **cfg.get("boot", {}))),
               "recent": [{k: e.get(k) for k in ("at", "kind", "result", "test") if k != "test" or e.get("test")} for e in (st.get("ledger") or [])[-5:]], "last_incident": st.get("last_incident"),
               "watcher": st.get("watcher"), "emails_today": emails_today(st.get("ledger"), now),
@@ -5080,22 +5156,6 @@ def main(argv):
         print("learn-prompt: --grid and --filevault are two different lessons: a list of users is only ever clicked, never typed into. Teach each on its own", file=sys.stderr)
         return 2
     if argv[:1] == ["learn-prompt"]:
-        # An operator verifies the empty field on the KVM's picture. Lock widgets use marked regions; legacy
-        # FileVault and user-list lessons still learn steady bright points.
-        regions = None
-        if "--regions" in argv:
-            i = argv.index("--regions")
-            try:
-                regions = json.loads(argv[i + 1])
-                if not isinstance(regions, dict):
-                    raise ValueError("regions must be an object")
-            except (IndexError, ValueError) as e:
-                print("learn-prompt: --regions needs a JSON object with field and hint rectangles: %s" % e, file=sys.stderr)
-                return 2
-            argv = argv[:i] + argv[i + 2:]
-        if "--filevault" not in argv and "--grid" not in argv and regions is None:
-            print("learn-prompt: a lock lesson needs --regions with tight field and hint rectangles from the KVM picture; show the empty password field and Touch ID or Enter Password text, not just the avatar", file=sys.stderr)
-            return 2
         frames = []
         for i in range(3):
             raw = frame_raw(kvmd)
@@ -5124,7 +5184,7 @@ def main(argv):
                     return 2
                 kind = "boot"
                 argv = [a for a in argv if a != "--filevault"]
-            print(json.dumps({"references": learn_prompt(frames, " ".join(argv[1:]) or "taught by an operator", kind=kind, click=click, regions=regions), "points": len(prompt_points(frames)), "kind": kind}))
+            print(json.dumps({"references": learn_prompt(frames, " ".join(argv[1:]) or "taught by an operator", kind=kind, click=click), "kind": kind}))
             return 0
         except ValueError as e:
             print("learn-prompt: %s" % e, file=sys.stderr)

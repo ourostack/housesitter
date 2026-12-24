@@ -213,8 +213,8 @@
       "id": "cli:learn-prompt", "group": "sitter-control", "effect": "write",
       "when": "To teach the sitter the password prompt an operator can see on the KVM's own picture, so it types only where a frame matches.",
       "errors": [
-        { "code": "input-invalid", "means": "The lesson was refused: no --i-see-the-field, --grid with --filevault, --regions missing, malformed or mixed with --grid or --filevault, or --grid without two fractions.", "fix": "Read the message: it says which flag to add, drop or fix." },
-        { "code": "action-failed", "means": "The lesson over SSH failed; the message carries the KVM's answer.", "fix": "Check that the KVM is reachable with housesitter doctor <mac>, then run it again." }
+        { "code": "input-invalid", "means": "The lesson was refused: no --i-see-the-field, --grid with --filevault, or --grid without two fractions.", "fix": "Read the message: it says which flag to add, drop or fix." },
+        { "code": "action-failed", "means": "The lesson over SSH failed; the message carries the KVM's answer.", "fix": "If it found no password form, get the account's name, the empty field and the hint on the KVM's picture. Otherwise check that the KVM is reachable with housesitter doctor <mac>. Then run it again." }
       ]
     },
     {

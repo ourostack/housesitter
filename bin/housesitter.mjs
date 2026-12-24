@@ -833,21 +833,12 @@ async function main() {
     if (!opt['i-see-the-field']) throw new Refusal('input-invalid', `Teach the sitter ${name}'s password prompt only while you can see the FileVault or login password field (or, with --grid, the login window's list of users) on the KVM's own picture (housesitter screenshot ${name}). Then run again with --i-see-the-field.`);
     let grid = '';
     if (!!opt.grid && !!opt.filevault) throw new Refusal('input-invalid', '--grid and --filevault are two different lessons: a list of users is only ever clicked, never typed into. Teach each on its own.');
-    if (opt.regions && opt.grid) throw new Refusal('input-invalid', '--regions is for a password prompt (the lock screen, or --filevault), not --grid.');
-    if (!opt.grid && !opt.filevault && !opt.regions) throw new Refusal('input-invalid', 'Lock lessons need --regions with tight field and hint rectangles [left, top, right, bottom], as fractions of the whole KVM picture. Show the empty password field and Touch ID or Enter Password text; do not include wallpaper.');
-    let regions = '';
-    if (opt.regions) {
-      let parsed;
-      try { parsed = JSON.parse(opt.regions); } catch { throw new Refusal('input-invalid', '--regions needs a JSON object with field and hint rectangles.'); }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Refusal('input-invalid', '--regions needs a JSON object with field and hint rectangles.');
-      regions = ` --regions '${JSON.stringify(parsed).replace(/'/g, "'\\''")}'`;
-    }
     if (opt.grid) {
       const [gx, gy] = [Number(rest[0]), Number(rest[1])];
       if (!(gx > 0 && gx < 1 && gy > 0 && gy < 1)) throw new Refusal('input-invalid', '--grid needs your account tile as two fractions of the screen, like --grid 0.48 0.87 (x then y, from housesitter screenshot)');
       grid = ` --grid ${gx} ${gy}`;
     }
-    const r = await sitterSsh(mac)(onSitter(mac, `learn-prompt${opt.filevault ? ' --filevault' : ''}${grid}${regions} taught over SSH by an operator who saw the screen`));
+    const r = await sitterSsh(mac)(onSitter(mac, `learn-prompt${opt.filevault ? ' --filevault' : ''}${grid} taught over SSH by an operator who saw the screen`));
     if (r.status !== 0) throw new Refusal(r.status === 2 ? 'input-invalid' : 'action-failed', sshWhy(r, 'learn-prompt'));
     say(`learned: ${String(r.stdout).trim()}. The sitter types only where a frame matches this.`);
     return 0;
