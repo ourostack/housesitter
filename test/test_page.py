@@ -295,6 +295,38 @@ class Control(ServerCase):
         ])
         self.assertEqual(page.work(NOW + 10 * 60000)["now"], None, "it stopped, so nothing is under way")
 
+    def test_its_own_work_comes_from_the_cards_on_its_desk(self):
+        page.AGENTS = os.path.join(page.HOME, "AgentBundles")
+        self.assertIsNone(page.own_work(NOW), "no agent")
+        desk = os.path.join(page.AGENTS, "Sitter.ouro", "desk")
+        os.makedirs(desk)
+        with open(os.path.join(page.AGENTS, "Sitter.ouro", "agent.json"), "w") as f:
+            f.write("{}")
+        self.assertIsNone(page.own_work(NOW), "an empty desk")
+
+        def put(path, title, status, ago_h, body="It keeps filling up.\n"):
+            when = page.datetime.datetime.fromtimestamp(NOW / 1000 - ago_h * 3600, page.datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            os.makedirs(os.path.join(desk, path))
+            with open(os.path.join(desk, path, "task.md"), "w", encoding="utf-8") as f:
+                f.write("---\nschema_version: 1\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\ntrack: house\n---\n%s" % (title, status, when, when, body))
+        put("house/room", ">-\n  Making room on this\n  KVM's disk", "processing", 1)
+        put("house/old", "Left half done", "processing", 48)
+        put("house/_archive/clock", "'Fixed the clock''s start'", "done", 30, "# Why\n\nIt started\nin 1970.\n")
+        put("house/list", "Wrote the list", "done", 20, "| a | b |\n")
+        put("house/idea", "An idea", "drafting", 1)
+        put("house/broken", '"\x07"', "done", 1)
+        self.assertEqual(page.own_work(NOW), {
+            "now": {"text": "Making room on this KVM's disk", "why": "It keeps filling up.", "since": NOW - 3600000},
+            "past": [{"text": "Wrote the list", "why": None, "at": NOW - 20 * 3600000}, {"text": "Fixed the clock's start", "why": "It started in 1970.", "at": NOW - 30 * 3600000}]})
+
+    def test_a_plug_is_said_to_be_the_macs_only_once_it_was_seen(self):
+        self.assertNotIn("plug", page.own_mac(NOW))
+        self.see("healthy", obs={"plug_on": True, "watts": 0}, can={"plug": False})
+        self.assertEqual(page.own_mac(NOW)["plug"], {"on": True, "mac": None})
+        self.see("healthy", obs={"plug_on": True, "watts": 9.4}, can={"plug": True})
+        self.assertEqual(page.own_mac(NOW)["plug"], {"on": True, "mac": True})
+        self.assertFalse(page.plug_said({"on": 1, "mac": None}) or page.plug_said("on"))
+
     def test_a_kvm_with_no_agent_says_so(self):
         page.AGENTS = os.path.join(page.HOME, "AgentBundles")
         self.assertIsNone(page.housesitter())
