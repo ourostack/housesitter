@@ -63,7 +63,7 @@ struct MacView: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
-        .ouroConfirmDialog("Restart \(mac?.name ?? "this Mac")?", isPresented: $restarting, description: "Anything unsaved on it is lost.", confirmLabel: "Restart", tone: .destructive) {
+        .ouroConfirmDialog("Restart \(mac?.name ?? "this Mac")?", isPresented: $restarting, description: "This cuts its power. Anything unsaved on it is lost.", confirmLabel: "Restart", tone: .destructive) {
             if let mac { await fleet.start(mac) }
         }
     }
