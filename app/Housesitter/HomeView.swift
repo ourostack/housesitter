@@ -155,7 +155,7 @@ struct HomeView: View {
 
     @ViewBuilder private var off: some View {
         Text("Notifications are off.")
-        Button("Open Settings") { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.fontWeight(.semibold).multilineTextAlignment(.leading).foregroundStyle(.tint).frame(minHeight: 44)
+        Button { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) } label: { Text("Open Settings").multilineTextAlignment(.leading) }.fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
     }
 
     private var short: String? {
