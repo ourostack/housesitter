@@ -51,4 +51,12 @@ import Testing
         screen.hear(.bytes(key))
         #expect(screen.state == .live && screen.trouble == nil)
     }
+
+    @Test(arguments: [(5.0, "me", false), (61, "me", true), (61, "agent", false)]) func saysWhenAnAnswerTakesLong(ago: Double, from: String, slow: Bool) async throws {
+        let at = Date.now.addingTimeInterval(-ago).formatted(.iso8601)
+        let kvm = OneAnswer("200 OK", #"{"said":[{"from":"\#(from)","text":"Hi","at":"\#(at)","id":"a"}],"working":true,"asks":[]}"#)
+        let talk = Talk(kvm: try #require(KVM(await kvm.start().absoluteString)), store: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        await talk.refresh()
+        #expect(talk.working && talk.slow == slow)
+    }
 }

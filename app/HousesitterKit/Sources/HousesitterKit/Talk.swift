@@ -37,6 +37,8 @@ import Observation
 
     public private(set) var said: [Said] = []
     public private(set) var working = false
+    /// It has had your message for more than a minute, and most answers take ten seconds.
+    public private(set) var slow = false
     public private(set) var asks: [Ask] = []
     public private(set) var outgoing: Outgoing? { didSet { store.set(try? JSONEncoder().encode(outgoing), forKey: "outgoing \(kvm.url)") } }
     public private(set) var trouble: String?
@@ -110,6 +112,7 @@ import Observation
         do {
             let got = try await kvm.ask("/api/talk", as: Record.self)
             (said, working, asks, trouble, read, silent) = (got.said, got.working, got.asks, nil, true, nil)
+            slow = working && asks.isEmpty && said.last.map { $0.from == .me && -($0.date?.timeIntervalSinceNow ?? 0) > 60 } ?? false
             guard let it = outgoing, it.state != .failed, !posting else { return }
             if got.said.contains(where: { $0.id == it.id }) { outgoing = nil; return }
             struct Settled: Decodable, Sendable { var sent: Bool }

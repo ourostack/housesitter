@@ -15,7 +15,7 @@ import Observation
 
     public convenience init(_ kvm: KVM) {
         self.init { _, _ in }
-        // The KVM says how it is as soon as it takes us, so hearing nothing means it hasn't.
+        // The KVM says "loop" as soon as it takes us, so hearing nothing means it hasn't.
         slow = Task { [weak self] in
             try? await Task.sleep(for: .seconds(6))
             if !Task.isCancelled { self?.trouble = Self.away }
