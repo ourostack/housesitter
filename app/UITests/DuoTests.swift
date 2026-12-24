@@ -23,8 +23,9 @@ import XCTest
         func watched(_ name: String) throws {
             sleep(3)
             try hinge.shot(name)
-            XCTAssertEqual(seen.frame.width, app.frame.width, accuracy: 1, name)
-            XCTAssertEqual(seen.frame.height, app.frame.height, accuracy: 1, name)
+            // Unfolded, `app.frame` can still be as it was before the last turn. The picture says which way it lies.
+            XCTAssertEqual(max(seen.frame.width, seen.frame.height), max(app.frame.width, app.frame.height), accuracy: 1, name)
+            XCTAssertEqual(min(seen.frame.width, seen.frame.height), min(app.frame.width, app.frame.height), accuracy: 1, name)
         }
         func leave() {
             if !done.isHittable { seen.tap() }
@@ -45,10 +46,8 @@ import XCTest
         // Open like a book: the house on one page and a Mac on the other.
         try hinge.set(.open)
         sleep(3)
-        XCTAssertTrue(one("Studio").waitForExistence(timeout: 20))
-        one("Studio").tap()
         let control = app.buttons["Control Studio"].firstMatch
-        XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac opens beside the house")
+        XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac is beside the house")
         XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.exists, "the house stays")
         sleep(3)
         try hinge.shot("2-book")
@@ -75,6 +74,7 @@ import XCTest
         XCTAssertTrue(pad.frame.insetBy(dx: -1, dy: -1).contains(screen.frame), "and is the pad")
         XCTAssertGreaterThan(app.buttons["Zoom"].firstMatch.frame.minY, screen.frame.maxY, "the keys are clear of it")
         XCTAssertEqual(app.buttons["Return"].firstMatch.frame.minY, app.buttons["Keyboard"].firstMatch.frame.minY, accuracy: 1, "in one row, so the picture has the height")
+        XCTAssertEqual(app.buttons["Option"].firstMatch.frame.height, app.buttons["Shift"].firstMatch.frame.height, accuracy: 1, "no word is broken")
         app.buttons["Keyboard"].firstMatch.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         let tip = app.buttons["Continue"].firstMatch // iOS shows how to swipe-type, once, over the keyboard

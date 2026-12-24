@@ -82,7 +82,9 @@ struct ControlView: View {
                             .padding(.horizontal, 12) }
                             // All in sight wherever there is room, in one row or two.
                             ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 6) { keyboard; keys; more }.fixedSize().padding(.horizontal, 8) // an unfolded iPhone's width holds just this
+                                oneRow
+                                oneRow.environment(\.keyPadding, 6)
+                                oneRow.environment(\.keyPadding, 3) // an unfolded iPhone's width holds this
                                 VStack(spacing: 8) { HStack(spacing: 8) { keyboard; keys }; HStack(spacing: 8) { more } }.fixedSize().padding(.horizontal, 12)
                                 ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keyboard; keys; more }.padding(.horizontal, 12) }
                             }
@@ -223,6 +225,8 @@ struct ControlView: View {
     private static let holds: [(String, String, String)] = [("MetaLeft", "command", "Command"), ("AltLeft", "option", "Option"), ("ControlLeft", "control", "Control"), ("ShiftLeft", "shift", "Shift")]
     private static let more: [(String, String, String)] = [("ArrowLeft", "←", "Left arrow"), ("ArrowDown", "↓", "Down arrow"), ("ArrowUp", "↑", "Up arrow"), ("ArrowRight", "→", "Right arrow"), ("Enter", "return", "Return")]
 
+    private var oneRow: some View { HStack(spacing: 6) { keyboard; keys; more }.fixedSize().padding(.horizontal, 8) }
+
     private var keyboard: some View { key("Keyboard", "Keyboard", on: typing) { typing.toggle() } }
 
     @ViewBuilder private var keys: some View {
@@ -267,7 +271,7 @@ struct ControlView: View {
     }
 
     private func key(_ word: String, _ name: String, on: Bool = false, press: @escaping () -> Void) -> some View {
-        OuroButton(name: name, variant: on ? .solid : .outline, action: press) { Text(word).padding(.horizontal, word.count > 1 ? 10 : 0) }
+        OuroButton(name: name, variant: on ? .solid : .outline, action: press) { KeyWord(word: word) }
             .accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -336,4 +340,15 @@ private struct TypedText: UIViewRepresentable {
         field.ended = { Task { active = false } }
         if active != field.isFirstResponder { Task { _ = active ? field.becomeFirstResponder() : field.resignFirstResponder() } }
     }
+}
+
+private struct KeyWord: View {
+    let word: String
+    @Environment(\.keyPadding) private var padding
+    var body: some View { Text(word).lineLimit(1).fixedSize().padding(.horizontal, word.count > 1 ? padding : 0) }
+}
+
+private extension EnvironmentValues {
+    /// The room beside a key's word. It gives way before the keys take a second row, which takes height from the picture.
+    @Entry var keyPadding = 10.0
 }

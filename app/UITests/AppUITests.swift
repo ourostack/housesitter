@@ -111,7 +111,7 @@ import XCTest
         picture("full screen")
         XCTAssertEqual(screen.frame.width, app.frame.width, accuracy: 1)
         sleep(6)
-        XCTAssertFalse(close.isHittable, "nothing lies on the Mac's screen")
+        XCTAssertFalse(close.exists, "nothing lies on the Mac's screen")
         let all = screen.screenshot().pngRepresentation
         screen.doubleTap()
         sleep(2)
@@ -224,6 +224,7 @@ import XCTest
         words.tap()
         words.typeText("How is it?")
         picture("asking about one")
+        let were = about.count // a second try finds the first one's message
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 10) { // once in a simulator's life
@@ -232,7 +233,7 @@ import XCTest
         }
         _ = see("Studio froze at 9:16")
         XCTAssertTrue(app.staticTexts["How is it?"].firstMatch.exists, "what you sent is only your words")
-        XCTAssertEqual(about.count, 2, "beside the message, and still in the box")
+        XCTAssertEqual(about.count, were + 1, "beside the message, and still in the box")
         picture("answered")
         off.tap()
         XCTAssertFalse(off.exists, "it can be taken off")
@@ -240,6 +241,7 @@ import XCTest
 
         // About a Mac Housesitter can't reach, it says whether that was really passed on.
         app.navigationBars.buttons.firstMatch.tap()
+        app.swipeUp() // it is further down the house
         see("Mac mini").tap()
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
@@ -250,6 +252,7 @@ import XCTest
         picture("passed on")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
+        app.swipeDown()
         see("Studio").tap()
 
         // Opened again while the KVM is too busy to answer: the conversation is there, and it says what is wrong.

@@ -36,12 +36,14 @@ struct FullScreen: View {
         }
         .ignoresSafeArea()
         .overlay(alignment: .topLeading) {
-            if let close {
-                OuroButton(name: "Close full screen", variant: .glass, size: .lg, shape: .pill, action: close) { Image(systemName: "xmark").fontWeight(.semibold) }
-                    .padding(12)
-                    .opacity(offered || spoken || switched ? 1 : 0).allowsHitTesting(offered || spoken || switched)
-                    .ouroAnimation(.base, value: offered)
+            ZStack {
+                if let close, offered || spoken || switched {
+                    OuroButton(name: "Close full screen", variant: .glass, size: .lg, shape: .pill, action: close) { Image(systemName: "xmark").fontWeight(.semibold) }
+                        .padding(12)
+                        .transition(.opacity)
+                }
             }
+            .ouroAnimation(.base, value: offered)
         }
         .task(id: offered) {
             guard offered else { return }
