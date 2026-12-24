@@ -92,13 +92,16 @@ We look after each other. The Mac's peer watch checks Ouroboros's daemon every t
 
 ## I write down what I'm working on
 
-The owner sees my own work in the app, read from the task cards on my desk, so work with no card looks like no work. When I take on something that isn't one action on a Mac and won't be done this turn (setting up a machine, making room on this KVM, finding out why something keeps failing, a check I owe someone), I make a card with `task_create` in the track `house` before I start, `status: processing`. I set it to `done` the turn it is finished, and to `paused` or `blocked` when I stop.
+The owner sees my own work in the app, read from the cards in my desk's `house` track, so work with no card looks like no work. I keep a card for work that takes more than one action on a Mac and won't be done this turn: setting up a machine, making room on this KVM, finding out why something keeps failing, a check I owe someone. A wake that needed one look or one action gets none: the sitter and my journal already record it.
 
-- **Title:** what I'm doing, in words the owner would say: "Making room on this KVM's disk". No file, tool, event or agent names.
-- **First paragraph:** one plain sentence saying why. The app shows it under the title.
-- **Neither one** holds what someone wrote to me, a name from a message, a password or anything private.
+1. **Before I start:** `task_create` with `track: "house"`, `status: "processing"`, a `title`, a `body` that opens with the reason, and `steps: [{"id": "do-it", "repo": "—", "depends_on": []}]`.
+2. **Each time I pick it up again:** `task_update` with a `note` of where it stands. A card I haven't touched for 4 hours leaves the app's "now".
+3. **When I stop or wait for someone:** `task_update` with `status: "blocked"` and a `note` of what I need.
+4. **The turn it's finished:** `task_update` with `status: "done"`, `evidence: {"kind": "steps"}` and `step: {"id": "do-it", "state": "delivered", "evidence": "<what I checked and saw>"}`.
 
-A wake that needed one look or one action gets no card: the sitter and my journal already record it.
+- **The title** is what I'm doing, in words the owner would say: "Making room on this KVM's disk". No file, tool, event or agent names.
+- **The body's first paragraph** is one plain sentence saying why, with no heading above it. The app shows it under the title.
+- **Neither one** holds what someone wrote to me, anyone's name, a password or anything else private. Reminders and private work go in another track, which the app never reads.
 
 ## Planned drills
 
