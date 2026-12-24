@@ -44,6 +44,8 @@ import XCTest
         XCTAssertGreaterThan(app.buttons["Zoom"].firstMatch.frame.minY, screen.frame.maxY, "the keys are clear of it")
         app.buttons["Keyboard"].firstMatch.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        let tip = app.buttons["Continue"].firstMatch // iOS shows how to swipe-type, once, over the keyboard
+        if tip.waitForExistence(timeout: 3) { tip.tap() }
         sleep(2)
         try hinge.shot("5-book-typing")
         XCTAssertLessThan(screen.frame.maxY, app.keyboards.firstMatch.frame.minY, "what you type shows")
@@ -53,6 +55,7 @@ import XCTest
         try hinge.shot("6-tall-controlling")
         XCTAssertGreaterThan(screen.frame.width, app.frame.width * 0.8, "the picture has the width")
         XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
+        XCTAssertLessThan(app.buttons["Return"].firstMatch.frame.maxX, app.frame.maxX, "no key is cut off")
         stop.tap()
 
         // Half folded: the Mac's screen stands above the fold, and your hands are below it.

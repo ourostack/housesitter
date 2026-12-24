@@ -43,7 +43,7 @@ struct ControlView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             letGo
                             keyboard // where it can always be reached: it also puts the keyboard away
-                            ScrollView(showsIndicators: false) { VStack(alignment: .leading, spacing: 8) { whoHasIt; keys } }
+                            ScrollView(showsIndicators: false) { VStack(alignment: .leading, spacing: 8) { whoHasIt; keys; more } }
                         }
                         .frame(width: 102).dynamicTypeSize(...DynamicTypeSize.xLarge)
                     }
@@ -80,7 +80,13 @@ struct ControlView: View {
                                 }
                             }
                             .padding(.horizontal, 12) }
-                            ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keyboard; keys }.padding(.horizontal, 12) }.fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
+                            // All in sight wherever there is room, in one row or two.
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) { keyboard; keys; more }.padding(.horizontal, 12)
+                                VStack(spacing: 8) { HStack(spacing: 8) { keyboard; keys }; HStack(spacing: 8) { more } }.padding(.horizontal, 12)
+                                ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keyboard; keys; more }.padding(.horizontal, 12) }
+                            }
+                            .fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
                                 .onGeometryChange(for: Double.self) { $0.size.height } action: { row = $0 }
                         }
                     }
@@ -224,8 +230,9 @@ struct ControlView: View {
         ForEach(Self.holds, id: \.0) { code, word, name in
             key(word, name, on: held.contains(code)) { if held.remove(code) == nil { held.insert(code) } }
         }
-        ForEach(Self.more, id: \.0) { code, word, name in key(word, name) { press(code) } }
     }
+
+    private var more: some View { ForEach(Self.more, id: \.0) { code, word, name in key(word, name) { press(code) } } }
 
     /// That you have it, and what Housesitter does on it meanwhile.
     private var whoHasIt: some View {
