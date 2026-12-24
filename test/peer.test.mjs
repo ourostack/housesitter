@@ -13,8 +13,7 @@ import { ghCliToken } from '../src/outbox.mjs';
 import { peerWatch } from '../src/peer-watch.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
-const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
-fs.mkdirSync(scratchRoot, { recursive: true });
+const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
 
 async function fakeGists(gists) {
   const requests = [];

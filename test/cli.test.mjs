@@ -15,8 +15,7 @@ import { startMock } from '../scripts/xray-mock.mjs';
 import { fakeJpeg } from '../src/fake.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
-const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
-fs.mkdirSync(scratchRoot, { recursive: true });
+const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
 const scratch = fs.mkdtempSync(path.join(scratchRoot, 'cli-'));
 const cli = (args, env = {}) => spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: path.join(scratch, 'config.json'), ...env } });
 

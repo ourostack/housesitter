@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { changedFixed, cmpVersion, decide, findUpdates, installPluginAgent, loadedPlugins, newestReleases, pass, PLUGIN_LABEL, reasonFor } from '../src/plugin-updates.mjs';
 
-const SCRATCH = path.join(import.meta.dirname, '.scratch');
+const SCRATCH = process.env.TMPDIR; // the sandbox setup.mjs removes
 const created = [];
 after(() => { for (const d of created) fs.rmSync(d, { recursive: true, force: true }); });
 

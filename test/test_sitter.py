@@ -27,15 +27,13 @@ from lock_frames import old_lesson  # noqa: E402
 
 W.SLEEP = lambda sec: None  # the guard waits minutes between looks on a real KVM; tests never wait
 
-SCRATCH = os.path.join(ROOT, ".scratch")
 FAKE_JPEG = (bytes.fromhex("ffd8ffdb004300") + b"\x01" * 64 + bytes.fromhex("ffc0000b080010001001011100")
              + bytes.fromhex("ffc400140001") + bytes(16) + bytes.fromhex("ffc400141001") + bytes(16)
              + bytes.fromhex("ffda0008010100003f0000ffd9"))
 
 
 def scratch():
-    os.makedirs(SCRATCH, exist_ok=True)
-    return tempfile.mkdtemp(dir=SCRATCH)
+    return tempfile.mkdtemp()  # in the sandbox hermetic.py removes
 
 
 CASES = json.load(open(os.path.join(ROOT, "spec", "watchdog-cases.json")))
@@ -4223,7 +4221,11 @@ class BootStartAndCronHeal(unittest.TestCase):
                 "signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n"
                 "with open(%r, 'a') as h:\n"
                 "    h.write(f'{os.getpid()}:{os.environ.get(\"HOUSESITTER_START_SOURCE\", \"\")}\\n')\n"
-                "time.sleep(30)\n" % starts_log
+                "for _ in range(300):\n"
+                "    time.sleep(0.1)\n"
+                # A killed test run never reaches the `finally` below, and the loop outlived one for 2.5 hours: end it from here.
+                "    try: os.kill(%d, 0)\n"
+                "    except OSError: os.kill(os.getppid(), signal.SIGKILL); break\n" % (starts_log, os.getpid())
             )
         pidf = os.path.join(self.dir, "housesitter.pid")
         lock = os.path.join(self.dir, "housesitter.lock")
