@@ -7,10 +7,13 @@ import io
 import json
 import os
 import queue
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -301,6 +304,31 @@ class Control(ServerCase):
         mine = dict(ME, Origin="https://kvm", **{"X-Forwarded-Host": "kvm"})
         for method, path in (("POST", "/api/do"), ("POST", "/api/talk"), ("GET", "/api/talk"), ("GET", "/api/work"), ("GET", "/api/screen"), ("GET", "/api/hands")):
             self.assertEqual(self.ask(method, path, "{}", mine)[0], 403, path)
+
+    def test_little_of_the_picture_waits_for_a_phone_on_a_slow_link(self):
+        """What waits here is how far behind the phone's picture is."""
+        with tempfile.TemporaryDirectory(dir="/tmp") as d, socket.socket(socket.AF_UNIX) as kvm, socket.create_server(("127.0.0.1", 0)) as web, socket.socket() as phone:
+            kvm.bind(os.path.join(d, "s"))
+            kvm.listen()
+            phone.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16384)
+            phone.connect(web.getsockname())
+            here = web.accept()[0]
+            asked = types.SimpleNamespace(connection=here, headers={}, close_connection=False)
+            relay = threading.Thread(target=page.Handler.relay, args=(asked, os.path.join(d, "s"), "/ws"))
+            relay.start()
+            video, waiting = kvm.accept()[0], 0
+            video.settimeout(1)
+            try:
+                while waiting < 8 << 20:
+                    waiting += video.send(bytes(65536))
+            except socket.timeout:
+                pass
+            self.assertTrue(here.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+            phone.close()
+            video.close()
+            relay.join(30)
+            here.close()
+            self.assertLess(waiting, 1 << 20)
 
     def test_what_was_done_to_a_mac_comes_from_the_records_with_why(self):
         def unlock(at, by, **more):

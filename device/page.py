@@ -746,6 +746,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         has said nothing for 20 seconds (it speaks every few). kvmd lets go of every key and button when it closes."""
         self.close_connection = True
         phone = self.connection
+        # On a slow link the picture is what this KVM still holds for the phone, so it holds little: with Linux's usual 4 MB, a
+        # 1.5 Mbit/s link was 10 seconds behind, and 1 with this. kvmd skips to a new key frame when it can't send.
+        phone.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+        phone.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as kvm:
             kvm.settimeout(20)
             phone.settimeout(20)
