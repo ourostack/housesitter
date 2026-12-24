@@ -5,11 +5,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { KVM_ACCESS_COMMAND, KVM_LOG_UNFILTERED_NOTE, captureKvmLog, extractKvmdAccess, recordProof } from '../src/proof.mjs';
 
-const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
-fs.mkdirSync(scratchRoot, { recursive: true });
+const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
 const scratch = fs.mkdtempSync(path.join(scratchRoot, 'proof-'));
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 

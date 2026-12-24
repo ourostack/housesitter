@@ -23,12 +23,9 @@ from lock_frames import picture, hdmi_picture, old_lesson  # noqa: E402
 
 W.SLEEP = lambda sec: None
 
-SCRATCH = os.path.join(ROOT, ".scratch")
-
 
 def scratch():
-    os.makedirs(SCRATCH, exist_ok=True)
-    return tempfile.mkdtemp(dir=SCRATCH)
+    return tempfile.mkdtemp()  # in the sandbox hermetic.py removes
 
 
 def fixture(name):

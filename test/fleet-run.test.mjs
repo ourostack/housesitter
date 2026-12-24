@@ -4,12 +4,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { allowlist, channelOf, pass, realExec, requestRun, runRows, tail } from '../src/fleet-run.mjs';
 import { beatsFromGist } from '../src/fleet.mjs';
 
-const scratchRoot = path.join(fileURLToPath(new URL('..', import.meta.url)), '.scratch');
-fs.mkdirSync(scratchRoot, { recursive: true });
+const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
 const NOW = Date.parse('2026-11-18T06:00:00Z');
 const DAY = 86400000;
 
