@@ -18,6 +18,7 @@ import { hasPicture, httpsRequest, makeClient, withWarm } from './kvmd.mjs';
 import { classifyScreen } from './screen.mjs';
 import { DIR, knownHostsPath, kvmHost, sshKeyPath, sshRunner } from './sitter.mjs';
 import { fakeWorld } from './fake.mjs';
+import { PLUGIN_COMMAND, updateKvmPlugin } from './kvm-plugin.mjs';
 import * as O from './outbox.mjs';
 import { ownerOf, PAGE_PORT, TAG, tailnet } from './check-in.mjs';
 import * as PS from './peer-sign.mjs';
@@ -489,6 +490,10 @@ export function steps() {
       },
     },
     {
+      id: 'plugin', title: "Update the KVM agent's plugin if installed",
+      run: updateKvmPlugin,
+    },
+    {
       id: 'mac-password', title: "The Mac's password onto the sitter, so it unlocks FileVault by itself",
       async run(x) {
         if (x.mac.unlock === false || (x.mac.unlock === undefined && previous?.unlock === false)) return { ok: true, skipped: true, detail: 'turned off ("unlock": false)' };
@@ -714,6 +719,7 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
         if (cmd === WRITE_CONFIG) { s.files[CONFIG] = input; return { status: 0, stdout: '', stderr: '' }; }
         if (cmd === CHECK_MAC_CRED) return { status: Object.hasOwn(s.secretsOnKvm, 'mac') || Object.hasOwn(s.files, MAC_CRED) ? 0 : MISSING };
         if (cmd === INSTALL_SITTER) { s.files[`${DIR}/sitter.py`] = input; return { status: 0, stdout: '', stderr: '' }; }
+        if (cmd === PLUGIN_COMMAND) return { status: 0, stdout: '{"state":"missing"}', stderr: '' };
         const f = cmd.match(/cat > (\S+)/);
         if (f) { s.files[f[1]] = input; return { status: 0, stdout: '', stderr: '' }; }
         if (cmd.includes('sitter.py secrets')) {

@@ -6,6 +6,7 @@
 - [README](README.md): what it does, quickstart, status
 - `housesitter demo`: a rehearsed night, no hardware
 - `housesitter adopt <mac> --fake`: arrival day, rehearsed
+- `status <mac> --json` and `doctor <mac> --json` report `kvm_plugin.installed` against `release` on disk. `state` is `current`, `behind`, `newer`, `missing` (no plugin) or `unknown` (no reliable read). For `behind`, run `housesitter adopt <mac>` from a controller with KVM admin access. First confirm any `fallback` keys in the KVM's `.mcp.json`. `missing` names empty or absent settings and `unresolved` names environment references, not their values. No agent is created or restarted.
 
 ## For agents driving a Mac
 - `housesitter ls <mac>` then `housesitter do <mac> <action> '<json>'` (Ouro Reins shape; refusals action-unavailable / input-invalid / action-failed; exit 0 ok, 2 refused, 1 failed)

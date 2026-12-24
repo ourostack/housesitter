@@ -71,6 +71,8 @@ So housesitter types only where it sees the password prompt on its own picture, 
 
 ## housesitter doctor
 
+**The KVM agent's plugin:** `housesitter status <mac>` and `housesitter doctor <mac>` compare the installed Housesitter plugin with the one bundled with this CLI. If it's behind, run `housesitter adopt <mac>` from a controller with KVM admin access. It updates an existing plugin without creating an agent or restarting its tools. Tools already running may use the old code until their next start. [How to keep the KVM's heartbeat settings](docs/agent-setup.md#3-plugin-bundle-repo-and-lanes).
+
 **Password lessons:** the sitter finds the password form on the picture by itself and learns only its text, never the wallpaper; see [Password lessons](docs/usage.md#password-lessons). Teach a screen again if its lesson is from before 0.3.32: upgrading can't take the wallpaper out of an old one.
 
 On the Mac itself, `status` and `doctor` skip the restart trial and FileVault lesson when macOS confirms FileVault is off and automatic login is set for the current desktop account. This doesn't change what the sitter may type at a lock screen.

@@ -10,6 +10,8 @@ housesitter demo night                   one bad night, rehearsed: a panic, a fr
 housesitter adopt <mac> --address <ip>   set up a new KVM next to <mac>: three cables in, then this
     [--notify ntfy|<url>] [--email <you@example.com>] [--watched-by <url>] [--location home|away] [--fingerprint <sha256>]
     [--this-mac] [--outbox] [--dry-run] [--fake]
+                                         also update an existing older Housesitter plugin; leave its agent running.
+                                         A plugin failure returns nonzero but does not block sitter startup or hardening.
 housesitter secret <mac> <mac-password|kvm-admin|outbox-token|ntfy-token|apple-account|<name>> [--kvm] [--fake]
                                          store a secret (read from stdin, no echo) in this Mac's Keychain; any <name> of
                                          lower-case letters, digits and dashes (like setup-password) is housesitter/<mac>-<name>.
@@ -43,7 +45,9 @@ housesitter plug <mac> adopt <ip>|status|prove|watch --kvm   a plug on the KVM's
 
 housesitter status <mac> [--plain|--private|--json] [--local]
                                          ALERTS says who watches this KVM and who can hear if it goes silent.
-                                         --local skips other controllers and KVMs. --json includes kvm_alerts.
+                                         --local skips other controllers and KVMs. --json includes kvm_alerts and kvm_plugin.
+                                         The plugin version is the installed copy, compared with this CLI's release.
+                                         Without KVM admin access its version is unknown, not necessarily absent.
 housesitter doctor <mac> [--private]     everything in one screen: what the KVM sees, the Mac, the budgets
                                          (--private hides the picture, for a screenshot or a screen share)
                                          KVM ACCESS says whose root key and password get into the KVM right now, each one

@@ -4,6 +4,7 @@
 
 import { age, beside, clock, glimpse, painter, rows, wordmark } from './paint.mjs';
 import { alertFacts } from './kvm-alerts.mjs';
+import { pluginItem } from './kvm-plugin.mjs';
 import { watchOnly } from './kvm-vault.mjs';
 import { replyItem, tailscaledItem } from './sitter.mjs';
 
@@ -105,7 +106,7 @@ export function kvmAlertItems({ mac, external, external_configured, peers, plug,
   return items;
 }
 
-export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
+export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, plugin, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
   const st = sit?.status || null;
   const todo = [];
   const sec = [];
@@ -175,6 +176,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   }
   const replies = replyItem(st?.agent, now);
   if (replies) kItems.push(replies);
+  if (plugin) kItems.push(pluginItem(plugin, name));
   if (st?.agent?.stops_idle === false) {
     kItems.push({ dot: 'warn', text: 'its agent stays in memory when idle, so the agent\'s own updates may never find enough' });
     todo.push({ cmd: 'ouro service install --init sysv --min-mem-available-mb 250 --max-old-space-size 160 --worker-idle-minutes 10 --oom-score-adj 900', why: 'on the KVM: writes its start script again, with an idle stop; keep the lines you added to the old one' });
