@@ -45,7 +45,7 @@ struct TalkView: View {
                 if talk.working, talk.asks.isEmpty {
                     // About ten seconds, most times, so it moves.
                     OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, streaming: true) {
-                        Text(talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+                        Text(talk.slow ? "This is taking longer than usual. You can leave: the answer will be here." : talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                     }
                 }
             }
