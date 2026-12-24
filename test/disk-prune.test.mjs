@@ -1979,6 +1979,7 @@ test('build-sweep reports allocated Colima data without counting it as freed, ev
   assert.match(lines[0], /visible.*open handle/i);
   assert.match(lines[0], /shared/i);
   assert.doesNotMatch(buildSweepSummary(preview), /would remove|start cold/);
+  assert.match(buildSweepSummary(preview), /no agent on this Mac would see a change/i);
   const run = await buildSweep({ if_due: true }, d);
   const { action, ...row } = run;
   assert.equal(action, 'swept');
@@ -2078,8 +2079,12 @@ test('build-sweep keeps previous cleanup and its log when a Colima probe is deni
   assert.equal(rows[0].freed, GIB);
   assert.deepEqual(rows[0].colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
   assert.doesNotMatch(JSON.stringify([r, lines, rows]), /private-test/);
+  d.openFresh = () => false;
   const preview = await buildSweep({ dry_run: true }, d);
+  assert.equal(preview.colima.retained_disks, 1);
+  assert.deepEqual(preview.removed, [{ dir: cache, bytes: GIB }]);
   assert.match(buildSweepSummary(preview), /this preview.*only.*would remove/i);
+  assert.match(buildSweepSummary(preview), /agents on this Mac may see slower builds/i);
   assert.doesNotMatch(buildSweepSummary(preview), /a real run removes/i);
   assert.match(buildSweepSummary(preview), /Colima data stays/i);
   d.openFresh = () => { throw new TypeError('programming error'); };
@@ -2146,7 +2151,7 @@ test('build-sweep only checks Colima below the floor, before the margin and with
 });
 
 test('build-sweep runs daily, and on every pass under the disk floor, where it judges each folder by itself, takes caches and stops past the floor', async () => {
-  const { buildSweep, diskPruneSettings } = await import('../src/disk-prune.mjs');
+  const { buildSweep, buildSweepSummary, diskPruneSettings } = await import('../src/disk-prune.mjs');
   const t = diskPruneSettings({ floor_gib: 100 });
   const o = (n) => ({ dir: `/h/Projects/${n}/engine/target`, checkout: `/h/Projects/${n}` });
   const mk = ({ free, last }) => {
@@ -2177,6 +2182,12 @@ test('build-sweep runs daily, and on every pass under the disk floor, where it j
   assert.equal((await buildSweep({ if_due: true }, f.d)).why, 'daily run');
   assert.deepEqual(f.log.removed, [o('idle').dir], 'above the floor, a checkout in use keeps its build, and caches stay');
   assert.deepEqual(new Set(f.log.quietAsked), new Set([2 * 3600000]));
+  const nonempty = await buildSweep({ dry_run: true }, f.d);
+  assert.equal(nonempty.colima, undefined);
+  assert.match(buildSweepSummary(nonempty), /agents on this Mac may see slower builds/i);
+  const empty = await buildSweep({ dry_run: true }, { ...f.d, buildOutputs: () => [] });
+  assert.match(buildSweepSummary(empty), /no agent on this Mac would see a change/i);
+  assert.doesNotMatch(buildSweepSummary(empty), /would remove/);
   const { repoRootsOf } = await import('../src/disk-prune.mjs');
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/Projects', '/srv/code'] }, '/h'), { repoRoots: ['/h/Projects', '/srv/code'] });
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/x', 3] }, '/h'), {}, 'a list with a non-folder keeps the default');

@@ -994,7 +994,8 @@ export function buildSweepSummary(r) {
   let text = `build sweep (${r.why}): ${preview ? 'would free' : 'freed'} ${gib(r.freed)} from ${r.removed.length} folder(s); ${gib(r.free_after)} free${kept ? `; kept ${kept}` : ''}`;
   if (preview) {
     text += '\nDry run; nothing was removed.';
-    if (r.removed.length) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may need to rebuild or may lose session scratch.';
+    if (r.removed.length) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
+    else text += ' No agent on this Mac would see a change.';
     if (r.colima) text += ' Colima data stays.';
   }
   return text;
