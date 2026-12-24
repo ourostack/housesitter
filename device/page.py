@@ -386,22 +386,25 @@ def yaml_text(v):
 @functools.lru_cache(maxsize=512)
 def card(path, _changed):
     """One of the agent's own task cards, or None for a file that isn't one: what it is, why (the paragraph that opens it, after the step table Desk puts first),
-    how it stands, when it began, last changed and was finished. Read again only once the file changes."""
+    what it said last that it needs, how it stands, when it began, last changed and was finished. Read again only once the file changes."""
     try:
         with open(path, encoding="utf-8") as f:
             _, head, body = f.read(65536).split("---\n", 2)
         said = {k: yaml_text(v) for k, v in re.findall(r"^(title|status|created|updated|  delivered_at):(.*(?:\n[ ]+(?!\w+:)\S.*)*)", head, re.M)}
+        needs = re.findall(r"^(?:- (?:\d{4}-\d\d-\d\d: )?)?Blocker: *(.+)$", body, re.M)
         when = {k: int(datetime.datetime.fromisoformat(said[k].replace("Z", "+00:00")).timestamp() * 1000) for k in ("created", "updated", "  delivered_at") if said.get(k) not in (None, "null")}
-        out = {"text": said["title"], "why": " ".join(re.sub(r"\A## Steps\s+(\|.*\n)+\s*", "", body.strip()).split("\n\n")[0].split()), "status": said["status"], "began": when["created"], "changed": when["updated"], "done": when.get("  delivered_at", when["updated"])}
+        out = {"text": said["title"], "why": " ".join(re.sub(r"\A## Steps\s+(\|.*\n)+\s*", "", body.strip()).split("\n\n")[0].split()), "needs": needs[-1].strip() if needs else "", "status": said["status"], "began": when["created"], "changed": when["updated"], "done": when.get("  delivered_at", when["updated"])}
     except (OSError, ValueError, KeyError, OverflowError):
         return None
     if not line(out["why"].replace("\u200d", ""), 300) or out["why"][0] in "#|<-*`":
         out["why"] = None
+    if not line(out["needs"].replace("\u200d", ""), 300):
+        out["needs"] = None
     return out if line(out["text"].replace("\u200d", ""), 200) else None  # U+200D holds an emoji together
 
 
 def own_work(now):
-    """What the agent on this KVM is working on itself, and what it finished last, newest first, from the cards it keeps for
+    """What the agent on this KVM is working on itself, what waits for someone and what it finished last, newest first, from the cards it keeps for
     its owner in its desk's `house` track. None when it has written nothing down. What it does to the Mac is work()'s."""
     house = os.path.join(AGENTS, "%s.ouro" % housesitter(), "desk", "house")
     cards = []
@@ -413,9 +416,11 @@ def own_work(now):
     cards = [c for c in cards if c]
     # It notes each time it picks a card up, so one left for hours is not what it is doing now.
     doing = max((c for c in cards if c["status"] in ("processing", "validating") and -60000 < now - c["changed"] < 4 * 3600000), key=lambda c: c["changed"], default=None)
+    waiting = sorted((c for c in cards if c["status"] == "blocked"), key=lambda c: c["changed"], reverse=True)[:10]
     past = sorted((c for c in cards if c["status"] == "done"), key=lambda c: c["done"], reverse=True)[:10]
     return {"now": doing and {"text": doing["text"], "why": doing["why"], "since": doing["began"]},
-            "past": [{"text": c["text"], "why": c["why"], "at": c["done"]} for c in past]} if doing or past else None
+            "waiting": [{"text": c["text"], "why": c["why"], "needs": c["needs"], "since": c["changed"]} for c in waiting],
+            "past": [{"text": c["text"], "why": c["why"], "at": c["done"]} for c in past]} if doing or waiting or past else None
 
 
 def ask_sitter(cmd):

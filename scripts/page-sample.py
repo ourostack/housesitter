@@ -144,9 +144,10 @@ with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f
     json.dump({"enabled": True}, f)
 stamp = lambda minutes: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ago(minutes) / 1000))
 for slug, title, status, minutes, why in (
-    ("room", "Making room on this KVM's disk", "processing", 12, "It was nearly full, and a full disk stops me from keeping records."),
-    ("clock", "Finding out why the clock was wrong after a restart", "done", 26 * 60, "It said 1970, and the unlock depends on the right time."),
-    ("camera", "Setting up the garage's new KVM", "done", 5 * 1440, ""),
+    ("room", "Making room for my own records", "processing", 12, "It was nearly full, and a full disk stops me from keeping records."),
+    ("cord", "Setting up the kitchen iMac", "blocked", 3 * 60, "It can't be restarted from here if it freezes.\n\nBlocker: Its power cord has to go in the smart plug."),
+    ("clock", "Found out why the clock was wrong after a restart", "done", 26 * 60, "It said 1970, and the unlock depends on the right time."),
+    ("camera", "Started looking after the garage Mac", "done", 5 * 1440, ""),
 ):
     os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug))
     with open(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug, "task.md"), "w") as f:
