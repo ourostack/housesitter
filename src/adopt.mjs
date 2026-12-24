@@ -438,7 +438,7 @@ export function steps() {
         if (Object.hasOwn(mac, 'unlock')) config.unlock = mac.unlock;
         if (Object.hasOwn(mac, 'unlock_lock_screen')) config.unlock_lock_screen = mac.unlock_lock_screen === true || mac.unlock_lock_screen === 'on_request' ? mac.unlock_lock_screen : false;
         if (x.location || mac.location) config.location = x.location || mac.location;
-        if (mac.power) config.power = mac.power; // a plug is the KVM's own to remember (housesitter plug <mac> adopt)
+        if (mac.power && !String(mac.power.kind).startsWith('shelly')) config.power = mac.power; // a plug is the KVM's own to remember (housesitter plug <mac> adopt)
         if (Object.hasOwn(mac, 'health')) config.health = mac.health || null;
         if (Object.hasOwn(mac, 'notify')) config.notify = sitterNotify(mac.notify);
         if (Object.hasOwn(mac, 'watched_by') || Object.hasOwn(mac, 'heartbeat')) {

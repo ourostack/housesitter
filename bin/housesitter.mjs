@@ -802,7 +802,7 @@ async function main() {
   if (cmd === 'proof') return proof(mac);
 
   if (cmd === 'forget') {
-    if (!opt.yes) throw new Refusal('input-invalid', `This wipes the Mac's password, the KVM's admin password and the outbox token from ${name}'s KVM and stops the sitter. Run again with --yes.`);
+    if (!opt.yes) throw new Refusal('input-invalid', `This wipes the Mac's password, the KVM's admin password, the outbox token and the plug's password from ${name}'s KVM and stops the sitter. If it has a plug, run housesitter plug ${name} wifi first, which keeps the password on this Mac; without it the plug needs its button held for 10 seconds before it can be set up again. Run again with --yes.`);
     const sh = sitterSsh(mac);
     const r = await sh(`python3 /etc/kvmd/user/housesitter/sitter.py forget && (systemctl disable --now housesitter 2>/dev/null || { python3 /etc/kvmd/user/housesitter/sitter.py cron-heal remove >/dev/null 2>&1; /etc/init.d/S99housesitter stop; }; true)`);
     if (r.status !== 0) throw new Refusal('action-failed', sshWhy(r, 'forget'));

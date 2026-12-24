@@ -255,7 +255,7 @@ class Io(unittest.TestCase):
         kvmd = FakeKvmd(online=True, text="Finder File Edit View Go Window Help", clocks=("9:41",))
         plug = FakePlug(on=True, watts=14)
         W.arp_alive = lambda ips, macs: False
-        W.save("state.json", {"mem": None, "ledger": [], "plug": {"proven_at": 1}})
+        W.save("state.json", {"mem": None, "ledger": [], "plug_proven": {"plug": None, "at": 1}})
         statuses = [W.once(cfg, kvmd, plug, self.logs.append, now=t * 60000) for t in range(0, 8)]
         self.assertEqual(statuses[0]["state"], "degraded")
         self.assertEqual([s["state"] for s in statuses[5:]], ["hung", "hung", "hung"])
@@ -1065,7 +1065,7 @@ class BlePlug:
         self.auth, self.watts, self.on, self.calls, self.links = auth, watts, True, [], 0
         self.conf = {"Switch": {"initial_state": "off", "auto_off": True}, "Cloud": {"enable": True}, "WiFi": {"ap": {"enable": True}}, "Matter": {"enable": True}, "jobs": [{"id": 1}], **conf}
 
-    def link(self, mac):
+    def link(self, mac, *how):
         self.links += 1
         return self
 
@@ -1123,6 +1123,10 @@ class BlePlug:
 class Ble(unittest.TestCase):
     def setUp(self):
         self.saved, W.SLEEP = (W.SLEEP, W.load_secret), lambda s: None
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(setattr, W, "HOME", W.HOME)
+        W.HOME = tmp.name
         self.addCleanup(lambda: (setattr(W, "SLEEP", self.saved[0]), setattr(W, "load_secret", self.saved[1])))
 
     def adopt(self, plug, held=None, **kw):
@@ -1135,6 +1139,7 @@ class Ble(unittest.TestCase):
         g = BlePlug(auth=ha1, watts=3)
         self.assertEqual(W.ShellyBle("AA:BB", "s3cret", g.link, chunk=16).status(), {"on": True, "watts": 3})
         self.assertEqual(g.links, 1, "the 401 and its answer share one connection")
+        self.assertEqual(W.ShellyBle("AA:BB", "s3cret", g.link).glance(), {"on": True, "watts": 3})
         self.assertEqual(g.calls[-1]["params"], {"id": 0}, "auth goes in the frame, beside params")
         self.assertNotIn("s3cret", json.dumps(g.calls))
         with self.assertRaisesRegex(RuntimeError, "wrong password"):
@@ -1192,8 +1197,30 @@ class Ble(unittest.TestCase):
         plug = W.ShellyBle("AA:BB", None, BlePlug().link)
         self.assertEqual({k: W.caps_of({}, plug, {})[k] for k in ("plug", "ask")}, {"plug": False, "ask": True})
         self.assertIn("nothing shows", W.power_action("power_cycle", {}, None, plug, {}, 0, "page"))
-        self.assertTrue(W.caps_of({}, plug, {"plug": {"feeds": True}})["plug"])
-        self.assertFalse(W.caps_of({}, plug, {"plug": {"feeds": True, "proven_at": 1}})["ask"])
+        seen = {"plug_feeds": "AA:BB", "plug_proven": {"plug": "AA:BB", "at": 1}}
+        self.assertTrue(W.caps_of({}, plug, {"plug_feeds": "AA:BB"})["plug"])
+        self.assertFalse(W.caps_of({}, plug, seen)["ask"])
+        other = W.caps_of({}, W.ShellyBle("CC:DD", None, BlePlug().link), seen)
+        self.assertEqual((other["plug"], other["ask"]), (False, True), "a new plug earns both by itself")
+
+    def test_turn_on_cuts_first_only_when_the_plug_says_the_mac_draws_nothing(self):
+        for day, (watts, cut) in enumerate(((0.4, True), (14, False), (None, False)), 1):
+            g = BlePlug(watts=watts)
+            r = W.power_action("power_on", {"mac_ips": []}, FakeKvmd(online=False), W.ShellyBle("AA:BB", None, g.link), {"plug_feeds": "AA:BB"}, day * 86400000, "page")
+            self.assertTrue(r.startswith("plug:"), r)
+            self.assertEqual([c["params"]["on"] for c in g.calls if c["method"] == "Switch.Set"], [not cut], watts)
+
+    def test_adopt_reads_the_watts_again_before_it_switches_off(self):
+        g = BlePlug()
+        r = self.adopt(g)[1]
+        answer = g.answer
+        def later(q):
+            if q["method"] == "Script.List":
+                g.watts = 14  # a cord moved while the settings were read back
+            return answer(q)
+        g.answer = later
+        r()
+        self.assertNotIn("Switch.Set", [c["method"] for c in g.calls])
 
 
 class Power(unittest.TestCase):
@@ -2438,7 +2465,7 @@ class Safety(unittest.TestCase):
         W.arp_alive = lambda ips, macs, **k: False
         W.tcp_answers = lambda health, connect=None: False
         cfg = {"name": "studio", "mac_ips": ["10.0.0.5"], "notify": {"kind": "webhook", "url": "https://example.invalid/h"}}
-        W.save("state.json", {"mem": None, "ledger": [], "plug": {"proven_at": 1}})
+        W.save("state.json", {"mem": None, "ledger": [], "plug_proven": {"plug": None, "at": 1}})
         sent = []
         orig = W.notify
         W.notify = lambda cfg, s, b, opener=None: sent.append((s, b)) or "posted 200"

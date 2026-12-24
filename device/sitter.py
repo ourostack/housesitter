@@ -1343,9 +1343,9 @@ class BleLink:
     takes an argument, which breaks both.) The plug takes one connection at a time, and the sitter reads it every minute: so
     wait and try again first, and turn the adapter off and on, which cuts any other connection, only after that."""
 
-    def __init__(self, mac, timeout=8):
+    def __init__(self, mac, timeout=8, once=False):
         bluetooth()
-        for again in (lambda: SLEEP(3), lambda: bluetooth(down=True), None):
+        for again in (None,) if once else (lambda: SLEEP(3), lambda: bluetooth(down=True), None):
             try:
                 self.s = self._connect(mac, timeout)
                 break
@@ -1462,6 +1462,11 @@ class ShellyBle:
         s = self.rpc("Switch.GetStatus", on, id=0)
         return {"on": bool(s.get("output")), "watts": s.get("apower")}
 
+    def glance(self):
+        """status() for the look every minute: one short try, so a plug that's gone can't hold up the watch."""
+        with self.link(self.mac, 4, True) as g:
+            return self.status(g)
+
     def cycle(self, off_sec=10):
         return self.rpc("Switch.Set", id=0, on=False, toggle_after=off_sec)
 
@@ -1514,7 +1519,7 @@ def adopt_plug(mac=None, find=find_plugs, link=BleLink, seal=None, name="mac"):
             checks["refuses anyone without the password"] = False
         except RuntimeError as e:
             checks["refuses anyone without the password"] = "wrong password" in str(e)
-        if idle and all(checks.values()):
+        if idle and all(checks.values()) and p.status(g)["watts"] == 0:  # again: a cord may have moved since
             p.rpc("Switch.Set", g, id=0, on=False, toggle_after=4)
             off = not p.status(g)["on"]
             SLEEP(6)
@@ -1536,7 +1541,7 @@ def plug_wifi(power, wifi=None, sec=40):
     while True:  # a new connection each time: the plug can drop one while its radio joins a network
         try:
             s = power.rpc("WiFi.GetStatus")
-        except OSError as e:
+        except (OSError, RuntimeError) as e:
             s = {"status": str(e)}
         if s.get("status") == "got ip" or time.monotonic() >= end:  # before that its address reads 0.0.0.0
             break
@@ -3578,7 +3583,7 @@ def off_guard(cfg, kvmd):
     """For a button press that switches the Mac on: only when it reads as off (no picture, no network answer)."""
     try:
         src = ((kvmd.json("/streamer").get("streamer") or {}).get("source") or {})
-        if src.get("online"):
+        if src.get("online") or hdmi_mode():  # GLKVM's streamer is null while nobody watches; the receiver still knows
             return "the KVM still sees a picture"
     except Exception:  # noqa: BLE001
         return "the KVM can't tell whether there's a picture"
@@ -3634,10 +3639,10 @@ def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda
         if kind == "power_cycle" and power:
             res = "plug: %s" % power.cycle(cfg.get("off_sec", 10))
         elif kind == "power_on" and power:
-            # A Mac that was shut down starts when its power comes back, so a person's Turn on takes it away first.
-            # A relay of your own with no status command can't say it is on already, so it is only turned on.
-            tells = power.kind != "command" or bool((cfg.get("power") or {}).get("status"))
-            start = by != "rules" and tells and feeds(power, st) and power.status()["on"] and off_guard(cfg, kvmd) is None
+            # A Mac that was shut down starts when its power comes back, so a person's Turn on takes it away first: only
+            # when the plug itself says the Mac draws nothing.
+            p = power.status() if by != "rules" and isinstance(power, ShellyBle) and feeds(power, st) else {}
+            start = p.get("on") and p["watts"] is not None and p["watts"] < rules["idle_watts"] and off_guard(cfg, kvmd) is None
             res = "plug: %s" % (power.cycle(cfg.get("off_sec", 10)) if start else power.on())
         elif kind == "press_power":
             kvmd.get("/fingerbot/click?press_time=10000&angle_enum=2", timeout=30)
@@ -4452,7 +4457,7 @@ def observe(cfg, kvmd, power, mem, now):
     obs["arp"] = arp_alive(cfg.get("mac_ips") or [], [m.lower() for m in cfg.get("mac_macs") or []])
     if power:
         try:
-            p = power.status()
+            p = getattr(power, "glance", power.status)()
             obs["plug_on"], obs["watts"] = p["on"], p["watts"]
         except Exception as e:  # noqa: BLE001
             obs["plug_error"] = str(e)[:120]
@@ -4603,7 +4608,13 @@ def save(name, value):
 def feeds(power, st):
     """Whether the Mac draws its power through the plug: seen while the Mac was up (once() notes it), never assumed. A plug
     set up before the cord moves reads 0 W, and that says nothing about the Mac."""
-    return bool(power) and (not isinstance(power, ShellyBle) or (st.get("plug") or {}).get("feeds") is True)
+    return bool(power) and (not isinstance(power, ShellyBle) or st.get("plug_feeds") == power.mac)
+
+
+def proven(power, st):
+    """When `housesitter plug <mac> prove` passed on this very plug, or None: a new one has to pass by itself."""
+    p = st.get("plug_proven") or {}
+    return p.get("at") if p.get("plug") == getattr(power, "mac", None) else None
 
 
 def caps_of(cfg, power, st=None):
@@ -4611,7 +4622,7 @@ def caps_of(cfg, power, st=None):
     # Typing is disarmed until the password gate says otherwise: unverified (the default) never types.
     armed = gate_refusal(password_gate()) is None
     return {"unlock": cfg.get("unlock") is not False and has_secret("mac") and armed, "plug": feeds(power, st or {}), "fingerbot": fingerbot, "notify": bool((cfg.get("notify") or {}).get("url")),
-            "ask": not ((st or {}).get("plug") or {}).get("proven_at")}  # until `housesitter plug <mac> prove` has passed, a person starts every cut
+            "ask": not proven(power, st or {})}  # until `housesitter plug <mac> prove` has passed, a person starts every cut
 
 
 def after_boot(cfg, obs, boot, now=None):
@@ -4749,7 +4760,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     settle_trial(now, obs.get("screen") == "desktop", log)
     note_lock_read(st, obs, now, log)
     if obs.get("watts") is not None and (obs.get("answers") is True or obs.get("clock_ticking") is True):
-        st["plug"] = dict(st.get("plug") or {}, feeds=obs["watts"] >= dict(DEFAULTS, **cfg.get("rules", {}))["idle_watts"])
+        st["plug_feeds"] = getattr(power, "mac", None) if obs["watts"] >= dict(DEFAULTS, **cfg.get("rules", {}))["idle_watts"] else None
     caps = caps_of(cfg, power, st)
     setup = setup_mode(now, log)
     if setup:
@@ -4861,7 +4872,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
             st["published"] = {"at": now, "state": status["state"], "replies": (agent or {}).get("state"), "tailscaled": st.get("tailscaled")}
         except Exception as e:  # noqa: BLE001
             log("outbox publish failed: %s" % str(e)[:160])
-    save_state(st, ("mem", "plug", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer") + (("tailscaled",) if resident else ()))
+    save_state(st, ("mem", "plug_feeds", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer") + (("tailscaled",) if resident else ()))
     save("status.json", status)
     heartbeat(cfg, status)
     return status
@@ -5155,9 +5166,9 @@ def main(argv):
     if argv[:1] == ["plug-proven"]:
         # `housesitter plug <mac> prove` passed: from now on the rules may cut a frozen Mac's power by themselves.
         st = load("state.json", {})
-        st["plug"] = dict(st.get("plug") or {}, proven_at=int(time.time() * 1000))
-        save_state(st, ("plug",))
-        print(json.dumps(st["plug"]))
+        st["plug_proven"] = {"plug": getattr(power, "mac", None), "at": int(time.time() * 1000)}
+        save_state(st, ("plug_proven",))
+        print(json.dumps(st["plug_proven"]))
         return 0
     if argv[:1] == ["plug-status"]:
         # Read-only: the plug as this sitter reaches it (its own address, password and re-find).
@@ -5166,7 +5177,7 @@ def main(argv):
             return 1
         try:
             seen = load("state.json", {})
-            print(json.dumps(dict(power.status(), ok=True, kind=power.kind, id=(cfg.get("power") or {}).get("id"), feeds=feeds(power, seen), proven_at=(seen.get("plug") or {}).get("proven_at"))))
+            print(json.dumps(dict(power.status(), ok=True, kind=power.kind, id=(cfg.get("power") or {}).get("id"), feeds=feeds(power, seen), proven_at=proven(power, seen))))
             return 0
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"ok": False, "kind": power.kind, "error": str(e)[:200]}))
