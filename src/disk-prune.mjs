@@ -832,8 +832,8 @@ const sizeOf = (p) => {
 // (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
 // the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
 // Returns { removed, bytes, open, scratchKept }: `open` names the processes that kept a folder, `scratchKept` why quiet scratch stayed.
-export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false }) {
-  const K = 'idle build output', stageEnd = Date.now() + t.buildOutputBudget, removed = [], open = [], scratchKept = [], quiet = new Map();
+export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false, stageEnd = Date.now() + t.buildOutputBudget }) {
+  const K = 'idle build output', removed = [], open = [], scratchKept = [], quiet = new Map();
   let bytes = 0, waiting = 0;
   const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
   // Sized first, so the open-file check is the last thing before the removal.
@@ -879,6 +879,81 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   return { removed, bytes, open, scratchKept };
 }
 
+// Colima keeps container data for reuse after deleting a profile. Even a disk without a matching
+// instance can belong to another instance. Measure only metadata; never pass these paths to take() or remove().
+function retainedColima(deps, until) {
+  const { root, volume, custom, xdg, protection } = deps.colima;
+  const lima = path.join(root, '_lima'), disks = path.join(lima, '_disks');
+  const report = { retained_disks: 0, allocated_bytes: 0, incomplete: false };
+  const incomplete = () => ({ ...report, incomplete: true });
+  const probeError = (e) => e.syscall || e.code === 'ERR_ACCESS_DENIED' || Object.hasOwn(os.constants.errno, e.code);
+  const stat = (p) => fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
+  const unchanged = (p, before) => {
+    const after = stat(p);
+    return after && before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs && before.blocks === after.blocks && before.size === after.size;
+  };
+  const parents = [];
+  let names, device, exclusions;
+  const stable = () => {
+    const mount = stat(volume);
+    return mount?.isDirectory() && mount.dev === device && parents.every(([p, st]) => unchanged(p, st));
+  };
+  if (custom || Date.now() >= until) return incomplete();
+  try {
+    for (const p of [root, lima, disks]) {
+      const st = stat(p);
+      if (!st) return p === root && xdg ? incomplete() : null;
+      if (p === root) {
+        const mount = stat(volume);
+        if (!mount?.isDirectory()) return incomplete();
+        device = mount.dev;
+      }
+      if (!st.isDirectory() || st.dev !== device) return incomplete();
+      parents.push([p, st]);
+    }
+    names = fs.readdirSync(disks);
+  } catch (e) {
+    if (!probeError(e)) throw e;
+    return incomplete();
+  }
+  for (const name of names) {
+    if (Date.now() >= until) { report.incomplete = true; break; }
+    if (!name.startsWith('colima-') || /vault/i.test(name)) continue;
+    const profile = name.slice('colima-'.length), dir = path.join(disks, name), file = path.join(dir, 'datadisk');
+    if (/^(default|colima)$/i.test(profile) || PROTECTED_PATH.test(profile) || PROTECTED_PATH.test(dir)) continue;
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(profile)) { report.incomplete = true; continue; }
+    const references = [path.join(lima, name), path.join(lima, profile), path.join(root, profile), path.join(root, name), path.join(dir, 'in_use_by')];
+    try {
+      if (!stable()) { report.incomplete = true; break; }
+      const folder = stat(dir);
+      if (!folder?.isDirectory() || folder.dev !== device) { report.incomplete = true; continue; }
+      if (references.some(stat)) continue;
+      exclusions ??= protection(stat, until);
+      if (!exclusions) return incomplete();
+      if (exclusions.incomplete) report.incomplete = true;
+      if (exclusions.paths.some((p) => file === p || file.startsWith(`${p}/`))) continue;
+      const files = fs.readdirSync(dir);
+      const data = stat(file);
+      if (files.length !== 1 || files[0] !== 'datadisk' || !data?.isFile() || data.dev !== folder.dev || data.nlink !== 1n) { report.incomplete = true; continue; }
+      const bytes = Number(data.blocks) * 512;
+      if (!Number.isSafeInteger(report.allocated_bytes + bytes) || bytes < 0 || Date.now() >= until) { report.incomplete = true; continue; }
+      const open = deps.openFresh?.(file, { until, checkedFile: true });
+      if (Date.now() >= until || !stable()) { report.incomplete = true; break; }
+      if (Array.isArray(open) && open.length) continue;
+      if (open !== false || !unchanged(dir, folder) || !unchanged(file, data) || references.some(stat)) {
+        report.incomplete = true;
+        continue;
+      }
+      report.retained_disks++;
+      report.allocated_bytes += bytes;
+    } catch (e) {
+      if (!probeError(e)) throw e;
+      report.incomplete = true;
+    }
+  }
+  return report;
+}
+
 // `housesitter build-sweep`: only the idle-build-output stage, for a Mac that runs no full disk prune. With `if_due` (its launchd
 // job, every ten minutes) it runs daily, and every time free space is under the floor. There an agent sitting in a checkout does not
 // keep a build nobody uses: each folder, package caches included, is judged by itself after `buildSweepLowQuiet`, until free space is
@@ -896,11 +971,34 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const late = () => low && opts.if_due && deps.usage().free >= floor + marginOf(t, before.size);
   const keeps = {};
   const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
-  const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out: (m) => say(`${iso(now)} build-sweep: ${m}`), keep, isOpen: deps.openFresh, late });
+  const stageEnd = Date.now() + t.buildOutputBudget, out = (m) => say(`${iso(now)} build-sweep: ${m}`);
+  const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out, keep, isOpen: deps.openFresh, late, stageEnd });
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
+  if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
+    const c = retainedColima(deps, stageEnd);
+    if (c?.retained_disks || c?.incomplete) {
+      row.colima = c;
+      const kept = c.retained_disks ? `kept ${c.retained_disks} Colima data disk${c.retained_disks === 1 ? '' : 's'} without a matching instance folder (${gib(c.allocated_bytes)} allocated; APFS blocks may be shared). No visible open handle was found. ` : '';
+      const check = c.retained_disks ? 'Check ~/.colima/_lima/_disks against your test records. Another instance may use the data.' : 'Check your Colima settings and test records.';
+      out(`${kept}${c.incomplete ? 'Colima check incomplete. ' : ''}${check}`);
+    }
+  }
   if (opts.dry_run) return { action: 'preview', ...row };
   deps.writeSweep({ at: now }); deps.sweepLog(row);
   return { action: 'swept', ...row };
+}
+
+export function buildSweepSummary(r) {
+  if (r.action === 'not-due') return `build sweep: not due (${gib(r.free)} free; last run ${r.last})`;
+  const preview = r.action === 'preview', kept = Object.entries(r.kept).map(([k, v]) => `${v} (${k})`).join(', ');
+  let text = `build sweep (${r.why}): ${preview ? 'would free' : 'freed'} ${gib(r.freed)} from ${r.removed.length} folder(s); ${gib(r.free_after)} free${kept ? `; kept ${kept}` : ''}`;
+  if (preview) {
+    text += '\nDry run; nothing was removed.';
+    if (r.removed.length) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
+    else text += ' No agent on this Mac would see a change.';
+    if (r.colima) text += ' Colima data stays.';
+  }
+  return text;
 }
 
 export function pidNumAlive(pid) {
@@ -1076,11 +1174,16 @@ export function drainTargets(home) {
 
 export const LSOF = ['/usr/sbin/lsof', '/usr/bin/lsof'].find((p) => fs.existsSync(p)) || 'lsof'; // macOS, Linux
 // The pids that have a path open or work in it, from a fresh lsof (a folder includes what is under it); false when none. Only "found nothing" (status 1, no output) means closed; any other result counts as open.
-export function realOpenFresh(p) {
-  try { p = fs.realpathSync(p); } catch { /* a missing path is judged below */ }
-  let isDir;
-  try { isDir = fs.statSync(p).isDirectory(); } catch (e) { return e.code !== 'ENOENT'; }
-  const r = spawnSync(LSOF, ['-nP', '-w', '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout: 120000 });
+export function realOpenFresh(p, { until = Infinity, checkedFile = false } = {}) {
+  // A Colima probe already checked the regular file with lstat. Avoid resolving aliases and keep warnings visible to the check.
+  let isDir = false;
+  if (!checkedFile) {
+    try { p = fs.realpathSync(p); } catch { /* a missing path is judged below */ }
+    try { isDir = fs.statSync(p).isDirectory(); } catch (e) { return e.code !== 'ENOENT'; }
+  }
+  const timeout = Math.min(120000, until - Date.now());
+  if (timeout <= 0) return true;
+  const r = spawnSync(LSOF, ['-nP', ...(checkedFile ? [] : ['-w']), '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout, ...(checkedFile ? { killSignal: 'SIGKILL' } : {}) });
   if (r.error || r.status === null) return true;
   const pids = [...r.stdout.matchAll(/^p(\d+)$/gm)].map((m) => Number(m[1]));
   return pids.length ? pids : r.status !== 1 || Boolean(r.stdout.trim() || String(r.stderr || '').trim());
@@ -1098,7 +1201,7 @@ export function realOpenSnapshot({ ignoreHardLinks = false } = {}) {
   }
   return (p) => { let real = p; try { real = fs.realpathSync(p); } catch { /* gone */ } return !open.size || open.has(p) || open.has(real); };
 }
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, claudeTmp = `/private/tmp/claude-${process.getuid?.()}`, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, claudeTmp = `/private/tmp/claude-${process.getuid?.()}`, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -1223,6 +1326,25 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     } catch { /* none */ }
     protectedPaths = [...new Set(protectedPaths.flatMap((x) => [x, canon(x)]))];
   };
+  // Use only known exclusions. A regular plist may name more paths, but reading it belongs
+  // to the deletion checks. Report the observed allocation with that uncertainty.
+  const colimaRoot = path.join(home, '.colima');
+  const colimaProtection = (stat, until) => {
+    const exclusions = { paths: protectedPaths || extraProtected, incomplete: false };
+    const library = path.join(home, 'Library'), agents = path.join(library, 'LaunchAgents');
+    for (const p of [library, agents]) {
+      const st = stat(p);
+      if (!st) return exclusions;
+      if (!st.isDirectory()) return null;
+    }
+    for (const name of fs.readdirSync(agents)) {
+      if (Date.now() >= until) return null;
+      if (!name.endsWith('.plist')) continue;
+      if (!stat(path.join(agents, name))?.isFile()) return null;
+      exclusions.incomplete = true;
+    }
+    return exclusions;
+  };
   // Mounted APFS volumes beside Data and VM in the same container, so a volume that grows is named in the breakdown.
   const siblingsNow = () => {
     try {
@@ -1238,6 +1360,10 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // The Data volume's own consumed bytes: free space swings with builds that write and delete, this does not.
     dataUsed: () => Number(sh('/bin/df', ['-k', '/System/Volumes/Data']).stdout.trim().split('\n').pop().split(/\s+/)[2]) * 1024,
     caches: () => CACHES.map((c) => path.join(home, c)).filter((p) => fs.existsSync(p)),
+    colima: {
+      root: colimaRoot, volume, protection: colimaProtection, xdg: env.XDG_CONFIG_HOME !== undefined,
+      custom: (env.COLIMA_HOME && env.COLIMA_HOME !== colimaRoot) || (env.LIMA_HOME && env.LIMA_HOME !== path.join(colimaRoot, '_lima')),
+    },
     size: sizeOf,
     // rmSync can lose a race with a process still writing into the folder (ENOTEMPTY); retry, then let rm have a go.
     remove: (p) => {

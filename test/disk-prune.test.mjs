@@ -1932,8 +1932,226 @@ test('build output is found in every worktree git lists for repositories under t
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+function colimaSweep(t, env = {}) {
+  const home = '/fixture/.colima', lima = `${home}/_lima`, disks = `${lima}/_disks`, entries = new Map(), rows = [], lines = [], probes = [], writes = [];
+  const volume = '/fixture-volume', agents = '/fixture/Library/LaunchAgents';
+  const real = realDiskDeps({ home: '/fixture', volume, env, extraProtected: [`${disks}/colima-held`, `${disks}/colima-held-file/datadisk`] });
+  const put = (p, type = 'dir', extra = {}) => entries.set(p, {
+    isDirectory: () => type === 'dir', isFile: () => type === 'file', isSymbolicLink: () => type === 'link',
+    dev: 1n, ino: BigInt(entries.size + 1), ctimeNs: 1n, nlink: 1n, size: 64n * BigInt(GIB), blocks: 6291456n, ...extra,
+  });
+  for (const p of [volume, home, lima, disks, '/fixture/Library', agents]) put(p);
+  const disk = (name, extra) => {
+    const dir = `${disks}/colima-${name}`;
+    put(dir); put(`${dir}/datadisk`, 'file', extra);
+    return dir;
+  };
+  t.mock.method(fs, 'lstatSync', (p, opts) => {
+    const st = entries.get(p);
+    if (st instanceof Error) throw st;
+    if (st || opts?.throwIfNoEntry === false) return st;
+    throw Object.assign(new Error(p), { code: 'ENOENT' });
+  });
+  t.mock.method(fs, 'readdirSync', (p) => {
+    if (!entries.get(p)?.isDirectory()) throw new Error(p);
+    return [...entries.keys()].filter((f) => path.dirname(f) === p).map((f) => path.basename(f));
+  });
+  const d = {
+    ...real, now: () => NOW, usage: () => ({ free: 90 * GIB, size: 500 * GIB }),
+    readSweep: () => ({}), writeSweep: (s) => writes.push(s), sweepLog: (r) => rows.push(r),
+    caches: () => [], buildOutputs: () => [], tandemCacheTemps: () => [], sessionScratch: () => [], remove: assert.fail, size: assert.fail,
+    openFresh: (p) => { probes.push(p); return false; },
+  };
+  return { home, lima, volume, agents, entries, put, disk, d, rows, lines, probes, writes };
+}
+
+test('build-sweep reports allocated Colima data without counting it as freed, even when the sweep removes nothing', async (t) => {
+  const { buildSweep, buildSweepSummary } = await import('../src/disk-prune.mjs');
+  const { disk, d, rows, lines, probes, writes } = colimaSweep(t);
+  const dir = disk('private-test');
+  const preview = await buildSweep({ dry_run: true }, d, (line) => lines.push(line));
+  assert.deepEqual(preview.colima, { retained_disks: 1, allocated_bytes: 3 * GIB, incomplete: false });
+  assert.equal(preview.freed, 0);
+  assert.deepEqual(preview.removed, []);
+  assert.deepEqual([rows, writes], [[], []]);
+  assert.match(lines[0], /kept.*Colima.*3\.0 GiB allocated/i);
+  assert.match(lines[0], /test records/);
+  assert.match(lines[0], /visible.*open handle/i);
+  assert.match(lines[0], /shared/i);
+  assert.doesNotMatch(buildSweepSummary(preview), /would remove|start cold/);
+  assert.match(buildSweepSummary(preview), /no agent on this Mac would see a change/i);
+  const run = await buildSweep({ if_due: true }, d);
+  const { action, ...row } = run;
+  assert.equal(action, 'swept');
+  assert.deepEqual(preview, { ...row, action: 'preview' });
+  assert.deepEqual(rows, [row]);
+  assert.deepEqual(writes, [{ at: NOW }]);
+  assert.deepEqual(probes, [`${dir}/datadisk`, `${dir}/datadisk`]);
+  assert.doesNotMatch(JSON.stringify([rows, lines]), /private-test|fixture/);
+});
+
+test('build-sweep skips stopped, linked, protected and open Colima disks and leaves uncertain allocations out', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { home, lima, entries, put, disk, d, rows, lines, probes } = colimaSweep(t);
+  disk('stopped'); put(`${lima}/colima-stopped`);
+  disk('alias'); put(`${lima}/colima-alias`, 'link');
+  disk('profile'); put(`${home}/profile`);
+  put(`${disk('linked')}/in_use_by`, 'link', { target: `${lima}/colima-stopped` });
+  put(`${disk('dangling')}/in_use_by`, 'link', { target: `${lima}/missing` });
+  disk('default'); disk('test-vault');
+  disk('held'); disk('held-file');
+  const open = disk('open'), missing = disk('unknown'), changed = disk('changed'), retained = disk('private-test');
+  d.openFresh = (p) => {
+    probes.push(p);
+    if (p === `${open}/datadisk`) return [12345];
+    if (p === `${missing}/datadisk`) return true;
+    if (p === `${changed}/datadisk`) put(p, 'file', { ino: 999n });
+    return false;
+  };
+  const run = async () => buildSweep({ if_due: true }, d, (s) => lines.push(s));
+  const r = await run();
+  assert.deepEqual(r.colima, { retained_disks: 1, allocated_bytes: 3 * GIB, incomplete: true });
+  assert.deepEqual(probes, [open, missing, changed, retained].map((dir) => `${dir}/datadisk`));
+  assert.match(lines.join(' '), /incomplete/i);
+  assert.doesNotMatch(JSON.stringify([rows, lines]), /private-test|12345|fixture/);
+  probes.length = 0;
+  put(`${retained}/datadisk`, 'link');
+  put(changed, 'link');
+  put(`${open}/unexpected`, 'file');
+  disk('hard', { nlink: 2n });
+  entries.set(`${missing}/in_use_by`, Object.assign(new Error('private-test'), { code: 'EACCES', syscall: 'lstat' }));
+  const other = disk('other');
+  assert.deepEqual((await run()).colima, { retained_disks: 1, allocated_bytes: 3 * GIB, incomplete: true });
+  assert.deepEqual(probes.splice(0), [`${other}/datadisk`]);
+  put(`${lima}/colima-other`);
+  assert.deepEqual((await run()).colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+  put(lima, 'link');
+  assert.equal((await run()).colima.incomplete, true);
+  assert.deepEqual(probes, []);
+  assert.doesNotMatch(JSON.stringify([rows, lines]), /private-test|12345|fixture/);
+});
+
+test('build-sweep records retained space with its own installed job and no cleanup candidates', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { agents, put, disk, d, probes, rows, writes } = colimaSweep(t);
+  put(`${agents}/bot.ouro.housesitter.build-sweep.plist`, 'file');
+  put(`${agents}/other.plist`, 'file');
+  disk('held'); disk('held-file');
+  const dir = disk('private-test'), access = [];
+  for (const method of ['openSync', 'readFileSync', 'realpathSync', 'writeFileSync', 'appendFileSync', 'rmSync', 'unlinkSync', 'renameSync']) {
+    t.mock.method(fs, method, () => { access.push(method); assert.fail(method); });
+  }
+  await buildSweep({ if_due: true }, d);
+  assert.deepEqual(access, []);
+  assert.deepEqual(rows[0].colima, { retained_disks: 1, allocated_bytes: 3 * GIB, incomplete: true });
+  assert.deepEqual(probes, [`${dir}/datadisk`]);
+  assert.equal(rows[0].freed, 0);
+  assert.deepEqual(rows[0].removed, []);
+  assert.deepEqual(writes, [{ at: NOW }]);
+  assert.doesNotMatch(JSON.stringify(rows), /private-test|plist|fixture/);
+});
+
+test('build-sweep does not read plists or resolve aliases to decide Colima protection when nothing else was swept', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { agents, put, disk, d, probes } = colimaSweep(t);
+  disk('private-test'); put(`${agents}/private.plist`, 'link');
+  const reads = [];
+  for (const method of ['readFileSync', 'realpathSync']) t.mock.method(fs, method, (p) => { reads.push(p); assert.fail(method); });
+  const r = await buildSweep({ dry_run: true }, d);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(probes, []);
+  assert.deepEqual(r.colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+});
+
+test('build-sweep keeps previous cleanup and its log when a Colima probe is denied without a syscall', async (t) => {
+  const { buildSweep, buildSweepSummary } = await import('../src/disk-prune.mjs');
+  const { home, entries, disk, d, rows, writes, lines } = colimaSweep(t);
+  disk('private-test');
+  const cache = '/fixture/cache', removed = [];
+  Object.assign(d, { caches: () => [cache], buildCommands: () => [], protectedDirect: () => null, quietSince: () => true, size: () => GIB, remove: (p) => removed.push(p) });
+  d.openFresh = (p) => {
+    if (p === cache) return false;
+    throw Object.assign(new Error('private-test'), { code: 'ERR_ACCESS_DENIED' });
+  };
+  const r = await buildSweep({ if_due: true }, d, (s) => lines.push(s));
+  assert.deepEqual(removed, [cache]);
+  assert.deepEqual(writes, [{ at: NOW }]);
+  assert.equal(rows[0].freed, GIB);
+  assert.deepEqual(rows[0].colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+  assert.doesNotMatch(JSON.stringify([r, lines, rows]), /private-test/);
+  d.openFresh = () => false;
+  const preview = await buildSweep({ dry_run: true }, d);
+  assert.equal(preview.colima.retained_disks, 1);
+  assert.deepEqual(preview.removed, [{ dir: cache, bytes: GIB }]);
+  assert.match(buildSweepSummary(preview), /this preview.*only.*would remove/i);
+  assert.match(buildSweepSummary(preview), /agents on this Mac may see slower builds/i);
+  assert.doesNotMatch(buildSweepSummary(preview), /a real run removes/i);
+  assert.match(buildSweepSummary(preview), /Colima data stays/i);
+  d.openFresh = () => { throw new TypeError('programming error'); };
+  await assert.rejects(buildSweep({ dry_run: true }, { ...d, caches: () => [] }), /programming error/);
+  entries.set(home, Object.assign(new Error('private-test'), { code: 'ERR_ACCESS_DENIED' }));
+  const blocked = await buildSweep({ dry_run: true }, { ...d, caches: () => [] });
+  assert.equal(blocked.colima.incomplete, true);
+  assert.doesNotMatch(JSON.stringify(blocked), /private-test/);
+});
+
+test('build-sweep does not attribute Colima allocations on another volume to the constrained one', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { volume, put, disk, d, probes } = colimaSweep(t);
+  disk('private-test'); put(volume, 'dir', { dev: 2n });
+  assert.deepEqual((await buildSweep({ dry_run: true }, d)).colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+  assert.deepEqual(probes, []);
+});
+
+for (const key of ['COLIMA_HOME', 'LIMA_HOME', 'XDG_CONFIG_HOME']) test(`build-sweep leaves a custom ${key} layout unmeasured`, async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { home, entries, disk, d, probes } = colimaSweep(t, { [key]: '/elsewhere' });
+  disk('private-test');
+  if (key === 'XDG_CONFIG_HOME') {
+    assert.equal((await buildSweep({ dry_run: true }, d)).colima.retained_disks, 1, 'Colima prefers an existing default folder to XDG');
+    probes.length = 0;
+    entries.delete(home);
+  }
+  assert.deepEqual((await buildSweep({ dry_run: true }, d)).colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+  assert.deepEqual(probes, []);
+});
+
+test('build-sweep stops probing when a Colima parent changes and rejects a new attachment during the open check', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { lima, put, disk, d, probes } = colimaSweep(t);
+  const first = disk('first'), second = disk('second');
+  disk('third');
+  d.openFresh = (p) => {
+    probes.push(p);
+    if (p === `${first}/datadisk`) put(`${first}/in_use_by`, 'link');
+    if (p === `${second}/datadisk`) put(lima, 'link');
+    return false;
+  };
+  const r = await buildSweep({ dry_run: true }, d);
+  assert.deepEqual(r.colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+  assert.deepEqual(probes, [`${first}/datadisk`, `${second}/datadisk`]);
+});
+
+test('build-sweep only checks Colima below the floor, before the margin and within the same time budget', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { disk, d, probes } = colimaSweep(t);
+  disk('private-test');
+  let now = NOW;
+  t.mock.method(Date, 'now', () => now);
+  const run = (extra, overrides) => buildSweep({ if_due: true, t: { buildOutputBudget: 100, ...extra } }, { ...d, ...overrides });
+  assert.equal((await run({ safeMode: true })).colima, undefined);
+  assert.equal((await run({}, { usage: () => ({ free: 101 * GIB, size: 500 * GIB }) })).colima, undefined);
+  let calls = 0;
+  assert.equal((await run({}, { usage: () => ({ free: (calls++ ? 125 : 90) * GIB, size: 500 * GIB }) })).colima, undefined);
+  const late = await run({}, { buildOutputs: () => { now += 100; return []; } });
+  assert.equal(late.colima.incomplete, true);
+  assert.deepEqual(probes, []);
+  const timedOut = await run({}, { openFresh: (p, { until }) => { assert.equal(until, now + 100); now = until; return false; } });
+  assert.deepEqual(timedOut.colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+});
+
 test('build-sweep runs daily, and on every pass under the disk floor, where it judges each folder by itself, takes caches and stops past the floor', async () => {
-  const { buildSweep, diskPruneSettings } = await import('../src/disk-prune.mjs');
+  const { buildSweep, buildSweepSummary, diskPruneSettings } = await import('../src/disk-prune.mjs');
   const t = diskPruneSettings({ floor_gib: 100 });
   const o = (n) => ({ dir: `/h/Projects/${n}/engine/target`, checkout: `/h/Projects/${n}` });
   const mk = ({ free, last }) => {
@@ -1964,6 +2182,12 @@ test('build-sweep runs daily, and on every pass under the disk floor, where it j
   assert.equal((await buildSweep({ if_due: true }, f.d)).why, 'daily run');
   assert.deepEqual(f.log.removed, [o('idle').dir], 'above the floor, a checkout in use keeps its build, and caches stay');
   assert.deepEqual(new Set(f.log.quietAsked), new Set([2 * 3600000]));
+  const nonempty = await buildSweep({ dry_run: true }, f.d);
+  assert.equal(nonempty.colima, undefined);
+  assert.match(buildSweepSummary(nonempty), /agents on this Mac may see slower builds/i);
+  const empty = await buildSweep({ dry_run: true }, { ...f.d, buildOutputs: () => [] });
+  assert.match(buildSweepSummary(empty), /no agent on this Mac would see a change/i);
+  assert.doesNotMatch(buildSweepSummary(empty), /would remove/);
   const { repoRootsOf } = await import('../src/disk-prune.mjs');
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/Projects', '/srv/code'] }, '/h'), { repoRoots: ['/h/Projects', '/srv/code'] });
   assert.deepEqual(repoRootsOf({ repo_roots: ['~/x', 3] }, '/h'), {}, 'a list with a non-folder keeps the default');
