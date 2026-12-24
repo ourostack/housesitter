@@ -55,7 +55,7 @@ import UIKit
         (address, told) = (given.address, [])
     }
 
-    /// Gives the address to each KVM that hasn't had it since the app started, as they and it turn up.
+    /// Offers the address once to each KVM since the app started, as they and it turn up.
     public func follow(_ fleet: Fleet) async {
         while !Task.isCancelled {
             await tell(fleet.macs)
@@ -63,10 +63,16 @@ import UIKit
         }
     }
 
-    private func tell(_ macs: [Mac]) async {
+    func tell(_ macs: [Mac]) async {
         guard let address else { return }
         for kvm in macs.filter(\.reached).compactMap(\.address) where !told.contains(kvm.url) {
-            if (try? await kvm.ask("/api/talk", ["phone": address], as: Nothing.self)) != nil { told.insert(kvm.url) }
+            do {
+                _ = try await kvm.ask("/api/talk", ["phone": address], as: Nothing.self)
+                told.insert(kvm.url)
+            } catch {
+                // One that won't take it from this device won't in three seconds either.
+                if (error as? KVMError)?.refused == true { told.insert(kvm.url) }
+            }
         }
     }
 }
