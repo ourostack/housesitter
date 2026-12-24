@@ -143,6 +143,15 @@ import Observation
         sitter = Self.sitter(added, list, was: sitter)
     }
 
+    /// The Mac Housesitter runs beside, when nothing there answers and another KVM does: the phone's own line is fine then.
+    public var sitterDown: String? { Self.down(sitter, macs) }
+
+    static func down(_ sitter: Sitter?, _ macs: [Mac]) -> String? {
+        guard let sitter, macs.contains(where: { $0.kvm != nil && $0.kvm != sitter.kvm && $0.reached }),
+              macs.contains(where: { $0.kvm == sitter.kvm && !$0.reached }) else { return nil }
+        return sitter.mac
+    }
+
     static func sitter(_ added: [KVM], _ macs: [Mac], was: Sitter?) -> Sitter? {
         if let was, let mac = macs.first(where: { $0.kvm == was.kvm }), !mac.reached { return was }
         let have = macs.filter { $0.housesitter != nil && $0.kvm != nil }

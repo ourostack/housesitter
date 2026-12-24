@@ -67,6 +67,16 @@ import Testing
         #expect(Talk(kvm: kvm, about: "Studio", store: store).draft == "About Studio: leave it alone")
     }
 
+    @Test func theChatSaysWhichMacsKVMIsDown() async throws {
+        let talk = Talk(kvm: try #require(KVM("http://127.0.0.1:1")), store: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        let ask = Talk.Ask(id: "a", text: "Restart it?")
+        await talk.answer(ask, allow: true)
+        #expect(talk.trouble?.contains("Check that Tailscale is on") == true)
+        talk.down = "Studio"
+        await talk.answer(ask, allow: true)
+        #expect(talk.trouble?.contains("It runs beside Studio") == true && talk.trouble?.contains("Tailscale") == false)
+    }
+
     @Test(arguments: [(5.0, "me", false), (61, "me", true), (61, "agent", false)]) func saysWhenAnAnswerTakesLong(ago: Double, from: String, slow: Bool) async throws {
         let at = Date.now.addingTimeInterval(-ago).formatted(.iso8601)
         let kvm = OneAnswer("200 OK", #"{"said":[{"from":"\#(from)","text":"Hi","at":"\#(at)","id":"a"}],"working":true,"asks":[]}"#)
