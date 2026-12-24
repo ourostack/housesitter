@@ -7,6 +7,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(Fleet.self) private var fleet
     @Environment(Alerts.self) private var alerts
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     /// An alert or Control Center over the app is not leaving it.
     private var here: Bool { phase != .background }
@@ -106,10 +107,16 @@ struct HomeView: View {
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
-                }
-                if fleet.reachedAny == false {
-                    Text(fleet.macs.isEmpty ? "Check that Tailscale is on." : "Check that Tailscale is on. This is how things last looked.")
-                        .font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 40)
+                    if alerts.allowed != true, !fleet.macs.isEmpty {
+                        VStack(alignment: .leading, spacing: alerts.allowed == nil ? 10 : 0) {
+                            Text(alerts.allowed == nil ? "Get told when a Mac needs you." : "Notifications are off, so you’ll see news only here.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+                            if alerts.allowed == nil { OuroButton("Notify me", variant: .outline, size: .sm) { Task { await alerts.ask() } } } else {
+                                // iOS asks once; after a no, only Settings can turn them on.
+                                Button("Open Settings") { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
             .frame(maxWidth: .infinity)

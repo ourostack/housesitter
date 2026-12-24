@@ -112,6 +112,22 @@ import XCTest
         XCTAssertEqual(control.frame.maxY, before, accuracy: 2, "the bar is still at the bottom")
     }
 
+    func testOffersToTellYouWhenAMacNeedsYou() {
+        launch()
+        let offer = app.buttons["Notify me"].firstMatch
+        XCTAssertTrue(offer.waitForExistence(timeout: 20))
+        app.swipeUp()
+        picture("offer")
+        offer.tap()
+        // No, so a simulator never signs up for real notifications.
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        XCTAssertTrue(no.waitForExistence(timeout: 20), "iOS asks only once you want it")
+        no.tap()
+        XCTAssertTrue(app.buttons["Open Settings"].firstMatch.waitForExistence(timeout: 10), "a no can be changed in Settings")
+        XCTAssertFalse(offer.exists)
+        picture("said no")
+    }
+
     func testHousesitterAnswers() {
         launch()
         see("Ask Housesitter").tap()
@@ -121,11 +137,6 @@ import XCTest
         words.tap()
         words.typeText("How is Studio?")
         app.buttons["Send"].firstMatch.tap()
-        app.buttons["Notify me"].firstMatch.tap()
-        // No, so a simulator never signs up for real notifications.
-        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        XCTAssertTrue(no.waitForExistence(timeout: 20), "it asks whether it may tell you, once you want it to")
-        no.tap()
         _ = see("How is Studio?")
         picture("sent")
         _ = see("Studio froze at 9:16")

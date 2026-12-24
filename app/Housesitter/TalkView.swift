@@ -10,7 +10,6 @@ struct TalkView: View {
     @State private var answers: [Answer] = []
     private struct Answer { var ask: Talk.Ask, allow: Bool, after: Int }
     @Environment(Alerts.self) private var alerts
-    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     /// An alert or Control Center over the app is not leaving it.
     private var here: Bool { phase != .background }
@@ -48,20 +47,6 @@ struct TalkView: View {
                     OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, streaming: true) {
                         Text(talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                     }
-                }
-                if alerts.allowed == nil, talk.asks.isEmpty, talk.outgoing != nil || !talk.said.isEmpty {
-                    VStack(spacing: 6) {
-                        note("Be told when Housesitter answers, or a Mac needs you.")
-                        OuroButton("Notify me", variant: .outline, size: .sm) { Task { await alerts.ask() } }
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 28)
-                }
-                if alerts.allowed == false, talk.asks.isEmpty {
-                    VStack(spacing: 0) {
-                        note("Notifications are off, so you’ll see answers only here.")
-                        OuroButton("Open Settings", variant: .plain, size: .sm) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 28)
                 }
             }
             .padding(.horizontal)
