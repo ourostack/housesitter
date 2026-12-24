@@ -296,6 +296,7 @@ function talk(m) {
       const at = s.at && Date.parse(s.at);
       if (at && at - last > 3600000) rows.push(el('p', when(at), 'ouro-message-note'));
       last = at || last;
+      if (s.about) rows.push(el('p', `About ${s.about}`, 'ouro-message-note'));
       const row = el('p', '', s.from === 'app' ? 'ouro-message-note' : 'ouro-message');
       if (s.from === 'me') row.dataset.from = 'me';
       if (s.from !== 'app') row.append(el('span', s.from === 'me' ? 'You: ' : 'Housesitter: ', 'ouro-sr-only'));

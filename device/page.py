@@ -521,9 +521,9 @@ def push_key(run=subprocess.run):
     return path, run(["openssl", "ec", "-in", path, "-pubout", "-outform", "DER"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout[-65:]
 
 
-def push(kind="answer", opener=urllib.request.urlopen, run=subprocess.run):
+def push(kind="answer", opener=urllib.request.urlopen, run=subprocess.run, turn=None):
     """Wake the owner's phones: `kind` is "answer", "leave", or for the iPhone app only, "mac": a Mac or its KVM needs them. It carries no words, so Apple and Google never see any: the phone
-    reads them from this KVM. A phone that took the app off is forgotten."""
+    reads them from this KVM, and `turn` says which message they answer. A phone that took the app off is forgotten."""
     phones = load("push.json", [])
     to = [p for p in phones if kind != "mac" or APP in p]
     if not to:
@@ -536,7 +536,7 @@ def push(kind="answer", opener=urllib.request.urlopen, run=subprocess.run):
         r = der[4:4 + der[3]]  # the signature is two numbers; push services want them bare, 32 bytes each
         s = der[6 + der[3]:]
         proof = b64(b"".join(n[-32:].rjust(32, b"\0") for n in (r, s)))
-        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"User-Agent": "housesitter", "TTL": "86400", "Urgency": "high", "Topic": kind, "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
+        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"User-Agent": "housesitter", "TTL": "86400", "Urgency": "high", "Topic": kind, "X-Turn": turn or "", "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
         try:
             opener(ask, timeout=15).close()
         except urllib.error.HTTPError as e:
@@ -548,12 +548,12 @@ def push(kind="answer", opener=urllib.request.urlopen, run=subprocess.run):
             print("push: %s" % e, file=sys.stderr, flush=True)
 
 
-def tell_phones(kind="answer", wait=5):
+def tell_phones(kind="answer", turn=None, wait=5):
     """An answer is in, or the agent waits for the owner's leave. If the app is open it shows that by itself; otherwise the phone gets a notification."""
     ended = time.monotonic()
     time.sleep(wait)
     if READ[0] < ended:
-        push(kind)
+        push(kind, turn=turn)
 
 
 def told(line, turn):
@@ -572,7 +572,31 @@ def cancel(turn):
         return False
 
 
-def tell(text, turn):
+ASKED = re.compile(r"\A\[Asked in the app(?:, about “([^”\n]{1,64})”)?\.[^\n]*\]\n\n")
+
+
+def asked(text, about):
+    """The owner's words as the agent hears them, after a line that says which Mac they are about. On 2026-12-24 it was asked to
+    tidy another Mac's desktop, and tidied its own."""
+    own = own_mac(int(time.time() * 1000))
+    if about in (None, own["name"]):
+        return "[Asked in the app%s. The only Mac you can see or touch is %s.]\n\n%s" % (", about “%s”" % about if about else "", own["name"], text)
+    who = next((m.get("agent") for m in macs() if m["name"] == about), None)
+    return ("[Asked in the app, about “%s”. That isn't your Mac, and you can't see or touch it. The only one you can is %s, so do nothing to that for this: no unlock, click, key, typing or restart. "
+            "If something has to be done or found out on %s, send these exact words to %s with peer_send, to pass on to %s. Then answer that you can't reach %s, and only if they went, who has them.]\n\n%s"
+            % (about, own["name"], about, own.get("agent") or "the agent on your Mac", who or "whoever looks after it", about, text))
+
+
+def about_and_words(text):
+    """Which Mac a message is about, or None, and the owner's own words. The app's builds up to 6 wrote the Mac's name into the words."""
+    head = ASKED.match(text)
+    if head:
+        return head[1], text[head.end():]
+    name = next((m["name"] for m in macs() if text.startswith("About %s: " % m["name"])), None)
+    return name, text[len("About %s: " % name):] if name else text
+
+
+def tell(text, turn, about=None):
     """Send the owner's words to the agent, once for each `turn`: a phone that lost the answer may send it again. Returns
     False for one the phone has cancelled. The daemon drops a turn when the line that started it closes, so this holds the
     line until the turn ends, whoever is still looking."""
@@ -587,7 +611,7 @@ def tell(text, turn):
                 line.__exit__()
                 return True
             line.ask("session.subscribe")
-            line.ask("turn.start", turnId=turn, channel="cli", message=text)
+            line.ask("turn.start", turnId=turn, channel="cli", message=asked(text, about))
         except (OSError, ValueError, KeyError):
             line.__exit__()
             raise
@@ -600,13 +624,13 @@ def tell(text, turn):
                 for e in line:
                     kind = str(e.get("event")).replace(".", "_") if e.get("turnId") == turn else None
                     if kind == "permission_requested":
-                        threading.Thread(target=tell_phones, args=("leave",), daemon=True).start()
+                        threading.Thread(target=tell_phones, args=("leave", turn), daemon=True).start()
                     elif kind in ENDS:
                         break
         except (OSError, ValueError):
             pass
         TALKING.discard(turn)
-        tell_phones()
+        tell_phones("answer", turn)
     threading.Thread(target=hold, daemon=True).start()
     return True
 
@@ -614,7 +638,9 @@ def tell(text, turn):
 def say(body):
     """The owner's message, or their answer to something the agent asked leave for. Returns the HTTP status and body."""
     text, turn = body.get("text"), body.get("cancel", body.get("id", uuid.uuid4().hex))
-    phone = body.get("phone")
+    phone, about = body.get("phone"), body.get("about")
+    if about is None and isinstance(text, str):
+        about, text = about_and_words(text)
     if phone is not None:
         if not isinstance(phone, str) or not PUSH.fullmatch(phone):
             return 400, {"error": "That isn't a phone's push address."}
@@ -622,15 +648,17 @@ def say(body):
         return 200, {"ok": True}
     try:
         if isinstance(body.get("ask"), str):
-            with Agent() as line:
-                line.ask("permission.resolve", requestId=body["ask"], optionId="allow-once" if body.get("allow") is True else "reject-once")
+            with Agent() as agent:
+                agent.ask("permission.resolve", requestId=body["ask"], optionId="allow-once" if body.get("allow") is True else "reject-once")
         elif not isinstance(turn, str) or not re.fullmatch(r"[0-9a-f-]{32,36}", turn):
             return 400, {"error": "The message's id must be a UUID."}
         elif "cancel" in body:
             return 200, {"sent": cancel(turn)}
         elif not isinstance(text, str) or not text.strip() or len(text) > 8000:
             return 400, {"error": "Write something first, up to 8,000 characters."}
-        elif not tell(text, turn):
+        elif about is not None and not line(about, 64):
+            return 400, {"error": "That isn't the name of a Mac."}
+        elif not tell(text, turn, about):
             return 410, {"error": "You cancelled this message."}
         return 200, {"ok": True}
     except (OSError, ValueError, KeyError):
@@ -650,7 +678,8 @@ def conversation():
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
         if kind in ("user_message", "assistant_delivery"):
-            said.append({"from": "me" if kind == "user_message" else "agent", "text": e["data"]["text"], "at": at, "id": e["turnId"]})
+            about, text = about_and_words(e["data"]["text"]) if kind == "user_message" else (None, e["data"]["text"])
+            said.append({"from": "me" if kind == "user_message" else "agent", "text": text, "at": at, "id": e["turnId"], **({"about": about} if about else {})})
             open_turn = e["turnId"]
         elif kind in ENDS:
             open_turn = None
@@ -789,7 +818,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 if self.path == "/api/talk?key":
                     return self.answer(200, {"key": b64(push_key()[1])})
-                READ[0] = time.monotonic()
+                if self.path != "/api/talk?notice":  # a notification fetching its words, not the owner reading
+                    READ[0] = time.monotonic()
                 return self.answer(200, conversation())
             except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                 return self.answer(503, {"error": "It isn't answering. It may be restarting."})

@@ -517,15 +517,15 @@ class Push(PageCase):
 
             def __iter__(self):
                 return ({"event": e, "turnId": t or self.turn} for e, t in iter(events.get, None))
-        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda kind="answer": told.put(kind)):
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda kind="answer", turn=None: told.put((kind, turn))):
             page.tell("restart it?", "a-turn")
             events.put(("permission.requested", "someone else's"))
             events.put(("text.delta", None))
             events.put(("permission.requested", None))
-            self.assertEqual(told.get(timeout=5), "leave")
+            self.assertEqual(told.get(timeout=5), ("leave", "a-turn"))
             self.assertEqual((len(page.TALKING), told.qsize()), (1, 0), "told once, while the turn waits")
             events.put(("turn.completed", None))
-            self.assertEqual(told.get(timeout=5), "answer")
+            self.assertEqual(told.get(timeout=5), ("answer", "a-turn"))
         self.assertFalse(page.TALKING)
 
     def test_a_message_starts_one_turn_across_a_restart_and_a_cancelled_one_never_does(self):
@@ -556,7 +556,7 @@ class Push(PageCase):
             both = [threading.Thread(target=lambda: answers.append(page.say({"text": "hi", "id": turn})[0])) for _ in range(2)]
             [t.start() for t in both]
             [t.join() for t in both]
-        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda: None):
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda *a: None):
             up[0] = False
             twice(a)
             self.assertEqual((answers, journal), ([503, 503], []), "neither is told it went")
@@ -571,9 +571,27 @@ class Push(PageCase):
             self.assertEqual((page.say({"text": "hi", "id": b})[0], len(journal)), (410, 1), "late, and refused")
         page.TALKING.clear()
 
+    def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
+        self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
+        for about, says, never in ((None, "The only Mac you can see or touch is Mac mini.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),
+                                   ("Ada's [old] iMac", "do nothing to that for this", "The only Mac you"), ("One nobody knows", "to whoever looks after it", "The only Mac you")):
+            heard = page.asked("tidy it up\n\n[please]", about)
+            self.assertIn(says, heard)
+            self.assertNotIn(never, heard.split("]\n\n")[0])
+            self.assertEqual(page.about_and_words(heard), (about, "tidy it up\n\n[please]"), "the app gets back only the owner's words")
+        self.assertIn("send these exact words to Copilot with peer_send, to pass on to Ada's agent", page.asked("tidy it up", "Ada's [old] iMac"))
+        self.assertEqual(page.about_and_words("About Mac mini: tidy it up"), ("Mac mini", "tidy it up"), "the app's first builds wrote it so")
+        self.assertEqual(page.about_and_words("About lunch: soup"), (None, "About lunch: soup"))
+        told = []
+        with patch.object(page, "tell", lambda *a: told.append(a[::2]) or True):
+            for more in ({"text": "hi", "about": "Mac mini"}, {"text": "About Mac mini: hi"}, {"text": "hi"}):
+                self.assertEqual(page.say(dict(more, id="a" * 32))[0], 200)
+            self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "about": "two\nlines"})[0], 400)
+        self.assertEqual(told, [("hi", "Mac mini"), ("hi", "Mac mini"), ("hi", None)])
+
     def test_an_open_app_is_not_told_what_it_already_read(self):
         told = []
-        with patch.object(page, "push", lambda kind: told.append(kind)):
+        with patch.object(page, "push", lambda kind, turn: told.append(kind)):
             with patch.object(page.time, "sleep", lambda s: page.READ.__setitem__(0, time.monotonic() + 1)):
                 page.tell_phones()
             self.assertEqual(told, [])
