@@ -6,6 +6,9 @@ import SwiftUI
 struct TalkView: View {
     @State private var talk: Talk
     @State private var answering = false
+    /// What you answered while this was open, each after the message it came under. The record doesn't keep the questions.
+    @State private var answers: [Answer] = []
+    private struct Answer { var ask: Talk.Ask, allow: Bool, after: Talk.Said? }
     @Environment(Alerts.self) private var alerts
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
@@ -30,22 +33,15 @@ struct TalkView: View {
                 } else if talk.said.isEmpty, talk.outgoing == nil, talk.read {
                     note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
                 }
+                answered(after: nil)
                 ForEach(rows, id: \.offset) { row in
                     if let day = row.day { note(day) }
                     message(row.said, continued: row.continued)
+                    answered(after: row.said)
                 }
                 if let sent = talk.outgoing { outgoing(sent) }
-                ForEach(talk.asks) { ask in
-                    OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: talk.said.last?.from == .agent) {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text(ask.text.contains("?") ? ask.text : ask.text + "?")
-                            HStack(spacing: 10) {
-                                OuroButton("Allow once") { answer(ask, allow: true) }
-                                OuroButton("Don’t", variant: .outline) { answer(ask, allow: false) }
-                            }
-                            .disabled(answering)
-                        }
-                    }
+                ForEach(talk.asks.filter { ask in !answers.contains { $0.ask.id == ask.id } }) { ask in
+                    question(ask, after: talk.said.last, open: true)
                 }
                 if talk.working, talk.asks.isEmpty {
                     // About ten seconds, most times, so it moves.
@@ -98,7 +94,12 @@ struct TalkView: View {
 
     private func answer(_ ask: Talk.Ask, allow: Bool) {
         answering = true
-        Task { await talk.answer(ask, allow: allow); answering = false }
+        let last = talk.said.last
+        Task {
+            await talk.answer(ask, allow: allow)
+            if talk.trouble == nil { answers.append(Answer(ask: ask, allow: allow, after: last)) }
+            answering = false
+        }
     }
 
     /// Why a new message can't go yet.
@@ -120,7 +121,29 @@ struct TalkView: View {
         return talk.said.enumerated().map { i, said in
             defer { last = said.date ?? last }
             let day = said.date.flatMap { date in last.map { date.timeIntervalSince($0) > 3600 } ?? true ? date.short : nil }
-            return Row(offset: i, said: said, day: day, continued: day == nil && i > 0 && talk.said[i - 1].from == said.from)
+            return Row(offset: i, said: said, day: day, continued: day == nil && i > 0 && talk.said[i - 1].from == said.from && !answers.contains { $0.after == talk.said[i - 1] })
+        }
+    }
+
+    private func question(_ ask: Talk.Ask, after: Talk.Said?, open: Bool) -> some View {
+        OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: after?.from == .agent) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(ask.text.contains("?") ? ask.text : ask.text + "?")
+                if open {
+                    HStack(spacing: 10) {
+                        OuroButton("Allow once") { answer(ask, allow: true) }
+                        OuroButton("Don’t", variant: .outline) { answer(ask, allow: false) }
+                    }
+                    .disabled(answering)
+                }
+            }
+        }
+    }
+
+    private func answered(after said: Talk.Said?) -> some View {
+        ForEach(answers.filter { $0.after == said }, id: \.ask.id) { answer in
+            question(answer.ask, after: answer.after, open: false)
+            OuroMessage(role: .user) { Text(answer.allow ? "Allow once" : "Don’t") }
         }
     }
 
