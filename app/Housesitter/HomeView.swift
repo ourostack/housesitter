@@ -348,7 +348,7 @@ private struct Arrival: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Casing(paint: Paint(scheme), lit: !fleet.tailscaleOff) { Room(name: "", lit: !fleet.tailscaleOff).aspectRatio(16 / 9, contentMode: .fit) }.ouroAnimation(.slow, value: fleet.tailscaleOff).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(fleet.tailscaleOff ? "Tailscale is off on this phone." : long ? "No Mac has answered yet." : "Looking for your Macs…").font(.headline).foregroundStyle(Paint(scheme).ink)
+                        Text(what).font(.headline).foregroundStyle(Paint(scheme).ink)
                         Text(more).foregroundStyle(Paint(scheme).soft)
                     }
                     if fleet.tailscaleOff { OuroButton("Open Tailscale", fullWidth: true, action: tailscale) }
@@ -363,6 +363,12 @@ private struct Arrival: View {
             try? await Task.sleep(for: .seconds(15))
             long = !Task.isCancelled
         }
+    }
+
+    private var what: String {
+        if fleet.tailscaleOff { return "Tailscale is off on this phone." }
+        guard long else { return "Looking for your Macs…" }
+        return fleet.unnamed ? "Can’t tell where to look yet." : "No Mac has answered yet."
     }
 
     private var more: String {
