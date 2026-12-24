@@ -70,6 +70,7 @@ import XCTest
         XCTAssertGreaterThan(screen.frame.width, app.frame.width * 0.8, "the picture has the width")
         XCTAssertTrue(pad.frame.insetBy(dx: -1, dy: -1).contains(screen.frame), "and is the pad")
         XCTAssertGreaterThan(app.buttons["Zoom"].firstMatch.frame.minY, screen.frame.maxY, "the keys are clear of it")
+        XCTAssertEqual(app.buttons["Return"].firstMatch.frame.minY, app.buttons["Keyboard"].firstMatch.frame.minY, accuracy: 1, "in one row, so the picture has the height")
         app.buttons["Keyboard"].firstMatch.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         let tip = app.buttons["Continue"].firstMatch // iOS shows how to swipe-type, once, over the keyboard
