@@ -169,6 +169,13 @@ page.CSP = page.CSP.replace("connect-src 'self'", "connect-src 'self' %s ws%s" %
 heard = page.kvm_macs
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
 
+def logged(self, path, *rest, real=page.Handler.relay):
+    print(time.strftime("%H:%M:%S"), "OPEN ", self.path, file=sys.stderr, flush=True)
+    real(self, path, *rest)
+    print(time.strftime("%H:%M:%S"), "CLOSE", self.path, file=sys.stderr, flush=True)
+
+
+page.Handler.relay = logged
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)
 server.serve_forever()
