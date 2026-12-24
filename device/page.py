@@ -14,8 +14,6 @@ What it knows: this KVM's own Mac, from the sitter's status.json, and the Macs t
 check-in`, every minute), one record for each tailnet device, kept in macs.json. A KVM never asks another device for
 anything: each Mac also says which KVMs it sees on the tailnet and what their pages say, kept in kvms.json."""
 import base64
-import datetime
-import functools
 import getpass
 import glob
 import http.server
@@ -38,7 +36,6 @@ FILES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "page")
 PORT = 8787
 HTTPS_PORT = 8443
 QUIET_MS = 5 * 60000  # the sitter and the Macs both report every minute
-CHECK_IN_GAP_MS = 150000
 GONE_MS = 30 * 86400000  # a Mac that is never seen again leaves the page
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json"}
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'%s; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -65,7 +62,7 @@ WORDS = {
 }
 
 NO_KVM = "Housesitter can't see its screen right now."
-FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "plug", "since")  # what one KVM's page passes on about its Mac
+FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "since")  # what one KVM's page passes on about its Mac
 
 
 def load(name, default):
@@ -97,13 +94,9 @@ def own_mac(now):
         word, tone, note = "No news", "bad", "Housesitter is there, but it has stopped looking at this Mac."
     elif setup:
         word, tone, note = "Being set up", "good", None
-    obs, plug = s.get("obs") or {}, {}
-    if type(obs.get("plug_on")) is bool and word != "No news":  # `mac`: true once the Mac was seen drawing its power through this very plug
-        mac = (cfg.get("power") or {}).get("mac")
-        plug["plug"] = {"on": obs["plug_on"], "mac": bool(mac) and load("state.json", {}).get("plug_feeds") == mac or None}
-    return {**plug, "name": (setup or {}).get("mac") or about.get("name") or cfg.get("name", "Mac"),
+    return {"name": (setup or {}).get("mac") or about.get("name") or cfg.get("name", "Mac"),
             "kind": about.get("kind"), "agent": about.get("agent"), "word": word, "tone": tone, "note": note, "at": at,
-            "watts": obs.get("watts"), "since": None if setup or tone == "good" else at if word == "No news" else s.get("since"), "action": None if word == "No news" else action(s)}
+            "watts": (s.get("obs") or {}).get("watts"), "since": None if setup or tone == "good" else at if word == "No news" else s.get("since"), "action": None if word == "No news" else action(s)}
 
 
 def sentences(problems):
@@ -133,19 +126,10 @@ def kvm_macs(now):
     out = []
     for kvm, k in load("kvms.json", {}).items():
         m = k["mac"]
-        if m:
-            read, listed = k["read"], k.get("listed")
-            if now - read <= QUIET_MS:
-                row = dict(m, page="https://%s:%d/" % (kvm, HTTPS_PORT))
-            else:
-                m.pop("plug", None)
-                checked = type(listed) is int and 0 <= now - listed <= QUIET_MS
-                row = dict(m, word="No news", tone="bad", note=NO_KVM if checked else "Nothing has said how it is for a while.", since=None, watts=None,
-                           silent={"kvm": kvm, "since": read, "checked_in": None} if k.get("silent") is True else None)
-            # A failed check still feeds hear()'s silence timer. It mustn't restore the KVM's controls.
-            if type(read) is int and type(listed) is int and 0 < read <= listed <= now and now - listed <= CHECK_IN_GAP_MS:
-                row["watch"] = {"target": kvm.split(".")[0], "at": listed, "answered_at": read, "app": None}
-            out.append(row)
+        if m and now - k["read"] <= QUIET_MS:
+            out.append(dict(m, page="https://%s:%d/" % (kvm, HTTPS_PORT)))
+        elif m:
+            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "Nothing has said how it is for a while.", since=None, watts=None, silent={"kvm": kvm, "since": k["read"], "checked_in": None} if k.get("silent") is True else None))
         elif k["online"]:
             out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This one is new here. Ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
     return out
@@ -177,10 +161,6 @@ def line(v, most):
     return isinstance(v, str) and 0 < len(v) <= most and v.isprintable()
 
 
-def plug_said(p):
-    return p is None or isinstance(p, dict) and set(p) == {"on", "mac"} and all(v in (True, False, None) and type(v) in (bool, type(None)) for v in p.values())
-
-
 def not_json(word):
     raise ValueError(word)  # NaN and Infinity: Python reads them, but the phone's JSON.parse stops at them
 
@@ -202,12 +182,12 @@ def hear(kvms, here, now):
         if not tailnet or not isinstance(kvm, str) or not re.fullmatch(r"[a-z0-9-]+\." + re.escape(tailnet), kvm) or kvm == here:
             continue
         m, it = k.get("mac"), known.setdefault(kvm, {"read": 0, "mac": None, "listed": now})
-        if now - it["listed"] > CHECK_IN_GAP_MS and it.get("silent") is not True:  # nobody looked for a while, as when a laptop sleeps: that is no KVM's silence
+        if now - it["listed"] > 150000 and it.get("silent") is not True:  # nobody looked for a while, as when a laptop sleeps: that is no KVM's silence
             it["silent"] = now
         it.update(listed=now, online=k.get("online") is True)
         if isinstance(m, dict) and line(m.get("name"), 64) and m.get("kind") in (None, "personal", "work") and m.get("tone") in ("good", "warn", "bad") and line(m.get("word"), 64) \
-                and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and number(m.get("watts")) and plug_said(m.get("plug")) and number(m.get("since")) and type(m.get("at")) is int:
-            it.update(read=now, mac={f: m.get(f) for f in FACTS if f in m or f != "plug"}, silent=None)
+                and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and number(m.get("watts")) and number(m.get("since")) and type(m.get("at")) is int:
+            it.update(read=now, mac={f: m.get(f) for f in FACTS}, silent=None)
         elif it["mac"]:
             it["silent"] = it.get("silent") or now
             if it["silent"] is not True and now - it["silent"] > QUIET_MS:
@@ -373,56 +353,6 @@ def work(now=None):
             "past": [{"at": d["at"], "text": DEEDS[d["kind"]][2 if d["ok"] is False else 1], "why": d["why"], "by": d["by"], "ok": d["ok"] is not False} for d in reversed(deeds[-50:])]}
 
 
-def yaml_text(v):
-    """One value of a card's front matter as text: plain, quoted, or folded over indented lines."""
-    v = " ".join(re.sub(r"^\s*[>|][-+]?(?=\n)", "", v).split())
-    if len(v) > 1 and v[0] == v[-1] == "'":
-        return v[1:-1].replace("''", "'")
-    if len(v) > 1 and v[0] == v[-1] == '"':
-        return re.sub(r"\\(?:U(.{8})|u(.{4})|x(.{2})|(.))", lambda m: chr(int(m[1] or m[2] or m[3], 16)) if not m[4] else {"n": " ", "t": " "}.get(m[4], m[4]), v[1:-1])
-    return v
-
-
-@functools.lru_cache(maxsize=512)
-def card(path, _changed):
-    """One of the agent's own task cards, or None for a file that isn't one: what it is, why (the paragraph that opens it, after the step table Desk puts first),
-    what it said last that it needs, how it stands, when it began, last changed and was finished. Read again only once the file changes."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            _, head, body = f.read(65536).split("---\n", 2)
-        said = {k: yaml_text(v) for k, v in re.findall(r"^(title|status|created|updated|  delivered_at):(.*(?:\n[ ]+(?!\w+:)\S.*)*)", head, re.M)}
-        needs = re.findall(r"^(?:- (?:\d{4}-\d\d-\d\d: )?)?Blocker: *(.+)$", body, re.M)
-        when = {k: int(datetime.datetime.fromisoformat(said[k].replace("Z", "+00:00")).timestamp() * 1000) for k in ("created", "updated", "  delivered_at") if said.get(k) not in (None, "null")}
-        out = {"text": said["title"], "why": " ".join(re.sub(r"\A## Steps\s+(\|.*\n)+\s*", "", body.strip()).split("\n\n")[0].split()), "needs": needs[-1].strip() if needs else "", "status": said["status"], "began": when["created"], "changed": when["updated"], "done": when.get("  delivered_at", when["updated"])}
-    except (OSError, ValueError, KeyError, OverflowError):
-        return None
-    if not line(out["why"].replace("\u200d", ""), 300) or out["why"][0] in "#|<-*`":
-        out["why"] = None
-    if not line(out["needs"].replace("\u200d", ""), 300):
-        out["needs"] = None
-    return out if line(out["text"].replace("\u200d", ""), 200) else None  # U+200D holds an emoji together
-
-
-def own_work(now):
-    """What the agent on this KVM is working on itself, what waits for someone and what it finished last, newest first, from the cards it keeps for
-    its owner in its desk's `house` track. None when it has written nothing down. What it does to the Mac is work()'s."""
-    house = os.path.join(AGENTS, "%s.ouro" % housesitter(), "desk", "house")
-    cards = []
-    for path in glob.glob(os.path.join(house, "*", "task.md")) + glob.glob(os.path.join(house, "_archive", "*", "task.md")):
-        try:
-            cards.append(card(path, os.stat(path).st_mtime_ns))
-        except OSError:
-            pass  # moved while we looked
-    cards = [c for c in cards if c]
-    # It notes each time it picks a card up, so one left for hours is not what it is doing now.
-    doing = max((c for c in cards if c["status"] in ("processing", "validating") and -60000 < now - c["changed"] < 4 * 3600000), key=lambda c: c["changed"], default=None)
-    waiting = sorted((c for c in cards if c["status"] == "blocked"), key=lambda c: c["changed"], reverse=True)[:10]
-    past = sorted((c for c in cards if c["status"] == "done"), key=lambda c: c["done"], reverse=True)[:10]
-    return {"now": doing and {"text": doing["text"], "why": doing["why"], "since": doing["began"]},
-            "waiting": [{"text": c["text"], "why": c["why"], "needs": c["needs"], "since": c["changed"]} for c in waiting],
-            "past": [{"text": c["text"], "why": c["why"], "at": c["done"]} for c in past]} if doing or waiting or past else None
-
-
 def ask_sitter(cmd):
     """One command to the sitter, in a process of its own. It has no time limit here: a restart looks at the screen for two
     minutes first, and cutting it off halfway could leave the plug off."""
@@ -488,20 +418,6 @@ TELLING = threading.Lock()
 READ = [0.0]  # when the owner's app last read the conversation
 APP = "housesitter-push.mendelow-studio.workers.dev"  # the iPhone app's: push/worker.mjs
 PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com|%s)/[!-~]{1,1000}" % re.escape(APP))
-
-
-def app_registered():
-    """Only a native registration can receive a silence alert. An unreadable list is not an empty list."""
-    try:
-        with open(os.path.join(HOME, "push.json")) as f:
-            phones = json.load(f)
-    except FileNotFoundError:
-        return False  # first created when a phone registers
-    except (OSError, ValueError):
-        return None
-    if isinstance(phones, list) and all(isinstance(p, str) and PUSH.fullmatch(p) for p in phones):
-        return any(p.startswith("https://%s/" % APP) for p in phones)
-    return None
 
 
 def b64(data):
@@ -720,22 +636,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def seen(self):
         """The Macs, with this KVM's own marked, and what the owner may do there."""
         out = {"macs": macs()}
-        login = self.headers.get("Tailscale-User-Login")
-        if login and login == load("config.json", {}).get("owner"):
-            app = app_registered()
-            # Match the caller the same way as check_in(), never by a Mac's display name.
-            device = self.headers.get("X-Forwarded-For")
-            checked = load("macs.json", {}).get(device, {}).get("at") if device else None
-            for m in out["macs"]:
-                if "watch" in m:
-                    m["watch"]["app"] = app
-                    if type(checked) is int:
-                        m["watch"]["check_in_at"] = checked
         mine = next(m for m in out["macs"] if "action" in m)
         mine["here"] = True
         if self.owner():
             done = work()
-            out["own_work"] = own_work(int(time.time() * 1000))
             mine.update(JOB, housesitter=housesitter(), work={"now": done["now"], "last": next(iter(done["past"]), None)})
         else:
             del mine["action"]
@@ -746,10 +650,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         has said nothing for 20 seconds (it speaks every few). kvmd lets go of every key and button when it closes."""
         self.close_connection = True
         phone = self.connection
-        # On a slow link the picture is what this KVM still holds for the phone, so it holds little: with Linux's usual 4 MB, a
-        # 1.5 Mbit/s link was 10 seconds behind, and 1 with this. kvmd skips to a new key frame when it can't send.
-        phone.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
-        phone.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as kvm:
             kvm.settimeout(20)
             phone.settimeout(20)

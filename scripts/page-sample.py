@@ -29,12 +29,12 @@ config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args 
 now = int(time.time() * 1000)
 ago = lambda minutes: now - minutes * 60000
 for name, value in {
-    "state.json": {"plug_feeds": "studio-plug", "ledger": [
+    "state.json": {"ledger": [
         {"at": ago(3 * 1440), "kind": "type_secret", "by": "ssh:builder", "prompt": "Allow the screen recorder in Privacy & Security", "result": "typed mac and Return"},
         {"at": ago(26 * 60), "kind": "unlock", "by": "boot-watch", "result": "typed the password"},
         {"at": ago(24), "kind": "notify", "state": "hung", "result": "posted 200"},
     ]},
-    "config.json": {"name": "studio", "power": {"mac": "studio-plug"}, "about": {"name": "Studio", "kind": "personal", "agent": "Ada's agent"}, **config},
+    "config.json": {"name": "studio", "about": {"name": "Studio", "kind": "personal", "agent": "Ada's agent"}, **config},
 }.items():
     with open(os.path.join(page.HOME, name), "w") as f:
         json.dump(value, f)
@@ -52,7 +52,7 @@ def report():
     """Each says how it is every half minute, as real ones do, so they don't all go quiet a few minutes in."""
     while True:
         now = frozen["at"] = int(time.time() * 1000)
-        page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6, "plug_on": True}, "can": {"plug": True}})
+        page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6}, "can": {"plug": True}})
         page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
         page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
         page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
@@ -142,16 +142,6 @@ page.AGENTS = tempfile.mkdtemp(prefix="page-agents-")
 os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro"))
 with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f:
     json.dump({"enabled": True}, f)
-stamp = lambda minutes: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ago(minutes) / 1000))
-for slug, title, status, minutes, why in (
-    ("room", "Making room for my own records", "processing", 12, "It was nearly full, and a full disk stops me from keeping records."),
-    ("cord", "Setting up the kitchen iMac", "blocked", 3 * 60, "It can't be restarted from here if it freezes.\n\nBlocker: Its power cord has to go in the smart plug."),
-    ("clock", "Found out why the clock was wrong after a restart", "done", 26 * 60, "It said 1970, and the unlock depends on the right time."),
-    ("camera", "Started looking after the garage Mac", "done", 5 * 1440, ""),
-):
-    os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug))
-    with open(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug, "task.md"), "w") as f:
-        f.write("---\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\n---\n\n%s\n" % (title, status, stamp(minutes + 30), stamp(minutes), why))
 page.HANDS[:] = [config.get("kvmd_socket") or listen("hands", Hands), "admin", "Fake-admin-pw-1"]
 
 
