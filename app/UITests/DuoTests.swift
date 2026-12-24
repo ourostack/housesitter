@@ -9,6 +9,7 @@ import XCTest
         continueAfterFailure = true
         let hinge = try OuroDuoHinge(), app = XCUIApplication()
         let file = dir + "/shots/probe.log"
+        try FileManager.default.createDirectory(atPath: dir + "/shots", withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: file, contents: nil)
         func log(_ s: String) {
             let h = FileHandle(forWritingAtPath: file)!
