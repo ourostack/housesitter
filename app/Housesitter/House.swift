@@ -104,10 +104,10 @@ extension Mac {
 extension Date {
     init(milliseconds: Double) { self.init(timeIntervalSince1970: milliseconds / 1000) }
 
-    /// A time today, else the day.
+    /// A time today or last night, else the day.
     var short: String {
         let calendar = Calendar.current
-        if calendar.isDateInToday(self) { return formatted(date: .omitted, time: .shortened) }
+        if calendar.isDateInToday(self) || timeIntervalSinceNow > -12 * 3600 { return formatted(date: .omitted, time: .shortened) }
         if calendar.isDateInYesterday(self) { return "yesterday" }
         return timeIntervalSinceNow > -6 * 86400 ? formatted(.dateTime.weekday(.wide)) : formatted(.dateTime.month(.abbreviated).day())
     }

@@ -66,25 +66,45 @@ struct Sun: Equatable {
 /// Outside: the sky as it is now, and the hills the house stands among.
 struct Outdoors: View {
     let sun: Sun
+    /// How far the phone is turned from how you hold it, from -1 to 1. What is further away goes with it more.
+    var lean = CGPoint.zero
+
+    var body: some View {
+        ZStack {
+            ForEach(Array([14.0, 9, 6, 3.5, 0].enumerated()), id: \.offset) { depth, far in
+                Distance(sun: sun, depth: depth).equatable().padding(-14).offset(x: lean.x * far, y: lean.y * far * 0.6)
+            }
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+}
+
+/// One distance of it, from the sky at 0 to the lawn at 4, drawn again only when the light changes.
+private struct Distance: View, @MainActor Equatable {
+    let sun: Sun
+    let depth: Int
 
     var body: some View {
         Canvas { c, s in
             let ground = s.height * 0.60
+            // The further away, the more of the sky is in it.
+            switch depth {
+            case 1: return hill(c, s, y: ground, [-0.150, -0.085, -0.04, -0.06, -0.115, -0.185], sun.farHill.mix(with: sun.middle, by: 0.66), trees: 0, tall: 0, seed: 5)
+            case 2:
+                hill(c, s, y: ground, [-0.045, -0.105, -0.05, -0.03, -0.118, -0.062], sun.farHill.mix(with: sun.horizon, by: 0.36), trees: 0, tall: 0, seed: 6)
+                return hill(c, s, y: ground, [0.02, -0.075, -0.02, -0.06, 0.03], sun.farHill, trees: 13, tall: 0.030, seed: 3)
+            case 3: return hill(c, s, y: ground + s.height * 0.075, [-0.045, 0.012, 0.03, 0.0, -0.05], sun.nearHill, trees: 9, tall: 0.062, seed: 8)
+            case 4: return hill(c, s, y: s.height * 0.80, [0.0, -0.012, -0.018, -0.012, 0.0], sun.lawn, trees: 0, tall: 0, seed: 1)
+            default: break
+            }
             c.fill(Path(CGRect(origin: .zero, size: s)), with: .linearGradient(
                 Gradient(stops: [.init(color: sun.zenith, location: 0), .init(color: sun.middle, location: 0.6), .init(color: sun.horizon, location: 1)]),
                 startPoint: .zero, endPoint: CGPoint(x: 0, y: ground + 30)))
             stars(c, CGSize(width: s.width, height: ground))
             if sun.altitude > -4 { disc(c, s, ground) } else { moon(c, s) }
             clouds(c, CGSize(width: s.width, height: ground))
-            // The further away, the more of the sky is in it.
-            hill(c, s, y: ground, [-0.150, -0.085, -0.04, -0.06, -0.115, -0.185], sun.farHill.mix(with: sun.middle, by: 0.66), trees: 0, tall: 0, seed: 5)
-            hill(c, s, y: ground, [-0.045, -0.105, -0.05, -0.03, -0.118, -0.062], sun.farHill.mix(with: sun.horizon, by: 0.36), trees: 0, tall: 0, seed: 6)
-            hill(c, s, y: ground, [0.02, -0.075, -0.02, -0.06, 0.03], sun.farHill, trees: 13, tall: 0.030, seed: 3)
-            hill(c, s, y: ground + s.height * 0.075, [-0.045, 0.012, 0.03, 0.0, -0.05], sun.nearHill, trees: 9, tall: 0.062, seed: 8)
-            hill(c, s, y: s.height * 0.80, [0.0, -0.012, -0.018, -0.012, 0.0], sun.lawn, trees: 0, tall: 0, seed: 1)
         }
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
     }
 
     private func stars(_ c: GraphicsContext, _ s: CGSize) {

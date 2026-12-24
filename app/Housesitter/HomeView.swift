@@ -1,3 +1,4 @@
+import CoreMotion
 import HousesitterKit
 import OuroHX
 import SwiftUI
@@ -137,7 +138,38 @@ struct Asking: Identifiable {
 
 struct Sky: ViewModifier {
     @Environment(\.sun) private var sun
-    func body(content: Content) -> some View { content.background { Outdoors(sun: sun) } }
+    func body(content: Content) -> some View { content.background { Leaning(sun: sun) } }
+}
+
+/// The view outside, which shifts a little behind the house as you turn the phone.
+private struct Leaning: View {
+    let sun: Sun
+    @State private var lean = CGPoint.zero
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        Outdoors(sun: sun, lean: lean)
+            .task(id: still || phase != .active) {
+                guard !still, phase == .active else { return withAnimation(.easeOut) { lean = .zero } }
+                let motion = CMMotionManager()
+                guard motion.isDeviceMotionAvailable else { return }
+                motion.startDeviceMotionUpdates()
+                defer { motion.stopDeviceMotionUpdates() }
+                var usual: CGPoint?
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(33))
+                    guard let g = motion.deviceMotion?.gravity else { continue }
+                    // However it is held becomes the middle again within a few seconds.
+                    var held = usual ?? CGPoint(x: g.x, y: g.y)
+                    held.x += (g.x - held.x) * 0.012; held.y += (g.y - held.y) * 0.012
+                    usual = held
+                    let to = { (v: Double) in max(-1, min(1, v * 2.4)) }
+                    let next = CGPoint(x: lean.x + (to(g.x - held.x) - lean.x) * 0.18, y: lean.y + (to(held.y - g.y) - lean.y) * 0.18)
+                    if abs(next.x - lean.x) + abs(next.y - lean.y) > 0.002 { lean = next }
+                }
+            }
+    }
 }
 
 /// A house stands on the ground, and one too tall for the screen opens at its roof.

@@ -52,7 +52,9 @@ struct MacView: View {
         }
         .onChange(of: screens[id].seen != nil && watching, initial: true) { _, there in
             // The blinds go up once there is something behind them.
-            if there { withAnimation(still ? nil : .spring(duration: 0.9, bounce: 0.12)) { raised = 1 } }
+            guard there, raised == 0 else { return }
+            if mac?.isPrivate == true { OuroHaptics.play(.turned) }
+            withAnimation(still ? nil : .spring(duration: 0.9, bounce: 0.12)) { raised = 1 }
         }
         .task(id: here) {
             guard here, let mac, mac.mayControl, let kvm = mac.address else { return }
