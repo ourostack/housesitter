@@ -240,6 +240,7 @@ import XCTest
 
         // About a Mac Housesitter can't reach, it says whether that was really passed on.
         app.navigationBars.buttons.firstMatch.tap()
+        app.swipeUp() // it is further down the house
         see("Mac mini").tap()
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
@@ -250,6 +251,7 @@ import XCTest
         picture("passed on")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
+        app.swipeDown()
         see("Studio").tap()
 
         // Opened again while the KVM is too busy to answer: the conversation is there, and it says what is wrong.
