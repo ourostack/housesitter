@@ -108,9 +108,8 @@ struct HomeView: View {
                     }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
                     // Not before the first look: one thing to read at a time.
-                    if alerts.allowed != true, !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: \.mayControl) {
-                        ViewThatFits(in: .horizontal) { HStack { offer }; VStack(alignment: .leading, spacing: 0) { offer } }
-                            .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
+                    if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: \.mayControl) {
+                        offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
@@ -128,14 +127,19 @@ struct HomeView: View {
         .ignoresSafeArea(.keyboard) // nothing is typed here
     }
 
-    /// Notifications: what they are for, and once iOS has had a no, the only place left to turn them on.
+    /// Notifications, until they are on. After a no, iOS leaves only its Settings to turn them on.
     @ViewBuilder private var offer: some View {
-        let new = alerts.allowed == nil
-        Text(new ? "Get told when a Mac needs you." : "Notifications are off.").fixedSize(horizontal: false, vertical: true)
-        Button(new ? "Notify me" : "Open Settings") {
-            if new { Task { await alerts.ask() } } else { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }
+        if let trouble = alerts.trouble { Text(trouble) } else if alerts.allowed == nil {
+            Button { Task { await alerts.ask() } } label: { Label("Get told when a Mac needs you", systemImage: "bell").multilineTextAlignment(.leading) }
+                .fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
+        } else if alerts.allowed == false {
+            ViewThatFits(in: .horizontal) { HStack { off }; VStack(alignment: .leading, spacing: 0) { off } }
         }
-        .fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
+    }
+
+    @ViewBuilder private var off: some View {
+        Text("Notifications are off.")
+        Button("Open Settings") { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
     }
 
     private var short: String? {

@@ -113,6 +113,7 @@ struct MacView: View {
 
     private func looking(_ mac: Mac) -> String? {
         guard watching else { return nil }
+        if let trouble = screens[id].live.trouble { return trouble }
         switch screens[id].live.state {
         case .waiting: return "Getting its screen…"
         case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : "Live. You’re only watching."

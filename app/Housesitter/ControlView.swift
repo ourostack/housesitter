@@ -36,7 +36,7 @@ struct ControlView: View {
                             picture(fit)
                             if !words.isEmpty || !turned {
                                 Text(words.isEmpty ? "The picture is your trackpad. Slide to move, tap to click." : words)
-                                    .font(.footnote).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.7), in: .capsule)
+                                    .font(.footnote).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.7), in: .rect(cornerRadius: 18, style: .continuous)).padding(.horizontal, 12)
                                     .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 14)
                             }
                             touches()
@@ -174,6 +174,7 @@ struct ControlView: View {
 
     private var words: String {
         if let missing { return "It can’t type \(missing)" }
+        if let trouble = hands?.trouble ?? screen.trouble { return trouble }
         switch screen.state {
         case .waiting: return "Getting its screen…"
         case .dark: return "No picture. The Mac may be off, or its display asleep. Return wakes it."

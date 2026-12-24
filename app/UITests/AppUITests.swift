@@ -114,7 +114,7 @@ import XCTest
 
     func testOffersToTellYouWhenAMacNeedsYou() {
         launch()
-        let offer = app.buttons["Notify me"].firstMatch
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
         see("Studio").tap()
         XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
         app.navigationBars.buttons.firstMatch.tap()

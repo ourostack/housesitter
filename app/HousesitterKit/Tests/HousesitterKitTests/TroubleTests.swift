@@ -1,0 +1,54 @@
+import Foundation
+import Testing
+@testable import HousesitterKit
+
+/// What goes wrong between a phone and a Mac's screen or hands is said, never left as a black picture or a dead pad.
+@MainActor @Suite struct TroubleTests {
+    private let key = Data([1, 1]) + (try! Data(contentsOf: URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/screen.h264")))
+    private let next = Data([1, 0, 0, 0, 0, 1, 0x41, 9, 9, 9])
+
+    private func until(_ done: @MainActor () -> Bool) async { for _ in 0..<100 where !done() { try? await Task.sleep(for: .milliseconds(50)) } }
+
+    @Test func refusedHandsAndScreenSaySo() async throws {
+        let kvm = try #require(KVM(await OneAnswer("403 Forbidden", #"{"error":"no"}"#).start().absoluteString)), hands = Hands(kvm), screen = LiveScreen()
+        screen.open(kvm)
+        await until { hands.trouble != nil && screen.trouble != nil }
+        #expect(hands.trouble?.contains("only from its owner’s phone") == true)
+        #expect(screen.trouble?.contains("only to its owner’s phone") == true && screen.state == .lost)
+        hands.close()
+        screen.close()
+    }
+
+    @Test func handsThatLoseTheirLineSaySoUntilItIsBack() async throws {
+        let hands = Hands(try #require(KVM(await OneAnswer("503 Unavailable", "{}").start().absoluteString)))
+        await until { hands.trouble != nil }
+        #expect(hands.trouble?.contains("aren’t reaching it") == true)
+        hands.close()
+        hands.hear(.opened)
+        #expect(hands.trouble == nil)
+    }
+
+    /// The decoder takes each key frame and gives up a frame or two later, for ever.
+    @Test(arguments: [1, 2, 5]) func aPictureThePhoneCannotDecodeIsNotCalledLive(after good: Int) {
+        let screen = LiveScreen()
+        var taken = 0
+        screen.show = { _ in taken += 1; return taken % (good + 1) != 0 }
+        for _ in 0..<5 { screen.hear(.bytes(key)); for _ in 0..<good { screen.hear(.bytes(next)) } }
+        #expect(screen.state == .dark && screen.trouble?.contains("this phone can’t show it") == true)
+        screen.show = { _ in true }
+        screen.hear(.bytes(key))
+        for _ in 0..<30 { screen.hear(.bytes(next)) }
+        #expect(screen.state == .live && screen.trouble == nil)
+    }
+
+    @Test func oneFrameMissedIsStillLive() {
+        let screen = LiveScreen()
+        screen.show = { _ in true }
+        screen.hear(.bytes(key))
+        screen.show = { _ in false }
+        screen.hear(.bytes(next))
+        screen.show = { _ in true }
+        screen.hear(.bytes(key))
+        #expect(screen.state == .live && screen.trouble == nil)
+    }
+}
