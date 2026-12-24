@@ -86,33 +86,30 @@ import XCTest
         XCTAssertTrue(control.waitForExistence(timeout: 10))
     }
 
-    /// The space kept for the keyboard goes with it, whichever way the phone was held when it closed.
+    /// iOS 26 brings a closed keyboard's space back with the app, if you had turned the phone while it was up.
     func testNothingStaysRaisedAfterTyping() {
         launch()
-        let ask = see("Ask Housesitter")
-        XCTAssertTrue(ask.waitForExistence(timeout: 20))
-        sleep(2)
-        let before = ask.frame.maxY
         see("Studio").tap()
-        app.buttons["Control Studio"].firstMatch.tap()
+        let control = app.buttons["Control Studio"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        sleep(2)
+        let before = control.frame.maxY
+        control.tap()
         _ = see("The screen of Studio")
         app.buttons["Keyboard"].firstMatch.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(3)
-        picture("typing, sideways")
         XCUIDevice.shared.orientation = .portrait
         sleep(3)
         app.buttons["Stop controlling"].firstMatch.tap()
-        sleep(1)
-        picture("let go")
+        sleep(2)
         XCUIDevice.shared.press(.home)
-        sleep(2)
+        sleep(3)
         app.activate()
-        app.navigationBars.buttons.firstMatch.tap()
         sleep(2)
-        picture("home after typing")
-        XCTAssertEqual(ask.frame.maxY, before, accuracy: 2, "the bar is back at the bottom")
+        picture("back after typing")
+        XCTAssertEqual(control.frame.maxY, before, accuracy: 2, "the bar is still at the bottom")
     }
 
     func testHousesitterAnswers() {
