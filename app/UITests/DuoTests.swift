@@ -41,7 +41,6 @@ import XCTest
         for _ in 1...3 { try hinge.rotateRight() }
         leave()
         XCTAssertTrue(whole.waitForExistence(timeout: 10))
-        app.navigationBars.buttons.firstMatch.tap()
 
         // Open like a book: the house on one page and a Mac on the other.
         try hinge.set(.open)
