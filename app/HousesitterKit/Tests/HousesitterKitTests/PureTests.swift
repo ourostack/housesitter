@@ -4,7 +4,7 @@ import Testing
 @testable import HousesitterKit
 
 @Suite struct AddressTests {
-    @Test func takesWhatAPersonPastes() {
+    @Test func readsAnAddress() {
         #expect(KVM("kvm-studio.example.ts.net")?.url.absoluteString == "https://kvm-studio.example.ts.net:8443")
         #expect(KVM(" https://KVM-Studio.example.ts.net:8443/ \n") == KVM("kvm-studio.example.ts.net"))
         #expect(KVM(link: URL(string: "housesitter://add?kvm=https%3A%2F%2Fkvm-studio.example.ts.net%3A8443")!) == KVM("kvm-studio.example.ts.net"))
@@ -20,6 +20,14 @@ import Testing
         let request = KVM("kvm.example.ts.net")!.request("/api/hands", socket: true)
         #expect(request.url?.absoluteString == "wss://kvm.example.ts.net:8443/api/hands")
         #expect(request.value(forHTTPHeaderField: "Origin") == "https://kvm.example.ts.net:8443")
+    }
+}
+
+@Suite struct TailnetTests {
+    @Test func learnsTheNetworkFromAPhonesOwnName() {
+        #expect(Tailnet.network(of: "phone.quiet-otter.ts.net") == "quiet-otter.ts.net")
+        for no in ["phone", "phone.local", "a.b.example.com", "quiet-otter.ts.net"] { #expect(Tailnet.network(of: no) == nil, "\(no)") }
+        #expect(Tailnet.isTailscale(in_addr(s_addr: inet_addr("100.127.255.254"))) && !Tailnet.isTailscale(in_addr(s_addr: inet_addr("100.128.0.1"))))
     }
 }
 
@@ -56,6 +64,9 @@ import Testing
         #expect(during[1].word == "Off", "and what is new is shown at once")
         #expect(Fleet.keep(list, was, added: [garage], waiting: false).map(\.name) == ["Studio", "Garage"], "one no KVM lists any more goes")
         #expect(Fleet.keep(list, was, added: [studio], waiting: false).map(\.id).contains(studio.url.absoluteString), "one you added stays")
+        var renamed = was[0]
+        renamed.kvm = garage.url
+        #expect(Fleet.keep([renamed], [was[0]], added: [studio], waiting: false).map(\.id) == [garage.url.absoluteString], "a KVM with a new name is one Mac, not two")
     }
 
     @Test func aKVMYouAddedIsShownThoughTheFirstHasNotHeardOfIt() throws {

@@ -34,7 +34,35 @@ private final class SlowKVM: @unchecked Sendable {
     }
 }
 
+private final class Switch: @unchecked Sendable { var value = false }
+
 @MainActor @Suite struct StartTests {
+    /// A new phone: Tailscale is off, then on. Of the names a KVM may have, some are nobody's.
+    @Test func findsYourMacsWithNothingTyped() async throws {
+        let kvm = try #require(KVM(await SlowKVM().start())), nobody = try #require(KVM("http://127.0.0.1:9"))
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString)), on = Switch()
+        let fleet = Fleet(store: store) { on.value ? [nobody, kvm] : nil }
+        await fleet.refresh()
+        #expect(fleet.tailscaleOff && fleet.macs.isEmpty)
+        on.value = true
+        await fleet.refresh()
+        #expect(!fleet.tailscaleOff && fleet.macs.map(\.name) == ["Studio"])
+        // From then on it knows the way, whatever the shared names do.
+        let later = Fleet(store: store) { Issue.record("it looked again"); return [] }
+        await later.refresh()
+        #expect(later.macs.map(\.reached) == [true])
+    }
+
+    /// A phone from before the KVMs had one name: the address it kept is nobody's now.
+    @Test func anOldAddressLeavesNoDeadRow() async throws {
+        let kvm = try #require(KVM(await SlowKVM().start())), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        store.set(["http://127.0.0.1:9"], forKey: "kvms")
+        store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9","page":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
+        let fleet = Fleet(store: store) { [kvm] }
+        await fleet.refresh()
+        #expect(fleet.macs.map(\.kvm) == [kvm.url] && fleet.macs.map(\.reached) == [true])
+    }
+
     /// The list was already being asked for when Restart was pressed, so what comes back is from before it.
     @Test func whatYouStartedShowsAtOnceAndStays() async throws {
         let kvm = SlowKVM(), store = try #require(UserDefaults(suiteName: UUID().uuidString))

@@ -12,7 +12,7 @@ public struct KVMError: Error, Equatable {
 public struct KVM: Sendable, Hashable {
     public let url: URL
 
-    /// The KVM at an address someone pasted or a link carried, such as `https://kvm.example.ts.net:8443/`.
+    /// The KVM at an address a link carried or another KVM gave, such as `https://kvm.example.ts.net:8443/`.
     public init?(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let parts = URLComponents(string: text.contains("://") ? text : "https://\(text)"), let host = parts.host, !host.isEmpty,
