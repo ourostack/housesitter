@@ -109,6 +109,9 @@ import Testing
     @Test func aPlugCountsOnlyWhenTheMacIsOnIt() {
         let plugs = Self.macs(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}},{"name":"B","word":"Up","tone":"good","plug":{"on":false,"mac":null}},{"name":"C","word":"Up","tone":"good"}]"#).map(\.plug?.on)
         #expect(plugs == [false, nil, nil])
+        // Off is news, but not while Housesitter has it off for a restart.
+        let off = Self.macs(#"[{"name":"A","word":"Off","tone":"bad","plug":{"on":false,"mac":true}},{"name":"A","word":"Off","tone":"bad","plug":{"on":false,"mac":true},"doing":"power_cycle"}]"#).map(\.plugOff)
+        #expect(off == [true, false])
     }
 
     @Test func readsWhatWasDoneAndByWhom() throws {

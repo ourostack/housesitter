@@ -56,6 +56,8 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     public var id: String { kvm?.absoluteString ?? name }
 
     public var needsYou: Bool { tone == .bad || tone == .warn }
+    /// Its plug is off, and not because it is being restarted or turned on right now.
+    public var plugOff: Bool { plug?.on == false && doing == nil && !lost }
     public var address: KVM? { kvm.flatMap { KVM($0.absoluteString) } }
 
     enum CodingKeys: String, CodingKey { case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, work, plug, kvm }

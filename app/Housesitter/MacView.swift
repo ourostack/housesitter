@@ -96,18 +96,18 @@ struct MacView: View {
             .font(.subheadline)
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
-                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
-                if mac.plug?.on == false, !mac.lost { Entry(text: "Its smart plug is off", alarm: true) }
+                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if mac.plugOff, !mac.needsYou { Entry(text: "Its smart plug is off", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
-                if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true, goesOn: mac.mayControl && now.by != .you) }
+                if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
                 if work?.now == nil, let looked = work?.lookedAt {
                     TimelineView(.periodic(from: .now, by: 10)) { _ in
-                        Text("Housesitter last looked \(looked.formatted(.relative(presentation: .named))).").font(.subheadline).foregroundStyle(house.soft)
+                        Text("Housesitter last looked \(looked.ago).").font(.subheadline).foregroundStyle(house.soft)
                     }
                 }
                 if mac.kvm == nil {
-                    if !mac.needsYou, !mac.lost, fleet.reachedAny != false { Entry(text: mac.word, why: mac.at.map { "Last heard from \(Date(milliseconds: $0).ago)." }) }
+                    if !mac.needsYou, !mac.lost, fleet.reachedAny != false { Entry(text: mac.word, why: mac.at.map { "Last heard from it \(Date(milliseconds: $0).ago)." }) }
                     Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft)
                 } else if !mac.mayControl, !mac.lost, fleet.reachedAny != false {
                     Text("Only the person who owns this Mac can see its screen, from their phone.").font(.subheadline).foregroundStyle(house.soft)
@@ -181,8 +181,6 @@ struct Entry: View {
     var by: Work.By?
     var current = false
     var alarm = false
-    /// Taking control doesn't stop it, which is worth knowing before you do.
-    var goesOn = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var type
 
@@ -197,7 +195,6 @@ struct Entry: View {
             }
             if let why { Text(why) }
             if let asker, asker != why { Text(asker) }
-            if goesOn { Text("It carries on even while you control the Mac.") }
         }
         .font(.subheadline).foregroundStyle(house.soft)
         .fixedSize(horizontal: false, vertical: true)
