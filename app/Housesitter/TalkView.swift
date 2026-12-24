@@ -147,8 +147,13 @@ struct TalkView: View {
     }
 
     /// Which Mac a message was about, under it and apart from its words.
-    @ViewBuilder private func about(_ mac: String?) -> some View {
-        if let mac { OuroBadge(mac, systemImage: "desktopcomputer").accessibilityLabel("About \(mac)") }
+    @ViewBuilder private func about(_ mac: String?, _ passed: String? = nil) -> some View {
+        if let mac {
+            VStack(alignment: .trailing, spacing: 6) {
+                OuroBadge(mac, systemImage: "desktopcomputer").accessibilityLabel("About \(mac)")
+                if let passed { Text(passed).font(.footnote).foregroundStyle(Paint(scheme).soft) }
+            }
+        }
     }
 
     /// Shows the answer a tapped notification was about from its first line, once it is here.
@@ -162,7 +167,7 @@ struct TalkView: View {
 
     @ViewBuilder private func message(_ said: Talk.Said, continued: Bool) -> some View {
         switch said.from {
-        case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) } footer: { about(said.about) }
+        case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) } footer: { about(said.about, said.passed) }
         case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { Text(said.text) }
         case .app: note(said.text)
         }

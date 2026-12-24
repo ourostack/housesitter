@@ -589,6 +589,21 @@ class Push(PageCase):
             self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "about": "two\nlines"})[0], 400)
         self.assertEqual(told, [("hi", "Mac mini"), ("hi", "Mac mini"), ("hi", None)])
 
+    def test_it_says_passed_on_only_from_the_record_of_what_was_sent(self):
+        self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Studio", "kind": "personal", "agent": "Ada's agent", "problems": []}})
+        event = lambda kind, turn, at, **data: {"type": kind, "turnId": turn, "occurredAt": "2026-12-24T10:%s.500Z" % at, "data": data}
+        got = {"events": [event("user_message", "a", "00:00", text=page.asked("tidy  it\nup", "Studio")), event("assistant_delivery", "a", "01:00", text="I've passed it on."), event("turn_completed", "a", "01:01"),
+                          event("user_message", "b", "02:00", text=page.asked("and yours", "Mac mini")), event("turn_completed", "b", "02:30"),
+                          event("user_message", "c", "03:00", text=page.asked("still there?", "Studio"))]}
+        log = os.path.join(page.HOME, "peer-log.jsonl")
+        passed = lambda: [row.get("passed") for row in page.conversation()["said"] if row["from"] == "me"]
+        with patch.object(page, "Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), patch.object(page, "recent", lambda line: got), patch.object(page, "PEER_LOG", log):
+            self.assertEqual(passed(), ["Wasn't passed on", None, None], "whatever Housesitter said, nothing was sent; the last is still being worked on")
+            for at, text, says in (("09:59:59", "tidy it up", "Wasn't passed on"), ("10:00:30", "something else", "Wasn't passed on"), ("10:00:40", "For Ada's agent: tidy it up", "Sent to Copilot to pass to Ada's agent")):
+                with open(log, "a") as f:
+                    f.write('cut off "sent"\n' + json.dumps({"dir": "sent", "msg": {"at": "2026-12-24T%sZ" % at, "text": text}}) + "\n")
+                self.assertEqual(passed(), [says, None, None])
+
     def test_an_open_app_is_not_told_what_it_already_read(self):
         told = []
         with patch.object(page, "push", lambda kind, turn: told.append(kind)):

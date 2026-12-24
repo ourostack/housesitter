@@ -13,6 +13,8 @@ import Observation
         public var id: String?
         /// The Mac you asked about.
         public var about: String?
+        /// Whether it was passed on, for a Mac Housesitter can't reach. The KVM reads it from what was really sent.
+        public var passed: String?
         public var date: Date? { at.flatMap { try? Date($0, strategy: .iso8601) } }
     }
 

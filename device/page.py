@@ -672,23 +672,55 @@ def recent(line, most=400):
     return line.ask("session.load", afterSequence=max(0, last - most), limit=most)
 
 
+PEER_LOG = "/userdata/ouro/housesitter/peer-log.jsonl"  # what the agents beside the Macs have sent each other
+
+
+def passed_on(asked):
+    """For each message about a Mac that isn't this one, whether its words really went to the agent here: from the record of
+    what was sent, never from what Housesitter says. Whether they got any further can't be seen from here."""
+    sent = []
+    try:
+        with open(PEER_LOG, "rb") as f:
+            f.seek(max(0, os.path.getsize(PEER_LOG) - (1 << 18)))
+            for line in f:
+                if b'"sent"' in line:
+                    try:
+                        msg = json.loads(line)["msg"]
+                        sent.append((msg["at"][:19], " ".join(msg["text"].split())))
+                    except (ValueError, KeyError, TypeError):
+                        pass  # the first line is cut off
+    except OSError:
+        pass
+    owners, to = {m["name"]: m.get("agent") for m in macs()}, own_mac(int(time.time() * 1000)).get("agent") or "the agent on this Mac"
+    for row, done in asked:
+        words = " ".join(row["text"].split())
+        if any(at >= row["at"][:19] and words in text for at, text in sent):
+            row["passed"] = "Sent to %s to pass to %s" % (to, owners.get(row["about"]) or "whoever looks after it")
+        elif done:
+            row["passed"] = "Wasn't passed on"
+
+
 def conversation():
     """What the owner and the agent said, from the agent's own record, and whether it is still working on an answer."""
     with Agent() as line:
         got = recent(line)
-    said, open_turn = [], None
+    said, open_turn, others = [], None, []
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
         if kind in ("user_message", "assistant_delivery"):
             about, text = about_and_words(e["data"]["text"]) if kind == "user_message" else (None, e["data"]["text"])
             said.append({"from": "me" if kind == "user_message" else "agent", "text": text, "at": at, "id": e["turnId"], **({"about": about} if about else {})})
             open_turn = e["turnId"]
+            if about and "That isn't your Mac" in e["data"]["text"].partition("\n")[0]:
+                others.append(said[-1])
         elif kind in ENDS:
             open_turn = None
             if ENDS[kind]:
                 said.append({"from": "app", "text": ENDS[kind], "at": at})
     if open_turn and open_turn not in TALKING:
         said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None})
+    if others:
+        passed_on([(row, row["id"] != open_turn) for row in others])
     return {"said": said, "working": bool(TALKING), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
 
 

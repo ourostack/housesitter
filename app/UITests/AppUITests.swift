@@ -238,6 +238,20 @@ import XCTest
         XCTAssertFalse(off.exists, "it can be taken off")
         app.buttons["Close"].firstMatch.tap()
 
+        // About a Mac Housesitter can't reach, it says whether that was really passed on.
+        app.navigationBars.buttons.firstMatch.tap()
+        see("Mac mini").tap()
+        see("Ask about it").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        words.tap()
+        words.typeText("Tidy it up")
+        app.buttons["Send"].firstMatch.tap()
+        _ = see("Sent to Ada's agent to pass to Build agent")
+        picture("passed on")
+        app.buttons["Close"].firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        see("Studio").tap()
+
         // Opened again while the KVM is too busy to answer: the conversation is there, and it says what is wrong.
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
         see("Ask about it").tap()

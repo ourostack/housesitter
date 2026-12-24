@@ -302,6 +302,7 @@ function talk(m) {
       if (s.from !== 'app') row.append(el('span', s.from === 'me' ? 'You: ' : 'Housesitter: ', 'ouro-sr-only'));
       row.append(s.text);
       rows.push(row);
+      if (s.passed) rows.push(el('p', s.passed, 'ouro-message-note'));
     }
     if (!rows.length) rows.push(el('p', `Housesitter looks after your Macs. Ask how they are doing, or for help with one.`, 'ouro-message-note'));
     for (const a of had.asks) {
