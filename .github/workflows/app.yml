@@ -2,51 +2,18 @@ name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
   push:
-    branches: [main]
-    paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
-  pull_request:
-    paths: *paths
+    branches: [probe/fold-tap]
 permissions:
   contents: read
 concurrency:
   group: app-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  app:
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - run: swift test --package-path app/HousesitterKit
-      - name: Install XcodeGen
-        run: |
-          curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
-          bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
-      - name: Test the app
-        working-directory: app
-        run: |
-          python3 ../scripts/page-sample.py 4173 &
-          xcodegen -q
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          mkdir -p "$RUNNER_TEMP/app"
-          tests() { # <recording> [-only-testing:...]
-            xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app/$1.xcresult" "${@:2}" | grep -E "error:|Test Case.*(passed|failed)|\*\* "
-            return "${PIPESTATUS[0]}"
-          }
-          tests first && exit
-          # A busy simulator can lose a tap: it registers its touch screen twice and cancels the touch. So what failed gets one
-          # more try, here because xcodebuild's own -retry-tests-on-failure forgets it when the runner restarts after a failure.
-          failed=$(xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/app/first.xcresult" | jq -r '..|objects|select(.nodeType=="Test Case" and .result=="Failed")|"-only-testing:HousesitterUITests/"+(.nodeIdentifier|rtrimstr("()"))')
-          test -n "$failed"
-          echo "::warning::Trying again: $failed"
-          tests second $failed
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: app-tests, path: "${{ runner.temp }}/app" }
   duo:
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3] } }
     uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
     with:
-      name: Housesitter
+      name: Housesitter${{ matrix.n }}
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
       only-testing: HousesitterUITests/DuoTests

@@ -30,6 +30,9 @@ struct HomeView: View {
                 .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
         }
         .environment(\.sun, sun.dimmed(scheme == .dark))
+        .onAppear { Probe.it.start() }
+        .onChange(of: asking == nil) { Probe.log("asking nil: \($1)") }
+        .onChange(of: full) { Probe.log("full: \($1 ?? "none")") }
         // It is dark once the sun is down, and in the room you control a Mac from.
         .preferredColorScheme(controlling == nil && sun.isUp ? nil : .dark)
         .task(id: here) {
