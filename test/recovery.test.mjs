@@ -100,6 +100,15 @@ test('a config that cannot be read does not stop a job from building its door to
   assert.doesNotThrow(() => realTell({ state: dir, home: dir }));
 });
 
+test('a job whose PATH has no node still reaches the agent, whose CLI starts node by name', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tell-')), PATH = process.env.PATH;
+  t.after(() => { process.env.PATH = PATH; delete process.env.HOUSESITTER_OURO; fs.rmSync(home, { recursive: true, force: true }); });
+  process.env.HOUSESITTER_OURO = path.join(home, 'ouro');
+  fs.writeFileSync(process.env.HOUSESITTER_OURO, '#!/bin/sh\nexec node -e 0\n', { mode: 0o755 });
+  process.env.PATH = home;
+  assert.deepEqual(await realTell({ state: home, home, agent: 'ouroboros' })('one'), { ok: true, error: null });
+});
+
 test('a message to an agent on ouro-v2 is sent as a turn; a turn that cannot start is logged as not sent', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tell-')), state = path.join(home, 'state');
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

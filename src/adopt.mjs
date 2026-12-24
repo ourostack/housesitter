@@ -19,7 +19,7 @@ import { classifyScreen } from './screen.mjs';
 import { DIR, knownHostsPath, kvmHost, sshKeyPath, sshRunner } from './sitter.mjs';
 import { fakeWorld } from './fake.mjs';
 import * as O from './outbox.mjs';
-import { ownerOf, PAGE_PORT, TAG, tailnetStatus } from './check-in.mjs';
+import { ownerOf, PAGE_PORT, TAG, tailnet } from './check-in.mjs';
 import * as PS from './peer-sign.mjs';
 import os from 'node:os';
 
@@ -774,7 +774,7 @@ export function realDeps(name, { secrets, saveMac }) {
       }
       return [...new Set(out)];
     },
-    owner() { try { return ownerOf(tailnetStatus()); } catch { return null; } },
+    owner() { try { return ownerOf(tailnet().status); } catch { return null; } },
     readDevice: (f) => fs.readFileSync(path.join(DEVICE, f)),
     readDeviceB64: (f) => (fs.existsSync(path.join(DEVICE, f)) ? fs.readFileSync(path.join(DEVICE, f)).toString('base64') : null),
     hasAdminKey: () => fs.existsSync(sshKeyPath(name)),

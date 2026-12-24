@@ -1,32 +1,86 @@
 // `housesitter fleet check-in`: this Mac tells every KVM on the tailnet that it's here, so it is on the fleet page they
 // serve (device/page.py), KVM of its own or not. The KVMs are found through Tailscale, by their tag; nothing lists them.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
+import path from 'node:path';
+import { Duplex } from 'node:stream';
+import tls from 'node:tls';
 import { problems } from './fleet.mjs';
 
 export const PAGE_PORT = 8443; // HTTPS_PORT in device/page.py; the KVM's own web page keeps 443
 export const TAG = 'tag:kvm';
 const TAILSCALE = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'];
 
-export function tailnetStatus(run = spawnSync) {
-  for (const bin of TAILSCALE.filter((f) => fs.existsSync(f))) {
-    const r = run(bin, ['status', '--json'], { encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 26 });
-    if (r.status === 0) return JSON.parse(r.stdout);
+/** This Mac's Tailscale, also one that runs as the user alone, with its socket in the user's own folder. `fetchFn` reaches
+ *  the tailnet: that kind has no network interface (TUN is false), so connections there go through its own `nc`. */
+export function tailnet({ run = spawnSync, bins = TAILSCALE, home = os.homedir() } = {}) {
+  const own = path.join(home, '.local', 'state', 'tailscale', 'tailscaled.sock');
+  for (const socket of [[], ...(fs.existsSync(own) ? [[`--socket=${own}`]] : [])]) {
+    for (const bin of bins.filter((f) => fs.existsSync(f))) {
+      const r = run(bin, [...socket, 'status', '--json'], { encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 26 });
+      if (r.status !== 0) continue;
+      const status = JSON.parse(r.stdout);
+      return { status, fetchFn: status.TUN === false ? fetchThrough([bin, ...socket]) : fetch };
+    }
   }
   throw new Error('Tailscale is not answering on this Mac. Open Tailscale and sign in');
+}
+
+/** The part of `fetch` used here, over `tailscale nc`. TLS runs inside it, so the KVM's certificate is still checked. */
+export function fetchThrough([bin, ...args], tlsOptions = {}) {
+  return (url, { method, headers, body, signal } = {}) => new Promise((resolve, reject) => {
+    const { hostname, port } = new URL(url);
+    const nc = spawn(bin, [...args, 'nc', hostname, port], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const fail = (e) => { nc.kill(); reject(e); };
+    nc.on('error', fail);
+    const createConnection = () => tls.connect({ ...tlsOptions, socket: Duplex.from({ readable: nc.stdout, writable: nc.stdin }), servername: hostname });
+    https.request(url, { method, headers, signal, createConnection }, async (r) => {
+      try {
+        const text = Buffer.concat(await r.toArray()).toString('utf8');
+        nc.kill();
+        resolve({ ok: r.statusCode < 300, status: r.statusCode, json: async () => JSON.parse(text) });
+      } catch (e) { fail(e); }
+    }).on('error', fail).end(body);
+  });
 }
 
 /** The tailnet's KVMs, as this Mac sees them: { kvm: its address, online }. */
 export const kvmsOf = (status) => Object.values(status.Peer || {}).filter((p) => p.Tags?.includes(TAG)).map((p) => ({ kvm: p.DNSName.replace(/\.$/, ''), online: !!p.Online })).sort((a, b) => a.kvm.localeCompare(b.kvm));
 
 /** What each KVM's page says of its own Mac: { kvm, online, mac }, with mac null where no page answers. A KVM reaches no
- *  other device, so the Macs carry this from one to the next: that is how a KVM that joins the tailnet gets on every page. */
+ *  other device, so the Macs carry this from one to the next: that is how a KVM that joins the tailnet gets on every page.
+ *  `silent` is the rows of the KVMs it has given up on. */
 export async function heardFrom(kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.map(async (k) => {
     if (!k.online) return { ...k, mac: null };
-    try { return { ...k, mac: (await (await fetchFn(`https://${k.kvm}:${PAGE_PORT}/api/macs`, { signal: AbortSignal.timeout(20000) })).json()).own ?? null }; } catch { return { ...k, mac: null }; }
+    try {
+      const { own, macs = [] } = await (await fetchFn(`https://${k.kvm}:${PAGE_PORT}/api/macs`, { signal: AbortSignal.timeout(20000) })).json();
+      return { ...k, mac: own ?? null, silent: macs.filter((m) => m.silent) };
+    } catch { return { ...k, mac: null }; }
   }));
+}
+
+/** Tells this Mac's agent once when a KVM goes silent, by another KVM's word, and once when it answers this Mac again.
+ *  `told` is { its address: its Mac's name } as last saved; returns what to save. A message that fails is tried again. */
+export async function tellOfSilence(kvms, told, tell, now = Date.now()) {
+  const out = { ...told };
+  const answers = new Set(kvms.filter((k) => k.mac).map((k) => k.kvm));
+  const ago = (at) => `${Math.round((now - at) / 60000)} minutes ago`;
+  for (const { kvm: by, silent = [] } of kvms) {
+    for (const { name, silent: { kvm, since, checked_in: seen } } of silent) {
+      if (answers.has(kvm) || out[kvm]) continue;
+      const mac = !seen ? `${name} doesn't check in with it, so nothing here says whether the Mac is up.`
+        : now - seen <= 5 * 60000 ? `${name} itself still checks in, so only its KVM is out of reach.` : `${name} last checked in ${ago(seen)}, so both may be down.`;
+      const text = `The KVM on ${name} (${kvm}) has gone silent: it last answered ${ago(since)}, and the KVM at ${by} still answers. ${mac} Until it is back, Housesitter can't see, unlock or restart ${name}. Check the KVM's power and network. You get one more message when it answers.`;
+      if ((await tell(text)).ok) out[kvm] = name;
+    }
+  }
+  for (const [kvm, name] of Object.entries(told)) {
+    if (answers.has(kvm) && (await tell(`The KVM on ${name} (${kvm}) answers again. Nothing to do.`)).ok) delete out[kvm];
+  }
+  return out;
 }
 
 /** Whose tailnet sign-in this Mac has, or null on a tagged one: the person who may control a KVM from their phone. */
@@ -49,7 +103,7 @@ export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir)
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms }), signal: AbortSignal.timeout(20000) });
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));
