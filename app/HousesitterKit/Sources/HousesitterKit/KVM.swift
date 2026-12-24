@@ -6,6 +6,8 @@ public struct KVMError: Error, Equatable {
     public var said: String?
     /// It answered that it won't: asking again changes nothing. False when nobody knows whether it did.
     public var refused = false
+    /// It could be reached and took too long.
+    public var slow = false
 }
 
 /// One KVM on the tailnet, asked over HTTPS. Tailscale says who is asking; the app holds no password.
@@ -56,7 +58,7 @@ public struct KVM: Sendable, Hashable {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let data: Data, response: URLResponse
-        do { (data, response) = try await Self.session.data(for: request) } catch { throw KVMError() }
+        do { (data, response) = try await Self.session.data(for: request) } catch { throw KVMError(slow: (error as? URLError)?.code == .timedOut) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             throw KVMError(said: (try? JSONDecoder().decode(Refusal.self, from: data))?.error, refused: 400..<500 ~= status)

@@ -42,6 +42,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
 import * as Hold from '../src/hold.mjs';
@@ -228,7 +229,7 @@ async function holdCmd() {
 }
 
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
-async function fleetCheckIn(opt, json) {
+async function fleetCheckIn(opt, json, password = null) {
   if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
   if (opt.kind != null && !['personal', 'work'].includes(opt.kind)) throw new Refusal('input-invalid', `--kind is personal or work; got ${opt.kind}`);
   if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'fleet check-in: choose --install or --uninstall, not both.');
@@ -243,9 +244,12 @@ async function fleetCheckIn(opt, json) {
   if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
     throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
   }
+  const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
+  if (spotlight?.changed) say(opt.uninstall ? '✓ nothing adds to the folders Spotlight skips any more; those on its list stay' : "✓ Spotlight stays out of agents' folders, and is kept out");
+  if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   let kvms, net;
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall }), kvms, net);
+  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), kvms, net);
   if (fleet.tell && !opt.uninstall) {
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
@@ -258,10 +262,10 @@ async function fleetCheckIn(opt, json) {
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
     say('✓ this Mac now checks in every minute');
   }
-  if (json) emit({ told });
+  if (json) emit({ told, ...(spotlight ? { spotlight } : {}) });
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
-  return told.every((t) => t.ok) ? 0 : 1;
+  return told.every((t) => t.ok) && spotlight?.ok !== false ? 0 : 1;
 }
 
 // `build-sweep`: only disk-prune's build-output stage (src/disk-prune.mjs `buildSweep`), over the worktrees of every repository
@@ -687,7 +691,7 @@ async function main() {
     // Run on the Mac itself, adopt also puts it on the fleet page, under the name its KVM gives it.
     if (opt['this-mac'] && !fake && !x.dryRun && results.every((r) => r.ok || r.decision || r.id === 'plugin')) {
       const about = mac.about || {};
-      try { await fleetCheckIn({ install: true, quiet: true, as: about.name || name, kind: about.kind, agent: about.agent }, false); } catch (e) { say(`○ not on the fleet page yet: ${e.message}`); }
+      try { await fleetCheckIn({ install: true, quiet: true, as: about.name || name, kind: about.kind, agent: about.agent }, false, () => store.get(mac.mac_password || x.refs.mac)); } catch (e) { say(`○ not on the fleet page yet: ${e.message}`); }
     }
     if (json) emit({ name, fake: Boolean(fake), results });
     return results.some((r) => !r.ok && !r.decision) ? 1 : 0;

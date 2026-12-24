@@ -59,6 +59,15 @@ else { const s = require('net').connect(port, host); process.stdin.pipe(s).pipe(
   const r = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":"Studio"}', signal: AbortSignal.timeout(20000) });
   assert.deepEqual([r.ok, r.status, await r.json()], [false, 400, { error: 'kind: personal or work' }]);
   assert.deepEqual(got, [['GET', '/api/check-in', ''], ['POST', '/api/check-in', '{"name":"Studio"}']]);
+  // Tailscale leaves once the KVM has answered. Here it has stopped listening before the answer is read, as on a busy Mac.
+  const gone = path.join(dir, 'gone');
+  fs.writeFileSync(gone, `#!${process.execPath}
+const [, host, port] = process.argv.slice(2), s = require('net').connect(port, host), late = [];
+process.stdin.pipe(s);
+s.once('data', (hello) => { process.stdout.write(hello); s.on('data', (d) => late.push(d)); });
+s.on('end', () => { process.stdin.destroy(); require('fs').closeSync(0); setTimeout(() => process.stdout.end(Buffer.concat(late)), 50); });
+`, { mode: 0o755 });
+  assert.equal((await fetchThrough([gone], { ca: cert })(url)).ok, true);
   await assert.rejects(fetchThrough([bin, 'wrong socket'])(url));
   await assert.rejects(fetchThrough([path.join(dir, 'missing')])(url));
 });

@@ -93,7 +93,7 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
 
 const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
-export function agentPlist({ label, program, env = {}, log, every = null, minutes = null, keepAlive = false, interactive = false }) {
+export function agentPlist({ label, program, env = {}, log, every = null, minutes = null, watch = null, session = 'Aqua', keepAlive = false, interactive = false }) {
   const envs = Object.entries(env).map(([k, v]) => `    <key>${esc(k)}</key><string>${esc(v)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -105,7 +105,7 @@ export function agentPlist({ label, program, env = {}, log, every = null, minute
 ${program.map((a) => `    <string>${esc(a)}</string>`).join('\n')}
   </array>
   <key>RunAtLoad</key><true/>
-${every ? `  <key>StartInterval</key><integer>${every}</integer>\n` : ''}${minutes ? `  <key>StartCalendarInterval</key>\n  <array>\n${minutes.map((m) => `    <dict><key>Minute</key><integer>${m}</integer></dict>`).join('\n')}\n  </array>\n` : ''}${keepAlive ? '  <key>KeepAlive</key><true/>\n  <key>ThrottleInterval</key><integer>10</integer>\n' : ''}${interactive ? '  <key>ProcessType</key><string>Interactive</string>\n' : ''}  <key>LimitLoadToSessionType</key><string>Aqua</string>
+${watch ? `  <key>WatchPaths</key><array><string>${esc(watch)}</string></array>\n` : ''}${every ? `  <key>StartInterval</key><integer>${every}</integer>\n` : ''}${minutes ? `  <key>StartCalendarInterval</key>\n  <array>\n${minutes.map((m) => `    <dict><key>Minute</key><integer>${m}</integer></dict>`).join('\n')}\n  </array>\n` : ''}${keepAlive ? '  <key>KeepAlive</key><true/>\n  <key>ThrottleInterval</key><integer>10</integer>\n' : ''}${interactive ? '  <key>ProcessType</key><string>Interactive</string>\n' : ''}  <key>LimitLoadToSessionType</key><string>${session}</string>
   <key>EnvironmentVariables</key>
   <dict>
 ${envs}

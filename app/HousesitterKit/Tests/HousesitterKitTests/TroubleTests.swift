@@ -62,9 +62,19 @@ import Testing
 
     @Test func aDraftStaysWithTheMacItIsAbout() throws {
         let kvm = try #require(KVM("http://127.0.0.1:1")), store = try #require(UserDefaults(suiteName: UUID().uuidString))
-        Talk(kvm: kvm, about: "Studio", store: store).draft = "About Studio: leave it alone"
-        #expect(Talk(kvm: kvm, about: "Den iMac", store: store).draft == "About Den iMac: " && Talk(kvm: kvm, store: store).draft.isEmpty)
-        #expect(Talk(kvm: kvm, about: "Studio", store: store).draft == "About Studio: leave it alone")
+        Talk(kvm: kvm, about: "Studio", store: store).draft = "About Studio: leave it alone" // as builds up to 6 kept it
+        #expect(Talk(kvm: kvm, about: "Den iMac", store: store).draft.isEmpty && Talk(kvm: kvm, store: store).draft.isEmpty)
+        #expect(Talk(kvm: kvm, about: "Studio", store: store).draft == "leave it alone")
+    }
+
+    /// He opened it while the KVM was too busy to answer, and saw nothing.
+    @Test func showsTheConversationItHadUntilTheKVMAnswers() async throws {
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let kvm = OneAnswer("200 OK", #"{"said":[{"from":"me","text":"Hi","about":"Studio","id":"a"}],"working":false,"asks":[]}"#), url = await kvm.start().absoluteString
+        await Talk(kvm: try #require(KVM(url)), store: store).refresh()
+        let again = Talk(kvm: try #require(KVM(url)), store: store)
+        #expect(again.said.map(\.text) == ["Hi"] && again.said[0].about == "Studio" && !again.read && !again.late)
+        #expect(Talk(kvm: try #require(KVM("http://127.0.0.1:1")), store: store).said.isEmpty, "each KVM's own")
     }
 
     @Test func theChatSaysWhichMacsKVMIsDown() async throws {

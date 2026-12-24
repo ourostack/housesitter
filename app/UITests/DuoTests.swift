@@ -18,13 +18,36 @@ import XCTest
         sleep(3)
         try hinge.shot("1-closed")
 
+        // Watching on all of it, whichever way it is held.
+        let whole = app.buttons["Full screen"].firstMatch, done = app.buttons["Close full screen"].firstMatch, seen = one("The screen of Studio")
+        func watched(_ name: String) throws {
+            sleep(3)
+            try hinge.shot(name)
+            // Unfolded, `app.frame` can still be as it was before the last turn. The picture says which way it lies.
+            XCTAssertEqual(max(seen.frame.width, seen.frame.height), max(app.frame.width, app.frame.height), accuracy: 1, name)
+            XCTAssertEqual(min(seen.frame.width, seen.frame.height), min(app.frame.width, app.frame.height), accuracy: 1, name)
+        }
+        func leave() {
+            if !done.isHittable { seen.tap() }
+            wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: done)], timeout: 5)
+            done.tap()
+            XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        }
+        one("Studio").tap()
+        XCTAssertTrue(whole.waitForExistence(timeout: 20))
+        whole.tap()
+        try watched("1a-closed-full")
+        try hinge.rotateRight()
+        try watched("1b-closed-full-sideways")
+        for _ in 1...3 { try hinge.rotateRight() }
+        leave()
+        XCTAssertTrue(whole.waitForExistence(timeout: 10))
+
         // Open like a book: the house on one page and a Mac on the other.
         try hinge.set(.open)
         sleep(3)
-        XCTAssertTrue(one("Studio").waitForExistence(timeout: 20))
-        one("Studio").tap()
         let control = app.buttons["Control Studio"].firstMatch
-        XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac opens beside the house")
+        XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac is beside the house")
         XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.exists, "the house stays")
         sleep(3)
         try hinge.shot("2-book")
@@ -33,21 +56,54 @@ import XCTest
         try hinge.shot("3-book-asking")
         app.buttons["Close"].firstMatch.tap()
 
-        // Half folded: the Mac's screen stands above the fold, and your hands are below it.
+        XCTAssertTrue(whole.waitForExistence(timeout: 10))
+        whole.tap()
+        try watched("3a-open-full")
         try hinge.rotateRight()
-        try hinge.set(.partiallyOpen)
-        sleep(3)
-        try hinge.shot("4-tabletop")
-        if !control.waitForExistence(timeout: 5) { one("Studio").tap() }
-        XCTAssertTrue(control.waitForExistence(timeout: 20))
-        try hinge.shot("5-tabletop-mac")
+        try watched("3b-open-full-tall")
+        for _ in 1...3 { try hinge.rotateRight() }
+        leave()
+
+        // Your hands on it, open both ways: the Mac has the room.
+        let screen = one("The screen of Studio"), pad = one("Trackpad"), stop = app.buttons["Stop controlling"].firstMatch
         control.tap()
-        let screen = one("The screen of Studio"), pad = one("Trackpad")
         XCTAssertTrue(pad.waitForExistence(timeout: 20))
         sleep(3)
-        try hinge.shot("6-tabletop-controlling")
+        try hinge.shot("4-book-controlling")
+        XCTAssertGreaterThan(screen.frame.width, app.frame.width * 0.8, "the picture has the width")
+        XCTAssertTrue(pad.frame.insetBy(dx: -1, dy: -1).contains(screen.frame), "and is the pad")
+        XCTAssertGreaterThan(app.buttons["Zoom"].firstMatch.frame.minY, screen.frame.maxY, "the keys are clear of it")
+        XCTAssertEqual(app.buttons["Return"].firstMatch.frame.minY, app.buttons["Keyboard"].firstMatch.frame.minY, accuracy: 1, "in one row, so the picture has the height")
+        XCTAssertEqual(app.buttons["Option"].firstMatch.frame.height, app.buttons["Shift"].firstMatch.frame.height, accuracy: 1, "no word is broken")
+        app.buttons["Keyboard"].firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        let tip = app.buttons["Continue"].firstMatch // iOS shows how to swipe-type, once, over the keyboard
+        if tip.waitForExistence(timeout: 3) { tip.tap() }
+        sleep(2)
+        try hinge.shot("5-book-typing")
+        XCTAssertLessThan(screen.frame.maxY, app.keyboards.firstMatch.frame.minY, "what you type shows")
+        app.buttons["Keyboard"].firstMatch.tap()
+        try hinge.rotateRight()
+        sleep(3)
+        try hinge.shot("6-tall-controlling")
+        XCTAssertGreaterThan(screen.frame.width, app.frame.width * 0.8, "the picture has the width")
         XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
-        app.buttons["Stop controlling"].firstMatch.tap()
+        XCTAssertLessThan(app.buttons["Return"].firstMatch.frame.maxX, app.frame.maxX, "no key is cut off")
+        stop.tap()
+
+        // Half folded: the Mac's screen stands above the fold, and your hands are below it.
+        try hinge.set(.partiallyOpen)
+        sleep(3)
+        try hinge.shot("7-tabletop")
+        if !control.waitForExistence(timeout: 5) { one("Studio").tap() }
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        try hinge.shot("8-tabletop-mac")
+        control.tap()
+        XCTAssertTrue(pad.waitForExistence(timeout: 20))
+        sleep(3)
+        try hinge.shot("9-tabletop-controlling")
+        XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
+        stop.tap()
         XCTAssertTrue(control.waitForExistence(timeout: 20))
     }
 }

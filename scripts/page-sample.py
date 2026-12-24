@@ -85,9 +85,13 @@ class Socket(socketserver.StreamRequestHandler):
         self.wfile.write(bytes([kind]) + (bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))) + data)
 
 
+TOOK = [0]  # how often anything has reached for a Mac's keyboard and mouse
+
+
 class Hands(Socket):
     """kvmd: it says it is there, and takes what comes."""
     def handle(self):
+        TOOK[0] += 1
         self.open()
         self.send(0x81, b'{"event_type": "loop", "event": {}}')
         while self.connection.recv(65536):
@@ -132,13 +136,20 @@ class Daemon(socketserver.StreamRequestHandler):
             if q["method"] == "turn.start":
                 self.note("user_message", p["turnId"], text=p["message"])
                 time.sleep(2)
-                self.note("assistant_delivery", p["turnId"], text="Studio froze at 9:16. It still has power, so I'm checking the network before I restart it.")
+                answer = "Studio froze at 9:16. It still has power, so I'm checking the network before I restart it."
+                if "That isn't your Mac" in p["message"]:
+                    sent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    with open(page.PEER_LOG, "a") as f:
+                        f.write(json.dumps({"logged": sent, "dir": "sent", "msg": {"at": sent, "text": p["message"].partition("]\n\n")[2]}}) + "\n")
+                    answer = "I can't reach that Mac. I've asked Ada's agent to pass this on."
+                self.note("assistant_delivery", p["turnId"], text=answer)
                 self.note("turn_completed", p["turnId"])
 
 
 page.VIDEO = listen("video", Video)
 page.AGENT_SOCKET = listen("agent", Daemon)
 page.AGENTS = tempfile.mkdtemp(prefix="page-agents-")
+page.PEER_LOG = os.path.join(page.AGENTS, "peer-log.jsonl")
 os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro"))
 with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f:
     json.dump({"enabled": True}, f)
@@ -168,6 +179,23 @@ at = "http://127.0.0.1:%d" % garage.server_address[1]
 page.CSP = page.CSP.replace("connect-src 'self'", "connect-src 'self' %s ws%s" % (at, at[4:]))
 heard = page.kvm_macs
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
+
+answer, BUSY = page.Handler.do_GET, [0.0]
+
+
+def get(self):
+    """Two addresses for tests: how often a Mac's hands were reached for, and a KVM too busy to give its conversation for 15 s."""
+    if self.path == "/sample/hands":
+        return self.answer(200, {"took": TOOK[0]})
+    if self.path == "/sample/busy":
+        BUSY[0] = time.time() + 15
+        return self.answer(200, {"ok": True})
+    if self.path == "/api/talk":
+        time.sleep(max(0, BUSY[0] - time.time()))
+    answer(self)
+
+
+page.Handler.do_GET = get
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)

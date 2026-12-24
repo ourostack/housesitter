@@ -6,7 +6,8 @@ Every HOUSESITTER_WATCH_SEC (default 30) it looks at four things and wakes the a
 `ouro event submit` turns are scoped to the Sanctuary Butler's capability profiles, so they aren't used here):
   peer    a new message from Ouroboros in the in gist (ETag: an unchanged gist costs nothing); one over an hour old is
           only logged
-  sitter  the sitter's state or what the screen reads as changed, or its heartbeat (status.json, rewritten every
+  sitter  the sitter's state changed, or what the screen of a Mac in trouble reads as (a healthy one locks and unlocks all
+          day), or its heartbeat (status.json, rewritten every
           interval) is older than 3 intervals, or back
   mini    the Mac's own fleet heartbeat (<mac>.json in the fleet gist) is older than 15 minutes, or back
   drill   $HOUSESITTER_STATE_DIR/simulate-incident exists: one stale-heartbeat incident, marked simulated; the file is
@@ -129,6 +130,8 @@ class Watcher:
         try:
             r = self.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
             ok, why = r.returncode == 0, (r.stderr or b"").decode("utf-8", "replace").strip()[-400:]
+        except subprocess.TimeoutExpired:
+            ok, why = self.queued(eid), "it took over a minute, and the message isn't in the agent's inbox"
         except (OSError, subprocess.SubprocessError) as e:
             ok, why = False, str(e)[:200]
         if ok:
@@ -144,6 +147,17 @@ class Watcher:
             self.wake_after = self.clock() + min(WAKE_WAIT_MAX_SEC, 30 * 2 ** min(self.wake_fails - 1, 10))
         self.say(event="wake", source=source, type=etype, id=eid, summary=one_line(summary), ok=ok, **({} if ok else {"error": why}))
         return ok
+
+    def queued(self, eid):
+        """`ouro msg` queues the message first, then waits for the agent to start, which can take minutes on a KVM. Sending
+        one that is queued again delivers it twice. When this can't tell, it says no: twice is better than never."""
+        inbox = env("HOUSESITTER_INBOX", "/userdata/ouro/home/.ouro-cli/daemon/messages/%s-inbox.jsonl" % env("HOUSESITTER_AGENT", "housesitter"))
+        try:
+            with open(inbox, "rb") as f:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - 262144))
+                return ("(%s): " % eid).encode("utf-8") in f.read()
+        except OSError:
+            return False
 
     def tell_refused(self, why):
         if peer.read_json(self.refused_path, None):
@@ -266,8 +280,8 @@ class Watcher:
         last = st.get("sitter_seen")
         if seen == last:
             return
-        if last is None and seen[0] == "healthy":
-            st["sitter_seen"] = seen  # the first look at a healthy Mac is a baseline, not news
+        if seen[0] == "healthy" and (last is None or last[0] == "healthy"):
+            st["sitter_seen"] = seen  # a healthy Mac at the first look, or one that locked or unlocked, is not news
             return
         summary = "The sitter says %s, the screen reads as %s%s" % (seen[0], seen[1], "" if last is None else " (was %s, %s)" % tuple(last))
         if self.wake("sitter", "state-changed", "sitter-%s-%s-%s" % (seen[0], seen[1], status.get("at") or int(mtime)), summary,
