@@ -26,7 +26,12 @@ import XCTest
             XCTAssertEqual(seen.frame.width, app.frame.width, accuracy: 1, name)
             XCTAssertEqual(seen.frame.height, app.frame.height, accuracy: 1, name)
         }
-        func leave() { if !done.isHittable { seen.tap() }; XCTAssertTrue(done.waitForExistence(timeout: 5)); done.tap() }
+        func leave() {
+            if !done.isHittable { seen.tap() }
+            wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: done)], timeout: 5)
+            done.tap()
+            XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        }
         one("Studio").tap()
         XCTAssertTrue(whole.waitForExistence(timeout: 20))
         whole.tap()

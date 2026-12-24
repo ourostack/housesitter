@@ -48,6 +48,7 @@ struct MacView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.keyboard) // nothing is typed here
         .background { Wall() }
+        .accessibilityHidden(full != nil || controlling != nil) // hiding the navigation around it doesn't hide it
         .navigationBarTitleDisplayMode(.inline)
         .task(id: watching) {
             guard watching, let kvm = mac?.address else { return }
