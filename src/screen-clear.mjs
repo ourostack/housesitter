@@ -70,6 +70,7 @@ const DIALOG = [
   ['alert', /will not be able to|cannot be opened|is damaged|quit unexpectedly|wants to make changes/i],
 ];
 const NOTE = /ap[po] backgr[o0]und act|background items? added|can (run|con|ru?n) ?in the backgr|notification cent(er|re)|\bclear all\b|\bshow (more|less)\b/i;
+const PERMISSION_START = /^\s*allow\s+.+?\s+to\s+(?:access|find|control|use|send|record|connect)\b/i;
 // Apple's own prompts for a sign-in code: the thing a 2FA read is for, never clutter.
 const CODE_PROMPT = /sign.?in requested|verification code|apple (id|account) (sign|verif)/i;
 // The menu bar and a browser's tab strip: tab titles ("Sign in to your account") are not dialogs.
@@ -79,23 +80,28 @@ const TOP_STRIP = 0.06;
 export function readScreen(lines, { width, height, real } = {}) {
   if (lines == null) return { read: false, dialogs: [], notifications: [], codePrompt: [] };
   const items = (Array.isArray(lines) ? lines : String(lines).split('\n')).map((l) => (typeof l === 'string' ? { text: l } : l)).filter((l) => l.text && l.text.trim());
+  const groups = items.map((l) => [l, ...(l.alternates || [])]);
+  // A shorter reading may reveal a blocker, but must not exempt the surrounding text.
   const codePrompt = items.filter((l) => CODE_PROMPT.test(l.text));
   // A line belongs to the code prompt when it sits under or beside one of its titles (its Allow / Don't Allow, its digits).
   const nearPrompt = (l) => l.x != null && codePrompt.some((p) => p.x != null && Math.abs(l.x - p.x) < 0.2 && l.y >= p.y - 0.05 && l.y - p.y < 0.3);
   const dialogs = [];
   const notifications = [];
-  for (const l of items) {
-    if (NOTE.test(l.text)) { notifications.push(l); continue; }
-    if (codePrompt.includes(l) || nearPrompt(l)) continue;
-    if (l.y != null && l.y < TOP_STRIP) continue;
-    const kind = DIALOG.find(([, re]) => re.test(l.text));
-    if (kind) dialogs.push({ ...l, kind: kind[0] });
+  for (const group of groups) {
+    const note = group.find((l) => NOTE.test(l.text));
+    if (note) notifications.push(note);
+    for (const l of group) {
+      if (l === note || CODE_PROMPT.test(l.text) || nearPrompt(l)) continue;
+      if (l.y != null && l.y < TOP_STRIP) continue;
+      const kind = DIALOG.find(([, re]) => re.test(l.text));
+      if (kind) { dialogs.push({ ...l, kind: kind[0] }); break; }
+    }
   }
   // Vision gave even the garbled prompt full confidence at 3 source pixels per character.
   // A readable menu or window behind it can't establish that the screen is clear.
-  const body = items.filter((l) => l.y == null || l.y >= TOP_STRIP);
+  const body = groups.flat().filter((l) => l.y == null || l.y >= TOP_STRIP);
   const reduced = real && (width < real.width || height < real.height);
-  const uncertain = body.some((l) => l.incomplete || (l.confidence != null && l.confidence <= 0.5)
+  const uncertain = body.some((l) => l.incomplete || PERMISSION_START.test(l.text) || (l.confidence != null && l.confidence <= 0.5)
     || (l.pixelWidth != null && l.pixelWidth < 4 * l.text.trim().length));
   const read = !reduced && !uncertain && body.some((l) => /\p{L}/u.test(l.text));
   return { read, lines: items.length, dialogs, notifications, codePrompt };
@@ -180,7 +186,7 @@ function run(argv) {
 
 const PARTS = [[0, 0, 1, 1], ...[0, 0.25, 0.5].flatMap((x) => [0, 0.25, 0.5].map((y) => [x, y, 0.5, 0.5]))];
 
-// Two readings of the same line overlap; keep the longer one.
+// Keep the longest reading for set-up, but don't lose a warning or a poor read from another tile.
 export function mergeReadings(lines) {
   const kept = [];
   const overlap = (a, b) => {
@@ -189,7 +195,9 @@ export function mergeReadings(lines) {
     return (ix * iy) / Math.max(1e-9, Math.min(a.w * a.h, b.w * b.h));
   };
   for (const l of [...lines].sort((a, b) => b.text.length - a.text.length)) {
-    if (!kept.some((k) => overlap(k, l) > 0.5)) kept.push(l);
+    const match = kept.find((k) => overlap(k, l) > 0.5);
+    if (match) (match.alternates ??= []).push(l);
+    else kept.push({ ...l });
   }
   return kept.sort((a, b) => a.y - b.y || a.x - b.x);
 }

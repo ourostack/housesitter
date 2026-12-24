@@ -8,7 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { actorOf, blueAt, mergeReadings, readActions, readScreen, recordAction, verdict, visionText } from '../src/screen-clear.mjs';
-import { driver, shrinkJpeg } from '../src/hands.mjs';
+import { directTransport, driver, shrinkJpeg } from '../src/hands.mjs';
 import { fakeJpeg } from '../src/fake.mjs';
 import { imageSize } from '../src/keys.mjs';
 
@@ -54,6 +54,34 @@ test('an empty or uncertain read is unknown even when other text is legible', ()
   assert.equal(verdict({ screen: readScreen([desktop], { ...reduced, real: { width: 1280, height: 720 } }) }).clear, true);
 });
 
+test('a direct JPEG smaller than the current video source cannot prove the screen clear', async () => {
+  const image = fakeJpeg(1280, 720);
+  let warm = false;
+  let resolution = { width: 2560, height: 1440 };
+  const h = driver(directTransport({
+    warm: async () => { warm = true; return { close: () => { warm = false; } }; },
+    raw: async () => ({ status: 200, body: image }),
+    streamer: async () => warm ? { streamer: { source: { resolution } } } : null,
+  }));
+  const shot = await h.screenshot({ maxWidth: 3840 });
+  assert.equal(verdict({ screen: readScreen(['Documents'], shot) }).clear, null);
+  assert.deepEqual(shot.real, resolution);
+  assert.deepEqual([shot.width, shot.height], [1280, 720]);
+  resolution = { width: 1280, height: 720 };
+  assert.equal(verdict({ screen: readScreen(['Documents'], await h.screenshot()) }).clear, true);
+  resolution = null;
+  assert.deepEqual((await h.screenshot()).real, { width: 1280, height: 720 });
+});
+
+test('a partial permission question leaves the screen unknown, unlike an ordinary Allow label', () => {
+  const desktop = at('Documents and Projects', 0.1, 0.2);
+  const check = (text) => verdict({ screen: readScreen([desktop, at(text, 0.45, 0.4)]) }).clear;
+  assert.equal(check('Allow ‘Example’ to find'), null);
+  assert.equal(check('Allow Example to access'), null);
+  assert.equal(check('Allow'), true);
+  assert.equal(check('Allow Example to find devices on local networks?'), false);
+});
+
 test("the driver logs each action with its actor and never the typed text; another actor's recent action means hold off", async () => {
   const file = logFile();
   const t = { via: 'fake', screenshot: async () => ({ image: Buffer.alloc(0) }), size: async () => [100, 100], click: async () => {}, move: async () => {}, type: async () => {}, key: async () => {}, scroll: async () => {}, button: async () => {} };
@@ -89,6 +117,19 @@ test('the actor comes from the session the harness names', () => {
 test('two readings of one line keep the longer', () => {
   const m = mergeReadings([at('MacTunnal', 0.45, 0.25), at('MacTunnelExtension wants to use your', 0.45, 0.25), at('Deny', 0.52, 0.35)]);
   assert.deepEqual(m.map((l) => l.text), ['MacTunnelExtension wants to use your', 'Deny']);
+});
+
+test('overlapping reads retain blockers and uncertainty without counting the same prompt twice', () => {
+  const line = (text) => at(text, 0.45, 0.25);
+  const check = (...others) => verdict({ screen: readScreen(mergeReadings([line('Documents and Projects'), ...others])) });
+  const prompt = check(line("Don't Allow"), line("Don't Allow"));
+  assert.equal(prompt.clear, false);
+  assert.deepEqual(prompt.dialogs.map((d) => d.text), ["Don't Allow"]);
+  assert.equal(check(line('Clear All')).notifications, 1);
+  assert.equal(check({ ...line('Projects'), confidence: 0.3 }).clear, null);
+  assert.equal(check(line('Projects')).clear, true);
+  const conflict = mergeReadings([line('Example wants to use the microphone'), line('Sign In Requested')]);
+  assert.equal(verdict({ screen: readScreen(conflict) }).clear, false);
 });
 
 test('visionText asks macOS for each part of the picture once, and is null when it cannot read', () => {
@@ -137,8 +178,8 @@ test('screen-clear requests the largest passive frame and returns unknown for a 
 test('screen-clear reads a drawn permission prompt at 2560x1440 with Vision', { skip: process.platform !== 'darwin' }, () => {
   const draw = fileURLToPath(new URL('./fixtures/draw-screen.js', import.meta.url));
   const file = path.join(os.tmpdir(), 'drawing.jpg');
-  const picture = (size) => {
-    execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', draw, file, String(size)]);
+  const picture = (size, part = 'full') => {
+    execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', draw, file, String(size), part]);
     return fs.readFileSync(file);
   };
   const native = picture(13);
@@ -148,6 +189,9 @@ test('screen-clear reads a drawn permission prompt at 2560x1440 with Vision', { 
   assert.equal(prompt.status, 2);
   assert.equal(prompt.result.read_with, 'macOS Vision');
   assert.ok(prompt.result.dialogs.some((d) => d.kind === 'permission prompt'));
+  const partial = screenClear(picture(13, 'heading'));
+  assert.equal(partial.result.clear, null);
+  assert.equal(partial.status, 1);
 
   // A saved preview has no record of the original dimensions. Vision may still recover a dialog.
   fs.writeFileSync(file, shrinkJpeg(native, 1280));

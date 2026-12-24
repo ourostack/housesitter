@@ -1,6 +1,6 @@
 // Offline bitmap for the Vision test. A zero font size leaves just the desktop.
 ObjC.import('AppKit');
-function run([file, size]) {
+function run([file, size, part]) {
   const ctx = $.CGBitmapContextCreate($(), 2560, 1440, 8, 0, $.CGColorSpaceCreateDeviceRGB(), 5);
   $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithCGContextFlipped(ctx, false));
   const rect = (x, y, w, h, gray) => {
@@ -14,6 +14,8 @@ function run([file, size]) {
   if (Number(size)) {
     rect(1120, 633, 320, 174, 0.98);
     text('Allow "Example" to find', 1204, 760);
+  }
+  if (Number(size) && part !== 'heading') {
     text('devices on local networks?', 1196, 741);
     rect(1144, 665, 130, 29, 0.87);
     rect(1286, 665, 130, 29, 0.75);
