@@ -50,10 +50,11 @@ export default {
     try { token = await unseal(env, pathname.slice(1)); } catch { return say(404); }
     const kind = request.headers.get('Topic');
     const [title, body] = NOTICES[kind] ?? NOTICES.answer;
+    const turn = /^[0-9a-f-]{32,36}$/.exec(request.headers.get('X-Turn') ?? '')?.[0]; // which message it answers: a random number, so the phone can fetch the words
     const sent = await fetch(`https://api.push.apple.com/3/device/${token}`, {
       method: 'POST',
-      headers: { authorization: `bearer ${await signature(env)}`, 'apns-topic': TOPIC, 'apns-push-type': 'alert', 'apns-priority': '10', 'apns-expiration': String(Math.floor(Date.now() / 1000) + 86400), 'apns-collapse-id': `housesitter-${kind}` },
-      body: JSON.stringify({ aps: { alert: { title, body }, sound: 'default', 'thread-id': 'housesitter', 'mutable-content': 1 }, kind }),
+      headers: { authorization: `bearer ${await signature(env)}`, 'apns-topic': TOPIC, 'apns-push-type': 'alert', 'apns-priority': '10', 'apns-expiration': String(Math.floor(Date.now() / 1000) + 86400), 'apns-collapse-id': `housesitter-${turn && kind === 'answer' ? turn : kind}` },
+      body: JSON.stringify({ aps: { alert: { title, body }, sound: 'default', 'thread-id': 'housesitter', 'mutable-content': 1 }, kind, turn }),
     });
     if (sent.ok) return say(201);
     const { reason } = await sent.json().catch(() => ({}));

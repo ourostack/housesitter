@@ -11,7 +11,7 @@ A Cloudflare Worker that passes a KVM's "wake the phone" to Apple.
 3. The KVM posts to the address as it does to a web page's push service, with the kind of notice in `Topic`: `answer`, `leave` or `mac`. `mac` goes with the sitter's own message that a Mac needs you. When a KVM is silent, another KVM sends it, from what the Macs that check in say, so it still goes when that KVM and its Mac are both down.
 4. The Worker adds the words for that kind and hands it to Apple. A phone that took the app off answers 410, and the KVM forgets it.
 
-**What leaves the tailnet.** Which phone, and which of three fixed notices. Never what anyone wrote, or which Mac: the app reads that from the KVM.
+**What leaves the tailnet.** Which phone, and which of three fixed notices. With an answer goes the random number of the message it answers. Never what anyone wrote, or which Mac: when the notice arrives, the phone fetches the words from the KVM over Tailscale. If the KVM doesn't answer in time, the notice says only "Answered you."
 
 **If something leaks.** An address can only show one of those three notices on one phone. The Apple key works only for this app, and lives in the vault and the Worker's secrets, never on a KVM. A new `SEAL` ends every address at once; the app has to register again after that.
 

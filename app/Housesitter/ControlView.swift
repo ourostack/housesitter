@@ -82,8 +82,8 @@ struct ControlView: View {
                             .padding(.horizontal, 12) }
                             // All in sight wherever there is room, in one row or two.
                             ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 8) { keyboard; keys; more }.padding(.horizontal, 12)
-                                VStack(spacing: 8) { HStack(spacing: 8) { keyboard; keys }; HStack(spacing: 8) { more } }.padding(.horizontal, 12)
+                                HStack(spacing: 6) { keyboard; keys; more }.fixedSize().padding(.horizontal, 8) // an unfolded iPhone's width holds just this
+                                VStack(spacing: 8) { HStack(spacing: 8) { keyboard; keys }; HStack(spacing: 8) { more } }.fixedSize().padding(.horizontal, 12)
                                 ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { keyboard; keys; more }.padding(.horizontal, 12) }
                             }
                             .fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
@@ -109,8 +109,9 @@ struct ControlView: View {
             watch(now != .background)
             now == .active ? open() : close()
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true; OuroHaptics.play(.started) }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; close(); watch(false) }
+        .staysAwake()
+        .onAppear { OuroHaptics.play(.started) }
+        .onDisappear { close(); watch(false) }
     }
 
     private func open() {
