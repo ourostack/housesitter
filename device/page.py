@@ -14,6 +14,8 @@ What it knows: this KVM's own Mac, from the sitter's status.json, and the Macs t
 check-in`, every minute), one record for each tailnet device, kept in macs.json. A KVM never asks another device for
 anything: each Mac also says which KVMs it sees on the tailnet and what their pages say, kept in kvms.json."""
 import base64
+import datetime
+import functools
 import getpass
 import glob
 import http.server
@@ -63,7 +65,7 @@ WORDS = {
 }
 
 NO_KVM = "Housesitter can't see its screen right now."
-FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "since")  # what one KVM's page passes on about its Mac
+FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "plug", "since")  # what one KVM's page passes on about its Mac
 
 
 def load(name, default):
@@ -95,9 +97,13 @@ def own_mac(now):
         word, tone, note = "No news", "bad", "Housesitter is there, but it has stopped looking at this Mac."
     elif setup:
         word, tone, note = "Being set up", "good", None
-    return {"name": (setup or {}).get("mac") or about.get("name") or cfg.get("name", "Mac"),
+    obs, plug = s.get("obs") or {}, {}
+    if type(obs.get("plug_on")) is bool and word != "No news":  # `mac`: true once the Mac was seen drawing its power through this very plug
+        mac = (cfg.get("power") or {}).get("mac")
+        plug["plug"] = {"on": obs["plug_on"], "mac": bool(mac) and load("state.json", {}).get("plug_feeds") == mac or None}
+    return {**plug, "name": (setup or {}).get("mac") or about.get("name") or cfg.get("name", "Mac"),
             "kind": about.get("kind"), "agent": about.get("agent"), "word": word, "tone": tone, "note": note, "at": at,
-            "watts": (s.get("obs") or {}).get("watts"), "since": None if setup or tone == "good" else at if word == "No news" else s.get("since"), "action": None if word == "No news" else action(s)}
+            "watts": obs.get("watts"), "since": None if setup or tone == "good" else at if word == "No news" else s.get("since"), "action": None if word == "No news" else action(s)}
 
 
 def sentences(problems):
@@ -132,6 +138,7 @@ def kvm_macs(now):
             if now - read <= QUIET_MS:
                 row = dict(m, page="https://%s:%d/" % (kvm, HTTPS_PORT))
             else:
+                m.pop("plug", None)
                 checked = type(listed) is int and 0 <= now - listed <= QUIET_MS
                 row = dict(m, word="No news", tone="bad", note=NO_KVM if checked else "Nothing has said how it is for a while.", since=None, watts=None,
                            silent={"kvm": kvm, "since": read, "checked_in": None} if k.get("silent") is True else None)
@@ -170,6 +177,10 @@ def line(v, most):
     return isinstance(v, str) and 0 < len(v) <= most and v.isprintable()
 
 
+def plug_said(p):
+    return p is None or isinstance(p, dict) and set(p) == {"on", "mac"} and all(v in (True, False, None) and type(v) in (bool, type(None)) for v in p.values())
+
+
 def not_json(word):
     raise ValueError(word)  # NaN and Infinity: Python reads them, but the phone's JSON.parse stops at them
 
@@ -195,8 +206,8 @@ def hear(kvms, here, now):
             it["silent"] = now
         it.update(listed=now, online=k.get("online") is True)
         if isinstance(m, dict) and line(m.get("name"), 64) and m.get("kind") in (None, "personal", "work") and m.get("tone") in ("good", "warn", "bad") and line(m.get("word"), 64) \
-                and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and number(m.get("watts")) and number(m.get("since")) and type(m.get("at")) is int:
-            it.update(read=now, mac={f: m.get(f) for f in FACTS}, silent=None)
+                and all(m.get(f) is None or line(m[f], 1000) for f in ("agent", "note")) and number(m.get("watts")) and plug_said(m.get("plug")) and number(m.get("since")) and type(m.get("at")) is int:
+            it.update(read=now, mac={f: m.get(f) for f in FACTS if f in m or f != "plug"}, silent=None)
         elif it["mac"]:
             it["silent"] = it.get("silent") or now
             if it["silent"] is not True and now - it["silent"] > QUIET_MS:
@@ -360,6 +371,51 @@ def work(now=None):
     seen = load("status.json", {})
     return {"looked": seen.get("at"), "every": seen.get("interval_sec"), "now": doing,
             "past": [{"at": d["at"], "text": DEEDS[d["kind"]][2 if d["ok"] is False else 1], "why": d["why"], "by": d["by"], "ok": d["ok"] is not False} for d in reversed(deeds[-50:])]}
+
+
+def yaml_text(v):
+    """One value of a card's front matter as text: plain, quoted, or folded over indented lines."""
+    v = " ".join(re.sub(r"^\s*[>|][-+]?(?=\n)", "", v).split())
+    if len(v) > 1 and v[0] == v[-1] == "'":
+        return v[1:-1].replace("''", "'")
+    if len(v) > 1 and v[0] == v[-1] == '"':
+        return re.sub(r"\\(?:U(.{8})|u(.{4})|x(.{2})|(.))", lambda m: chr(int(m[1] or m[2] or m[3], 16)) if not m[4] else {"n": " ", "t": " "}.get(m[4], m[4]), v[1:-1])
+    return v
+
+
+@functools.lru_cache(maxsize=512)
+def card(path, _changed):
+    """One of the agent's own task cards, or None for a file that isn't one: what it is, why (the paragraph that opens it, after the step table Desk puts first),
+    how it stands, when it began, last changed and was finished. Read again only once the file changes."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            _, head, body = f.read(65536).split("---\n", 2)
+        said = {k: yaml_text(v) for k, v in re.findall(r"^(title|status|created|updated|  delivered_at):(.*(?:\n[ ]+(?!\w+:)\S.*)*)", head, re.M)}
+        when = {k: int(datetime.datetime.fromisoformat(said[k].replace("Z", "+00:00")).timestamp() * 1000) for k in ("created", "updated", "  delivered_at") if said.get(k) not in (None, "null")}
+        out = {"text": said["title"], "why": " ".join(re.sub(r"\A## Steps\s+(\|.*\n)+\s*", "", body.strip()).split("\n\n")[0].split()), "status": said["status"], "began": when["created"], "changed": when["updated"], "done": when.get("  delivered_at", when["updated"])}
+    except (OSError, ValueError, KeyError, OverflowError):
+        return None
+    if not line(out["why"].replace("\u200d", ""), 300) or out["why"][0] in "#|<-*`":
+        out["why"] = None
+    return out if line(out["text"].replace("\u200d", ""), 200) else None  # U+200D holds an emoji together
+
+
+def own_work(now):
+    """What the agent on this KVM is working on itself, and what it finished last, newest first, from the cards it keeps for
+    its owner in its desk's `house` track. None when it has written nothing down. What it does to the Mac is work()'s."""
+    house = os.path.join(AGENTS, "%s.ouro" % housesitter(), "desk", "house")
+    cards = []
+    for path in glob.glob(os.path.join(house, "*", "task.md")) + glob.glob(os.path.join(house, "_archive", "*", "task.md")):
+        try:
+            cards.append(card(path, os.stat(path).st_mtime_ns))
+        except OSError:
+            pass  # moved while we looked
+    cards = [c for c in cards if c]
+    # It notes each time it picks a card up, so one left for hours is not what it is doing now.
+    doing = max((c for c in cards if c["status"] in ("processing", "validating") and -60000 < now - c["changed"] < 4 * 3600000), key=lambda c: c["changed"], default=None)
+    past = sorted((c for c in cards if c["status"] == "done"), key=lambda c: c["done"], reverse=True)[:10]
+    return {"now": doing and {"text": doing["text"], "why": doing["why"], "since": doing["began"]},
+            "past": [{"text": c["text"], "why": c["why"], "at": c["done"]} for c in past]} if doing or past else None
 
 
 def ask_sitter(cmd):
@@ -674,6 +730,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         mine["here"] = True
         if self.owner():
             done = work()
+            out["own_work"] = own_work(int(time.time() * 1000))
             mine.update(JOB, housesitter=housesitter(), work={"now": done["now"], "last": next(iter(done["past"]), None)})
         else:
             del mine["action"]
