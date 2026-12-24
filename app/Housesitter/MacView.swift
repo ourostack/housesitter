@@ -101,11 +101,13 @@ struct MacView: View {
                         Text("Housesitter last looked \(looked.formatted(.relative(presentation: .named))).").font(.subheadline).foregroundStyle(house.soft)
                     }
                 }
-                if mac.kvm == nil { Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft) }
+                if mac.kvm == nil { Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft) } else if !mac.mayControl, !mac.lost, fleet.reachedAny != false {
+                    Text("Only the person who owns this Mac can see its screen, from their phone.").font(.subheadline).foregroundStyle(house.soft)
+                }
             }
             .padding(.horizontal, 24).padding(.vertical, 24)
         }
-        .frame(maxWidth: 560).frame(maxWidth: .infinity)
+        .frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
     }
 
     private func looking(_ mac: Mac) -> String? {

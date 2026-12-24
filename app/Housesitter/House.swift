@@ -16,6 +16,8 @@ extension Paint {
 /// The house, with some words in its gable and what stands inside.
 struct Housefront<Inside: View>: View {
     let words: String
+    /// What to say instead when a long name makes that too long for the gable.
+    var short: String?
     var busy = false
     @ViewBuilder let inside: Inside
     @Environment(\.colorScheme) private var scheme
@@ -25,7 +27,8 @@ struct Housefront<Inside: View>: View {
         let paint = Paint(scheme)
         Shell(paint: paint, sun: sun, busy: busy) {
             VStack(spacing: 16) {
-                Text(words).font(.title2.bold()).foregroundStyle(paint.ink).lineLimit(1).minimumScaleFactor(0.6)
+                ViewThatFits(in: .horizontal) { Text(words); if let short { Text(short) }; Text(words).minimumScaleFactor(0.5) }
+                    .font(.title2.bold()).foregroundStyle(paint.ink).lineLimit(1)
                     .contentTransition(.opacity).padding(.horizontal, 38).frame(height: 40)
                     .accessibilityAddTraits(.isHeader)
                 inside

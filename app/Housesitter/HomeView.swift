@@ -98,7 +98,7 @@ struct HomeView: View {
     private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Housefront(words: words, busy: fleet.macs.contains { $0.work?.now != nil }) { Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false, open: open) }
+                Housefront(words: words, short: short, busy: fleet.macs.contains { $0.work?.now != nil }) { Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false, open: open) }
                 if fleet.reachedAny == false {
                     Text(fleet.macs.isEmpty ? "Check that Tailscale is on." : "Check that Tailscale is on. This is how things last looked.")
                         .font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 40)
@@ -115,6 +115,13 @@ struct HomeView: View {
                 AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
             }
         }
+    }
+
+    private var short: String? {
+        guard fleet.reachedAny != false else { return nil }
+        let need = fleet.macs.filter { $0.needsYou || $0.lost }
+        if let one = need.first { return need.count > 1 ? nil : one.lost ? "Can’t reach one Mac" : "One Mac: \(one.word.lowercased())" }
+        return fleet.macs.contains { $0.work?.now != nil } ? "Housesitter is busy" : nil
     }
 
     /// How they all are, short enough for the gable.
