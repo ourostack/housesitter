@@ -224,6 +224,7 @@ import XCTest
         words.tap()
         words.typeText("How is it?")
         picture("asking about one")
+        let were = about.count // a second try finds the first one's message
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 10) { // once in a simulator's life
@@ -232,7 +233,7 @@ import XCTest
         }
         _ = see("Studio froze at 9:16")
         XCTAssertTrue(app.staticTexts["How is it?"].firstMatch.exists, "what you sent is only your words")
-        XCTAssertEqual(about.count, 2, "beside the message, and still in the box")
+        XCTAssertEqual(about.count, were + 1, "beside the message, and still in the box")
         picture("answered")
         off.tap()
         XCTAssertFalse(off.exists, "it can be taken off")
