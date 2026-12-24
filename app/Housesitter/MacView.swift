@@ -91,11 +91,13 @@ struct MacView: View {
                 Text(mac.name).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
                 if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
                 if let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
+                if mac.plug?.on == true, !mac.lost { Label("Runs from a smart plug, which is on", systemImage: "powerplug").foregroundStyle(house.soft) }
             }
             .font(.subheadline)
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
                 if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if mac.plug?.on == false, !mac.lost { Entry(text: "Its smart plug is off", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true, goesOn: mac.mayControl && now.by != .you) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
@@ -172,7 +174,7 @@ struct MacView: View {
 }
 
 /// One thing that was done, or is, and why.
-private struct Entry: View {
+struct Entry: View {
     let text: String
     var why: String?
     var when: String?

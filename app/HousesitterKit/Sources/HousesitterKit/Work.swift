@@ -1,6 +1,6 @@
 import Foundation
 
-/// What Housesitter is doing on one Mac, and what was done to it, newest first, each with why (`work()` in `device/page.py`).
+/// What Housesitter is doing, and what was done, newest first, each with why: on one Mac (`work()` in `device/page.py`), or on its own desk (``Fleet/desk``).
 /// It is all from the records made at the time. Where none gave a reason, `why` is nil.
 public struct Work: Decodable, Equatable, Sendable {
     /// Who did it. Any other name is another agent's.
@@ -28,7 +28,6 @@ public struct Work: Decodable, Equatable, Sendable {
         public var text: String
         public var why: String?
         public var by: By?
-        public var ok: Bool
         private var at: Double
         public var date: Date { Date(timeIntervalSince1970: at / 1000) }
     }

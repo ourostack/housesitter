@@ -21,6 +21,12 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
         public var last: Work.Deed?
     }
 
+    /// The plug this Mac draws its power through.
+    public struct Plug: Decodable, Equatable, Sendable {
+        public var on: Bool
+        var mac: Bool?
+    }
+
     public var name: String
     public var kind: String?
     public var agent: String?
@@ -39,6 +45,8 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     public var doing: String?
     public var did: Did?
     public var work: Glance?
+    /// Nil unless the Mac was seen drawing its power through it, and lately.
+    public var plug: Plug?
     /// The KVM to ask about this Mac, and whether it answered just now. Filled in by ``Fleet``.
     public var kvm: URL?
     public var reached = true
@@ -50,7 +58,7 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     public var needsYou: Bool { tone == .bad || tone == .warn }
     public var address: KVM? { kvm.flatMap { KVM($0.absoluteString) } }
 
-    enum CodingKeys: String, CodingKey { case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, work, kvm }
+    enum CodingKeys: String, CodingKey { case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, work, plug, kvm }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -71,6 +79,7 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
         doing = try c.decodeIfPresent(String.self, forKey: .doing)
         did = try c.decodeIfPresent(Did.self, forKey: .did)
         work = try? c.decodeIfPresent(Glance.self, forKey: .work)
+        plug = (try? c.decodeIfPresent(Plug.self, forKey: .plug)).flatMap { $0.mac == true ? $0 : nil }
         kvm = try c.decodeIfPresent(URL.self, forKey: .kvm)
     }
 

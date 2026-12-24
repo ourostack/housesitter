@@ -15,6 +15,7 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var path: [Mac.ID] = []
     @State private var asking: Asking?
+    @State private var atDesk = false
     @State private var controlling: Mac.ID?
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
@@ -25,6 +26,7 @@ struct HomeView: View {
         OuroFoldReader { posture, _ in
             rooms(posture)
                 .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
+                .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
         .environment(\.sun, sun.dimmed(scheme == .dark))
         // It is dark once the sun is down, and in the room you control a Mac from.
@@ -89,6 +91,7 @@ struct HomeView: View {
     /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
     private func follow() {
         guard let tapped = alerts.tapped else { return }
+        atDesk = false
         if tapped == .mac { (asking, path) = (nil, []) } else {
             guard let sitter = fleet.sitter else { return }
             if asking == nil { asking = Asking(sitter: sitter) }
@@ -108,6 +111,9 @@ struct HomeView: View {
                     // Not before the first look: one thing to read at a time.
                     if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: \.mayControl) {
                         offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if looked, fleet.reachedAny != false, let desk = fleet.desk, let latest = desk.now?.text ?? desk.past.first?.text {
+                        DeskNote(lead: desk.now == nil ? "Housesitter last worked on" : "Housesitter is working on", text: latest) { atDesk = true }
                     }
                 }
             }
