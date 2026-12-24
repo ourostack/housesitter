@@ -2,7 +2,7 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkIn, heardFrom, kvmsOf, maySleep, record } from '../src/check-in.mjs';
+import { checkIn, heardFrom, kvmsOf, maySleep, record, tellOfSilence } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
@@ -37,6 +37,34 @@ test('each KVM passes on its own Mac; a new one, one that is down and one that i
   };
   const said = await heardFrom([{ kvm: 'a', online: true }, { kvm: 'new', online: true }, { kvm: 'down', online: true }, { kvm: 'off', online: false }], { fetchFn });
   assert.deepEqual(said.map((k) => [k.kvm, k.online, k.mac?.name ?? null]), [['a', true, 'Studio'], ['new', true, null], ['down', true, null], ['off', false, null]]);
+});
+
+test('an agent hears once that a KVM is silent and once that it is back, also when its Mac is down with it', async () => {
+  const [a, b, now] = ['kvm-a.example.ts.net', 'kvm-b.example.ts.net', 1e12];
+  const row = (checkedIn) => ({ name: 'Studio', silent: { kvm: b, since: now - 7 * 60000, checked_in: checkedIn } });
+  const ask = (macs, back = false) => heardFrom([{ kvm: a, online: true }, { kvm: b, online: true }], { fetchFn: async (url) => {
+    if (url.includes(b) && !back) throw new Error('fetch failed');
+    return { json: async () => (url.includes(b) ? { own: { name: 'Studio' }, macs: [] } : { own: { name: 'Mac mini' }, macs }) };
+  } });
+  const said = [];
+  const pass = async (kvms, told, tell = async (text) => { said.push(text); return { ok: true }; }) => tellOfSilence(await kvms, told, tell, now);
+  const down = row(now - 8 * 60000);
+  assert.deepEqual(await pass(ask([{ name: 'Studio', word: 'No news', silent: null }]), {}), {}, 'a few misses are not silence yet: the other KVM decides');
+  assert.deepEqual(await pass(ask([down]), {}, async () => ({ ok: false })), {}, 'a message that failed is tried again');
+  const told = await pass(ask([down]), {});
+  assert.deepEqual(told, { [b]: 'Studio' });
+  assert.match(said[0], /^The KVM on Studio .* last answered 7 minutes ago, .* last checked in 8 minutes ago, so both may be down/);
+  assert.deepEqual(await pass(ask([down]), told), told);
+  assert.deepEqual(await pass(ask([]), told), told, 'dropped from the list is not back');
+  assert.equal(said.length, 1);
+  assert.deepEqual(await pass(ask([down], true), told), {});
+  assert.match(said[1], /answers again/);
+  await pass(ask([row(now)]), {});
+  assert.match(said[2], /still checks in/);
+  await pass(ask([row(null)]), {});
+  assert.match(said[3], /nothing here says whether the Mac is up/);
+  assert.deepEqual(await pass(ask([down], true), {}), {}, 'one that answers this Mac is not silent');
+  assert.equal(said.length, 4);
 });
 
 test('every KVM is told, and one that fails says why', async () => {

@@ -164,6 +164,7 @@ const COMMANDS = [
     kind: { type: 'string', description: 'personal or work' },
     as: { type: 'string', description: 'name shown on the fleet page' },
     agent: { type: 'string', description: 'agent name shown on the fleet page' },
+    tell: { type: 'string', description: 'agent on this Mac to message when a KVM goes silent, and when it is back' },
     install: { type: 'boolean', description: 'save the supplied details and check in every minute' },
     uninstall: { type: 'boolean', description: 'remove the job and take this Mac off the fleet page' },
     quiet: { type: 'boolean', description: 'suppress routine output' },

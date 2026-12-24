@@ -21,12 +21,37 @@ export function tailnetStatus(run = spawnSync) {
 export const kvmsOf = (status) => Object.values(status.Peer || {}).filter((p) => p.Tags?.includes(TAG)).map((p) => ({ kvm: p.DNSName.replace(/\.$/, ''), online: !!p.Online })).sort((a, b) => a.kvm.localeCompare(b.kvm));
 
 /** What each KVM's page says of its own Mac: { kvm, online, mac }, with mac null where no page answers. A KVM reaches no
- *  other device, so the Macs carry this from one to the next: that is how a KVM that joins the tailnet gets on every page. */
+ *  other device, so the Macs carry this from one to the next: that is how a KVM that joins the tailnet gets on every page.
+ *  `silent` is the rows of the KVMs it has given up on. */
 export async function heardFrom(kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.map(async (k) => {
     if (!k.online) return { ...k, mac: null };
-    try { return { ...k, mac: (await (await fetchFn(`https://${k.kvm}:${PAGE_PORT}/api/macs`, { signal: AbortSignal.timeout(20000) })).json()).own ?? null }; } catch { return { ...k, mac: null }; }
+    try {
+      const { own, macs = [] } = await (await fetchFn(`https://${k.kvm}:${PAGE_PORT}/api/macs`, { signal: AbortSignal.timeout(20000) })).json();
+      return { ...k, mac: own ?? null, silent: macs.filter((m) => m.silent) };
+    } catch { return { ...k, mac: null }; }
   }));
+}
+
+/** Tells this Mac's agent once when a KVM goes silent, by another KVM's word, and once when it answers this Mac again.
+ *  `told` is { its address: its Mac's name } as last saved; returns what to save. A message that fails is tried again. */
+export async function tellOfSilence(kvms, told, tell, now = Date.now()) {
+  const out = { ...told };
+  const answers = new Set(kvms.filter((k) => k.mac).map((k) => k.kvm));
+  const ago = (at) => `${Math.round((now - at) / 60000)} minutes ago`;
+  for (const { kvm: by, silent = [] } of kvms) {
+    for (const { name, silent: { kvm, since, checked_in: seen } } of silent) {
+      if (answers.has(kvm) || out[kvm]) continue;
+      const mac = !seen ? `${name} doesn't check in with it, so nothing here says whether the Mac is up.`
+        : now - seen <= 5 * 60000 ? `${name} itself still checks in, so only its KVM is out of reach.` : `${name} last checked in ${ago(seen)}, so both may be down.`;
+      const text = `The KVM on ${name} (${kvm}) has gone silent: it last answered ${ago(since)}, and the KVM at ${by} still answers. ${mac} Until it is back, Housesitter can't see, unlock or restart ${name}. Check the KVM's power and network. You get one more message when it answers.`;
+      if ((await tell(text)).ok) out[kvm] = name;
+    }
+  }
+  for (const [kvm, name] of Object.entries(told)) {
+    if (answers.has(kvm) && (await tell(`The KVM on ${name} (${kvm}) answers again. Nothing to do.`)).ok) delete out[kvm];
+  }
+  return out;
 }
 
 /** Whose tailnet sign-in this Mac has, or null on a tagged one: the person who may control a KVM from their phone. */
@@ -49,7 +74,7 @@ export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir)
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms }), signal: AbortSignal.timeout(20000) });
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));

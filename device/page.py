@@ -121,14 +121,15 @@ def other_macs(now):
 
 
 def kvm_macs(now):
-    """The other KVMs on the tailnet, each as the Mac on it. `page` is where that Mac's own controls are."""
+    """The other KVMs on the tailnet, each as the Mac on it. `page` is where that Mac's own controls are; `silent` names a KVM hear()
+    has given up on, for the Macs that tell an agent (src/check-in.mjs)."""
     out = []
     for kvm, k in load("kvms.json", {}).items():
         m = k["mac"]
         if m and now - k["read"] <= QUIET_MS:
             out.append(dict(m, page="https://%s:%d/" % (kvm, HTTPS_PORT)))
         elif m:
-            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "Nothing has said how it is for a while.", since=None, watts=None))
+            out.append(dict(m, word="No news", tone="bad", note=NO_KVM if now - k["listed"] <= QUIET_MS else "Nothing has said how it is for a while.", since=None, watts=None, silent={"kvm": kvm, "since": k["read"], "checked_in": None} if k.get("silent") is True else None))
         elif k["online"]:
             out.append({"name": kvm.split(".")[0], "word": "No Mac yet", "tone": "warn", "note": "This one is new here. Ask your agent to set up the Mac it's plugged into.", "at": k["listed"]})
     return out
@@ -146,7 +147,10 @@ def macs(now=None):
         kvm = same[0] if len(same) == 1 else None
         if not kvm:
             out.append(m)
-        elif problems and kvm["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
+            continue
+        if kvm.get("silent"):
+            kvm["silent"]["checked_in"] = m["at"]
+        if problems and kvm["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
             kvm.update(word="Needs a look", tone="warn", note=sentences(problems))
         elif kvm["note"] == NO_KVM and m["word"] in ("Awake", "Needs a look"):  # the Mac is fine without its KVM
             kvm.update(word=m["word"], tone="warn", at=m["at"], note=sentences(problems + [NO_KVM[:-1]]))
