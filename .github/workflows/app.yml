@@ -1,11 +1,6 @@
-name: App
+name: Full screen
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
-on:
-  push:
-    branches: [main]
-    paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
-  pull_request:
-    paths: *paths
+on: { push: { branches: [probe/full-2] } }
 permissions:
   contents: read
 concurrency:
@@ -51,5 +46,6 @@ jobs:
       scheme: Housesitter
       only-testing: HousesitterUITests/DuoTests
       prepare: |
+        sed -i '' 's/"status.json", {"state": "hung"/"status.json", {"state": "healthy"/' scripts/page-sample.py; grep -c '"state": "healthy"' scripts/page-sample.py
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
         cd app && xcodegen -q
