@@ -53,12 +53,14 @@ struct Sun: Equatable {
         return Color(red: part(16) / 255, green: part(8) / 255, blue: part(0) / 255)
     }
 
-    var zenith: Color { blend([(-18, 0x030B12), (-8, 0x0B2430), (-3, 0x1C4152), (2, 0x3A7584), (9, 0x3E8F8C), (30, 0x2E8E88)]) }
-    var middle: Color { blend([(-18, 0x08201F), (-8, 0x1F4550), (-3, 0x7A6680), (2, 0xE0B49A), (6, 0xC4DCC0), (12, 0x9AD2BC), (30, 0x82CBB4)]) }
-    var horizon: Color { blend([(-18, 0x123A32), (-8, 0x8C6A68), (-3, 0xF39A6C), (2, 0xFFCF8E), (9, 0xFBE7C2), (30, 0xDDF3E2)]) }
-    var farHill: Color { blend([(-18, 0x0B2A25), (-8, 0x1C4641), (-3, 0x4C6B62), (2, 0x86A878), (9, 0x78BC98), (30, 0x72BD98)]) }
-    var nearHill: Color { blend([(-18, 0x071C17), (-8, 0x0F332A), (-3, 0x285846), (2, 0x4B8A60), (9, 0x3F9470), (30, 0x3A9470)]) }
-    var lawn: Color { blend([(-18, 0x04130F), (-8, 0x09241D), (-3, 0x163C2E), (2, 0x2B6547), (9, 0x276E50), (30, 0x246B4E)]) }
+    var zenith: Color { blend([(-18, 0x030B12), (-8, 0x0E2233), (-3, 0x2A3A5E), (2, 0x4A5F86), (8, 0x4C8698), (16, 0x36908F), (30, 0x2E8E88)]) }
+    var middle: Color { blend([(-18, 0x08201F), (-8, 0x2B4356), (-3, 0xA8647E), (2, 0xEE9C82), (8, 0xF2C295), (16, 0xA6D6BC), (30, 0x82CBB4)]) }
+    var horizon: Color { blend([(-18, 0x123A32), (-8, 0x9C5F62), (-3, 0xF58A5B), (2, 0xFFB765), (8, 0xFFDB9A), (16, 0xF3EECB), (30, 0xDDF3E2)]) }
+    var farHill: Color { blend([(-18, 0x0B2A25), (-8, 0x1C4641), (-3, 0x5A5566), (2, 0x9A7F66), (8, 0x93AD79), (16, 0x78BC98), (30, 0x72BD98)]) }
+    var nearHill: Color { blend([(-18, 0x071C17), (-8, 0x0F332A), (-3, 0x2C4B44), (2, 0x56754F), (8, 0x4F8F5E), (16, 0x3F9470), (30, 0x3A9470)]) }
+    var lawn: Color { blend([(-18, 0x04130F), (-8, 0x09241D), (-3, 0x163C2E), (2, 0x2F5C3E), (8, 0x2C6B49), (16, 0x276E50), (30, 0x246B4E)]) }
+    /// How golden the light is, from 0 when the sun is high or gone.
+    var gold: Double { max(0, 1 - abs(altitude - 3) / 9) }
 }
 
 /// Outside: the sky as it is now, and the hills the house stands among.
@@ -74,6 +76,9 @@ struct Outdoors: View {
             stars(c, CGSize(width: s.width, height: ground))
             if sun.altitude > -4 { disc(c, s, ground) } else { moon(c, s) }
             clouds(c, CGSize(width: s.width, height: ground))
+            // The further away, the more of the sky is in it.
+            hill(c, s, y: ground, [-0.150, -0.085, -0.04, -0.06, -0.115, -0.185], sun.farHill.mix(with: sun.middle, by: 0.66), trees: 0, tall: 0, seed: 5)
+            hill(c, s, y: ground, [-0.045, -0.105, -0.05, -0.03, -0.118, -0.062], sun.farHill.mix(with: sun.horizon, by: 0.36), trees: 0, tall: 0, seed: 6)
             hill(c, s, y: ground, [0.02, -0.075, -0.02, -0.06, 0.03], sun.farHill, trees: 13, tall: 0.030, seed: 3)
             hill(c, s, y: ground + s.height * 0.075, [-0.045, 0.012, 0.03, 0.0, -0.05], sun.nearHill, trees: 9, tall: 0.062, seed: 8)
             hill(c, s, y: s.height * 0.80, [0.0, -0.012, -0.018, -0.012, 0.0], sun.lawn, trees: 0, tall: 0, seed: 1)
@@ -94,7 +99,7 @@ struct Outdoors: View {
 
     private func disc(_ c: GraphicsContext, _ s: CGSize, _ ground: Double) {
         let at = CGPoint(x: s.width * (0.5 + sun.across * 0.40), y: ground - (ground - s.height * 0.10) * min(1, max(-0.05, sun.altitude / 42)))
-        let low = sun.altitude < 9, halo = s.width * (low ? 0.75 : 0.5)
+        let low = sun.altitude < 12, halo = s.width * (low ? 0.75 : 0.5)
         c.fill(Path(CGRect(origin: .zero, size: s)), with: .radialGradient(
             Gradient(colors: [(low ? Color.hex(0xFFE2A8) : .white).opacity(0.85), (low ? Color.hex(0xFFC68A) : .hex(0xF4FFE9)).opacity(0.28), .clear]), center: at, startRadius: 0, endRadius: halo))
         c.fill(Path(ellipseIn: CGRect(x: at.x - 19, y: at.y - 19, width: 38, height: 38)), with: .color(low ? .hex(0xFFF3D2) : .hex(0xFFFDF2)))
@@ -213,6 +218,7 @@ struct Shell<Inside: View>: View {
                     Siding(paint: paint)
                     // The side the sun is on is a little brighter.
                     LinearGradient(colors: [.black.opacity(paint.night ? 0.12 : 0.05), .clear, .white.opacity(paint.night ? 0.03 : 0.5)], startPoint: sun.across < 0 ? .trailing : .leading, endPoint: sun.across < 0 ? .leading : .trailing)
+                    if !paint.night { LinearGradient(colors: [.hex(0xFFB35C).opacity(0.42 * sun.gold), .hex(0xFFC98A).opacity(0.14 * sun.gold)], startPoint: sun.across < 0 ? .leading : .trailing, endPoint: sun.across < 0 ? .trailing : .leading).blendMode(.multiply) }
                     Ridge().stroke(.black.opacity(paint.night ? 0.55 : 0.20), style: StrokeStyle(lineWidth: 40, lineJoin: .round)).frame(height: roof).offset(y: 17).blur(radius: 9)
                     VStack { Spacer(); Rectangle().fill(paint.night ? Color.hex(0x0C1F18) : .hex(0xB9C8BE)).frame(height: 9).overlay(alignment: .top) { Rectangle().fill(.white.opacity(paint.night ? 0.06 : 0.6)).frame(height: 1) } }
                 }
