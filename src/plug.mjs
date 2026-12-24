@@ -6,6 +6,7 @@
 //           the sitter unlocks it, and the KVM itself stays up. Until it has passed, a person starts every restart.
 // The rest of this file reaches a plug on the KVM's own cord (src/kvm-plug.mjs) over the network, from a Mac.
 
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
@@ -21,7 +22,7 @@ export function digestHeader(challenge, method, uri, password, { user = 'admin',
   return `Digest username="${user}", realm="${f.realm || ''}", nonce="${f.nonce || ''}", uri="${uri}", algorithm=SHA-256, response="${resp}", qop=auth, nc=${ncs}, cnonce="${cnonce}"`;
 }
 
-export function httpReq({ host, path: p, method = 'GET', body = null, headers = {}, timeoutMs = 3000 }) {
+function nodeReq({ host, path: p, method = 'GET', body = null, headers = {}, timeoutMs = 3000 }) {
   return new Promise((resolve, reject) => {
     const req = http.request({ host, port: 80, path: p, method, headers: { ...headers, ...(body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}) }, timeout: timeoutMs }, (res) => {
       let b = '';
@@ -34,6 +35,26 @@ export function httpReq({ host, path: p, method = 'GET', body = null, headers = 
     req.end();
   });
 }
+
+// macOS keeps a program off the home network until someone at its screen allows it, and Node then reads EHOSTUNREACH for every
+// address there. Its own curl needs no such click. The request goes on stdin, so nothing in it shows in a process list.
+export function curlReq({ host, path: p, method = 'GET', body = null, headers = {}, timeoutMs = 3000 }, { run = execFile } = {}) {
+  const lines = [`url = ${JSON.stringify(`http://${host}${p}`)}`, `request = ${method}`, `max-time = ${timeoutMs / 1000}`,
+    ...Object.entries({ ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}) }).map(([k, v]) => `header = ${JSON.stringify(`${k}: ${v}`)}`), ...(body ? [`data-raw = ${JSON.stringify(body)}`] : [])];
+  return new Promise((resolve, reject) => {
+    run('/usr/bin/curl', ['-q', '-s', '-S', '-i', '-K', '-'], { encoding: 'utf8' }, (e, out, err) => {
+      if (e) return reject(new Error(String(err).trim() || e.message));
+      const [head, ...rest] = String(out).split('\r\n\r\n');
+      const [status, ...fields] = head.split('\r\n');
+      resolve({ status: Number(status.split(' ')[1]), headers: Object.fromEntries(fields.map((f) => [f.slice(0, f.indexOf(':')).toLowerCase(), f.slice(f.indexOf(':') + 1).trim()])), body: rest.join('\r\n\r\n') });
+    }).stdin.end(`${lines.join('\n')}\n`);
+  });
+}
+
+export const httpReq = (q, { first = nodeReq, then = curlReq, platform = process.platform } = {}) => first(q).catch((e) => {
+  if (platform !== 'darwin' || e.code !== 'EHOSTUNREACH') throw e;
+  return then(q);
+});
 
 // One JSON-RPC call (POST /rpc), answering a 401 with the password when there is one.
 export async function rpc(host, method, params = {}, { password = null, request = httpReq } = {}) {
