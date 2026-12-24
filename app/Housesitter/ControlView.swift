@@ -38,10 +38,11 @@ struct ControlView: View {
                     HStack(spacing: 14) {
                         ZStack {
                             picture(fit)
-                            if !words.isEmpty || !turned {
+                            if !words.isEmpty || !(turned || typing && size.isAccessibilitySize) {
                                 Text(words.isEmpty ? "The picture is your trackpad. Slide to move, tap to click." : words)
                                     .font(.footnote).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.7), in: .rect(cornerRadius: 18, style: .continuous)).padding(.horizontal, 12)
                                     .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 14)
+                                    .dynamicTypeSize(...DynamicTypeSize.accessibility1) // it lies on the Mac's screen
                             }
                             touches()
                         }

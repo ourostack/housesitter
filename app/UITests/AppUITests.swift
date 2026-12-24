@@ -109,6 +109,12 @@ import XCTest
                 XCTAssertTrue(key.isHittable && key.frame.maxY <= keys.frame.minY, "\(way), \(name): \(key.frame) is above \(keys.frame)")
                 key.tap()
                 XCTAssertTrue(keys.waitForNonExistence(timeout: 10), "it puts the keyboard away")
+                if way == "sideways" {
+                    let hint = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'The picture is your trackpad'")).firstMatch
+                    XCTAssertTrue(hint.waitForExistence(timeout: 10))
+                    picture("sideways \(name)")
+                    XCTAssertLessThan(hint.frame.height * 4, app.frame.height, "\(name): the hint leaves the Mac's screen in view")
+                }
             }
             XCUIDevice.shared.orientation = .portrait
             sleep(2)
