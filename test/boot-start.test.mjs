@@ -65,3 +65,30 @@ test('once a day, compile cache nothing has read for 20 days goes', () => {
   assert.deepEqual(pass(), ['used']);
   fs.rmSync(data, { recursive: true, force: true });
 });
+
+// Dropping the page cache makes every program read its code again. One that merged nothing, minute after minute, helped stall a KVM.
+test('the page cache is dropped only for fragmented memory, with memory to spare, and not again soon after it helped nothing', () => {
+  const part = fs.readFileSync(new URL('../device/ouro-agent/boot-start.sh', import.meta.url), 'utf8').match(/^FRAG_MIN=[\s\S]*?(?=^M=)/m)[0];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-proc-')), at = (f) => path.join(dir, f);
+  fs.mkdirSync(at('sys/vm'), { recursive: true });
+  const free = (n) => `Node 0, zone   Normal   900   800   700   600   ${n}   0   0   0   0   0   0\n`;
+  // Whether it drops, with `before` large blocks free, `after` once dropped, and `mb` available.
+  const drops = (before, after, mb) => {
+    fs.writeFileSync(at('buddyinfo'), free(before));
+    fs.writeFileSync(at('meminfo'), `MemTotal: 1011524 kB\nMemAvailable: ${mb * 1000} kB\n`);
+    fs.writeFileSync(at('sys/vm/drop_caches'), '');
+    fs.writeFileSync(at('sync'), `#!/bin/sh\necho '${free(after).trim()}' > '${at('buddyinfo')}'\n`, { mode: 0o755 });
+    const r = spawnSync('sh', ['-c', `LOG='${at('log')}'\n${part}`], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOUSESITTER_PROC: dir, HOUSESITTER_RUN: dir } });
+    assert.equal(r.status, 0, r.stderr);
+    return fs.readFileSync(at('sys/vm/drop_caches'), 'utf8') === '1\n';
+  };
+  assert.equal(drops(300, 300, 500), false, 'not fragmented');
+  assert.equal(drops(20, 180, 280), false, 'too little memory left');
+  assert.equal(drops(20, 180, 500), true);
+  assert.equal(drops(20, 21, 500), true, 'the last one helped');
+  assert.equal(drops(20, 180, 500), false, 'the last one merged nothing');
+  const old = new Date(Date.now() - 11 * 60000);
+  fs.utimesSync(at('housesitter-cache-drop-no-help'), old, old);
+  assert.equal(drops(20, 180, 500), true, 'ten minutes on');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

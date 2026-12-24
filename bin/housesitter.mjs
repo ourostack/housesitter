@@ -280,7 +280,7 @@ async function buildSweepCmd() {
   const dd = Disk.realDiskDeps({ state: Copilot.stateDir(), ...Disk.repoRootsOf(hostDisk) });
   const r = await Disk.buildSweep({ dry_run: !!opt['dry-run'], if_due: !!opt['if-due'], t: Disk.diskPruneSettings(hostDisk) }, dd, (l) => { if (!json && !opt.quiet) console.log(l); });
   if (json) emit(r);
-  else if (!opt.quiet || r.removed?.length) say(r.action === 'not-due' ? `build sweep: not due (${Disk.gib(r.free)} free; last run ${r.last})` : `build sweep (${r.why}): ${r.action === 'preview' ? 'would free' : 'freed'} ${Disk.gib(r.freed)} from ${r.removed.length} folder(s); ${Disk.gib(r.free_after)} free${Object.keys(r.kept).length ? `; kept ${Object.entries(r.kept).map(([k, v]) => `${v} (${k})`).join(', ')}` : ''}${r.action === 'preview' ? '\nDry run; nothing was removed. Run for real, it would remove these folders for every agent on this Mac, and each would see its next build start cold or, in a resumed session, its scratch gone.' : ''}`);
+  else if (!opt.quiet || r.removed?.length) say(Disk.buildSweepSummary(r));
   return 0;
 }
 

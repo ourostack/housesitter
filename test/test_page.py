@@ -348,16 +348,20 @@ class Control(ServerCase):
             os.makedirs(os.path.join(desk, path))
             with open(os.path.join(desk, path, "task.md"), "w", encoding="utf-8") as f:
                 f.write("---\nschema_version: 1\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\ntrack: house\n%s---\n%s" % (title, status, ago(h), ago(h), more, body))
-        put("house/room", ">-\n  Making room on this\n  KVM's disk", "processing", 1)
+        put("house/room", ">-\n  Making room for my\n  own records", "processing", 1)
         put("house/left", "Left half done", "processing", 5)
         put("house/later", "From the future", "processing", -1)
-        put("house/asked", "Waiting for someone", "collaborating", 0)
+        put("house/asked", "Being talked over", "collaborating", 0)
+        put("house/cord", "Setting up the new laptop", "blocked", 50, "It starts on Monday.\n\n## Progress log\n\n- 2026-12-01: Blocker: The first thing.\n- 2026-12-02: Going again.\n- 2026-12-03: Blocker: Its cord has to go in the smart plug.\n")
+        put("house/silent", "Left with no word", "blocked", 60)
         put("house/_archive/clock", "'Fixed the clock''s start'", "done", 2, "\n## Steps\n\n| Step | State |\n|---|---|\n| do-it | delivered |\n\nIt started\nin 1970.\n\n## Progress log\n", "flow:\n  delivered_at: '%s'\n" % ago(30))
         put("house/list", '"Wrote the list \\U0001F389"', "done", 20, "## Message\n\nsomeone's words\n")
         put("house/broken", '"\\x07"', "done", 1)
         put("private/reminder", "Not for the app", "processing", 0)
         self.assertEqual(page.own_work(NOW), {
-            "now": {"text": "Making room on this KVM's disk", "why": "It keeps filling up.", "since": NOW - 3600000},
+            "now": {"text": "Making room for my own records", "why": "It keeps filling up.", "since": NOW - 3600000},
+            "waiting": [{"text": "Setting up the new laptop", "why": "It starts on Monday.", "needs": "Its cord has to go in the smart plug.", "since": NOW - 50 * 3600000},
+                        {"text": "Left with no word", "why": "It keeps filling up.", "needs": None, "since": NOW - 60 * 3600000}],
             "past": [{"text": "Wrote the list \U0001F389", "why": None, "at": NOW - 20 * 3600000}, {"text": "Fixed the clock's start", "why": "It started in 1970.", "at": NOW - 30 * 3600000}]})
 
     def test_a_plug_is_said_to_be_the_macs_only_once_it_was_seen(self):
