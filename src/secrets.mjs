@@ -33,8 +33,11 @@ export async function sealOnKvm({ name, which, target, store, ssh, onSitter }) {
   if (!value) throw fail('action-unavailable', `no ${which} for ${name} in this Mac's Keychain (${target.ref}). Fix: housesitter secret ${name} ${which} --kvm, type it, then Return`);
   const label = `'${String(name).replace(/'/g, `'\\''`)}'`;
   const r = await ssh(onSitter(`store-secret ${target.kvmName}${target.kvmName === 'mac' ? ` --for-mac ${label}` : ''}`), value);
-  if (r.status !== 0) throw fail('action-failed', `the KVM did not seal ${which}: ${String(r.stderr || r.stdout).trim().slice(0, 200) || `ssh exit ${r.status}`}`);
-  try { return JSON.parse(String(r.stdout).trim().split('\n').at(-1)); } catch { throw fail('action-failed', `the KVM gave no receipt for ${which}`); }
+  if (r.status !== 0) throw fail('action-failed', `the KVM did not seal ${which}: ${String(r.stderr || '').replaceAll(value, '…').trim().slice(0, 200) || `ssh exit ${r.status}`}`);
+  let receipt;
+  try { receipt = JSON.parse(String(r.stdout).trim().split('\n').at(-1)); } catch { throw fail('action-failed', `the KVM gave no receipt for ${which}`); }
+  if (receipt?.stored !== target.kvmName || !['hardware', 'machine-id'].includes(receipt.bound_to)) throw fail('action-failed', `the KVM gave an invalid receipt for ${which}`);
+  return { stored: receipt.stored, bound_to: receipt.bound_to, ...(receipt.unchanged === true ? { unchanged: true } : {}) };
 }
 
 // A pretend Keychain and KVM for `secret --fake`: nothing leaves this process.

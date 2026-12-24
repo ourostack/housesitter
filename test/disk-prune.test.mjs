@@ -106,8 +106,15 @@ test('unsaved work is saved to a bundle before its worktree is removed', async (
 
 // Linked worktrees keep their index, HEAD and reflog under the clone's .git/worktrees; age them with the files.
 const ageGitData = (clone, when) => {
-  const walk = (p) => { for (const e of fs.readdirSync(p, { withFileTypes: true })) { const f = path.join(p, e.name); if (e.isDirectory()) walk(f); fs.utimesSync(f, when, when); } };
-  try { walk(path.join(clone, '.git', 'worktrees')); } catch { /* none */ }
+  const walk = (p) => {
+    for (const e of fs.readdirSync(p, { withFileTypes: true })) {
+      const f = path.join(p, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (f.endsWith('/logs/HEAD')) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/> \d+ (?=[+-]\d{4})/g, `> ${Math.floor(when.getTime() / 1000)} `));
+      fs.utimesSync(f, when, when);
+    }
+  };
+  walk(path.join(clone, '.git', 'worktrees'));
 };
 
 test('every worktree removal is logged with its bundle, and a landed one with how it landed', async () => {
@@ -119,16 +126,59 @@ test('every worktree removal is logged with its bundle, and a landed one with ho
   assert.deepEqual(l.log.removals.map((r) => [r.dir, r.kind, r.why]), [['/w/r/done', 'landed worktree', 'in origin/main']]);
 });
 
-test('gitActivity reads a linked worktree\'s index, HEAD and reflog times, and is 0 outside git', () => {
+function quietWorktree() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ga-'));
-  const gd = path.join(root, 'main', '.git', 'worktrees', 'w'), wt = path.join(root, 'w');
-  fs.mkdirSync(path.join(gd, 'logs'), { recursive: true }); fs.mkdirSync(wt);
-  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${gd}\n`);
-  const t = new Date(Date.now() - 3600000);
-  for (const f of ['HEAD', 'index', 'logs/HEAD']) { fs.writeFileSync(path.join(gd, f), 'x'); fs.utimesSync(path.join(gd, f), t, t); }
-  const fresh = new Date(); fs.utimesSync(path.join(gd, 'logs/HEAD'), fresh, fresh);
-  assert.ok(Math.abs(gitActivity(wt) - fresh.getTime()) < 2000);
+  const main = path.join(root, 'main'), wt = path.join(root, 'w');
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=Test User', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
+  git(root, 'init', '-q', '-b', 'main', main);
+  fs.writeFileSync(path.join(main, 'a'), 'a');
+  git(main, 'add', 'a'); git(main, 'commit', '-qm', 'init');
+  git(main, 'worktree', 'add', '-q', '-b', 'w', wt);
+  const gd = git(wt, 'rev-parse', '--absolute-git-dir'), log = path.join(gd, 'logs/HEAD');
+  const old = new Date(Date.now() - 3 * DAY);
+  ageGitData(main, old);
+  for (const f of [wt, path.join(wt, '.git'), path.join(wt, 'a')]) fs.utimesSync(f, old, old);
+  const d = realDiskDeps({ home: root });
+  return { root, wt, git, gd, log, old, quiet: () => d.quietSince(wt, 2 * 3600000) };
+}
+
+test('gitActivity: rewriting an unchanged reflog leaves a linked worktree quiet; index, HEAD and file changes still count', () => {
+  const { root, wt, gd, log, old, quiet } = quietWorktree();
   assert.equal(gitActivity(root), 0);
+  assert.equal(quiet(), true);
+  fs.writeFileSync(log, fs.readFileSync(log));
+  assert.equal(quiet(), true, 'a maintenance rewrite added no entry');
+  for (const f of [path.join(gd, 'index'), path.join(gd, 'HEAD'), path.join(wt, 'a')]) {
+    const now = new Date();
+    fs.utimesSync(f, now, now);
+    assert.equal(quiet(), false, f);
+    fs.utimesSync(f, old, old);
+  }
+});
+
+test('gitActivity: a new reflog entry protects a linked worktree even with old file times', () => {
+  const { wt, git, gd, log, old, quiet } = quietWorktree();
+  git(wt, 'commit', '-q', '--allow-empty', '-m', 'timestamp in message: > 1234567890 +0000');
+  for (const f of [path.join(gd, 'index'), path.join(gd, 'HEAD'), log]) fs.utimesSync(f, old, old);
+  assert.equal(quiet(), false);
+});
+
+test('gitActivity: an empty or invalid final entry falls back to the reflog mtime, never an earlier entry', () => {
+  const { wt, log, quiet } = quietWorktree();
+  const entries = fs.readFileSync(log, 'utf8');
+  for (const text of ['', `${entries}\n`, `${entries}bad > 1234567890 +0000\tmessage\n`, entries.trimEnd(), entries.replace(/> \d+ /g, '> invalid ')]) {
+    fs.writeFileSync(log, text);
+    assert.equal(gitActivity(wt), fs.statSync(log).mtimeMs);
+    assert.equal(quiet(), false);
+  }
+});
+
+test('gitActivity: an unreadable reflog keeps its modification time', { skip: process.getuid?.() === 0 }, () => {
+  const { wt, log } = quietWorktree();
+  const recent = new Date(Date.now() - 60000);
+  fs.utimesSync(log, recent, recent);
+  fs.chmodSync(log, 0);
+  try { assert.equal(gitActivity(wt), fs.statSync(log).mtimeMs); } finally { fs.chmodSync(log, 0o600); }
 });
 
 test('keepUnsaved keeps a dirty or unpushed worktree and writes no bundle, while a clean one still goes', async () => {

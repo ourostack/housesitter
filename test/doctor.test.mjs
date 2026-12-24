@@ -20,6 +20,42 @@ const status = (over = {}) => ({
 });
 const plain = (m) => renderDoctor(m, { color: false, now: NOW });
 
+test('both status views show what happened to tailscaled without a tailnet or outbox reply', () => {
+  for (const [state, result] of [['running', 'started'], ['stopped', 'start failed'], ['unknown', 'could not verify start']]) {
+    const st = status({ tailscaled: { state, last_start: { at: NOW - 60000, result } } });
+    const rendered = plain(buildDoctor({ name: 'studio', sit: { status: st, via: 'ssh 192.168.1.50 (fallback)' }, now: NOW }));
+    assert.match(rendered, /via ssh 192\.168\.1\.50 \(fallback\)/);
+    for (const text of [describeStatus('studio', st, NOW), rendered]) {
+      assert.match(text, new RegExp(`tailscaled: ${state}.*${result}.*60 s ago`));
+    }
+  }
+  const unavailable = status({ tailscaled: { state: 'init script unavailable' } });
+  assert.match(describeStatus('studio', unavailable, NOW), /tailscaled: init script unavailable/);
+  assert.match(plain(buildDoctor({ name: 'studio', sit: { status: unavailable }, now: NOW })), /tailscaled: init script unavailable/);
+});
+
+test('tailscaled check age survives a newer status and is distinct from the start and KVM reachability', () => {
+  const st = status({ tailscaled: { state: 'running', checked_at: NOW - 300000, last_start: { at: NOW - 900000, result: 'started' } } });
+  const render = () => plain(buildDoctor({ name: 'studio', kvm: { error: 'unavailable' }, sit: { status: st, via: 'outbox (GitHub)' }, now: NOW }));
+  assert.match(render(), /not reached: unavailable/);
+  for (const text of [describeStatus('studio', st, NOW), render()]) {
+    assert.match(text, /tailscaled: running.*checked 5 min ago.*started 15 min ago/);
+  }
+  delete st.tailscaled.checked_at;
+  for (const text of [describeStatus('studio', st, NOW), render()]) {
+    assert.match(text, /tailscaled: .*running.*check time unknown/);
+    assert.doesNotMatch(text, /checked 9 s ago/);
+  }
+});
+
+test('uncolored status names the sitter read route separately from the KVM connection', () => {
+  for (const via of ['ssh kvm.example.ts.net', 'outbox (GitHub)', 'ssh 192.168.1.50 (fallback)']) {
+    const text = plain(buildDoctor({ name: 'studio', kvm: KVM, sit: { status: status(), via }, now: NOW }));
+    assert.ok(text.split('\n').some((line) => line.includes('studio') && line.includes(`via ${via}`)), via);
+    assert.match(text, /kvmd 4\.82 · via home LAN/);
+  }
+});
+
 test('status and doctor show overdue replies with processes up, and distinguish a stale copy from idle', async () => {
   const agent = { checked_at: NOW - 10000, pending: 2, oldest_at: NOW - 900000, daemon: true, watcher: true, last_reply_at: NOW - 60000 };
   let copy = status({ agent });

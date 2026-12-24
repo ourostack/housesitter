@@ -55,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.28"
+VERSION = "0.3.30"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -448,6 +448,15 @@ def is_jpeg(b):
     return isinstance(b, (bytes, bytearray)) and b[:2] == b"\xff\xd8"
 
 
+def picture_bytes(run, cmd, timeout=20, **kwargs):
+    """Make only the child expendable, before exec: both sides of a pipeline inherit the score."""
+    if sys.platform == "linux":
+        cmd = ["sh", "-c", 'echo 1000 > /proc/self/oom_score_adj || exit 1; exec "$@"', "picture", *cmd]
+    result = run(cmd, capture_output=True, timeout=timeout, **kwargs)
+    # A killed decoder's partial output can have the exact length of a smaller video mode.
+    return result.stdout if result.returncode == 0 else b""
+
+
 # Every snapshot asks kvmd the same thing, and nothing ever changes the streamer's parameters: a change (the old
 # MJPEG/H.264 flip, a different preview size) restarts the streamer, and each start takes video-encoder memory from CMA,
 # which fragmented and ran out on the Comet ("init venc failed", 2026-11-19: 41 starts in 5 minutes). Resizing is ours.
@@ -476,8 +485,8 @@ def shrink_jpeg(jpg, width, run=subprocess.run):
         return jpg
     n = next((k for k in (1, 2, 3) if -((-wh[0]) >> k) <= width), 3)
     try:
-        out = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-lowres", str(n), "-f", "image2pipe", "-i", "-", "-frames:v", "1",
-                   "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "-"], input=jpg, capture_output=True, timeout=20).stdout
+        out = picture_bytes(run, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-lowres", str(n), "-f", "image2pipe", "-i", "-", "-frames:v", "1",
+                                  "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "-"], input=jpg)
     except (OSError, subprocess.SubprocessError):
         return jpg
     return out if is_jpeg(out) else jpg
@@ -2180,7 +2189,7 @@ def longer(cmd):
 
 def _dump_frame(kvmd, run, cmd=FRAME_RAW):
     with StreamWarm(kvmd):
-        return run(["sh", "-c", cmd], capture_output=True, timeout=20).stdout
+        return picture_bytes(run, ["sh", "-c", cmd])
 
 
 def frame_raw(kvmd, run=subprocess.run, nudge=True):
@@ -2253,9 +2262,8 @@ def keep_screen(why, now=None, run=subprocess.run):
     the sitter refused to type is otherwise gone. Returns the path, or None; never raises, because the refusal stands."""
     try:
         yuv, w, h = LAST_FRAME
-        jpg = run(["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h),
-                   "-i", "-", "-frames:v", "1", "-c:v", "mjpeg", "-strict", "-1", "-q:v", "2", "-f", "image2pipe", "-"],
-                  input=yuv, capture_output=True, timeout=20).stdout
+        jpg = picture_bytes(run, ["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h),
+                                  "-i", "-", "-frames:v", "1", "-c:v", "mjpeg", "-strict", "-1", "-q:v", "2", "-f", "image2pipe", "-"], input=yuv)
         if not is_jpeg(jpg):
             return None
         d = os.path.join(HOME, "screens")
@@ -2271,18 +2279,20 @@ def keep_screen(why, now=None, run=subprocess.run):
 
 
 def frame_jpeg(kvmd, run=subprocess.run, width=None, nudge=True):
+    global LAST_FRAME
     if width:
         got = frame_raw(kvmd, run=run, nudge=nudge)
         if got and LAST_FRAME:
             yuv, w, h = shrink_yuv420(*LAST_FRAME, width)
-            out = run(["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h),
-                       "-i", "-", "-frames:v", "1", "-c:v", "mjpeg", "-strict", "-1", "-q:v", "5", "-f", "image2pipe", "-"],
-                      input=yuv, capture_output=True, timeout=20).stdout
+            out = picture_bytes(run, ["ffmpeg", "-hide_banner", "-loglevel", "quiet", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h),
+                                      "-i", "-", "-frames:v", "1", "-c:v", "mjpeg", "-strict", "-1", "-q:v", "5", "-f", "image2pipe", "-"], input=yuv)
             if is_jpeg(out):
+                LAST_FRAME = (yuv, w, h)  # grid_of may need the pixels that went into this JPEG
                 return out
+    forget_frame()  # the pipeline below captures a different frame
     for cmd in (FRAME_JPEG, longer(FRAME_JPEG)):
         with StreamWarm(kvmd):
-            out = run(["sh", "-c", cmd], capture_output=True, timeout=20).stdout
+            out = picture_bytes(run, ["sh", "-c", cmd])
         if is_jpeg(out):
             break
     if not is_jpeg(out):
@@ -2816,8 +2826,8 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
 def glimpse_of_jpeg(jpg, run=subprocess.run, size=GLIMPSE):
     """The same glimpse from a kvmd JPEG snapshot, scaled by the KVM's own ffmpeg."""
     gw, gh = size
-    out = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "image2pipe", "-i", "-", "-vf", "scale=%d:%d:flags=area" % (gw, gh),
-               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], input=jpg, capture_output=True, timeout=20).stdout
+    out = picture_bytes(run, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "image2pipe", "-i", "-", "-vf", "scale=%d:%d:flags=area" % (gw, gh),
+                              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], input=jpg)
     return {"w": gw, "h": gh, "rgb": base64.b64encode(out).decode("ascii")} if len(out) == gw * gh * 3 else None
 
 
@@ -2825,8 +2835,12 @@ def glimpse_of_jpeg(jpg, run=subprocess.run, size=GLIMPSE):
 # A frame id is a small perceptual hash of one picture: 16x9 grey cells, each the area average of its part of the
 # screen, kept to 4 bits, with the time it was taken and a tag only this KVM can make. `screenshot` and `look` hand one
 # out; type_secret takes the one its caller judged and types only if a fresh picture still matches it. Nothing is kept:
-# the id carries all it needs, so the sitter's memory stays as it was.
+# the id carries all it needs, including a fingerprint of fine marks when the averages hide dark-screen text.
 FRAME_GRID = (16, 9)
+FRAME_CELLS = FRAME_GRID[0] * FRAME_GRID[1]
+DETAIL_SCALE = 10
+DETAIL_GRID = tuple(n * DETAIL_SCALE for n in FRAME_GRID)
+DETAIL_BYTES = 16
 FRAME_MAX_AGE_MS = 30000
 FRAME_CELL_OK, FRAME_CELL_MAX, FRAME_CELLS_OVER = 20, 40, 3  # grey levels of 255; a stored cell is within 8 of its value
 
@@ -2859,8 +2873,33 @@ def gray_cells(buf, w, h, size=FRAME_GRID):
     return bytes(out)
 
 
+def picture_grid(y, w, h):
+    """Keep the ordinary averages. On a dark picture they can erase entire lines of small text."""
+    grid = gray_cells(y, w, h)
+    mean = sum(grid) / FRAME_CELLS
+    cols = FRAME_GRID[0]
+    fw, fh = DETAIL_GRID
+    if not BOOT["black_mean"] <= mean < LIT_LUMA or not grid_flat(grid) or w < fw or h < fh:
+        return grid
+    fine = gray_cells(y, w, h, (fw, fh))
+    if grid_flat(fine):
+        return grid
+    # A centred NO LIVE VIDEO caption, a caret or isolated noise isn't a screen. Require strokes in
+    # several parts outside the centre, on different lines, then bind the whole pattern to this frame.
+    counts = [0] * FRAME_CELLS
+    for i, value in enumerate(fine):
+        if value >= 2 * LIT_LUMA:
+            row, col = divmod(i, fw)
+            counts[(row // DETAIL_SCALE) * cols + col // DETAIL_SCALE] += 1
+    parts = [i for i, n in enumerate(counts) if n >= 4 and not central_cell(i)]
+    if len(parts) < 4 or parts[-1] // cols - parts[0] // cols < 2 or len({i % cols for i in parts}) < 2:
+        return grid
+    # Bright marks establish contrast, but the prompt itself may be dimmer. Match every fine grey level.
+    return grid + hashlib.sha256(fine).digest()[:DETAIL_BYTES]
+
+
 def frame_grid(jpg, run=subprocess.run):
-    """The picture as 16x9 grey cells (bytes), or None. No ffmpeg filter (the Comet's ffmpeg has none, not even scale,
+    """The picture as 16x9 grey cells and optional dark detail (bytes), or None. No ffmpeg filter (the Comet's ffmpeg has none, not even scale,
     2026-11-19), and so no pixel-format conversion either, which would need scale: ffmpeg only decodes the JPEG to raw
     planar YUV in its own format, shrunk in the decoder itself where it can (-lowres: each 8x8 block becomes its
     average, about 160 pixels wide); the luma plane comes first, and Python averages its cells."""
@@ -2868,16 +2907,16 @@ def frame_grid(jpg, run=subprocess.run):
     if not wh:
         return None
     w, h = wh
-    shrink = next((n for n in (3, 2, 1) if (w >> n) >= 120), 0)
+    shrink = next((n for n in (3, 2, 1) if (w >> n) >= DETAIL_GRID[0] and (h >> n) >= DETAIL_GRID[1]), 0)
     for n in ((shrink, 0) if shrink else (0,)):
         cw, ch = -((-w) >> n), -((-h) >> n)
         try:
-            out = run(["ffmpeg", "-hide_banner", "-loglevel", "error"] + (["-lowres", str(n)] if n else []) + ["-f", "image2pipe", "-i", "-",
-                       "-frames:v", "1", "-f", "rawvideo", "-"], input=jpg, capture_output=True, timeout=20).stdout
+            out = picture_bytes(run, ["ffmpeg", "-hide_banner", "-loglevel", "error"] + (["-lowres", str(n)] if n else []) +
+                                ["-f", "image2pipe", "-i", "-", "-frames:v", "1", "-f", "rawvideo", "-"], input=jpg)
         except (OSError, subprocess.SubprocessError):
             return None
         if cw * ch <= len(out) <= 3 * cw * ch:  # grey, 4:2:0, 4:2:2 or 4:4:4: the luma plane is first
-            return gray_cells(memoryview(out)[:cw * ch], cw, ch)
+            return picture_grid(memoryview(out)[:cw * ch], cw, ch)
     return None
 
 
@@ -2889,7 +2928,7 @@ def grid_of(jpg):
         g = frame_grid(jpg)
         if not g and LAST_FRAME:
             yuv, w, h = LAST_FRAME
-            g = gray_cells(memoryview(yuv)[:w * h], w, h)
+            g = picture_grid(memoryview(yuv)[:w * h], w, h)
         return g
     finally:
         LAST_FRAME = None
@@ -2903,14 +2942,14 @@ def forget_frame():
 def screen_grid(kvmd, width=1280):
     """A fresh picture, the same way `screenshot` takes one, as frame_grid's cells."""
     forget_frame()
-    return grid_of(snapshot_jpeg(kvmd, frame=lambda k: frame_jpeg(k, width=width)))
+    return grid_of(shrink_jpeg(snapshot_jpeg(kvmd, frame=lambda k: frame_jpeg(k, width=width)), width))
 
 
 def _frame_tag(payload):
     return hmac.new(device_key()[0], b"housesitter frame id\x00" + payload.encode("ascii"), hashlib.sha256).hexdigest()[:12]
 
 
-FRAME_FLAT_STD = 6  # grey levels: kvmd's "NO LIVE VIDEO" placeholder is near-uniform; a real screen isn't
+FRAME_FLAT_STD = 6  # minimum spread in grey levels, on the ordinary grid or the finer dark-screen check
 
 
 def video_live(kvmd):
@@ -2934,6 +2973,13 @@ def grid_flat(cells):
     return (sum((c - m) ** 2 for c in cells) / len(cells)) ** 0.5 < FRAME_FLAT_STD
 
 
+def picture_refusal(source, cells, detail, which):
+    if source == "live" and (detail or not grid_flat(cells)):
+        return None
+    why = "live video was not confirmed" if source != "live" else "too little detail to rule out the NO LIVE VIDEO placeholder"
+    return {"ok": False, "code": "action-unavailable", "result": "the KVM can't see the screen clearly in %s: %s; it types nothing. Check the video and take a fresh screenshot" % (which, why)}
+
+
 def live_grid(kvmd, take):
     """(cells, "live" or "offline") for a picture `take()` returns: live only if kvmd says there is video both before and
     after it was taken."""
@@ -2945,9 +2991,12 @@ def live_grid(kvmd, take):
 def frame_id(grid, at, source="live"):
     """"f2.<ms>.<cells>.<source>.<tag>" (source: "live", or "offline" for a picture taken without live video), or None
     when there is no grid or no device key to tag it with."""
-    if not grid or len(grid) != FRAME_GRID[0] * FRAME_GRID[1] or source not in ("live", "offline"):
+    if not grid or len(grid) not in (FRAME_CELLS, FRAME_CELLS + DETAIL_BYTES) or source not in ("live", "offline"):
         return None
-    packed = bytes((grid[i] >> 4) << 4 | (grid[i + 1] >> 4) for i in range(0, len(grid), 2))
+    cells, detail = grid[:FRAME_CELLS], grid[FRAME_CELLS:]
+    if not detail and grid_flat(cells) and not grid_flat([(c & 240) + 8 for c in cells]):
+        return None  # rounding across a 4-bit boundary must not invent contrast
+    packed = bytes((cells[i] & 240) | (cells[i + 1] >> 4) for i in range(0, FRAME_CELLS, 2)) + detail
     payload = "f2.%d.%s.%s" % (at, base64.urlsafe_b64encode(packed).decode("ascii").rstrip("="), source)
     try:
         return "%s.%s" % (payload, _frame_tag(payload))
@@ -2956,7 +3005,7 @@ def frame_id(grid, at, source="live"):
 
 
 def parse_frame_id(fid):
-    """(taken at, the 16x9 cells as grey levels, its source) from a frame id this KVM made, else None."""
+    """(taken at, grey cells plus any detail fingerprint, source) from a frame id this KVM made, else None."""
     try:
         v, at, cells, source, tag = str(fid).split(".")
         if v != "f2" or source not in ("live", "offline") or not hmac.compare_digest(tag, _frame_tag("%s.%s.%s.%s" % (v, at, cells, source))):
@@ -2964,9 +3013,11 @@ def parse_frame_id(fid):
         packed = base64.urlsafe_b64decode(cells + "=" * (-len(cells) % 4))
     except (ValueError, TypeError, RuntimeError):
         return None
-    if len(packed) * 2 != FRAME_GRID[0] * FRAME_GRID[1]:
+    size = FRAME_CELLS // 2
+    if len(packed) not in (size, size + DETAIL_BYTES):
         return None
-    return int(at), [((b >> sh) & 15) * 16 + 8 for b in packed for sh in (4, 0)], source
+    grid = bytes(((b >> sh) & 15) * 16 + 8 for b in packed[:size] for sh in (4, 0))
+    return int(at), grid + packed[size:], source
 
 
 FRAME_REGION_MIN_CELLS = 4  # a region is at least this many of the 16x9 cells: never one cell that happens to match
@@ -3016,8 +3067,8 @@ def central_cell(i):
 
 def decode_picture(path, run=subprocess.run, w=2560):
     """A saved picture (PNG, JPEG) as a yuv420p frame w wide, with ffmpeg: (yuv, w, h) or None."""
-    out = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path, "-frames:v", "1", "-vf", "scale=%d:-2" % w,
-               "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], capture_output=True, timeout=60).stdout
+    out = picture_bytes(run, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path, "-frames:v", "1", "-vf", "scale=%d:-2" % w,
+                              "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], timeout=60)
     h = len(out) * 2 // (3 * w)
     return (out, w, h) if out and len(out) == w * h * 3 // 2 else None
 
@@ -3322,8 +3373,8 @@ def proof_frame(kvmd, all_frames=False, run=subprocess.run, now=None):
             out["withheld"] = why
             return out
     yuv, w, h = LAST_FRAME
-    jpg = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h), "-i", "-",
-               "-frames:v", "1", "-c:v", "mjpeg", "-strict", "-1", "-q:v", "5", "-f", "image2pipe", "-"], input=yuv, capture_output=True, timeout=30).stdout
+    jpg = picture_bytes(run, ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "%dx%d" % (w, h), "-i", "-",
+                              "-frames:v", "1", "-c:v", "mjpeg", "-strict", "-1", "-q:v", "5", "-f", "image2pipe", "-"], input=yuv, timeout=30)
     out["jpeg"] = base64.b64encode(jpg).decode("ascii") if is_jpeg(jpg) else None
     return out
 
@@ -3507,7 +3558,7 @@ def ring_app(opener=urllib.request.urlopen):
     for phone in load("push.json", []):
         if str(phone).startswith(APP_PUSH):
             try:
-                opener(urllib.request.Request(phone, data=b"", headers={"Topic": "mac"}, method="POST"), timeout=10).close()
+                opener(urllib.request.Request(phone, data=b"", headers={"User-Agent": "housesitter", "Topic": "mac"}, method="POST"), timeout=10).close()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -3627,9 +3678,64 @@ def tailnet_self(run=subprocess.run):
         return None
 
 
+TAILSCALE_CONFIG = "/etc/kvmd/user/tailscale.json"
+TAILSCALE_INIT = "/etc/init.d/S99tailscale"
+
+
+def tailscaled_state():
+    """A failed tailnet connection says nothing about the daemon. Only pidof's clean miss means stopped."""
+    try:
+        p = subprocess.run(["pidof", "tailscaled"], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return "unknown"
+    if p.returncode == 0 and re.fullmatch(r"[1-9]\d*(?:\s+[1-9]\d*)*", p.stdout.strip()):
+        return "running"
+    return "stopped" if p.returncode == 1 and not p.stdout.strip() and not p.stderr.strip() else "unknown"
+
+
+def keep_tailscaled(previous, now, log):
+    """Recover the Comet's existing service, never enable it or sign it in."""
+    last = (previous or {}).get("last_start")
+    history = {"last_start": last} if last else {}
+    try:
+        with open(TAILSCALE_CONFIG) as f:
+            settings = json.load(f)
+    except FileNotFoundError:
+        return {"state": "settings missing", **history} if last else None
+    except (OSError, ValueError):
+        return {"state": "cannot read settings", **history}
+    if not isinstance(settings, dict) or type(settings.get("enable")) is not bool:
+        return {"state": "unknown setting", **history}
+    if not settings["enable"]:
+        return {"state": "disabled", **history}
+    if not os.access(TAILSCALE_INIT, os.X_OK):
+        return {"state": "init script unavailable", **history}
+    status = {"state": tailscaled_state(), **history}
+    if status["state"] != "stopped" or (last and 0 <= now - last["at"] < 60000):
+        return status
+    try:
+        p = subprocess.run([TAILSCALE_INIT, "start"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=10)
+        failure = "start failed" if p.returncode else None
+    except subprocess.TimeoutExpired:
+        failure = "start timed out"
+    except OSError:
+        failure = "start failed"
+    status["state"] = tailscaled_state()
+    result = failure or {"running": "started", "stopped": "still stopped", "unknown": "could not verify start"}[status["state"]]
+    status["last_start"] = {"at": now, "result": result}
+    log("tailscaled: %s; %s" % (result, status["state"]))
+    return status
+
+
 def should_publish(st, status, now, beat_min=10):
+    def service_event(record):
+        service = record.get("tailscaled") or {}
+        return service.get("state"), service.get("last_start")
+
     last = st.get("published") or {}
     return (status["state"] != last.get("state") or (status.get("agent") or {}).get("state") != last.get("replies")
+            or service_event(status) != service_event(last)
             or bool(status.get("actions")) or now - last.get("at", 0) >= beat_min * 60000)
 
 
@@ -3768,6 +3874,7 @@ def type_secret(a, cfg, kvmd, st, now, via, log=lambda m: None):
         return {"ok": False, "code": "input-invalid", "result": "args.prompt: one line (1-200 characters) saying which prompt you see and where, like \"sudo password prompt in Terminal\""}
     if not isinstance(enter, bool):
         return {"ok": False, "code": "input-invalid", "result": "args.enter: true or false"}
+    started = time.monotonic()
     seen = parse_frame_id(a.get("seen"))
     if not seen:
         return {"ok": False, "code": "input-invalid", "result": "args.seen: the frame id from the screenshot or look in which you saw the focused password field (result.frame), as the sitter gave it"}
@@ -3793,11 +3900,13 @@ def type_secret(a, cfg, kvmd, st, now, via, log=lambda m: None):
     if len(used) >= TYPE_SECRETS_PER_HOUR:
         frees = min(e["at"] for e in used) + 3600000
         return {"ok": False, "code": "action-unavailable", "result": "type_secret budget used (%d in the last hour); one frees up in %d min" % (TYPE_SECRETS_PER_HOUR, max(1, (frees - now + 59999) // 60000))}
-    seen_at, seen_cells, seen_source = seen
+    seen_at, judged, seen_source = seen
+    seen_cells, seen_detail = judged[:FRAME_CELLS], judged[FRAME_CELLS:]
     if not -5000 <= now - seen_at <= FRAME_MAX_AGE_MS:
         return {"ok": False, "code": "action-unavailable", "result": "the picture you judged is %d s old; take a fresh screenshot, check the password field still has focus, and pass its frame within %d s" % ((now - seen_at) // 1000, FRAME_MAX_AGE_MS // 1000)}
-    if seen_source != "live" or grid_flat(seen_cells):
-        return {"ok": False, "code": "action-unavailable", "result": "the KVM can't see the screen: the picture you judged was %s, not the Mac's screen; it types nothing" % ("taken without live video (kvmd's no-signal placeholder or a stale frame)" if seen_source != "live" else "near-uniform, like kvmd's NO LIVE VIDEO placeholder")}
+    refusal = picture_refusal(seen_source, seen_cells, seen_detail, "the picture you judged")
+    if refusal:
+        return refusal
     fresh, source, why = None, None, "no picture decoded"
     for i in range(CHECK_PICTURE_TRIES):
         if i:
@@ -3810,13 +3919,17 @@ def type_secret(a, cfg, kvmd, st, now, via, log=lambda m: None):
             break
     if not fresh:
         return {"ok": False, "code": "action-unavailable", "result": "the check picture failed %d times, 1 s apart (%s), so it types nothing; that says nothing about whether the screen changed: try again" % (CHECK_PICTURE_TRIES, why)}
-    if source != "live" or grid_flat(fresh):
-        return {"ok": False, "code": "action-unavailable", "result": "the KVM can't see the screen: kvmd has no live video now, or its picture is near-uniform like the NO LIVE VIDEO placeholder; it types nothing"}
+    fresh, detail = fresh[:FRAME_CELLS], fresh[FRAME_CELLS:]
+    refusal = picture_refusal(source, fresh, detail, "the check picture")
+    if refusal:
+        return refusal
     if classify_frame({"mean": sum(fresh) / len(fresh), "top_edges": 0}) == "black":
         return {"ok": False, "code": "action-unavailable", "result": "the screen is black now (asleep, or no picture): no password field to type into"}
-    moved = frame_moved(seen_cells, fresh, cells)
+    moved = frame_moved(seen_cells, fresh, cells) or ("the detail on the dark screen changed" if seen_detail != detail else None)
     if moved:
         return {"ok": False, "code": "action-unavailable", "result": "the screen changed since the picture you judged (%s); look again, and pass the new frame if the password field still has focus" % moved}
+    if now - seen_at + (time.monotonic() - started) * 1000 > FRAME_MAX_AGE_MS:
+        return {"ok": False, "code": "action-unavailable", "result": "the picture expired during the check; take a fresh screenshot and check that the password field still has focus"}
     who = "%s:%s" % (via, str(a.get("by") or "operator")[:64])
     if cfg.get("dry_run"):
         return {"ok": True, "result": "dry-run: would type %s at %s" % (name, prompt)}
@@ -4451,6 +4564,10 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     fixed_now = now
     now = now if now is not None else int(time.time() * 1000)
     st = load("state.json", {"mem": None, "ledger": []})
+    if resident and not cfg.get("dry_run"):
+        st["tailscaled"] = keep_tailscaled(st.get("tailscaled"), now, log)
+        if st["tailscaled"] is not None:
+            st["tailscaled"]["checked_at"] = now
     mem, ledger = restamp(st.get("mem") or {}, now), st.get("ledger") or []
     obs = observe(cfg, kvmd, power, mem, now)
     if expired and expired():
@@ -4557,6 +4674,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
               "streamer_restarts_hour": note_streamer(st, now, ustreamer_pids()),
               "probes": {"health": bool((cfg.get("health") or {}).get("port") or (cfg.get("health") or {}).get("url")), "watched_by": bool((cfg.get("watched_by") or {}).get("url")) or bool((cfg.get("heartbeat") or {}).get("url"))},
               **({"boot": bs} if bs is not None else {}),
+              **({"tailscaled": st["tailscaled"]} if st.get("tailscaled") else {}),
               **({"agent": agent} if agent is not None else {}),
               **{k: v for k, v in seen.items() if v}}
     o = cfg.get("outbox") or {}
@@ -4567,10 +4685,10 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if gh and o.get("gist") and should_publish(st, status, now, o.get("beat_min", 10)):
         try:
             gh.put(o["gist"], {"%s.sitter.json" % cfg.get("name", "mac"): json.dumps(status, indent=1)})
-            st["published"] = {"at": now, "state": status["state"], "replies": (agent or {}).get("state")}
+            st["published"] = {"at": now, "state": status["state"], "replies": (agent or {}).get("state"), "tailscaled": st.get("tailscaled")}
         except Exception as e:  # noqa: BLE001
             log("outbox publish failed: %s" % str(e)[:160])
-    save_state(st, ("mem", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer"))
+    save_state(st, ("mem", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer") + (("tailscaled",) if resident else ()))
     save("status.json", status)
     heartbeat(cfg, status)
     return status

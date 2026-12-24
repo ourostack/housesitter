@@ -441,14 +441,14 @@ def push(kind="answer", opener=urllib.request.urlopen, run=subprocess.run):
     if not to:
         return
     key, public = push_key(run)
-    for phone in to:
+    for phone in to:  # a User-Agent, because Cloudflare turns Python's own away (403, error 1010)
         claims = {"aud": "/".join(phone.split("/")[:3]), "exp": int(time.time()) + 3600, "sub": "https://github.com/ourostack/housesitter"}
         words = ".".join(b64(json.dumps(part).encode("utf-8")) for part in ({"typ": "JWT", "alg": "ES256"}, claims))
         der = run(["openssl", "dgst", "-sha256", "-sign", key], input=words.encode("ascii"), check=True, stdout=subprocess.PIPE).stdout
         r = der[4:4 + der[3]]  # the signature is two numbers; push services want them bare, 32 bytes each
         s = der[6 + der[3]:]
         proof = b64(b"".join(n[-32:].rjust(32, b"\0") for n in (r, s)))
-        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"TTL": "86400", "Urgency": "high", "Topic": kind, "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
+        ask = urllib.request.Request(phone, data=b"", method="POST", headers={"User-Agent": "housesitter", "TTL": "86400", "Urgency": "high", "Topic": kind, "Authorization": "vapid t=%s.%s, k=%s" % (words, proof, b64(public))})
         try:
             opener(ask, timeout=15).close()
         except urllib.error.HTTPError as e:

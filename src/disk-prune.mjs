@@ -45,7 +45,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
-import { archive, compressHistory, deps as shepherdDeps } from '@ouro.bot/shepherd';
+import { archive, compressHistory, deps as shepherdDeps, readTail } from '@ouro.bot/shepherd';
 import { realDeps, snapshot, stateDir } from './copilot-app.mjs';
 import { iso, readJson, realTell, writeJson } from './recovery.mjs';
 import { withBlock } from './lean-hook.mjs';
@@ -1021,15 +1021,28 @@ export function siblingVolumes(apfs, mounted) {
 // A listed session is a candidate for losing regenerable files only when nothing runs it and no automation will wake it.
 export const mayThinSession = (id, { live, running, automated }) => live.has(id) && !running.has(id) && !automated.has(id);
 
-// The newest of a checkout's own git activity (index, HEAD, reflog), so a lane that is only committing, fetching or switching
-// branches reads as active; a linked worktree's git data sits behind its `.git` file.
+// Git maintenance can rewrite logs/HEAD without adding an entry. Trust only the final complete record, never a date in its message.
+function reflogActivity(file) {
+  let st;
+  try { st = fs.statSync(file, { throwIfNoEntry: false }); } catch { return Date.now(); }
+  if (!st?.isFile()) return st?.mtimeMs ?? 0;
+  const lines = readTail(file, 64 * 1024);
+  if (lines.at(-1) !== '') return st.mtimeMs;
+  const header = lines.at(-2)?.split('\t', 1)[0];
+  const entry = /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]+) [^<>]* <[^<>]*> (\d+) [+-](?:[01]\d|2[0-3])[0-5]\d$/.exec(header);
+  if (!entry || entry[1].length !== entry[2].length) return st.mtimeMs;
+  const ms = Number(entry[3]) * 1000;
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : st.mtimeMs;
+}
+
+// A linked worktree's own index, HEAD and reflog sit behind its `.git` file.
 export function gitActivity(d) {
   let dir = path.join(d, '.git');
   try {
     if (fs.statSync(dir).isFile()) { const m = fs.readFileSync(dir, 'utf8').match(/^gitdir:\s*(.+)$/m); if (!m) return 0; dir = path.resolve(d, m[1].trim()); }
   } catch { return 0; }
-  let newest = 0;
-  for (const f of ['index', 'HEAD', 'logs/HEAD']) { try { newest = Math.max(newest, fs.statSync(path.join(dir, f)).mtimeMs); } catch { /* none */ } }
+  let newest = reflogActivity(path.join(dir, 'logs/HEAD'));
+  for (const f of ['index', 'HEAD']) { try { newest = Math.max(newest, fs.statSync(path.join(dir, f)).mtimeMs); } catch { /* none */ } }
   return newest;
 }
 
