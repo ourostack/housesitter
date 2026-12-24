@@ -59,8 +59,7 @@ The recogniser's frame features come from real frames from our Comet and Mac min
 
 | Adapter | Config | Notes |
 | --- | --- | --- |
-| Shelly Gen2+ / Gen4 plug, Wi-Fi | `{"kind": "shelly", "url": "http://192.168.1.60"}` | `Switch.Set` with `toggle_after`, so the plug switches itself back on even if the sitter dies mid-cycle. Set the plug to turn on after a power outage. |
-| The same plug over Bluetooth | `{"kind": "shelly-ble", "mac": "AA:BB:…"}` | For a network the plug can't join (a captive-portal guest network). Needs a USB Bluetooth adapter in the KVM and Python's `bleak` on it. Not yet verified. |
+| Shelly Gen2+ / Gen4 plug, over Bluetooth | `housesitter plug <mac> adopt` writes it: `{"kind": "shelly-ble", "mac": "AA:BB:…", "id": "…"}` | Needs a USB Bluetooth adapter in the KVM, and nothing installed on it. `Switch.Set` with `toggle_after`, so the plug switches itself back on even if the sitter dies mid-cycle. `housesitter plug <mac> wifi` adds Wi-Fi, for a computer to use when the KVM is down. |
 | Anything with a CLI | `{"kind": "command", "cycle": "…", "on": "…", "status": "…"}` | Home Assistant, a relay, another plug. Commands run without a shell. |
 | Fingerbot on the power button | `{"kind": "fingerbot"}` | Through GLKVM's Fingerbot API. On a Mac mini the button is underneath at the back. |
 | ATX board | — | Not for Macs: there is no ATX header. |

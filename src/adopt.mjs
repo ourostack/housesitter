@@ -438,7 +438,7 @@ export function steps() {
         if (Object.hasOwn(mac, 'unlock')) config.unlock = mac.unlock;
         if (Object.hasOwn(mac, 'unlock_lock_screen')) config.unlock_lock_screen = mac.unlock_lock_screen === true || mac.unlock_lock_screen === 'on_request' ? mac.unlock_lock_screen : false;
         if (x.location || mac.location) config.location = x.location || mac.location;
-        if (Object.hasOwn(mac, 'power')) config.power = mac.power || null;
+        if (mac.power) config.power = mac.power; // a plug is the KVM's own to remember (housesitter plug <mac> adopt)
         if (Object.hasOwn(mac, 'health')) config.health = mac.health || null;
         if (Object.hasOwn(mac, 'notify')) config.notify = sitterNotify(mac.notify);
         if (Object.hasOwn(mac, 'watched_by') || Object.hasOwn(mac, 'heartbeat')) {
@@ -538,18 +538,6 @@ export function steps() {
         const r = await pushPeerTrust(x);
         if (!r.ok) return r;
         return { ok: true, detail: r.ops.length ? `key ${r.kid} sealed; signed requests for ${PS.formatOps(r.ops)} are authorized by your standing word, no console confirmation` : `key ${r.kid} sealed; no standing authorization recorded yet (housesitter peer authorize), so privileged asks still wait for you` };
-      },
-    },
-    {
-      id: 'plug-password', title: "The smart plug's own password onto the sitter",
-      async run(x) {
-        if (!x.mac.power && installed?.power) return { ok: true, skipped: true, detail: 'kept the existing plug settings' };
-        if (!x.mac.power?.auth) return { ok: true, skipped: true, detail: x.mac.power ? 'skipped (the plug has no password)' : 'skipped (no plug yet: housesitter plug <mac> adopt, once it is on the Mac\'s cord)' };
-        const ref = x.mac.plug_password || `keychain:housesitter/${x.name}-plug`;
-        if (!x.deps.secrets.has(ref)) return { ok: false, decision: true, detail: `no plug password at ${ref}: run housesitter plug ${x.name} adopt again` };
-        if (x.dryRun) return { ok: true, detail: 'would copy the plug password to the sitter (sealed, root-only)' };
-        const r = await storeSecret(x, 'plug', x.deps.secrets.get(ref));
-        return r.ok ? { ok: true, detail: `stored (sealed to the KVM's ${r.bound_to} ids)` } : { ok: false, detail: r.detail };
       },
     },
     {

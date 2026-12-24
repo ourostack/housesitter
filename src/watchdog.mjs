@@ -117,7 +117,8 @@ export function decide(mem, ledger, now, caps, cfg = DEFAULTS) {
   } else if (s === 'hung') {
     const cycles = recent(ledger, 'power_cycle', now, 24 * 60).length;
     const gapOk = !recent(ledger, 'power_cycle', now, cfg.cycle_gap_min).length;
-    if (caps.plug && gapOk && cycles < cfg.cycles_per_day) { if (!want('power_cycle', `powered but not answering for ${cfg.hung_min}+ min`)) stuck = 'power cycles did not bring it back'; }
+    if (caps.plug && caps.ask) stuck = `powered but not answering for ${cfg.hung_min}+ min. Restarting it cuts its power, and that waits for you: Restart in the app, or housesitter power-cycle <mac>`;
+    else if (caps.plug && gapOk && cycles < cfg.cycles_per_day) { if (!want('power_cycle', `powered but not answering for ${cfg.hung_min}+ min`)) stuck = 'power cycles did not bring it back'; }
     else if (caps.fingerbot && gapOk && cycles < cfg.cycles_per_day) { if (!want('press_power', 'hung; long press to force off, then press to start')) stuck = 'Fingerbot presses did not bring it back'; }
     else stuck = caps.plug || caps.fingerbot ? `power-cycle budget used (${cycles} today)` : 'hung, and no smart plug or Fingerbot to restart it';
   } else if (s === 'off') {

@@ -39,7 +39,10 @@ sitter.log. Python 3 standard library only: nothing to pip-install, so a firmwar
 https://github.com/ourostack/housesitter
 """
 import base64
+import ctypes
 import datetime
+import errno
+import fcntl
 import hashlib
 import hmac
 import http.client
@@ -47,7 +50,9 @@ import json
 import math
 import os
 import re
+import select
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -55,7 +60,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.30"
+VERSION = "0.3.31"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -170,7 +175,9 @@ def decide(mem, ledger, now, caps, cfg=DEFAULTS):
     elif s == "hung":
         cycles = len(_recent(ledger, "power_cycle", now, 24 * 60))
         gap_ok = not _recent(ledger, "power_cycle", now, cfg["cycle_gap_min"])
-        if caps.get("plug") and gap_ok and cycles < cfg["cycles_per_day"]:
+        if caps.get("plug") and caps.get("ask"):
+            stuck = "powered but not answering for %d+ min. Restarting it cuts its power, and that waits for you: Restart in the app, or housesitter power-cycle <mac>" % cfg["hung_min"]
+        elif caps.get("plug") and gap_ok and cycles < cfg["cycles_per_day"]:
             if not want("power_cycle", "powered but not answering for %d+ min" % cfg["hung_min"]):
                 stuck = "power cycles did not bring it back"
         elif caps.get("fingerbot") and gap_ok and cycles < cfg["cycles_per_day"]:
@@ -1218,16 +1225,6 @@ def _h(x):
     return hashlib.sha256(x.encode("utf-8")).hexdigest()
 
 
-def shelly_digest(challenge, method, uri, password, user="admin", cnonce=None, nc=1):
-    """Shelly Gen2+ HTTP digest (RFC 7616, SHA-256): the Authorization header for one request."""
-    f = dict(re.findall(r'(\w+)="?([^",]+)"?', challenge or ""))
-    cnonce = cnonce or os.urandom(8).hex()
-    ha1 = _h("%s:%s:%s" % (user, f.get("realm", ""), password))
-    resp = _h("%s:%s:%08x:%s:auth:%s" % (ha1, f.get("nonce", ""), nc, cnonce, _h("%s:%s" % (method, uri))))
-    return ('Digest username="%s", realm="%s", nonce="%s", uri="%s", algorithm=SHA-256, response="%s", qop=auth, nc=%08x, cnonce="%s"'
-            % (user, f.get("realm", ""), f.get("nonce", ""), uri, resp, nc, cnonce))
-
-
 def shelly_rpc_auth(err, password, user="admin", cnonce=None):
     """The JSON-RPC "auth" object Shelly wants where there is no HTTP (Bluetooth), from a 401 error's message."""
     try:
@@ -1242,74 +1239,227 @@ def shelly_rpc_auth(err, password, user="admin", cnonce=None):
     return {"realm": c.get("realm", ""), "username": user, "nonce": c.get("nonce", ""), "cnonce": cnonce, "nc": nc, "response": resp, "algorithm": "SHA-256"}
 
 
-def find_shelly(mac, subnet=None, probe=None, timeout=0.5, run=subprocess.run):
-    """The plug's address on this KVM's network now, found by its MAC (DHCP may have moved it): asks every address on
-    the /24 for /shelly, which needs no password. Returns "http://<ip>" or None."""
-    import concurrent.futures as cf  # noqa: PLC0415
-    want = str(mac or "").replace(":", "").upper()
-    if not want:
-        return None
-    if subnet is None:
-        out = run(["sh", "-c", "ip -4 -o addr show eth0"], capture_output=True, text=True, timeout=5).stdout
-        m = re.search(r"inet (\d+\.\d+\.\d+)\.\d+/", out or "")
-        if not m:
-            return None
-        subnet = m.group(1)
+SHELLY = {
+    "data": "5f6d4f53-5f52-5043-5f64-6174615f5f5f",
+    "tx_ctl": "5f6d4f53-5f52-5043-5f74-785f63746c5f",
+    "rx_ctl": "5f6d4f53-5f52-5043-5f72-785f63746c5f",
+}
 
-    def ask(ip):
+
+def bluetooth(down=False):
+    """The KVM's Bluetooth adapter: on and ready for Low Energy, switched off first with `down`."""
+    if not os.path.exists("/sys/class/bluetooth/hci0"):
+        raise RuntimeError("this KVM has no Bluetooth adapter: put a USB one in it")
+    if not _bt_ready():
+        # After a KVM reboot: the kernel tried the adapter before the disk with its firmware was there, and gave up on it.
+        port = os.path.basename(os.path.realpath("/sys/class/bluetooth/hci0/device"))
+        for act in ("unbind", "bind"):
+            with open("/sys/bus/usb/drivers/btusb/" + act, "w") as f:
+                f.write(port)
+        end = time.monotonic() + 15
+        while not _bt_ready():
+            if time.monotonic() > end:
+                raise RuntimeError("the KVM's Bluetooth adapter doesn't start")
+            SLEEP(0.5)
+    with socket.socket(31, socket.SOCK_RAW, 1) as s:  # AF_BLUETOOTH, BTPROTO_HCI
+        for req in ((0x400448CA,) if down else ()) + (0x400448C9,):  # HCIDEVDOWN, HCIDEVUP on hci0
+            try:
+                fcntl.ioctl(s, req, 0)
+            except OSError as e:
+                if e.errno != errno.EALREADY:
+                    raise
+    with _mgmt() as m:
+        _mgmt_ask(m, 0x000D, b"\x01")  # Low Energy on: without it every connection is refused
+
+
+def _bt_ready():
+    try:
+        with _mgmt() as m:
+            return bool(_mgmt_ask(m, 0x0004))  # read its info; refused until the kernel has set it up
+    except (RuntimeError, OSError):
+        return False
+
+
+def _mgmt():
+    """The kernel's own Bluetooth control channel, the one bluetoothd uses."""
+    s = socket.socket(31, socket.SOCK_RAW, 1)
+    e = _bt_call(s, "bind", struct.pack("<HHH", 31, 0xFFFF, 3))  # HCI_CHANNEL_CONTROL, on no adapter in particular
+    if e:
+        s.close()
+        raise OSError(e, os.strerror(e))
+    s.settimeout(1)
+    return s
+
+
+def _mgmt_ask(s, op, data=b"", sec=5):
+    """One command to hci0, and its answer."""
+    s.send(struct.pack("<HHH", op, 0, len(data)) + data)
+    end = time.monotonic() + sec
+    while time.monotonic() < end:
         try:
-            if probe:
-                d = probe(ip)
-            else:
-                with urllib.request.urlopen("http://%s/shelly" % ip, timeout=timeout) as r:
-                    d = json.loads(r.read().decode("utf-8"))
-            return ip if str(d.get("mac", "")).replace(":", "").upper() == want else None
-        except Exception:  # noqa: BLE001
-            return None
-    with cf.ThreadPoolExecutor(32) as ex:
-        for ip in ex.map(ask, ["%s.%d" % (subnet, i) for i in range(1, 255)]):
-            if ip:
-                return "http://%s" % ip
-    return None
+            p = s.recv(1024)
+        except socket.timeout:
+            continue
+        if len(p) >= 9 and p[:2] in (b"\x01\x00", b"\x02\x00") and struct.unpack("<H", p[6:8])[0] == op:  # complete, status
+            if p[8]:
+                raise RuntimeError("the Bluetooth adapter refused command 0x%04x: status %d" % (op, p[8]))
+            return p[9:]
+    raise TimeoutError("the Bluetooth adapter doesn't answer")
 
 
-class ShellyHttp:
-    """Shelly Gen2+ local RPC over the LAN, with its digest password when one is set. Switch.Set with toggle_after:
-    the plug switches itself back on even if this process dies. If the plug has moved (DHCP), it is found again by its
-    MAC on this KVM's network."""
-    kind = "shelly"
+def _bt_call(sock, call, addr):
+    """bind() or connect() with an address Python's own can't spell. Returns the error number, or 0."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    return ctypes.get_errno() if getattr(libc, call)(sock.fileno(), addr, len(addr)) else 0
 
-    def __init__(self, url, opener=urllib.request.urlopen, password=None, mac=None, refind=find_shelly):
-        self.url, self.opener, self.password, self.mac, self.refind = url.rstrip("/"), opener, password, mac, refind
 
-    def _get(self, uri):
-        req = urllib.request.Request(self.url + uri)
+def find_plugs(sec=8):
+    """The Shelly plugs in Bluetooth range: {address: name}. The kernel's own discovery: a scan of our own making leaves
+    it unable to connect."""
+    bluetooth()
+    found, end = {}, time.monotonic() + sec
+    with _mgmt() as s:
+        s.send(struct.pack("<HHHB", 0x0023, 0, 1, 0x06))  # start discovery on hci0: LE, public and random addresses
+        while time.monotonic() < end:
+            try:
+                p = s.recv(1024)
+            except socket.timeout:
+                continue
+            if len(p) < 20 or p[:2] != b"\x12\x00":  # device found
+                continue
+            ad, i = p[20:], 0
+            while i + 1 < len(ad) and ad[i]:
+                name = ad[i + 2:i + 1 + ad[i]].decode("utf-8", "replace")
+                if ad[i + 1] in (8, 9) and re.match(r"shelly.*plug", name, re.I):
+                    found[":".join("%02X" % b for b in p[6:12][::-1])] = name
+                i += 1 + ad[i]
+        s.send(struct.pack("<HHHB", 0x0024, 0, 1, 0x06))  # stop
+        SLEEP(0.5)
+    return found
+
+
+class BleLink:
+    """Bluetooth LE attributes over the kernel's own socket: no BlueZ, no bleak. (A Comet's BlueZ is changed: its Connect
+    takes an argument, which breaks both.) The plug takes one connection at a time, and the sitter reads it every minute: so
+    wait and try again first, and turn the adapter off and on, which cuts any other connection, only after that."""
+
+    def __init__(self, mac, timeout=8):
+        bluetooth()
+        for again in (lambda: SLEEP(3), lambda: bluetooth(down=True), None):
+            try:
+                self.s = self._connect(mac, timeout)
+                break
+            except OSError:
+                if not again:
+                    raise
+                again()
         try:
-            with self.opener(req, timeout=5) as r:
-                return json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            if e.code != 401 or not self.password:
-                raise
-            hdr = {"Authorization": shelly_digest(e.headers.get("WWW-Authenticate", ""), "GET", uri, self.password)}
-            with self.opener(urllib.request.Request(self.url + uri, headers=hdr), timeout=5) as r:
-                return json.loads(r.read().decode("utf-8"))
-
-    def rpc(self, method, **params):
-        q = urllib.parse.urlencode({k: (str(v).lower() if isinstance(v, bool) else v) for k, v in params.items()})
-        uri = "/rpc/%s?%s" % (method, q)
-        try:
-            return self._get(uri)
-        except urllib.error.HTTPError:
+            self._ask(struct.pack("<BH", 0x02, 247), 0x03)  # MTU
+            self.handles, at = {}, 1
+            while True:  # every characteristic: its value's handle, by UUID
+                r = self._ask(struct.pack("<BHHH", 0x08, at, 0xFFFF, 0x2803), 0x09)
+                if not r:
+                    break
+                for i in range(2, len(r), r[1]):
+                    at = int.from_bytes(r[i + 3:i + 5], "little")
+                    self.handles[r[i + 5:i + r[1]][::-1].hex()] = at
+        except BaseException:
+            self.s.close()
             raise
-        except Exception:  # noqa: BLE001  (no answer at the old address: maybe a new one)
-            new = self.refind(self.mac) if self.mac and self.refind else None
-            if not new or new.rstrip("/") == self.url:
-                raise
-            self.url = new.rstrip("/")
-            return self._get(uri)
 
-    def status(self):
-        s = self.rpc("Switch.GetStatus", id=0)
+    @staticmethod
+    def _connect(mac, timeout):
+        s = socket.socket(31, socket.SOCK_SEQPACKET, 0)  # BTPROTO_L2CAP
+        try:
+            s.settimeout(timeout)
+            for call, addr in (("bind", "00:00:00:00:00:00"), ("connect", mac)):  # on the LE attribute channel (4)
+                e = _bt_call(s, call, struct.pack("<HH6sHBx", 31, 0, bytes.fromhex(addr.replace(":", ""))[::-1], 4, 1))
+                if e not in (0, errno.EINPROGRESS):
+                    raise OSError(e, os.strerror(e))
+            if not select.select([], [s], [], timeout)[1]:
+                raise TimeoutError("the plug doesn't answer over Bluetooth")
+            e = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+            if e:
+                raise OSError(e, os.strerror(e))
+            return s
+        except BaseException:
+            s.close()
+            raise
+
+    def _ask(self, pdu, want):
+        self.s.send(pdu)
+        while True:
+            r = self.s.recv(512)
+            if not r:
+                raise ConnectionError("the plug hung up")
+            if r[0] == want:
+                return r
+            if r[0] == 0x02:  # its own MTU request
+                self.s.send(struct.pack("<BH", 0x03, 247))
+            elif r[0] == 0x01 and r[1] == pdu[0]:
+                if r[4] == 0x0A:  # attribute not found: the end of a list
+                    return b""
+                raise OSError("Bluetooth attribute error %d" % r[4])
+
+    def _handle(self, uuid):
+        return struct.pack("<H", self.handles[uuid.replace("-", "")])
+
+    def write(self, uuid, data):
+        self._ask(b"\x12" + self._handle(uuid) + data, 0x13)
+
+    def read(self, uuid):
+        return self._ask(b"\x0a" + self._handle(uuid), 0x0B)[1:]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.s.close()
+        return False
+
+
+class ShellyBle:
+    """A Shelly Gen2+ plug over Bluetooth, with its own password. Shelly's documented RPC-over-GATT framing: write the
+    request's length (4 bytes, big-endian) to tx_ctl and its JSON to data, then read the reply's length from rx_ctl and
+    the reply from data. Switch.Set with toggle_after: the plug switches itself back on even if this process dies."""
+    kind = "shelly-ble"
+
+    def __init__(self, mac, password=None, link=BleLink, chunk=180):
+        self.mac, self.password, self.link, self.chunk, self._id = mac, password, link, chunk, 0
+
+    def rpc(self, method, _on=None, _auth=None, **params):
+        if _on is None:
+            with self.link(self.mac) as g:
+                return self.rpc(method, g, **params)
+        self._id += 1
+        frame = {"id": self._id, "src": "housesitter", "method": method, "params": params}
+        if _auth:
+            frame["auth"] = _auth  # in the request frame, beside params (Shelly's Gen2 authentication docs)
+        req = json.dumps(frame).encode("utf-8")
+        _on.write(SHELLY["tx_ctl"], len(req).to_bytes(4, "big"))
+        for i in range(0, len(req), self.chunk):
+            _on.write(SHELLY["data"], req[i:i + self.chunk])
+        n, end = 0, time.monotonic() + 8
+        while not n and time.monotonic() < end:
+            n = int.from_bytes(_on.read(SHELLY["rx_ctl"])[:4], "big")
+        buf = b""
+        while len(buf) < n:
+            part = _on.read(SHELLY["data"])
+            if not part:
+                break
+            buf += part
+        if not n or len(buf) < n:
+            raise RuntimeError("the plug didn't answer %s" % method)
+        reply = json.loads(buf.decode("utf-8"))
+        err = reply.get("error")
+        if err and err.get("code") == 401 and self.password and _auth is None:
+            return self.rpc(method, _on, shelly_rpc_auth(err, self.password), **params)
+        if err:
+            raise RuntimeError("the plug refused %s: %s" % (method, "wrong password" if err.get("code") == 401 else err.get("message", err)))
+        return reply.get("result") or {}
+
+    def status(self, on=None):
+        s = self.rpc("Switch.GetStatus", on, id=0)
         return {"on": bool(s.get("output")), "watts": s.get("apower")}
 
     def cycle(self, off_sec=10):
@@ -1319,78 +1469,83 @@ class ShellyHttp:
         return self.rpc("Switch.Set", id=0, on=True)
 
 
-SHELLY_BLE = {
-    "service": "5f6d4f53-5f52-5043-5f53-56435f49445f",
-    "data": "5f6d4f53-5f52-5043-5f64-6174615f5f5f",
-    "tx_ctl": "5f6d4f53-5f52-5043-5f74-785f63746c5f",
-    "rx_ctl": "5f6d4f53-5f52-5043-5f72-785f63746c5f",
-}
-
-
-class ShellyBle(ShellyHttp):
-    """The same Shelly plug over Bluetooth, for a network the plug can't join (a captive-portal guest network).
-    Shelly's documented RPC-over-GATT framing: write the request length (4 bytes, big-endian) to tx_ctl, the JSON to
-    data, then read the reply length from rx_ctl and the reply from data. `connect(mac)` gives a context manager with
-    write(uuid, bytes) and read(uuid) -> bytes (bleak on a KVM with a Bluetooth adapter, a fake in tests). A password
-    set on the plug is answered with the JSON-RPC auth object."""
-    kind = "shelly-ble"
-
-    def __init__(self, mac, connect=None, chunk=180, password=None):
-        self.mac, self.connect, self.chunk, self._id, self.password = mac, connect or bleak_connect, chunk, 0, password
-
-    def rpc(self, method, _auth=None, **params):
-        self._id += 1
-        frame = {"id": self._id, "src": "housesitter", "method": method, "params": params}
-        if _auth:
-            frame["auth"] = _auth  # in the request frame, beside params (Shelly's Gen2 authentication docs)
-        req = json.dumps(frame).encode("utf-8")
-        with self.connect(self.mac) as g:
-            g.write(SHELLY_BLE["tx_ctl"], len(req).to_bytes(4, "big"))
-            for i in range(0, len(req), self.chunk):
-                g.write(SHELLY_BLE["data"], req[i:i + self.chunk])
-            n = int.from_bytes(g.read(SHELLY_BLE["rx_ctl"]), "big")
-            buf = b""
-            while len(buf) < n:
-                part = g.read(SHELLY_BLE["data"])
-                if not part:
-                    break
-                buf += part
-        reply = json.loads(buf.decode("utf-8"))
-        err = reply.get("error")
-        if err and err.get("code") == 401 and self.password and _auth is None:
-            return self.rpc(method, _auth=shelly_rpc_auth(err, self.password), **params)
-        if err:
-            raise RuntimeError("plug: %s" % err.get("message", err))
-        return reply.get("result", {})
-
-
-class _BleakConn:
-    def __init__(self, mac):
-        import asyncio
-        from bleak import BleakClient  # noqa: PLC0415 (only where a Bluetooth adapter and bleak exist)
-        self.loop = asyncio.new_event_loop()
-        self.c = BleakClient(mac)
-        self.loop.run_until_complete(self.c.connect(timeout=10))
-
-    def write(self, uuid, data):
-        self.loop.run_until_complete(self.c.write_gatt_char(uuid, data, response=True))
-
-    def read(self, uuid):
-        return bytes(self.loop.run_until_complete(self.c.read_gatt_char(uuid)))
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
+def adopt_plug(mac=None, find=find_plugs, link=BleLink, seal=None, name="mac"):
+    """Make the plug safe on a Mac's cord, with no app and no Wi-Fi: its own password (made and sealed here, before the
+    plug has it, so a crash can't lose it), on after an outage, never off by itself, and every other way in closed. Then
+    each setting is read back, and with nothing drawing power it is switched off and seen to come back by itself."""
+    if not mac:
+        found = find()
+        if len(found) != 1:
+            raise RuntimeError("more than one plug answers (%s): name one" % ", ".join("%s %s" % f for f in found.items()) if found else "no Shelly plug answers over Bluetooth: is it plugged in, near this KVM?")
+        mac = next(iter(found))
+    password = load_secret("plug")
+    if not password:
+        password = base64.urlsafe_b64encode(os.urandom(18)).decode("ascii")
+        (seal or store_secret)("plug", password)
+    p = ShellyBle(mac, password, link)
+    with link(mac) as g:
+        dev = p.rpc("Shelly.GetDeviceInfo", g)
         try:
-            self.loop.run_until_complete(self.c.disconnect())
-        finally:
-            self.loop.close()
-        return False
+            idle = p.status(g)["watts"] == 0
+        except RuntimeError as e:
+            if "wrong password" not in str(e):
+                raise
+            raise RuntimeError("%s has a password this KVM doesn't hold. Reset the plug (hold its button for 10 seconds), then adopt it again" % dev["id"]) from None
+        p.rpc("Switch.SetConfig", g, id=0, config={"name": "%s-power" % name, "initial_state": "on", "auto_on": False, "auto_off": False, "autorecover_voltage_errors": True})
+        p.rpc("Cloud.SetConfig", g, config={"enable": False})
+        p.rpc("WiFi.SetConfig", g, config={"ap": {"enable": False}})  # its own open network; plug_wifi may have joined it to yours
+        if dev.get("matter"):
+            p.rpc("Matter.SetConfig", g, config={"enable": False})
+        p.rpc("Schedule.DeleteAll", g)
+        if not dev.get("auth_en"):
+            p.rpc("Shelly.SetAuth", g, user="admin", realm=dev["id"], ha1=_h("admin:%s:%s" % (dev["id"], password)))
+        restart = idle and p.rpc("Sys.GetStatus", g).get("restart_required")
+        if restart:
+            p.rpc("Shelly.Reboot", g)
+    if restart:
+        SLEEP(8)
+    with link(mac) as g:
+        sw, wifi, dev = p.rpc("Switch.GetConfig", g, id=0), p.rpc("WiFi.GetConfig", g), p.rpc("Shelly.GetDeviceInfo", g)
+        checks = {"password set": dev.get("auth_en") is True, "on after an outage": sw.get("initial_state") == "on", "no auto-off": sw.get("auto_off") is False,
+                  "cloud off": p.rpc("Cloud.GetConfig", g).get("enable") is False, "its own open Wi-Fi off": not (wifi.get("ap") or {}).get("enable"),
+                  "Matter off": not dev.get("matter"), "no schedule": not p.rpc("Schedule.List", g).get("jobs"), "no script": not p.rpc("Script.List", g).get("scripts")}
+        try:
+            ShellyBle(mac, None, link).rpc("Switch.GetStatus", g, id=0)
+            checks["refuses anyone without the password"] = False
+        except RuntimeError as e:
+            checks["refuses anyone without the password"] = "wrong password" in str(e)
+        if idle and all(checks.values()):
+            p.rpc("Switch.Set", g, id=0, on=False, toggle_after=4)
+            off = not p.status(g)["on"]
+            SLEEP(6)
+            checks["switches off and comes back by itself"] = off and p.status(g)["on"]
+        now = p.status(g)
+    return dict(now, ok=all(checks.values()), checks=checks, power={"kind": "shelly-ble", "mac": mac, "id": dev["id"], "model": dev.get("model")})
 
 
-def bleak_connect(mac):
-    return _BleakConn(mac)
+def plug_wifi(power, wifi=None, sec=40):
+    """Join the plug to the Wi-Fi network the KVM's Mac is at (`wifi`: {"ssid", "pass"}), so a Mac can switch it when this
+    KVM is down. Only a plug that already has its password, and one that can't join goes back to Bluetooth alone.
+    Returns where it answers and its password, for the Mac that asked over root SSH."""
+    with power.link(power.mac) as g:
+        if not power.password or power.rpc("Shelly.GetDeviceInfo", g).get("auth_en") is not True:
+            raise RuntimeError("the plug has no password yet: adopt it first")
+        if wifi:
+            power.rpc("WiFi.SetConfig", g, config={"sta": {"ssid": wifi["ssid"], "pass": wifi["pass"], "is_open": False, "enable": True, "ipv4mode": "dhcp"}})
+    s, end = {}, time.monotonic() + (sec if wifi else 0)
+    while True:  # a new connection each time: the plug can drop one while its radio joins a network
+        try:
+            s = power.rpc("WiFi.GetStatus")
+        except OSError as e:
+            s = {"status": str(e)}
+        if s.get("status") == "got ip" or time.monotonic() >= end:  # before that its address reads 0.0.0.0
+            break
+        SLEEP(3)
+    if s.get("status") != "got ip":
+        if wifi:
+            power.rpc("WiFi.SetConfig", config={"sta": {"enable": False}})
+        raise RuntimeError("the plug did not join the network in %d s (%s); its Wi-Fi is off again" % (sec, s.get("status")) if wifi else "the plug is on no Wi-Fi network")
+    return {"ok": True, "ip": s["sta_ip"], "password": power.password}
 
 
 class CommandPower:
@@ -1427,11 +1582,8 @@ class CommandPower:
 def make_power(cfg):
     p = cfg.get("power") or {}
     k = p.get("kind")
-    pw = load_secret("plug") if p.get("auth") else None
-    if k == "shelly" and p.get("url"):
-        return ShellyHttp(p["url"], password=pw, mac=p.get("mac"))
-    if k == "shelly-ble" and (p.get("ble_mac") or p.get("mac")):
-        return ShellyBle(p.get("ble_mac") or p["mac"], password=pw)
+    if k == "shelly-ble" and p.get("mac"):
+        return ShellyBle(p["mac"], load_secret("plug"))
     if k == "command":
         return CommandPower(p)
     return None
@@ -1883,7 +2035,6 @@ class _Locked:
 
     def __enter__(self):
         try:
-            import fcntl
             os.makedirs(HOME, mode=0o700, exist_ok=True)
             self.f = open(os.path.join(HOME, "state.lock"), "a")
             fcntl.flock(self.f, fcntl.LOCK_EX)
@@ -3169,8 +3320,6 @@ def npu_worker(*models):
     mount namespace, Rockchip's CMA heap is bound over the system heap; its allocation ioctl is indexed by number alone,
     so the runtime's standard call works on it. Nothing outside this process sees the change."""
     import array
-    import ctypes
-    import struct
     libc = ctypes.CDLL(None, use_errno=True)
     cma, system = "/dev/rk_dma_heap/rk-dma-heap-cma", "/dev/dma_heap/system"
     if os.path.exists(cma) and os.path.exists(system):
@@ -3282,7 +3431,6 @@ class NpuClock:
         return None
 
     def _line(self, deadline):
-        import select
         r, _, _ = select.select([self.proc.stdout], [], [], max(0, deadline - time.monotonic()))
         if not r:
             raise TimeoutError("the NPU worker didn't answer in %gs" % self.timeout)
@@ -3298,7 +3446,6 @@ class NpuClock:
             return None
         if lock and not self.exists(self.lock_model):
             return None
-        import struct
         deadline = time.monotonic() + self.timeout  # one budget for the whole read, start-up included
         try:
             if not self.proc:
@@ -3458,6 +3605,8 @@ def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda
     fingerbot = (cfg.get("power") or {}).get("kind") == "fingerbot"
     if not power and not fingerbot:
         return "refused: no smart plug or Fingerbot configured on this sitter"
+    if power and kind == "power_cycle" and not attended and not feeds(power, st):
+        return "refused: nothing shows the Mac's power cord is on the plug"
     if kind == "power_cycle" and not power:
         kind = "press_power"  # no plug: a forced power-off and on is the Fingerbot's long press
     if kind == "power_on" and not power:
@@ -3485,7 +3634,9 @@ def power_action(kind, cfg, kvmd, power, st, now, by, attended=False, log=lambda
         if kind == "power_cycle" and power:
             res = "plug: %s" % power.cycle(cfg.get("off_sec", 10))
         elif kind == "power_on" and power:
-            res = "plug: %s" % power.on()
+            # A Mac that was shut down starts when its power comes back, so a person's Turn on takes it away first.
+            start = by != "rules" and feeds(power, st) and power.status()["on"] and off_guard(cfg, kvmd) is None
+            res = "plug: %s" % (power.cycle(cfg.get("off_sec", 10)) if start else power.on())
         elif kind == "press_power":
             kvmd.get("/fingerbot/click?press_time=10000&angle_enum=2", timeout=30)
             SLEEP(15)
@@ -4447,11 +4598,18 @@ def save(name, value):
     os.replace(p + ".new", p)
 
 
-def caps_of(cfg, power):
+def feeds(power, st):
+    """Whether the Mac draws its power through the plug: seen while the Mac was up (once() notes it), never assumed. A plug
+    set up before the cord moves reads 0 W, and that says nothing about the Mac."""
+    return bool(power) and (not isinstance(power, ShellyBle) or (st.get("plug") or {}).get("feeds") is True)
+
+
+def caps_of(cfg, power, st=None):
     fingerbot = (cfg.get("power") or {}).get("kind") == "fingerbot"
     # Typing is disarmed until the password gate says otherwise: unverified (the default) never types.
     armed = gate_refusal(password_gate()) is None
-    return {"unlock": cfg.get("unlock") is not False and has_secret("mac") and armed, "plug": bool(power), "fingerbot": fingerbot, "notify": bool((cfg.get("notify") or {}).get("url"))}
+    return {"unlock": cfg.get("unlock") is not False and has_secret("mac") and armed, "plug": feeds(power, st or {}), "fingerbot": fingerbot, "notify": bool((cfg.get("notify") or {}).get("url")),
+            "ask": not ((st or {}).get("plug") or {}).get("proven_at")}  # until `housesitter plug <mac> prove` has passed, a person starts every cut
 
 
 def after_boot(cfg, obs, boot, now=None):
@@ -4479,6 +4637,16 @@ def note_lock_read(st, obs, now, log):
 
 
 CLOCK_SET = 1767225600000  # 2026-01-01. The KVM boots at 1970 and keeps that time until its clock syncs.
+
+
+def keep_clock(now, run=subprocess.run, init="/etc/init.d/S49ntp"):
+    """A KVM has no clock of its own, and its time sync starts before the network, then asks again only minutes later.
+    Until it is set, every past try counts as recent and TLS fails, so the sync starts again at each look."""
+    if now < CLOCK_SET and os.access(init, os.X_OK):
+        try:
+            run([init, "restart"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def restamp(mem, now):
@@ -4565,6 +4733,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     now = now if now is not None else int(time.time() * 1000)
     st = load("state.json", {"mem": None, "ledger": []})
     if resident and not cfg.get("dry_run"):
+        keep_clock(now)
         st["tailscaled"] = keep_tailscaled(st.get("tailscaled"), now, log)
         if st["tailscaled"] is not None:
             st["tailscaled"]["checked_at"] = now
@@ -4577,7 +4746,9 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
         st["desktop_at"] = now
     settle_trial(now, obs.get("screen") == "desktop", log)
     note_lock_read(st, obs, now, log)
-    caps = caps_of(cfg, power)
+    if obs.get("watts") is not None and (obs.get("answers") is True or obs.get("clock_ticking") is True):
+        st["plug"] = dict(st.get("plug") or {}, feeds=obs["watts"] >= dict(DEFAULTS, **cfg.get("rules", {}))["idle_watts"])
+    caps = caps_of(cfg, power, st)
     setup = setup_mode(now, log)
     if setup:
         caps.update(unlock=False, plug=False, fingerbot=False)  # it acts on nothing by itself; it can still tell you
@@ -4606,7 +4777,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
         inc["notified_at"] = boot["told_at"]  # the boot watch already told you about this one
     # A typed secret or an agent's message is an agent's act, not the rules': it neither settles nor is judged as a fix.
     rules_ledger = [e for e in ledger if e.get("kind") not in ("type_secret", "ping")]
-    signs = {k: v for k, v in obs.items() if not k.endswith("_error")}
+    signs = {k: v for k, v in obs.items() if not k.endswith("_error") and (k not in ("watts", "plug_on") or feeds(power, st))}
     if not setup and not cfg.get("dry_run"):
         signs["watcher_at"] = watch_time(st, mem, now)
         if signs["watcher_at"] is not None and boot.get("told_at") and boot["told_at"] >= signs["watcher_at"]:
@@ -4688,7 +4859,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
             st["published"] = {"at": now, "state": status["state"], "replies": (agent or {}).get("state"), "tailscaled": st.get("tailscaled")}
         except Exception as e:  # noqa: BLE001
             log("outbox publish failed: %s" % str(e)[:160])
-    save_state(st, ("mem", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer") + (("tailscaled",) if resident else ()))
+    save_state(st, ("mem", "plug", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer") + (("tailscaled",) if resident else ()))
     save("status.json", status)
     heartbeat(cfg, status)
     return status
@@ -4953,13 +5124,47 @@ def main(argv):
         b = load("state.json", {}).get("boot") or {}
         print(json.dumps(dict({k: v for k, v in b.items() if k != "last_thumb"}, kvm_boot=kvm_boot_id(), desktop_at=load("state.json", {}).get("desktop_at"))))
         return 0
+    if argv[:1] in (["plug-find"], ["plug-adopt"], ["plug-set"], ["plug-wifi"]) and (argv[0] in ("plug-find", "plug-adopt") or (isinstance(power, ShellyBle) and (argv[0] == "plug-wifi" or argv[1:2] in (["on"], ["off"])))):
+        try:
+            if argv[0] == "plug-wifi":
+                print(json.dumps(plug_wifi(power, json.loads(sys.stdin.read() or "null"))))
+                return 0
+            if argv[0] == "plug-set":
+                # The plug itself, for whoever sets it up or moves a cord: off only with nothing drawing from it, unless --attended.
+                now = power.status()
+                if argv[1:2] == ["off"] and "--attended" not in argv and not (now["watts"] is not None and now["watts"] < DEFAULTS["idle_watts"]):
+                    raise RuntimeError("something on the plug draws %s W, and off would cut it" % now["watts"])
+                power.rpc("Switch.Set", id=0, on=argv[1:2] != ["off"])
+                log("plug %s: was %s" % (argv[1], now))
+                print(json.dumps(dict(power.status(), ok=True)))
+                return 0
+            if argv[0] == "plug-find":
+                print(json.dumps(find_plugs()))
+                return 0
+            r = adopt_plug(*argv[1:2], name=cfg.get("name", "mac"))
+            if r["ok"]:
+                save("config.json", dict(load("config.json", {}), power=r["power"]))
+                os.chmod(os.path.join(HOME, "config.json"), 0o600)
+            print(json.dumps(r))
+            return 0 if r["ok"] else 1
+        except (OSError, RuntimeError) as e:
+            print(json.dumps({"ok": False, "error": str(e)[:300]}))
+            return 1
+    if argv[:1] == ["plug-proven"]:
+        # `housesitter plug <mac> prove` passed: from now on the rules may cut a frozen Mac's power by themselves.
+        st = load("state.json", {})
+        st["plug"] = dict(st.get("plug") or {}, proven_at=int(time.time() * 1000))
+        save_state(st, ("plug",))
+        print(json.dumps(st["plug"]))
+        return 0
     if argv[:1] == ["plug-status"]:
         # Read-only: the plug as this sitter reaches it (its own address, password and re-find).
         if not power:
             print(json.dumps({"ok": False, "error": "no power adapter in this sitter's config"}))
             return 1
         try:
-            print(json.dumps(dict(power.status(), ok=True, kind=power.kind, url=getattr(power, "url", None))))
+            seen = load("state.json", {})
+            print(json.dumps(dict(power.status(), ok=True, kind=power.kind, id=(cfg.get("power") or {}).get("id"), feeds=feeds(power, seen), proven_at=(seen.get("plug") or {}).get("proven_at"))))
             return 0
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"ok": False, "kind": power.kind, "error": str(e)[:200]}))

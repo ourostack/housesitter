@@ -1,15 +1,10 @@
-// The smart plug on the Mac's power cord: a Shelly Gen2+ (tested against Shelly's documented RPC; a Plug US Gen4 is the
-// one we run). `housesitter plug <mac> find|adopt [ip]|status|prove`. The sitter on the KVM is the only thing that
-// switches it, and only through its guard and budgets; this file sets it up and reads it.
-//   find:   asks every address on this computer's LAN for /shelly (no password needed there).
-//   adopt:  power back on after an outage, no auto-off, Shelly's cloud off, Bluetooth RPC on (for a network the plug
-//           can't join), a password of its own (made here, kept in your secret store, never in argv or a file), then
-//           every setting read back. Records it in your config and hands it to the sitter: the password sealed on the
-//           KVM as "plug", the address and the plug's MAC (so the sitter finds it again if DHCP moves it). Then the
-//           sitter reads the plug itself.
-//   status: the plug from here (found again by its MAC if it moved) and from the sitter.
+// The smart plug on the Mac's power cord: a Shelly Gen2+ (a Plug US Gen4 is the one we run), reached over Bluetooth
+// from the KVM. `housesitter plug <mac> find|adopt|status|on|off|wifi|prove`. The sitter finds it, sets it up, reads it and switches it
+// (adopt_plug and ShellyBle in device/sitter.py), and keeps its password.
+//   wifi:   the second way in, for when the KVM is down: the plug joins the Wi-Fi network, and this Mac keeps its address and password.
 //   prove:  one real 10 s power cut through the sitter (you must say --attended): the Mac boots by itself, FileVault,
-//           the sitter unlocks it, and the KVM itself stays up. Only the Mac's cord may be on the plug.
+//           the sitter unlocks it, and the KVM itself stays up. Until it has passed, a person starts every restart.
+// The rest of this file reaches a plug on the KVM's own cord (src/kvm-plug.mjs) over the network, from a Mac.
 
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -17,7 +12,7 @@ import os from 'node:os';
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
-// Shelly Gen2+ HTTP digest (RFC 7616, SHA-256), the same as the sitter's shelly_digest.
+// Shelly Gen2+ HTTP digest (RFC 7616, SHA-256).
 export function digestHeader(challenge, method, uri, password, { user = 'admin', cnonce = crypto.randomBytes(8).toString('hex'), nc = 1 } = {}) {
   const f = Object.fromEntries([...String(challenge || '').matchAll(/(\w+)="?([^",]+)"?/g)].map((m) => [m[1], m[2]]));
   const ha1 = sha(`${user}:${f.realm || ''}:${password}`);
@@ -105,17 +100,24 @@ export async function configure(ip, info, password, { call = rpc, name = 'mac-po
 
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-// The sitter's side: the password sealed as "plug", the plug in its config.json, the sitter restarted, then the sitter
-// reads the plug itself (plug-status). `ssh(cmd, input)` runs on the KVM; `dir` is the sitter's home there.
-export async function handToSitter(power, password, ssh, { dir = '/etc/kvmd/user/housesitter' } = {}) {
-  const env = dir === '/etc/kvmd/user/housesitter' ? '' : `HOUSESITTER_HOME=${quote(dir)} `;
-  const sealed = await ssh(`${env}python3 ${dir}/sitter.py store-secret plug`, `${password}\n`);
-  if (sealed.status !== 0) throw new Error(`the sitter didn't seal the plug's password: ${String(sealed.stderr || sealed.stdout).slice(0, 160)}`);
-  const py = `import json; p=${JSON.stringify(`${dir}/config.json`)}; c=json.load(open(p)); c["power"]=json.loads(${JSON.stringify(JSON.stringify(power))}); f=open(p+".new","w"); json.dump(c, f, indent=2); f.close()`;
-  const conf = await ssh(`python3 -c ${quote(py)} && mv ${dir}/config.json.new ${dir}/config.json && chmod 600 ${dir}/config.json && (systemctl restart housesitter 2>/dev/null || /etc/init.d/S99housesitter restart >/dev/null 2>&1; true); sleep 2`);
-  if (conf.status !== 0) throw new Error(`the sitter's config wasn't updated: ${String(conf.stderr).slice(0, 160)}`);
-  const r = await ssh(`${env}python3 ${dir}/sitter.py plug-status`);
-  try { return JSON.parse(String(r.stdout).trim().split('\n').at(-1)); } catch { throw new Error(`the sitter couldn't read the plug: ${String(r.stderr || r.stdout).slice(0, 200)}`); }
+// One question to the sitter: its last line is JSON, with `error` when it could not do it.
+export async function askSitter(ssh, command, input) {
+  const r = await ssh(command, input);
+  let got;
+  try { got = JSON.parse(String(r.stdout).trim().split('\n').at(-1)); } catch { throw Object.assign(new Error(`the sitter gave no answer: ${String(r.stderr || r.stdout).trim().slice(-200)}`), { silent: true }); }
+  if (got.error) throw new Error(got.error);
+  return got;
+}
+
+// The Mac's plug over Wi-Fi, for when its KVM is down. Off keeps the sitter's rule: never what draws power, unless attended.
+export async function overWifi(sub, plug, password, { attended = false, call = rpc, findAll = find } = {}) {
+  const now = await readPlug(plug, password, { call, findAll });
+  if (sub === 'status') return now;
+  if (sub === 'off' && !attended && !(now.watts != null && now.watts < 2)) throw new Error(`something on the plug draws ${now.watts} W, and off would cut it`);
+  const host = new URL(now.url).hostname;
+  await call(host, 'Switch.Set', { id: 0, on: sub === 'on' }, { password });
+  const s = await call(host, 'Switch.GetStatus', { id: 0 }, { password });
+  return { on: Boolean(s.output), watts: s.apower ?? null, url: now.url };
 }
 
 // The plug from this computer: its last address, then (if it doesn't answer) wherever its MAC answers on this LAN.

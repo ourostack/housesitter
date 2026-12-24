@@ -15,6 +15,7 @@ import tempfile
 import time
 import types
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -254,6 +255,7 @@ class Io(unittest.TestCase):
         kvmd = FakeKvmd(online=True, text="Finder File Edit View Go Window Help", clocks=("9:41",))
         plug = FakePlug(on=True, watts=14)
         W.arp_alive = lambda ips, macs: False
+        W.save("state.json", {"mem": None, "ledger": [], "plug": {"proven_at": 1}})
         statuses = [W.once(cfg, kvmd, plug, self.logs.append, now=t * 60000) for t in range(0, 8)]
         self.assertEqual(statuses[0]["state"], "degraded")
         self.assertEqual([s["state"] for s in statuses[5:]], ["hung", "hung", "hung"])
@@ -999,6 +1001,15 @@ class Glkvm(unittest.TestCase):
         self.assertEqual(k.posts, [], "no nudge when the first frame decodes")
 
 
+class ClockGetsSet(unittest.TestCase):
+    def test_time_sync_starts_again_until_the_clock_is_set(self):
+        ran = []
+        with unittest.mock.patch.object(W.os, "access", return_value=True):
+            W.keep_clock(61000, run=lambda cmd, **k: ran.append(cmd))
+            W.keep_clock(W.CLOCK_SET, run=lambda cmd, **k: ran.append(cmd))
+        self.assertEqual(ran, [["/etc/init.d/S49ntp", "restart"]])
+
+
 class Revive(unittest.TestCase):
     def setUp(self):
         self.dir = scratch()
@@ -1047,60 +1058,145 @@ class Revive(unittest.TestCase):
             W.restart_kvmd = orig
 
 
+class BlePlug:
+    """A Shelly over Bluetooth, as its documented framing and password behave. `link(mac)` is a connection to it."""
+
+    def __init__(self, auth=None, watts=0.0, **conf):
+        self.auth, self.watts, self.on, self.calls, self.links = auth, watts, True, [], 0
+        self.conf = {"Switch": {"initial_state": "off", "auto_off": True}, "Cloud": {"enable": True}, "WiFi": {"ap": {"enable": True}}, "Matter": {"enable": True}, "jobs": [{"id": 1}], **conf}
+
+    def link(self, mac):
+        self.links += 1
+        return self
+
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+    def write(self, uuid, data):
+        if uuid == W.SHELLY["tx_ctl"]:
+            self.want, self.buf = int.from_bytes(data, "big"), b""
+            return
+        self.buf += data
+        if len(self.buf) == self.want:
+            q = json.loads(self.buf)
+            self.calls.append(q)
+            self.out = json.dumps(dict(self.answer(q), id=q["id"])).encode()
+
+    def read(self, uuid):
+        if uuid == W.SHELLY["rx_ctl"]:
+            return len(self.out).to_bytes(4, "big")
+        part, self.out = self.out[:20], self.out[20:]
+        return part
+
+    def answer(self, q):
+        m, p, sha = q["method"], q["params"], lambda x: hashlib.sha256(x.encode()).hexdigest()
+        if m == "Shelly.GetDeviceInfo":
+            return {"result": {"id": "shellyplugusg4-abc", "model": "S4PL-00116US", "auth_en": bool(self.auth), "matter": self.conf["Matter"]["enable"]}}
+        if self.auth:
+            a = q.get("auth")
+            if not a or a["response"] != sha("%s:7:1:%s:auth:%s" % (self.auth, a["cnonce"], sha("dummy_method:dummy_uri"))):
+                return {"error": {"code": 401, "message": json.dumps({"realm": "shellyplugusg4-abc", "nonce": 7, "nc": 1})}}
+        if m == "Shelly.SetAuth":
+            self.auth = p["ha1"]
+        elif m.endswith(".SetConfig"):
+            self.conf[m.split(".")[0]].update(p["config"])
+        elif m.endswith(".GetConfig"):
+            return {"result": self.conf[m.split(".")[0]]}
+        elif m == "WiFi.GetStatus":
+            sta = self.conf["WiFi"].get("sta") or {}
+            ok = sta.get("enable") and sta.get("pass") == "right"
+            return {"result": {"sta_ip": "192.168.1.60" if ok else "0.0.0.0", "status": "got ip" if ok else "connecting"}}
+        elif m == "Schedule.DeleteAll":
+            self.conf["jobs"] = []
+        elif m == "Schedule.List":
+            return {"result": {"jobs": self.conf["jobs"]}}
+        elif m == "Switch.Set":
+            self.on = p["on"]
+        elif m == "Switch.GetStatus":
+            was, self.on = self.on, True  # back on by itself after toggle_after
+            return {"result": {"output": was, "apower": self.watts}}
+        elif m == "Sys.GetStatus":
+            return {"result": {"restart_required": True}}
+        return {"result": {}}
+
+
 class Ble(unittest.TestCase):
-    def test_shelly_gatt_framing(self):
-        log = []
+    def setUp(self):
+        self.saved, W.SLEEP = (W.SLEEP, W.load_secret), lambda s: None
+        self.addCleanup(lambda: (setattr(W, "SLEEP", self.saved[0]), setattr(W, "load_secret", self.saved[1])))
 
-        class Conn:
-            reply = json.dumps({"id": 1, "result": {"was_on": True}}).encode()
+    def adopt(self, plug, held=None, **kw):
+        sealed = {"plug": held} if held else {}
+        W.load_secret = sealed.get
+        return sealed, lambda: W.adopt_plug(link=plug.link, seal=lambda n, v: sealed.update({n: v}), **dict({"find": lambda: {"AA:BB": "ShellyPlugUSG4-ABC"}}, **kw))
 
-            def __enter__(self):
-                return self
+    def test_framing_and_the_password(self):
+        ha1 = hashlib.sha256(b"admin:shellyplugusg4-abc:s3cret").hexdigest()
+        g = BlePlug(auth=ha1, watts=3)
+        self.assertEqual(W.ShellyBle("AA:BB", "s3cret", g.link, chunk=16).status(), {"on": True, "watts": 3})
+        self.assertEqual(g.links, 1, "the 401 and its answer share one connection")
+        self.assertEqual(g.calls[-1]["params"], {"id": 0}, "auth goes in the frame, beside params")
+        self.assertNotIn("s3cret", json.dumps(g.calls))
+        with self.assertRaisesRegex(RuntimeError, "wrong password"):
+            W.ShellyBle("AA:BB", "other", g.link).cycle()
+        a2 = W.shelly_rpc_auth({"message": json.dumps({"realm": "r", "nonce": "AAAA"})}, "pw", cnonce=5)
+        self.assertEqual(a2["nc"], "00000001", "firmware 2.0+: eight hex digits")
 
-            def __exit__(self, *a):
-                return False
+    def test_adopt_makes_a_new_plug_safe_and_sees_it_come_back(self):
+        g = BlePlug()
+        sealed, adopt = self.adopt(g)
+        r = adopt()
+        self.assertTrue(r["ok"], r["checks"])
+        self.assertIn("switches off and comes back by itself", r["checks"])
+        self.assertEqual(r["power"], {"kind": "shelly-ble", "mac": "AA:BB", "id": "shellyplugusg4-abc", "model": "S4PL-00116US"})
+        self.assertNotIn(sealed["plug"], json.dumps([r, g.calls]))
+        self.assertIn("Shelly.Reboot", [c["method"] for c in g.calls])
 
-            def write(self, uuid, data):
-                log.append((uuid, data))
+    def test_adopt_never_switches_or_restarts_a_plug_in_use(self):
+        g = BlePlug(watts=6.2)
+        r = self.adopt(g)[1]()
+        self.assertFalse({"Switch.Set", "Shelly.Reboot"} & {c["method"] for c in g.calls})
+        self.assertNotIn("switches off and comes back by itself", r["checks"])
 
-            def read(self, uuid):
-                if uuid == W.SHELLY_BLE["rx_ctl"]:
-                    return len(Conn.reply).to_bytes(4, "big")
-                out, Conn.reply = Conn.reply[:20], Conn.reply[20:]
-                return out
+    def test_wifi_joins_a_plug_that_has_its_password_and_only_that_one(self):
+        g = BlePlug()
+        sealed, adopt = self.adopt(g)
+        with self.assertRaisesRegex(RuntimeError, "adopt it first"):
+            W.plug_wifi(W.ShellyBle("AA:BB", "s3cret", g.link), {"ssid": "home", "pass": "right"})
+        adopt()
+        p = W.ShellyBle("AA:BB", sealed["plug"], g.link)
+        with self.assertRaisesRegex(RuntimeError, "its Wi-Fi is off again"):
+            W.plug_wifi(p, {"ssid": "home", "pass": "wrong"}, sec=0)
+        self.assertFalse(g.conf["WiFi"]["sta"]["enable"])
+        self.assertEqual(W.plug_wifi(p, {"ssid": "home", "pass": "right"}), {"ok": True, "ip": "192.168.1.60", "password": sealed["plug"]})
+        r = adopt()
+        self.assertTrue(r["ok"] and g.conf["WiFi"]["sta"]["enable"], "adopting again keeps it on your network, with its own closed")
 
-        p = W.ShellyBle("AA:BB:CC:DD:EE:FF", connect=lambda mac: Conn(), chunk=16)
-        self.assertEqual(p.cycle(10), {"was_on": True})
-        n = int.from_bytes(log[0][1], "big")
-        body = b"".join(d for u, d in log[1:])
-        self.assertEqual(log[0][0], W.SHELLY_BLE["tx_ctl"])
-        self.assertEqual(len(body), n)
-        req = json.loads(body)
-        self.assertEqual((req["method"], req["params"]), ("Switch.Set", {"id": 0, "on": False, "toggle_after": 10}))
-        self.assertIsInstance(W.make_power({"power": {"kind": "shelly-ble", "mac": "AA:BB:CC:DD:EE:FF"}}), W.ShellyBle)
-        self.assertIsInstance(W.make_power({"power": {"kind": "shelly", "url": "http://10.0.0.9"}}), W.ShellyHttp)
+    def test_adopt_says_what_is_in_the_way(self):
+        g = BlePlug(auth="someone else's")
+        with self.assertRaisesRegex(RuntimeError, "password this KVM doesn't hold"):
+            self.adopt(g)[1]()
+        with self.assertRaisesRegex(RuntimeError, "no Shelly plug answers"):
+            self.adopt(g, find=dict)[1]()
+        with self.assertRaisesRegex(RuntimeError, "more than one"):
+            self.adopt(g, find=lambda: {"A": "x", "B": "y"})[1]()
+
+    def test_make_power(self):
+        W.load_secret = {"plug": "s3cret"}.get
+        p = W.make_power({"power": {"kind": "shelly-ble", "mac": "AA:BB:CC:DD:EE:FF"}})
+        self.assertEqual((type(p), p.password), (W.ShellyBle, "s3cret"))
         self.assertIsInstance(W.make_power({"power": {"kind": "command", "cycle": "true"}}), W.CommandPower)
         self.assertIsNone(W.make_power({}))
 
+    def test_a_plug_the_mac_is_not_on_is_never_used(self):
+        plug = W.ShellyBle("AA:BB", None, BlePlug().link)
+        self.assertEqual({k: W.caps_of({}, plug, {})[k] for k in ("plug", "ask")}, {"plug": False, "ask": True})
+        self.assertIn("nothing shows", W.power_action("power_cycle", {}, None, plug, {}, 0, "page"))
+        self.assertTrue(W.caps_of({}, plug, {"plug": {"feeds": True}})["plug"])
+        self.assertFalse(W.caps_of({}, plug, {"plug": {"feeds": True, "proven_at": 1}})["ask"])
+
 
 class Power(unittest.TestCase):
-    def test_shelly_http_rpc(self):
-        urls = []
-
-        class R:
-            def __init__(self, body): self.body = body
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def read(self): return self.body
-
-        def opener(req, timeout=5):
-            urls.append(getattr(req, "full_url", req))
-            return R(b'{"output": true, "apower": 17.5}')
-        p = W.ShellyHttp("http://10.0.0.9/", opener=opener)
-        self.assertEqual(p.status(), {"on": True, "watts": 17.5})
-        p.cycle(10)
-        self.assertEqual(urls[-1], "http://10.0.0.9/rpc/Switch.Set?id=0&on=false&toggle_after=10")
-
     def test_command_power_runs_word_lists_without_a_shell(self):
         calls = []
 
@@ -1550,7 +1646,7 @@ class MutualWatch(unittest.TestCase):
         start = W.CLOCK_SET + 86400000
         self.ask({"by": "studio"}, start)
         with patch.object(W, "power_action", return_value="refused: not safe now"):
-            self.look(start + 30 * 60000, obs={"plug_on": False}, power={"kind": "fingerbot"}, rules={"off_min": 0})
+            self.look(start + 30 * 60000, obs={"video": False}, power={"kind": "fingerbot"}, rules={"off_min": 0})
         self.assertEqual(len(self.sent), 1)
         self.assertIn("not safe now", self.sent[0][1])
 
@@ -2342,6 +2438,7 @@ class Safety(unittest.TestCase):
         W.arp_alive = lambda ips, macs, **k: False
         W.tcp_answers = lambda health, connect=None: False
         cfg = {"name": "studio", "mac_ips": ["10.0.0.5"], "notify": {"kind": "webhook", "url": "https://example.invalid/h"}}
+        W.save("state.json", {"mem": None, "ledger": [], "plug": {"proven_at": 1}})
         sent = []
         orig = W.notify
         W.notify = lambda cfg, s, b, opener=None: sent.append((s, b)) or "posted 200"
