@@ -18,7 +18,6 @@ struct HomeView: View {
     @State private var controlling: Mac.ID?
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
-    @State private var address = ""
     @State private var sun = Sun.now
     @Namespace private var windows
 
@@ -38,7 +37,6 @@ struct HomeView: View {
         }
         .onOpenURL { url in
             guard let kvm = KVM(link: url) else { return }
-            address = kvm.url.absoluteString
             Task { try? await fleet.add(kvm) }
         }
         .task(id: here) { if here { await fleet.follow() } }
@@ -55,7 +53,7 @@ struct HomeView: View {
     private func rooms(_ posture: OuroFoldPosture) -> some View {
         ZStack {
             Group {
-                if let book = posture.book, !fleet.added.isEmpty {
+                if let book = posture.book, !fleet.macs.isEmpty {
                     HStack(spacing: book.fold.width) {
                         front(beside: true) { path = [$0] }.frame(width: book.first.width)
                         ZStack {
@@ -66,7 +64,7 @@ struct HomeView: View {
                     .modifier(Sky())
                 } else {
                     NavigationStack(path: $path) {
-                        Group { if fleet.added.isEmpty { Arrival(address: $address) } else { front { path.append($0) } } }
+                        Group { if fleet.macs.isEmpty { Arrival() } else { front { path.append($0) } } }
                             .toolbarVisibility(.hidden, for: .navigationBar)
                             .navigationDestination(for: Mac.ID.self) { id in
                                 MacView(id: id, asking: $asking, controlling: $controlling)
@@ -151,7 +149,7 @@ struct HomeView: View {
 
     /// How they all are, short enough for the gable.
     private var words: String {
-        if fleet.reachedAny == false { return "Can’t reach home" }
+        if fleet.reachedAny == false { return fleet.tailscaleOff ? "Tailscale is off" : "Can’t reach home" }
         let need = fleet.macs.filter { $0.needsYou || $0.lost }
         if need.count > 1 { return "\(need.count) Macs need a look" }
         if let one = need.first { return one.lost ? "Can’t reach \(one.name)" : "\(one.name): \(one.word.lowercased())" }
@@ -337,38 +335,53 @@ private struct Sill: View {
     }
 }
 
-/// The first time: where Housesitter lives. The Macs are found from there.
+/// Until the first Mac is found, which takes nothing from you but Tailscale being on.
 private struct Arrival: View {
     @Environment(Fleet.self) private var fleet
     @Environment(\.colorScheme) private var scheme
-    @Binding var address: String
-    @State private var error: String?
-    @State private var trying = false
+    @Environment(\.openURL) private var openURL
+    @State private var long = false
 
     var body: some View {
         ScrollView {
             Housefront(words: "Welcome home") {
                 VStack(alignment: .leading, spacing: 18) {
-                    Casing(paint: Paint(scheme), lit: trying) { Room(name: "", lit: trying).aspectRatio(16 / 9, contentMode: .fit) }.ouroAnimation(.slow, value: trying).accessibilityHidden(true)
-                    Text("Paste the address of your Housesitter page. Your Macs are found from it.").foregroundStyle(Paint(scheme).ink)
-                    OuroTextField("Address", text: $address, placeholder: "name.tailnet.ts.net", error: error, type: .url, onSubmit: add)
-                    OuroButton("Connect", fullWidth: true, loading: trying, loadingLabel: "Knocking…", action: add).disabled(address.isEmpty)
-                    Text("Tailscale must be on, on this phone.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+                    Casing(paint: Paint(scheme), lit: !fleet.tailscaleOff) { Room(name: "", lit: !fleet.tailscaleOff).aspectRatio(16 / 9, contentMode: .fit) }.ouroAnimation(.slow, value: fleet.tailscaleOff).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(what).font(.headline).foregroundStyle(Paint(scheme).ink)
+                        Text(more).foregroundStyle(Paint(scheme).soft)
+                    }
+                    if fleet.tailscaleOff { OuroButton("Open Tailscale", fullWidth: true, action: tailscale) }
                 }
             }
             .frame(maxWidth: .infinity).padding(.bottom, 40)
             .modifier(OnTheGround())
         }
         .modifier(Grounds())
+        .task(id: fleet.tailscaleOff) {
+            long = false
+            try? await Task.sleep(for: .seconds(15))
+            long = !Task.isCancelled
+        }
     }
 
-    private func add() {
-        guard !trying else { return }
-        guard let kvm = KVM(address) else { error = "That isn’t an address. It looks like name.tailnet.ts.net"; return }
-        (trying, error) = (true, nil)
-        Task {
-            do { try await fleet.add(kvm) } catch { self.error = "No answer from it. Check the address, and that Tailscale is on." }
-            trying = false
+    private var what: String {
+        if fleet.tailscaleOff { return "Tailscale is off on this phone." }
+        guard long else { return "Looking for your Macs…" }
+        return fleet.unnamed ? "Can’t tell where to look yet." : "No Mac has answered yet."
+    }
+
+    private var more: String {
+        if fleet.tailscaleOff { return "Turn it on and your Macs show up here by themselves." }
+        guard long else { return "They’re found through Tailscale." }
+        return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying. Turning Tailscale off and on again may help."
+            : "Tailscale is on, so this phone is ready. Housesitter may be off, or on another Tailscale account. This keeps looking."
+    }
+
+    /// The app itself, or its App Store page on a phone without it.
+    private func tailscale() {
+        openURL(URL(string: "tailscale://")!) { opened in
+            if !opened { openURL(URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!) }
         }
     }
 }

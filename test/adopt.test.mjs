@@ -204,7 +204,7 @@ test('with one stored key, a KVM joins the tailnet with nothing in its config; o
   const none = await join(false, false);
   assert.deepEqual([none.r.skipped, none.ups.length], [true, 0]);
   const fresh = await join(true, false);
-  assert.match(fresh.r.detail, /on your phone: https:\/\/kvm-studio\.example\.ts\.net:8443/);
+  assert.match(fresh.r.detail, /on your phone: https:\/\/housesitter\.example\.ts\.net:8443/);
   assert.ok(fresh.ups.length === 1 && !fresh.ups[0].includes('tskey'));
   for (const key of [true, false]) {
     const there = await join(key, true);
@@ -717,7 +717,7 @@ test('Tailscale that the firmware ships off is turned on before the KVM joins, a
   };
   const on = await go(true);
   assert.deepEqual([on.r.ok, on.off], [true, false]);
-  assert.match(on.r.detail, /^Tailscale was off on the KVM: turned it on; kvm-studio/);
+  assert.match(on.r.detail, /^Tailscale was off on the KVM: turned it on; housesitter/);
   const none = await go(false);
   assert.deepEqual([none.r.skipped, none.off], [true, true]);
 });

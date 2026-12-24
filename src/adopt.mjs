@@ -600,7 +600,8 @@ export function steps() {
         const noKey = { ok: true, skipped: true, detail: `skipped: store one Tailscale auth key tagged ${TAG} at ${TAILNET_KEY}, and this and every later KVM joins by itself (docs/tailscale.md)` };
         const hasKey = x.deps.secrets.has(t.authkey);
         if (!/^tag:[a-z0-9-]+$/.test(t.tag || '')) return { ok: false, detail: `tailscale.tag must look like tag:kvm (got ${t.tag})` };
-        const hostname = String(t.hostname || `kvm-${x.name}`).toLowerCase().replace(/[^a-z0-9-]/g, '-');
+        // The iPhone app finds KVMs by this one name, and by the numbers Tailscale adds once it is taken.
+        const hostname = String(t.hostname || 'housesitter').toLowerCase().replace(/[^a-z0-9-]/g, '-');
         if (x.dryRun) return !x.mac.tailscale && !hasKey ? noKey : { ok: true, detail: `would join as ${hostname} with ${t.tag}, unless it has already joined with that tag; turns Tailscale on first if the firmware has it off` };
         const status = async () => { try { return JSON.parse((await x.deps.ssh('tailscale status --json --peers=false')).stdout); } catch { return {}; } };
         let j = await status();

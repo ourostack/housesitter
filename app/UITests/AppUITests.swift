@@ -25,19 +25,22 @@ import XCTest
         add(shot)
     }
 
-    func testTheFirstKVMFindsTheRest() {
-        launch(adding: false)
-        let field = app.textFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 20))
-        picture("first run")
-        field.tap()
-        field.typeText("nowhere")
-        app.buttons["Connect"].firstMatch.tap()
-        // The error is read out with the field, which a test can't hear; that you can try again, it can see.
-        XCTAssertTrue(app.buttons["Connect"].firstMatch.wait(for: \.isEnabled, toEqual: true, timeout: 30))
+    /// A new phone finds every Mac with nothing typed, and says what is wrong when Tailscale is off.
+    func testANewPhoneFindsYourMacs() {
+        launch(adding: false, ["-tailnet", "()"])
+        _ = see("Tailscale is off on this phone")
+        XCTAssertTrue(app.buttons["Open Tailscale"].firstMatch.exists)
+        XCTAssertFalse(app.textFields.firstMatch.exists, "nothing to type")
+        picture("tailscale off")
+        launch(adding: false, ["-tailnet", "(\"http://127.0.0.1:9\")"])
+        _ = see("Looking for your Macs")
+        picture("looking")
+        _ = see("No Mac has answered yet", 40)
         picture("no answer")
-        field.tap()
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 10) + sample + "\n")
+        launch(adding: false, ["-tailnet", "(\"\")"])
+        _ = see("Can’t tell where to look yet", 40)
+        picture("network unknown")
+        launch(adding: false, ["-tailnet", "(\"http://127.0.0.1:9\", \"\(sample)\")"])
         _ = see("Studio")
         _ = see("Garage mini")
         _ = see("Kitchen iMac")

@@ -4,7 +4,7 @@ import Testing
 @testable import HousesitterKit
 
 @Suite struct AddressTests {
-    @Test func takesWhatAPersonPastes() {
+    @Test func readsAnAddress() {
         #expect(KVM("kvm-studio.example.ts.net")?.url.absoluteString == "https://kvm-studio.example.ts.net:8443")
         #expect(KVM(" https://KVM-Studio.example.ts.net:8443/ \n") == KVM("kvm-studio.example.ts.net"))
         #expect(KVM(link: URL(string: "housesitter://add?kvm=https%3A%2F%2Fkvm-studio.example.ts.net%3A8443")!) == KVM("kvm-studio.example.ts.net"))
@@ -20,6 +20,25 @@ import Testing
         let request = KVM("kvm.example.ts.net")!.request("/api/hands", socket: true)
         #expect(request.url?.absoluteString == "wss://kvm.example.ts.net:8443/api/hands")
         #expect(request.value(forHTTPHeaderField: "Origin") == "https://kvm.example.ts.net:8443")
+    }
+}
+
+@Suite struct TailnetTests {
+    @Test func learnsTheNetworkFromAPhonesOwnName() {
+        #expect(Tailnet.network(of: "phone.quiet-otter.ts.net") == "quiet-otter.ts.net")
+        for no in ["phone", "phone.local", "a.b.example.com", "quiet-otter.ts.net"] { #expect(Tailnet.network(of: no) == nil, "\(no)") }
+        #expect(Tailnet.isTailscale(in_addr(s_addr: inet_addr("100.127.255.254"))) && !Tailnet.isTailscale(in_addr(s_addr: inet_addr("100.128.0.1"))))
+    }
+
+    @Test func readsTailscalesOwnAnswer() {
+        let question = Tailnet.question([100, 64, 0, 7])
+        #expect(String(decoding: question[12...], as: UTF8.self).hasPrefix("\u{1}7\u{1}0\u{2}64\u{3}100\u{7}in-addr\u{4}arpa"))
+        let head: [UInt8] = [0x48, 0x53, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0], name = Array("\u{5}phone\u{b}quiet-otter\u{2}ts\u{3}net\0".utf8)
+        let record: [UInt8] = [0xc0, 12, 0, 12, 0, 1, 0, 0, 2, 88, 0, UInt8(name.count)]
+        let said = head + Array(question[12...]) + record + name
+        #expect(Tailnet.answer(said, to: question.count) == "phone.quiet-otter.ts.net")
+        for cut in 0..<said.count { #expect(Tailnet.answer(Array(said.prefix(cut)), to: question.count) == nil) }
+        #expect(Tailnet.answer(head + Array(question[12...]) + [0xc0, UInt8(question.count)], to: question.count) == nil, "a name that points at itself")
     }
 }
 
@@ -56,6 +75,9 @@ import Testing
         #expect(during[1].word == "Off", "and what is new is shown at once")
         #expect(Fleet.keep(list, was, added: [garage], waiting: false).map(\.name) == ["Studio", "Garage"], "one no KVM lists any more goes")
         #expect(Fleet.keep(list, was, added: [studio], waiting: false).map(\.id).contains(studio.url.absoluteString), "one you added stays")
+        var renamed = was[0]
+        renamed.kvm = garage.url
+        #expect(Fleet.keep([renamed], [was[0]], added: [studio], waiting: false).map(\.id) == [garage.url.absoluteString], "a KVM with a new name is one Mac, not two")
     }
 
     @Test func aKVMYouAddedIsShownThoughTheFirstHasNotHeardOfIt() throws {
@@ -68,9 +90,9 @@ import Testing
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
         store.set(["http://127.0.0.1:9"], forKey: "kvms")
         store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
-        let fleet = Fleet(store: store)
+        let fleet = Fleet(store: store) { [] }
         await fleet.refresh()
-        #expect(fleet.reachedAny == nil)
+        #expect(fleet.reachedAny == nil && fleet.unnamed && !fleet.tailscaleOff)
         #expect(fleet.macs.map(\.lost) == [false])
         #expect(fleet.macs.map(\.word) == ["Up"], "what was last seen stays")
     }

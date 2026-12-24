@@ -17,7 +17,7 @@ Every Mac with its real screen, what Housesitter is doing there and why, your ha
 | `UITests/` | The app in a simulator against `scripts/page-sample.py`'s made-up Macs, and folded on an iPhone Duo |
 | [`../push/`](../push/README.md) | The Worker that passes a KVM's "wake the phone" to Apple |
 
-**How it finds your Macs.** You give it one KVM's address. That KVM names the others, the app asks each of them directly, and it remembers them all. So a new KVM turns up by itself, and any one can be down. Tailscale carries everything but notifications.
+**How it finds your Macs.** You type nothing. Every KVM asks Tailscale to be called `housesitter`, and Tailscale numbers the ones after the first: `housesitter-1`, `housesitter-2`. The app learns your tailnet's name from the phone's own Tailscale address and asks all ten names at once (`HousesitterKit/…/Tailnet.swift`). The first to answer names the others, the app asks each of them directly, and it remembers them all. So a new KVM turns up by itself, and any one can be down. With Tailscale off it says so, and carries on once it is on. Tailscale carries everything but notifications.
 
 **Who may do what.** The KVM decides, not the app: only the owner's own iPhone or iPad, by its Tailscale identity, sees a screen, sends a key or reads the conversation (`may_control` in `device/page.py`). There is no password or key in the app.
 
@@ -29,7 +29,7 @@ Every Mac with its real screen, what Housesitter is doing there and why, your ha
 
 ```sh
 python3 scripts/page-sample.py 4173   # made-up Macs
-cd app && xcodegen && open Housesitter.xcodeproj   # then connect to http://127.0.0.1:4173
+cd app && xcodegen && open Housesitter.xcodeproj   # then run it with the arguments -tailnet '("http://127.0.0.1:4173")'
 ```
 
 To put a build on TestFlight, `app/ship.sh 7` signs build 7 and checks it can be sent notifications; `app/ship.sh 7 upload` uploads it too. It needs [Apple Distribution Kit](https://github.com/ourostack/apple-distribution-kit)'s App Store Connect key on that Mac, and adds the build to nobody's group.

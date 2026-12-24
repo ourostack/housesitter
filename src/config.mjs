@@ -2,7 +2,7 @@
 //
 // Config: $HOUSESITTER_CONFIG, else ~/.config/housesitter/config.json. One entry per Mac:
 //   { "macs": { "studio": {
-//       "kvm":    { "endpoints": [{ "label": "tailnet", "url": "https://kvm-studio.example.ts.net" },
+//       "kvm":    { "endpoints": [{ "label": "tailnet", "url": "https://housesitter.example.ts.net" },
 //                                 { "label": "home LAN", "url": "https://192.168.1.50", "fallback": true }],
 //                   "tls_sha256": "AB:CD:…", "user": "admin", "admin_password": "keychain:housesitter/studio-kvm",
 //                   "plug": { "kind": "shelly", "url": "http://…", "mac": "…" }, "plug_password": "keychain:housesitter/studio-kvm-plug",   // optional: a plug on the KVM's own cord (housesitter plug <mac> adopt <ip> --kvm)
@@ -16,7 +16,7 @@
 //       "watched_by": { "url": "https://hc-ping.com/<uuid>" },    // a dead man's switch for the KVM, pinged every look
 //       "watch": { "by": "adas-mac-studio" },                     // the Mac's own hostname: it checks in with its KVM as this, and every command takes it as the Mac's name
 //       "outbox": { "gist": "…", "inbox": "…", "token": "keychain:housesitter/studio-outbox" },
-//       "tailscale": { "tag": "tag:kvm", "hostname": "kvm-studio", "authkey": "keychain:housesitter/tailnet-kvm" },
+//       "tailscale": { "tag": "tag:kvm", "hostname": "housesitter", "authkey": "keychain:housesitter/tailnet-kvm" },
 //       "controllers": ["aris-mac-mini", "laptop"] } } }          // the Macs that each hold the KVM's admin password and a root key; doctor asks each one whether its key and password get in (housesitter controller add)
 //
 //   "peer": { "user": "…", "standing_auth": { "by": "Ari", "on": "2026-11-20", "ops": ["root-key", "seal-secret", "signin"], "quote": "…" } }  // housesitter peer authorize
