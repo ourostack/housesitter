@@ -18,6 +18,26 @@ import XCTest
         sleep(3)
         try hinge.shot("1-closed")
 
+        // Watching on all of it, whichever way it is held.
+        let whole = app.buttons["Full screen"].firstMatch, done = app.buttons["Close full screen"].firstMatch, seen = one("The screen of Studio")
+        func watched(_ name: String) throws {
+            sleep(3)
+            try hinge.shot(name)
+            XCTAssertEqual(seen.frame.width, app.frame.width, accuracy: 1, name)
+            XCTAssertEqual(seen.frame.height, app.frame.height, accuracy: 1, name)
+        }
+        func leave() { if !done.isHittable { seen.tap() }; XCTAssertTrue(done.waitForExistence(timeout: 5)); done.tap() }
+        one("Studio").tap()
+        XCTAssertTrue(whole.waitForExistence(timeout: 20))
+        whole.tap()
+        try watched("1a-closed-full")
+        try hinge.rotateRight()
+        try watched("1b-closed-full-sideways")
+        for _ in 1...3 { try hinge.rotateRight() }
+        leave()
+        XCTAssertTrue(whole.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.firstMatch.tap()
+
         // Open like a book: the house on one page and a Mac on the other.
         try hinge.set(.open)
         sleep(3)
@@ -32,6 +52,14 @@ import XCTest
         sleep(2)
         try hinge.shot("3-book-asking")
         app.buttons["Close"].firstMatch.tap()
+
+        XCTAssertTrue(whole.waitForExistence(timeout: 10))
+        whole.tap()
+        try watched("3a-open-full")
+        try hinge.rotateRight()
+        try watched("3b-open-full-tall")
+        for _ in 1...3 { try hinge.rotateRight() }
+        leave()
 
         // Your hands on it, open both ways: the Mac has the room.
         let screen = one("The screen of Studio"), pad = one("Trackpad"), stop = app.buttons["Stop controlling"].firstMatch

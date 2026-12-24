@@ -85,9 +85,13 @@ class Socket(socketserver.StreamRequestHandler):
         self.wfile.write(bytes([kind]) + (bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))) + data)
 
 
+TOOK = [0]  # how often anything has reached for a Mac's keyboard and mouse
+
+
 class Hands(Socket):
     """kvmd: it says it is there, and takes what comes."""
     def handle(self):
+        TOOK[0] += 1
         self.open()
         self.send(0x81, b'{"event_type": "loop", "event": {}}')
         while self.connection.recv(65536):
@@ -168,6 +172,9 @@ at = "http://127.0.0.1:%d" % garage.server_address[1]
 page.CSP = page.CSP.replace("connect-src 'self'", "connect-src 'self' %s ws%s" % (at, at[4:]))
 heard = page.kvm_macs
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
+
+answer = page.Handler.do_GET
+page.Handler.do_GET = lambda self: self.answer(200, {"took": TOOK[0]}) if self.path == "/sample/hands" else answer(self)
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)

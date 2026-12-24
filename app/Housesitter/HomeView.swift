@@ -13,9 +13,12 @@ struct HomeView: View {
     private var here: Bool { phase != .background }
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(Screens.self) private var screens
     @State private var path: [Mac.ID] = []
     @State private var asking: Asking?
     @State private var controlling: Mac.ID?
+    /// The Mac whose screen has the whole phone, to watch.
+    @State private var full: Mac.ID?
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
     @State private var sun = Sun.now
@@ -58,7 +61,7 @@ struct HomeView: View {
                         front(beside: true) { path = [$0] }.frame(width: book.first.width)
                         ZStack {
                             Wall()
-                            if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling).id(id) }
+                            if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling, full: $full).id(id) }
                         }
                     }
                     .modifier(Sky())
@@ -67,13 +70,16 @@ struct HomeView: View {
                         Group { if fleet.macs.isEmpty { Arrival() } else { front { path.append($0) } } }
                             .toolbarVisibility(.hidden, for: .navigationBar)
                             .navigationDestination(for: Mac.ID.self) { id in
-                                MacView(id: id, asking: $asking, controlling: $controlling)
+                                MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
                                     .navigationTransition(.zoom(sourceID: id, in: windows))
                             }
                     }
                 }
             }
-            .accessibilityHidden(controlling != nil)
+            .accessibilityHidden(controlling != nil || full != nil)
+            if let full, let mac = fleet.macs.first(where: { $0.id == full }) {
+                FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity)
+            }
             if let controlling, let mac = fleet.macs.first(where: { $0.id == controlling }), let kvm = mac.address {
                 ControlView(mac: mac, kvm: kvm) { withOuroAnimation(.base, reduceMotion: still) { self.controlling = nil } }
                     .transition(.opacity)
@@ -93,7 +99,7 @@ struct HomeView: View {
             guard let sitter = fleet.sitter else { return }
             if asking == nil { asking = Asking(sitter: sitter) }
         }
-        (controlling, alerts.tapped) = (nil, nil)
+        (controlling, full, alerts.tapped) = (nil, nil, nil)
     }
 
     private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {

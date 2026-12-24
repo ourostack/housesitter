@@ -89,6 +89,58 @@ import XCTest
         XCTAssertTrue(control.waitForExistence(timeout: 10))
     }
 
+    /// How often anything has reached for a made-up Mac's keyboard and mouse.
+    private func timesTouched() async throws -> Int {
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/hands")!)
+        return try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Int])?["took"])
+    }
+
+    func testWatchesOnTheWholePhoneAndTouchesNothing() async throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        launch()
+        see("Studio").tap()
+        let open = app.buttons["Full screen"].firstMatch, close = app.buttons["Close full screen"].firstMatch, control = app.buttons["Control Studio"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 20))
+        let before = try await timesTouched()
+        sleep(3)
+        picture("watching")
+        open.tap()
+        let screen = see("The screen of Studio")
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertFalse(control.exists, "only its screen is there")
+        picture("full screen")
+        XCTAssertEqual(screen.frame.width, app.frame.width, accuracy: 1)
+        sleep(6)
+        XCTAssertFalse(close.isHittable, "nothing lies on the Mac's screen")
+        screen.doubleTap()
+        sleep(2)
+        picture("full screen closer")
+        screen.swipeLeft()
+        screen.pinch(withScale: 0.3, velocity: -2)
+        screen.press(forDuration: 1)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(4)
+        picture("full screen sideways")
+        XCTAssertGreaterThan(screen.frame.width, screen.frame.height)
+        XCTAssertGreaterThanOrEqual(screen.frame.height, app.frame.height - 1)
+        screen.tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 10), "turned sideways, the way back is the page's own")
+        sleep(1)
+        picture("sideways, not opened")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        let after = try await timesTouched()
+        XCTAssertEqual(after, before, "no touch reached the Mac")
+        control.tap()
+        _ = see("Trackpad")
+        sleep(2)
+        let controlled = try await timesTouched()
+        XCTAssertGreaterThan(controlled, before, "and one would have been counted")
+        app.buttons["Stop controlling"].firstMatch.tap()
+    }
+
     /// It is frozen and Housesitter is on it, so the words above the picture are at their longest.
     func testTheKeyboardCanAlwaysBePutAway() {
         defer { XCUIDevice.shared.orientation = .portrait }

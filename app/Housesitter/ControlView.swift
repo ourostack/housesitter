@@ -109,8 +109,9 @@ struct ControlView: View {
             watch(now != .background)
             now == .active ? open() : close()
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true; OuroHaptics.play(.started) }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false; close(); watch(false) }
+        .staysAwake()
+        .onAppear { OuroHaptics.play(.started) }
+        .onDisappear { close(); watch(false) }
     }
 
     private func open() {
