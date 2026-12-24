@@ -77,7 +77,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .accessibilityHidden(controlling != nil || full != nil)
+            .accessibilityHidden(controlling != nil)
             if let full, let mac = fleet.macs.first(where: { $0.id == full }) {
                 FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity)
             }

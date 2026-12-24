@@ -107,7 +107,7 @@ import XCTest
         open.tap()
         let screen = see("The screen of Studio")
         XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertTrue(control.waitForNonExistence(timeout: 5), "only its screen is there, for VoiceOver too")
+        XCTAssertTrue(app.alerts.images["The screen of Studio, frozen"].firstMatch.exists, "VoiceOver stays with it: the app says it covers everything else")
         picture("full screen")
         XCTAssertEqual(screen.frame.width, app.frame.width, accuracy: 1)
         sleep(6)
