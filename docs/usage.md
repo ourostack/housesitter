@@ -41,6 +41,9 @@ housesitter plug <mac> adopt <ip>|status|prove|watch --kvm   a plug on the KVM's
                                          on lasting evidence that the KVM is dead or blind (--uninstall stops it;
                                          --agent <agent> says who is told)
 
+housesitter status <mac> [--plain|--private|--json] [--local]
+                                         ALERTS says who watches this KVM and who can hear if it goes silent.
+                                         --local skips other controllers and KVMs. --json includes kvm_alerts.
 housesitter doctor <mac> [--private]     everything in one screen: what the KVM sees, the Mac, the budgets
                                          (--private hides the picture, for a screenshot or a screen share)
                                          KVM ACCESS says whose root key and password get into the KVM right now, each one

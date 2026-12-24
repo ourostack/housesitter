@@ -122,6 +122,34 @@ class OtherKvms(PageCase):
         self.assertIsNone(page.check_in({"name": "Air", "kvms": list(kvms)}, "air", now, here=self.HERE))
         return {m["name"]: m for m in page.macs(now)}
 
+    def test_only_a_recently_read_peer_gets_a_watch_and_only_the_owner_sees_native_app_enrollment(self):
+        self.put("config.json", {"name": "mini", "owner": ME["Tailscale-User-Login"]})
+        peer = {"kvm": "kvm-b.example.ts.net", "online": True, "mac": self.MAC}
+
+        def seen(login=ME, now=NOW):
+            handler = object.__new__(page.Handler)
+            handler.headers = login
+            with patch.object(page.time, "time", return_value=now / 1000):
+                return next(m for m in handler.seen()["macs"] if m.get("page"))
+
+        self.assertNotIn("watch", self.hear(dict(peer, mac=None))["kvm-b"])
+        self.hear(peer)
+        self.assertIs(seen()["watch"]["app"], False, "a phone has never registered")
+        self.assertEqual(seen(dict(ME, **{"X-Forwarded-For": "air"}))["watch"]["check_in_at"], NOW)
+        self.assertNotIn("check_in_at", seen(dict(ME, **{"X-Forwarded-For": "other"}))["watch"])
+        with patch("builtins.open", side_effect=PermissionError):
+            self.assertIsNone(page.app_registered())
+        for phones, app in [([], False), (["https://web.push.apple.com/web"], False), (["invalid"], None), ({}, None)]:
+            self.put("push.json", phones)
+            self.assertIs(seen()["watch"]["app"], app)
+        self.put("push.json", [])
+        self.assertEqual(page.say({"phone": "https://%s/private-address" % page.APP})[0], 200)
+        self.assertIs(seen()["watch"]["app"], True)
+        self.assertNotIn("private-address", json.dumps(seen()))
+        self.assertIsNone(seen({"Tailscale-User-Login": "other@example.com"})["watch"]["app"])
+        self.assertNotIn("watch", seen(now=NOW + 150001))
+        self.assertNotIn("watch", seen(now=NOW - 1))
+
     def test_a_silent_kvm_rings_the_app_once_and_a_mac_that_slept_rings_nothing(self):
         said, silent = {"kvm": "kvm-b.example.ts.net", "online": True, "mac": dict(self.MAC, name="Studio")}, {"kvm": "kvm-b.example.ts.net", "online": False}
         rung, minute = [], [0]
@@ -137,6 +165,11 @@ class OtherKvms(PageCase):
             minutes(0, 2, said)
             minutes(2, 20, silent)
             self.assertEqual(rung, [(8, "mac")], "after five minutes of no answer, once")
+            last_check = NOW + 21 * 60000
+            row = next(m for m in page.macs(last_check) if m["name"] == "Studio")
+            self.assertNotIn("page", row, "a watch must not restore the silent KVM's controls")
+            self.assertEqual(row["watch"], {"target": "kvm-b", "at": last_check, "answered_at": NOW + 60000, "app": None})
+            self.assertFalse(any(m.get("watch") for m in page.macs(last_check + 150001)))
             self.assertEqual(self.hear(silent, now=NOW + 22 * 60000)["Studio"]["silent"], {"kvm": "kvm-b.example.ts.net", "since": NOW + 60000, "checked_in": None}, "a Mac that asks can tell its agent")
             page.check_in({"name": "Studio"}, "studio", NOW + 22 * 60000)
             self.assertEqual(self.hear(silent, now=NOW + 22 * 60000)["Studio"]["silent"]["checked_in"], NOW + 22 * 60000, "the KVM is down, its Mac is not")

@@ -54,11 +54,12 @@ export function saveConfig(cfg, file = configPath()) {
   fs.renameSync(`${file}.new`, file);
 }
 
+export const macHost = (s) => String(s).toLowerCase().replace(/\.(local|[a-z0-9-]+\.ts\.net)\.?$/, '');
+
 // A Mac answers to its config name, its hostname (watch.by) and that hostname's .local and tailnet forms. Returns the
 // config name, or `name` unchanged when no Mac, or more than one, answers to it.
 export function macName(name, cfg = loadConfig()) {
-  const host = (s) => String(s).toLowerCase().replace(/\.(local|[a-z0-9-]+\.ts\.net)\.?$/, '');
-  const found = Object.hasOwn(cfg.macs, name) ? [] : Object.keys(cfg.macs).filter((k) => host(cfg.macs[k].watch?.by ?? k) === host(name));
+  const found = Object.hasOwn(cfg.macs, name) ? [] : Object.keys(cfg.macs).filter((k) => macHost(cfg.macs[k].watch?.by ?? k) === macHost(name));
   return found.length === 1 ? found[0] : name;
 }
 

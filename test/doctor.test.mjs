@@ -3,12 +3,16 @@ import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
 import { loadEvening, renderEvening, replay } from '../src/evening.mjs';
 import { glimpse, painter, width } from '../src/paint.mjs';
 import { promptMatch } from '../src/frames.mjs';
 import { describeStatus, sitterClient } from '../src/sitter.mjs';
+import { alertFacts, localChecks, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
 
 const NOW = Date.UTC(2026, 10, 9, 2, 31);
 const KVM = { model: 'GL.iNet Comet (GLKVM)', version: '4.82', via: 'home LAN (fallback)', video: { online: true, resolution: '2560x1440' }, hid: { keyboard_online: true } };
@@ -96,13 +100,142 @@ test('doctor: a healthy, set-up Mac has nothing to do', () => {
 test('doctor: says what is missing, and the command that fixes it', () => {
   const m = buildDoctor({ name: 'mini', mac: { kvm: {} }, kvm: KVM, sit: { status: status({ password: 'unverified', secrets: { mac: true }, can: {}, prompt: { taught: 0, match: 0, visible: false } }) }, now: NOW });
   const cmds = m.todo.map((t) => t.cmd);
-  assert.deepEqual(cmds, ['housesitter unlock mini --trial --why "<who asked>"', 'housesitter learn-prompt mini --i-see-the-field --filevault', 'housesitter adopt mini --notify ntfy', 'housesitter watch-kvm mini --install']);
+  assert.deepEqual(cmds, ['housesitter unlock mini --trial --why "<who asked>"', 'housesitter learn-prompt mini --i-see-the-field --filevault', 'housesitter adopt mini --notify ntfy']);
   const out = plain(m);
   assert.match(out, /unverified, so never typed/);
   assert.match(out, /no plug: a frozen Mac is reported, never cycled/);
   assert.match(out, /its certificate is not pinned/);
-  assert.match(out, /4 THINGS TO DO/);
-  assert.match(out, /nothing outside watches the KVM: if it dies, nobody hears/);
+  assert.match(out, /3 THINGS TO DO/);
+  assert.doesNotMatch(out, /nobody hears|nothing outside watches/);
+});
+
+test('status on a controller: the other KVM watches this one, but only its enrolled phones can hear', () => {
+  const file = path.join(os.homedir(), '.config', 'housesitter', 'config.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const cfg = { macs: { studio: { kvm: { admin_password: 'env:UNSET' }, outbox: { gist: 'fixture', token: 'env:FIXTURE' } } } };
+  fs.writeFileSync(file, JSON.stringify(cfg));
+  // Use the actual page's check-in, registration store and response, without opening a socket.
+  const page = spawnSync('python3', ['-B', '-c', `
+import json, page, time
+from unittest.mock import patch
+now = int(time.time() * 1000)
+page.save("config.json", {"name": "desk", "owner": "owner@example.com"})
+kvm = {"kvm": "studio.example.ts.net", "online": True, "mac": {"name": "Studio", "word": "Awake", "tone": "good", "at": now}}
+page.check_in({"name": "Air", "kvms": [kvm]}, "air", now, here="desk.example.ts.net")
+handler = object.__new__(page.Handler)
+handler.headers = {"Tailscale-User-Login": "owner@example.com", "X-Forwarded-For": "air"}
+empty = handler.seen()
+page.save("push.json", ["invalid"])
+unknown = handler.seen()
+page.save("push.json", [])
+page.say({"phone": "https://web.push.apple.com/browser"})
+web = handler.seen()
+page.say({"phone": "https://%s/private-address" % page.APP})
+app = handler.seen()
+with patch.object(page.threading, "Thread"):
+    page.hear([kvm], "desk.example.ts.net", now - 8 * 60000)
+    for minute in range(7, -1, -1):
+        page.hear([{"kvm": kvm["kvm"], "online": False}], "desk.example.ts.net", now - minute * 60000)
+silent = handler.seen()
+handler.headers["X-Forwarded-For"] = "some-other-mac"
+print(json.dumps([empty, unknown, web, app, silent, handler.seen()]))`], {
+    cwd: fileURLToPath(new URL('../device', import.meta.url)), env: { ...process.env, HOUSESITTER_HOME: os.tmpdir() }, encoding: 'utf8',
+  });
+  assert.equal(page.status, 0, page.stderr);
+  const [empty, unknown, web, app, silent, other] = JSON.parse(page.stdout);
+  const loader = `
+    import os from 'node:os';
+    import fs from 'node:fs';
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const local = process.argv.includes('--local');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    os.hostname = () => local ? 'studio.local' : 'controller.local';
+    os.userInfo = () => ({ username: 'sampleuser' });
+    fs.statfsSync = () => ({ bavail: 100000000, bsize: 4096 });
+    const exists = fs.existsSync;
+    fs.existsSync = f => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : exists(f);
+    const peer = name => ({ DNSName: name + '.example.ts.net.', Tags: ['tag:kvm'], Online: true });
+    child.spawnSync = (file, args) => {
+      if (file === '/usr/bin/pmset') return { status: 0, stdout: '' };
+      if (file === '/bin/launchctl') {
+        if (args[0] === 'print-disabled') return { status: 0, stdout: 'disabled services = {}' };
+        if (args[1]?.endsWith('/bot.ouro.housesitter.check-in')) return { status: 0, stdout:
+          '\\tstate = not running\\n\\truns = 4\\n\\tlast exit code = 0\\n\\targuments = {\\n\\t\\t/usr/bin/node\\n\\t\\thousesitter.mjs\\n\\t\\tfleet\\n\\t\\tcheck-in\\n\\t\\t--quiet\\n\\t}' };
+        return { status: 113 };
+      }
+      if (local && file === '/usr/bin/fdesetup') return { status: 0, stdout: 'FileVault is Off.' };
+      if (local && ['/usr/bin/defaults', '/usr/bin/stat'].includes(file)) return { status: 0, stdout: 'sampleuser' };
+      if (file !== '/usr/local/bin/tailscale' || args.join(' ') !== 'status --json') throw new Error('unexpected process');
+      return { status: 0, stdout: JSON.stringify({ Peer: { a: peer('studio'), b: peer('desk') } }) };
+    };
+    child.execFile = (file, args, opts, done) => {
+      if (file !== '/fake/ouro' || args[0] !== 'msg' || !args.at(-1).includes('has gone silent')) throw new Error('unexpected process');
+      process.stderr.write('attempted');
+      done(process.env.SEND === 'yes' ? null : { code: 1 }, '', '');
+    };
+    syncBuiltinESMExports();
+    globalThis.fetch = async (url, opts) => {
+      if (url === 'https://desk.example.ts.net:8443/api/macs') return Response.json(JSON.parse(process.env.PAGE));
+      if (url === 'https://studio.example.ts.net:8443/api/macs') throw new Error('offline');
+      if (url.endsWith(':8443/api/check-in') && opts.method === 'POST') return Response.json({ ok: true });
+      if (url !== 'https://api.github.com/gists/fixture' || opts.method !== 'GET') throw new Error('unexpected request');
+      const content = JSON.stringify({ name: 'studio', at: Date.now(), state: 'healthy', watcher: null, secrets: { mac: true }, password: 'unverified',
+        lessons: { boot: 0, lock: 1 }, lock_policy: 'on_request', obs: { screen: 'desktop' }, tailnet: { name: 'studio.example.ts.net', state: 'Running' } });
+      return Response.json({ files: { 'studio.sitter.json': { content } } });
+    };`;
+  const cli = (response, args, env) => {
+    const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), ...args], {
+      encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: file, FIXTURE: 'fake', NO_COLOR: '1', PAGE: JSON.stringify(response), ...env },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return r;
+  };
+  const run = (response, ...flags) => {
+    const r = cli(response, ['status', 'studio', ...flags]);
+    assert.doesNotMatch(r.stdout, /watch-kvm studio --install|nobody hears|nothing outside watches|desk\.example|private-address|private-agent|owner@example|sampleuser|https:|undefined|NaN/);
+    return r.stdout;
+  };
+  assert.match(run(app), /KVM desk watches this KVM.*iPhone app: phone registered with desk/);
+  assert.match(run(empty), /no phone registered with desk/);
+  assert.match(run(web, '--plain'), /KVM desk watches this KVM.*no phone registered with desk/);
+  assert.match(run(unknown), /KVM desk watches this KVM.*registration unknown on desk/);
+  const result = JSON.parse(run(app, '--json'));
+  assert.equal(result.sitter.name, 'studio');
+  assert.equal(result.sitter_via, 'outbox (GitHub)');
+  assert.equal(result.kvm_alerts.peers[0].app, true);
+  assert.equal(result.startup.skip_boot_advice, false);
+  assert.match(run(silent), /KVM desk watches this KVM.*last answer 8 min ago.*registered with desk/);
+  const here = run(app, '--local', '--private');
+  assert.match(here, /other KVMs.*unknown/i);
+  assert.match(here, /FileVault off.*automatic login/);
+  assert.doesNotMatch(here, /--trial|--filevault/);
+  assert.equal(JSON.parse(run(app, '--local', '--json')).startup.skip_boot_advice, true);
+
+  fs.writeFileSync(file, JSON.stringify({ ...cfg, fleet: { tell: 'private-agent' } }));
+  const active = run(empty, '--plain');
+  assert.match(active, /no phone registered with desk[\s\S]*agent alerts.*this Mac checked in/i);
+  assert.doesNotMatch(active, /send unconfirmed/);
+  assert.match(run(other, '--plain'), /agent alerts.*configured.*check-in unconfirmed/i);
+  const read = (response) => JSON.parse(run(response, '--json')).kvm_alerts.fleet;
+  assert.equal(read(empty).active, true);
+  assert.equal(read(other).active, null, "another Mac's check-in is not this one's");
+  assert.equal(read(silent).send_recorded, null, 'no ledger yet');
+  const send = (SEND) => cli(silent, ['fleet', 'check-in', '--quiet'], { HOUSESITTER_OURO: '/fake/ouro', SEND });
+  assert.match(send('no').stderr, /attempted/);
+  assert.equal(fs.existsSync(path.join(path.dirname(file), 'silent-kvms.json')), false);
+  assert.equal(read(silent).send_recorded, null);
+  const missing = run(silent, '--private');
+  assert.match(missing, /! agent alerts.*send unconfirmed/);
+  assert.doesNotMatch(missing, /send recorded|send failed|delivered/);
+  assert.match(send('yes').stderr, /attempted/);
+  assert.equal(read(silent).send_recorded, true);
+  assert.match(run(silent, '--plain'), /send recorded.*receipt unknown/i);
+  assert.equal(read(app).send_recorded, null, 'a previous send does not describe a KVM that answered');
+  fs.writeFileSync(file, JSON.stringify({ ...cfg, fleet: { tell: 'private-agent' }, launchd_disabled: ['bot.ouro.housesitter.check-in'] }));
+  assert.match(run(empty, '--plain'), /agent alerts.*configured.*scheduled check-in unconfirmed/i);
+  fs.writeFileSync(file, JSON.stringify({ ...cfg, agent: 'private-agent', fleet: { agent: 'private-agent' } }));
+  assert.equal(read(empty), null, 'a display name or default agent is not a silence alert route');
 });
 
 test('doctor: honest timers and unreachable parts', () => {
@@ -205,13 +338,161 @@ test('doctor: "at least" rounds down, and a restart unlocked by itself is the la
   assert.match(older, /LAST INCIDENT\s+● \d\d:\d\d to \d\d:\d\d: unlock; nobody was woken/);
 });
 
-test('the mutual watch: doctor says the Mac itself watches the KVM, and warns when that watch goes quiet', () => {
+test('the mutual watch: doctor shows the reported label and warns when that watch goes quiet', () => {
   const mac = { notify: { kind: 'ntfy' }, kvm: { tls_sha256: 'AA' } };
-  const on = plain(buildDoctor({ name: 'mini', mac, kvm: KVM, sit: { status: status({ watcher: { by: 'aris-mac-mini', at: NOW - 40000 } }) }, now: NOW }));
-  assert.match(on, /watched by the Mac itself \(aris-mac-mini\): last check 40 s ago/);
+  const on = plain(buildDoctor({ name: 'mini', mac, kvm: KVM, sit: { status: status({ watcher: { by: 'studio', at: NOW - 40000 } }) }, now: NOW }));
+  assert.match(on, /Mac watch \(reported as studio\): last check 40 s ago; alert destination unknown/);
   assert.doesNotMatch(on, /watch-kvm mini --install/);
-  const quiet = plain(buildDoctor({ name: 'mini', mac, kvm: KVM, sit: { status: status({ watcher: { by: 'aris-mac-mini', at: NOW - 900000 } }) }, now: NOW }));
-  assert.match(quiet, /the Mac's watch \(aris-mac-mini\) last checked 15 min ago: is housesitter watch-kvm running there\?/);
+  const quiet = plain(buildDoctor({ name: 'mini', mac, kvm: KVM, sit: { status: status({ watcher: { by: 'studio', at: NOW - 900000 } }) }, now: NOW }));
+  assert.match(quiet, /Mac watch \(reported as studio\): last checked 15 min ago\. Is housesitter watch-kvm running there\?/);
+});
+
+test('an external watch reported by the sitter still counts on a controller without its URL', () => {
+  for (const key of ['watched_by', 'heartbeat']) {
+    const st = status({ probes: { [key]: true } });
+    const text = plain(buildDoctor({ name: 'studio', sit: { status: st }, now: NOW }));
+    assert.match(text, /dead man's switch/);
+    assert.doesNotMatch(text, /nobody hears|watch-kvm studio --install/);
+  }
+});
+
+test('a missing or future Mac check-in time is not a current watch', () => {
+  for (const at of [undefined, null, NOW + 1, 'yesterday']) {
+    const st = status({ watcher: { by: 'studio', at } });
+    const text = plain(buildDoctor({ name: 'studio', sit: { status: st }, now: NOW }));
+    assert.match(text, /check time unknown/);
+    assert.doesNotMatch(text, /last check |NaN|undefined/);
+  }
+});
+
+test('a different Mac or KVM cannot vouch for the target; an on-schedule outbox copy still identifies it', () => {
+  const mac = { name: 'studio', outbox: { gist: 'fixture' } };
+  const sit = { via: 'outbox (GitHub)', status: status({ name: 'studio', at: NOW - 9 * 60000, tailnet: { name: 'studio.example.ts.net' } }) };
+  assert.equal(targetKvm(mac, sit, NOW), 'studio.example.ts.net');
+  assert.equal(targetKvm(mac, sit, NOW + 3 * 60000), null);
+  assert.equal(targetKvm({ ...mac, kvm: { endpoints: [{ url: 'https://other.example.ts.net' }] } }, sit, NOW), null);
+  assert.equal(targetKvm({ ...mac, name: 'other' }, sit, NOW), null);
+});
+
+test('only confirmed automatic login skips boot advice, without hiding lock policy or an armed trial', () => {
+  const show = (automatic, extra) => {
+    const st = status({ password: 'unverified', lock_policy: 'on_request', lessons: { boot: 0, lock: 1 }, ...extra });
+    return plain(buildDoctor({ name: 'studio', now: NOW, startup: startupFacts(st, automatic), sit: { status: st } }));
+  };
+  for (const extra of [{}, { lessons: null, prompt: { taught: 0 } }, { secrets: { mac: false } }]) {
+    const text = show(true, extra);
+    assert.match(text, /FileVault off.*automatic login/);
+    assert.match(text, /lock screen: unlocks it when an agent asks/);
+    assert.doesNotMatch(text, /--trial|--filevault|secret studio mac-password/);
+  }
+  assert.match(show(true, { password: 'trial' }), /supervised try is armed/);
+  for (const automatic of [undefined, false]) assert.match(show(automatic), /--trial[\s\S]*--filevault/);
+  assert.match(show(true, { state: 'filevault', obs: { screen: 'filevault' } }), /--trial[\s\S]*--filevault/);
+});
+
+function local({ host = 'studio', fv = 'FileVault is Off.', login = 'ada', account = 'ada', job, watch, lastResult, installed = false, ...over } = {}) {
+  const mac = { name: 'studio', kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }], plug: { url: 'http://plug' } },
+    notify: { kind: 'ntfy', url: 'https://ntfy.example.com/topic' } };
+  const sit = { status: status({ name: 'studio', watcher: null }), via: 'ssh studio.example.ts.net' };
+  const run = (file, args) => {
+    const ok = (stdout) => ({ status: 0, stdout });
+    if (file === '/usr/bin/fdesetup') return ok(fv);
+    if (file === '/usr/bin/defaults') return ok(login);
+    if (file === '/usr/bin/stat') return ok(account);
+    assert.equal(file, '/bin/launchctl');
+    if (args[0] === 'print-disabled') return ok('disabled services = {}');
+    const program = args[1].includes('kvm-plug') ? job && 'plug studio watch --kvm --agent keeper' : watch && 'watch-kvm studio --once';
+    if (program) return ok(`\tstate = not running\n\truns = 3\n\tlast exit code = 0\n\targuments = {\n\t\t/usr/bin/node\n\t\thousesitter.mjs\n\t\t${program.split(' ').join('\n\t\t')}\n\t}`);
+    return { status: 113, stderr: 'Could not find service' };
+  };
+  return localChecks({ mac, cfg: { macs: { studio: mac } }, here: host, sit, now: NOW, ...over },
+    { run, platform: 'darwin', user: 'ada', installed: () => installed, plugState: () => ({ last_look_at: job }), watchState: () => ({ last_check_at: watch, last_result: lastResult }) });
+}
+
+test('a matching Mac name cannot override conflicting KVM identities for any status advice', () => {
+  const mac = { name: 'studio', kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }] }, notify: { kind: 'ntfy', url: 'https://ntfy.example.com/topic' } };
+  const sit = { via: 'ssh studio.example.ts.net', status: status({ name: 'studio', tailnet: { name: 'other.example.ts.net' }, watcher: { at: NOW, by: 'other' }, probes: { watched_by: true } }) };
+  const checks = local({ mac, sit });
+  assert.notEqual(checks.automatic, true);
+  assert.notEqual(checks.canInstall, true);
+  const result = alertFacts({ mac, sit, local: checks, now: NOW });
+  assert.equal(result.mac, null);
+  assert.equal(result.external, false);
+});
+
+test('a local monitor URL never turns a stale or missing sitter probe green', () => {
+  for (const key of ['watched_by', 'heartbeat']) {
+    const mac = { name: 'studio', [key]: { url: 'https://example.com/old' } };
+    const check = (probe, ago = 0) => {
+      const sit = { status: status({ name: 'studio', at: NOW - ago, probes: { [key]: probe } }) };
+      const alerts = alertFacts({ mac, sit, now: NOW });
+      const text = plain(buildDoctor({ name: 'studio', mac, sit, now: NOW, alerts }));
+      assert.doesNotMatch(text + JSON.stringify(alerts), /example\.com/);
+      return { alerts, text };
+    };
+    assert.equal(check(false).alerts.external, false);
+    assert.match(check(false).text, /! dead man's switch configured on this Mac; the sitter reports none/);
+    assert.equal(check(true).alerts.external, true);
+    assert.match(check(true).text, /● .*dead man's switch/);
+    for (const { alerts, text } of [check(false, 180001), check(true, 180001), check(undefined)]) {
+      assert.equal(alerts.external, null);
+      assert.equal(alerts.external_configured, true);
+      assert.match(text, /○ dead man's switch configured on this Mac.*unknown/);
+      assert.doesNotMatch(text, /● .*dead man's switch/);
+    }
+  }
+});
+
+test('a failed Mac notice is visible without its private error even when the job exits successfully', () => {
+  for (const lastResult of ['failed: https://example.com/private', 'no notify target']) {
+    const alerts = alertFacts({ local: local({ watch: NOW, lastResult, job: NOW }), now: NOW });
+    const text = plain(buildDoctor({ name: 'studio', alerts, now: NOW }));
+    assert.equal(alerts.mac.last_alert_failed, true);
+    assert.match(text, /! Mac watch.*last alert failed/);
+    assert.match(text, /plug watch.*configured.*agent keeper/);
+    assert.doesNotMatch(text + JSON.stringify(alerts), /example.com|private/);
+  }
+});
+
+test('startup requires this Mac, FileVault definitively off and automatic login for the same console account', () => {
+  assert.equal(local().automatic, true);
+  for (const extra of [{ fv: 'FileVault is On.' }, { fv: 'FileVault is Off. Encryption in progress.' }, { login: '' }, { login: 'another' }, { account: 'root' }, { host: 'controller' },
+    { cfg: { macs: { studio: {}, other: { watch: { by: 'studio' } } } } }, { sit: { status: status({ name: 'studio', at: NOW - 600000 }) } }]) {
+    assert.notEqual(local(extra).automatic, true);
+  }
+});
+
+test('a local install needs a usable route, a destination and a gap in coverage; only a running plug watch reports to an agent', () => {
+  const here = local();
+  const facts = (options) => alertFacts({ now: NOW, local: here, ...options });
+  assert.equal(facts({}).install, true);
+  for (const opts of [{ installed: true }, { host: 'other' }, { cfg: { macs: {} } }, { cfg: { macs: { studio: {} }, launchd_disabled: ['bot.ouro.housesitter.watch-kvm.studio'] } },
+    { sit: { via: 'ssh 192.168.0.2 (fallback)', status: status({ name: 'studio' }) } },
+    { mac: { name: 'studio', kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }], ssh_key: '~/other-key' }, notify: { kind: 'ntfy', url: 'https://ntfy.example.com/topic' } } },
+    { mac: { name: 'studio', kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }] }, notify: { kind: 'ntfy' } } },
+    { mac: { name: 'studio', kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }] }, notify: { kind: 'webhook', url: 'https://example.com/notify' } } },
+    { mac: { name: 'studio', kvm: { endpoints: [] } } }, { sit: { status: status({ name: 'other' }) } }]) {
+    assert.equal(facts({ local: local(opts) }).install, false);
+  }
+  for (const opts of [{ peers: [{ kvm: 'desk', at: NOW, app: true }] }, { mac: { watched_by: { url: 'https://external.example' } } },
+    { sit: { status: status({ watcher: { by: 'other', at: NOW - 20000 } }) } }]) assert.equal(facts(opts).install, false);
+  const active = facts({ local: local({ job: NOW - 1000 }) });
+  assert.equal(active.plug?.agent, 'keeper');
+  assert.equal(active.install, false);
+  assert.match(plain(buildDoctor({ name: 'studio', alerts: active, now: NOW })), /plug watch.*agent keeper/);
+  assert.equal(facts({ local: local({ job: NOW - 600000 }) }).plug, null);
+  assert.equal(facts({ sit: { status: status({ agent: { watcher: true, daemon: true } }) } }).plug, null);
+});
+
+test('no registered phone on one KVM leaves the local Mac, plug and external routes intact', () => {
+  const peers = [{ kvm: 'desk', at: NOW, app: false }];
+  const alerts = alertFacts({ mac: { heartbeat: { url: 'https://example.com/private' } }, local: local({ watch: NOW, job: NOW }), peers, now: NOW });
+  const text = plain(buildDoctor({ name: 'studio', alerts, now: NOW }));
+  assert.match(text, /KVM desk watches.*no phone registered with desk/);
+  assert.match(text, /on this Mac.*ntfy configured/);
+  assert.match(text, /plug watch.*agent keeper/);
+  assert.match(text, /dead man's switch/);
+  assert.doesNotMatch(text + JSON.stringify(alerts), /https:|nobody|watch-kvm studio --install/);
 });
 
 test('doctor shows what the Mac\'s watch sent, by its title', () => {
