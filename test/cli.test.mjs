@@ -71,6 +71,7 @@ test('calendar check dry run does not fall through to an app restart or create s
   assert.equal(JSON.parse(r.stdout).prompts === null, heartbeat);
   assert.equal(fs.existsSync(path.join(home, 'Library', 'Caches')), false);
 });
+
 test('Reins: only what is possible now; inputs validated with a JSON path', async () => {
   const kvm = { video: { online: true }, hid: { keyboard_online: true } };
   const healthy = R.screen('studio', { kvm, sitter: { state: 'healthy', at: Date.now(), can: { unlock: true, plug: true } } });
