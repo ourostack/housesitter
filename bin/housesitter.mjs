@@ -238,9 +238,9 @@ async function fleetCheckIn(opt, json) {
   const cfg = loadConfig();
   const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent, tell: opt.tell }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
-  let kvms;
-  try { kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(CheckIn.tailnetStatus())); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall }), kvms);
+  let kvms, net;
+  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall }), kvms, net);
   if (fleet.tell && !opt.uninstall) {
     const f = path.join(path.dirname(configPath()), 'silent-kvms.json');
     const before = Watch.loadState(f);

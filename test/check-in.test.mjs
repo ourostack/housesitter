@@ -2,7 +2,12 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkIn, heardFrom, kvmsOf, maySleep, record, tellOfSilence } from '../src/check-in.mjs';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+import { checkIn, fetchThrough, heardFrom, kvmsOf, maySleep, record, tailnet, tellOfSilence } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
@@ -21,6 +26,41 @@ test('a Mac goes by its config\'s name, else its own, and says when its disk is 
   assert.deepEqual(record({ hostname: 'studio.local', freeGb: 200 }), { name: 'studio', kind: null, agent: null, sleeps: false, gone: false, problems: [] });
   const r = record({ fleet: { name: 'Studio', kind: 'personal', agent: 'Slugger' }, hostname: 'x', freeGb: 3 });
   assert.deepEqual([r.name, r.kind, r.agent, r.problems.length], ['Studio', 'personal', 'Slugger', 1]);
+});
+
+test('a Mac whose Tailscale runs as its user alone still checks in, through Tailscale itself', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tailnet-')), pem = (f) => path.join(dir, f);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  if (spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', pem('k'), '-out', pem('c')]).status !== 0) return t.skip('no openssl here');
+  const [key, cert] = ['k', 'c'].map((f) => fs.readFileSync(pem(f)));
+  const got = [];
+  const page = https.createServer({ key, cert }, async (q, r) => {
+    got.push([q.method, q.url, Buffer.concat(await q.toArray()).toString()]);
+    r.writeHead(q.method === 'POST' ? 400 : 200).end('{"error":"kind: personal or work"}');
+  });
+  await new Promise((up) => page.listen(0, '127.0.0.1', up));
+  t.after(() => page.close());
+  // It answers only on the socket in the user's folder, as such a Tailscale does.
+  const sock = path.join(dir, '.local', 'state', 'tailscale', 'tailscaled.sock'), bin = path.join(dir, 'tailscale');
+  fs.mkdirSync(path.dirname(sock), { recursive: true });
+  fs.writeFileSync(sock, '');
+  fs.writeFileSync(bin, `#!${process.execPath}
+const [socket, cmd, host, port] = process.argv.slice(2);
+if (socket !== ${JSON.stringify(`--socket=${sock}`)}) process.exit(1);
+if (cmd === 'status') console.log('{"TUN":false}');
+else { const s = require('net').connect(port, host); process.stdin.pipe(s).pipe(process.stdout); }
+`, { mode: 0o755 });
+  const net = tailnet({ bins: [bin], home: dir });
+  assert.equal(net.status.TUN, false);
+  const url = `https://localhost:${page.address().port}/api/check-in`;
+  await assert.rejects(net.fetchFn(url), /self-signed/, 'a KVM that cannot prove its name is refused');
+  const fetchFn = fetchThrough([bin, `--socket=${sock}`], { ca: cert });
+  assert.equal((await fetchFn(url)).ok, true);
+  const r = await fetchFn(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"name":"Studio"}', signal: AbortSignal.timeout(20000) });
+  assert.deepEqual([r.ok, r.status, await r.json()], [false, 400, { error: 'kind: personal or work' }]);
+  assert.deepEqual(got, [['GET', '/api/check-in', ''], ['POST', '/api/check-in', '{"name":"Studio"}']]);
+  await assert.rejects(fetchThrough([bin, 'wrong socket'])(url));
+  await assert.rejects(fetchThrough([path.join(dir, 'missing')])(url));
 });
 
 test('only a laptop that is let sleep may go silent', () => {

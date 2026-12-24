@@ -1,20 +1,49 @@
 // `housesitter fleet check-in`: this Mac tells every KVM on the tailnet that it's here, so it is on the fleet page they
 // serve (device/page.py), KVM of its own or not. The KVMs are found through Tailscale, by their tag; nothing lists them.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
+import path from 'node:path';
+import { Duplex } from 'node:stream';
+import tls from 'node:tls';
 import { problems } from './fleet.mjs';
 
 export const PAGE_PORT = 8443; // HTTPS_PORT in device/page.py; the KVM's own web page keeps 443
 export const TAG = 'tag:kvm';
 const TAILSCALE = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'];
 
-export function tailnetStatus(run = spawnSync) {
-  for (const bin of TAILSCALE.filter((f) => fs.existsSync(f))) {
-    const r = run(bin, ['status', '--json'], { encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 26 });
-    if (r.status === 0) return JSON.parse(r.stdout);
+/** This Mac's Tailscale, also one that runs as the user alone, with its socket in the user's own folder. `fetchFn` reaches
+ *  the tailnet: that kind has no network interface (TUN is false), so connections there go through its own `nc`. */
+export function tailnet({ run = spawnSync, bins = TAILSCALE, home = os.homedir() } = {}) {
+  const own = path.join(home, '.local', 'state', 'tailscale', 'tailscaled.sock');
+  for (const socket of [[], ...(fs.existsSync(own) ? [[`--socket=${own}`]] : [])]) {
+    for (const bin of bins.filter((f) => fs.existsSync(f))) {
+      const r = run(bin, [...socket, 'status', '--json'], { encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 26 });
+      if (r.status !== 0) continue;
+      const status = JSON.parse(r.stdout);
+      return { status, fetchFn: status.TUN === false ? fetchThrough([bin, ...socket]) : fetch };
+    }
   }
   throw new Error('Tailscale is not answering on this Mac. Open Tailscale and sign in');
+}
+
+/** The part of `fetch` used here, over `tailscale nc`. TLS runs inside it, so the KVM's certificate is still checked. */
+export function fetchThrough([bin, ...args], tlsOptions = {}) {
+  return (url, { method, headers, body, signal } = {}) => new Promise((resolve, reject) => {
+    const { hostname, port } = new URL(url);
+    const nc = spawn(bin, [...args, 'nc', hostname, port], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const fail = (e) => { nc.kill(); reject(e); };
+    nc.on('error', fail);
+    const createConnection = () => tls.connect({ ...tlsOptions, socket: Duplex.from({ readable: nc.stdout, writable: nc.stdin }), servername: hostname });
+    https.request(url, { method, headers, signal, createConnection }, async (r) => {
+      try {
+        const text = Buffer.concat(await r.toArray()).toString('utf8');
+        nc.kill();
+        resolve({ ok: r.statusCode < 300, status: r.statusCode, json: async () => JSON.parse(text) });
+      } catch (e) { fail(e); }
+    }).on('error', fail).end(body);
+  });
 }
 
 /** The tailnet's KVMs, as this Mac sees them: { kvm: its address, online }. */
