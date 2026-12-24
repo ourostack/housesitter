@@ -45,6 +45,28 @@
       "walked": ["walks/message-phone.png"]
     },
     {
+      "surface": "app",
+      "flow": "a Mac is frozen: see what is wrong, take control, let go, and get it going again",
+      "seats": {
+        "a new person on a phone": "Which Mac needed them was clear at a glance, and the restart worked. With a warning showing, the keyboard cut off the row of keys, whose Keyboard button is the way to close it, and sideways it hid that button. The row now always fits. Minutes after the restart the Mac's page still said it was starting; that now goes once the Mac is well.",
+        "someone at the largest text size": "Every word of the list and of a Mac's page could be read. While they typed, the whole row of keys was behind the keyboard and the Mac's name was cut short; both now fit. Sideways, the first-time hint still covers much of the picture: still to do.",
+        "someone who doubts every word": "Only looking never clicked, and Stop plainly let go. The warning that Housesitter is busy on the same Mac comes only after you take control: still to do."
+      },
+      "copy": [{ "where": "the button that gives you a Mac, under its name", "candidates": ["Take over", "Control Studio", "Control"], "chosen": "Control" }],
+      "walked": ["walks/app-frozen.jpg", "walks/app-all-is-well.jpg", "walks/app-typing-largest-text.jpg"]
+    },
+    {
+      "surface": "app",
+      "flow": "ask Housesitter about a Mac, leave, come back, and be told when it answers",
+      "seats": {
+        "a new person on a phone": "They found Ask about it and the offer of notifications without help, and the answer arrived. The made-up Housesitter gives a set answer, so whether a real one is useful was not tried.",
+        "someone at the largest text size": "The whole answer could be read. The arrow to the newest message covers a few words until you scroll: still to do.",
+        "someone who doubts every word": "Nothing was lost or sent twice when they left just after sending. A draft about one Mac opened under Ask about it on another, one tap from being sent; each Mac now keeps its own, and the words written for you can't be sent alone."
+      },
+      "copy": [{ "where": "the offer of notifications", "candidates": ["Notify me", "Get told when a Mac needs you. (with a Notify me button)", "Get told when a Mac needs you"], "chosen": "Get told when a Mac needs you" }],
+      "walked": ["walks/app-question.jpg", "walks/app-answer.jpg"]
+    },
+    {
       "surface": "cli",
       "flow": "put this Mac on the fleet page, and take it off again",
       "seats": {
