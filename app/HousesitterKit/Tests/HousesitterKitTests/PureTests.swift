@@ -97,6 +97,25 @@ import Testing
         #expect(fleet.macs.map(\.word) == ["Up"], "what was last seen stays")
     }
 
+    @Test func readsHousesittersOwnWorkAndNeverLosesTheMacsOverIt() throws {
+        let read = { (own: String) in try JSONDecoder().decode(Fleet.Answer.self, from: Data(#"{"macs":[{"name":"A","word":"Up","tone":"good"}],"own_work":\#(own)}"#.utf8)) }
+        let desk = try read(#"{"now":{"text":"Tidying the attic","why":null,"since":1000},"past":[{"text":"Fixed the gate","why":"It squeaked.","at":1000}]}"#).desk
+        #expect(desk?.now?.text == "Tidying the attic" && desk?.past.first?.why == "It squeaked." && desk?.held.isEmpty == true)
+        let held = try read(#"{"now":null,"waiting":[{"text":"Hanging the door","why":null,"needs":"The hinges have to arrive.","since":1000}],"past":[]}"#).desk?.held
+        #expect(held?.map(\.needs) == ["The hinges have to arrive."])
+        #expect(try read("null").desk == nil)
+        let odd = try read("[1]")
+        #expect(odd.desk == nil && odd.macs.count == 1)
+    }
+
+    @Test func aPlugCountsOnlyWhenTheMacIsOnIt() {
+        let plugs = Self.macs(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}},{"name":"B","word":"Up","tone":"good","plug":{"on":false,"mac":null}},{"name":"C","word":"Up","tone":"good"}]"#).map(\.plug?.on)
+        #expect(plugs == [false, nil, nil])
+        // Off is news, but not while Housesitter has it off for a restart.
+        let off = Self.macs(#"[{"name":"A","word":"Off","tone":"bad","plug":{"on":false,"mac":true}},{"name":"A","word":"Off","tone":"bad","plug":{"on":false,"mac":true},"doing":"power_cycle"}]"#).map(\.plugOff)
+        #expect(off == [true, false])
+    }
+
     @Test func readsWhatWasDoneAndByWhom() throws {
         let work = try JSONDecoder().decode(Work.self, from: Data(#"{"looked":1000,"every":60,"now":null,"past":[{"at":1000,"text":"Unlocked it","why":null,"by":"watchdog","ok":true},{"at":0,"text":"Used its screen","why":"Closing windows","by":"builder","ok":false}]}"#.utf8))
         #expect(work.past.map(\.by) == [.watchdog, .other("builder")])

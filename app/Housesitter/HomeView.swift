@@ -16,6 +16,7 @@ struct HomeView: View {
     @Environment(Screens.self) private var screens
     @State private var path: [Mac.ID] = []
     @State private var asking: Asking?
+    @State private var atDesk = false
     @State private var controlling: Mac.ID?
     /// The Mac whose screen has the whole phone, to watch.
     @State private var full: Mac.ID?
@@ -28,6 +29,7 @@ struct HomeView: View {
         OuroFoldReader { posture, _ in
             rooms(posture)
                 .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
+                .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
         .environment(\.sun, sun.dimmed(scheme == .dark))
         // It is dark once the sun is down, and in the room you control a Mac from.
@@ -96,6 +98,7 @@ struct HomeView: View {
     /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
     private func follow() {
         guard let tapped = alerts.tapped else { return }
+        atDesk = false
         if tapped == .mac { (asking, path) = (nil, []) } else {
             guard let sitter = fleet.sitter else { return }
             if asking == nil { asking = Asking(sitter: sitter) }
@@ -112,10 +115,12 @@ struct HomeView: View {
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
-                    // Not before the first look: one thing to read at a time.
+                    // Not before the first look: one thing to read at a time. Once you have said no to notifications, its work comes first.
+                    if alerts.allowed == false { desk }
                     if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: \.mayControl) {
                         offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if alerts.allowed != false { desk }
                 }
             }
             .frame(maxWidth: .infinity)
@@ -132,6 +137,19 @@ struct HomeView: View {
         .ignoresSafeArea(.keyboard) // nothing is typed here
     }
 
+    /// What Housesitter itself is working on, else what is on hold, else what it did last and when.
+    @ViewBuilder private var desk: some View {
+        if looked, fleet.reachedAny != false, fleet.sitterDown == nil, let desk = fleet.desk {
+            if let now = desk.now {
+                DeskNote(lead: "Housesitter is working on", text: now.text, held: desk.held.count) { atDesk = true }
+            } else if let held = desk.held.first {
+                DeskNote(lead: "Housesitter has this on hold", text: held.text, held: desk.held.count - 1) { atDesk = true }
+            } else if let last = desk.past.first {
+                DeskNote(lead: "Housesitter’s latest work, \(last.date.short)", text: last.text) { atDesk = true }
+            }
+        }
+    }
+
     /// Notifications, until they are on. After a no, iOS leaves only its Settings to turn them on.
     @ViewBuilder private var offer: some View {
         if let trouble = alerts.trouble { Text(trouble) } else if alerts.allowed == nil {
@@ -144,7 +162,7 @@ struct HomeView: View {
 
     @ViewBuilder private var off: some View {
         Text("Notifications are off.")
-        Button("Open Settings") { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
+        Button { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) } label: { Text("Open Settings").multilineTextAlignment(.leading) }.fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
     }
 
     private var short: String? {
@@ -309,7 +327,7 @@ private struct Floors: View {
         Button { open(mac.id) } label: { Sill(mac: mac, large: large, windows: windows, looks: looks, away: away) }
             .buttonStyle(.ouroPress)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([mac.name, mac.news ?? mac.word, mac.whose].compactMap(\.self).joined(separator: ", "))
+            .accessibilityLabel([mac.name, away ? nil : mac.news, mac.whose].compactMap(\.self).joined(separator: ", ")) // a Mac that is fine says nothing more
             .accessibilityAddTraits(.isButton)
     }
 }
@@ -323,6 +341,9 @@ private struct Sill: View {
     let away: Bool
     @Environment(Screens.self) private var screens
     @Environment(\.colorScheme) private var scheme
+    /// Whether you have been to any window, and whether you have seen blinds go up at one. The first is told above the windows.
+    @AppStorage("looked") private var looked = false
+    @AppStorage("raised") private var raised = false
 
     var body: some View {
         let paint = Paint(scheme)
@@ -331,6 +352,7 @@ private struct Sill: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(paint.ink)
                 if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost) ? paint.alarm : paint.soft) }
+                if looked, !raised, !away, mac.news == nil, mac.mayControl, mac.isPrivate { Text("Tap to look in").foregroundStyle(paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)

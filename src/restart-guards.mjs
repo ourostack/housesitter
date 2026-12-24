@@ -188,7 +188,7 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
 function comparison(base, after, rec, now) {
   const cmp = compareStates(base, after);
   const notResumed = (rec?.results || []).filter((r) => !/^(resumed|already continued|handed off|gone)/.test(r.outcome)).map((r) => ({ id: r.id, outcome: r.outcome }));
-  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, not_resumed: notResumed, resume_checked: Boolean(rec), resumed: rec ? (rec.resumed || []).length : null };
+  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, not_resumed: notResumed, resume_checked: Boolean(rec), resumed: rec?.resumed ?? null, already_continued: rec?.already_continued ?? null };
 }
 
 // Compare the app with what was there at the quit, using this run's own resume results.
@@ -197,7 +197,7 @@ export async function recordRestart(deps, started, report) {
   const atQuit = readJson(path.join(deps.restartDir, 'restart-quit-state.json'));
   const before = atQuit?.started === started ? atQuit : null;
   const results = report.resume;
-  const rec = results && { results, resumed: results.filter((r) => ['resumed', 'already continued', 'handed off'].includes(r.outcome)) };
+  const rec = results && { results, ...report.resume_summary };
   let verified;
   try {
     if (!before) throw new Error('no snapshot at the quit');
