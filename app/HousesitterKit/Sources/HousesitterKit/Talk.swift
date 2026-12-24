@@ -5,12 +5,14 @@ import Observation
 /// send is there once or not at all: it has an ID, saved with its words before the first try, and when the phone never hears
 /// back, the KVM settles it (`cancel` in `device/page.py`).
 @MainActor @Observable public final class Talk {
-    public struct Said: Decodable, Equatable, Sendable {
-        public enum From: String, Decodable, Sendable { case me, agent, app }
+    public struct Said: Codable, Equatable, Sendable {
+        public enum From: String, Codable, Sendable { case me, agent, app }
         public var from: From
         public var text: String
         public var at: String?
         public var id: String?
+        /// The Mac you asked about.
+        public var about: String?
         public var date: Date? { at.flatMap { try? Date($0, strategy: .iso8601) } }
     }
 
@@ -23,6 +25,7 @@ import Observation
     public struct Outgoing: Codable, Equatable, Sendable {
         public enum State: String, Codable, Sendable { case sending, unsure, failed }
         public var text: String
+        public var about: String?
         public var id: String
         public var triedAt: Date
         public var state: State
@@ -35,19 +38,22 @@ import Observation
         var asks: [Ask] = []
     }
 
-    public private(set) var said: [Said] = []
+    /// What was said: as the phone last read it, until it is read again.
+    public private(set) var said: [Said] = [] { didSet { if said != oldValue { store.set(try? JSONEncoder().encode(Array(said.suffix(60))), forKey: "said \(kvm.url)") } } }
     public private(set) var working = false
-    /// It has had your message for more than a minute, and most answers take ten seconds.
+    /// It has had your message for more than a minute. From a cold start an answer takes minutes.
     public private(set) var slow = false
     public private(set) var asks: [Ask] = []
     public private(set) var outgoing: Outgoing? { didSet { store.set(try? JSONEncoder().encode(outgoing), forKey: "outgoing \(kvm.url)") } }
     public private(set) var trouble: String?
-    /// Whether the record has been read at all yet.
+    /// Whether the record has been read since this opened.
     public private(set) var read = false
+    /// It has been asked for the record and is slow to give it.
+    public private(set) var late = false
     /// What you have written and not sent, kept apart for each Mac you ask about.
     public var draft: String { didSet { store.set(draft, forKey: box) } }
-    /// Written for you when you ask from a Mac's page, since Housesitter can't tell which one you were looking at.
-    public let opening: String
+    /// The Mac you are asking about. It goes with the message, never in its words, and can be taken off.
+    public var about: String?
     private let box: String
     private let kvm: KVM
     private let store: UserDefaults
@@ -55,12 +61,13 @@ import Observation
     private var silent: Date?
 
     public init(kvm: KVM, about: String? = nil, store: UserDefaults = .standard) {
-        opening = about.map { "About \($0): " } ?? ""
+        self.about = about
         box = "draft \(kvm.url)" + (about.map { " about \($0)" } ?? "")
         self.kvm = kvm
         self.store = store
-        let kept = store.string(forKey: box) ?? ""
-        draft = kept.isEmpty ? opening : kept
+        let kept = store.string(forKey: box) ?? "", old = about.map { "About \($0): " } ?? ""
+        draft = old.isEmpty || !kept.hasPrefix(old) ? kept : String(kept.dropFirst(old.count)) // builds up to 6 wrote the Mac's name here
+        said = store.data(forKey: "said \(kvm.url)").flatMap { try? JSONDecoder().decode([Said].self, from: $0) } ?? []
         outgoing = store.data(forKey: "outgoing \(kvm.url)").flatMap { try? JSONDecoder().decode(Outgoing.self, from: $0) }
         if outgoing?.state == .sending { outgoing?.state = .unsure } // the app closed before it heard
     }
@@ -71,29 +78,32 @@ import Observation
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, !text.isEmpty else { return }
         draft = ""
-        await post(text)
+        await post(text, about)
     }
 
     /// Only a message that is certain never to arrive can be sent again, so it goes as a new one.
     public func retry() async {
-        guard let text = outgoing?.text, outgoing?.state == .failed else { return }
-        await post(text)
+        guard let it = outgoing, it.state == .failed else { return }
+        await post(it.text, it.about)
     }
 
     /// Its words go back to the box, ahead of any written since.
     public func edit() {
-        guard let text = outgoing?.text, outgoing?.state == .failed else { return }
-        draft = [text, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        guard let it = outgoing, it.state == .failed else { return }
+        about = it.about
+        draft = [it.text, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
         outgoing = nil
     }
 
     public func drop() { if outgoing?.state == .failed { outgoing = nil } }
 
-    private func post(_ text: String) async {
+    private func post(_ text: String, _ about: String?) async {
         let id = UUID().uuidString.lowercased()
-        outgoing = Outgoing(text: text, id: id, triedAt: .now, state: .sending)
+        outgoing = Outgoing(text: text, about: about, id: id, triedAt: .now, state: .sending)
         posting = true
-        do { _ = try await kvm.ask("/api/talk", ["text": text, "id": id], as: Nothing.self) } catch {
+        var body: [String: any Sendable] = ["text": text, "id": id]
+        body["about"] = about
+        do { _ = try await kvm.ask("/api/talk", body, as: Nothing.self) } catch {
             let error = error as? KVMError
             if error?.refused == true { fail(error?.said) } else { outgoing?.state = .unsure }
         }
@@ -121,9 +131,13 @@ import Observation
     }
 
     public func refresh() async {
+        let asked = Date.now
+        let wait = Task { try await Task.sleep(for: .seconds(4)); late = true }
+        defer { wait.cancel() }
         do {
             let got = try await kvm.ask("/api/talk", as: Record.self)
             (said, working, asks, trouble, read, silent) = (got.said, got.working, got.asks, nil, true, nil)
+            late = false
             slow = working && asks.isEmpty && said.last.map { $0.from == .me && -($0.date?.timeIntervalSinceNow ?? 0) > 60 } ?? false
             guard let it = outgoing, it.state != .failed, !posting else { return }
             if got.said.contains(where: { $0.id == it.id }) { outgoing = nil; return }
@@ -133,7 +147,7 @@ import Observation
             guard outgoing?.id == it.id else { return }
             if sent { outgoing?.state = .sending } else { fail(nil) }
         } catch {
-            silent = silent ?? .now
+            silent = silent ?? asked
             if -(silent?.timeIntervalSinceNow ?? 0) >= Fleet.patience { trouble = (error as? KVMError)?.said ?? unreachable }
         }
     }

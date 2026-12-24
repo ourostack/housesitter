@@ -207,37 +207,48 @@ import XCTest
         XCTAssertEqual(control.frame.maxY, before, accuracy: 2, "the bar is still at the bottom")
     }
 
-    func testOffersToTellYouWhenAMacNeedsYou() {
-        launch()
-        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
-        see("Studio").tap()
-        XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(offer.waitForExistence(timeout: 20))
-        app.swipeUp()
-        picture("offer")
-        offer.tap()
-        // No, so a simulator never signs up for real notifications.
-        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        XCTAssertTrue(no.waitForExistence(timeout: 20), "iOS asks only once you want it")
-        no.tap()
-        XCTAssertTrue(app.buttons["Open Settings"].firstMatch.waitForExistence(timeout: 10), "a no can be changed in Settings")
-        XCTAssertFalse(offer.exists)
-        picture("said no")
+    private var words: XCUIElement {
+        // Not by its name: iOS 26 drops it until the app's Ouro has the fix (e204b1a in ouro-ui-apple).
+        app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
     }
 
-    func testHousesitterAnswers() {
+    /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
+    func testHousesitterAnswers() async throws {
         launch()
-        see("Ask Housesitter").tap()
-        // Not by its name: iOS 26 drops it until the app's Ouro has the fix (e204b1a in ouro-ui-apple).
-        let words = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
+        see("Studio").tap()
+        see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
+        let about = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "About Studio")), off = app.buttons["Don’t ask about Studio"].firstMatch
+        XCTAssertTrue(about.firstMatch.waitForExistence(timeout: 10), "you see which Mac")
+        XCTAssertFalse((words.value as? String ?? "").contains("Studio"), "and your words are only yours")
         words.tap()
-        words.typeText("How is Studio?")
+        words.typeText("How is it?")
+        picture("asking about one")
         app.buttons["Send"].firstMatch.tap()
-        _ = see("How is Studio?")
-        picture("sent")
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        if no.waitForExistence(timeout: 10) { // once in a simulator's life
+            picture("may it tell you")
+            no.tap() // so a simulator never signs up for real notifications
+        }
         _ = see("Studio froze at 9:16")
+        XCTAssertTrue(app.staticTexts["How is it?"].firstMatch.exists, "what you sent is only your words")
+        XCTAssertEqual(about.count, 2, "beside the message, and still in the box")
         picture("answered")
+        off.tap()
+        XCTAssertFalse(off.exists, "it can be taken off")
+        app.buttons["Close"].firstMatch.tap()
+
+        // Opened again while the KVM is too busy to answer: the conversation is there, and it says what is wrong.
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
+        see("Ask about it").tap()
+        XCTAssertTrue(see("Studio froze at 9:16", 3).exists)
+        _ = see("Housesitter is slow to answer right now", 12)
+        picture("slow")
+        app.buttons["Close"].firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Open Settings"].firstMatch.waitForExistence(timeout: 20), "a no can be changed in Settings")
+        XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
+        app.swipeUp()
+        picture("said no")
     }
 }

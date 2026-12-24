@@ -24,28 +24,32 @@ struct TalkView: View {
 
     var body: some View {
         NavigationStack {
-            OuroMessageList("Conversation with Housesitter", sent: talk.outgoing?.id) {
-                if !talk.read, talk.trouble == nil {
-                    note("Getting your conversation…")
-                } else if talk.said.isEmpty, talk.outgoing == nil, talk.read {
-                    note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
-                }
-                answered(after: 0)
-                ForEach(rows, id: \.offset) { row in
-                    if let day = row.day { note(day) }
-                    message(row.said, continued: row.continued)
-                    answered(after: row.offset + 1)
-                }
-                if let sent = talk.outgoing { outgoing(sent) }
-                ForEach(talk.asks.filter { ask in !answers.contains { $0.ask.id == ask.id } }) { ask in
-                    question(ask, after: talk.said.count, open: true)
-                }
-                if talk.working, talk.asks.isEmpty {
-                    // About ten seconds, most times, so it moves.
-                    OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, streaming: true) {
-                        Text(talk.slow ? "This is taking longer than usual. You can leave: the answer will be here." : talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+            ScrollViewReader { page in
+                OuroMessageList("Conversation with Housesitter", sent: talk.outgoing?.id) {
+                    if !talk.read, talk.said.isEmpty, talk.trouble == nil, talk.outgoing == nil {
+                        note(talk.late ? "Housesitter is slow to answer right now. Still trying…" : "Getting your conversation…")
+                    } else if talk.said.isEmpty, talk.outgoing == nil, talk.read {
+                        note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
+                    }
+                    answered(after: 0)
+                    ForEach(rows, id: \.offset) { row in
+                        if let day = row.day { note(day) }
+                        message(row.said, continued: row.continued)
+                        answered(after: row.offset + 1)
+                    }
+                    if let sent = talk.outgoing { outgoing(sent) }
+                    if talk.late, !talk.said.isEmpty || talk.outgoing != nil, talk.trouble == nil { note("Housesitter is slow to answer right now. Still trying…") }
+                    ForEach(talk.asks.filter { ask in !answers.contains { $0.ask.id == ask.id } }) { ask in
+                        question(ask, after: talk.said.count, open: true)
+                    }
+                    if talk.working, talk.asks.isEmpty {
+                        OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, streaming: true) {
+                            Text(talk.slow ? "Still working on it. After a quiet spell that can take a few minutes. You can leave: \(alerts.allowed == true && alerts.trouble == nil ? "you’ll get a notification" : "the answer will be here")." : talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+                        }
                     }
                 }
+                .onChange(of: talk.said, initial: true) { find(page) }
+                .onChange(of: alerts.turn) { find(page) }
             }
             .padding(.horizontal)
             .background { Paint(scheme).wall.ignoresSafeArea() }
@@ -53,7 +57,20 @@ struct TalkView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Paint(scheme).alarm) }
                     OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: wait) { text in
-                        Task { await talk.send(text) }
+                        Task {
+                            await talk.send(text)
+                            // Now you are waiting for something, so iOS can ask whether it may tell you.
+                            if alerts.allowed == nil, talk.outgoing?.state != .failed { await alerts.ask() }
+                        }
+                    } actions: { EmptyView() } attachments: {
+                        if let about = talk.about {
+                            HStack(spacing: 0) {
+                                OuroBadge(about, systemImage: "desktopcomputer").accessibilityLabel("About \(about)")
+                                Button { talk.about = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Paint(scheme).soft).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                                    .accessibilityLabel("Don’t ask about \(about)")
+                            }
+                            .padding(.bottom, -8)
+                        }
                     }
                 }
                 .padding(.horizontal, 24).padding(.vertical, 8)
@@ -67,14 +84,8 @@ struct TalkView: View {
         .onAppear {
             alerts.talking = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { note in
-            // iOS starts in front of the words written for you. Yours go after them.
-            guard let box = note.object as? UITextView, box.text == talk.opening else { return }
-            Task { box.selectedTextRange = box.textRange(from: box.endOfDocument, to: box.endOfDocument) }
-        }
         .onDisappear {
             alerts.talking = false
-            if talk.draft == talk.opening { talk.draft = "" }
         }
         .onChange(of: fleet.sitterDown, initial: true) { talk.down = $1 }
         .task(id: here) { if here { await talk.follow() } }
@@ -95,13 +106,8 @@ struct TalkView: View {
         switch talk.outgoing?.state {
         case .failed: "Retry, edit or delete the one that didn’t go"
         case .unsure: "Checking whether your last message arrived"
-        default: talk.canSend ? unwritten : talk.asks.isEmpty ? "Housesitter is still on your last message" : "Housesitter is waiting for your answer"
+        default: talk.canSend ? nil : talk.asks.isEmpty ? "Housesitter is still on your last message" : "Housesitter is waiting for your answer"
         }
-    }
-
-    /// The words written for you are no message yet.
-    private var unwritten: String? {
-        !talk.opening.isEmpty && talk.draft.trimmingCharacters(in: .whitespacesAndNewlines) == talk.opening.trimmingCharacters(in: .whitespaces) ? "Add what you want to ask" : nil
     }
 
     private static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")
@@ -140,18 +146,30 @@ struct TalkView: View {
         }
     }
 
+    /// Which Mac a message was about, under it and apart from its words.
+    @ViewBuilder private func about(_ mac: String?) -> some View {
+        if let mac { OuroBadge(mac, systemImage: "desktopcomputer").accessibilityLabel("About \(mac)") }
+    }
+
+    /// Shows the answer a tapped notification was about from its first line, once it is here.
+    private func find(_ page: ScrollViewProxy) {
+        guard let turn = alerts.turn, let row = talk.said.lastIndex(where: { $0.id == turn && $0.from == .agent }) else { return }
+        alerts.turn = nil
+        Task { page.scrollTo(row, anchor: .top) } // after the list has laid it out
+    }
+
     private func note(_ text: String) -> some View { OuroMessage(role: .system) { Text(text) } }
 
     @ViewBuilder private func message(_ said: Talk.Said, continued: Bool) -> some View {
         switch said.from {
-        case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) }
+        case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) } footer: { about(said.about) }
         case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { Text(said.text) }
         case .app: note(said.text)
         }
     }
 
     private func outgoing(_ sent: Talk.Outgoing) -> some View {
-        OuroMessage(role: .user) { Text(sent.text) }
+        OuroMessage(role: .user) { Text(sent.text) } footer: { about(sent.about) }
             .pending(sent.state == .sending, since: sent.triedAt)
             .unconfirmed(sent.state == .unsure)
             .failed(sent.state == .failed, onRetry: { Task { await talk.retry() } }, onEdit: { talk.edit() }, onDelete: { talk.drop() })

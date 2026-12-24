@@ -173,8 +173,22 @@ page.CSP = page.CSP.replace("connect-src 'self'", "connect-src 'self' %s ws%s" %
 heard = page.kvm_macs
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
 
-answer = page.Handler.do_GET
-page.Handler.do_GET = lambda self: self.answer(200, {"took": TOOK[0]}) if self.path == "/sample/hands" else answer(self)
+answer, BUSY = page.Handler.do_GET, [0.0]
+
+
+def get(self):
+    """Two addresses for tests: how often a Mac's hands were reached for, and a KVM too busy to give its conversation for 15 s."""
+    if self.path == "/sample/hands":
+        return self.answer(200, {"took": TOOK[0]})
+    if self.path == "/sample/busy":
+        BUSY[0] = time.time() + 15
+        return self.answer(200, {"ok": True})
+    if self.path == "/api/talk":
+        time.sleep(max(0, BUSY[0] - time.time()))
+    answer(self)
+
+
+page.Handler.do_GET = get
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)

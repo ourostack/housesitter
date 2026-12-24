@@ -50,6 +50,7 @@ struct HomeView: View {
         }
         .onChange(of: alerts.tapped, initial: true) { follow() }
         .onChange(of: fleet.sitter == nil) { follow() }
+        .onChange(of: fleet.sitter?.kvm, initial: true) { if let kvm = $1 { Told.keep(kvm) } }
     }
 
     /// Open like a book, a foldable has the house on one page and the Mac you are at on the other.

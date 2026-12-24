@@ -6,12 +6,14 @@ import UIKit
 #endif
 
 /// Notifications: Housesitter answered, or waits for your leave. Apple's device token becomes an address that wakes only this
-/// phone (`push/worker.mjs`), and every KVM gets that address. They carry no words; the app reads those from the KVM.
+/// phone (`push/worker.mjs`), and every KVM gets that address. They carry no words: `Notice` fetches those from the KVM as one arrives.
 @MainActor @Observable public final class Alerts: NSObject {
     public enum Kind: String, Sendable { case answer, leave, mac }
 
     /// The notification someone tapped. The app shows what it is about, then sets this back to nil.
     public var tapped: Kind?
+    /// The message it answered, until the conversation has shown it.
+    public var turn: String?
     /// Whether the conversation is on screen, which says it better than a notification does.
     @ObservationIgnored public var talking = false
     /// Nil until iOS has said whether it may tell you.
@@ -103,8 +105,9 @@ extension Alerts: UNUserNotificationCenterDelegate {
     }
 
     public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let kind = (response.notification.request.content.userInfo["kind"] as? String).flatMap(Kind.init)
-        await MainActor.run { tapped = kind ?? .answer }
+        let told = response.notification.request.content.userInfo
+        let kind = (told["kind"] as? String).flatMap(Kind.init), turn = told["turn"] as? String
+        await MainActor.run { (self.turn, tapped) = (turn, kind ?? .answer) }
     }
 }
 

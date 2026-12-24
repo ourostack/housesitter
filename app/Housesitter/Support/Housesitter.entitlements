@@ -5,5 +5,10 @@
 	<!-- Signing for TestFlight turns this into production. -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- The app leaves the KVM's address here for `Notice`. Written out, because ship.sh signs with this file as it is. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>743GT2AJ24.bot.ouro.housesitter</string>
+	</array>
 </dict>
 </plist>
