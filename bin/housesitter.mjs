@@ -238,6 +238,9 @@ async function fleetCheckIn(opt, json) {
   const cfg = loadConfig();
   const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent, tell: opt.tell }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
+  if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
+    throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
+  }
   let kvms, net;
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
   const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall }), kvms, net);
