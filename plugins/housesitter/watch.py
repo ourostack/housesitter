@@ -128,10 +128,10 @@ class Watcher:
         cmd = shlex.split(env("HOUSESITTER_OURO_BIN", "ouro")) + ["msg", "--to", env("HOUSESITTER_AGENT", "housesitter"), message,
                                                                     "--why", "Ari set this watcher up to tell you when something it watches changes. It saw: %s" % one_line(summary)]
         try:
-            r = self.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+            r = self.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
             ok, why = r.returncode == 0, (r.stderr or b"").decode("utf-8", "replace").strip()[-400:]
         except subprocess.TimeoutExpired:
-            ok = True  # it queues the message first, then waits for the agent to start: sending it again delivers it twice
+            ok, why = self.queued(eid), "it took over a minute, and the message isn't in the agent's inbox"
         except (OSError, subprocess.SubprocessError) as e:
             ok, why = False, str(e)[:200]
         if ok:
@@ -147,6 +147,17 @@ class Watcher:
             self.wake_after = self.clock() + min(WAKE_WAIT_MAX_SEC, 30 * 2 ** min(self.wake_fails - 1, 10))
         self.say(event="wake", source=source, type=etype, id=eid, summary=one_line(summary), ok=ok, **({} if ok else {"error": why}))
         return ok
+
+    def queued(self, eid):
+        """`ouro msg` queues the message first, then waits for the agent to start, which can take minutes on a KVM. Sending
+        one that is queued again delivers it twice. When this can't tell, it says no: twice is better than never."""
+        inbox = env("HOUSESITTER_INBOX", "/userdata/ouro/home/.ouro-cli/daemon/messages/%s-inbox.jsonl" % env("HOUSESITTER_AGENT", "housesitter"))
+        try:
+            with open(inbox, "rb") as f:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - 262144))
+                return ("(%s): " % eid).encode("utf-8") in f.read()
+        except OSError:
+            return False
 
     def tell_refused(self, why):
         if peer.read_json(self.refused_path, None):
