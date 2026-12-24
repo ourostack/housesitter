@@ -24,6 +24,9 @@ test('a phone trades its token for an address that wakes it, and says only which
   assert.equal((await post(address, undefined, { Topic: 'leave' })).status, 201);
   assert.deepEqual(calls.map((c) => c.url), [`https://api.push.apple.com/3/device/${token}`]);
   assert.equal(JSON.parse(calls[0].body).aps.alert.title, 'Housesitter needs your OK');
+  assert.equal((await post(address, undefined, { Topic: 'answer', 'X-Turn': 'a'.repeat(32) })).status, 201);
+  await post(address, undefined, { Topic: 'answer', 'X-Turn': 'anything else' });
+  assert.deepEqual(calls.map((c) => [c.headers['apns-collapse-id'], JSON.parse(c.body).turn]), [['housesitter-leave', undefined], [`housesitter-${'a'.repeat(32)}`, 'a'.repeat(32)], ['housesitter-answer', undefined]]);
   const [head, claims, proof] = calls[0].headers.authorization.slice('bearer '.length).split('.');
   assert.ok(verify('sha256', `${head}.${claims}`, { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(proof, 'base64url')), 'signed with the key Apple knows');
 });

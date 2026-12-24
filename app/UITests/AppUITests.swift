@@ -89,6 +89,62 @@ import XCTest
         XCTAssertTrue(control.waitForExistence(timeout: 10))
     }
 
+    /// How often anything has reached for a made-up Mac's keyboard and mouse.
+    private func timesTouched() async throws -> Int {
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/hands")!)
+        return try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Int])?["took"])
+    }
+
+    func testWatchesOnTheWholePhoneAndTouchesNothing() async throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        launch()
+        see("Studio").tap()
+        let open = app.buttons["Full screen"].firstMatch, close = app.buttons["Close full screen"].firstMatch, control = app.buttons["Control Studio"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 20))
+        let before = try await timesTouched()
+        sleep(3)
+        picture("watching")
+        open.tap()
+        let screen = see("The screen of Studio")
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.alerts.images.matching(NSPredicate(format: "label BEGINSWITH %@", "The screen of Studio")).firstMatch.exists, "VoiceOver stays with it: the app says it covers everything else")
+        picture("full screen")
+        XCTAssertEqual(screen.frame.width, app.frame.width, accuracy: 1)
+        sleep(6)
+        XCTAssertFalse(close.isHittable, "nothing lies on the Mac's screen")
+        let all = screen.screenshot().pngRepresentation
+        screen.doubleTap()
+        sleep(2)
+        picture("full screen closer")
+        XCTAssertNotEqual(screen.screenshot().pngRepresentation, all, "two taps bring it closer")
+        screen.swipeLeft()
+        sleep(1)
+        picture("full screen elsewhere")
+        screen.pinch(withScale: 0.3, velocity: -2)
+        screen.press(forDuration: 1)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(4)
+        picture("full screen sideways")
+        XCTAssertGreaterThan(screen.frame.width, screen.frame.height)
+        XCTAssertGreaterThanOrEqual(screen.frame.height, app.frame.height - 1)
+        screen.tap()
+        await fulfillment(of: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: close)], timeout: 5)
+        close.tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 10), "turned sideways, the way back is the page's own")
+        sleep(1)
+        picture("sideways, not opened")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        let after = try await timesTouched()
+        XCTAssertEqual(after, before, "no touch reached the Mac")
+        control.tap()
+        _ = see("Trackpad")
+        sleep(2)
+        let controlled = try await timesTouched()
+        XCTAssertGreaterThan(controlled, before, "and one would have been counted")
+        app.buttons["Stop controlling"].firstMatch.tap()
+    }
+
     /// It is frozen and Housesitter is on it, so the words above the picture are at their longest.
     func testTheKeyboardCanAlwaysBePutAway() {
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -151,37 +207,62 @@ import XCTest
         XCTAssertEqual(control.frame.maxY, before, accuracy: 2, "the bar is still at the bottom")
     }
 
-    func testOffersToTellYouWhenAMacNeedsYou() {
-        launch()
-        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
-        see("Studio").tap()
-        XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(offer.waitForExistence(timeout: 20))
-        app.swipeUp()
-        picture("offer")
-        offer.tap()
-        // No, so a simulator never signs up for real notifications.
-        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        XCTAssertTrue(no.waitForExistence(timeout: 20), "iOS asks only once you want it")
-        no.tap()
-        XCTAssertTrue(app.buttons["Open Settings"].firstMatch.waitForExistence(timeout: 10), "a no can be changed in Settings")
-        XCTAssertFalse(offer.exists)
-        picture("said no")
+    private var words: XCUIElement {
+        // Not by its name: iOS 26 drops it until the app's Ouro has the fix (e204b1a in ouro-ui-apple).
+        app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
     }
 
-    func testHousesitterAnswers() {
+    /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
+    func testHousesitterAnswers() async throws {
         launch()
-        see("Ask Housesitter").tap()
-        // Not by its name: iOS 26 drops it until the app's Ouro has the fix (e204b1a in ouro-ui-apple).
-        let words = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
+        see("Studio").tap()
+        see("Ask about it").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        let about = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "About Studio")), off = app.buttons["Don’t ask about Studio"].firstMatch
+        XCTAssertTrue(about.firstMatch.waitForExistence(timeout: 10), "you see which Mac")
+        XCTAssertFalse((words.value as? String ?? "").contains("Studio"), "and your words are only yours")
+        words.tap()
+        words.typeText("How is it?")
+        picture("asking about one")
+        app.buttons["Send"].firstMatch.tap()
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        if no.waitForExistence(timeout: 10) { // once in a simulator's life
+            picture("may it tell you")
+            no.tap() // so a simulator never signs up for real notifications
+        }
+        _ = see("Studio froze at 9:16")
+        XCTAssertTrue(app.staticTexts["How is it?"].firstMatch.exists, "what you sent is only your words")
+        XCTAssertEqual(about.count, 2, "beside the message, and still in the box")
+        picture("answered")
+        off.tap()
+        XCTAssertFalse(off.exists, "it can be taken off")
+        app.buttons["Close"].firstMatch.tap()
+
+        // About a Mac Housesitter can't reach, it says whether that was really passed on.
+        app.navigationBars.buttons.firstMatch.tap()
+        see("Mac mini").tap()
+        see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
-        words.typeText("How is Studio?")
+        words.typeText("Tidy it up")
         app.buttons["Send"].firstMatch.tap()
-        _ = see("How is Studio?")
-        picture("sent")
-        _ = see("Studio froze at 9:16")
-        picture("answered")
+        _ = see("Sent to Ada's agent to pass to Build agent")
+        picture("passed on")
+        app.buttons["Close"].firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        see("Studio").tap()
+
+        // Opened again while the KVM is too busy to answer: the conversation is there, and it says what is wrong.
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
+        see("Ask about it").tap()
+        XCTAssertTrue(see("Studio froze at 9:16", 3).exists)
+        _ = see("Housesitter is slow to answer right now", 12)
+        picture("slow")
+        app.buttons["Close"].firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Open Settings"].firstMatch.waitForExistence(timeout: 20), "a no can be changed in Settings")
+        XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
+        app.swipeUp()
+        picture("said no")
     }
 }

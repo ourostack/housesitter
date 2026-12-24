@@ -8,6 +8,7 @@ config="$HOME/Library/Application Support/AppleDistributionKit/app-store-connect
 rm -rf "$out"; mkdir -p "$out"; xcodegen -q
 xcodebuild archive -quiet -project Housesitter.xcodeproj -scheme Housesitter -destination 'generic/platform=iOS' -archivePath "$out/H.xcarchive" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$number"
 # An unsigned archive has lost its entitlements, and the export signs only what it finds there. Without this the app can never be sent a notification.
+codesign -f -s - --entitlements Notice/Notice.entitlements "$app/PlugIns/Notice.appex"
 codesign -f -s - --entitlements Housesitter/Support/Housesitter.entitlements "$app"
 send() {
   plutil -create xml1 "$out/$1.plist"

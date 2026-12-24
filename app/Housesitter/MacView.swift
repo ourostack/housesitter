@@ -7,6 +7,7 @@ struct MacView: View {
     let id: Mac.ID
     @Binding var asking: Asking?
     @Binding var controlling: Mac.ID?
+    @Binding var full: Mac.ID?
     @Environment(Fleet.self) private var fleet
     @Environment(Screens.self) private var screens
     @Environment(\.scenePhase) private var phase
@@ -36,7 +37,10 @@ struct MacView: View {
                             ScrollView { story(mac) }.scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
                         }
                     }
-                } else if height == .compact { window(mac).padding(8).frame(maxWidth: .infinity) } else {
+                } else if height == .compact {
+                    // Turned sideways, there is room for its screen and nothing else.
+                    if seen { FullScreen(mac: mac, screen: screens[id]).toolbarBackgroundVisibility(.hidden, for: .navigationBar) } else { window(mac).padding(8).frame(maxWidth: .infinity) }
+                } else {
                     ScrollView { page(mac) }.scrollIndicatorsFlash(onAppear: true).scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
                 }
             }
@@ -71,8 +75,20 @@ struct MacView: View {
 
     private var watching: Bool { here && controlling == nil && mac.map { $0.mayControl } ?? false }
 
+    private var seen: Bool { mac?.mayControl == true && screens[id].seen != nil }
+
     private func window(_ mac: Mac) -> some View {
         Window(mac: mac, corner: 7, trim: 11, raised: raised, screen: mac.mayControl ? screens[id] : nil)
+            .overlay {
+                if seen {
+                    Button { withOuroAnimation(.base, reduceMotion: still) { full = id } } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                            .frame(width: 32, height: 32).background(.black.opacity(0.55), in: .circle).padding(18)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Full screen").accessibilityHint("Shows only this Mac’s screen. You still don’t touch it.")
+                }
+            }
     }
 
     private func page(_ mac: Mac) -> some View {

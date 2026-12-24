@@ -27,7 +27,7 @@ skip() {
   edit 'Print :Exclusions' | grep -qxF "    $1" || { echo "could not add $1 to $list"; exit 1; }
   echo "$(date '+%F %T') added $1"
 }
-for d in /private/tmp /private/var/folders /opt "$home/Library/Caches" "$home/Library/Developer"; do skip "$d"; done
+for d in /private/tmp /private/var/folders /opt "$home/Library/Caches" "$home/Library/Developer" "$home/Library/pnpm" "$home/Library/Application Support/housesitter"; do skip "$d"; done
 for d in "$home"/.[!.]*; do [ "$d" = "$home/.Trash" ] || skip "$d"; done
 for d in "$home"/*; do
   case "\${d##*/}" in Applications|Desktop|Documents|Downloads|Library|Movies|Music|Pictures|Public) continue;; esac

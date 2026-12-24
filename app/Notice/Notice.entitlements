@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The app leaves the KVM's address here for `Notice`. Written out, because ship.sh signs with this file as it is. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>743GT2AJ24.bot.ouro.housesitter</string>
+	</array>
+</dict>
+</plist>

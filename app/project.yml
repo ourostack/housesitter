@@ -24,8 +24,9 @@ targets:
   Housesitter:
     type: application
     platform: iOS
-    sources: [Housesitter]
+    sources: [Housesitter, Notice/Told.swift]
     dependencies:
+      - target: Notice
       - package: HousesitterKit
       - package: OuroUIApple
         product: OuroHX
@@ -40,6 +41,19 @@ targets:
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  Notice:
+    type: app-extension
+    platform: iOS
+    sources: [Notice]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter.notice
+        INFOPLIST_FILE: Notice/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Notice/Notice.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: YES
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
   HousesitterUITests:
     type: bundle.ui-testing
     platform: iOS

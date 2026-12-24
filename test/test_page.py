@@ -517,22 +517,22 @@ class Push(PageCase):
 
             def __iter__(self):
                 return ({"event": e, "turnId": t or self.turn} for e, t in iter(events.get, None))
-        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda kind="answer": told.put(kind)):
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda kind="answer", turn=None: told.put((kind, turn))):
             page.tell("restart it?", "a-turn")
             events.put(("permission.requested", "someone else's"))
             events.put(("text.delta", None))
             events.put(("permission.requested", None))
-            self.assertEqual(told.get(timeout=5), "leave")
+            self.assertEqual(told.get(timeout=5), ("leave", "a-turn"))
             self.assertEqual((len(page.TALKING), told.qsize()), (1, 0), "told once, while the turn waits")
             self.put("desktop_wanted.json", {"by": "ssh:housesitter", "at": int(time.time() * 1000), "until": 1 << 50})
             events.put(("turn.completed", None))
-            self.assertEqual(told.get(timeout=5), "answer")
+            self.assertEqual(told.get(timeout=5), ("answer", "a-turn"))
             self.assertEqual(page.load("desktop_wanted.json", None), {}, "what it asked of the Mac's screen ends with its job")
             theirs = {"by": "ssh:agent", "at": int(time.time() * 1000) + 60000, "until": 1 << 50}
             self.put("desktop_wanted.json", theirs)
             page.tell("and now?", "b-turn")
             events.put(("turn.completed", None))
-            self.assertEqual(told.get(timeout=5), "answer")
+            self.assertEqual(told.get(timeout=5), ("answer", "b-turn"))
             self.assertEqual(page.load("desktop_wanted.json", None), theirs, "someone else's request is theirs")
         self.assertFalse(page.TALKING)
 
@@ -564,7 +564,7 @@ class Push(PageCase):
             both = [threading.Thread(target=lambda: answers.append(page.say({"text": "hi", "id": turn})[0])) for _ in range(2)]
             [t.start() for t in both]
             [t.join() for t in both]
-        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda: None):
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda *a: None):
             up[0] = False
             twice(a)
             self.assertEqual((answers, journal), ([503, 503], []), "neither is told it went")
@@ -579,9 +579,68 @@ class Push(PageCase):
             self.assertEqual((page.say({"text": "hi", "id": b})[0], len(journal)), (410, 1), "late, and refused")
         page.TALKING.clear()
 
+    def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
+        self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
+        for about, says, never in ((None, "The only Mac you can see or touch is Mac mini, where Copilot lives.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),
+                                   ("Ada's [old] iMac", "do nothing to that for this", "The only Mac you"), ("One nobody knows", "to whoever looks after it", "The only Mac you")):
+            heard = page.asked("tidy it up\n\n[please]", about)
+            self.assertIn(says, heard)
+            self.assertNotIn(never, heard.split("]\n\n")[0])
+            self.assertEqual(page.about_and_words(heard), (about, "tidy it up\n\n[please]"), "the app gets back only the owner's words")
+        self.assertIn("send these exact words to Copilot with peer_send, to pass on to Ada's agent", page.asked("tidy it up", "Ada's [old] iMac"))
+        self.assertEqual(page.about_and_words("About Mac mini: tidy it up"), ("Mac mini", "tidy it up"), "the app's first builds wrote it so")
+        self.assertEqual(page.about_and_words("About lunch: soup"), (None, "About lunch: soup"))
+        told = []
+        with patch.object(page, "tell", lambda *a: told.append(a[::2]) or True):
+            for more in ({"words": "hi", "about": "Mac mini"}, {"text": "About Mac mini: hi"}, {"text": "hi"}):
+                self.assertEqual(page.say(dict(more, id="a" * 32))[0], 200)
+            self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "about": "two\nlines"})[0], 400)
+        self.assertEqual(told, [("hi", "Mac mini"), ("hi", "Mac mini"), ("hi", None)])
+
+    def test_it_says_passed_on_only_from_the_record_of_what_was_sent(self):
+        self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Studio", "kind": "personal", "agent": "Ada's agent", "problems": []}})
+        event = lambda kind, turn, at, **data: {"type": kind, "turnId": turn, "occurredAt": "2026-12-24T10:%s.500Z" % at, "data": data}
+        got = {"events": [event("user_message", "a", "00:00", text=page.asked("tidy  it\nup", "Studio")), event("assistant_delivery", "a", "01:00", text="I've passed it on."), event("turn_completed", "a", "01:01"),
+                          event("user_message", "b", "02:00", text=page.asked("and yours", "Mac mini")), event("turn_completed", "b", "02:30"),
+                          event("user_message", "c", "03:00", text=page.asked("still there?", "Studio"))]}
+        log = os.path.join(page.HOME, "peer-log.jsonl")
+        passed = lambda: [row.get("passed") for row in page.conversation()["said"] if row["from"] == "me"]
+        with patch.object(page, "Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), patch.object(page, "recent", lambda line: got), patch.object(page, "PEER_LOG", log):
+            self.assertEqual(passed(), ["Wasn't passed on", None, None], "whatever Housesitter said, nothing was sent; the last is still being worked on")
+            for at, text, says in (("09:59:59", "tidy it up", "Wasn't passed on"), ("10:00:30", "something else", "Wasn't passed on"), ("10:00:40", "For Ada's agent: tidy it up", "Sent to Copilot to pass to Ada's agent")):
+                with open(log, "a") as f:
+                    f.write('cut off "sent"\n' + json.dumps({"dir": "sent", "logged": "2026-12-24T%sZ" % at, "msg": {"at": "2026-12-24T%sZ" % at, "text": text}}) + "\n")
+                self.assertEqual(passed(), [says, None, None])
+
+    def test_it_does_not_guess_whether_it_was_passed_on(self):
+        self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Studio", "kind": "personal", "agent": "Ada's agent", "problems": []}})
+        event = lambda kind, turn, at, **data: {"type": kind, "turnId": turn, "occurredAt": "2026-12-24T10:%s.500Z" % at, "data": data}
+        got = {"events": [e for turn, at in (("a", 0), ("b", 2)) for e in (event("user_message", turn, "0%d:00" % at, text=page.asked("restart it", "Studio")), event("turn_completed", turn, "0%d:00" % (at + 1)))]}
+        log, outbox = os.path.join(page.HOME, "peer-log.jsonl"), os.path.join(page.HOME, "peer-outbox")
+        line = lambda at, **more: json.dumps(dict({"dir": "sent", "msg": {"at": at, "text": "restart it"}, "logged": at}, **more)) + "\n"
+        passed = lambda: [row.get("passed") for row in page.conversation()["said"]]
+        with patch.object(page, "Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), patch.object(page, "recent", lambda line: got), patch.object(page, "PEER_LOG", log):
+            with open(log, "w") as f:
+                f.write(line("2026-12-24T10:02:30Z"))
+            self.assertEqual(passed(), ["Wasn't passed on", "Sent to Copilot to pass to Ada's agent"], "asked twice, passed on once")
+            os.mkdir(outbox)
+            with open(os.path.join(outbox, "1.json"), "w") as f:
+                json.dump({"at": "2026-12-24T10:00:30Z", "text": "restart it"}, f)
+            self.assertEqual(passed()[0], "Waiting to be sent to Copilot to pass to Ada's agent")
+            os.remove(os.path.join(outbox, "1.json"))
+            with open(log, "w") as f:
+                f.write(line("2026-12-24T10:00:30Z") + line("2026-12-24T10:01:30Z", dir="flush", much="x" * (1 << 18)) + line("2026-12-24T10:01:40Z"))
+            self.assertEqual(passed(), [None, "Wasn't passed on"], "the record no longer reaches back to the first")
+
+    def test_two_macs_with_one_name_are_asked_about(self):
+        with patch.object(page, "macs", lambda: [{"name": "Mac mini", "agent": "Copilot"}, {"name": "Mac mini", "agent": "Ada's agent"}]):
+            heard = page.asked("tidy it up", "Mac mini")
+        self.assertIn("Ask which one is meant", heard)
+        self.assertEqual(page.about_and_words(heard), ("Mac mini", "tidy it up"))
+
     def test_an_open_app_is_not_told_what_it_already_read(self):
         told = []
-        with patch.object(page, "push", lambda kind: told.append(kind)):
+        with patch.object(page, "push", lambda kind, turn: told.append(kind)):
             with patch.object(page.time, "sleep", lambda s: page.READ.__setitem__(0, time.monotonic() + 1)):
                 page.tell_phones()
             self.assertEqual(told, [])
