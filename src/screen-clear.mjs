@@ -76,7 +76,7 @@ const CODE_PROMPT = /sign.?in requested|verification code|apple (id|account) (si
 const TOP_STRIP = 0.06;
 
 // The text read off the picture: [{ text, x, y, w, h }] in fractions of the picture (top-left origin), or plain lines.
-export function readScreen(lines) {
+export function readScreen(lines, { width, height, real } = {}) {
   if (lines == null) return { read: false, dialogs: [], notifications: [], codePrompt: [] };
   const items = (Array.isArray(lines) ? lines : String(lines).split('\n')).map((l) => (typeof l === 'string' ? { text: l } : l)).filter((l) => l.text && l.text.trim());
   const codePrompt = items.filter((l) => CODE_PROMPT.test(l.text));
@@ -91,7 +91,14 @@ export function readScreen(lines) {
     const kind = DIALOG.find(([, re]) => re.test(l.text));
     if (kind) dialogs.push({ ...l, kind: kind[0] });
   }
-  return { read: true, lines: items.length, dialogs, notifications, codePrompt };
+  // Vision gave even the garbled prompt full confidence at 3 source pixels per character.
+  // A readable menu or window behind it can't establish that the screen is clear.
+  const body = items.filter((l) => l.y == null || l.y >= TOP_STRIP);
+  const reduced = real && (width < real.width || height < real.height);
+  const uncertain = body.some((l) => l.incomplete || (l.confidence != null && l.confidence <= 0.5)
+    || (l.pixelWidth != null && l.pixelWidth < 4 * l.text.trim().length));
+  const read = !reduced && !uncertain && body.some((l) => /\p{L}/u.test(l.text));
+  return { read, lines: items.length, dialogs, notifications, codePrompt };
 }
 
 // The verdict. clear is true, false, or null when the screen could not be read (never clear by default).
@@ -108,7 +115,7 @@ export function verdict({ screen, actions = [], me, now = Date.now(), quietMs = 
   const actors = [...byActor.values()].map(({ lastT, actions: list, ...s }) => ({ ...s, actions: list.slice(-5) }));
   const lastOther = others.length ? Math.max(...others.map((a) => a.t)) : null;
   const reasons = [];
-  if (!screen.read) reasons.push('the screen could not be read for text, so whether a sheet is up is unknown');
+  if (!screen.read && !screen.dialogs.length && !screen.notifications.length) reasons.push('could not read the screen reliably enough to rule out a sheet or dialog');
   if (screen.dialogs.length) reasons.push(`${screen.dialogs.length} line(s) of a sheet or dialog on screen`);
   if (screen.notifications.length) reasons.push(`${screen.notifications.length} line(s) of notifications on screen`);
   if (lastOther != null) reasons.push(`another session acted on this screen ${Math.round((now - lastOther) / 1000)} s ago: hold off until ${new Date(lastOther + quietMs).toISOString()}`);
@@ -129,13 +136,14 @@ export function verdict({ screen, actions = [], me, now = Date.now(), quietMs = 
 const round = (n) => Math.round(n * 1000) / 1000;
 
 // macOS's own text recognition (Vision) on a picture file, through JavaScript for Automation: nothing to install or build.
-// Small text at the KVM's 1280-wide capture reads badly on the whole frame, so each part of the picture is enlarged first.
+// Read small text from overlapping parts as well as the whole frame. Enlarging a preview cannot restore lost detail.
 // A part is [x, y, width, height] in fractions of the picture, from its top left. It is cut here, not with sips, which
 // took the middle of the picture when asked for its top left corner, so a line was reported where it was not (2026-12-23).
 const VISION_JXA = `ObjC.import('Foundation'); ObjC.import('Vision'); ObjC.import('CoreGraphics'); ObjC.import('ImageIO'); ObjC.import('AppKit');
 function run(argv) {
   const img = $.CGImageSourceCreateImageAtIndex($.CGImageSourceCreateWithURL($.NSURL.fileURLWithPath(argv[0]), $()), 0, $());
   const W = $.CGImageGetWidth(img), H = $.CGImageGetHeight(img), scale = Math.max(1, 3840 / W), out = [], rep = $.NSBitmapImageRep.alloc.initWithCGImage(img);
+  let incomplete = false;
   const isBlue = (x, y) => { const c = rep.colorAtXY(Math.max(0, Math.round(x)), Math.round(y)); return c.blueComponent > c.redComponent + 0.25; };
   // How blue a switch is, given its middle: 0 when it is off.
   if (argv[2]) {
@@ -156,13 +164,17 @@ function run(argv) {
     $.CGContextSetInterpolationQuality(ctx, 3);
     $.CGContextDrawImage(ctx, $.CGRectMake(0, 0, w, h), $.CGImageCreateWithImageInRect(img, $.CGRectMake(rx * W, ry * H, rw * W, rh * H)));
     const req = $.VNRecognizeTextRequest.alloc.init; req.recognitionLevel = 0; req.usesLanguageCorrection = true;
-    if (!$.VNImageRequestHandler.alloc.initWithCGImageOptions($.CGBitmapContextCreateImage(ctx), $({})).performRequestsError($([req]), Ref())) continue;
+    if (!$.VNImageRequestHandler.alloc.initWithCGImageOptions($.CGBitmapContextCreateImage(ctx), $({})).performRequestsError($([req]), Ref())) {
+      incomplete = true;
+      continue;
+    }
     for (let i = 0; i < req.results.count; i++) {
-      const o = req.results.objectAtIndex(i), b = o.boundingBox;
-      const l = { text: o.topCandidates(1).objectAtIndex(0).string.js, x: rx + b.origin.x * rw, y: ry + (1 - b.origin.y - b.size.height) * rh, w: b.size.width * rw, h: b.size.height * rh };
-      out.push({ ...l, blue: blue(l.x, l.y, l.h) });
+      const o = req.results.objectAtIndex(i), b = o.boundingBox, candidate = o.topCandidates(1).objectAtIndex(0);
+      const l = { text: candidate.string.js, confidence: candidate.confidence, x: rx + b.origin.x * rw, y: ry + (1 - b.origin.y - b.size.height) * rh, w: b.size.width * rw, h: b.size.height * rh };
+      out.push({ ...l, pixelWidth: l.w * W, blue: blue(l.x, l.y, l.h) });
     }
   }
+  if (incomplete) for (const l of out) l.incomplete = true;
   return JSON.stringify(out);
 }`;
 
