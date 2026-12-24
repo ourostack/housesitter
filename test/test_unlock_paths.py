@@ -457,6 +457,8 @@ class LockScreenPolicy(Base):
         self.assertEqual(r["result"]["minutes"], 5, "the outbox ceiling also limits a standing request")
         self.assertIn("desktop is back", r["result"]["unlock"])
         self.assertEqual(clicks, [tuple(TILE)])
+        self.assertFalse(W.desktop_wanted(now), "it got the desktop, so the request is over")
+        W.want_desktop(7, "outbox:fixture", now)
         self.assertTrue(W.desktop_wanted(now + 4 * 60000))
         self.assertEqual(W.kinds_for(cfg, "outbox", now + 60000), ("boot", "lock", "grid"))
         self.assertFalse(W.desktop_wanted(now + 5 * 60000))
@@ -498,6 +500,32 @@ class LockScreenPolicy(Base):
             W.want_desktop(10, "agent", 5_150_000)
             W.once({"name": "mini", "unlock_lock_screen": "on_request"}, Keys(), None, lambda m: None, now=5_200_000)
             self.assertEqual(calls, ["lock-watch"])
+            W.once({"name": "mini", "unlock_lock_screen": "on_request"}, Keys(), None, lambda m: None, now=5_250_000)
+            self.assertEqual(calls, ["lock-watch"], "locked again after the desktop was given: it stays locked")
+        finally:
+            W.observe, W.unlock_steps = saved
+
+
+    def test_a_mac_locked_after_the_request_stays_locked(self):
+        cfg, calls = {"name": "mini", "unlock_lock_screen": "on_request"}, []
+        shows = lambda screen: {"eyes": "frame", "screen": screen, "video": True, "prompt": {"visible": screen == "login", "kind": "lock", "taught": 1, "match": 1.0, "grid": False}}
+        saved = W.observe, W.unlock_steps
+        try:
+            W.unlock_steps = lambda cfg, kvmd, st, now, why, by, log=None, *_, **__: calls.append(by) or "already at the desktop (no steps); nothing typed"
+            r = W.handle({"op": "want_desktop", "args": {"minutes": 15, "by": "housesitter"}}, cfg, Keys(), None, lambda m: None, 5_000_000, {"ledger": []}, via="ssh")
+            self.assertTrue(r["ok"], r)
+            W.observe = lambda *_: shows("login")
+            W.once(cfg, Keys(), None, lambda m: None, now=5_780_000)
+            self.assertEqual(calls, ["want-desktop"], "open when asked, locked 13 minutes later")
+            # It couldn't be opened when asked, and then a person opened it: that is the desktop too.
+            W.want_desktop(15, "ssh:housesitter", 6_000_000)
+            W.observe = lambda *_: shows("desktop")
+            W.once(cfg, Keys(), None, lambda m: None, now=5_990_000)
+            self.assertTrue(W.desktop_wanted(6_000_000), "a look from before the request says nothing about it")
+            W.once(cfg, Keys(), None, lambda m: None, now=6_060_000)
+            W.observe = lambda *_: shows("login")
+            W.once(cfg, Keys(), None, lambda m: None, now=6_120_000)
+            self.assertEqual(calls, ["want-desktop"])
         finally:
             W.observe, W.unlock_steps = saved
 

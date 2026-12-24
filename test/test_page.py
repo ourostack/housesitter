@@ -524,8 +524,16 @@ class Push(PageCase):
             events.put(("permission.requested", None))
             self.assertEqual(told.get(timeout=5), ("leave", "a-turn"))
             self.assertEqual((len(page.TALKING), told.qsize()), (1, 0), "told once, while the turn waits")
+            self.put("desktop_wanted.json", {"by": "ssh:housesitter", "at": int(time.time() * 1000), "until": 1 << 50})
             events.put(("turn.completed", None))
             self.assertEqual(told.get(timeout=5), ("answer", "a-turn"))
+            self.assertEqual(page.load("desktop_wanted.json", None), {}, "what it asked of the Mac's screen ends with its job")
+            theirs = {"by": "ssh:agent", "at": int(time.time() * 1000) + 60000, "until": 1 << 50}
+            self.put("desktop_wanted.json", theirs)
+            page.tell("and now?", "b-turn")
+            events.put(("turn.completed", None))
+            self.assertEqual(told.get(timeout=5), ("answer", "b-turn"))
+            self.assertEqual(page.load("desktop_wanted.json", None), theirs, "someone else's request is theirs")
         self.assertFalse(page.TALKING)
 
     def test_a_message_starts_one_turn_across_a_restart_and_a_cancelled_one_never_does(self):

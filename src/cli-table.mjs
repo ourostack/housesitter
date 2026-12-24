@@ -140,7 +140,7 @@ const COMMANDS = [
   cmd({ name: 'unlock', summary: 'ask the sitter to unlock the Mac (it keeps its own limits and checks)', effect: 'others', args: [mac()], examples: ['housesitter unlock <mac>'] }),
   cmd({ name: 'power-cycle', summary: 'ask the sitter to power-cycle the Mac', effect: 'others', args: [mac()], examples: ['housesitter power-cycle <mac> --attended'] }),
   cmd({ name: 'power-on', summary: 'ask the sitter to power the Mac on', effect: 'others', args: [mac()], examples: ['housesitter power-on <mac>'] }),
-  cmd({ name: 'want-desktop', summary: 'unlock now so an agent can drive the UI, and again if it locks meanwhile', effect: 'others', args: [mac()], examples: ['housesitter want-desktop <mac> --minutes 10'] }),
+  cmd({ name: 'want-desktop', summary: 'unlock now, or as soon as it can within some minutes, so an agent can drive the UI', effect: 'others', args: [mac()], examples: ['housesitter want-desktop <mac> --minutes 10'] }),
   cmd({ name: 'watch-kvm', summary: 'the Mac checks its KVM each minute; each tells you if the other goes silent', effect: 'private', args: [mac()], examples: ['housesitter watch-kvm <mac> --install'] }),
   cmd({ name: 'alert-test', summary: 'one real "I\'m stuck" message through the rules, marked TEST', effect: 'others', args: [mac()], examples: ['housesitter alert-test <mac>'] }),
   cmd({ name: 'learn-prompt', summary: 'teach it the prompt you see on the KVM', effect: 'private', args: [mac(), word('x', 'with --grid: the tile\'s x, as a fraction of the screen', { required: false }), word('y', 'with --grid: the tile\'s y, as a fraction of the screen', { required: false })], examples: ['housesitter learn-prompt <mac> --i-see-the-field --filevault'] }),
