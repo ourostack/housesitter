@@ -120,6 +120,20 @@ class WatchTest(PluginCase):
         self.w.tick()
         self.assertEqual(len(self.ouro_calls()), 3)
 
+    def test_a_message_the_agent_is_slow_to_take_up_is_not_sent_twice(self):
+        sent = []
+
+        def slow(cmd, timeout, **_):
+            sent.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        self.w.run = slow
+        self.put_message(IN, "20261109T100000Z-0000cc02.json", {"v": 1, "id": "cc02", "text": "are you there?"})
+        for _ in range(3):
+            self.w.tick()
+            self.now += 60
+            self.write_status(age=-60)
+        self.assertEqual(len(sent), 1)
+
     def test_a_refused_wake_is_tried_once_and_ouroboros_is_told_once(self):
         os.environ["FAKE_OURO_EXIT"] = "1"
         os.environ["FAKE_OURO_STDERR"] = "ouro msg needs --why: say who asked you.\ncode: needs-why\n"
@@ -237,6 +251,18 @@ class WatchTest(PluginCase):
         self.assertIn("(was healthy, desktop)", wakes[0]["--summary"])
         self.assertIn("login", wakes[1]["--summary"])
         self.assertEqual(json.loads(slurp(wakes[1]["--payload"]))["status"]["obs"]["screen"], "login")
+
+    def test_a_healthy_mac_that_locks_wakes_nobody_and_trouble_after_it_does(self):
+        self.w.tick()
+        for screen in ("login", "desktop", "login"):
+            self.write_status("healthy", screen)
+            self.w.tick()
+        self.assertEqual(self.ouro_calls(), [])
+        self.write_status("hung", "login")
+        self.w.tick()
+        self.write_status("healthy", "login")
+        self.w.tick()
+        self.assertEqual([w["--type"] for w in self.wakes()], ["state-changed"] * 2)
 
     def test_a_quiet_sitter_wakes_once_and_again_when_back(self):
         self.w.tick()

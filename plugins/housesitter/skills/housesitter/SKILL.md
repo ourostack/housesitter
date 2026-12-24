@@ -70,7 +70,7 @@ What I send goes out at once (`status` is `sent`); there's no cap of our own, so
 My watcher (`watch.py`, its own process) wakes me with an event:
 
 - `peer` / `message`: Ouroboros said something. Read it, do it, answer it.
-- `sitter` / `state-changed`: the sitter's state or the screen changed. Look at `sitter_status`, then decide whether anything needs doing.
+- `sitter` / `state-changed`: the sitter's state changed, or the screen of a Mac that isn't healthy. Look at `sitter_status`, then decide whether anything needs doing.
 - `sitter` / `heartbeat-stale` or `heartbeat-back`: the sitter stopped (or started again) writing its status. See "Keeping the KVM healthy".
 - `mini` / `heartbeat-stale` or `heartbeat-back`: the Mac stopped (or started again) publishing its fleet heartbeat. A `simulated: true` payload is a drill: I run it the same way and say "drill" in everything I send.
 
