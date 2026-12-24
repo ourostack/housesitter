@@ -58,7 +58,7 @@ struct TalkView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
                     if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Paint(scheme).alarm) }
-                    OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: talk.canSend ? nil : "Housesitter is still on your last message") { text in
+                    OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: wait) { text in
                     Task {
                         await talk.send(text)
                         await alerts.ask()
@@ -82,6 +82,15 @@ struct TalkView: View {
             if talk.draft == opening { talk.draft = "" }
         }
         .task(id: here) { if here { await talk.follow() } }
+    }
+
+    /// Why a new message can't go yet.
+    private var wait: String? {
+        switch talk.outgoing?.state {
+        case .failed: "Retry, edit or delete the one that didn’t go"
+        case .unsure: "Checking whether your last message arrived"
+        default: talk.canSend ? nil : "Housesitter is still on your last message"
+        }
     }
 
     private static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")

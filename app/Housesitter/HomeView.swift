@@ -111,6 +111,7 @@ struct HomeView: View {
         .scrollBounceBehavior(.basedOnSize)
         .refreshable { await fleet.refresh() }
         .modifier(Sky())
+        .safeAreaBar(edge: .top) { Color.clear.frame(height: 1) } // the clock stays readable over a tall house
         .safeAreaBar(edge: .bottom) {
             if let sitter = fleet.sitter {
                 AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
