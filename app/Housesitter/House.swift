@@ -10,6 +10,7 @@ extension EnvironmentValues {
 extension Paint {
     init(_ scheme: ColorScheme) { night = scheme == .dark }
     static let theme = OuroTokens.pearl.withPrimary(light: .hex(0x2A7554), dark: .hex(0x7FD1AC))
+        .withBackground(light: Paint(night: false).wall, dark: Paint(night: true).wall)
 }
 
 /// The house, with some words in its gable and what stands inside.

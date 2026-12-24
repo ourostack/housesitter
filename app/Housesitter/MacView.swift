@@ -90,7 +90,7 @@ struct MacView: View {
             .font(.subheadline)
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
-                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.note, alarm: true) }
+                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }

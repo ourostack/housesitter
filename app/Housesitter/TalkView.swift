@@ -49,8 +49,11 @@ struct TalkView: View {
                     }
                 }
                 if alerts.allowed == false {
-                    note("Notifications are off, so you’ll see answers only here.")
-                    OuroButton("Open Settings", variant: .outline) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }.frame(maxWidth: .infinity).padding(.top, 8)
+                    VStack(spacing: 0) {
+                        note("Notifications are off, so you’ll see answers only here.")
+                        OuroButton("Open Settings", variant: .plain, size: .sm) { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) }
+                    }
+                    .frame(maxWidth: .infinity).padding(.top, 28)
                 }
             }
             .padding(.horizontal)

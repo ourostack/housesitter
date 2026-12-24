@@ -57,7 +57,9 @@ struct ControlView: View {
                         VStack(spacing: 0) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.white.opacity(0.06))
-                                Text(words).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).padding(24)
+                                if missing == nil, screen.state == .live { howTo.opacity(touched ? 0 : 1).animation(.easeOut(duration: 0.5), value: touched) } else {
+                                    Text(words).font(.footnote).multilineTextAlignment(.center).foregroundStyle(.white.opacity(0.75)).padding(24)
+                                }
                                 touches()
                             }
                             .padding(.horizontal, 12)
@@ -141,13 +143,24 @@ struct ControlView: View {
         .accessibilityHint("Slide to move, tap to click")
     }
 
+    /// What the pad is, until you use it.
+    private var howTo: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "hand.draw").font(.system(size: 38, weight: .light)).foregroundStyle(Paint.lamp.opacity(0.9)).accessibilityHidden(true)
+            Text("Use this as a trackpad").font(.headline).foregroundStyle(.white.opacity(0.92))
+            Text("Slide to move, tap to click.\nHold to right-click.\nTwo fingers scroll.\nTap, then slide, to drag.").font(.subheadline).foregroundStyle(.white.opacity(0.7))
+        }
+        .multilineTextAlignment(.center).minimumScaleFactor(0.6).padding(20)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
     private var words: String {
         if let missing { return "It can’t type \(missing)" }
         switch screen.state {
         case .waiting: return "Getting its screen…"
         case .dark: return "No picture. The Mac may be off, or its display asleep. Return wakes it."
         case .lost: return "Lost touch with it. Trying again…"
-        case .live: return touched ? "" : "Slide to move, tap to click, hold to right-click. Two fingers scroll. Tap, then slide, to drag."
+        case .live: return ""
         }
     }
 

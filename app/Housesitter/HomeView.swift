@@ -97,7 +97,7 @@ struct HomeView: View {
     private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Housefront(words: words, busy: fleet.macs.contains { $0.work?.now != nil }) { Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), open: open) }
+                Housefront(words: words, busy: fleet.macs.contains { $0.work?.now != nil }) { Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false, open: open) }
                 if fleet.reachedAny == false {
                     Text(fleet.macs.isEmpty ? "Check that Tailscale is on." : "Check that Tailscale is on. This is how things last looked.")
                         .font(.subheadline).foregroundStyle(.white).multilineTextAlignment(.center).padding(.horizontal, 40)
@@ -105,13 +105,10 @@ struct HomeView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.bottom, 26)
+            .modifier(OnTheGround())
         }
-        .defaultScrollAnchor(.top)
-        .defaultScrollAnchor(.bottom, for: .alignment) // it stands on the ground, and one too tall for the screen opens at its roof
-        .scrollBounceBehavior(.basedOnSize)
         .refreshable { await fleet.refresh() }
-        .modifier(Sky())
-        .safeAreaBar(edge: .top) { Color.clear.frame(height: 1) } // the clock stays readable over a tall house
+        .modifier(Grounds())
         .safeAreaBar(edge: .bottom) {
             if let sitter = fleet.sitter {
                 AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
@@ -141,6 +138,39 @@ struct Asking: Identifiable {
 struct Sky: ViewModifier {
     @Environment(\.sun) private var sun
     func body(content: Content) -> some View { content.background { Outdoors(sun: sun) } }
+}
+
+/// A house stands on the ground, and one too tall for the screen opens at its roof.
+private struct OnTheGround: ViewModifier {
+    @Environment(\.viewport) private var viewport
+    func body(content: Content) -> some View { content.frame(minHeight: viewport, alignment: .bottom) }
+}
+
+extension EnvironmentValues {
+    /// How tall the screen a house stands in is.
+    @Entry var viewport = 0.0
+}
+
+/// Outside, behind a house that scrolls. Once it does, the sky comes down over it, so the clock can still be read.
+private struct Grounds: ViewModifier {
+    @Environment(\.sun) private var sun
+    @State private var viewport = 0.0
+    @State private var under = false
+    func body(content: Content) -> some View {
+        content
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 24 } action: { _, now in withAnimation(.easeOut(duration: 0.2)) { under = now } }
+            .onGeometryChange(for: Double.self) { $0.size.height } action: { viewport = $0 }
+            .environment(\.viewport, viewport)
+            .overlay(alignment: .top) {
+                Color.clear.frame(height: 0).background(alignment: .bottom) {
+                    LinearGradient(stops: [.init(color: sun.zenith, location: 0.72), .init(color: sun.zenith.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 100).offset(y: 22)
+                }
+                .opacity(under ? 1 : 0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .modifier(Sky())
+    }
 }
 
 /// The house's wall up close, under its eave.
@@ -185,6 +215,8 @@ private struct Floors: View {
     let macs: [Mac]
     let windows: Namespace.ID
     let looks: Bool
+    /// None of them can be reached: the gable says so once, for all.
+    let away: Bool
     let open: (Mac.ID) -> Void
     @Environment(\.dynamicTypeSize) private var type
 
@@ -203,7 +235,7 @@ private struct Floors: View {
     }
 
     private func window(_ mac: Mac, large: Bool) -> some View {
-        Button { open(mac.id) } label: { Sill(mac: mac, large: large, windows: windows, looks: looks) }
+        Button { open(mac.id) } label: { Sill(mac: mac, large: large, windows: windows, looks: looks, away: away) }
             .buttonStyle(.ouroPress)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel([mac.name, mac.news ?? mac.word, mac.whose].compactMap(\.self).joined(separator: ", "))
@@ -217,6 +249,7 @@ private struct Sill: View {
     let large: Bool
     let windows: Namespace.ID
     let looks: Bool
+    let away: Bool
     @Environment(Screens.self) private var screens
     @Environment(\.colorScheme) private var scheme
 
@@ -226,7 +259,7 @@ private struct Sill: View {
             Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(paint.ink)
-                if let line = mac.news ?? mac.whose { Text(line).foregroundStyle(mac.needsYou || mac.lost ? paint.alarm : paint.soft) }
+                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost) ? paint.alarm : paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)
@@ -258,10 +291,9 @@ private struct Arrival: View {
                 }
             }
             .frame(maxWidth: .infinity).padding(.bottom, 40)
+            .modifier(OnTheGround())
         }
-        .defaultScrollAnchor(.bottom, for: .alignment)
-        .scrollBounceBehavior(.basedOnSize)
-        .modifier(Sky())
+        .modifier(Grounds())
     }
 
     private func add() {
