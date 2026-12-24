@@ -54,6 +54,8 @@ struct FullScreen: View {
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
             screen.stop()
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { close?() }
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
