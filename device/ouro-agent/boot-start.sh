@@ -33,12 +33,21 @@ fi
 # kvmd's streamer needs 64 KB (order-4) contiguous kernel blocks to start its encoder. This kernel has no compaction,
 # so when free memory fragments the encoder fails ("open valloc failed", "page allocation failure: order:4") and the
 # sitter loses its picture (2026-11-10: 117 of 144 starts failed in half an hour). Dropping the page cache lets the
-# freed pages merge back; it costs only re-reads. Done only when order-4-and-up free blocks fall under FRAG_MIN.
+# freed pages merge back. Done only when order-4-and-up free blocks fall under FRAG_MIN.
+# It costs every program its own code, read again from slow storage. With an agent starting and little memory left, that
+# stalled the whole KVM for minutes (2026-12-24), and 9 drops in 10 merged nothing. So: never with under 300 MB
+# available, and after one that didn't help, not for 10 minutes.
 FRAG_MIN=250
-big=$(awk '/Normal/{n=0; for(i=9;i<=NF;i++) n+=$i; print n}' /proc/buddyinfo)
-if [ -n "$big" ] && [ "$big" -lt "$FRAG_MIN" ]; then
-  sync; echo 1 > /proc/sys/vm/drop_caches
-  echo "$(date -u +%FT%TZ) fragmented ($big free blocks of 64 KB+): dropped the page cache, now $(awk '/Normal/{n=0; for(i=9;i<=NF;i++) n+=$i; print n}' /proc/buddyinfo)" >>$LOG
+PROC=${HOUSESITTER_PROC:-/proc}
+NO_HELP=${HOUSESITTER_RUN:-/run}/housesitter-cache-drop-no-help
+blocks() { awk '/Normal/{n=0; for(i=9;i<=NF;i++) n+=$i; print n}' "$PROC/buddyinfo"; }
+big=$(blocks)
+if [ -n "$big" ] && [ "$big" -lt "$FRAG_MIN" ] && [ "$(awk '/^MemAvailable:/{print $2}' "$PROC/meminfo")" -ge 300000 ] \
+  && [ -z "$(find "$NO_HELP" -mmin -10 2>/dev/null)" ]; then
+  sync; echo 1 > "$PROC/sys/vm/drop_caches"
+  now=$(blocks)
+  [ "$now" -ge $((big + 10)) ] || : >"$NO_HELP"
+  echo "$(date -u +%FT%TZ) fragmented ($big free blocks of 64 KB+): dropped the page cache, now $now" >>"$LOG"
 fi
 M=/run/housesitter-boot-started
 [ -f $M ] && exit 0
