@@ -111,7 +111,7 @@ import XCTest
         picture("full screen")
         XCTAssertEqual(screen.frame.width, app.frame.width, accuracy: 1)
         sleep(6)
-        XCTAssertFalse(close.isHittable, "nothing lies on the Mac's screen")
+        XCTAssertFalse(close.exists, "nothing lies on the Mac's screen")
         let all = screen.screenshot().pngRepresentation
         screen.doubleTap()
         sleep(2)

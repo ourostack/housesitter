@@ -45,10 +45,8 @@ import XCTest
         // Open like a book: the house on one page and a Mac on the other.
         try hinge.set(.open)
         sleep(3)
-        XCTAssertTrue(one("Studio").waitForExistence(timeout: 20))
-        one("Studio").tap()
         let control = app.buttons["Control Studio"].firstMatch
-        XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac opens beside the house")
+        XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac is beside the house")
         XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.exists, "the house stays")
         sleep(3)
         try hinge.shot("2-book")
