@@ -36,7 +36,7 @@ struct TalkView: View {
                 }
                 if let sent = talk.outgoing { outgoing(sent) }
                 ForEach(talk.asks) { ask in
-                    OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face) {
+                    OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: talk.said.last?.from == .agent) {
                         VStack(alignment: .leading, spacing: 14) {
                             Text(ask.text.contains("?") ? ask.text : ask.text + "?")
                             HStack(spacing: 10) {
@@ -102,7 +102,7 @@ struct TalkView: View {
         switch talk.outgoing?.state {
         case .failed: "Retry, edit or delete the one that didn’t go"
         case .unsure: "Checking whether your last message arrived"
-        default: talk.canSend ? nil : "Housesitter is still on your last message"
+        default: talk.canSend ? nil : talk.asks.isEmpty ? "Housesitter is still on your last message" : "Housesitter is waiting for your answer"
         }
     }
 
