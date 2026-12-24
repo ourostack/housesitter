@@ -51,6 +51,7 @@ import { iso, readJson, realTell, writeJson } from './recovery.mjs';
 import { withBlock } from './lean-hook.mjs';
 import { sessionIndex } from './session-index.mjs';
 import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mjs';
+import { maintainPacks } from './git-packs.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -229,6 +230,7 @@ const top = (b) => (b?.top || []).slice(0, 3).map((x) => `${x.name} ${gib(x.size
 // launchd starts no other while it runs. After `ms` this records a `hung` row naming the phase it was in, then ends the process.
 export function hangGuard({ ms = DP.hangAfter, progress = {}, passLog, exit, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now }) {
   const started = now();
+  progress.hangAt = started + ms;
   const h = setTimer(() => {
     try { passLog?.({ at: new Date(started).toISOString(), action: 'hung', ms: now() - started, phase: progress.phase ?? 'start', phases: progress.phases ?? {} }); } catch { /* a courtesy */ }
     exit(3);
@@ -276,22 +278,61 @@ export async function pass(opts, deps, say = () => {}) {
   const dataGrew = typeof dataUsed === 'number' && typeof st0.breakdown?.dataUsed === 'number' ? dataUsed - st0.breakdown.dataUsed : null;
   const fellOnly = dataGrew != null && dataGrew <= t.dropBytes;
   const needBreakdown = !opts.dry_run && dropped > t.dropBytes && !fellOnly && !(now - (st0.breakdown?.at || 0) < t.triggerEvery);
-  if (!opts.dry_run) stamp({ lastFree: before.free });
+  let gitPackVolume;
+  const pending = st0.pendingGitPackVolume;
+  if (!opts.dry_run && pending && now - pending.at >= 5 * 60000) {
+    // This later observation includes other writers. It never changes reclaimedBytes.
+    gitPackVolume = { repackedAt: iso(pending.at), at: iso(now) };
+    try {
+      const free = deps.freeOnDevice(pending.device);
+      if (Number.isFinite(free)) gitPackVolume.free = free;
+      else gitPackVolume.unavailable = 'volume no longer mounted under the repository roots';
+    } catch (e) { gitPackVolume.unavailable = e.message; }
+    out(gitPackVolume.unavailable ? `Git volume sample unavailable: ${gitPackVolume.unavailable}` : `Git volume now has ${gib(gitPackVolume.free)} free (all disk activity)`);
+  }
+  if (!opts.dry_run) stamp({ lastFree: before.free, ...(gitPackVolume ? { pendingGitPackVolume: null } : {}) });
   const retentionDue = Boolean(opts.force || opts.dry_run) || !(now - (st0.retentionAt || 0) < t.retainEvery);
-  const record = async (res) => {
+  let packs;
+  const finishRetention = async () => {
     if (needBreakdown && !bdRan) await runBreakdown('free space fell', { drop: dropped });
+    // A large repack can outlast the ordinary pass. Never extend any other stage.
+    const until = Math.min(started + t.hangAfter, opts.progress?.hangAt ?? Infinity) - 5 * 60000;
+    const startBy = Math.min(started + t.passDeadline, until - 5 * 60000);
+    if (retentionDue && !t.safeMode && deps.gitPacks && !late() && Date.now() < startBy) {
+      if (pending && !gitPackVolume && !opts.dry_run) {
+        packs = { status: 'deferred', bytes: 0, message: 'deferred Git packs until the previous volume sample is due' };
+        out(packs.message);
+        return;
+      }
+      packs = await timed('Git packs', () => deps.gitPacks({
+        dry: Boolean(opts.dry_run), floor, startBy, until, previous: st0.gitPackCursor, advance: (gitPackCursor) => stamp({ gitPackCursor }),
+      }));
+      if (packs) {
+        out(packs.message);
+        if (!opts.dry_run && packs.status === 'repacked') stamp({ pendingGitPackVolume: { at: deps.now(), device: packs.device } });
+        if (packs.bytes > 0 && !opts.dry_run && packs.status === 'repacked') {
+          retained.gitPacks = packs.bytes;
+          retainedTotal += packs.bytes;
+          stamp({ retention: { at: iso(now), reclaimedBytes: retainedTotal, ...retained } });
+        }
+      }
+    }
+  };
+  const record = async (res) => {
     const ms = Date.now() - started;
     // What the pass removed and why it kept the rest, so the log alone answers "what went, and what stayed".
     const gt = deps.gitTimeouts?.() || [];
     const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes ? deps.usage().free : before.free), ms, phases,
       reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {}, ...(spotlight.length ? { spotlightJournals: spotlight } : {}),
       ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
+      ...(packs ? { gitPacks: packs, after: res.after ?? deps.usage().free } : {}),
+      ...(gitPackVolume ? { gitPackVolume } : {}),
       ...(gt.length ? { gitTimeouts: gt } : {}), ...(deadlineAt ? { deadline: { seconds: Math.round(t.passDeadline / 1000), after: deadlineAt } } : {}) };
     if (!opts.dry_run) { try { deps.passLog?.(row); } catch { /* a courtesy */ } }
     out(`pass took ${(ms / 1000).toFixed(1)} s (${res.action}${retentionDue ? ', with retention' : ', free-space check only'}${Object.keys(phases).length ? `: ${Object.entries(phases).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`).join(', ')}` : ''})`);
     if (gt.length) out(`git did not answer within its timeout: ${gt.map((x) => `${x.cmd} (${x.seconds} s)`).join('; ')}`);
     if (deadlineAt) out(`pass deadline of ${Math.round(t.passDeadline / 60000)} min reached after ${deadlineAt}; what it finished is recorded, the rest waits for the next pass`);
-    return { ...res, ms, phases, ...(row.hygiene ? { hygiene: row.hygiene } : {}) };
+    return { ...res, ms, phases, ...(row.hygiene ? { hygiene: row.hygiene } : {}), ...(packs ? { gitPacks: packs } : {}), ...(gitPackVolume ? { gitPackVolume } : {}) };
   };
 
   if (!opts.dry_run) {
@@ -552,11 +593,13 @@ export async function pass(opts, deps, say = () => {}) {
       await timed('lane build output (near floor)', async () => { await deps.load?.(); reclaimLane(); reclaimLaneCheckouts(t.nearQuiet); });
       await timed('landed worktrees (near floor)', async () => { reclaimLanded(t.nearQuiet, '1 hour'); });
     }
-    return await record({ action: 'ok', free: before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes, keeps });
+    await finishRetention();
+    return await record({ action: 'ok', free: retained.gitPacks ? deps.usage().free : before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes, keeps });
   }
   if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes)) {
     if (retentionDue) await retain();
-    return await record({ action: 'resting', free: before.free, keeps });
+    await finishRetention();
+    return await record({ action: 'resting', free: retained.gitPacks ? deps.usage().free : before.free, keeps, ...(retained.gitPacks ? { reclaimed, reclaimedBytes: retainedTotal } : {}) });
   }
 
   await timed('load app state', async () => deps.load?.());
@@ -768,6 +811,7 @@ export async function pass(opts, deps, say = () => {}) {
 
   lap('unlisted histories');
   if (retentionDue) await retain();
+  await finishRetention();
   const after = deps.usage();
   const total = retainedTotal + reclaimed.scratch + reclaimed.browserClones + reclaimed.junked + reclaimed.landedBytes + reclaimed.laneBytes + reclaimed.idled + reclaimed.cloned + reclaimed.caches + reclaimed.histories + reclaimed.sessions + reclaimed.thinned.length;
   const res = { action: reclaimed.worktrees.length || reclaimed.landed.length || reclaimed.laneBuild.length || total ? 'pruned' : 'nothing-safe', before: before.free, after: after.free, reclaimed, reclaimedBytes: total - reclaimed.thinned.length + reclaimed.thin, keptCaches: kept, keeps, dry_run: Boolean(opts.dry_run) };
@@ -776,7 +820,7 @@ export async function pass(opts, deps, say = () => {}) {
   const growers = top(st.breakdown);
   const why = Object.entries(keeps).map(([c, r]) => `${c}: ${Object.entries(r).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(', ')}`).join('; ');
   if (why) out(`kept, by reason (${why})`);
-  const tail = `${why ? ` Kept, by reason: ${why}.` : ''}${kept.length ? ` Kept ${kept.length} cache(s) in use (${kept.map((c) => path.basename(c)).join(', ')}): removing them again would only make the next run download them.` : ''}${growers ? ` Biggest sources: ${growers}.` : ''}`;
+  const tail = `${retained.gitPacks ? ` ${packs.message}.` : ''}${why ? ` Kept, by reason: ${why}.` : ''}${kept.length ? ` Kept ${kept.length} cache(s) in use (${kept.map((c) => path.basename(c)).join(', ')}): removing them again would only make the next run download them.` : ''}${growers ? ` Biggest sources: ${growers}.` : ''}`;
   // Said at most once a day while still under the floor, whatever a pass reclaimed: an hourly report of a few GiB of
   // scratch filled the agent's queue (362 messages on the mini by 2026-12-01) and buried an owner's request in it.
   if (kept.length || now - (st.toldAt || 0) >= t.nag || (res.action === 'pruned' && after.free >= floor)) {
@@ -799,16 +843,19 @@ export async function pass(opts, deps, say = () => {}) {
 
 const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...o });
 // The breakdown's walks run at background priority (taskpolicy -b throttles disk as well as CPU) so they never compete with the sessions.
-const nice = (cmd, args, o) => (fs.existsSync('/usr/sbin/taskpolicy')
-  ? sh('/usr/sbin/taskpolicy', ['-b', '/usr/bin/nice', '-n', '10', cmd, ...args], o)
-  : sh('/usr/bin/nice', ['-n', '10', cmd, ...args], o));
-const sizeOf = (p) => {
+const background = (cmd, args) => (fs.existsSync('/usr/sbin/taskpolicy')
+  ? ['/usr/sbin/taskpolicy', ['-b', '/usr/bin/nice', '-n', '10', cmd, ...args]]
+  : ['/usr/bin/nice', ['-n', '10', cmd, ...args]]);
+const nice = (cmd, args, o) => sh(...background(cmd, args), o);
+const sizeOf = (p, { device, until, clock } = {}) => {
   const seen = new Set();
   let total = 0;
   const stack = [p];
   while (stack.length) {
     const cur = stack.pop();
-    let st; try { st = fs.lstatSync(cur); } catch { continue; }
+    if (device != null && clock() >= until) throw new Error('object store measurement timed out');
+    let st; try { st = fs.lstatSync(cur); } catch (e) { if (device != null) throw e; continue; }
+    if (device != null && (st.dev !== device || st.isSymbolicLink() || !Number.isSafeInteger(st.blocks))) throw new Error('cannot verify object store allocation');
     if (st.nlink > 1 && !st.isDirectory()) {
       const key = `${st.dev}:${st.ino}`;
       if (seen.has(key)) continue;
@@ -816,7 +863,7 @@ const sizeOf = (p) => {
     }
     total += (st.blocks || 0) * 512;
     if (!st.isDirectory()) continue;
-    let ents; try { ents = fs.readdirSync(cur); } catch { continue; }
+    let ents; try { ents = fs.readdirSync(cur); } catch (e) { if (device != null) throw e; continue; }
     for (const n of ents) stack.push(path.join(cur, n));
   }
   return total;
@@ -1094,11 +1141,27 @@ export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infin
 export const laneBuildOutputsIn = (runDir) => buildOutputsIn(runDir, { lane: true });
 
 // Repositories under each root: a folder with a `.git` one or two levels down (~/Projects/<repo>, ~/orca/workspaces/<repo>/<worktree>).
-export function reposUnder(roots) {
+export function reposUnder(roots, { bare = false, late = () => false } = {}) {
   const out = [];
   const kids = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.isSymbolicLink()).map((e) => path.join(d, e.name)); } catch { return []; } };
-  for (const root of roots) for (const d of kids(root)) { if (fs.existsSync(path.join(d, '.git'))) out.push(d); else out.push(...kids(d).filter((x) => fs.existsSync(path.join(x, '.git')))); }
+  const repo = (d) => fs.existsSync(path.join(d, '.git')) || (bare && ['HEAD', 'objects', 'refs'].every((n) => fs.existsSync(path.join(d, n))));
+  for (const root of roots) {
+    if (late()) break;
+    for (const d of kids(root)) {
+      if (late()) return out;
+      if (repo(d)) out.push(d);
+      else for (const x of kids(d)) {
+        if (late()) return out;
+        if (repo(x)) out.push(x);
+      }
+    }
+  }
   return out;
+}
+
+export function packUpkeep({ repoRoots, protectedBy, pool, ...options }) {
+  const held = (dir) => isOffLimits(dir, pool) || protectedBy(dir);
+  return maintainPacks({ ...options, background, held, sizeOf, repos: (late) => reposUnder(repoRoots.filter((d) => !isOffLimits(d, pool)), { bare: true, late }) });
 }
 
 // The other APFS volumes of the container that holds the Data volume, beyond Data and VM, that are mounted: [{ name, used }].
@@ -1174,7 +1237,7 @@ export function drainTargets(home) {
 
 export const LSOF = ['/usr/sbin/lsof', '/usr/bin/lsof'].find((p) => fs.existsSync(p)) || 'lsof'; // macOS, Linux
 // The pids that have a path open or work in it, from a fresh lsof (a folder includes what is under it); false when none. Only "found nothing" (status 1, no output) means closed; any other result counts as open.
-export function realOpenFresh(p, { until = Infinity, checkedFile = false } = {}) {
+export function realOpenFresh(p, { until = Infinity, checkedFile = false, strict = checkedFile } = {}) {
   // A Colima probe already checked the regular file with lstat. Avoid resolving aliases and keep warnings visible to the check.
   let isDir = false;
   if (!checkedFile) {
@@ -1183,7 +1246,7 @@ export function realOpenFresh(p, { until = Infinity, checkedFile = false } = {})
   }
   const timeout = Math.min(120000, until - Date.now());
   if (timeout <= 0) return true;
-  const r = spawnSync(LSOF, ['-nP', ...(checkedFile ? [] : ['-w']), '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout, ...(checkedFile ? { killSignal: 'SIGKILL' } : {}) });
+  const r = spawnSync(LSOF, ['-nP', ...(strict ? [] : ['-w']), '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout, ...(strict ? { killSignal: 'SIGKILL' } : {}) });
   if (r.error || r.status === null) return true;
   const pids = [...r.stdout.matchAll(/^p(\d+)$/gm)].map((m) => Number(m[1]));
   return pids.length ? pids : r.status !== 1 || Boolean(r.stdout.trim() || String(r.stderr || '').trim());
@@ -1356,6 +1419,19 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   };
   return {
     now: () => Date.now(),
+    gitPacks(options) {
+      return packUpkeep({ ...options, state, repoRoots, pool: wt, protectedBy: (dir) => this.protectedBy(dir), gitPath, openFresh });
+    },
+    freeOnDevice(device) {
+      for (const dir of [volume, ...repoRoots]) {
+        const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+        if (st?.isDirectory() && st.dev === device) {
+          const s = fs.statfsSync(dir);
+          if (fs.lstatSync(dir).dev === device) return s.bavail * s.bsize;
+        }
+      }
+      return null;
+    },
     usage: () => { const r = sh('/bin/df', ['-k', volume]).stdout.trim().split('\n').pop().split(/\s+/); const size = Number(r[1]), used = Number(r[2]), free = Number(r[3]) * 1024; return { pct: Math.round((used / size) * 100), free, size: size * 1024 }; },
     // The Data volume's own consumed bytes: free space swings with builds that write and delete, this does not.
     dataUsed: () => Number(sh('/bin/df', ['-k', '/System/Volumes/Data']).stdout.trim().split('\n').pop().split(/\s+/)[2]) * 1024,
