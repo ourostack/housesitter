@@ -103,7 +103,7 @@ struct HomeView: View {
             VStack(spacing: 18) {
                 Housefront(words: words, short: short, busy: fleet.macs.contains { $0.work?.now != nil }) {
                     if !looked, fleet.macs.contains(where: \.mayControl) {
-                        Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.mayControl && $0.isPrivate } ? " A work Mac’s blinds stay down until you do." : "")")
+                        Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.kvm != nil && $0.isPrivate } ? " A work Mac’s blinds stay down until you do." : "")")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
@@ -274,7 +274,8 @@ struct AskField: View {
     }
 }
 
-/// The windows: a large one for each Mac whose screen shows or that you can help from here, the rest side by side.
+/// The windows: a large one for each Mac whose screen may show or that needs you, the rest side by side. The first KVM to answer
+/// knows that of every Mac, so no window moves under your finger when the others do.
 private struct Floors: View {
     let macs: [Mac]
     let windows: Namespace.ID
@@ -286,8 +287,9 @@ private struct Floors: View {
 
     var body: some View {
         // One left over takes a row of its own, not half of one.
-        let alone = macs.filter { !$0.showsPicture && $0.action == nil }.count == 1
-        let large = macs.filter { alone || type.isAccessibilitySize || $0.showsPicture || $0.action != nil }
+        let big = { (mac: Mac) in mac.kvm != nil && (!mac.isPrivate || mac.needsYou) }
+        let alone = macs.filter { !big($0) }.count == 1
+        let large = macs.filter { alone || type.isAccessibilitySize || big($0) }
         let small = macs.filter { mac in !large.contains { $0.id == mac.id } }
         VStack(alignment: .leading, spacing: 22) {
             if macs.isEmpty { Window(mac: nil) }

@@ -41,6 +41,14 @@ import Testing
         #expect(screen.state == .live && screen.trouble == nil)
     }
 
+    @Test func framesKeepComingWhateverIsSaidOfThem() {
+        let screen = LiveScreen()
+        var offered = 0
+        screen.show = { _ in offered += 1; return false }
+        for _ in 0..<5 { screen.hear(.bytes(key)); for _ in 0..<9 { screen.hear(.bytes(next)) } }
+        #expect(offered == 50 && screen.trouble != nil)
+    }
+
     @Test func oneFrameMissedIsStillLive() {
         let screen = LiveScreen()
         screen.show = { _ in true }
