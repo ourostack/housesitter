@@ -5,6 +5,7 @@ import SwiftUI
 /// The conversation with Housesitter.
 struct TalkView: View {
     @State private var talk: Talk
+    @State private var answering = false
     @Environment(Alerts.self) private var alerts
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
@@ -35,12 +36,16 @@ struct TalkView: View {
                 }
                 if let sent = talk.outgoing { outgoing(sent) }
                 ForEach(talk.asks) { ask in
-                    note("\(ask.text)?")
-                    HStack {
-                        OuroButton("Allow once") { Task { await talk.answer(ask, allow: true) } }
-                        OuroButton("Don't", variant: .outline) { Task { await talk.answer(ask, allow: false) } }
+                    OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text(ask.text.contains("?") ? ask.text : ask.text + "?")
+                            HStack(spacing: 10) {
+                                OuroButton("Allow once") { answer(ask, allow: true) }
+                                OuroButton("Don’t", variant: .outline) { answer(ask, allow: false) }
+                            }
+                            .disabled(answering)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
                 }
                 if talk.working, talk.asks.isEmpty {
                     // About ten seconds, most times, so it moves.
@@ -85,6 +90,11 @@ struct TalkView: View {
             if talk.draft == opening { talk.draft = "" }
         }
         .task(id: here) { if here { await talk.follow() } }
+    }
+
+    private func answer(_ ask: Talk.Ask, allow: Bool) {
+        answering = true
+        Task { await talk.answer(ask, allow: allow); answering = false }
     }
 
     /// Why a new message can't go yet.
