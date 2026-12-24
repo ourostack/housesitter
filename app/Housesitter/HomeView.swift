@@ -302,7 +302,7 @@ private struct Floors: View {
         Button { open(mac.id) } label: { Sill(mac: mac, large: large, windows: windows, looks: looks, away: away) }
             .buttonStyle(.ouroPress)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([mac.name, mac.news ?? mac.word, mac.whose].compactMap(\.self).joined(separator: ", "))
+            .accessibilityLabel([mac.name, mac.news, mac.whose].compactMap(\.self).joined(separator: ", ")) // what is shown: a Mac that is fine says nothing more
             .accessibilityAddTraits(.isButton)
     }
 }
@@ -316,6 +316,9 @@ private struct Sill: View {
     let away: Bool
     @Environment(Screens.self) private var screens
     @Environment(\.colorScheme) private var scheme
+    /// Whether you have been to any window, and whether you have seen blinds go up at one. The first is told above the windows.
+    @AppStorage("looked") private var looked = false
+    @AppStorage("raised") private var raised = false
 
     var body: some View {
         let paint = Paint(scheme)
@@ -324,6 +327,7 @@ private struct Sill: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(paint.ink)
                 if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost) ? paint.alarm : paint.soft) }
+                if looked, !raised, !away, mac.news == nil, mac.kvm != nil, mac.isPrivate { Text("Tap to look in").foregroundStyle(paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)
