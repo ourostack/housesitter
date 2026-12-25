@@ -23,7 +23,7 @@ struct HomeView: View {
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
     @State private var sun = Sun.now
-    /// Whether the phone itself is set to dark. The app can't tell from its own colours, which it sets.
+    /// Whether the phone itself is set to dark. Only its screen says: the window's colours are the ones set below.
     @State private var dark = Self.phoneIsDark
     @Namespace private var windows
 
@@ -61,7 +61,7 @@ struct HomeView: View {
 
     private static var phoneIsDark: Bool {
         let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
-        return (scene?.traitCollection ?? .current).userInterfaceStyle == .dark
+        return (scene?.screen.traitCollection ?? .current).userInterfaceStyle == .dark
     }
 
     /// Open like a book, a foldable has the house on one page and the Mac you are at on the other.
