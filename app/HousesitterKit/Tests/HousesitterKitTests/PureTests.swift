@@ -143,6 +143,8 @@ import Testing
         #expect(say("[\(bad("B", "Frozen")),\(well),\(bad("C", "Off"))]", 0, 0) == "2 Macs need a look")
         #expect(say(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}}]"#, 0, 0) == "A: its plug is off")
         #expect(say(#"[{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#, 0, 0) == "New Housesitter: no Mac yet")
+        #expect(say(#"[{"name":"A","word":"Awake","tone":"warn"}]"#, 0, 0) == "A: can’t see its screen", "its KVM went quiet")
+        #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: true, asks: nil).words == "Every Mac is well", "Housesitter has not said whether it waits for you")
         #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: nil).words == "Connecting…")
         #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: false).words == "Can’t reach home")
         var gone = Self.macs("[\(well)]")

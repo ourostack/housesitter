@@ -221,7 +221,7 @@ def mac(name, agent, word="Awake", tone="good", kind="personal", kvm="here", **m
     return dict({"name": name, "agent": agent, "kind": kind, "word": word, "tone": tone, "note": None, "kvm": kvm}, **more)
 
 
-if not config:  # houses of one, two, three and five windows, named as real Macs are
+if not config and args[:1] != ["0"]:  # on any free port others may run beside it, and these ports are fixed. Houses of one, two, three and five windows, named as real Macs are
     ADA, GRACE = mac("Ada's Mac mini", "Ada"), mac("Mac mini", "Grace", kind="work")
     LAPTOP = mac("Ada's old MacBook", "Ada", kvm=None)
     house(4181, dict(ADA))

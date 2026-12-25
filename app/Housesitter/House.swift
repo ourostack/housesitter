@@ -50,6 +50,8 @@ struct Window: View {
     var raised = 0.0
     var door: (id: String, space: Namespace.ID)?
     var screen: Screen?
+    /// As large as every other window, rather than the shape of its Mac's screen.
+    var even = false
     @State private var grown = 0.0
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
@@ -59,7 +61,7 @@ struct Window: View {
         let blinds = mac.map { $0.kvm != nil && $0.isPrivate } ?? false
         let live = screen?.seen == nil ? nil : screen
         Casing(paint: Paint(scheme), lit: lit && !frozen, corner: corner, trim: trim, door: door) {
-            Color.clear.aspectRatio(live?.live.size ?? CGSize(width: 16, height: 9), contentMode: .fit)
+            Color.clear.aspectRatio((even ? nil : live?.live.size) ?? CGSize(width: 16, height: 9), contentMode: .fit)
                 .overlay {
                     ZStack {
                         if let live {
@@ -90,7 +92,8 @@ extension Mac {
     /// How it is, when there is something to say: a Mac that is fine just has its light on.
     var news: String? {
         if lost { return "Can’t reach it right now" }
-        if needsYou { return since.map { "\(word) since \(Date(milliseconds: $0).short)" } ?? word }
+        if needsYou { return since.map { "\(state) since \(Date(milliseconds: $0).short)" } ?? state }
+        if plugOff { return "Its smart plug is off" }
         return work?.now?.text ?? (tone == .good || !reached ? nil : word)
     }
 }

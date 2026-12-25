@@ -20,8 +20,8 @@ import Observation
     private var desks: [URL: Work] = [:]
     /// The one you talk to: what it is working on. Nil when it has written nothing down, or isn't yours.
     public var desk: Work? { sitter.flatMap { desks[$0.kvm] } }
-    /// How many things Housesitter waits for your leave to do.
-    public private(set) var asks = 0
+    /// How many things Housesitter waits for your leave to do. Nil until it has said.
+    public private(set) var asks: Int?
     private var askedLeave = Date.distantPast
     /// What you started on each KVM, and when it said yes. A list asked for before then can't know of it.
     private var started: [URL: (doing: String, at: Date)] = [:]
@@ -126,7 +126,8 @@ import Observation
             var asks: [Ask]
         }
         guard let kvm = sitter.flatMap({ KVM($0.kvm.absoluteString) }) else { return asks = 0 }
-        if let record = try? await kvm.ask("/api/talk?notice", as: Record.self) { asks = record.asks.count }
+        let record = try? await kvm.ask("/api/talk?notice", timeout: 25, as: Record.self) // the KVM gives its agent 15
+        asks = record?.asks.count ?? (asks == 0 ? nil : asks)
     }
 
     /// The first KVM to answer by the name they all ask for. It names the rest.
@@ -166,7 +167,7 @@ import Observation
                 return mac
             }
         // Those that need a person come first; the rest keep their order.
-        macs = list.filter(\.needsYou) + list.filter { !$0.needsYou }
+        macs = list.filter { $0.needsYou || $0.plugOff } + list.filter { !$0.needsYou && !$0.plugOff }
         sitter = Self.sitter(added, list, was: sitter)
     }
 
@@ -247,19 +248,18 @@ import Observation
     }
 
     /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
-    static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int = 0, held: Int = 0) -> Gable {
+    static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0) -> Gable {
         if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
         let need = macs.filter { $0.needsYou || $0.lost || $0.plugOff }
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
         if let one = need.first {
             if one.lost { return Gable(words: "Can’t reach \(one.title)", short: "Can’t reach one Mac") }
-            let how = one.needsYou ? one.how : "its plug is off"
-            return Gable(words: "\(one.title): \(how)", short: one.empty ? nil : "One Mac: \(how)")
+            return Gable(words: "\(one.title): \(one.how)", short: one.empty ? nil : "One Mac: \(one.how)")
         }
-        if asks > 0 { return Gable(words: "Housesitter needs your OK") }
+        if let asks, asks > 0 { return Gable(words: "Housesitter needs your OK") }
         if reachedAny == nil || macs.contains(where: { !$0.reached }) { return Gable(words: "Connecting…") }
         if let busy = macs.first(where: { $0.work?.now != nil }) { return Gable(words: "Busy with \(busy.title)", short: "Housesitter is busy") }
         if held > 0 { return Gable(words: held == 1 ? "One thing is on hold" : "\(held) things are on hold") }
-        return Gable(words: "All is well")
+        return Gable(words: asks == nil ? "Every Mac is well" : "All is well")
     }
 }

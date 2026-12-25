@@ -421,10 +421,10 @@ private struct Sill: View {
     var body: some View {
         let paint = Paint(scheme)
         VStack(alignment: .leading, spacing: 11) {
-            Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil)
+            Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil, even: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.title).font(.title3.weight(.semibold)).foregroundStyle(paint.ink)
-                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost) ? paint.alarm : paint.soft) }
+                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost || mac.plugOff) ? paint.alarm : paint.soft) }
                 if looked, !raised, !away, mac.news == nil, mac.mayControl, mac.isPrivate { Text("Tap to look in").foregroundStyle(paint.soft) }
             }
             .font(.subheadline)

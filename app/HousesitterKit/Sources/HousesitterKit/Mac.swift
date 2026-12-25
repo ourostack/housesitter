@@ -75,7 +75,9 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     /// A Housesitter with no Mac plugged in yet.
     public var empty: Bool { word == "No Mac yet" }
     /// How it is, inside a sentence.
-    public var how: String { word.prefix(1).lowercased() + word.dropFirst() }
+    public var how: String { needsYou || !plugOff ? state.prefix(1).lowercased() + state.dropFirst() : "its plug is off" }
+    /// How it is. A KVM that has gone quiet leaves its Mac "Awake" by the Mac's own word, with a warning.
+    public var state: String { word == "Awake" && tone == .warn ? "Can’t see its screen" : word }
     /// A name that says only what kind of Mac it is, which every other one of that kind has too.
     private static let models: Set = ["mac", "mac mini", "mac studio", "mac pro", "imac", "macbook", "macbook air", "macbook pro", "macbook neo"]
 
