@@ -61,7 +61,7 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/FeelTests/testEveryScreen
+      only-testing: HousesitterUITests/FeelTests/testEveryScreen HousesitterUITests/FeelTests/testTheClockOnTheHouse
       phones: '["iPhone Duo"]'
       runner: xcode-27
       prepare: cd app && xcodegen -q
