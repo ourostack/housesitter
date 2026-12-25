@@ -42,7 +42,10 @@ import XCTest
             look("back from a Mac")
             openItsWork()
             look("over its work")
-            app.buttons["Close"].firstMatch.tap()
+            // The same pull closes its work.
+            let close = app.buttons["Close"].firstMatch
+            if close.exists { close.tap() }
+            XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
             look("with its work closed")
         }
     }
@@ -50,6 +53,11 @@ import XCTest
     func testEveryScreenInEveryFold() async throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge()
+        // Another test can leave the Duo on its side, and only its own button turns it back.
+        try hinge.set(.closed)
+        start("13")
+        for _ in 0..<3 where app.frame.width > app.frame.height { try hinge.rotateRight() }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width, "the shut Duo is upright")
         for (posture, name) in [(OuroDuoHinge.Posture.closed, "shut"), (.open, "open"), (.partiallyOpen, "half open")] {
             try hinge.set(posture)
             for (light, hour) in hours {
@@ -106,7 +114,7 @@ import XCTest
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         try look("controlling a Mac, typing")
 
-        // The chat as Ari used it: long, with the keyboard up (2026-12-24).
+        // A long chat with the keyboard up.
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start(hour)
         let list = "Conversation with Housesitter"
