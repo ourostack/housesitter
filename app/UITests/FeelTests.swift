@@ -27,6 +27,10 @@ import XCTest
             let feel = OuroFeel(app)
             func look(_ when: String) {
                 sleep(2)
+                let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                picture.name = "the clock \(when), \(light)"
+                picture.lifetime = .keepAlways
+                add(picture)
                 XCTContext.runActivity(named: "the clock \(when), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
             }
             start(hour)
