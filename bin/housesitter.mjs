@@ -1302,8 +1302,16 @@ async function agentsPass(state = Copilot.stateDir()) {
 
 // Started by launchd itself, a job's exit code says whether it ran. What it found (a frozen app, a hub that is down) it has
 // already told, and a 1 for that would look the same as a job that cannot start.
-const launchdJob = process.ppid === 1 && /^bot\.ouro\.housesitter/.test(process.env.XPC_SERVICE_NAME || '');
-main().then((code) => exit(launchdJob ? 0 : code ?? 0)).catch((e) => {
+const launchdJob = process.ppid === 1 && /^bot\.ouro\.housesitter/.test(process.env.XPC_SERVICE_NAME || '') ? process.env.XPC_SERVICE_NAME : null;
+// launchd can start a job that's listed as off before the hold job has turned it off, at login above all. A list that can't
+// be read stops nothing here, so the jobs that report trouble still do.
+const listedOff = () => { try { return loadConfig().launchd_disabled.includes(launchdJob); } catch { return false; } };
+async function run() {
+  if (!launchdJob || !listedOff()) return main();
+  console.log(`${new Date().toISOString()} ${launchdJob} is listed under launchd_disabled in ${configPath()}, so it did nothing`);
+  return 0;
+}
+run().then((code) => exit(launchdJob ? 0 : code ?? 0)).catch((e) => {
   const code = typeof e.code === 'string' && /^[a-z]+(-[a-z]+)*$/.test(e.code) ? e.code : 'action-failed';
   if (json && !emitted) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}) });
   else console.error(`housesitter: ${e.message}${e.available ? `\n  available: ${e.available.join(', ')}` : ''}`);
