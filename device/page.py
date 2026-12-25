@@ -557,13 +557,22 @@ def tell_phones(kind="answer", turn=None, wait=5):
 
 
 def told(line, turn):
-    return any(e.get("turnId") == turn for e in recent(line)["events"])
+    return any(turn in (e.get("turnId"), (e.get("data") or {}).get("messageId")) for e in recent(line)["events"])
+
+
+def waiting(change=None):
+    """What the owner sent while the agent worked and it hasn't read yet, oldest first. Kept on disk, so a restart loses none."""
+    kept = load("waiting.json", [])
+    if change is not None:
+        kept = change(kept)
+        save("waiting.json", kept)
+    return kept
 
 
 def cancel(turn):
     """The phone never heard whether this message arrived. Returns whether it did; if not, it never will."""
     with TELLING:
-        if turn in TALKING:
+        if turn in TALKING or any(w["id"] == turn for w in waiting()):
             return True
         with Agent() as line:
             if told(line, turn):
@@ -602,25 +611,63 @@ def about_and_words(text, names=None):
 
 def tell(text, turn, about=None):
     """Send the owner's words to the agent, once for each `turn`: a phone that lost the answer may send it again. Returns
-    False for one the phone has cancelled. The daemon drops a turn when the line that started it closes, so this holds the
-    line until the turn ends, whoever is still looking."""
+    False for one the phone has cancelled. While it works on something else they go into that turn, which reads them before
+    its next action. Where it can't take them, they start the next turn."""
     with TELLING:  # one at a time, so a repeat or a cancel waits to hear how the first went
-        if turn in TALKING:
+        if turn in TALKING or any(w["id"] == turn for w in waiting()):
             return True
         if turn in load("cancelled.json", []):
             return False
-        line = Agent()
+        if not TALKING and not waiting():
+            begin(text, turn, about)
+            return True
+        with Agent() as line:
+            if not told(line, turn):
+                waiting(lambda kept: kept + [{"id": turn, "text": text, "about": about, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}])
+                add(line, turn, text, about)
+    next_up()
+    return True
+
+
+def add(line, message, text, about):
+    try:
+        line.ask("turn.say", turnId=next(iter(TALKING)), messageId=message, message=asked(text, about))
+    except (OSError, ValueError, StopIteration):
+        pass  # an older agent, or the turn just ended: it waits for `next_up`
+
+
+def next_up():
+    """Start on what the last turn ended without reading."""
+    with TELLING:
+        if TALKING or not waiting():
+            return
+        first, *rest = waiting()
         try:
-            if told(line, turn):
-                line.__exit__()
-                return True
-            line.ask("session.subscribe")
-            began = int(time.time() * 1000)
-            line.ask("turn.start", turnId=turn, channel="cli", message=asked(text, about))
+            begin(first["text"], first["id"], first["about"])
+            waiting(lambda kept: kept[1:])
+            if rest and TALKING:
+                with Agent() as line:
+                    for w in rest:
+                        add(line, w["id"], w["text"], w["about"])
         except (OSError, ValueError, KeyError):
+            pass  # it is restarting; the next look at the conversation tries again
+
+
+def begin(text, turn, about):
+    """Start a turn. The daemon drops it when the line that started it closes, so this holds the line until the turn ends,
+    whoever is still looking."""
+    line = Agent()
+    try:
+        if told(line, turn):
             line.__exit__()
-            raise
-        TALKING.add(turn)
+            return
+        line.ask("session.subscribe")
+        began = int(time.time() * 1000)
+        line.ask("turn.start", turnId=turn, channel="cli", message=asked(text, about))
+    except (OSError, ValueError, KeyError):
+        line.__exit__()
+        raise
+    TALKING.add(turn)
 
     def hold():
         try:
@@ -630,6 +677,9 @@ def tell(text, turn, about=None):
                     kind = str(e.get("event")).replace(".", "_") if e.get("turnId") == turn else None
                     if kind == "permission_requested":
                         threading.Thread(target=tell_phones, args=("leave", turn), daemon=True).start()
+                    elif kind == "user_message" and e.get("messageId"):  # it has read this one
+                        with TELLING:
+                            waiting(lambda kept: [w for w in kept if w["id"] != e["messageId"]])
                     elif kind in ENDS:
                         break
         except (OSError, ValueError):
@@ -638,9 +688,9 @@ def tell(text, turn, about=None):
         w = load("desktop_wanted.json", {})
         if w.get("by") == "ssh:housesitter" and w["at"] >= began:  # it asked for the desktop, and its job is over
             save("desktop_wanted.json", {})
+        next_up()
         tell_phones("answer", turn)
     threading.Thread(target=hold, daemon=True).start()
-    return True
 
 
 def say(body):
@@ -709,7 +759,7 @@ def passed_on(asked, owners):
     for name in os.listdir(waiting) if os.path.isdir(waiting) else ():
         sent.append(("Waiting to be sent", load(os.path.join(waiting, name), {})))
     to = own_mac(int(time.time() * 1000)).get("agent") or "the agent on this Mac"
-    for row, end in asked:
+    for row, end, _ in asked:
         words = " ".join(row["text"].split())
         how = next((how for how, msg in sent if isinstance(msg, dict) and row["at"][:19] <= str(msg.get("at"))[:19] <= (end or "9")[:19] and words in " ".join(str(msg.get("text")).split())), None)
         if how:
@@ -720,27 +770,31 @@ def passed_on(asked, owners):
 
 def conversation():
     """What the owner and the agent said, from the agent's own record, and whether it is still working on an answer."""
+    next_up()
     with Agent() as line:
         got = recent(line)
-    said, open_turn, others, owners = [], None, {}, {m["name"]: m.get("agent") for m in macs()}
+    said, open_turn, others, owners = [], None, [], {m["name"]: m.get("agent") for m in macs()}
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
         if kind in ("user_message", "assistant_delivery"):
             about, text = about_and_words(e["data"]["text"], list(owners)) if kind == "user_message" else (None, e["data"]["text"])
-            said.append({"from": "me" if kind == "user_message" else "agent", "text": text, "at": at, "id": e["turnId"], **({"about": about} if about else {})})
+            said.append({"from": "me" if kind == "user_message" else "agent", "text": text, "at": at, "id": e["data"].get("messageId", e["turnId"]), **({"about": about} if about else {}), **({"state": "read"} if "messageId" in e["data"] else {})})
             open_turn = e["turnId"]
             if about and "That isn't your Mac" in e["data"]["text"].partition("\n")[0]:
-                others[e["turnId"]] = [said[-1], None]
+                others.append([said[-1], None, e["turnId"]])
         elif kind in ENDS:
             open_turn = None
-            if e["turnId"] in others:
-                others[e["turnId"]][1] = at
+            for other in others:
+                if other[2] == e["turnId"]:
+                    other[1] = at
             if ENDS[kind]:
                 said.append({"from": "app", "text": ENDS[kind], "at": at, "id": e["turnId"]})
     if open_turn and open_turn not in TALKING:
         said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None, "id": open_turn})
+    heard = {row["id"] for row in said}
+    said += [{"from": "me", "text": w["text"], "at": w["at"], "id": w["id"], "state": "waiting", **({"about": w["about"]} if w["about"] else {})} for w in waiting() if w["id"] not in heard]
     if others:
-        passed_on(others.values(), owners)
+        passed_on(others, owners)
     return {"said": said, "working": bool(TALKING), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
 
 

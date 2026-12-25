@@ -94,4 +94,12 @@ import Testing
         await talk.refresh()
         #expect(talk.working && talk.slow == slow)
     }
+
+    @Test(arguments: [("", true), (#"{"id":"q","text":"Restart it?"}"#, false)]) func youCanSendWhileItWorksButNotOverItsQuestion(asks: String, open: Bool) async throws {
+        let kvm = OneAnswer("200 OK", #"{"said":[{"from":"me","text":"Hi","id":"a"},{"from":"me","text":"Stop","id":"b","state":"waiting"}],"working":true,"asks":[\#(asks)]}"#)
+        let talk = Talk(kvm: try #require(KVM(await kvm.start().absoluteString)), store: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        await talk.refresh()
+        #expect(talk.working && talk.canSend == open)
+        #expect(talk.said.last?.waiting == true && talk.last?.id == "a", "what it hasn't read isn't what it is on")
+    }
 }

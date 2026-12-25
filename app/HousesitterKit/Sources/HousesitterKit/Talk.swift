@@ -15,6 +15,9 @@ import Observation
         public var about: String?
         /// Whether it was passed on, for a Mac Housesitter can't reach. The KVM reads it from what was really sent.
         public var passed: String?
+        /// For one sent while it worked: "waiting", then "read" once the job under way has it.
+        public var state: String?
+        public var waiting: Bool { state == "waiting" }
         public var date: Date? { at.flatMap { try? Date($0, strategy: .iso8601) } }
     }
 
@@ -74,7 +77,10 @@ import Observation
         if outgoing?.state == .sending { outgoing?.state = .unsure } // the app closed before it heard
     }
 
-    public var canSend: Bool { !working && outgoing == nil }
+    /// While it works too: what you send goes into the job under way.
+    public var canSend: Bool { outgoing == nil && asks.isEmpty }
+    /// The last thing said that it knows of.
+    public var last: Said? { said.last { !$0.waiting } }
 
     public func send(_ text: String) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -141,7 +147,7 @@ import Observation
             let got = try await kvm.ask("/api/talk", timeout: 25, as: Record.self) // the KVM gives the agent 15
             (said, working, asks, trouble, read, silent) = (got.said, got.working, got.asks, nil, true, nil)
             late = false
-            slow = working && asks.isEmpty && said.last.map { $0.from == .me && -($0.date?.timeIntervalSinceNow ?? 0) > 60 } ?? false
+            slow = working && asks.isEmpty && last.map { $0.from == .me && -($0.date?.timeIntervalSinceNow ?? 0) > 60 } ?? false
             guard let it = outgoing, it.state != .failed, !posting else { return }
             if got.said.contains(where: { $0.id == it.id }) { outgoing = nil; return }
             struct Settled: Decodable, Sendable { var sent: Bool }
