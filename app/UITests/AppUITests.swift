@@ -135,10 +135,7 @@ import XCTest
         picture("full screen sideways")
         XCTAssertGreaterThan(screen.frame.width, screen.frame.height)
         XCTAssertGreaterThanOrEqual(screen.frame.height, app.frame.height - 1)
-        screen.tap()
-        await fulfillment(of: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: close)], timeout: 5)
-        close.tap()
-        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 10), "turned sideways, the way back is the page's own")
+        XCTAssertTrue(app.leavesFullScreen(of: screen, to: app.navigationBars.buttons.firstMatch), "turned sideways, the way back is the page's own")
         sleep(1)
         picture("sideways, not opened")
         XCUIDevice.shared.orientation = .portrait
@@ -319,5 +316,24 @@ import XCTest
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         app.swipeUp()
         picture("said no")
+    }
+}
+
+extension XCUIApplication {
+    /// Closes the full screen as a person does. Its button hides after four seconds, and a tap can take the simulator as long:
+    /// one that comes too late lands on the picture, which brings the button back for the next.
+    func leavesFullScreen(of screen: XCUIElement, to page: XCUIElement) -> Bool {
+        let close = buttons["Close full screen"].firstMatch
+        for _ in 0..<6 {
+            if close.exists, let button = try? close.snapshot().frame, !button.isEmpty {
+                let corner = coordinate(withNormalizedOffset: .zero)
+                corner.withOffset(CGVector(dx: button.midX - frame.minX, dy: button.midY - frame.minY)).tap()
+                if page.waitForExistence(timeout: 2), !close.exists { return true }
+            } else {
+                screen.tap()
+                _ = close.waitForExistence(timeout: 2)
+            }
+        }
+        return page.waitForExistence(timeout: 5) && !close.exists
     }
 }
