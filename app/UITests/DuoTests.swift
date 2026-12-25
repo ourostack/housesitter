@@ -143,6 +143,40 @@ extension DuoTests {
         XCTAssertTrue(studio.waitForNonExistence(timeout: 10))
     }
 
+    func testTrialWhatIsFoundBehind() throws {
+        let hinge = try shutDuo(), app = XCUIApplication()
+        continueAfterFailure = true
+        func found(_ when: String) {
+            sleep(3)
+            let all = app.descendants(matching: .any).allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }
+            print("TRIAL \(when): \(app.windows.firstMatch.frame.size) buttons=\(app.buttons.allElementsBoundByIndex.map(\.label)) behind=\(Set(all.filter { $0.contains("Garage") || $0.contains("Restart") || $0.contains("Used its screen") || $0.contains("Housesitter") || $0.contains("Studio") }).sorted())")
+        }
+        for way in 0...3 {
+            try hinge.set(.closed)
+            app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "(\"http://127.0.0.1:4173\")", "-cover", "\(way)"]
+            app.launch()
+            let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch
+            XCTAssertTrue(studio.waitForExistence(timeout: 40))
+            try hinge.set(.open)
+            sleep(3)
+            studio.tap()
+            let control = app.buttons["Control Studio"].firstMatch, stop = app.buttons["Stop controlling"].firstMatch
+            let whole = app.buttons["Full screen"].firstMatch, close = app.buttons["Close full screen"].firstMatch
+            XCTAssertTrue(control.waitForExistence(timeout: 20))
+            found("way \(way) looking")
+            control.tap()
+            XCTAssertTrue(stop.waitForExistence(timeout: 20))
+            found("way \(way) controlling")
+            stop.tap()
+            XCTAssertTrue(control.waitForExistence(timeout: 10), "way \(way): it comes back")
+            XCTAssertTrue(whole.waitForExistence(timeout: 10))
+            whole.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 20))
+            found("way \(way) full screen")
+            if way == 0 { try hinge.shot("trial-full") }
+        }
+    }
+
     // On the cover, iOS 27.1 exposes the native Back button in a toolbar.
     private func navigationButtons(in app: XCUIApplication) -> XCUIElementQuery {
         let bars = [XCUIElement.ElementType.toolbar, .navigationBar].map(\.rawValue)

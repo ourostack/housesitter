@@ -86,7 +86,7 @@ struct HomeView: View {
                         }
                     }
                     .modifier(Sky())
-                    .accessibilityHidden(covered)
+                    .modifier(TrialCover(covered: covered))
                 } else {
                     NavigationStack(path: $path) {
                         Group { if fleet.macs.isEmpty { Arrival() } else { front { path.append($0) } } }
@@ -103,11 +103,11 @@ struct HomeView: View {
                 }
             }
             if let full, let mac = fleet.macs.first(where: { $0.id == full }) {
-                FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity)
+                FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity).accessibilityAddTraits(trialWay == 3 ? .isModal : [])
             }
             if let controlling, let mac = fleet.macs.first(where: { $0.id == controlling }), let kvm = mac.address {
                 ControlView(mac: mac, kvm: kvm) { withOuroAnimation(.base, reduceMotion: still) { self.controlling = nil } }
-                    .transition(.opacity)
+                    .transition(.opacity).accessibilityAddTraits(trialWay == 3 ? .isModal : [])
             }
         }
     }
@@ -153,7 +153,7 @@ struct HomeView: View {
         .modifier(Grounds())
         .safeAreaBar(edge: .bottom) {
             if let sitter = fleet.sitter {
-                AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
+                AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4).modifier(TrialBar())
             }
         }
         .ignoresSafeArea(.keyboard) // nothing is typed here
@@ -274,6 +274,23 @@ private struct Unspoken: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) { controller.hidden = hidden }
     static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.hidden = false }
+}
+
+let trialWay = UserDefaults.standard.integer(forKey: "cover")
+extension EnvironmentValues { @Entry var trialHushed = false }
+struct TrialCover: ViewModifier {
+    var covered: Bool
+    func body(content: Content) -> some View {
+        switch trialWay {
+        case 1: content.environment(\.trialHushed, covered).accessibilityHidden(covered)
+        case 2: content.accessibilityElement(children: .contain).accessibilityHidden(covered)
+        default: content.accessibilityHidden(covered)
+        }
+    }
+}
+struct TrialBar: ViewModifier {
+    @Environment(\.trialHushed) private var hushed
+    func body(content: Content) -> some View { content.accessibilityHidden(hushed) }
 }
 
 /// What the conversation was opened from.

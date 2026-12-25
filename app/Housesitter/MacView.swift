@@ -188,6 +188,7 @@ struct MacView: View {
             LinearGradient(stops: [.init(color: house.shade.opacity(0), location: 0), .init(color: house.shade, location: 0.25)], startPoint: .top, endPoint: .bottom)
                 .padding(.top, -28).ignoresSafeArea()
         }
+        .modifier(TrialBar())
     }
 }
 
