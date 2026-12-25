@@ -76,6 +76,7 @@ import XCTest
         _ = see("The screen of Studio")
         sleep(3)
         picture("controlling")
+        XCTAssertFalse(control.exists || app.buttons["Full screen"].exists, "VoiceOver finds nothing of the page behind")
         pad.tap()
         app.buttons["Command"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Command"].firstMatch.isSelected)

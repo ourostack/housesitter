@@ -23,6 +23,8 @@ struct HomeView: View {
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
     @State private var sun = Sun.now
+    /// Whether the phone itself is set to dark. Only its screen says: the window's colours are the ones set below.
+    @State private var dark = Self.phoneIsDark
     @Namespace private var windows
 
     var body: some View {
@@ -31,9 +33,17 @@ struct HomeView: View {
                 .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
-        .environment(\.sun, sun.dimmed(scheme == .dark))
-        // It is dark once the sun is down, and in the room you control a Mac from.
-        .preferredColorScheme(controlling == nil && sun.isUp ? nil : .dark)
+        .environment(\.sun, sun.dimmed(dark))
+        // It is dark once the sun is down, and in the room you control a Mac from. By day it says light: left to itself,
+        // iOS opens with a white clock, too faint on this sky.
+        .preferredColorScheme(controlling == nil && sun.isUp && !dark ? .light : .dark)
+        // Nothing announces a change of the screen's setting, and a foldable's screen changes a moment after you come back.
+        .task(id: phase) {
+            while phase != .background, !Task.isCancelled {
+                dark = Self.phoneIsDark
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .task(id: here) {
             while here, !Task.isCancelled {
                 withAnimation(.easeInOut(duration: 2)) { sun = .now }
@@ -53,6 +63,11 @@ struct HomeView: View {
         .onChange(of: alerts.tapped, initial: true) { follow() }
         .onChange(of: fleet.sitter == nil) { follow() }
         .onChange(of: fleet.sitter?.kvm, initial: true) { if let kvm = $1 { Told.keep(kvm) } }
+    }
+
+    private static var phoneIsDark: Bool {
+        let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
+        return (scene?.screen.traitCollection ?? .current).userInterfaceStyle == .dark
     }
 
     /// Open like a book, a foldable has the house on one page and the Mac you are at on the other.
@@ -76,13 +91,14 @@ struct HomeView: View {
                                 MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
                                     .background {
                                         if #unavailable(iOS 27.2) { HomeBackLabel().allowsHitTesting(false) }
+                                        Unspoken(hidden: controlling != nil || full != nil).allowsHitTesting(false)
                                     }
                                     .navigationTransition(.zoom(sourceID: id, in: windows))
                             }
                     }
                 }
             }
-            .accessibilityHidden(controlling != nil)
+            .accessibilityHidden(controlling != nil || full != nil)
             if let full, let mac = fleet.macs.first(where: { $0.id == full }) {
                 FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity)
             }
@@ -222,6 +238,27 @@ private struct HomeBackLabel: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) { controller.closed = posture == .closed }
     static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.closed = false }
+}
+
+/// Hides a stack of pages from VoiceOver while something covers it. `accessibilityHidden` around the stack doesn't reach
+/// the page on top or its Back button, so "Restart" could still be found behind the Mac you were controlling.
+private struct Unspoken: UIViewControllerRepresentable {
+    var hidden: Bool
+
+    final class Controller: UIViewController {
+        // Kept, because leaving the page takes the stack away from it before it can be told.
+        private weak var stack: UINavigationController?
+        var hidden = false {
+            didSet {
+                stack = navigationController ?? stack
+                stack?.view.accessibilityElementsHidden = hidden
+            }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.hidden = hidden }
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.hidden = false }
 }
 
 /// What the conversation was opened from.

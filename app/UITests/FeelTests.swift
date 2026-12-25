@@ -9,7 +9,11 @@ import XCTest
     private let sample = "http://127.0.0.1:4173"
     private let app = XCUIApplication()
 
-    override func setUp() async throws { continueAfterFailure = true }
+    override func setUp() async throws {
+        continueAfterFailure = true
+        // Another test can leave the phone on its side.
+        XCUIDevice.shared.orientation = .portrait
+    }
 
     /// By day and after dark, whatever time it is: the house changes colour with the hour.
     private let hours = [("by day", "13"), ("after dark", "22")]
@@ -30,7 +34,10 @@ import XCTest
             see("Studio").tap()
             XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
             look("on a Mac")
-            app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).firstMatch.tap()
+            // Pulling a Mac's page down, as the look does, already goes back to the house.
+            let back = app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).firstMatch
+            if back.exists { back.tap() }
+            XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
             _ = see("Studio")
             look("back from a Mac")
             openItsWork()
