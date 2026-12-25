@@ -260,15 +260,18 @@ import XCTest
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 3) { no.tap() }
+        sleep(3) // the sample answers after two seconds
         picture("chat 5 sent, keyboard up")
+        app.seesNewAnswer(over: app.buttons["Don’t ask about Studio"].firstMatch)
         XCTAssertTrue(app.staticTexts["Housesitter"].firstMatch.isHittable, "the title stays")
-        XCUIDevice.shared.press(.home) // a long answer comes while you are away
+        XCUIDevice.shared.press(.home)
         sleep(8)
         app.activate()
         sleep(1)
         picture("chat 6 back")
         sleep(3)
         picture("chat 7 back, a moment later")
+        app.seesNewAnswer(over: app.buttons["Don’t ask about Studio"].firstMatch)
         app.buttons["Close"].firstMatch.tap()
         see("Ask about it").tap()
         picture("chat 8 opening again")
@@ -401,5 +404,13 @@ extension XCUIApplication {
         let title = navigationBars.firstMatch.frame.maxY
         XCTAssertTrue(last.frame.minY >= title && last.frame.maxY <= box.frame.minY, "the last answer (\(last.frame)) shows whole between the title (\(title)) and the message box (\(box.frame))", line: line)
         XCTAssertFalse(buttons["Jump to latest"].exists, "you are still at the latest message", line: line)
+    }
+
+    /// After a send, the long answer that came: it can be taller than the room, so its end is what shows above the message box.
+    func seesNewAnswer(over box: XCUIElement, line: UInt = #line) {
+        guard let end = staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'")).allElementsBoundByIndex.last else { return XCTFail("the answer isn't there", line: line) }
+        let title = navigationBars.firstMatch.frame.maxY
+        XCTAssertTrue(end.frame.maxY > title && end.frame.maxY <= box.frame.minY, "the answer's end (\(end.frame)) shows between the title (\(title)) and the message box (\(box.frame))", line: line)
+        XCTAssertFalse(buttons["Jump to latest"].exists, "you are at the latest message", line: line)
     }
 }
