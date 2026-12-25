@@ -114,6 +114,7 @@ class Video(Socket):
 
 
 SAID, SAYS = [], []
+TAKES, TOOK_AFTER = [float(x) for x in os.environ.get("TAKE_AFTER", "0").split(",")], []
 
 
 class Daemon(socketserver.StreamRequestHandler):
@@ -135,6 +136,9 @@ class Daemon(socketserver.StreamRequestHandler):
             if q["method"] == "turn.say":
                 SAYS.append(p)
                 result = {"accepted": True}
+            if q["method"] == "turn.start":  # how long it is before the message is taken, a different time each turn
+                TOOK_AFTER.append(TAKES[len(TOOK_AFTER) % len(TAKES)])
+                time.sleep(TOOK_AFTER[-1])
             self.out(id=q["id"], ok=True, result=result)
             if q["method"] == "turn.start":
                 self.note("user_message", p["turnId"], text=p["message"])

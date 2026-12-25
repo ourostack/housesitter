@@ -257,9 +257,41 @@ import XCTest
             sleep(3)
             let end = ends.allElementsBoundByIndex.last?.frame.maxY ?? -1
             let good = came && end > app.navigationBars.firstMatch.frame.maxY && end <= chip.frame.minY && !app.buttons["Jump to latest"].exists
-            print("PROBE \(n) \(good ? "GOOD" : came ? "SHORT" : "NOANSWER") sent=\(sent) jump=\(app.buttons["Jump to latest"].exists) end=\(end) chip=\(chip.frame.minY)")
+            let takes = (env["TAKES"] ?? "0").split(separator: ",")
+            print("PROBE \(n) \(good ? "GOOD" : came ? "SHORT" : "NOANSWER") taken=\(takes[(n - 1) % takes.count]) sent=\(sent) jump=\(app.buttons["Jump to latest"].exists) end=\(end) chip=\(chip.frame.minY)")
             picture(String(format: "send %02d answered", n))
             app.seesNewAnswer(over: chip) // the check in #1558: it must fail where the line above says SHORT
+        }
+    }
+
+    /// Scrolls up as the chat moves to its end after a send: it stays there when the answer comes.
+    func testProbeScrollUp() throws {
+        continueAfterFailure = true
+        for n in 1...Int(ProcessInfo.processInfo.environment["SCROLLS"] ?? "10")! {
+            _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
+            launch(["-looked", "YES", "-hour", n % 2 == 0 ? "23" : "12"])
+            see("Studio").tap()
+            see("Ask about it").tap()
+            XCTAssertTrue(words.waitForExistence(timeout: 20))
+            sleep(2)
+            words.tap()
+            words.typeText("tell me in full what you did")
+            let ends = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'")), before = ends.count
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.2)), to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.45))
+            app.buttons["Send"].firstMatch.tap()
+            from.press(forDuration: 0.01, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
+            let early = ends.count == before
+            sleep(2)
+            let mark = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'gets there or what comes of it'")).firstMatch
+            let was = mark.frame.minY, still = ends.count == before
+            picture(String(format: "scroll %02d up", n))
+            let by = Date.now.addingTimeInterval(40)
+            while ends.count <= before, .now < by { usleep(300_000) }
+            let came = ends.count > before
+            sleep(3)
+            let now = mark.frame.minY, jump = app.buttons["Jump to latest"].exists
+            picture(String(format: "scroll %02d answered", n))
+            print("SCROLL \(n) \(came && early && still ? abs(now - was) < 2 && jump ? "STAYED" : "MOVED" : "UNCLEAR") was=\(was) now=\(now) jump=\(jump)")
         }
     }
 

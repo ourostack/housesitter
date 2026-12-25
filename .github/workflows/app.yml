@@ -13,13 +13,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: v1190-quiet, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", load: 0 }
-          - { name: v1190-busy3, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", load: 3 }
-          - { name: v1190-busy6, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", load: 6 }
-          - { name: v1190-busy12, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", load: 12 }
+          - { name: v1190-taken-fast, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", takes: "0.1,0.15,0.2,0.25,0.3,0.37", tests: testProbeSend }
+          - { name: v1190-taken-1s-3s, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", takes: "1,3", tests: testProbeSend }
+          - { name: v1190-scroll-up, kit: "exactVersion: 1.19.0", wait: 8, sends: 10, ios: "27.3", takes: "0.1,0.15,0.2,0.25,0.3,0.37", tests: testProbeScrollUp }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
       ANSWER_AFTER: ${{ matrix.wait }}
+      TAKE_AFTER: ${{ matrix.takes }}
+      TEST_RUNNER_TAKES: ${{ matrix.takes }}
       TEST_RUNNER_WAIT: ${{ matrix.wait }}
       TEST_RUNNER_SENDS: ${{ matrix.sends }}
     steps:
@@ -59,14 +60,12 @@ jobs:
           set +e
           mkdir -p "$RUNNER_TEMP/out"
           python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
-          sysctl -n hw.ncpu; for i in $(seq 1 ${{ matrix.load }}); do yes > /dev/null & done
           cd app
-          xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/testProbeSend -resultBundlePath "$RUNNER_TEMP/r.xcresult" > "$RUNNER_TEMP/out/test.log" 2>&1
+          xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/${{ matrix.tests }} -resultBundlePath "$RUNNER_TEMP/r.xcresult" > "$RUNNER_TEMP/out/test.log" 2>&1
           status=$?
-          grep -E "^PROBE|error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/out/test.log"
-          pkill yes || true
+          grep -E "^PROBE|^SCROLL|error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/out/test.log"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/r.xcresult" --output-path "$RUNNER_TEMP/out/pictures" > /dev/null
-          grep -oE "^PROBE [0-9]+ [A-Z]+" "$RUNNER_TEMP/out/test.log" | cut -d" " -f3 | sort | uniq -c
+          grep -oE "^(PROBE|SCROLL) [0-9]+ [A-Z]+" "$RUNNER_TEMP/out/test.log" | cut -d" " -f3 | sort | uniq -c
           exit 0 # a probe: it counts
       - uses: actions/upload-artifact@v4
         if: always()
