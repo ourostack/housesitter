@@ -30,7 +30,7 @@ import XCTest
             see("Studio").tap()
             XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
             look("on a Mac")
-            app.navigationBars.buttons.firstMatch.tap()
+            app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).firstMatch.tap()
             _ = see("Studio")
             look("back from a Mac")
             openItsWork()
