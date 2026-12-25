@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 export const haveSqlite = () => spawnSync('/usr/bin/sqlite3', ['-version']).status === 0;
@@ -13,22 +14,24 @@ export const haveSqlite = () => spawnSync('/usr/bin/sqlite3', ['-version']).stat
 const ev = (type, data = {}, at = Date.now()) => JSON.stringify({ type, data, id: `${type}-${at}`, timestamp: new Date(at).toISOString() });
 
 // sessions: [{ id, title, mode, running, interrupted, loc, archived, ageMs (how long ago its history began), events: [[type, data]...] }]
-export function makeHome(home, sessions) {
+export function makeHome(home, sessions, now = Date.now) {
   fs.mkdirSync(path.join(home, 'run'), { recursive: true });
-  const db = path.join(home, 'data.db');
-  const q = [
-    'CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, mode TEXT, is_running INTEGER, was_interrupted INTEGER, execution_location TEXT, archived_at TEXT, model TEXT, reasoning_effort TEXT, context_tier TEXT);',
-    'CREATE TABLE workspaces (id TEXT, session_id TEXT, archived_at TEXT);',
-    ...sessions.map((s) => `INSERT INTO sessions (id, title, mode, is_running, was_interrupted, execution_location, archived_at) VALUES ('${s.id}', '${s.title || s.id}', ${s.mode ? `'${s.mode}'` : 'NULL'}, ${s.running ? 1 : 0}, ${s.interrupted ? 1 : 0}, '${s.loc || 'local'}', ${s.archived ? "'2026-11-01'" : 'NULL'});`),
-  ].join('\n');
-  fs.rmSync(db, { force: true });
-  const r = spawnSync('/usr/bin/sqlite3', [db], { input: q, encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`sqlite3: ${r.stderr}`);
+  const file = path.join(home, 'data.db');
+  fs.rmSync(file, { force: true });
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, mode TEXT, is_running INTEGER, was_interrupted INTEGER, execution_location TEXT, archived_at TEXT, model TEXT, reasoning_effort TEXT, context_tier TEXT);
+      CREATE TABLE workspaces (id TEXT, session_id TEXT, archived_at TEXT);`);
+    const insert = db.prepare('INSERT INTO sessions (id, title, mode, is_running, was_interrupted, execution_location, archived_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    for (const s of sessions) insert.run(s.id, s.title || s.id, s.mode || null, s.running ? 1 : 0, s.interrupted ? 1 : 0, s.loc || 'local', s.archived ? '2026-11-01' : null);
+  } finally { db.close(); }
   for (const s of sessions) {
     const d = path.join(home, 'session-state', s.id);
     fs.mkdirSync(d, { recursive: true });
-    const t0 = Date.now() - (s.ageMs || 600000);
-    fs.writeFileSync(path.join(d, 'events.jsonl'), (s.events || []).map(([type, data], i) => ev(type, data, t0 + i * 1000)).join('\n') + '\n');
+    const at = now(), t0 = at - (s.ageMs || 600000);
+    const history = path.join(d, 'events.jsonl');
+    fs.writeFileSync(history, (s.events || []).map(([type, data], i) => ev(type, data, t0 + i * 1000)).join('\n') + '\n');
+    if (now !== Date.now) fs.utimesSync(history, at / 1000, at / 1000);
   }
 }
 
@@ -58,12 +61,18 @@ function* frames(buf) {
 
 // drop: session ids that get the message accepted but never take a turn; refuse: ids the app answers with an error.
 // react: (id, prompt, append) => void, to play a session's side of a conversation (append writes one history event).
-export function startApp(home, { drop = [], refuse = [], token = 'tok', react = null, hung = false } = {}) {
+export function startApp(home, { drop = [], refuse = [], token = 'tok', react = null, hung = false, now = Date.now } = {}) {
   const received = [];
+  // Run Shepherd's actual queries in process. A simulated relaunch can replace data.db between reads.
+  const sql = async (query) => {
+    const db = new DatabaseSync(path.join(home, 'data.db'), { readOnly: true, timeout: 3000 });
+    try { return db.prepare(query).all().map((row) => ({ ...row })); } finally { db.close(); }
+  };
   // hung: the server takes the connection and never speaks, as the real app's did when its window froze.
   const mode = { hung };
   const server = http.createServer();
   const open = new Set();
+  const turns = new Set();
   server.on('upgrade', (req, socket) => {
     const url = new URL(req.url, 'http://x');
     if (url.searchParams.get('token') !== token) { socket.destroy(); return; }
@@ -75,12 +84,21 @@ export function startApp(home, { drop = [], refuse = [], token = 'tok', react = 
       for (const t of frames(buf)) {
         const m = JSON.parse(t);
         if (m.type !== 'send_message') continue;
-        received.push({ id: m.session_id, prompt: m.prompt, at: Date.now() });
+        received.push({ id: m.session_id, prompt: m.prompt, at: now() });
         if (refuse.includes(m.session_id)) { socket.write(frame(JSON.stringify({ type: 'error', request_id: m.request_id, message: `session ${m.session_id} is archived` }))); continue; }
         const f = path.join(home, 'session-state', m.session_id, 'events.jsonl');
-        fs.appendFileSync(f, `${ev('user.message', { content: m.prompt })}\n`);
-        if (react) react(m.session_id, m.prompt, (type, data) => fs.appendFileSync(f, `${ev(type, data)}\n`));
-        if (!drop.includes(m.session_id)) setTimeout(() => fs.appendFileSync(f, `${ev('assistant.turn_start')}\n`), 30);
+        const append = (type, data) => {
+          const at = now();
+          fs.appendFileSync(f, `${ev(type, data, at)}\n`);
+          // The quiet window uses the file's mtime. Wall time can be days ahead of a replay.
+          if (now !== Date.now) fs.utimesSync(f, at / 1000, at / 1000);
+        };
+        append('user.message', { content: m.prompt });
+        if (react) react(m.session_id, m.prompt, append);
+        if (!drop.includes(m.session_id)) {
+          const timer = setTimeout(() => { turns.delete(timer); append('assistant.turn_start'); }, 30);
+          turns.add(timer);
+        }
         socket.write(frame(JSON.stringify({ type: 'session_message_sent', request_id: m.request_id, session_id: m.session_id })));
       }
     });
@@ -89,7 +107,12 @@ export function startApp(home, { drop = [], refuse = [], token = 'tok', react = 
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
     fs.writeFileSync(path.join(home, 'run', 'ws.port'), String(server.address().port));
     fs.writeFileSync(path.join(home, 'run', 'ws.token'), token);
-    resolve({ received, port: server.address().port, setHung: (v) => { mode.hung = v; }, close: () => new Promise((r) => { for (const x of open) x.destroy(); server.close(r); }) });
+    const close = () => new Promise((r) => {
+      for (const timer of turns) clearTimeout(timer);
+      for (const x of open) x.destroy();
+      server.close(r);
+    });
+    resolve({ received, sql, port: server.address().port, setHung: (v) => { mode.hung = v; }, close });
   }));
 }
 

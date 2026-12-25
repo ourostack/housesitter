@@ -3,14 +3,15 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { appRestores, liveSessions, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, render, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
 import { DONE, FINISHED, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
-// The app's socket needs Node 22's global WebSocket; sqlite3 reads the pretend database.
-const skip = !haveSqlite() || typeof WebSocket !== 'function';
+const skip = typeof WebSocket !== 'function';
 const BUNDLE = '/Applications/Fake Copilot.app';
 const ev = (type, data = {}, at = Date.now()) => JSON.stringify({ type, data, timestamp: new Date(at).toISOString() });
 const A = 'aaaaaaaa-0000-4000-8000-000000000001', B = 'bbbbbbbb-0000-4000-8000-000000000002', C = 'cccccccc-0000-4000-8000-000000000003', D = 'dddddddd-0000-4000-8000-000000000004';
@@ -80,7 +81,7 @@ test('messages say when, why and what to do without telling active sessions to s
 });
 
 // A pretend Mac around a pretend app.
-async function world({ sessions, appOpts = {}, quit = 'menu', person = 0, stubborn = false, noQuitItem = false } = {}) {
+async function world({ sessions, appOpts = {}, quit = 'menu', person = 0, stubborn = false, noQuitItem = false, systemSql = false } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-restart-'));
   makeHome(home, sessions);
   const app = await startApp(home, appOpts);
@@ -89,6 +90,7 @@ async function world({ sessions, appOpts = {}, quit = 'menu', person = 0, stubbo
   const real = realDeps({ copilotHome: home, home: path.join(home, 'user-home'), state: path.join(home, 'state'), config: path.join(home, 'restart-copilot.json') });
   w.deps = {
     ...real,
+    sql: systemSql ? real.sql : app.sql,
     hackamore: ['hackamore'],
     keepOpen: () => false,
     windowOpen: async () => true,
@@ -121,6 +123,21 @@ const sessions = () => [
   { id: C, title: 'busy c', mode: 'interactive', events: MID_TURN },
   { id: D, title: 'old crash', interrupted: true, events: DONE },
 ];
+
+test('the fake app reads the current database without starting processes and refuses writes', { skip }, async (t) => {
+  const sync = t.mock.method(childProcess, 'spawnSync');
+  const spawn = t.mock.method(childProcess.ChildProcess.prototype, 'spawn');
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const w = await world({ sessions: sessions() });
+  t.after(w.done);
+  assert.deepEqual((await plan(w.opts, w.deps)).ask_to_settle.map((s) => s.id), [A, C]);
+  makeHome(w.home, [{ id: B, running: true, events: MID_TURN }]);
+  await assert.rejects(w.deps.sql('DELETE FROM sessions'), /readonly|read-only/i);
+  await assert.rejects(w.deps.sql('SELECT * FROM missing'), /no such table/);
+  assert.deepEqual((await plan(w.opts, w.deps)).ask_to_settle.map((s) => s.id), [B]);
+  assert.equal(sync.mock.callCount() + spawn.mock.callCount(), 0);
+});
 
 test('restart: a frozen running flag still earns a checkpoint request, but a finished turn gets no resume prompt', { skip }, async (t) => {
   const refuse = [A, B, C];
@@ -197,8 +214,8 @@ test('restart: a planned success honors earlier debt and leaves skipped debt int
   assert.deepEqual(w.deps.owed.get(), [B]);
 });
 
-test('restart: asks working sessions to settle, quits, relaunches, resumes the working ones and checks they took a turn', { skip }, async () => {
-  const w = await world({ sessions: sessions() });
+test('restart: asks working sessions to settle, quits, relaunches, resumes the working ones and checks they took a turn', { skip: skip || !haveSqlite() }, async () => {
+  const w = await world({ sessions: sessions(), systemSql: true });
   const r = await restart(w.opts, w.deps);
   await w.done();
   assert.equal(r.ok, true, JSON.stringify(r.failed || r.resume));
@@ -258,7 +275,9 @@ test('restart: a session that goes quiet is cut off after the quiet window, not 
   const t0 = Date.now();
   const r = await restart(w.opts, w.deps);
   await w.done();
-  assert.ok(Date.now() - t0 < 5000);
+  const elapsed = Date.now() - t0;
+  assert.ok(elapsed >= w.opts.t.settle && elapsed < 5000);
+  assert.deepEqual(r.steps.find((s) => s.step === 'settle ended').went_quiet.sort(), ['aaaaaaaa', 'cccccccc']);
   assert.deepEqual(r.interrupted_at_quit.sort(), [A, C]);
 });
 
@@ -899,18 +918,21 @@ test('resume: sends go out concurrently up to a small limit, a failed send is re
 test('installKeeper writes the launch agent for the resume watcher and loads it', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-keeper-'));
   const calls = [];
-  const r = await installKeeper({ node: '/n/node', bin: '/h/bin/housesitter.mjs', env: { HOME: home }, home, uid: 501, launchctl: async (a) => { calls.push(a); return { code: 0, stderr: '' }; } });
+  const fixture = { home, uid: 501, held: [], launchctl: async ([op]) => { calls.push(op); return { code: 0, stdout: '', stderr: '' }; } };
+  const r = await installKeeper({ ...fixture, node: '/n/node', bin: '/h/bin/housesitter.mjs', env: { HOME: home } });
   const text = fs.readFileSync(r.plist, 'utf8');
   assert.equal(r.ok, true);
   assert.match(text, new RegExp(`<string>${KEEPER_LABEL}</string>`));
   assert.match(text, /<string>\/n\/node<\/string>\s*<string>\/h\/bin\/housesitter\.mjs<\/string>\s*<string>restart-copilot<\/string>\s*<string>--resume-only<\/string>\s*<string>--watch<\/string>\s*<string>--open-at-login<\/string>/);
   assert.match(text, /<key>RunAtLoad<\/key><true\/>[\s\S]*<key>KeepAlive<\/key><true\/>/);
-  assert.deepEqual(calls.map((c) => c[0]), ['print-disabled', 'bootout', 'bootstrap']);
+  assert.deepEqual(calls, ['print-disabled', 'bootout', 'bootstrap']);
   assert.match(text, /<string>Interactive<\/string>/);
-  const order = [];
-  await installKeeper({ node: '/n', bin: '/b', home, uid: 1, before: async () => order.push('before'), launchctl: async (a) => { order.push(a[0]); return { code: 0, stderr: '' }; } });
-  assert.deepEqual(order, ['print-disabled', 'before', 'bootout', 'bootstrap'], 'the app that is already up is marked before the agent can see it');
-  assert.equal((await installKeeper({ node: '/n/node', bin: '/b', home, dry: true })).dry_run, true);
+  calls.length = 0;
+  await installKeeper({ ...fixture, node: '/n', bin: '/b', uid: 1, before: async () => calls.push('before') });
+  assert.deepEqual(calls, ['print-disabled', 'before', 'bootout', 'bootstrap'], 'the app that is already up is marked before the agent can see it');
+  calls.length = 0;
+  assert.equal((await installKeeper({ ...fixture, node: '/n/node', bin: '/b', dry: true })).dry_run, true);
+  assert.deepEqual(calls, ['print-disabled']);
   fs.rmSync(home, { recursive: true, force: true });
 });
 
