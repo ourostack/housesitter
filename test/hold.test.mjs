@@ -242,3 +242,25 @@ test('with no launchd_disabled list, hold refuses and names the key; --quiet sta
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /other people see it/);
 });
+
+test('a job of ours that launchd starts while it is listed does nothing; run by hand, or unlisted, it runs', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-off-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, 'config.json');
+  const label = 'bot.ouro.housesitter.disk-prune';
+  // A stand-in for being started by launchd, whose jobs have pid 1 as their parent.
+  const byLaunchd = 'data:text/javascript,Object.defineProperty(process,"ppid",{get:()=>1})';
+  const start = (listed, parent, by = label) => {
+    fs.writeFileSync(config, JSON.stringify({ launchd_disabled: listed }));
+    return spawnSync(process.execPath, [...(parent ? ['--import', parent] : []), BIN, '--version'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: by } });
+  };
+  const ran = start([], null).stdout;
+  assert.ok(ran.trim());
+
+  const off = start([label], byLaunchd);
+  assert.equal(off.status, 0, off.stderr);
+  assert.match(off.stdout, /disk-prune is listed under launchd_disabled in .*, so it did nothing/);
+  assert.equal(start([label], null).stdout, ran, 'a person can still run it');
+  assert.equal(start(['bot.ouro.housesitter.build-sweep'], byLaunchd).stdout, ran, 'another job is off');
+  assert.equal(start(null, byLaunchd).stdout, ran, 'no list');
+});
