@@ -226,9 +226,10 @@ import XCTest
 
     func testProbeSend() throws {
         continueAfterFailure = true
-        try OuroDuoHinge().set(.closed)
-        for n in 1...20 {
-            let wait = n <= 10 ? 2 : 35
+        let env = ProcessInfo.processInfo.environment
+        let wait = Int(env["WAIT"] ?? "2")!
+        func trace(_ line: String) { if let file = fopen("/tmp/listtrace.log", "a") { fputs(String(format: "%.3f TEST ", Date.now.timeIntervalSince1970) + line + "\n", file); fclose(file) } }
+        for n in 1...Int(env["SENDS"] ?? "20")! {
             _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
             launch(["-looked", "YES", "-hour", n % 2 == 0 ? "23" : "12"])
             see("Studio").tap()
@@ -236,14 +237,15 @@ import XCTest
             XCTAssertTrue(words.waitForExistence(timeout: 20))
             sleep(2)
             words.tap()
-            words.typeText("tell me in full after \(wait)")
-            NSLog("LISTTRACE test %d sends, answer after %d", n, wait)
+            words.typeText("tell me in full what you did")
+            trace("\(n) sends")
             app.buttons["Send"].firstMatch.tap()
             let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don\u{2019}t Allow"].firstMatch
             let asked = no.waitForExistence(timeout: 1); if asked { no.tap() }
             if wait > 5 { sleep(5); picture(String(format: "send %02d waiting", n)) }
             sleep(UInt32(wait) + 4)
             let end = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'")).allElementsBoundByIndex.last
+            trace("\(n) jump=\(app.buttons["Jump to latest"].exists)")
             print("PROBE \(n) wait=\(wait) asked=\(asked) jump=\(app.buttons["Jump to latest"].exists) end=\(end.map { "\($0.frame.maxY)" } ?? "none") box=\(words.frame.minY)")
             picture(String(format: "send %02d answered", n))
         }

@@ -5,18 +5,61 @@ on:
 permissions:
   contents: read
 jobs:
-  duo:
-    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
-    with:
-      name: Housesitter
-      project: app/Housesitter.xcodeproj
-      scheme: Housesitter
-      only-testing: HousesitterUITests/AppUITests/testProbeSend
-      prepare: |
-        nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
-        cd app && xcodegen -q
-      after: |
-        mkdir -p "$DUO_DIR/shots"
-        xcrun simctl spawn "$UDID" log show --last 50m --style compact --predicate 'eventMessage CONTAINS "LISTTRACE"' > "$DUO_DIR/shots/list.log"
-        wc -l "$DUO_DIR/shots/list.log"
-        grep PROBE "$RUNNER_TEMP/duo-out/test.log"
+  sends:
+    name: ${{ matrix.name }}
+    runs-on: xcode-27
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: plain-2s, kit: "exactVersion: 1.19.0", wait: 2, sends: 20 }
+          - { name: traced-2s, kit: "revision: d33c314f37df6e12255997ea39cbac2552919702", wait: 2, sends: 20 }
+          - { name: plain-35s, kit: "exactVersion: 1.19.0", wait: 35, sends: 20 }
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      ANSWER_AFTER: ${{ matrix.wait }}
+      TEST_RUNNER_WAIT: ${{ matrix.wait }}
+      TEST_RUNNER_SENDS: ${{ matrix.sends }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: A shut iPhone Duo on the newest iOS
+        run: |
+          set -eo pipefail
+          xcodebuild -version; xcrun simctl list runtimes
+          runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[]|select(.platform=="iOS" and .isAvailable and (.version|startswith("27.3")) and any(.supportedDeviceTypes[]; .name|test("Duo")))][-1].identifier')
+          type=$(xcrun simctl list devicetypes -j | jq -r '[.devicetypes[]|select(.name|test("Duo"))][-1].identifier')
+          echo "runtime $runtime type $type"
+          udid=$(xcrun simctl create probe-duo "$type" "$runtime")
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+      - name: Build
+        run: |
+          set -eo pipefail
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/x.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/x.sh" --prefix "$RUNNER_TEMP/xcodegen"
+          cd app
+          python3 - "${{ matrix.kit }}" <<'P'
+          import re,sys
+          s=open('project.yml').read()
+          s,n=re.subn(r'(url: https://github.com/ourostack/ouro-ui-apple\n    )\S+: \S+', lambda m: m[1]+sys.argv[1], s); assert n==1
+          open('project.yml','w').write(s)
+          P
+          grep -A2 OuroUIApple: project.yml
+          export PATH="$RUNNER_TEMP/xcodegen/bin:$PATH"; xcodegen -q
+          xcodebuild build-for-testing -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 || { tail -60 "$RUNNER_TEMP/build.log"; exit 1; }
+          xcrun simctl bootstatus "$UDID"
+      - name: Send
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+          cd app
+          xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/testProbeSend -resultBundlePath "$RUNNER_TEMP/r.xcresult" > "$RUNNER_TEMP/out/test.log" 2>&1
+          status=$?
+          grep -E "^PROBE|error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/out/test.log"
+          cp /tmp/listtrace.log "$RUNNER_TEMP/out/" ; wc -l "$RUNNER_TEMP/out/listtrace.log"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/r.xcresult" --output-path "$RUNNER_TEMP/out/pictures" > /dev/null
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.name }}", path: "${{ runner.temp }}/out" }

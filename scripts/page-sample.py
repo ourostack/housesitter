@@ -150,7 +150,7 @@ class Daemon(socketserver.StreamRequestHandler):
                     self.note("assistant_delivery", p["turnId"], text="Stopped. I had looked at %d of 10." % (done + 1))
                     self.note("turn_completed", p["turnId"])
                     continue
-                time.sleep(float(p["message"].rpartition("after ")[2]) if "in full after" in p["message"] else 2)
+                time.sleep(float(os.environ.get("ANSWER_AFTER", "2")))
                 answer = "Studio froze at 9:16. It still has power, so I'm checking the network before I restart it."
                 if "That isn't your Mac" in p["message"]:
                     sent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
