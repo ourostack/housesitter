@@ -4,6 +4,23 @@ import XCTest
 /// The app on an iPhone Duo whose hinge really moves (ouro-ui-apple's Duo tour, in app.yml), against the page's made-up Macs.
 /// Each test sets the hinge first, because it is the simulator's state.
 @MainActor final class DuoTests: XCTestCase {
+    /// Opens the phone. On the simulator iOS can stay stuck after a fold and give the app no touches, with the app idle and drawn
+    /// (ourostack/ouro-ui-apple#460): then it is folded once more, and the log says so. Stuck twice, the test fails.
+    private func open(_ hinge: OuroDuoHinge, until element: XCUIElement) throws {
+        for again in [false, true] {
+            if again {
+                print("iOS gave the app no touches after the fold: folding once more")
+                try hinge.set(.closed)
+                sleep(3)
+            }
+            try hinge.set(.open)
+            sleep(3)
+            let touched = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"), evaluatedWith: element)
+            if XCTWaiter().wait(for: [touched], timeout: 20) == .completed { return }
+        }
+        XCTFail("\(element) can't be touched on the open phone")
+    }
+
     func testAMacFollowsTheFold() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         continueAfterFailure = true
@@ -44,14 +61,16 @@ import XCTest
         XCTAssertTrue(whole.waitForExistence(timeout: 10))
 
         // Open like a book: the house on one page and a Mac on the other.
-        try hinge.set(.open)
-        sleep(3)
+        try open(hinge, until: app.buttons["Ask Housesitter"].firstMatch)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac is beside the house")
         XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.exists, "the house stays")
         sleep(3)
         try hinge.shot("2-book")
-        app.buttons["Ask Housesitter"].firstMatch.tap()
+        // Just unfolded, XCTest can place the button at (-1, -1) and tap nothing: wait until it can be tapped.
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: ask)], timeout: 20)
+        ask.tap()
         sleep(2)
         try hinge.shot("3-book-asking")
         app.buttons["Close"].firstMatch.tap()
@@ -194,8 +213,7 @@ extension DuoTests {
         let hinge = try shutDuo(), app = XCUIApplication()
         let studio = try launchHouse(app, on: hinge, hour: "13")
         continueAfterFailure = true
-        try hinge.set(.open)
-        XCTAssertTrue(studio.wait(for: \.isHittable, toEqual: true, timeout: 60))
+        try open(hinge, until: studio)
         studio.tap()
         let page = ["Control Studio", "Full screen", "Restart Studio", "Ask about it", "Ask Housesitter"]
         func isBack(_ when: String) {
@@ -222,8 +240,9 @@ extension DuoTests {
         let close = app.buttons["Close full screen"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 20))
         isHidden("on the full screen")
-        // The button hides itself after a while. A tap brings it back.
-        if !close.exists { seen.tap() }
+        // The button hides itself after 4 s, and could go between finding it and tapping it. So let it go, then bring it back.
+        XCTAssertTrue(close.waitForNonExistence(timeout: 15))
+        seen.tap()
         XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
         close.tap()
         isBack("once you leave the full screen")
