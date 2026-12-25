@@ -78,19 +78,15 @@ struct HomeView: View {
         ZStack {
             Group {
                 if let book = posture.book, !fleet.macs.isEmpty {
-                    // One page of its own, with nowhere to go, because only a stack's page can be hidden.
-                    NavigationStack {
-                        HStack(spacing: book.fold.width) {
-                            front(beside: true) { path = [$0] }.frame(width: book.first.width)
-                            ZStack {
-                                Wall()
-                                if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling, full: $full).id(id) }
-                            }
+                    HStack(spacing: book.fold.width) {
+                        front(beside: true) { path = [$0] }.frame(width: book.first.width)
+                        ZStack {
+                            Wall()
+                            if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling, full: $full).id(id) }
                         }
-                        .modifier(Sky())
-                        .background { Unspoken(hidden: covered).allowsHitTesting(false) }
-                        .toolbarVisibility(.hidden, for: .navigationBar)
                     }
+                    .modifier(Sky())
+                    .accessibilityHidden(covered)
                 } else {
                     NavigationStack(path: $path) {
                         Group { if fleet.macs.isEmpty { Arrival() } else { front { path.append($0) } } }
@@ -250,7 +246,7 @@ private struct HomeBackLabel: UIViewControllerRepresentable {
 /// Hides the page it is behind, and the bar with its Back button, from VoiceOver while something covers them.
 ///
 /// `accessibilityHidden` can't: around the stack it leaves the page and Back to be found and undoes this, and on the page
-/// it leaves the buttons at the bottom (seen on iOS 26.4, and on an open Duo's 27.1).
+/// it leaves the buttons at the bottom (seen on iOS 26.4).
 private struct Unspoken: UIViewControllerRepresentable {
     var hidden: Bool
 
