@@ -480,7 +480,8 @@ extension XCUIApplication {
 
     /// After a send, the long answer that came: it can be taller than the room, so its end is what shows above the message box.
     func seesNewAnswer(over box: XCUIElement, line: UInt = #line) {
-        guard let end = staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'")).allElementsBoundByIndex.last else { return XCTFail("the answer isn't there", line: line) }
+        let end = staticTexts.matching(NSPredicate(format: "label CONTAINS 'That is all of it'")).firstMatch
+        guard end.exists else { return XCTFail("the answer isn't there", line: line) }
         let title = navigationBars.firstMatch.frame.maxY
         XCTAssertTrue(end.frame.maxY > title && end.frame.maxY <= box.frame.minY, "the answer's end (\(end.frame)) shows between the title (\(title)) and the message box (\(box.frame))", line: line)
         XCTAssertFalse(buttons["Jump to latest"].exists, "you are at the latest message", line: line)
