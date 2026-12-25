@@ -67,7 +67,10 @@ import XCTest
         XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.exists, "the house stays")
         sleep(3)
         try hinge.shot("2-book")
-        app.buttons["Ask Housesitter"].firstMatch.tap()
+        // Just unfolded, XCTest can place the button at (-1, -1) and tap nothing: wait until it can be tapped.
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: ask)], timeout: 20)
+        ask.tap()
         sleep(2)
         try hinge.shot("3-book-asking")
         app.buttons["Close"].firstMatch.tap()
