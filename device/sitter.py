@@ -57,12 +57,13 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.32"
+VERSION = "0.3.33"
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -3788,13 +3789,14 @@ def emails_today(ledger, now):
     return sum(1 for e in ledger or [] if e.get("kind") in ("notify", "ping") and now - e.get("at", 0) < 86400000 and "emailed" in str(e.get("result", "")))
 
 
-def ring_app(opener=urllib.request.urlopen):
+def ring_app(opener=urllib.request.urlopen, to=""):
     """Wake the iPhone app too (push/worker.mjs): "One of your Macs needs you", and no more than that. The page keeps the
-    phones' addresses in push.json. It is an extra, so nothing here may cost the message itself."""
+    phones' addresses in push.json. It is an extra, so nothing here may cost the message itself.
+    With to="here/" it wakes nobody: it says this KVM is there, and the phone hears once if the whole house stops saying so."""
     for phone in load("push.json", []):
         if str(phone).startswith(APP_PUSH):
             try:
-                opener(urllib.request.Request(phone, data=b"", headers={"User-Agent": "housesitter", "Topic": "mac"}, method="POST"), timeout=10).close()
+                opener(urllib.request.Request(APP_PUSH + to + phone[len(APP_PUSH):], data=b"", headers={"User-Agent": "housesitter", "Topic": "mac"}, method="POST"), timeout=10).close()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -5326,7 +5328,7 @@ def main(argv):
     boot_every = dict(BOOT, **cfg.get("boot", {}))["tick_sec"]
     ing = {}
     page = None
-    next_look = 0
+    next_look = next_here = 0
     next_boot = 0 if cfg.get("boot_watch", True) is not False else float("inf")
     while True:
         if time.time() >= ing.get("next", 0):
@@ -5337,6 +5339,9 @@ def main(argv):
                 boot_watch(cfg, kvmd, log)
             except Exception as e:  # noqa: BLE001
                 log("boot-watch failed: %s" % str(e)[:160])
+        if time.time() >= next_here:
+            next_here = time.time() + 300
+            threading.Thread(target=ring_app, kwargs={"to": "here/"}, daemon=True).start()  # with no internet it waits, and the look mustn't
         if time.time() >= next_look:
             next_look = time.time() + interval
             try:

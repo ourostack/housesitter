@@ -3,6 +3,9 @@
   "main": "worker.mjs",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
-  "observability": { "enabled": true },
+  "durable_objects": { "bindings": [{ "name": "HOUSES", "class_name": "House" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["House"] }],
+  // Its own words only: a log line for each request would hold the phone's address, which is in the path.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
   // Set once with `wrangler secret put`: APNS_KEY_P8, APNS_KEY_ID, APNS_TEAM_ID, and SEAL, any long random text.
 }

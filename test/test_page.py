@@ -3,6 +3,7 @@ from hermetic import tearDownModule, ROOT, TMP  # noqa: F401  (first: a sandboxe
 import base64
 import http.client
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -278,6 +279,12 @@ class Served(ServerCase):
         self.assertEqual(self.ask("POST", "/api/check-in", "[" * 60000)[0], 400)
         self.assertEqual(self.ask("POST", "/api/check-in", body)[0], 200)
         self.assertEqual(sorted(m["name"] for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"]), ["Mac mini", "Studio"])
+
+    def test_a_mac_that_asks_gets_what_checks_in_for_the_house_and_no_address(self):
+        self.put("push.json", ["https://web.push.apple.com/abc", "https://%s/sealed" % page.APP])
+        ask = lambda **more: json.loads(self.ask("POST", "/api/check-in", json.dumps(dict({"name": "Studio"}, **more)))[1])
+        self.assertEqual(ask(), {"ok": True})
+        self.assertEqual(ask(house=True), {"ok": True, "house": [hashlib.sha256(b"sealed").hexdigest()]})
 
 
 class Control(ServerCase):
