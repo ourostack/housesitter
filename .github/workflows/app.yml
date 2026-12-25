@@ -13,11 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: plain-2s, kit: "exactVersion: 1.19.0", wait: 2, sends: 20 }
-          - { name: traced-2s, kit: "revision: d33c314f37df6e12255997ea39cbac2552919702", wait: 2, sends: 20 }
-          - { name: plain-35s, kit: "exactVersion: 1.19.0", wait: 35, sends: 20 }
+          - { name: plain-2s, kit: "exactVersion: 1.19.0", wait: 2, sends: 20, ios: "27.3" }
+          - { name: traced-2s, kit: "revision: d33c314f37df6e12255997ea39cbac2552919702", wait: 2, sends: 20, ios: "27.3" }
+          - { name: plain-2s-ios272, kit: "exactVersion: 1.19.0", wait: 2, sends: 20, ios: "27.2" }
+          - { name: plain-35s, kit: "exactVersion: 1.19.0", wait: 35, sends: 20, ios: "27.3" }
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
       ANSWER_AFTER: ${{ matrix.wait }}
       TEST_RUNNER_WAIT: ${{ matrix.wait }}
       TEST_RUNNER_SENDS: ${{ matrix.sends }}
@@ -26,8 +27,12 @@ jobs:
       - name: A shut iPhone Duo on the newest iOS
         run: |
           set -eo pipefail
-          xcodebuild -version; xcrun simctl list runtimes
-          runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[]|select(.platform=="iOS" and .isAvailable and (.version|startswith("27.3")) and any(.supportedDeviceTypes[]; .name|test("Duo")))][-1].identifier')
+          xcodebuild -version; xcrun simctl list runtimes; df -h / | tail -1
+          IOS=${{ matrix.ios }}
+          duo() { xcrun simctl list runtimes -j | jq -r --arg v "$IOS" '[.runtimes[]|select(.platform=="iOS" and .isAvailable and (.version|startswith($v)) and any(.supportedDeviceTypes[]; .name|test("Duo")))][-1].identifier // empty'; }
+          [ -n "$(duo)" ] || xcodebuild -downloadPlatform iOS | tail -3
+          xcrun simctl list runtimes
+          runtime=$(duo); [ -n "$runtime" ] || { echo "::error::no iPhone Duo on iOS $IOS"; exit 1; }
           type=$(xcrun simctl list devicetypes -j | jq -r '[.devicetypes[]|select(.name|test("Duo"))][-1].identifier')
           echo "runtime $runtime type $type"
           udid=$(xcrun simctl create probe-duo "$type" "$runtime")
