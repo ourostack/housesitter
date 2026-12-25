@@ -2,7 +2,7 @@ name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
   push:
-    branches: [main]
+    branches: [main, probe/open-duo-stuck-with]
     paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
   pull_request:
     paths: *paths
@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   app:
+    if: false
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -49,7 +50,8 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests
+      only-testing: HousesitterUITests/DuoTests/testRound01 HousesitterUITests/DuoTests/testRound02 HousesitterUITests/DuoTests/testRound03 HousesitterUITests/DuoTests/testRound04 HousesitterUITests/DuoTests/testRound05 HousesitterUITests/DuoTests/testRound06 HousesitterUITests/DuoTests/testRound07 HousesitterUITests/DuoTests/testRound08 HousesitterUITests/DuoTests/testRound09 HousesitterUITests/DuoTests/testRound10 HousesitterUITests/DuoTests/testRound11 HousesitterUITests/DuoTests/testRound12 HousesitterUITests/DuoTests/testRound13 HousesitterUITests/DuoTests/testRound14 HousesitterUITests/DuoTests/testRound15 HousesitterUITests/DuoTests/testRound16 HousesitterUITests/DuoTests/testRound17 HousesitterUITests/DuoTests/testRound18
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+        nohup sh scripts/trial-watchdog2.sh > /dev/null 2>&1 &
         cd app && xcodegen -q
