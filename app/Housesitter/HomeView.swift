@@ -91,13 +91,14 @@ struct HomeView: View {
                                 MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
                                     .background {
                                         if #unavailable(iOS 27.2) { HomeBackLabel().allowsHitTesting(false) }
+                                        Unspoken(hidden: controlling != nil || full != nil).allowsHitTesting(false)
                                     }
                                     .navigationTransition(.zoom(sourceID: id, in: windows))
                             }
                     }
                 }
             }
-            .accessibilityHidden(controlling != nil)
+            .accessibilityHidden(controlling != nil || full != nil)
             if let full, let mac = fleet.macs.first(where: { $0.id == full }) {
                 FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity)
             }
@@ -237,6 +238,27 @@ private struct HomeBackLabel: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) { controller.closed = posture == .closed }
     static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.closed = false }
+}
+
+/// Hides a stack of pages from VoiceOver while something covers it. `accessibilityHidden` around the stack doesn't reach
+/// the page on top or its Back button, so "Restart" could still be found behind the Mac you were controlling.
+private struct Unspoken: UIViewControllerRepresentable {
+    var hidden: Bool
+
+    final class Controller: UIViewController {
+        // Kept, because leaving the page takes the stack away from it before it can be told.
+        private weak var stack: UINavigationController?
+        var hidden = false {
+            didSet {
+                stack = navigationController ?? stack
+                stack?.view.accessibilityElementsHidden = hidden
+            }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.hidden = hidden }
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.hidden = false }
 }
 
 /// What the conversation was opened from.
