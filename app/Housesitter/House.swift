@@ -80,22 +80,12 @@ struct Window: View {
 
 extension Mac {
     /// Whether it answered, and is awake. A window lights up when it does.
-    var lit: Bool { reached && !lost && (tone == .good || tone == .warn) }
+    var lit: Bool { reached && !lost && !empty && (tone == .good || tone == .warn) }
     var frozen: Bool { word == "Frozen" && !lost }
     var off: Bool { word == "Off" && !lost }
     /// A work Mac's screen is fetched only once you go to its window.
     var isPrivate: Bool { kind != "personal" }
     var showsPicture: Bool { mayControl && !isPrivate }
-
-    /// Whose it is, so two of a kind can be told apart.
-    var whose: String? {
-        switch (agent, kind) {
-        case (let agent?, "work"): "\(agent)’s work Mac"
-        case (let agent?, _): "\(agent)’s Mac"
-        case (nil, let kind?): "\(kind.capitalized) Mac"
-        case (nil, nil): nil
-        }
-    }
 
     /// How it is, when there is something to say: a Mac that is fine just has its light on.
     var news: String? {

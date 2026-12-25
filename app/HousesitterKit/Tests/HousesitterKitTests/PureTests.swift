@@ -15,6 +15,10 @@ import Testing
         #expect(KVM(link: URL(string: "https://add?kvm=x.example")!) == nil)
     }
 
+    @Test func asksWithAQuestion() {
+        #expect(KVM("kvm.example.ts.net")!.request("/api/talk?notice").url?.absoluteString == "https://kvm.example.ts.net:8443/api/talk?notice")
+    }
+
     /// The KVM takes control only from its own app, by this header (`from_app` in device/page.py).
     @Test func saysWhereItComesFrom() {
         let request = KVM("kvm.example.ts.net")!.request("/api/hands", socket: true)
@@ -128,12 +132,45 @@ import Testing
         #expect(Self.macs(#"[{"name":"A","word":"New","tone":"sparkling","extra":{"a":1}}]"#)[0].tone == .quiet)
     }
 
-    @Test func saysHowTheyAreInOneLine() {
+    @Test func saysAllIsWellOnlyWhenNothingWaitsForYou() {
         let well = #"{"name":"A","word":"Up","tone":"good"}"#
         let bad = { (n: String, w: String) in "{\"name\":\"\(n)\",\"word\":\"\(w)\",\"tone\":\"bad\"}" }
-        #expect(Fleet.summary(Self.macs("[\(well)]")) == "All well.")
-        #expect(Fleet.summary(Self.macs("[\(bad("B", "Frozen")),\(well),\(bad("C", "Frozen"))]")) == "B and C: frozen.")
-        #expect(Fleet.summary(Self.macs("[\(bad("B", "Frozen")),\(bad("C", "Off"))]")) == "B: frozen. 1 other needs a look.")
+        let say = { (json: String, asks: Int, held: Int) in Fleet.gable(Self.macs(json), reachedAny: true, asks: asks, held: held).words }
+        #expect(say("[\(well)]", 0, 0) == "All is well")
+        #expect(say("[\(well)]", 1, 1) == "Housesitter needs your OK")
+        #expect(say("[\(well)]", 0, 1) == "One thing is on hold")
+        #expect(say("[\(well),\(bad("B", "Frozen"))]", 1, 1) == "B: frozen", "a Mac in trouble comes first")
+        #expect(say("[\(bad("B", "Frozen")),\(well),\(bad("C", "Off"))]", 0, 0) == "2 Macs need a look")
+        #expect(say(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}}]"#, 0, 0) == "A: its plug is off")
+        #expect(say(#"[{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#, 0, 0) == "New Housesitter: no Mac yet")
+        #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: nil).words == "Connecting…")
+        #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: false).words == "Can’t reach home")
+        var gone = Self.macs("[\(well)]")
+        gone[0].reached = false
+        #expect(Fleet.gable(gone, reachedAny: true).words == "Connecting…", "what one said before is not how it is now")
+        gone[0].lost = true
+        #expect(Fleet.gable(gone, reachedAny: true).words == "Can’t reach A")
+    }
+
+    /// A Mac that says only what kind it is gets its agent's name, and no window says a name twice.
+    @Test func callsAMacWhatAPersonWould() {
+        let called = { (name: String, agent: String?) in
+            let agent = agent.map { ",\"agent\":\"\($0)\"" } ?? ""
+            let mac = Self.macs("[{\"name\":\"\(name)\",\"kind\":\"work\",\"word\":\"Up\",\"tone\":\"good\"\(agent)}]")[0]
+            return [mac.title, mac.whose]
+        }
+        #expect(called("Mac mini", "Grace") == ["Grace’s Mac mini", nil])
+        #expect(called("Ada's Mac mini", "Ada") == ["Ada’s Mac mini", nil])
+        #expect(called("Studio", "Ada") == ["Studio", "Ada’s Mac"], "work or not is not said")
+        #expect(called("Mac mini", nil) == ["Mac mini", nil])
+    }
+
+    /// Only a Mac on a KVM has a window, also when that KVM is silent, has no Mac yet, or was last seen before the app closed.
+    @Test func knowsWhichMacsHaveAHousesitter() throws {
+        let macs = Self.macs(#"[{"name":"A","word":"Up","tone":"good","here":true},{"name":"B","word":"Up","tone":"good","page":"https://b.example:8443/"},{"name":"C","word":"No news","tone":"bad","silent":null},{"name":"kvm-d","word":"No Mac yet","tone":"warn"},{"name":"Laptop","word":"Awake","tone":"good"}]"#)
+        #expect(macs.map(\.hasHousesitter) == [true, true, true, true, false])
+        let kept = try JSONDecoder().decode([Mac].self, from: JSONEncoder().encode(macs))
+        #expect(kept.map(\.hasHousesitter) == [true, true, true, true, false])
     }
 
     @Test func keepsWhatItSawAndNothingItMayDo() throws {

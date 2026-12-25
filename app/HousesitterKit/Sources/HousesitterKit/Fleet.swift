@@ -20,6 +20,9 @@ import Observation
     private var desks: [URL: Work] = [:]
     /// The one you talk to: what it is working on. Nil when it has written nothing down, or isn't yours.
     public var desk: Work? { sitter.flatMap { desks[$0.kvm] } }
+    /// How many things Housesitter waits for your leave to do.
+    public private(set) var asks = 0
+    private var askedLeave = Date.distantPast
     /// What you started on each KVM, and when it said yes. A list asked for before then can't know of it.
     private var started: [URL: (doing: String, at: Date)] = [:]
     private var askedAt = Date.distantPast
@@ -113,6 +116,17 @@ import Observation
         guard !answers.isEmpty else { return }
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
         store.set(try? JSONEncoder().encode(macs), forKey: "macs")
+        if -askedLeave.timeIntervalSinceNow > 30 { askedLeave = .now; Task { await refreshAsks() } } // it may be slow, so nothing waits for it
+    }
+
+    /// `notice`, as a notification asks: reading it like the conversation would keep the next answer from telling you.
+    public func refreshAsks() async {
+        struct Record: Decodable, Sendable {
+            struct Ask: Decodable, Sendable {}
+            var asks: [Ask]
+        }
+        guard let kvm = sitter.flatMap({ KVM($0.kvm.absoluteString) }) else { return asks = 0 }
+        if let record = try? await kvm.ask("/api/talk?notice", as: Record.self) { asks = record.asks.count }
     }
 
     /// The first KVM to answer by the name they all ask for. It names the rest.
@@ -162,7 +176,7 @@ import Observation
     static func down(_ sitter: Sitter?, _ macs: [Mac]) -> String? {
         guard let sitter, macs.contains(where: { $0.kvm != nil && $0.kvm != sitter.kvm && $0.reached }),
               macs.contains(where: { $0.kvm == sitter.kvm && !$0.reached }) else { return nil }
-        return sitter.mac
+        return macs.first { $0.kvm == sitter.kvm }?.title ?? sitter.mac
     }
 
     static func sitter(_ added: [KVM], _ macs: [Mac], was: Sitter?) -> Sitter? {
@@ -214,7 +228,7 @@ import Observation
                 for i in macs.indices where macs[i].kvm == kvm.url { macs[i].doing = doing }
             }
         } catch {
-            failed[mac.id] = (error as? KVMError)?.said ?? "\(mac.name) didn't answer. Look again in a moment, before you try once more."
+            failed[mac.id] = (error as? KVMError)?.said ?? "\(mac.title) didn’t answer. Look again in a moment, before you try once more."
         }
         await asking?.value
         await refresh()
@@ -222,12 +236,30 @@ import Observation
 
     private struct Started: Decodable, Sendable { var doing: String? }
 
-    /// One line on how they all are.
-    public static func summary(_ macs: [Mac]) -> String {
-        let need = macs.filter(\.needsYou)
-        guard let first = need.first else { return macs.isEmpty ? "Looking for your Macs…" : "All well." }
-        let same = need.filter { $0.word == first.word }, rest = need.count - same.count
-        let names = same.count > 2 ? "\(first.name) and \(same.count - 1) others" : same.map(\.name).joined(separator: " and ")
-        return "\(names): \(first.word.lowercased())." + (rest > 0 ? " \(rest) other\(rest == 1 ? " needs" : "s need") a look." : "")
+    /// How they all are, short enough for the gable, and shorter still for when a long name doesn't fit.
+    public var gable: Gable {
+        Self.gable(macs, reachedAny: reachedAny, tailscaleOff: tailscaleOff, asks: asks, held: desk?.held.count ?? 0)
+    }
+
+    public struct Gable: Equatable, Sendable {
+        public var words: String
+        public var short: String?
+    }
+
+    /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
+    static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int = 0, held: Int = 0) -> Gable {
+        if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
+        let need = macs.filter { $0.needsYou || $0.lost || $0.plugOff }
+        if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
+        if let one = need.first {
+            if one.lost { return Gable(words: "Can’t reach \(one.title)", short: "Can’t reach one Mac") }
+            let how = one.needsYou ? one.how : "its plug is off"
+            return Gable(words: "\(one.title): \(how)", short: one.empty ? nil : "One Mac: \(how)")
+        }
+        if asks > 0 { return Gable(words: "Housesitter needs your OK") }
+        if reachedAny == nil || macs.contains(where: { !$0.reached }) { return Gable(words: "Connecting…") }
+        if let busy = macs.first(where: { $0.work?.now != nil }) { return Gable(words: "Busy with \(busy.title)", short: "Housesitter is busy") }
+        if held > 0 { return Gable(words: held == 1 ? "One thing is on hold" : "\(held) things are on hold") }
+        return Gable(words: "All is well")
     }
 }

@@ -166,7 +166,7 @@ struct ControlView: View {
             .onChange(of: size, initial: true) { _, now in pad?.picture = now }
             .onChange(of: pad == nil) { pad?.picture = size }
             .accessibilityElement()
-            .accessibilityLabel("The screen of \(mac.name), \(mac.frozen ? "frozen" : "live")")
+            .accessibilityLabel("The screen of \(mac.title), \(mac.frozen ? "frozen" : "live")")
     }
 
     /// Every finger on the picture works the Mac, so nothing else needs the room.
@@ -242,7 +242,7 @@ struct ControlView: View {
     /// That you have it, and what Housesitter does on it meanwhile.
     private var whoHasIt: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(hands?.trouble == nil ? "You’re controlling \(mac.name)" : "Can’t control \(mac.name) right now").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(Paint.lamp).fixedSize(horizontal: false, vertical: true)
+            Text(hands?.trouble == nil ? "You’re controlling \(mac.title)" : "Can’t control \(mac.title) right now").font((sideways ? Font.footnote : .subheadline).weight(.semibold)).foregroundStyle(Paint.lamp).fixedSize(horizontal: false, vertical: true)
             // You have read these by the time you type, and large as they are then, there is no room for both.
             if !(typing && size.isAccessibilitySize) { Group {
                 if mac.frozen { Text("It’s frozen, so it may not answer you.") }
