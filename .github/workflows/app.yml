@@ -2,7 +2,7 @@ name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
   push:
-    branches: [main, probe/open-duo-hides-full]
+    branches: [main, probe/open-duo-hides-ten]
     paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
   pull_request:
     paths: *paths
@@ -50,8 +50,8 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests
+      only-testing: HousesitterUITests/DuoTests/testRound01 HousesitterUITests/DuoTests/testRound02 HousesitterUITests/DuoTests/testRound03 HousesitterUITests/DuoTests/testRound04 HousesitterUITests/DuoTests/testRound05 HousesitterUITests/DuoTests/testRound06 HousesitterUITests/DuoTests/testRound07 HousesitterUITests/DuoTests/testRound08 HousesitterUITests/DuoTests/testRound09 HousesitterUITests/DuoTests/testRound10
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
-        nohup sh -c 'sleep 2700; pkill -INT -f test-without-building' > /dev/null 2>&1 &
+        nohup sh -c 'sleep 2820; mkdir -p "$RUNNER_TEMP/duo-out"; for p in $(pgrep -x Housesitter) $(pgrep -f HousesitterUITests-Runner); do sample $p 5 -file "$RUNNER_TEMP/duo-out/stuck-$p.txt"; done; pkill -INT -f test-without-building' > /dev/null 2>&1 &
         cd app && xcodegen -q

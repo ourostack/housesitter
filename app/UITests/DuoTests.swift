@@ -189,6 +189,17 @@ extension DuoTests {
         }
     }
 
+    @MainActor func testRound01() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound02() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound03() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound04() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound05() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound06() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound07() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound08() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound09() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+    @MainActor func testRound10() throws { try testNothingBehindIsFoundOnTheOpenPhone() }
+
     /// Beside the house, the page behind the Mac you control or see full screen can't be found, and is back when you leave.
     func testNothingBehindIsFoundOnTheOpenPhone() throws {
         let hinge = try shutDuo(), app = XCUIApplication()
