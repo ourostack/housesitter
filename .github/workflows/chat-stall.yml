@@ -1,0 +1,54 @@
+name: Chat stall probe
+# Not for merging. Repeats testHousesitterAnswers and samples the app's threads, to see what it does while the chat stands still (#1608).
+on:
+  push:
+    branches: [probe/chat-stall]
+permissions:
+  contents: read
+jobs:
+  stall:
+    runs-on: macos-26
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [main, arimendelow/chat-shows-markdown]
+        copy: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: "${{ matrix.source }}" }
+      - name: Repeat the test
+        working-directory: app
+        run: |
+          git log -1 --format=%h
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+          out="$RUNNER_TEMP/out"; mkdir -p "$out/samples"
+          python3 ../scripts/page-sample.py 4173 > "$out/page.log" 2>&1 &
+          "$(command -v xcodegen || find "$RUNNER_TEMP/xcodegen" -name xcodegen -type f | head -1)" -q
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcodebuild build-for-testing -quiet -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" || exit 1
+          stamp() { perl -MTime::HiRes=time -MPOSIX=strftime -ne '$|=1; $t=time; printf "%s.%01d %s", strftime("%H:%M:%S",gmtime $t), ($t-int $t)*10, $_'; }
+          ( while :; do
+              pid=$(pgrep -x Housesitter | head -1)
+              if [ -n "$pid" ]; then
+                now=$(date -u +%H%M%S); echo "$now cpu $(ps -o %cpu= -p "$pid") load $(sysctl -n vm.loadavg)" >> "$out/cpu.log"
+                sample "$pid" 1 20 -mayDie -file "$out/samples/$now.txt" > /dev/null 2>&1
+              fi
+              sleep 3
+            done ) &
+          for n in $(seq 1 12); do
+            curl -s http://127.0.0.1:4173/sample/chat/new > /dev/null
+            echo "TRY $n" | stamp >> "$out/test.log"
+            xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -only-testing:HousesitterUITests/AppUITests/testHousesitterAnswers -resultBundlePath "$RUNNER_TEMP/films/$n.xcresult" 2>&1 | stamp >> "$out/test.log"
+            grep -aE "Test Case.*(passed|failed) \(|: error:" "$out/test.log" | tail -2 | cut -c1-260
+          done
+          exit 0
+      - run: echo "name=$(echo '${{ matrix.source }}' | tr / -)-${{ matrix.copy }}" >> "$GITHUB_ENV"
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "stall-${{ env.name }}", path: "${{ runner.temp }}/out" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "films-${{ env.name }}", path: "${{ runner.temp }}/films", if-no-files-found: ignore }
