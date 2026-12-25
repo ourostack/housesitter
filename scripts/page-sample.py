@@ -157,6 +157,8 @@ class Daemon(socketserver.StreamRequestHandler):
                     with open(page.PEER_LOG, "a") as f:
                         f.write(json.dumps({"logged": sent, "dir": "sent", "msg": {"at": sent, "text": p["message"].partition("]\n\n")[2]}}) + "\n")
                     answer = "I can't reach that Mac. I've asked Ada's agent to pass this on."
+                if "in full" in p["message"]:
+                    answer = LONG[3][1]
                 self.note("assistant_delivery", p["turnId"], text=answer)
                 self.note("turn_completed", p["turnId"])
 
@@ -195,11 +197,38 @@ page.CSP = page.CSP.replace("connect-src 'self'", "connect-src 'self' %s ws%s" %
 heard = page.kvm_macs
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
 
+LONG = (  # as agents write: long, and in Markdown
+    (None, "how's everything today?"),
+    (None, "Two of your four Macs need something.\n\n**Garage mini** is frozen. It has power but hasn't answered since 9:16.\n\n**Kitchen iMac with a rather long name** is nearly full: 3 GB free. The biggest folders are:\n- `~/Library/Caches` with 41 GB\n- `~/Movies/Old projects` with 28 GB\n- `~/Downloads` with 12 GB\n\nStudio and MacBook Pro are fine.\n\n| Mac | Free | Up for |\n|---|--:|---|\n| Studio | 412 GB | 9 days |\n| MacBook Pro | 88 GB | since you last closed its lid, on Tuesday night |"),
+    ("Studio", "can you tidy the desktop and tell me what you did?"),
+    (None, "Done. On Studio I:\n\n1. Closed the update window that was left open\n2. Dismissed 7 notifications\n3. Moved nothing: the 14 files on the desktop are yours, so I left them\n\n### What I need from you\nThe screen recorder still asks for permission. Open **System Settings → Privacy & Security → Screen Recording** and turn it on, or [read how](https://support.apple.com/guide/mac-help/mchld6aa7d23/mac).\n\nTo check it yourself:\n```\nhousesitter status studio --verbose | grep recorder\n```\nNothing else changed: no settings touched, no apps quit."),
+    (None, "and **exactly** what you did to me"),
+    (None, "Nothing: I only touched the Mac."),
+    ("Mac mini", "hello! is the build stuck? it's been a while :)"),
+    (None, "I can't reach Mac mini from here, so I can't check the build myself. I've asked Ada's agent to pass this on. I can't see whether it gets there or what comes of it."),
+)
+
+
+def chat(rows):
+    """Puts a conversation there, as if it had been going on all day."""
+    del SAID[:], SAYS[:]
+    for i, (about, text) in enumerate(rows):
+        me, turn = i % 2 == 0, "sample-%d" % (i // 2)
+        at = stamp((len(rows) - i // 2 * 2) * 47 - i % 2)
+        SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "user_message" if me else "assistant_delivery", "occurredAt": at, "data": {"text": page.asked(text, about) if me else text}})
+        if not me:
+            SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
+
+
 answer, BUSY = page.Handler.do_GET, [0.0]
 
 
 def get(self):
-    """Two addresses for tests: how often a Mac's hands were reached for, and a KVM too busy to give its conversation for 15 s."""
+    """Addresses for tests: how often a Mac's hands were reached for, a KVM too busy to give its conversation for 15 s, and a
+    conversation that is long, or not begun."""
+    if self.path in ("/sample/chat/long", "/sample/chat/new"):
+        chat(LONG if self.path.endswith("long") else ())
+        return self.answer(200, {"ok": True})
     if self.path == "/sample/hands":
         return self.answer(200, {"took": TOOK[0]})
     if self.path == "/sample/busy":

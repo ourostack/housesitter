@@ -4,6 +4,23 @@ import XCTest
 /// The app on an iPhone Duo whose hinge really moves (ouro-ui-apple's Duo tour, in app.yml), against the page's made-up Macs.
 /// Each test sets the hinge first, because it is the simulator's state.
 @MainActor final class DuoTests: XCTestCase {
+    /// Opens the phone. On the simulator iOS can stay stuck after a fold and give the app no touches, with the app idle and drawn
+    /// (ourostack/ouro-ui-apple#460): then it is folded once more, and the log says so. Stuck twice, the test fails.
+    private func open(_ hinge: OuroDuoHinge, until element: XCUIElement) throws {
+        for again in [false, true] {
+            if again {
+                print("iOS gave the app no touches after the fold: folding once more")
+                try hinge.set(.closed)
+                sleep(3)
+            }
+            try hinge.set(.open)
+            sleep(3)
+            let touched = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"), evaluatedWith: element)
+            if XCTWaiter().wait(for: [touched], timeout: 20) == .completed { return }
+        }
+        XCTFail("\(element) can't be touched on the open phone")
+    }
+
     func testAMacFollowsTheFold() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         continueAfterFailure = true
@@ -44,8 +61,7 @@ import XCTest
         XCTAssertTrue(whole.waitForExistence(timeout: 10))
 
         // Open like a book: the house on one page and a Mac on the other.
-        try hinge.set(.open)
-        sleep(3)
+        try open(hinge, until: app.buttons["Ask Housesitter"].firstMatch)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac is beside the house")
         XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.exists, "the house stays")
@@ -105,6 +121,39 @@ import XCTest
         XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
         stop.tap()
         XCTAssertTrue(control.waitForExistence(timeout: 20))
+    }
+
+    /// A long conversation on the open phone, by day and after dark.
+    func testTheChatOnTheOpenPhone() throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        continueAfterFailure = true
+        let hinge = try OuroDuoHinge(), app = XCUIApplication(), sample = "http://127.0.0.1:4173"
+        _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!); XCUIDevice.shared.appearance = .light }
+        try hinge.set(.open)
+        app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-kvms", "(\"\(sample)\")"]
+        app.launch()
+        let ask = app.buttons["Ask Housesitter"].firstMatch, close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 40))
+        for (name, look) in [("light", XCUIDevice.Appearance.light), ("dark", .dark)] {
+            XCUIDevice.shared.appearance = look
+            ask.tap()
+            let words = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
+            XCTAssertTrue(words.waitForExistence(timeout: 20))
+            sleep(3)
+            try hinge.shot("a-chat-\(name)")
+            words.tap()
+            sleep(3)
+            try hinge.shot("b-chat-\(name)-typing")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Housesitter is working on'")).firstMatch.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 10))
+            sleep(2)
+            try hinge.shot("c-work-\(name)")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        }
     }
 }
 
