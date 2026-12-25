@@ -148,8 +148,8 @@ extension DuoTests {
         continueAfterFailure = true
         func found(_ when: String) {
             sleep(3)
-            let all = app.descendants(matching: .any).allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty }
-            print("TRIAL \(when): \(app.windows.firstMatch.frame.size) buttons=\(app.buttons.allElementsBoundByIndex.map(\.label)) behind=\(Set(all.filter { $0.contains("Garage") || $0.contains("Restart") || $0.contains("Used its screen") || $0.contains("Housesitter") || $0.contains("Studio") }).sorted())")
+            func labels(_ e: any XCUIElementSnapshot) -> [String] { (e.label.isEmpty ? [] : ["\(e.elementType.rawValue):\(e.label)"]) + e.children.flatMap(labels) }
+            do { print("TRIAL \(when): \(try labels(app.snapshot()).joined(separator: " | "))") } catch { print("TRIAL \(when): \(error)") }
         }
         for way in 0...3 {
             try hinge.set(.closed)
@@ -158,7 +158,7 @@ extension DuoTests {
             let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch
             XCTAssertTrue(studio.waitForExistence(timeout: 40))
             try hinge.set(.open)
-            sleep(3)
+            XCTAssertTrue(studio.wait(for: \.isHittable, toEqual: true, timeout: 60))
             studio.tap()
             let control = app.buttons["Control Studio"].firstMatch, stop = app.buttons["Stop controlling"].firstMatch
             let whole = app.buttons["Full screen"].firstMatch, close = app.buttons["Close full screen"].firstMatch
@@ -174,6 +174,8 @@ extension DuoTests {
             XCTAssertTrue(close.waitForExistence(timeout: 20))
             found("way \(way) full screen")
             if way == 0 { try hinge.shot("trial-full") }
+            close.tap()
+            XCTAssertTrue(control.waitForExistence(timeout: 10), "way \(way): it comes back from full screen")
         }
     }
 
