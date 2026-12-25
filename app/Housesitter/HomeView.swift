@@ -103,11 +103,11 @@ struct HomeView: View {
                 }
             }
             if let full, let mac = fleet.macs.first(where: { $0.id == full }) {
-                FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity).accessibilityAddTraits(trialWay == 3 ? .isModal : [])
+                FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity)
             }
             if let controlling, let mac = fleet.macs.first(where: { $0.id == controlling }), let kvm = mac.address {
                 ControlView(mac: mac, kvm: kvm) { withOuroAnimation(.base, reduceMotion: still) { self.controlling = nil } }
-                    .transition(.opacity).accessibilityAddTraits(trialWay == 3 ? .isModal : [])
+                    .transition(.opacity)
             }
         }
     }
@@ -282,8 +282,12 @@ struct TrialCover: ViewModifier {
     var covered: Bool
     func body(content: Content) -> some View {
         switch trialWay {
-        case 1: content.environment(\.trialHushed, covered).accessibilityHidden(covered)
-        case 2: content.accessibilityElement(children: .contain).accessibilityHidden(covered)
+        case 1:
+            NavigationStack {
+                content.toolbarVisibility(.hidden, for: .navigationBar).background { Unspoken(hidden: covered).allowsHitTesting(false) }
+            }
+        case 2: content.accessibilityHidden(covered).opacity(covered ? 0 : 1).animation(covered ? .linear(duration: 0.01).delay(0.6) : nil, value: covered)
+        case 3: content.opacity(covered ? 0 : 1).animation(covered ? .linear(duration: 0.01).delay(0.6) : nil, value: covered)
         default: content.accessibilityHidden(covered)
         }
     }

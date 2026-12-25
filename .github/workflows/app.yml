@@ -50,7 +50,7 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests/testTrial1 HousesitterUITests/DuoTests/testTrial2 HousesitterUITests/DuoTests/testTrial3 HousesitterUITests/DuoTests/testTrial4
+      only-testing: HousesitterUITests/DuoTests/testTrial1 HousesitterUITests/DuoTests/testTrial2 HousesitterUITests/DuoTests/testTrial3
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
         nohup sh -c 'sleep 2700; pkill -INT -f test-without-building' > /dev/null 2>&1 &

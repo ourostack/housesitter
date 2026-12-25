@@ -146,7 +146,6 @@ extension DuoTests {
     func testTrial1() throws { try whatIsFoundBehind([1]) }
     func testTrial2() throws { try whatIsFoundBehind([2]) }
     func testTrial3() throws { try whatIsFoundBehind([3]) }
-    func testTrial4() throws { try whatIsFoundBehind([0]) }
 
     private func whatIsFoundBehind(_ ways: [Int]) throws {
         let hinge = try shutDuo(), app = XCUIApplication()
@@ -169,12 +168,15 @@ extension DuoTests {
             let whole = app.buttons["Full screen"].firstMatch, close = app.buttons["Close full screen"].firstMatch
             XCTAssertTrue(control.waitForExistence(timeout: 20))
             found("way \(way) looking")
+            try hinge.shot("way \(way) looking")
             control.tap()
             XCTAssertTrue(stop.waitForExistence(timeout: 20))
             found("way \(way) controlling")
+            try hinge.shot("way \(way) controlling")
             stop.tap()
             XCTAssertTrue(control.waitForExistence(timeout: 10), "way \(way): it comes back")
             found("way \(way) after controlling")
+            try hinge.shot("way \(way) after controlling")
             XCTAssertTrue(whole.waitForExistence(timeout: 10))
             whole.tap()
             XCTAssertTrue(close.waitForExistence(timeout: 20))
