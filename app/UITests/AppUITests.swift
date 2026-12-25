@@ -283,7 +283,7 @@ import XCTest
             let early = ends.count == before
             sleep(2)
             let mark = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'gets there or what comes of it'")).firstMatch
-            let was = mark.frame.minY, still = ends.count == before
+            let was = mark.frame.minY, left = app.buttons["Jump to latest"].exists, still = ends.count == before // scrolling hides the keyboard, so a short drag may never leave the end
             picture(String(format: "scroll %02d up", n))
             let by = Date.now.addingTimeInterval(40)
             while ends.count <= before, .now < by { usleep(300_000) }
@@ -291,7 +291,7 @@ import XCTest
             sleep(3)
             let now = mark.frame.minY, jump = app.buttons["Jump to latest"].exists
             picture(String(format: "scroll %02d answered", n))
-            print("SCROLL \(n) \(came && early && still ? abs(now - was) < 2 && jump ? "STAYED" : "MOVED" : "UNCLEAR") was=\(was) now=\(now) jump=\(jump)")
+            print("SCROLL \(n) \(came && early && left && still ? abs(now - was) < 2 && jump ? "STAYED" : "MOVED" : "UNCLEAR") was=\(was) now=\(now) left=\(left) jump=\(jump)")
         }
     }
 
