@@ -54,6 +54,57 @@ import XCTest
         }
     }
 
+    /// The chat rests at its last message, and still shows it once the keyboard is up. Beside a Mac's page on the open Duo
+    /// it didn't: the last answer was gone and "Jump to latest" showed (2026-12-25).
+    func testTheChatKeepsItsLastMessage() async throws { try await typeInALongChat("shut") }
+
+    /// Open and turned upright, the chat has the whole width.
+    func testTheChatKeepsItsLastMessageOpenUpright() async throws {
+        try await typeInALongChat("open, upright", on: openDuo(upright: true))
+    }
+
+    func testTheChatKeepsItsLastMessageBesideAMac() async throws {
+        try await typeInALongChat("beside a Mac", on: openDuo(upright: false))
+    }
+
+    /// The Duo opened, on its side with the house beside a Mac or turned upright.
+    private func openDuo(upright: Bool) throws -> OuroDuoHinge {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        let hinge = try OuroDuoHinge()
+        try hinge.set(.open)
+        start("13")
+        for _ in 0..<3 where (app.frame.height > app.frame.width) != upright { try hinge.rotateRight() }
+        XCTAssertEqual(app.frame.height > app.frame.width, upright, "the open Duo is held the way this test needs: \(app.frame.size)")
+        return hinge
+    }
+
+    private func typeInALongChat(_ held: String, on hinge: OuroDuoHinge? = nil) async throws {
+        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
+        start("13")
+        app.buttons["Ask Housesitter"].firstMatch.tap()
+        let last = see("check the build myself"), latest = app.buttons["Jump to latest"].firstMatch
+        let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
+        let box = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
+        let list = app.descendants(matching: .any)["Conversation with Housesitter"].firstMatch
+        func showsTheLast(_ when: String) throws {
+            sleep(2)
+            try hinge?.shot("last message \(held) \(when)")
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = "last message \(held) \(when)"
+            picture.lifetime = .keepAlways
+            add(picture)
+            XCTAssertFalse(latest.exists, "\(held), \(when): no way down is needed at the last message")
+            guard last.exists else { return XCTFail("\(held), \(when): the last message is gone") }
+            print("last message \(held) \(when): last \(last.frame), list \(list.frame), box \(box.frame)")
+            XCTAssertLessThanOrEqual(last.frame.maxY, box.frame.minY + 1, "\(held), \(when): the last message is above the box")
+            XCTAssertGreaterThanOrEqual(last.frame.maxY, list.frame.minY, "\(held), \(when): the last message is in view")
+        }
+        try showsTheLast("before typing")
+        box.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        try showsTheLast("with the keyboard up")
+    }
+
     /// Shut is `testEveryScreen`, which CI runs on a shut Duo of its own.
     func testEveryScreenInEveryFold() async throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
