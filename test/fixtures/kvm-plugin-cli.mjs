@@ -21,8 +21,11 @@ fs.existsSync = (file) => {
   if (String(file).endsWith('/tailscale')) return file === '/usr/local/bin/tailscale';
   return exists(file);
 };
-child.execFile = child.spawn = denied;
+child.spawn = denied;
+child.execFile = (file, args, opts, done) => (file === '/usr/bin/osascript' ? done(null, '[]', '') : denied()); // no window is open
 child.spawnSync = (file, args, opts) => {
+  if (file === '/usr/sbin/scutil') return { status: 0, stdout: 'controller\n' };
+  if (file === '/usr/sbin/system_profiler') return { status: 0, stdout: '      Model Name: Mac mini\n' };
   if (file === '/usr/bin/pmset') return { status: 0, stdout: '' };
   if (file === '/usr/local/bin/tailscale') return { status: 0, stdout: JSON.stringify({ Peer: {
     studio: { DNSName: 'studio.example.ts.net.', Tags: ['tag:kvm'], Online: true },
@@ -42,7 +45,7 @@ child.spawnSync = (file, args, opts) => {
 globalThis.fetch = async (url, opts) => {
   if (url === 'https://studio.example.ts.net:8443/api/macs') return Response.json({ own: { name: 'studio' } });
   if (url === 'https://studio.example.ts.net:8443/api/check-in' && opts.method === 'POST') {
-    console.error('fixture check-in');
+    console.error(`fixture check-in as ${JSON.parse(opts.body).name}`);
     return Response.json({ ok: true });
   }
   return denied();

@@ -103,7 +103,9 @@ test('only a plugin failure allows --this-mac check-in to continue, still respec
   assert.equal(result.status, 1, result.stderr);
   const { results } = JSON.parse(result.stdout);
   assert.deepEqual(results.filter((r) => !r.ok && !r.decision).map((r) => r.id), ['plugin']);
-  assert.match(result.stderr, /fixture check-in[\s\S]*fixture install/);
+  assert.match(result.stderr, /fixture check-in as Mac mini\n[\s\S]*fixture install/);
+  const saved = JSON.parse(fs.readFileSync(path.join(kvm.root, 'config.json'), 'utf8'));
+  assert.deepEqual([saved.macs.studio.about.name, saved.fleet.name], ['Mac mini', 'Mac mini'], 'its KVM and its check-in call it the same');
   const generated = cli(kvm, args, { generated: true });
   assert.equal(generated.status, 1, generated.stderr);
   assert.match(generated.stdout, /nothing was sent or installed.*generated from fixture\.json/);
