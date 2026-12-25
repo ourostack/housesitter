@@ -9,9 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { INSTALLING, OS, askText, decide, logSince, parseCompliance, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, queuedTonight, readOs, realOsDeps, renderOs, updateStage } from '../src/os-update.mjs';
 import { readState as readRun } from '../src/copilot-app.mjs';
-import { DONE, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
+import { DONE, MID_TURN, makeHome, startApp } from './fake_app.mjs';
 
-const skip = !haveSqlite() || typeof WebSocket !== 'function';
+const skip = typeof WebSocket !== 'function';
 const SCRATCH = process.env.TMPDIR; // the sandbox setup.mjs removes
 const BUNDLE = '/Applications/Fake Copilot.app';
 const A = 'aaaaaaaa-0000-4000-8000-000000000001', B = 'bbbbbbbb-0000-4000-8000-000000000002', C = 'cccccccc-0000-4000-8000-000000000003';
@@ -104,16 +104,20 @@ const [QUEUED, REMOVED] = ['Queued', 'Removing queued descriptor'];
 const worlds = [];
 after(async () => { for (const w of worlds) await w.done(); });
 
-async function world({ hour = 12, idle = 3600000, native = { install: true, download: true, critical: true }, enforced = null, imminent = false, version = '27.2.1', compliance = null } = {}) {
+async function world({ hour = 12, idle = 3600000, native = { install: true, download: true, critical: true }, enforced = null, imminent = false, version = '27.2.1', compliance = null, now = Date.now } = {}) {
   const home = fs.mkdtempSync(path.join(SCRATCH, 'os-'));
   const root = fs.mkdtempSync(path.join(SCRATCH, 'os-root-'));
-  makeHome(home, [{ id: A, title: 'busy a', mode: 'autopilot', running: true, events: MID_TURN }, { id: B, title: 'idle b', events: DONE }, { id: C, title: 'busy c', mode: 'interactive', events: MID_TURN }]);
-  const app = await startApp(home, {});
-  const w = { home, root, app, told: [], armed: [], opens: 0, kills: [], hk: [], procs: [{ pid: 100, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }], startedAt: Date.now() - 600000, listing: LISTING, owedWhileArmed: null, stateWhileArmed: null, loaded: new Set(), boot: null };
+  makeHome(home, [{ id: A, title: 'busy a', mode: 'autopilot', running: true, events: MID_TURN }, { id: B, title: 'idle b', events: DONE }, { id: C, title: 'busy c', mode: 'interactive', events: MID_TURN }], now);
+  const app = await startApp(home, { now });
+  const w = { home, root, app, told: [], armed: [], opens: 0, kills: [], hk: [], procs: [{ pid: 100, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }], startedAt: now() - 600000, listing: LISTING, owedWhileArmed: null, stateWhileArmed: null, loaded: new Set(), boot: null };
   const d = realOsDeps({ home: root, copilotHome: home, state: path.join(root, 'state'), bin: '/b/housesitter.mjs', node: '/n/node' });
   Object.assign(d, {
+    now,
+    sql: app.sql,
     hackamore: ['hackamore'],
+    keepOpen: () => false,
     appDir: () => BUNDLE,
+    appExe: async () => 'fake',
     ps: async () => w.procs,
     startedAt: async () => w.startedAt,
     sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 20))),
@@ -144,7 +148,6 @@ async function world({ hour = 12, idle = 3600000, native = { install: true, down
   w.done = async () => {
     if (closed) return;
     closed = true;
-    await new Promise((r) => setTimeout(r, 120));
     await app.close();
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
@@ -267,23 +270,26 @@ test('sessions are not called left behind while the app is still opening them, o
 });
 
 test('two successive nights: each stand-down keeps that night\'s safe-point time, never the previous night\'s', { skip }, async () => {
-  const w = await world({ hour: 3 });
   let clock = new Date(2026, 11, 15, 3, 0, 0).getTime();
-  w.deps.now = () => clock;
-  w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
+  const w = await world({ hour: 3, now: () => clock });
+  w.deps.sleep = async (ms) => { clock += ms; };
+  let reads = 0;
+  w.deps.sql = (query) => { reads++; return w.app.sql(query); };
   const opts = { ...w.opts, os: { minHold: 100, maxHold: 300 } };
   w.log = tonight(QUEUED, { at: clock - 3600000 });
   await pass(opts, w.deps);
   const first = w.deps.readState().safe;
   assert.equal(first.outcome, 'stood-down');
-  assert.ok(Date.parse(first.at) >= new Date(2026, 11, 15, 3, 0, 0).getTime() && Date.parse(first.at) < new Date(2026, 11, 16).getTime());
+  assert.equal(Date.parse(first.at), new Date(2026, 11, 15, 3, 0, 5).getTime(), 'quiet sessions reached the safe point at the first five-second check');
   clock = new Date(2026, 11, 16, 3, 0, 0).getTime();
   await pass(opts, w.deps);
   const second = w.deps.readState().safe;
   assert.match(second.key, /:2026-12-16$/);
   assert.equal(second.outcome, 'stood-down');
-  assert.ok(Date.parse(second.at) >= new Date(2026, 11, 16, 3, 0, 0).getTime(), 'the second night carries its own safe-point time');
+  assert.equal(Date.parse(second.at), new Date(2026, 11, 16, 3, 0, 5).getTime(), 'the second night carries its own safe-point time');
   assert.notEqual(second.at, first.at);
+  // Per night: two initial snapshots, one quiet check, and four sends (ask and cancel for each busy session).
+  assert.ok(reads <= 2 * (2 + 1 + 4), `${reads} database reads over two nights`);
   await w.done();
 });
 
@@ -307,11 +313,10 @@ const MINI = `2026-12-21 23:25:31-08 Aris-Mac-Mini softwareupdated[625]: SUOSUMo
 `;
 
 test('a downloaded update that macOS has not queued for tonight pauses nobody; once it is queued, the night safe point runs', { skip }, async () => {
-  const w = await world({ hour: 3 });
-  w.listing = '* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 1KiB, Recommended: YES, Action: restart,\n';
   let clock = new Date(2026, 11, 23, 2, 0, 14).getTime();
-  w.deps.now = () => clock;
-  w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
+  const w = await world({ hour: 3, now: () => clock });
+  w.listing = '* Label: macOS 27.3.1-26C91\n\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 1KiB, Recommended: YES, Action: restart,\n';
+  w.deps.sleep = async (ms) => { clock += ms; };
   w.log = MINI;
   const opts = { ...w.opts, os: { minHold: 100, maxHold: 300 } };
   const r = await pass(opts, w.deps);
@@ -338,11 +343,10 @@ test('queuedTonight: the last entry that names this build decides, and a rotated
 });
 
 test('each log line carries the time it was written, not the time the pass began', { skip }, async () => {
-  const w = await world({ hour: 3 });
   const began = new Date(2026, 11, 23, 2, 0, 14).getTime();
   let clock = began;
-  w.deps.now = () => clock;
-  w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
+  const w = await world({ hour: 3, now: () => clock });
+  w.deps.sleep = async (ms) => { clock += ms; };
   w.log = tonight(QUEUED, { at: began });
   const lines = [];
   await pass({ ...w.opts, os: { minHold: 3600000, maxHold: 3600000, relook: 3600000 } }, w.deps, (m) => lines.push(m));
@@ -392,10 +396,9 @@ test('a planned restart that is over, or whose --now was killed, does not silenc
 });
 
 test('--now: the restart window starts when the sessions settle, however long that took', { skip }, async () => {
-  const w = await world({ hour: 14 });
   let clock = Date.now();
-  w.deps.now = () => clock;
-  w.deps.sleep = async (ms) => { clock += ms; await new Promise((r) => setTimeout(r, 5)); };
+  const w = await world({ hour: 14, now: () => clock });
+  w.deps.sleep = async (ms) => { clock += ms; };
   let ready;
   w.deps.tell = async () => { ready = clock += 35 * 60000; return { ok: true }; }; // the clock has passed the window counted from the start
   await pass({ ...w.opts, force: true, os: {} }, w.deps);
