@@ -3,7 +3,7 @@ import OuroFeelCore
 import OuroHXTesting
 import XCTest
 
-/// Ouro Feel on every main screen, against the page's made-up Macs: shut on every iPhone, and shut, open and half open on
+/// Ouro Feel on every main screen, against the page's made-up Macs: shut on every iPhone, and open and half open on
 /// a Duo whose hinge moves.
 @MainActor final class FeelTests: XCTestCase {
     private let sample = "http://127.0.0.1:4173"
@@ -50,6 +50,7 @@ import XCTest
         }
     }
 
+    /// Shut is `testEveryScreen`, which CI runs on a shut Duo of its own.
     func testEveryScreenInEveryFold() async throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge()
@@ -58,7 +59,7 @@ import XCTest
         start("13")
         for _ in 0..<3 where app.frame.width > app.frame.height { try hinge.rotateRight() }
         XCTAssertGreaterThan(app.frame.height, app.frame.width, "the shut Duo is upright")
-        for (posture, name) in [(OuroDuoHinge.Posture.closed, "shut"), (.open, "open"), (.partiallyOpen, "half open")] {
+        for (posture, name) in [(OuroDuoHinge.Posture.open, "open"), (.partiallyOpen, "half open")] {
             try hinge.set(posture)
             for (light, hour) in hours {
                 start(hour)
