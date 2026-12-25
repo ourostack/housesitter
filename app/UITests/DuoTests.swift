@@ -189,6 +189,46 @@ extension DuoTests {
         }
     }
 
+    /// Beside the house, the page behind the Mac you control or see full screen can't be found, and is back when you leave.
+    func testNothingBehindIsFoundOnTheOpenPhone() throws {
+        let hinge = try shutDuo(), app = XCUIApplication()
+        let studio = try launchHouse(app, on: hinge, hour: "13")
+        continueAfterFailure = true
+        try hinge.set(.open)
+        XCTAssertTrue(studio.wait(for: \.isHittable, toEqual: true, timeout: 60))
+        studio.tap()
+        let page = ["Control Studio", "Full screen", "Restart Studio", "Ask about it", "Ask Housesitter"]
+        func isBack(_ when: String) {
+            for name in page { XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 20), "\(name) is there \(when)") }
+        }
+        func isHidden(_ when: String) {
+            sleep(2)
+            for name in page + ["Back"] { XCTAssertFalse(app.buttons[name].firstMatch.exists, "VoiceOver finds \(name) behind the Mac \(when)") }
+        }
+        isBack("beside the house")
+
+        app.buttons["Control Studio"].firstMatch.tap()
+        let stop = app.buttons["Stop controlling"].firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 20))
+        isHidden("you control")
+        try hinge.shot("open-controlling")
+        XCTAssertTrue(stop.exists && app.buttons["Keyboard"].firstMatch.exists, "what you control it with stays")
+        stop.tap()
+        isBack("once you stop")
+        try hinge.shot("open-stopped")
+
+        app.buttons["Full screen"].firstMatch.tap()
+        let seen = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'The screen of Studio'")).firstMatch
+        let close = app.buttons["Close full screen"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 20))
+        isHidden("on the full screen")
+        // The button hides itself after a while. A tap brings it back.
+        if !close.exists { seen.tap() }
+        XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        close.tap()
+        isBack("once you leave the full screen")
+    }
+
     func testBackWhileFoldingOnAMac() throws {
         let hinge = try shutDuo(), app = XCUIApplication()
         let studio = try launchHouse(app, on: hinge, hour: "13")
