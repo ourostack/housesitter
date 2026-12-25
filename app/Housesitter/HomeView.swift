@@ -70,6 +70,9 @@ struct HomeView: View {
         return (scene?.screen.traitCollection ?? .current).userInterfaceStyle == .dark
     }
 
+    /// Whether a Mac you control, or one shown full screen, lies over everything else.
+    private var covered: Bool { controlling != nil || full != nil }
+
     /// Open like a book, a foldable has the house on one page and the Mac you are at on the other.
     private func rooms(_ posture: OuroFoldPosture) -> some View {
         ZStack {
@@ -83,6 +86,7 @@ struct HomeView: View {
                         }
                     }
                     .modifier(Sky())
+                    .accessibilityHidden(covered)
                 } else {
                     NavigationStack(path: $path) {
                         Group { if fleet.macs.isEmpty { Arrival() } else { front { path.append($0) } } }
@@ -91,13 +95,13 @@ struct HomeView: View {
                                 MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
                                     .background {
                                         if #unavailable(iOS 27.2) { HomeBackLabel().allowsHitTesting(false) }
+                                        Unspoken(hidden: covered).allowsHitTesting(false)
                                     }
                                     .navigationTransition(.zoom(sourceID: id, in: windows))
                             }
                     }
                 }
             }
-            .accessibilityHidden(controlling != nil)
             if let full, let mac = fleet.macs.first(where: { $0.id == full }) {
                 FullScreen(mac: mac, screen: screens[full]) { withOuroAnimation(.base, reduceMotion: still) { self.full = nil } }.transition(.opacity)
             }
@@ -237,6 +241,39 @@ private struct HomeBackLabel: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) { controller.closed = posture == .closed }
     static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.closed = false }
+}
+
+/// Hides the page it is behind, and the bar with its Back button, from VoiceOver while something covers them.
+///
+/// `accessibilityHidden` can't: around the stack it leaves the page and Back to be found and undoes this, and on the page
+/// it leaves the buttons at the bottom (seen on iOS 26.4).
+private struct Unspoken: UIViewControllerRepresentable {
+    var hidden: Bool
+
+    final class Controller: UIViewController {
+        // Kept, because leaving the page takes the stack away from it before it can be told.
+        private weak var stack: UINavigationController?
+        var hidden = false { didSet { tell() } }
+
+        // Folding a Duo while you control a Mac makes the page again, already covered and not yet in its stack.
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            tell()
+        }
+
+        private func tell() {
+            stack = navigationController ?? stack
+            guard let stack else { return }
+            stack.navigationBar.accessibilityElementsHidden = hidden
+            var page: UIViewController = self
+            while let outer = page.parent, outer !== stack { page = outer }
+            page.view.accessibilityElementsHidden = hidden
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.hidden = hidden }
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.hidden = false }
 }
 
 /// What the conversation was opened from.
