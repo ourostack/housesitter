@@ -105,21 +105,27 @@ import Observation
 
     public func drop() { if outgoing?.state == .failed { outgoing = nil } }
 
+    /// Probe only: `-taken 0.006` takes the message that long after the list hears that the box grew, sooner than any stand-in can answer.
+    public func boxGrew() {
+        let taken = UserDefaults.standard.double(forKey: "taken")
+        guard taken > 0, let it = outgoing, it.state == .sending, it.id != grew else { return }
+        grew = it.id
+        if let file = fopen("/tmp/listtrace.log", "a") { fputs(String(format: "%.3f grew\n", Date.now.timeIntervalSince1970), file); fclose(file) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + taken) {
+            MainActor.assumeIsolated {
+                guard self.outgoing?.id == it.id else { return }
+                self.said.append(Said(from: .me, text: it.text, at: Date.now.formatted(.iso8601), id: it.id, about: it.about))
+                self.working = true
+                self.outgoing = nil
+            }
+        }
+    }
+    @ObservationIgnored private var grew: String?
+
     private func post(_ text: String, _ about: String?) async {
         let id = UUID().uuidString.lowercased()
         outgoing = Outgoing(text: text, about: about, id: id, triedAt: .now, state: .sending)
         posting = true
-        // Probe only: `-taken 0.04` takes the message in the app that long after Send, sooner than any stand-in can answer.
-        let taken = UserDefaults.standard.double(forKey: "taken")
-        if taken > 0 {
-            Task {
-                try? await Task.sleep(for: .seconds(taken))
-                guard outgoing?.id == id else { return }
-                said.append(Said(from: .me, text: text, at: Date.now.formatted(.iso8601), id: id, about: about))
-                working = true
-                outgoing = nil
-            }
-        }
         // `words` when they are about one Mac: a KVM that doesn't know `about` then refuses, instead of asking about the wrong Mac.
         var body: [String: any Sendable] = [about == nil ? "text" : "words": text, "id": id]
         body["about"] = about

@@ -48,6 +48,7 @@ struct TalkView: View {
                         }
                     }
                 }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentInsets.bottom } action: { was, now in if now > was { talk.boxGrew() } } // probe only
                 .onChange(of: talk.said, initial: true) { find(page) }
                 .onChange(of: alerts.turn) { find(page) }
             }
