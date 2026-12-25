@@ -52,7 +52,14 @@ import XCTest
         let hinge = try OuroDuoHinge()
         for (posture, name) in [(OuroDuoHinge.Posture.closed, "shut"), (.open, "open"), (.partiallyOpen, "half open")] {
             try hinge.set(posture)
-            for (light, hour) in hours { try await walk("\(name), \(light)", hour: hour) { try hinge.shot("feel \(name) \(light) \($0)") } }
+            for (light, hour) in hours {
+                start(hour)
+                sleep(2)
+                try hinge.shot("feel \(name) \(light) the clock")
+                let feel = OuroFeel(app)
+                XCTContext.runActivity(named: "the clock on the house, \(name), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
+                try await walk("\(name), \(light)", hour: hour) { try hinge.shot("feel \(name) \(light) \($0)") }
+            }
         }
     }
 
