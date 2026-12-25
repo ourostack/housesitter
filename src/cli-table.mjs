@@ -165,6 +165,7 @@ const COMMANDS = [
     as: { type: 'string', description: 'name shown on the fleet page' },
     agent: { type: 'string', description: 'agent name shown on the fleet page' },
     tell: { type: 'string', description: 'agent on this Mac to message when a KVM goes silent, and when it is back' },
+    house: { type: 'string', description: 'on or off (default): also tell housesitter-push, outside the house, that this Mac is there, so your iPhone hears once when the whole house goes quiet and once when it is back; for a personal Mac that never leaves the house' },
     install: { type: 'boolean', description: 'save the supplied details, check in every minute, and keep Spotlight out of agents\' folders (asks for an administrator\'s password once)' },
     uninstall: { type: 'boolean', description: 'remove the jobs and take this Mac off the fleet page' },
     quiet: { type: 'boolean', description: 'suppress routine output' },

@@ -18,6 +18,7 @@ import datetime
 import functools
 import getpass
 import glob
+import hashlib
 import http.server
 import json
 import math
@@ -504,6 +505,12 @@ def app_registered():
     return None
 
 
+def houses():
+    """What lets a Mac say the house is there (`/here/` in push/worker.mjs): each app address's SHA-256, which wakes no phone."""
+    at = "https://%s/" % APP
+    return [hashlib.sha256(p[len(at):].encode("ascii")).hexdigest() for p in load("push.json", []) if p.startswith(at)]
+
+
 def b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -955,6 +962,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/api/check-in":
                 # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
                 wrong = check_in(body, self.headers.get("X-Forwarded-For", ""), here=self.here())
+                if not wrong and body.get("house") is True:
+                    return self.answer(200, {"ok": True, "house": houses()})
             elif not isinstance(body, dict):
                 wrong = "the body must be an object"
             elif self.path == "/api/do":
