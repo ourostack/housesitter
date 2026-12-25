@@ -71,6 +71,11 @@ struct HomeView: View {
                 } else {
                     NavigationStack(path: $path) {
                         Group { if fleet.macs.isEmpty { Arrival() } else { front { path.append($0) } } }
+                            .background {
+                                if #unavailable(iOS 27.2), posture == .closed {
+                                    HomeBackLabel().allowsHitTesting(false)
+                                }
+                            }
                             .toolbarVisibility(.hidden, for: .navigationBar)
                             .navigationDestination(for: Mac.ID.self) { id in
                                 MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
@@ -182,6 +187,22 @@ struct HomeView: View {
         if let busy = fleet.macs.first(where: { $0.work?.now != nil }) { return "Busy with \(busy.name)" }
         return "All is well"
     }
+}
+
+/// On the shut Duo, iOS 27.1 leaves Back unnamed. UIKit takes the next page's Back item from the page below it.
+private struct HomeBackLabel: UIViewControllerRepresentable {
+    final class Controller: UIViewController {
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            guard let home = navigationController?.viewControllers.first?.navigationItem else { return }
+            let back = UIBarButtonItem(title: "", style: .plain, target: nil, action: nil)
+            back.accessibilityLabel = String(localized: "Back to Home")
+            home.backBarButtonItem = back
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
 }
 
 /// What the conversation was opened from.
