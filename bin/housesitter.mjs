@@ -241,7 +241,9 @@ async function fleetCheckIn(opt, json, password = null) {
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
   }
   const cfg = loadConfig();
-  const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
+  // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
+  const as = opt.as || (opt.install && !cfg.fleet?.name && !cfg._generated ? CheckIn.goodName(opt.agent || cfg.fleet?.agent) : null);
+  const said = Object.fromEntries(Object.entries({ name: as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
   if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
     throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
@@ -257,7 +259,8 @@ async function fleetCheckIn(opt, json, password = null) {
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   let kvms, net;
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const answers = await CheckIn.checkIn({ ...CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), ...(house ? { house } : {}) }, kvms, net);
+  const prompts = opt.uninstall ? [] : await Prompts.openPrompts().catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return []; });
+  const answers = await CheckIn.checkIn({ ...CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), ...(house ? { house } : {}) }, kvms, net);
   const told = answers.map(({ house: _, ...t }) => t);
   if (house) {
     const all = [...new Set([...known, ...answers.flatMap((a) => a.house ?? [])])];
@@ -697,6 +700,11 @@ async function main() {
     const store = secretStore();
     const cfg = fake ? { macs: {} } : loadConfig();
     const mac = Object.hasOwn(cfg.macs, name) ? macConfig(name, cfg) : { name, kvm: { endpoints: [] } };
+    // The KVM shows its Mac by this name, and the Mac checks in by it: the two must be one.
+    if (opt['this-mac'] && !fake && !opt['dry-run'] && !mac.about?.name && !cfg._generated) {
+      const good = CheckIn.goodName(mac.about?.agent);
+      if (good) { mac.about = { ...mac.about, name: good }; updateMac(name, (m) => { m.about = { ...m.about, name: good }; }); }
+    }
     const x = {
       name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : kvmAddress(mac)),
       dryRun: !!opt['dry-run'], outbox: !!opt.outbox, notify: opt.notify, email: opt.email, watchedBy: opt['watched-by'], heartbeat: opt.heartbeat, location: opt.location, expectFingerprint: opt.fingerprint, macIfconfig: opt['this-mac'] ? hostIfconfig() : '', say,

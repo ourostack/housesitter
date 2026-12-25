@@ -123,8 +123,18 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
-export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null }) {
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...(spotlight ? [spotlight] : [])] };
+export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, prompts = [] }) {
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(spotlight ? [spotlight] : [])] };
+}
+
+/** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,
+ *  not just a hostname, or else its agent's and what kind of Mac it is. */
+export function goodName(agent, run = spawnSync) {
+  const read = (...cmd) => String(run(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: 10000 }).stdout || '');
+  const model = /Model Name: (.+)/.exec(read('/usr/sbin/system_profiler', 'SPHardwareDataType'))?.[1].trim() || null;
+  const own = read('/usr/sbin/scutil', '--get', 'ComputerName').trim();
+  if (own.includes(' ') && own !== model && own.length <= 64) return own;
+  return model && agent ? `${agent}'s ${model}`.slice(0, 64) : model;
 }
 
 /** A laptop that is let sleep goes silent for good reasons; any other Mac's silence is something to look at. */
