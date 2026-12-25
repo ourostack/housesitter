@@ -132,9 +132,9 @@ export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = 
 export function goodName(agent, run = spawnSync) {
   const read = (...cmd) => String(run(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: 10000 }).stdout || '');
   const model = /Model Name: (.+)/.exec(read('/usr/sbin/system_profiler', 'SPHardwareDataType'))?.[1].trim() || null;
-  const own = read('/usr/sbin/scutil', '--get', 'ComputerName').trim();
+  const own = read('/usr/sbin/scutil', '--get', 'ComputerName').trim().replace(/ \(\d+\)$/, ''); // macOS numbers a name that is taken
   if (own.includes(' ') && own !== model && own.length <= 64) return own;
-  return model && agent ? `${agent}'s ${model}`.slice(0, 64) : model;
+  return model && agent ? `${agent}'s ${model}`.slice(0, 64) : null; // the model alone would be every other one's name too
 }
 
 /** A laptop that is let sleep goes silent for good reasons; any other Mac's silence is something to look at. */

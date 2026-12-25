@@ -103,9 +103,7 @@ test('only a plugin failure allows --this-mac check-in to continue, still respec
   assert.equal(result.status, 1, result.stderr);
   const { results } = JSON.parse(result.stdout);
   assert.deepEqual(results.filter((r) => !r.ok && !r.decision).map((r) => r.id), ['plugin']);
-  assert.match(result.stderr, /fixture check-in as Mac mini\n[\s\S]*fixture install/);
-  const saved = JSON.parse(fs.readFileSync(path.join(kvm.root, 'config.json'), 'utf8'));
-  assert.deepEqual([saved.macs.studio.about.name, saved.fleet.name], ['Mac mini', 'Mac mini'], 'its KVM and its check-in call it the same');
+  assert.match(result.stderr, /fixture check-in as Ada's Mac mini\n[\s\S]*fixture install/);
   const generated = cli(kvm, args, { generated: true });
   assert.equal(generated.status, 1, generated.stderr);
   assert.match(generated.stdout, /nothing was sent or installed.*generated from fixture\.json/);
@@ -114,6 +112,27 @@ test('only a plugin failure allows --this-mac check-in to continue, still respec
   assert.match(blocked.stdout, /not hardened/);
   assert.doesNotMatch(generated.stderr + blocked.stderr, /fixture check-in|fixture install/);
   assert.equal(fs.existsSync(path.join(kvm.root, 'Library/LaunchAgents')), false);
+});
+
+test('a KVM keeps the name its Mac has, and else gets the good one that the Mac checks in by', async () => {
+  const name = 'studio', refs = defaultRefs(name), file = '/etc/kvmd/user/housesitter/config.json';
+  for (const [had, about, want] of [
+    [undefined, undefined, { name: "Ada's Mac mini" }],
+    [{ name: 'Den', kind: 'personal', agent: 'Ada' }, undefined, { name: 'Den', kind: 'personal', agent: 'Ada' }],
+    [{ kind: 'personal' }, { agent: 'Ada' }, { kind: 'personal', agent: 'Ada', name: "Ada's Mac mini" }],
+    [{ name: 'Den' }, { name: 'Attic' }, { name: 'Attic' }],
+  ]) {
+    const { s, world, deps } = fakeDeps({ apiClosed: false });
+    s.rootKeys.push('fixture');
+    s.files[file] = JSON.stringify({ name, unlock: false, ...(had ? { about: had } : {}) });
+    world.st.inited = true;
+    world.st.adminPassword = 'fixture-admin';
+    deps.secrets.set(refs.admin, world.st.adminPassword);
+    const x = { name, refs, mac: about ? { about } : {}, deps, say: () => {}, goodName: () => "Ada's Mac mini" };
+    await adopt(x);
+    assert.deepEqual(JSON.parse(s.files[file]).about, want);
+    assert.deepEqual(x.about, want, 'and the Mac checks in by it');
+  }
 });
 
 test('the installed version check distinguishes drift, no plugin and no reliable answer without writing', async () => {

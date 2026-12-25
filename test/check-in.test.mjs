@@ -33,7 +33,8 @@ test('a Mac given no name gets one a person would call it', () => {
   assert.equal(goodName('Grace', mac("Ada's Mac mini", 'Mac mini')), "Ada's Mac mini", 'the name in its settings');
   assert.equal(goodName('Grace', mac('grace-mini', 'Mac mini')), "Grace's Mac mini", 'a hostname is no name');
   assert.equal(goodName('Grace', mac('Mac mini', 'Mac mini')), "Grace's Mac mini", 'nor is what every Mac mini is called');
-  assert.equal(goodName(null, mac('grace-mini', 'Mac mini')), 'Mac mini');
+  assert.equal(goodName('Grace', mac('Mac mini (2)', 'Mac mini')), "Grace's Mac mini", 'numbered by macOS');
+  assert.equal(goodName(null, mac('grace-mini', 'Mac mini')), null, 'no name rather than one that others have');
   assert.equal(goodName('Grace', mac('grace-mini', null)), null, 'macOS would not say');
 });
 

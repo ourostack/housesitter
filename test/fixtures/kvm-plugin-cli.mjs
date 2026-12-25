@@ -24,7 +24,7 @@ fs.existsSync = (file) => {
 child.spawn = denied;
 child.execFile = (file, args, opts, done) => (file === '/usr/bin/osascript' ? done(null, '[]', '') : denied()); // no window is open
 child.spawnSync = (file, args, opts) => {
-  if (file === '/usr/sbin/scutil') return { status: 0, stdout: 'controller\n' };
+  if (file === '/usr/sbin/scutil') return { status: 0, stdout: "Ada's Mac mini\n" };
   if (file === '/usr/sbin/system_profiler') return { status: 0, stdout: '      Model Name: Mac mini\n' };
   if (file === '/usr/bin/pmset') return { status: 0, stdout: '' };
   if (file === '/usr/local/bin/tailscale') return { status: 0, stdout: JSON.stringify({ Peer: {

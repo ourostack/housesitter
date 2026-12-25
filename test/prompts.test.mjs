@@ -21,11 +21,12 @@ function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null,
 const win = (id, owner, width = 460) => ({ id, owner, width });
 
 test('the check-in tells of a prompt that waits, not of one that comes and goes', async () => {
-  const seen = (...looks) => { let waits = 0; return openPrompts({ windows: async () => looks.shift(), wait: async () => { waits += 1; } }).then((said) => [said, waits]); };
-  assert.deepEqual(await seen([win(1, 'Finder')]), [[], 0], 'nothing to wait for');
-  assert.deepEqual(await seen([win(1, 'SecurityAgent')], []), [[], 1]);
-  assert.deepEqual(await seen([win(1, 'SecurityAgent')], [win(2, 'SecurityAgent')]), [[], 1], 'another one, just opened');
-  assert.deepEqual(await seen([win(1, 'SecurityAgent'), win(2, 'SecurityAgent')], [win(1, 'SecurityAgent'), win(2, 'SecurityAgent')]), [['a password or keychain prompt is waiting on its screen'], 1]);
+  const look = (before, ...now) => openPrompts(before, async () => now);
+  const first = await look([], win(1, 'SecurityAgent'), win(2, 'SecurityAgent'), win(3, 'Problem Reporter'), win(4, 'Finder'));
+  assert.deepEqual(first, { up: ['SecurityAgent 1', 'SecurityAgent 2'], say: [] }, 'a person may be typing in it');
+  assert.deepEqual((await look(first.up, win(1, 'SecurityAgent'), win(2, 'SecurityAgent'))).say, ['a password or keychain prompt is waiting on its screen']);
+  assert.deepEqual((await look(first.up, win(5, 'SecurityAgent'))).say, [], 'another one, just opened');
+  assert.deepEqual(await look(first.up), { up: [], say: [] });
 });
 
 test('sign-ins that one app keeps opening are told once, with what opens them and why they cannot finish', async () => {
