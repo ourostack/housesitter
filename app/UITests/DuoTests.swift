@@ -49,6 +49,7 @@ import XCTest
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20), "the Mac is beside the house")
         XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.exists, "the house stays")
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForNonExistence(timeout: 10), "no Back button beside the house")
         sleep(3)
         try hinge.shot("2-book")
         app.buttons["Ask Housesitter"].firstMatch.tap()
@@ -98,6 +99,16 @@ import XCTest
         if !control.waitForExistence(timeout: 5) { one("Studio").tap() }
         XCTAssertTrue(control.waitForExistence(timeout: 20))
         try hinge.shot("8-tabletop-mac")
+
+        // Keep the Mac open while the same navigation stack moves to the cover and back.
+        let original = app.navigationBars.buttons.element.label
+        try hinge.set(.closed)
+        XCTAssertTrue(namedBack(in: app).waitForExistence(timeout: 10), "Back is named after folding shut on Studio")
+        try hinge.shot("8a-shut-mac")
+        try hinge.set(.partiallyOpen)
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        XCTAssertEqual(app.navigationBars.buttons.element.label, original, "the tabletop keeps its original Back label")
+
         control.tap()
         XCTAssertTrue(pad.waitForExistence(timeout: 20))
         sleep(3)
@@ -109,15 +120,25 @@ import XCTest
 }
 
 extension DuoTests {
+    private func namedBack(in app: XCUIApplication) -> XCUIElement {
+        app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).element
+    }
+
     func testBackFromAMacOnTheShutPhone() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge(), app = XCUIApplication()
         try hinge.set(.closed)
+        XCUIDevice.shared.orientation = .portrait
         let appearance = XCUIDevice.shared.appearance
         defer { XCUIDevice.shared.appearance = appearance }
         let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch
         let control = app.buttons["Control Studio"].firstMatch
-        let back = app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).element
+        let back = namedBack(in: app)
+        func returnedHome() {
+            XCTAssertTrue(control.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(studio.waitForExistence(timeout: 10))
+            XCTAssertTrue(studio.isHittable)
+        }
         for (name, look, hour) in [("light", XCUIDevice.Appearance.light, "13"), ("dark", .dark, "21")] {
             XCUIDevice.shared.appearance = look
             app.launchArguments = ["-fresh", "YES", "-hour", hour, "-tailnet", "(\"http://127.0.0.1:4173\")"]
@@ -129,16 +150,23 @@ extension DuoTests {
             try hinge.shot("shut-mac-\(name)")
             let visit = "Shut Duo, iOS \(UIDevice.current.systemVersion), \(name)"
             guard back.waitForExistence(timeout: 10) else {
-                XCTFail("\(visit): no named Back button. Labels: \(app.buttons.allElementsBoundByIndex.map(\.label))")
+                XCTFail("\(visit): no named Back button. Navigation labels: \(app.navigationBars.buttons.allElementsBoundByIndex.map(\.label))")
                 continue
             }
+            XCTAssertEqual(app.navigationBars.buttons.count, 1, "a single Back button")
             XCTAssertTrue(back.isHittable)
             print("\(visit): \(back.label)")
             back.tap()
-            XCTAssertTrue(control.waitForNonExistence(timeout: 10))
-            XCTAssertTrue(studio.waitForExistence(timeout: 10))
-            XCTAssertTrue(studio.isHittable)
+            returnedHome()
             try hinge.shot("shut-home-\(name)")
+
+            studio.tap()
+            XCTAssertTrue(control.waitForExistence(timeout: 20))
+            XCTAssertTrue(back.waitForExistence(timeout: 10))
+            print("\(visit): swipe from the left edge")
+            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+            edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
+            returnedHome()
         }
     }
 }
