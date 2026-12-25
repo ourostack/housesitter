@@ -260,8 +260,10 @@ import XCTest
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 3) { no.tap() }
-        sleep(3) // the sample answers after two seconds
         picture("chat 5 sent, keyboard up")
+        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes") // two seconds, and longer on a busy machine
+        sleep(1)
+        picture("chat 5b answered, keyboard up")
         app.seesNewAnswer(over: app.buttons["Don’t ask about Studio"].firstMatch)
         XCTAssertTrue(app.staticTexts["Housesitter"].firstMatch.isHittable, "the title stays")
         XCUIDevice.shared.press(.home)
@@ -406,9 +408,12 @@ extension XCUIApplication {
         XCTAssertFalse(buttons["Jump to latest"].exists, "you are still at the latest message", line: line)
     }
 
+    /// The end of the sample's answer to "in full": no older answer has these words.
+    var newAnswer: XCUIElement { staticTexts.matching(NSPredicate(format: "label CONTAINS 'That is all of it'")).firstMatch }
+
     /// After a send, the long answer that came: it can be taller than the room, so its end is what shows above the message box.
     func seesNewAnswer(over box: XCUIElement, line: UInt = #line) {
-        let end = staticTexts.matching(NSPredicate(format: "label CONTAINS 'That is all of it'")).firstMatch
+        let end = newAnswer
         guard end.exists else { return XCTFail("the answer isn't there", line: line) }
         let title = navigationBars.firstMatch.frame.maxY
         XCTAssertTrue(end.frame.maxY > title && end.frame.maxY <= box.frame.minY, "the answer's end (\(end.frame)) shows between the title (\(title)) and the message box (\(box.frame))", line: line)
