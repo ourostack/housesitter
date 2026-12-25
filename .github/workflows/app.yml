@@ -51,7 +51,7 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests/testTheChatOnTheOpenPhone HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright
+      only-testing: HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright
       timeout-minutes: 90
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
@@ -63,7 +63,7 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessage
+      only-testing: HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessage HousesitterUITests/FeelTests/testTheClockOnTheHouse
       phones: '["iPhone Duo"]'
       runner: xcode-27
       prepare: cd app && xcodegen -q

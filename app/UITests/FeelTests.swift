@@ -73,15 +73,28 @@ import XCTest
         let hinge = try OuroDuoHinge()
         try hinge.set(.open)
         start("13")
-        for _ in 0..<3 where (app.frame.height > app.frame.width) != upright { try hinge.rotateRight() }
-        XCTAssertEqual(app.frame.height > app.frame.width, upright, "the open Duo is held the way this test needs: \(app.frame.size)")
+        // The size can still be the one from before the last turn, so give each turn time to settle.
+        func isUpright() -> Bool { sleep(3); let size = app.windows.firstMatch.frame.size; return size.height > size.width }
+        for _ in 0..<3 {
+            if isUpright() == upright { break }
+            try hinge.rotateRight()
+        }
+        XCTAssertEqual(isUpright(), upright, "the open Duo is held the way this test needs")
+        // Beside the house, the Mac has its own button to ask from.
+        XCTAssertEqual(app.buttons["Ask about it"].firstMatch.exists, !upright, "the house is beside a Mac only on its side")
         return hinge
     }
 
     private func typeInALongChat(_ held: String, on hinge: OuroDuoHinge? = nil) async throws {
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start("13")
+<<<<<<< HEAD
         app.buttons["Ask Housesitter"].firstMatch.tap()
+=======
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 60), "just after the hinge moves, a tap can miss")
+        ask.tap()
+>>>>>>> feel-open-folds
         let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
         let box = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
