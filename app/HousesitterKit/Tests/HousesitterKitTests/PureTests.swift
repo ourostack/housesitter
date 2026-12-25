@@ -138,7 +138,7 @@ import Testing
         let say = { (json: String, asks: Int, held: Int) in Fleet.gable(Self.macs(json), reachedAny: true, asks: asks, held: held).words }
         #expect(say("[\(well)]", 0, 0) == "All is well")
         #expect(say("[\(well)]", 1, 1) == "Housesitter needs your OK")
-        #expect(say("[\(well)]", 0, 1) == "One thing is on hold")
+        #expect(say("[\(well)]", 0, 1) == "Every Mac is well", "something on hold may wait for you")
         #expect(say("[\(well),\(bad("B", "Frozen"))]", 1, 1) == "B: frozen", "a Mac in trouble comes first")
         #expect(say("[\(bad("B", "Frozen")),\(well),\(bad("C", "Off"))]", 0, 0) == "2 Macs need a look")
         #expect(say(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}}]"#, 0, 0) == "A: its plug is off")
@@ -151,7 +151,7 @@ import Testing
         gone[0].reached = false
         #expect(Fleet.gable(gone, reachedAny: true).words == "Connecting…", "what one said before is not how it is now")
         gone[0].lost = true
-        #expect(Fleet.gable(gone, reachedAny: true).words == "Can’t reach A")
+        #expect(Fleet.gable(gone, reachedAny: true) == Fleet.Gable(words: "Can’t reach A", lines: "Can’t reach\nA", short: "Can’t reach one Mac"), "a long name gets a line of its own before it goes")
     }
 
     /// A Mac that says only what kind it is gets its agent's name, and no window says a name twice.

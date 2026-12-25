@@ -16,26 +16,34 @@ extension Paint {
 /// The house, with some words in its gable and what stands inside.
 struct Housefront<Inside: View>: View {
     let words: String
-    /// What to say instead when a long name makes that too long for the gable.
+    /// What to say instead when a long name makes that too long for the gable: in two lines, else without the name.
+    var lines: String?
     var short: String?
     var busy = false
     @ViewBuilder let inside: Inside
     @Environment(\.colorScheme) private var scheme
     @Environment(\.sun) private var sun
+    @Environment(\.low) private var low
 
     var body: some View {
         let paint = Paint(scheme)
-        Shell(paint: paint, sun: sun, busy: busy) {
+        Shell(paint: paint, sun: sun, busy: busy, roof: low ? 102 : 124) {
             VStack(spacing: 16) {
-                ViewThatFits(in: .horizontal) { Text(words); if let short { Text(short) }; Text(words).minimumScaleFactor(0.5) }
-                    .font(.title2.bold()).foregroundStyle(paint.ink).lineLimit(1)
-                    .contentTransition(.opacity).padding(.horizontal, 38).frame(height: 40).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                ViewThatFits(in: .horizontal) {
+                    Text(words).lineLimit(1).padding(.horizontal, 38)
+                    // The gable is wider where the second line is.
+                    if let lines { Text(lines).font(.title3.bold()).lineLimit(2).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16) }
+                    if let short { Text(short).lineLimit(1).padding(.horizontal, 38) }
+                    Text(words).lineLimit(1).minimumScaleFactor(0.5).padding(.horizontal, 38)
+                }
+                    .font(.title2.bold()).foregroundStyle(paint.ink)
+                    .contentTransition(.opacity).frame(height: 40).dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .accessibilityAddTraits(.isHeader)
                 inside
             }
-            .padding(.top, 78).padding(.horizontal, 26).padding(.bottom, 30)
+            .padding(.top, low ? 57 : 78).padding(.horizontal, 26).padding(.bottom, 30)
         }
-        .padding(.top, 74).padding(.horizontal, 30)
+        .padding(.top, low ? 16 : 74).padding(.horizontal, 30)
         .frame(maxWidth: 460)
     }
 }

@@ -122,7 +122,11 @@ extension DuoTests {
         app.launch()
         let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch
         XCTAssertTrue(studio.waitForExistence(timeout: 40))
+        try turnUpright(app, on: hinge)
+        return studio
+    }
 
+    private func turnUpright(_ app: XCUIApplication, on hinge: OuroDuoHinge) throws {
         // A launch can undo XCUIDevice's orientation request. Turn the physical Duo and read the settled cover window.
         let window = app.windows.firstMatch
         for _ in 0..<3 {
@@ -133,7 +137,6 @@ extension DuoTests {
         let size = window.frame.size
         XCTAssertTrue(size.width > 0 && size.height > size.width, "Expected the upright cover after launch, got \(size)")
         print("Upright cover after launch: \(size)")
-        return studio
     }
 
     private func openStudio(_ studio: XCUIElement, in app: XCUIApplication) {
@@ -225,6 +228,7 @@ extension DuoTests {
     func testHousesOnTheFoldingPhone() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge(), app = XCUIApplication()
+        continueAfterFailure = true // every picture is wanted
         for (port, name) in [(4181, "one"), (4182, "two"), (4183, "three"), (4185, "five")] {
             for hour in ["13", "22"] {
                 try hinge.set(.closed)
@@ -232,8 +236,16 @@ extension DuoTests {
                 app.launch()
                 let ada = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Mac mini'")).firstMatch
                 XCTAssertTrue(ada.waitForExistence(timeout: 40))
+                try turnUpright(app, on: hinge)
                 sleep(port >= 4183 ? 18 : 4) // one that can't be reached is called so after a while
                 try hinge.shot("house-\(name)-\(hour)-shut")
+                if port == 4182 { // both windows and both names, without a swipe
+                    let ask = app.buttons["Ask Housesitter"].firstMatch.frame
+                    for mac in ["Ada’s Mac mini", "Grace’s Mac mini"] {
+                        let window = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", mac)).firstMatch.frame
+                        XCTAssertTrue(window.height > 0 && window.minY >= 0 && window.maxY <= ask.minY, "\(mac) at \(window) is clear of the box at \(ask)")
+                    }
+                }
                 try hinge.set(.open)
                 sleep(4)
                 try hinge.shot("house-\(name)-\(hour)-open")

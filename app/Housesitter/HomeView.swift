@@ -133,7 +133,7 @@ struct HomeView: View {
     private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Housefront(words: fleet.gable.words, short: fleet.gable.short, busy: fleet.macs.contains { $0.work?.now != nil }) {
+                Housefront(words: fleet.gable.words, lines: fleet.gable.lines, short: fleet.gable.short, busy: fleet.macs.contains { $0.work?.now != nil }) {
                     if !looked, fleet.macs.contains(where: \.mayControl) {
                         Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.kvm != nil && $0.isPrivate } ? " Blinds stay down until you do." : "")")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
@@ -315,6 +315,8 @@ private struct OnTheGround: ViewModifier {
 extension EnvironmentValues {
     /// How tall the screen a house stands in is.
     @Entry var viewport = 0.0
+    /// That is little, as on a shut Duo: the sky, the roof and the gaps give way, so that two windows and their names still fit.
+    var low: Bool { viewport > 0 && viewport < 690 }
 }
 
 /// Outside, behind a house that scrolls. Once it does, the sky comes down over it, so the clock can still be read.
@@ -385,10 +387,11 @@ private struct Floors: View {
     /// None of them can be reached: the gable says so once, for all.
     let away: Bool
     let open: (Mac.ID) -> Void
+    @Environment(\.low) private var low
 
     var body: some View {
         let housed = macs.filter(\.hasHousesitter)
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: low ? 14 : 22) {
             // Without a Housesitter it has no window, and you still hear when it needs you.
             ForEach(macs.filter { !$0.hasHousesitter && $0.needsYou && !away }) { mac in
                 HouseNote(lead: mac.title, text: mac.news ?? mac.word, more: mac.note, alarm: true) { open(mac.id) }
@@ -415,13 +418,14 @@ private struct Sill: View {
     let away: Bool
     @Environment(Screens.self) private var screens
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.low) private var low
     /// Whether you have been to any window, and whether you have seen blinds go up at one. The first is told above the windows.
     @AppStorage("looked") private var looked = false
     @AppStorage("raised") private var raised = false
 
     var body: some View {
         let paint = Paint(scheme)
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: low ? 7 : 11) {
             Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil, even: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.title).font(.title3.weight(.semibold)).foregroundStyle(paint.ink)

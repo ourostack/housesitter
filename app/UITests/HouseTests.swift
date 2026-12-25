@@ -14,9 +14,9 @@ import XCTest
 
     private func button(_ name: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
 
-    /// `short` is what it says where a name makes that too long for this phone's gable.
-    private func says(_ words: String, short: String? = nil) {
-        let either = app.staticTexts.matching(NSPredicate(format: "label IN %@", [words, short ?? words])).firstMatch
+    /// `lines` is how it says that where a name makes it too long for one line.
+    private func says(_ words: String, lines: String? = nil) {
+        let either = app.staticTexts.matching(NSPredicate(format: "label IN %@", [words, lines ?? words])).firstMatch
         XCTAssertTrue(either.waitForExistence(timeout: 40), "the gable says \(words)")
     }
 
@@ -55,8 +55,8 @@ import XCTest
             picture("two at \(hour)")
 
             house(4183, ["-hour", hour])
-            says("Can’t reach Attic Mac", short: "Can’t reach one Mac")
-            same(["Ada’s Mac mini", "Grace’s Mac mini", "Attic Mac"])
+            says("Can’t reach Evangeline’s Mac mini", lines: "Can’t reach\nEvangeline’s Mac mini")
+            same(["Ada’s Mac mini", "Grace’s Mac mini", "Evangeline’s Mac mini"])
             sleep(4)
             picture("three at \(hour)")
             app.swipeUp()

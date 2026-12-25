@@ -227,7 +227,7 @@ if not config and args[:1] != ["0"]:  # on any free port others may run beside i
     LAPTOP = mac("Ada's old MacBook", "Ada", kvm=None)
     house(4181, dict(ADA))
     house(4182, dict(ADA), dict(GRACE), dict(LAPTOP))
-    house(4183, dict(ADA), dict(GRACE), mac("Attic Mac", "Ada", kvm="gone"))
+    house(4183, dict(ADA), dict(GRACE), mac("Mac mini", "Evangeline", kvm="gone"))  # a long name
     house(4185, dict(ADA), dict(GRACE), mac("Studio", "Ada", "Frozen", "bad", note="It has power but isn't answering.", since=ago(40)),
           mac("Attic Mac", "Ada", kvm="gone"), mac("Kitchen iMac", "Grace"), dict(LAPTOP, word="Needs a look", tone="warn", note="Disk 3 GB free, below 20 GB."))
 

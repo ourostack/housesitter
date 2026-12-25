@@ -244,6 +244,9 @@ import Observation
 
     public struct Gable: Equatable, Sendable {
         public var words: String
+        /// The same in two lines, for a name too long for one.
+        public var lines: String?
+        /// Without the name, for one too long even for that.
         public var short: String?
     }
 
@@ -253,13 +256,13 @@ import Observation
         let need = macs.filter { $0.needsYou || $0.lost || $0.plugOff }
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
         if let one = need.first {
-            if one.lost { return Gable(words: "Can’t reach \(one.title)", short: "Can’t reach one Mac") }
-            return Gable(words: "\(one.title): \(one.how)", short: one.empty ? nil : "One Mac: \(one.how)")
+            if one.lost { return Gable(words: "Can’t reach \(one.title)", lines: "Can’t reach\n\(one.title)", short: "Can’t reach one Mac") }
+            return Gable(words: "\(one.title): \(one.how)", lines: one.empty ? nil : "Look in on\n\(one.title)", short: one.empty ? nil : "One Mac: \(one.how)")
         }
         if let asks, asks > 0 { return Gable(words: "Housesitter needs your OK") }
         if reachedAny == nil || macs.contains(where: { !$0.reached }) { return Gable(words: "Connecting…") }
-        if let busy = macs.first(where: { $0.work?.now != nil }) { return Gable(words: "Busy with \(busy.title)", short: "Housesitter is busy") }
-        if held > 0 { return Gable(words: held == 1 ? "One thing is on hold" : "\(held) things are on hold") }
-        return Gable(words: asks == nil ? "Every Mac is well" : "All is well")
+        if let busy = macs.first(where: { $0.work?.now != nil }) { return Gable(words: "Busy with \(busy.title)", lines: "Busy with\n\(busy.title)", short: "Housesitter is busy") }
+        // Something on hold may wait for a person or not; a note under the windows says what it is.
+        return Gable(words: asks == nil || held > 0 ? "Every Mac is well" : "All is well")
     }
 }
