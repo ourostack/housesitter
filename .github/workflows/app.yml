@@ -14,7 +14,6 @@ jobs:
       matrix:
         include:
           - { name: v1190-plain-early, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", takes: "0", taken: "0.02,0.03,0.04,0.05,0.06", load: 0, tests: testProbeSend }
-          - { name: v1190-traced-early, kit: "revision: d33c314f37df6e12255997ea39cbac2552919702", wait: 2, sends: 30, ios: "27.3", takes: "0", taken: "0.02,0.03,0.04,0.05,0.06", load: 0, tests: testProbeSend }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
       ANSWER_AFTER: ${{ matrix.wait }}
@@ -22,7 +21,7 @@ jobs:
       TEST_RUNNER_TAKES: ${{ matrix.takes }}
       TEST_RUNNER_TAKEN: ${{ matrix.taken }}
       TEST_RUNNER_WAIT: ${{ matrix.wait }}
-      TEST_RUNNER_SENDS: ${{ matrix.sends }}
+      TEST_RUNNER_SENDS: "5"
     steps:
       - uses: actions/checkout@v5
       - name: A shut iPhone Duo on the newest iOS
@@ -62,12 +61,20 @@ jobs:
           python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
           sysctl -n hw.ncpu; for i in $(seq 1 ${{ matrix.load }}); do yes > /dev/null & done
           cd app
-          xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/${{ matrix.tests }} -resultBundlePath "$RUNNER_TEMP/r.xcresult" > "$RUNNER_TEMP/out/test.log" 2>&1
-          status=$?
-          grep -E "^PROBE|^SCROLL|error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/out/test.log"
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/r.xcresult" --output-path "$RUNNER_TEMP/out/pictures" > /dev/null
-          grep -oE "^(PROBE|SCROLL) [0-9]+ [A-Z]+" "$RUNNER_TEMP/out/test.log" | cut -d" " -f3 | sort | uniq -c
-          pkill yes; mkdir -p "$RUNNER_TEMP/films"; mv "$RUNNER_TEMP"/out/pictures/*.mp4 "$RUNNER_TEMP/films/"; cp /tmp/listtrace.log "$RUNNER_TEMP/out/"; du -sh "$RUNNER_TEMP/out"
+          # In rounds of five, so one start that goes wrong costs one send and not the rest.
+          log="$RUNNER_TEMP/out/test.log"; touch "$log"
+          for round in $(seq 1 9); do
+            [ "$(grep -cE '^(PROBE|SCROLL) ' "$log")" -ge ${{ matrix.sends }} ] && break
+            echo "ROUND $round" >> "$log"
+            xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/${{ matrix.tests }} -resultBundlePath "$RUNNER_TEMP/r$round.xcresult" >> "$log" 2>&1
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/r$round.xcresult" --output-path "$RUNNER_TEMP/out/pictures/$round" > /dev/null
+            mkdir -p "$RUNNER_TEMP/films/$round"; mv "$RUNNER_TEMP/out/pictures/$round"/*.mp4 "$RUNNER_TEMP/films/$round/"
+          done
+          grep -E "^ROUND|^PROBE|^SCROLL|: error:|Test Case.*(passed|failed)" "$log"
+          grep -oE "^(PROBE|SCROLL) [0-9]+ [A-Z]+" "$log" | cut -d" " -f3 | sort | uniq -c
+          pkill yes; cp /tmp/listtrace.log "$RUNNER_TEMP/out/"
+          mkdir -p "$RUNNER_TEMP/out/crashes"; find ~/Library/Logs/DiagnosticReports -name '*ousesitter*' -exec cp {} "$RUNNER_TEMP/out/crashes/" \;
+          ls "$RUNNER_TEMP/out/crashes"; du -sh "$RUNNER_TEMP/out"
           exit 0 # a probe: it counts
       - uses: actions/upload-artifact@v4
         if: always()
