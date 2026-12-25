@@ -44,7 +44,7 @@ struct TalkView: View {
                     }
                     if talk.working, talk.asks.isEmpty {
                         OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, streaming: true) {
-                            Text(talk.slow ? "Still working on it. After a quiet spell that can take a few minutes. You can leave: \(alerts.allowed == true && alerts.trouble == nil ? "you’ll get a notification" : "the answer will be here")." : talk.said.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+                            Text(talk.slow ? "Still working on it. After a quiet spell that can take a few minutes. You can leave: \(alerts.allowed == true && alerts.trouble == nil ? "you’ll get a notification" : "the answer will be here")." : talk.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                         }
                     }
                 }
@@ -106,7 +106,8 @@ struct TalkView: View {
         switch talk.outgoing?.state {
         case .failed: "Retry, edit or delete the one that didn’t go"
         case .unsure: "Checking whether your last message arrived"
-        default: talk.canSend ? nil : talk.asks.isEmpty ? "Housesitter is still on your last message" : "Housesitter is waiting for your answer"
+        case .sending: "Sending your last message"
+        case nil: talk.canSend ? nil : "Housesitter is waiting for your answer"
         }
     }
 
@@ -167,7 +168,10 @@ struct TalkView: View {
 
     @ViewBuilder private func message(_ said: Talk.Said, continued: Bool) -> some View {
         switch said.from {
-        case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) } footer: { about(said.about, said.passed) }
+        case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) } footer: {
+            about(said.about, said.passed)
+            if let state = said.state { Text(state == "waiting" ? "Not read yet" : "Read").font(.footnote).foregroundStyle(Paint(scheme).soft) }
+        }
         case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { Text(said.text) }
         case .app: note(said.text)
         }

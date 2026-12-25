@@ -12,7 +12,7 @@ import { readIncidents, readRecovery, renderRecovery } from '../src/recovery.mjs
 import { findMain, readState, renderState, restart, resumeOnly, stopped, watch } from '../src/copilot-app.mjs';
 import { DONE, FINISHED, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
-const skip = !haveSqlite() || typeof WebSocket !== 'function';
+const skip = typeof WebSocket !== 'function';
 const BUNDLE = '/Applications/Fake Copilot.app';
 const SCRATCH = process.env.TMPDIR; // the sandbox setup.mjs removes
 const A = 'aaaaaaaa-0000-4000-8000-000000000001', B = 'bbbbbbbb-0000-4000-8000-000000000002', C = 'cccccccc-0000-4000-8000-000000000003';
@@ -114,6 +114,7 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
   const state = path.join(root, 'state');
   const d = realHeartbeatDeps({ home: root, copilotHome: home, state });
   Object.assign(d, {
+    sql: app.sql,
     hackamore: ['hackamore'],
     appDir: () => BUNDLE,
     appExe: async () => 'fake',

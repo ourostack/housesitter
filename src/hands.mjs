@@ -64,24 +64,24 @@ export function shrinkJpeg(image, maxWidth, { run = spawnSync, platform = proces
 }
 
 export function directTransport(client, { via = `direct ${client.base}`, shrink = shrinkJpeg } = {}) {
-  let real = null;
-  const realSize = async () => {
-    if (real) return real;
-    const s = await client.streamer().catch(() => null);
-    const r = s?.streamer?.source?.resolution || s?.source?.resolution;
-    if (r?.width) real = { width: r.width, height: r.height };
-    return real;
+  const snapshot = async () => {
+    const r = await client.raw('GET', SNAPSHOT_PATH, { timeoutMs: 15000 });
+    if (r.status !== 200) throw new Refusal('action-failed', `snapshot -> HTTP ${r.status}${r.status === 503 ? ' (no video client: the encoder is idle; GLKVM starts it only while something watches)' : ''}`);
+    // A GL-RM1PE (V1.7.1) at 2560x1440 answers 200 with raw H.264 instead of a JPEG (seen 2026-11-08).
+    if (!(r.body?.[0] === 0xff && r.body?.[1] === 0xd8) && r.body?.[0] !== 0x89) throw new Refusal('action-failed', 'snapshot -> not a JPEG (raw H.264: this KVM needs a frame decoded on the device; the sitter does that)');
+    // A snapshot can already be a preview. Ask about this frame's source while the streamer is still warm.
+    const s = await client.streamer?.().catch(() => null);
+    const source = s?.streamer?.source?.resolution || s?.source?.resolution;
+    const width = Number(source?.width), height = Number(source?.height);
+    const real = Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0 ? { width, height } : imageSize(r.body);
+    return { body: r.body, real };
   };
   return {
     via,
     async screenshot({ maxWidth } = {}) {
-      const r = await withWarm(client.warm, () => client.raw('GET', SNAPSHOT_PATH, { timeoutMs: 15000 }));
-      if (r.status !== 200) throw new Refusal('action-failed', `snapshot -> HTTP ${r.status}${r.status === 503 ? ' (no video client: the encoder is idle; GLKVM starts it only while something watches)' : ''}`);
-      // A GL-RM1PE (V1.7.1) at 2560x1440 answers 200 with raw H.264 instead of a JPEG (seen 2026-11-08).
-      if (!(r.body?.[0] === 0xff && r.body?.[1] === 0xd8) && r.body?.[0] !== 0x89) throw new Refusal('action-failed', 'snapshot -> not a JPEG (raw H.264: this KVM needs a frame decoded on the device; the sitter does that)');
-      real = imageSize(r.body);
-      const image = shrink(r.body, maxWidth);
-      return { image, ...imageSize(image), real: (await realSize()) || real };
+      const { body, real } = await withWarm(client.warm, snapshot);
+      const image = shrink(body, maxWidth);
+      return { image, ...imageSize(image), real };
     },
     async click({ x, y, w, h, button = 'left', count = 1 }) {
       const [tx, ty] = absPoint(x, y, w, h);

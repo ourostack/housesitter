@@ -233,23 +233,40 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
   if (opt.kind != null && !['personal', 'work'].includes(opt.kind)) throw new Refusal('input-invalid', `--kind is personal or work; got ${opt.kind}`);
   if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'fleet check-in: choose --install or --uninstall, not both.');
+  if (opt.house != null && !['on', 'off'].includes(opt.house)) throw new Refusal('input-invalid', `--house is on or off; got ${opt.house}`);
+  if (opt.house && !opt.install) throw new Refusal('input-invalid', `--house ${opt.house} is saved for the job that checks in every minute, so give it with --install`);
   const label = 'bot.ouro.housesitter.check-in';
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
   }
   const cfg = loadConfig();
-  const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent, tell: opt.tell }).filter(([, v]) => v));
+  const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
   if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
     throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
   }
+  const notHouse = fleet.house === 'on' && !opt.uninstall ? CheckIn.notForHouse(fleet) : null;
+  if (notHouse && opt.house) throw new Refusal('input-invalid', `--house on: ${notHouse}. Nothing was sent or installed`);
+  if (notHouse && !opt.quiet && !json) say(`○ not checking in for the house: ${notHouse}`);
+  // First, and from what it already knows: it must get out when Tailscale or every KVM is down.
+  const house = fleet.house === 'on' && !opt.uninstall && !notHouse, phones = path.join(path.dirname(configPath()), 'house.json');
+  const saved = house ? Rec.readJson(phones) ?? [] : [], known = await CheckIn.stillHere(saved);
   const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
   if (spotlight?.changed) say(opt.uninstall ? '✓ nothing adds to the folders Spotlight skips any more; those on its list stay' : "✓ Spotlight stays out of agents' folders, and is kept out");
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   let kvms, net;
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const told = await CheckIn.checkIn(CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), kvms, net);
+  const answers = await CheckIn.checkIn({ ...CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), ...(house ? { house } : {}) }, kvms, net);
+  const told = answers.map(({ house: _, ...t }) => t);
+  if (house) {
+    const all = [...new Set([...known, ...answers.flatMap((a) => a.house ?? [])])];
+    if (opt.house && !json) {
+      say((await CheckIn.stillHere(all)).length ? '✓ your iPhone hears once if the whole house goes quiet, and once when it is back'
+        : `○ this Mac will check in for the house each minute, but ${all.length ? 'the Worker outside it does not know your iPhone yet: a KVM names it within five minutes' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
+    }
+    if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
+  }
   if (fleet.tell && !opt.uninstall) {
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
@@ -907,12 +924,12 @@ async function main() {
   if (['click', 'type', 'key', 'scroll', 'computer'].includes(cmd)) othersActing(mac);
   const h = await hands(mac);
   if (cmd === 'screen-clear') {
-    const s = await h.screenshot({});
+    const s = await h.screenshot({ maxWidth: 3840 });
     const f = opt.out || saveShot(name, s.image);
     if (opt.out) fs.writeFileSync(f, s.image);
     const lines = ScreenClear.visionText(f);
     const actions = ScreenClear.readActions({ mac: mac.name, since: Date.now() - ScreenClear.QUIET_MS });
-    const v = ScreenClear.verdict({ screen: ScreenClear.readScreen(lines), actions, me: ScreenClear.actorOf() });
+    const v = ScreenClear.verdict({ screen: ScreenClear.readScreen(lines, s), actions, me: ScreenClear.actorOf() });
     if (json) emit({ file: f, via: s.via, read_with: lines ? 'macOS Vision' : null, ...v }); else say(ScreenClear.renderClear(v, { file: f, via: s.via }));
     return v.clear === true ? 0 : v.clear === false ? 2 : 1;
   }

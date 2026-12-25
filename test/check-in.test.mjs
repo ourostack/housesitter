@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { checkIn, fetchThrough, heardFrom, kvmsOf, maySleep, record, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
+import { checkIn, fetchThrough, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
@@ -155,6 +155,22 @@ test('every KVM is told, and one that fails says why', async () => {
   };
   assert.deepEqual(await checkIn({ name: 'Studio' }, [...['up', 'down', 'old'].map((kvm) => ({ kvm, online: true })), { kvm: 'gone', online: false }], { fetchFn }), [{ kvm: 'up', ok: true }, { kvm: 'down', ok: false, why: 'ECONNREFUSED' }, { kvm: 'old', ok: false, why: 'kind: personal or work' }]);
   assert.deepEqual(seen[0], ['https://up:8443/api/check-in', 'Studio']);
+});
+
+test('a Mac says the house is there for each phone, and drops only one the Worker does not know', async () => {
+  const seen = [];
+  const fetchFn = async (url, o) => { seen.push([o.method, new URL(url).pathname]); if (url.endsWith('c')) throw new Error('offline'); return { status: url.endsWith('b') ? 404 : url.endsWith('d') ? 500 : 200 }; };
+  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), ['a', 'c', 'd']);
+  assert.deepEqual(seen[0], ['POST', '/here/a']);
+  const page = async (_, o) => ({ ok: true, json: async () => (JSON.parse(o.body).house ? { house: ['a'] } : {}) });
+  assert.deepEqual(await checkIn({ name: 'Studio', house: true }, [{ kvm: 'up', online: true }], { fetchFn: page }), [{ kvm: 'up', ok: true, house: ['a'] }]);
+});
+
+test('only a personal Mac that is not managed and never sleeps speaks for the house', () => {
+  const mac = (enrolled, batt = '') => (bin, args) => ({ stdout: bin.endsWith('profiles') ? enrolled : args[1] === 'batt' ? batt : '' });
+  const no = 'Enrolled via DEP: No\nMDM enrollment: No\n';
+  assert.equal(notForHouse({ kind: 'personal' }, mac(no)), null);
+  for (const [fleet, run] of [[{}, mac(no)], [{ kind: 'work' }, mac(no)], [{ kind: 'personal' }, mac('MDM enrollment: Yes (User Approved)')], [{ kind: 'personal' }, mac(undefined)], [{ kind: 'personal' }, mac(no, 'InternalBattery-0')]]) assert.ok(notForHouse(fleet, run));
 });
 
 test('installing the page puts its server and every file it serves on the KVM', async () => {

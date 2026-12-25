@@ -41,10 +41,13 @@ struct DeskView: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        // What it was doing when last heard from is not what it is doing now.
+        let gone = fleet.reachedAny == false || fleet.sitterDown != nil
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if let now = fleet.desk?.now { Entry(text: now.text, why: now.why, when: "Now", current: true) }
+                    if gone { Entry(text: "Can’t reach Housesitter right now", why: "This is the last it said.", alarm: true) }
+                    if let now = fleet.desk?.now { Entry(text: now.text, why: now.why, when: gone ? now.start?.short.capitalizedFirst : "Now", current: !gone) }
                     ForEach(Array((fleet.desk?.held ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, needs: $1.needs, when: "On hold") }
                     ForEach(Array((fleet.desk?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst) }
                 }
@@ -54,6 +57,7 @@ struct DeskView: View {
             .background { Paint(scheme).wall.ignoresSafeArea() }
             .navigationTitle("Housesitter’s work")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Paint(scheme).wall, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar) // or the list shows through behind the title
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
     }

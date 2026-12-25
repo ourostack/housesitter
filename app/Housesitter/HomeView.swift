@@ -74,6 +74,9 @@ struct HomeView: View {
                             .toolbarVisibility(.hidden, for: .navigationBar)
                             .navigationDestination(for: Mac.ID.self) { id in
                                 MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
+                                    .background {
+                                        if #unavailable(iOS 27.2) { HomeBackLabel().allowsHitTesting(false) }
+                                    }
                                     .navigationTransition(.zoom(sourceID: id, in: windows))
                             }
                     }
@@ -182,6 +185,43 @@ struct HomeView: View {
         if let busy = fleet.macs.first(where: { $0.work?.now != nil }) { return "Busy with \(busy.name)" }
         return "All is well"
     }
+}
+
+/// iOS 27.1 leaves Back unnamed on the cover. The phone can fold while the Mac is already on top.
+private struct HomeBackLabel: UIViewControllerRepresentable {
+    @Environment(\.ouroFoldPosture) private var posture
+
+    final class Controller: UIViewController {
+        private weak var home: UINavigationItem?
+        private var original: UIBarButtonItem?
+        private let back = UIBarButtonItem(title: "", style: .plain, target: nil, action: nil)
+        var closed = false { didSet { reconcile() } }
+
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            reconcile()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            reconcile()
+        }
+
+        private func reconcile() {
+            // UIKit takes the Back button from the item just below the visible page.
+            let item = closed ? navigationController?.navigationBar.backItem : nil
+            guard item !== home else { return }
+            if home?.backBarButtonItem === back { home?.backBarButtonItem = original }
+            home = item
+            original = item?.backBarButtonItem
+            back.accessibilityLabel = String(localized: "Back to Home")
+            item?.backBarButtonItem = back
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.closed = posture == .closed }
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.closed = false }
 }
 
 /// What the conversation was opened from.

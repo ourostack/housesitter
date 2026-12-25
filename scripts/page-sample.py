@@ -113,7 +113,7 @@ class Video(Socket):
             pass
 
 
-SAID = []
+SAID, SAYS = [], []
 
 
 class Daemon(socketserver.StreamRequestHandler):
@@ -132,9 +132,24 @@ class Daemon(socketserver.StreamRequestHandler):
             result = {}
             if q["method"] == "session.load":
                 result = {"events": [e for e in SAID if e["sequence"] > p.get("afterSequence", 0)][:p["limit"]], "lastSequence": len(SAID)}
+            if q["method"] == "turn.say":
+                SAYS.append(p)
+                result = {"accepted": True}
             self.out(id=q["id"], ok=True, result=result)
             if q["method"] == "turn.start":
                 self.note("user_message", p["turnId"], text=p["message"])
+                if "one by one" in p["message"]:  # a long job: ten Macs, a few seconds each, and it hears you before each
+                    for done in range(10):
+                        time.sleep(4)
+                        if SAYS:
+                            time.sleep(4)  # or one said just before it looks is read before a test can see it unread
+                            break
+                    for said in SAYS:
+                        self.note("user_message", p["turnId"], text=said["message"], messageId=said["messageId"])
+                    del SAYS[:]
+                    self.note("assistant_delivery", p["turnId"], text="Stopped. I had looked at %d of 10." % (done + 1))
+                    self.note("turn_completed", p["turnId"])
+                    continue
                 time.sleep(2)
                 answer = "Studio froze at 9:16. It still has power, so I'm checking the network before I restart it."
                 if "That isn't your Mac" in p["message"]:

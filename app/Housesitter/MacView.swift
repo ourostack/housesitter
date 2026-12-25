@@ -62,7 +62,8 @@ struct MacView: View {
             if mac?.isPrivate == true { OuroHaptics.play(.turned); seenRaised = true }
             withAnimation(still ? nil : .spring(duration: 0.9, bounce: 0.12)) { raised = 1 }
         }
-        .task(id: here) {
+        // Beside the house this is up before the Mac's own KVM has answered, so it asks once that has.
+        .task(id: here && mac?.mayControl == true ? mac?.address : nil) {
             guard here, let mac, mac.mayControl, let kvm = mac.address else { return }
             while !Task.isCancelled {
                 if let now = try? await Work.of(kvm) { withOuroAnimation(.base, reduceMotion: still) { work = now } }
@@ -112,10 +113,11 @@ struct MacView: View {
             .font(.subheadline)
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
-                if mac.needsYou || mac.lost { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                // What was wrong when it last answered may not be now.
+                if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.word.lowercased())." : nil, alarm: true) } else if mac.needsYou { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
                 if mac.plugOff, !mac.needsYou { Entry(text: "Its smart plug is off", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
-                if let now = work?.now { Entry(text: now.text, why: now.why, when: "Now", by: now.by, current: true) }
+                if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, current: !mac.lost) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
                 if work?.now == nil, let looked = work?.lookedAt {
                     TimelineView(.periodic(from: .now, by: 10)) { _ in
@@ -135,7 +137,7 @@ struct MacView: View {
     }
 
     private func looking(_ mac: Mac) -> String? {
-        guard watching else { return nil }
+        guard watching, !mac.off || screens[id].live.state == .live else { return nil } // off says it all
         if let trouble = screens[id].live.trouble { return trouble }
         switch screens[id].live.state {
         case .waiting: return "Getting its screen…"
@@ -162,7 +164,7 @@ struct MacView: View {
 
     private func actions(_ mac: Mac) -> some View {
         VStack(spacing: 10) {
-            if mac.mayControl, mac.doing == nil, let action = mac.action {
+            if mac.mayControl, !mac.lost, mac.doing == nil, let action = mac.action {
                 OuroButton("\(action.word) \(mac.name)", size: .lg, shape: .pill, fullWidth: true) {
                     if action.op == "power_cycle" { restarting = true } else { Task { await fleet.start(mac) } }
                 }

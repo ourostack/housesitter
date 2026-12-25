@@ -3,6 +3,7 @@ from hermetic import tearDownModule, ROOT, TMP  # noqa: F401  (first: a sandboxe
 import base64
 import http.client
 import importlib.util
+import hashlib
 import io
 import json
 import os
@@ -16,7 +17,7 @@ import time
 import types
 import unittest
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
@@ -278,6 +279,12 @@ class Served(ServerCase):
         self.assertEqual(self.ask("POST", "/api/check-in", "[" * 60000)[0], 400)
         self.assertEqual(self.ask("POST", "/api/check-in", body)[0], 200)
         self.assertEqual(sorted(m["name"] for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"]), ["Mac mini", "Studio"])
+
+    def test_a_mac_that_asks_gets_what_checks_in_for_the_house_and_no_address(self):
+        self.put("push.json", ["https://web.push.apple.com/abc", "https://%s/sealed" % page.APP])
+        ask = lambda **more: json.loads(self.ask("POST", "/api/check-in", json.dumps(dict({"name": "Studio"}, **more)))[1])
+        self.assertEqual(ask(), {"ok": True})
+        self.assertEqual(ask(house=True), {"ok": True, "house": [hashlib.sha256(b"sealed").hexdigest()]})
 
 
 class Control(ServerCase):
@@ -578,6 +585,86 @@ class Push(PageCase):
             self.assertEqual(page.say({"cancel": b}), (200, {"sent": False}))
             self.assertEqual((page.say({"text": "hi", "id": b})[0], len(journal)), (410, 1), "late, and refused")
         page.TALKING.clear()
+
+    def test_a_turn_that_ends_while_the_page_reads_is_never_called_stopped(self):
+        event = {"type": "user_message", "turnId": "a" * 32, "occurredAt": "2026-12-25T00:00:00Z", "data": {"text": "hi"}}
+
+        def read_while(change):
+            def read(line):
+                change()
+                return {"events": [event]}
+            with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", read):
+                got = page.conversation()
+            return got["working"], [row["from"] for row in got["said"]]
+        self.addCleanup(page.TALKING.clear)
+        page.TALKING.add(event["turnId"])
+        self.assertEqual(read_while(page.TALKING.clear), (True, ["me"]), "its answer comes with the next look")
+        self.assertEqual(read_while(lambda: page.TALKING.add(event["turnId"])), (True, ["me"]), "one that begins")
+        page.TALKING.clear()
+        self.assertEqual(read_while(lambda: None), (False, ["me", "app"]), "one that nothing runs any more was cut off")
+
+    def test_what_you_send_while_it_works_reaches_the_turn_or_starts_the_next(self):
+        journal, line_of, new = [], {}, [True]
+
+        class Line:
+            """The agent's daemon: one turn at a time, and only a newer one takes `turn.say`."""
+            sock = type("S", (), {"settimeout": lambda self, s: None})()
+
+            def ask(self, method, **more):
+                if method == "turn.start":
+                    self.events = line_of[more["turnId"]] = queue.Queue()
+                    self.note("user_message", more["turnId"], text=more["message"])
+                if method == "turn.say":
+                    if not new[0]:
+                        raise ValueError("unknown method")
+                    line_of.setdefault("said", []).append((more["turnId"], more["messageId"], more["message"]))
+                    return {"accepted": True}
+                return {"events": list(journal), "lastSequence": len(journal)}
+
+            def note(self, kind, turn, **data):
+                journal.append({"type": kind, "turnId": turn, "occurredAt": "2026-12-24T10:00:00Z", "data": data})
+                line_of[turn].put({"event": kind.replace("_", "."), "turnId": turn, **data})
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def __iter__(self):
+                return iter(self.events.get, None)
+        a, b, c, d = ("%s" % x * 32 for x in "abcd")
+        rows = lambda: [(row["text"], row.get("state")) for row in page.conversation()["said"] if row["from"] == "me"]
+
+        def until(test):
+            end = time.monotonic() + 5
+            while not test() and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertTrue(test())
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda *x: None):
+            self.assertEqual(page.say({"text": "a long job", "id": a})[0], 200)
+            for _ in range(2):  # a phone that lost the answer sends it again
+                self.assertEqual(page.say({"text": "stop", "id": b})[0], 200)
+            self.assertEqual([x[:2] for x in line_of["said"]], [(a, b)], "once, into the turn under way")
+            self.assertEqual(rows(), [("a long job", None), ("stop", "waiting")])
+            self.assertEqual(page.say({"cancel": b}), (200, {"sent": True}))
+            Line().note("user_message", a, text=line_of["said"][0][2], messageId=b)
+            until(lambda: not page.waiting())
+            self.assertEqual(rows(), [("a long job", None), ("stop", "read")])
+            self.assertEqual(page.say({"text": "stop", "id": b})[0], 200)
+            self.assertFalse(page.waiting(), "it has read it, so it isn't sent again")
+
+            new[0] = False  # one that can't take them, or whose turn ends first: they start the next turn, in order
+            page.say({"text": "and this", "id": c})
+            page.say({"text": "then that", "id": d})
+            Line().note("turn_completed", a)
+            until(lambda: page.TALKING == {c})
+            self.assertEqual(rows()[2:], [("and this", None), ("then that", "waiting")])
+            Line().note("turn_completed", c)
+            until(lambda: page.TALKING == {d})
+            self.assertEqual((rows()[2:], page.waiting()), ([("and this", None), ("then that", None)], []))
+            Line().note("turn_completed", d)
+            until(lambda: not page.TALKING)
 
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
