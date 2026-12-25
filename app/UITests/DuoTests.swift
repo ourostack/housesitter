@@ -222,8 +222,9 @@ extension DuoTests {
         let close = app.buttons["Close full screen"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 20))
         isHidden("on the full screen")
-        // The button hides itself after a while. A tap brings it back.
-        if !close.exists { seen.tap() }
+        // The button hides itself after 4 s, and could go between finding it and tapping it. So let it go, then bring it back.
+        XCTAssertTrue(close.waitForNonExistence(timeout: 15))
+        seen.tap()
         XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 10))
         close.tap()
         isBack("once you leave the full screen")
