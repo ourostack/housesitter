@@ -17,7 +17,7 @@ settings:
 packages:
   OuroUIApple:
     url: https://github.com/ourostack/ouro-ui-apple
-    branch: arimendelow/markdown-in-messages
+    exactVersion: 1.19.0
   HousesitterKit:
     path: HousesitterKit
 targets:
