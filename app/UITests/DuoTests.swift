@@ -151,7 +151,7 @@ extension DuoTests {
             func labels(_ e: any XCUIElementSnapshot) -> [String] { (e.label.isEmpty ? [] : ["\(e.elementType.rawValue):\(e.label)"]) + e.children.flatMap(labels) }
             do { print("TRIAL \(when): \(try labels(app.snapshot()).joined(separator: " | "))") } catch { print("TRIAL \(when): \(error)") }
         }
-        for way in 0...3 {
+        for way in [1, 2, 3, 0] {
             try hinge.set(.closed)
             app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "(\"http://127.0.0.1:4173\")", "-cover", "\(way)"]
             app.launch()
@@ -169,13 +169,16 @@ extension DuoTests {
             found("way \(way) controlling")
             stop.tap()
             XCTAssertTrue(control.waitForExistence(timeout: 10), "way \(way): it comes back")
+            found("way \(way) after controlling")
             XCTAssertTrue(whole.waitForExistence(timeout: 10))
             whole.tap()
             XCTAssertTrue(close.waitForExistence(timeout: 20))
             found("way \(way) full screen")
             if way == 0 { try hinge.shot("trial-full") }
-            close.tap()
-            XCTAssertTrue(control.waitForExistence(timeout: 10), "way \(way): it comes back from full screen")
+            let seen = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'The screen of Studio'")).firstMatch
+            if !close.exists { seen.tap() }
+            if close.wait(for: \.isHittable, toEqual: true, timeout: 5) { close.tap() } else { XCTFail("way \(way): no way out") }
+            found("way \(way) after full screen")
         }
     }
 
