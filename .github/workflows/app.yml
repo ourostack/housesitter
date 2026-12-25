@@ -2,7 +2,7 @@ name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
   push:
-    branches: [main]
+    branches: [main, probe/feel]
     paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
   pull_request:
     paths: *paths
