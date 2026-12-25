@@ -135,11 +135,26 @@ export function maySleep(run = spawnSync) {
 
 export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir); return Math.round((s.bavail * s.bsize) / 1e9); };
 
-/** Tells each KVM that is online; one row each: { kvm, ok, why }. One that fails never keeps the others from hearing. */
+/** Why this Mac may not say the house is there, or null. Asked every time: a Mac can be enrolled, or start to sleep, later. */
+export function notForHouse({ kind } = {}, run = spawnSync) {
+  if (kind !== 'personal') return 'it takes a Mac marked --kind personal';
+  if (!/^MDM enrollment: No/m.test(run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 5000 }).stdout || '')) return 'this Mac is managed, or macOS would not say';
+  return maySleep(run) ? 'this Mac sleeps, or goes elsewhere, where it would hide an outage' : null;
+}
+
+/** Tells the Worker outside the house (push/worker.mjs) that this Mac is there, for each phone in `ids`. A phone it doesn't
+ *  know is left out of what this returns; after any other failure it stays, to be tried again next time. */
+export async function stillHere(ids, { fetchFn = fetch } = {}) {
+  const known = await Promise.all(ids.map((id) => fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers: { 'user-agent': 'housesitter-mac' }, signal: AbortSignal.timeout(20000) }).then((r) => r.status !== 404, () => true)));
+  return ids.filter((_, i) => known[i]);
+}
+
+/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it. One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
+      if (r.ok && rec.house) return { kvm, ok: true, house: (await r.json()).house };
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));

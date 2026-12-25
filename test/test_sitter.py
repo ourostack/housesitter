@@ -3596,6 +3596,13 @@ class TheAppRingsToo(unittest.TestCase):
         self.assertEqual(self.rung({}, {"notify": {"kind": "webhook", "url": "https://example.invalid/hook", "test": True}}), [], "a test of the message")
         self.assertEqual(self.rung({}, status=500), [], "it is tried again, and would ring each time")
 
+    def test_it_says_it_is_there_without_waking_the_phone(self):
+        sent = []
+        with patch.object(W, "load", lambda name, default: ["https://web.push.apple.com/abc", self.APP]):
+            W.ring_app(opener=lambda req, timeout: sent.append(req.full_url) or io.BytesIO(), to="here/")
+            W.ring_app(opener=lambda req, timeout: 1 / 0, to="here/")  # no internet costs the sitter nothing
+        self.assertEqual(sent, [W.APP_PUSH + "here/sealed"])
+
 
 class FrameGridWithoutFilters(unittest.TestCase):
     """The Comet's ffmpeg has no filters at all, not even scale (22:33Z, 2026-11-19): every frame id was null."""

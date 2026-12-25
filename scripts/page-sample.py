@@ -142,6 +142,7 @@ class Daemon(socketserver.StreamRequestHandler):
                     for done in range(10):
                         time.sleep(4)
                         if SAYS:
+                            time.sleep(4)  # or one said just before it looks is read before a test can see it unread
                             break
                     for said in SAYS:
                         self.note("user_message", p["turnId"], text=said["message"], messageId=said["messageId"])
