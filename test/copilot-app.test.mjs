@@ -8,6 +8,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { send } from '@ouro.bot/shepherd';
+import { afterStart, beforeQuit } from '../src/queued-sends.mjs';
 import { appRestores, liveSessions, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, render, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
 import { DONE, FINISHED, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
@@ -123,6 +125,436 @@ const sessions = () => [
   { id: C, title: 'busy c', mode: 'interactive', events: MID_TURN },
   { id: D, title: 'old crash', interrupted: true, events: DONE },
 ];
+
+// Seed genuine Shepherd receipts with an in-memory acknowledgement. No connection, queue or delivery.
+async function queuedWorld(t, seed = true) {
+  const w = await world({ sessions: [sessions()[0]], appOpts: { react: (_, __, append) => append('assistant.message', { content: 'READY-TO-RESTART' }) } });
+  t.after(w.done);
+  w.startedAt = Date.now() - 600000;
+  w.opts.resume = false;
+  w.sends = [];
+  const exchange = async ([m]) => {
+    if (m?.type === 'list_workspaces') return [{ type: 'workspace_list', workspaces: [] }, { type: 'general_chat_sessions_list', sessions: [A, B, C].map((id) => ({ id, isRunning: true })) }];
+    if (m?.type === 'send_message' && m.delivery_mode === 'enqueue') {
+      w.sends.push(m);
+      return [{ type: 'session_message_queued', session_id: m.session_id, request_id: m.request_id }];
+    }
+    return [];
+  };
+  w.seed = async (key, id = A) => {
+    const sent = await send({ ...w.deps, exchange, copilotHome: w.home, state: w.deps.shepherdState },
+      { session_id: id, message: 'private queued work', delivery_mode: 'enqueue', as_user: true, idempotency_key: key });
+    assert.equal(sent.status, 'queued');
+    return sent.request_id;
+  };
+  if (seed) w.id = await w.seed('original');
+  w.arrive = (m = w.sends[0], request_id = m.request_id) =>
+    fs.appendFileSync(w.deps.historyPath(A), ev('user.message', { request_id, content: m.prompt }) + '\n');
+  return w;
+}
+
+test('a new session during settling is covered without expanding the resume set or ignoring skips', { skip }, async (t) => {
+  const w = await queuedWorld(t, false);
+  const sleep = w.deps.sleep;
+  let late, skipped;
+  w.deps.sleep = async (ms) => {
+    if (!late) {
+      makeHome(w.home, sessions().slice(0, 3));
+      late = await w.seed('late', C);
+      skipped = await w.seed('skip', B);
+    }
+    await sleep(ms);
+  };
+  const r = await restart({ ...w.opts, resume: true, skip: [B.slice(0, 8)] }, w.deps);
+  assert.deepEqual(r.queued_sends.requests.map((x) => x.request_id), [late]);
+  assert.ok(!JSON.stringify(readState(w.state)).includes(skipped));
+  assert.deepEqual(r.resume.map((x) => x.id), [A]);
+  assert.ok(w.app.received.every((m) => m.id === A));
+});
+
+test('a damaged saved projection cannot supply requests or receipts for a planned takeover', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const run = {}, log = [];
+  w.deps.windowOpen = async () => { throw new Error('runner stopped'); };
+  await assert.rejects(restart(w.opts, w.deps, () => {}, run), /runner stopped/);
+  await stopped({ sig: 'SIGTERM', run, deps: w.deps });
+  const st = w.deps.restartState();
+  const request = st.queued_sends.requests[0];
+  for (const changes of [
+    { requests: [null] },
+    { requests: [{ ...request, after: 'received' }], after: { scan: 'complete', reasons: [] } },
+    { before: { scan: 'partial', reasons: 'private canary' } },
+    { from: 'another generation', requests: [{ ...request, request_id: 'private canary' }] },
+  ]) {
+    w.deps.status({ ...st, queued_sends: { ...st.queued_sends, ...changes } });
+    const saved = readState(w.state);
+    assert.doesNotMatch(renderState(saved) + JSON.stringify(saved), /confirmed received|private canary|"after":"received"/);
+  }
+  w.deps.windowOpen = async () => true;
+  const inspect = t.mock.method(w.deps, 'inspectRetainedDeliveries');
+  const r = await resumeOnly(w.opts, w.deps, (m) => log.push(m));
+  assert.deepEqual(inspect.mock.calls.map((c) => c.arguments[0].previous), [st.intent.deliveries.previous]);
+  assert.deepEqual(r.queued_sends.requests, [{ ...request, after: 'not_observed' }]);
+  assert.doesNotMatch(JSON.stringify([r, readState(w.state), log]), /private canary|confirmed received/);
+  const done = w.deps.restartState();
+  done.queued_sends.after = { scan: 'partial', reasons: [null, 'private canary'], at: '2000-01-01T00:00:00.000Z' };
+  done.queued_sends.requests[0].after = 'received';
+  done.queued_sends.requests[0].text = 'private canary';
+  w.deps.status(done);
+  const final = readState(w.state);
+  assert.doesNotMatch(renderState(final) + JSON.stringify(final), /confirmed received|private canary|"after":"received"/);
+});
+
+async function stopAfterRecheck(t, arrived) {
+  const w = await queuedWorld(t);
+  const open = w.deps.open, sleep = w.deps.sleep, run = {};
+  if (arrived) w.deps.open = async () => { w.arrive(); return open(); };
+  let during;
+  w.deps.sleep = async (ms) => {
+    if (w.opens && ms === w.opts.t.grace) {
+      during = readState(w.state);
+      await stopped({ sig: 'SIGTERM', run, deps: w.deps });
+      throw new Error('runner stopped');
+    }
+    await sleep(ms);
+  };
+  await assert.rejects(restart({ ...w.opts, resume: true }, w.deps, () => {}, run), /runner stopped/);
+  w.deps.sleep = sleep;
+  return { w, during, stoppedState: w.deps.restartState() };
+}
+
+test('a confirmed recheck stays visible during resume and after a stop without trusting the display cache', { skip }, async (t) => {
+  const { w, during, stoppedState } = await stopAfterRecheck(t, true);
+  stoppedState.queued_sends.requests = [{ session_id: B, request_id: C, after: 'received' }];
+  w.deps.status(stoppedState);
+  const cancelled = readState(w.state);
+  assert.deepEqual([during.state, cancelled.state], ['running', 'failed']);
+  for (const s of [during, cancelled]) {
+    assert.deepEqual(s.queued_sends.requests.map((r) => [r.request_id, r.after]), [[w.id, 'received']]);
+    assert.match(renderState(s), /confirmed received on recheck.*--status --json/s);
+  }
+  const changed = structuredClone(stoppedState);
+  changed.intent.deliveries.recheck.result.rows[0].stamp = 'different-record';
+  w.deps.status(changed);
+  assert.doesNotMatch(renderState(readState(w.state)), /confirmed received/);
+  stoppedState.intent.to = 'another-generation';
+  w.deps.status(stoppedState);
+  assert.doesNotMatch(renderState(readState(w.state)), /confirmed received/);
+});
+
+test('a takeover of the same app preserves a completed recheck even when the reader now fails', { skip }, async (t) => {
+  const { w } = await stopAfterRecheck(t, true);
+  const inspect = t.mock.method(w.deps, 'inspectRetainedDeliveries', async () => { throw new Error('reader down'); });
+  const report = await resumeOnly(w.opts, w.deps);
+  assert.equal(report.queued_sends.requests[0].after, 'received');
+  assert.equal(inspect.mock.callCount(), 0);
+  assert.match(renderState(readState(w.state)), /confirmed received/);
+});
+
+test('changing history alone cannot turn a missing arrival into a confirmed one', { skip }, async (t) => {
+  const { w, stoppedState } = await stopAfterRecheck(t, false);
+  const row = stoppedState.intent.deliveries.recheck.result.rows[0];
+  assert.equal(row.history, 'not_observed');
+  row.history = 'received';
+  w.deps.status(stoppedState);
+  assert.doesNotMatch(renderState(readState(w.state)), /confirmed received/);
+  const report = await resumeOnly(w.opts, w.deps);
+  assert.equal(report.queued_sends.requests[0].after, 'not_observed');
+});
+
+test('same-body keys confirm independently in either order, excluding an older original', { skip }, async (t) => {
+  for (const older of [false, true]) for (const first of [0, 1]) {
+    const w = await queuedWorld(t, false);
+    w.deps.now = () => Date.now() - 45 * 60000;
+    const original = await w.seed('original');
+    w.deps.now = Date.now;
+    const replacement = await w.seed('replacement');
+    assert.notEqual(original, replacement);
+    const { previous, status } = await beforeQuit(w.deps, older ? w.startedAt : Date.now() - 3600000, []);
+    const expected = older ? [replacement] : [original, replacement];
+    const seen = new Set();
+    for (const i of [first, 1 - first]) {
+      w.arrive(w.sends[i]);
+      seen.add(w.sends[i].request_id);
+      const { requests } = await afterStart(w.deps, previous, status);
+      assert.deepEqual(requests.map((r) => r.request_id).sort(), expected.sort());
+      for (const r of requests) assert.equal(r.after, seen.has(r.request_id) ? 'received' : 'not_observed');
+    }
+  }
+});
+
+test('a damaged send timestamp keeps the known request and marks the handoff incomplete', { skip }, async (t) => {
+  const w = await queuedWorld(t), run = {};
+  w.deps.windowOpen = async () => { throw new Error('runner stopped'); };
+  await assert.rejects(restart(w.opts, w.deps, () => {}, run), /runner stopped/);
+  await stopped({ sig: 'SIGTERM', run, deps: w.deps });
+  const st = w.deps.restartState();
+  st.intent.deliveries.previous.rows[0].sent_at = 'private damaged time';
+  w.deps.status(st);
+  const before = readState(w.state);
+  w.deps.windowOpen = async () => true;
+  await resumeOnly(w.opts, w.deps);
+  for (const saved of [before, readState(w.state)]) {
+    assert.equal(saved.queued_sends.before.scan, 'partial');
+    assert.ok(renderState(saved).includes(w.id));
+    assert.doesNotMatch(renderState(saved) + JSON.stringify(saved), /No unconfirmed|private damaged time/);
+  }
+});
+
+test('restart --status names an unconfirmed send without claiming to know the queue', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const hk = w.deps.hk, log = [];
+  let atQuit;
+  w.deps.hk = async (args) => {
+    if (args[0] === 'do') atQuit = readState(w.state);
+    return hk(args);
+  };
+  const report = await restart(w.opts, w.deps, (line) => log.push(line));
+  w.deps.lastWrite(report);
+  const status = readState(w.state);
+  assert.equal(status.state, 'done');
+  assert.match(renderState(status), /^restart-copilot DONE; delivery unconfirmed\n/);
+  assert.match(renderState(status), /1 unconfirmed before quit.*1 still unconfirmed/);
+  assert.match(renderState(status), /Queue unavailable; total waiting unknown/);
+  assert.equal(status.queued_sends.outstandingTotal, null);
+  assert.ok(renderState(status).includes(`shepherd messages ${A} --request-id ${w.id}`));
+  assert.match(renderState(status), /Do not resend/);
+  assert.ok(renderState(atQuit).includes(w.id));
+  assert.deepEqual(status.queued_sends.requests, [{ session_id: A, request_id: w.id, delivery_state: 'accepted', before: 'not_observed', after: 'not_observed' }]);
+  assert.deepEqual(status.queued_sends, report.queued_sends);
+  assert.doesNotMatch(JSON.stringify([report, status, atQuit, log]), /private queued work|setStamp|session-state/);
+  assert.equal(w.sends.length, 1);
+  assert.equal(w.app.received.length, 1, 'only the checkpoint request');
+  w.deps.status({ state: 'failed', started: new Date(Date.parse(status.started) + 1000).toISOString() });
+  assert.ok(!JSON.stringify(readState(w.state)).includes(w.id), 'a new run cannot inherit old requests');
+});
+
+test('a queued message arriving on either side of the restart is confirmed once, never replayed', { skip }, async (t) => {
+  for (const when of ['at quit', 'on open']) {
+    const w = await queuedWorld(t);
+    const hk = w.deps.hk, open = w.deps.open;
+    w.deps.hk = async (args) => {
+      if (args[0] === 'do' && when === 'at quit') w.arrive();
+      return hk(args);
+    };
+    w.deps.open = async () => {
+      const result = await open();
+      if (when === 'on open') w.arrive();
+      return result;
+    };
+    const report = await restart(w.opts, w.deps);
+    assert.deepEqual(report.queued_sends.requests, [{ session_id: A, request_id: w.id, delivery_state: 'accepted', before: 'not_observed', after: 'received' }]);
+    assert.match(renderState(readState(w.state)), /1 unconfirmed before quit.*1 confirmed received on recheck/);
+    assert.equal((await resumeOnly(w.opts, w.deps)).skipped, 'already resumed');
+    assert.equal(w.sends.length, 1);
+    assert.equal(w.deps.history(A).lines.filter((l) => l.includes('private queued work')).length, 1);
+  }
+});
+
+test('a planned takeover checks the saved request, not another arrival with identical text', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const run = {};
+  w.deps.windowOpen = async () => { throw new Error('runner stopped'); };
+  await assert.rejects(restart(w.opts, w.deps, () => {}, run), /runner stopped/);
+  await stopped({ sig: 'SIGTERM', run, deps: w.deps });
+  assert.ok(renderState(readState(w.state)).includes(w.id));
+  w.arrive(w.sends[0], B);
+  w.deps.windowOpen = async () => true;
+  const report = await resumeOnly(w.opts, w.deps);
+  assert.deepEqual(report.queued_sends.requests, [{ session_id: A, request_id: w.id, delivery_state: 'accepted', before: 'not_observed', after: 'ambiguous' }]);
+  assert.equal((await resumeOnly(w.opts, w.deps)).skipped, 'already resumed');
+  assert.match(renderState(readState(w.state)), /ambiguous evidence/);
+  assert.equal(w.sends.length, 1);
+  assert.equal(w.app.received.length, 1);
+});
+
+test('a new key and the same text cannot confirm the original request or expand the recheck', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  for (let i = 1; i < 27; i++) await w.seed(`send-${i}`);
+  for (const m of w.sends.slice(0, 22)) w.arrive(m);
+  const open = w.deps.open;
+  w.deps.open = async () => {
+    for (const key of ['replacement-one', 'replacement-two']) {
+      await w.seed(key);
+      w.arrive(w.sends.at(-1));
+    }
+    return open();
+  };
+  const report = await restart(w.opts, w.deps);
+  const remaining = report.queued_sends.requests;
+  assert.deepEqual(remaining.map((r) => r.request_id).sort(), w.sends.slice(22, 27).map((m) => m.request_id).sort());
+  assert.ok(remaining.every((r) => r.after === 'not_observed'));
+  assert.equal(w.app.received.length, 1, 'only the checkpoint request');
+  assert.match(renderState(readState(w.state)), /5 unconfirmed before quit, 5 still unconfirmed/);
+});
+
+test('the retained check follows settling and rechecks after socket readiness, before the ordinary resume', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const inspect = w.deps.inspectRetainedDeliveries, order = [];
+  let previous, rechecked;
+  w.deps.inspectRetainedDeliveries = async (opts) => {
+    order.push(opts.previous ? 'recheck' : 'discover');
+    if (opts.previous) {
+      rechecked = opts.previous;
+      return inspect(opts);
+    }
+    previous = await inspect(opts);
+    return previous;
+  };
+  const report = await restart({ ...w.opts, resume: true }, w.deps, (line) => {
+    if (line.startsWith('settle ended')) order.push('settled');
+    if (line === 'socket answering') order.push('ready');
+  });
+  assert.deepEqual(order, ['settled', 'discover', 'ready', 'recheck']);
+  assert.deepEqual(rechecked, previous);
+  assert.equal(report.resume[0].outcome, 'resumed');
+  assert.equal(w.app.received.length, 2, 'one checkpoint, one ordinary resume');
+  assert.match(w.app.received[1].prompt, /restarted at/);
+  assert.equal(report.queued_sends.requests[0].after, 'not_observed');
+});
+
+test('a missing history on recheck leaves partial evidence, not zero outstanding or a confirmed arrival', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const open = w.deps.open;
+  w.deps.open = async () => {
+    const file = w.deps.historyPath(A);
+    fs.renameSync(file, `${file}.old`);
+    return open();
+  };
+  const result = await restart(w.opts, w.deps);
+  assert.equal(result.queued_sends.after.scan, 'partial');
+  assert.equal(result.queued_sends.requests[0].after, 'unavailable');
+  assert.equal(result.queued_sends.outstandingTotal, null);
+  const text = renderState(readState(w.state));
+  assert.match(text, /history unavailable/);
+  assert.ok(text.includes(w.id));
+  assert.doesNotMatch(text, /0 waiting|0 unresolved|0 unconfirmed|confirmed received/);
+});
+
+test('a missing or stale planned snapshot never triggers discovery on the replacement app', { skip }, async (t) => {
+  for (const missing of [true, false]) {
+    const w = await queuedWorld(t);
+    const run = {};
+    w.deps.windowOpen = async () => { throw new Error('runner stopped'); };
+    await assert.rejects(restart(w.opts, w.deps, () => {}, run), /runner stopped/);
+    await stopped({ sig: 'SIGTERM', run, deps: w.deps });
+    const st = w.deps.restartState();
+    if (missing) delete st.intent.deliveries;
+    else st.intent.deliveries.from = 'different-generation';
+    w.deps.status(st);
+    w.deps.windowOpen = async () => true;
+    const inspect = t.mock.method(w.deps, 'inspectRetainedDeliveries');
+    const result = await resumeOnly(w.opts, w.deps);
+    assert.ok(result.ok);
+    assert.equal(inspect.mock.callCount(), 0);
+    assert.match(renderState(readState(w.state)), /no matching pre-quit snapshot/);
+    assert.equal(result.queued_sends.outstandingTotal, null);
+  }
+});
+
+test('timeout and pending cleanup are visible without claiming an empty queue or delaying for another discovery', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const calls = [];
+  w.deps.inspectRetainedDeliveries = async (opts) => {
+    calls.push(opts);
+    return { scan: 'unavailable', rows: [], reasons: opts.previous ? ['reader-busy'] : ['deadline', 'cleanup-pending'] };
+  };
+  const result = await restart(w.opts, w.deps);
+  assert.ok(result.ok);
+  assert.deepEqual(calls.map((c) => [c.timeoutMs, Boolean(c.previous)]), [[2000, false], [2000, true]]);
+  const text = renderState(readState(w.state));
+  assert.match(text, /timed out, reader cleanup pending/);
+  assert.match(text, /reader still busy/);
+  assert.doesNotMatch(text, /0 waiting|0 unresolved|0 unconfirmed|No unconfirmed/);
+});
+
+test('both quit paths recheck the app start time after the retained inspection', { skip }, async (t) => {
+  for (const sigterm of [false, true]) {
+    const w = await queuedWorld(t);
+    const inspect = w.deps.inspectRetainedDeliveries;
+    w.deps.inspectRetainedDeliveries = async (opts) => {
+      const result = await inspect(opts);
+      w.startedAt++;
+      return result;
+    };
+    const result = await restart({ ...w.opts, sigterm }, w.deps);
+    assert.equal(result.failed.stage, 'quit');
+    assert.equal(w.opens, 0);
+    assert.deepEqual(w.kills, []);
+    assert.ok(!w.hk.includes('do menu'));
+    assert.equal(w.deps.restartState().intent, undefined);
+  }
+});
+
+test('unavailable inspection preserves the request without exposing an error or message body', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const inspect = w.deps.inspectRetainedDeliveries;
+  w.deps.inspectRetainedDeliveries = async (opts) => {
+    if (opts.previous) throw new Error('private queue error');
+    return inspect(opts);
+  };
+  const log = [];
+  const report = await restart({ ...w.opts, sigterm: true }, w.deps, (m) => log.push(m));
+  const status = readState(w.state);
+  assert.ok(report.ok);
+  assert.equal(status.queued_sends.after.scan, 'unavailable');
+  assert.equal(status.queued_sends.requests[0].after, 'unavailable');
+  assert.match(renderState(status), /reader failed/);
+  assert.ok(renderState(status).includes(w.id));
+  assert.doesNotMatch(JSON.stringify([log, report, status]), /private queue/);
+  assert.equal(w.sends.length, 1);
+});
+
+test('cancelling during the receipt check does not send Quit', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const run = {}, inspect = w.deps.inspectRetainedDeliveries;
+  w.deps.inspectRetainedDeliveries = async (opts) => {
+    void stopped({ sig: 'SIGTERM', run, deps: w.deps });
+    return inspect(opts);
+  };
+  await restart(w.opts, w.deps, () => {}, run);
+  assert.equal(w.deps.restartState().failed.stage, 'stopped');
+  assert.equal(w.deps.restartState().intent, undefined);
+  assert.ok(!w.hk.includes('do menu'));
+  assert.equal(w.opens, 0);
+  assert.equal(w.sends.length, 1);
+});
+
+test('a changed state directory invalidates the snapshot instead of starting discovery again', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  const open = w.deps.open;
+  w.deps.open = async () => {
+    w.deps.shepherdState = path.join(w.state, 'empty');
+    return open();
+  };
+  const report = await restart(w.opts, w.deps);
+  assert.deepEqual(report.queued_sends.after.reasons, ['invalid-previous']);
+  assert.equal(report.queued_sends.requests[0].after, 'unavailable');
+  assert.equal(w.sends.length, 1);
+});
+
+test('a message delivered while Quit waits for a person is no longer outstanding at the actual quit', { skip }, async (t) => {
+  const w = await queuedWorld(t);
+  w.personLeft = 1;
+  const sleep = w.deps.sleep;
+  w.deps.sleep = async (ms) => { if (ms === 10000) w.arrive(); else await sleep(ms); };
+  const report = await restart(w.opts, w.deps);
+  assert.equal(w.hk.filter((s) => s === 'do menu').length, 2);
+  assert.deepEqual(report.queued_sends.requests, []);
+  assert.equal(report.queued_sends.outstandingTotal, null);
+  assert.equal(w.sends.length, 1);
+});
+
+test('restart reports missing enqueue records instead of claiming the queue was empty', { skip }, async (t) => {
+  const w = await world({ sessions: [] });
+  t.after(w.done);
+  w.startedAt = Date.now() - 600000;
+  const report = await restart(w.opts, w.deps);
+  assert.equal(report.queued_sends.before.scan, 'unavailable');
+  const text = renderState(readState(w.state));
+  assert.match(text, /retained checks unavailable/);
+  assert.doesNotMatch(text, /0 waiting|0 unresolved|0 unconfirmed/);
+});
 
 test('the fake app reads the current database without starting processes and refuses writes', { skip }, async (t) => {
   const sync = t.mock.method(childProcess, 'spawnSync');
