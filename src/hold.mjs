@@ -1,51 +1,89 @@
 // Keeping chosen launchd jobs off. A user-domain `launchctl disable` does not survive a restart, so a job that was
 // disabled comes back on at the next boot, and one that keeps crashing the Mac is only held off if something disables it
 // again. The config's `launchd_disabled` lists those labels; the hold job (every hour) disables each one again if it came
-// back on, and stops it if it is running.
+// back on. Disabling prevents a future load, but even an idle timer can fire until it is unloaded.
 
 import { spawnSync } from 'node:child_process';
+import { disabledMap } from './calendar-jobs.mjs';
 import { configPath } from './config.mjs';
 
 // launchd labels are mostly reverse-DNS, but some carry a space — Apple's own, and an app's login item such as the
 // "GitHub Copilot" LaunchAgent. holdDisabled passes the label to launchctl as a single argv element (no shell), so a
 // space is safe; this still guards against obviously-wrong input.
 const LABEL = /^[A-Za-z0-9 ._-]{3,128}$/;
+const NOT_LOADED = 113; // launchctl print: "Could not find service"
 
-// A running job is stopped with SIGTERM to its own PID, read from launchd. `launchctl kill` is refused for Apple's own
-// agents on recent macOS, but the process belongs to this user, so a signal to its PID is allowed.
 export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, kill = (pid) => process.kill(pid, 'SIGTERM'), dry = false } = {}) {
-  const out = [];
-  const lc = (args) => { const r = run('/bin/launchctl', args, { encoding: 'utf8', timeout: 10000 }); return { status: r.status, text: `${r.stdout || ''}${r.stderr || ''}` }; };
-  const disabledList = lc(['print-disabled', `gui/${uid}`]).text;
-  for (const label of Array.isArray(labels) ? labels : []) {
-    if (!LABEL.test(label)) { out.push({ label, error: 'not a launchd label' }); continue; }
-    const target = `gui/${uid}/${label}`;
-    const was = new RegExp(`"${label.replace(/\./g, '\\.')}" => (true|disabled)`).test(disabledList);
-    if (!was && !dry) lc(['disable', target]);
-    const info = lc(['print', target]).text;
-    const running = /^\s*state = running/m.test(info);
-    const pid = Number((/^\s*pid = (\d+)/m.exec(info) || [])[1]);
-    const stopNeeded = running && pid > 1;
-    let stopped = false;
-    if (!dry && stopNeeded) {
-      try { kill(pid); stopped = true; } catch (e) {
-        out.push({ label, disabled_again: !was, error: `could not stop pid ${pid}: ${e.code || e.message}` });
-        continue;
+  const domain = `gui/${uid}`;
+  const lc = (op, target) => {
+    const { status, stdout, stderr, signal, error } = run('/bin/launchctl', [op, target], { encoding: 'utf8', timeout: 10000 });
+    if (!error && !signal && status === 0) return stdout || '';
+    if (!error && !signal && op === 'print' && status === NOT_LOADED) return null;
+    const why = error?.code || signal || stderr?.trim().split('\n')[0] || (status == null ? 'no exit status' : `exit ${status}`);
+    throw new Error(`launchctl ${op} failed: ${why}`);
+  };
+  const inspect = (target) => {
+    const text = lc('print', target);
+    if (text === null) return null;
+    // Only the target's top-level fields, never a nested spawn or a partial PID, can authorize a signal.
+    const state = text.match(/^\tstate = (.+)$/m)?.[1];
+    if (!state || !text.startsWith(`${target} = {`)) throw new Error('unrecognized launchctl print output');
+    const pid = Number(text.match(/^\tpid = (\d+)$/m)?.[1]);
+    return { pid: state === 'running' && pid > 1 && pid <= 0x7fffffff ? pid : null };
+  };
+
+  return (Array.isArray(labels) ? labels : []).map((label) => {
+    if (typeof label !== 'string' || !LABEL.test(label)) return { label, error: 'not a launchd label' };
+    const target = `${domain}/${label}`;
+    const disabled = () => disabledMap(lc('print-disabled', domain)).get(label);
+    const row = { label, disabled_again: false, unloaded: false, stopped: false, pid: null, ...(dry ? { dry_run: true } : {}) };
+    const errors = [];
+    try {
+      const was = disabled();
+      if (!was && !dry) lc('disable', target);
+      const job = inspect(target);
+      if (job && !dry) {
+        try { lc('bootout', target); } catch (e) { errors.push(e.message); }
+        // bootout normally sends SIGTERM itself. Some Apple agents refuse it. Never signal a PID from before bootout.
+        const left = inspect(target);
+        if (left) errors.push(errors.length ? 'still loaded' : 'still loaded after launchctl bootout');
+        if (left?.pid) {
+          row.pid = left.pid;
+          try {
+            kill(left.pid);
+            row.stopped = true;
+          } catch (e) {
+            errors.push(`could not stop pid ${left.pid}: ${e.code || e.message}`);
+          }
+        }
       }
+      if (job && !errors.length) {
+        row.unloaded = true;
+        row.stopped = job.pid !== null;
+        row.pid = job.pid;
+      }
+      if (!dry && (!was || job) && !disabled()) throw new Error('launchctl did not keep it disabled');
+      row.disabled_again = !was;
+    } catch (e) {
+      errors.push(e.message);
     }
-    out.push({ label, disabled_again: !was, stopped: dry ? stopNeeded : stopped, pid: stopNeeded ? pid : null, ...(dry ? { dry_run: true } : {}) });
-  }
-  return out;
+    if (errors.length) {
+      const sent = row.stopped && !row.unloaded ? `; sent SIGTERM to pid ${row.pid}` : '';
+      row.error = `${errors.join('; ')}${sent}. Check with housesitter hold --dry-run`;
+    }
+    return row;
+  });
 }
 
-export const acted = (rows) => rows.filter((r) => r.disabled_again || r.stopped || r.error);
+export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.error);
 
 export function renderHold(rows) {
   return acted(rows).map((r) => {
     if (r.error) return `✗ ${r.label}: ${r.error}`;
     const verb = r.dry_run ? 'would ' : '';
-    const steps = [r.disabled_again ? `${verb}disable it again (it had come back on)` : null, r.stopped ? `${verb}stop it (pid ${r.pid})` : null].filter(Boolean);
-    return `${r.label}: ${steps.join(' and ')}`;
+    const steps = [r.disabled_again ? `${verb}disable it again (it had come back on)` : null,
+      r.unloaded ? `${verb}unload it` : null, r.stopped ? `${verb}stop it (pid ${r.pid})` : null].filter(Boolean);
+    return `${r.label}: ${new Intl.ListFormat('en').format(steps)}`;
   }).join('\n');
 }
 
