@@ -219,3 +219,25 @@ extension DuoTests {
         print("Back on the tabletop with Studio, original label restored: \(original)")
     }
 }
+
+/// The same houses on the shut and the open Duo.
+extension DuoTests {
+    func testHousesOnTheFoldingPhone() throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        let hinge = try OuroDuoHinge(), app = XCUIApplication()
+        for (port, name) in [(4181, "one"), (4182, "two"), (4183, "three"), (4185, "five")] {
+            for hour in ["13", "22"] {
+                try hinge.set(.closed)
+                app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"http://127.0.0.1:\(port)\")"]
+                app.launch()
+                let ada = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Mac mini'")).firstMatch
+                XCTAssertTrue(ada.waitForExistence(timeout: 40))
+                sleep(port >= 4183 ? 18 : 4) // one that can't be reached is called so after a while
+                try hinge.shot("house-\(name)-\(hour)-shut")
+                try hinge.set(.open)
+                sleep(4)
+                try hinge.shot("house-\(name)-\(hour)-open")
+            }
+        }
+    }
+}
