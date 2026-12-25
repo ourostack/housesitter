@@ -232,6 +232,9 @@ import XCTest
         words.tap()
         let away = app.buttons["Hide keyboard"].firstMatch
         XCTAssertTrue(away.waitForExistence(timeout: 10))
+        sleep(2)
+        picture("chat 1b first tap")
+        app.seesLastAnswer(over: words)
         away.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "its button puts the keyboard away")
         words.tap()
@@ -381,5 +384,16 @@ import XCTest
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         app.swipeUp()
         picture("said no")
+    }
+}
+
+extension XCUIApplication {
+    /// The sample's long chat with nothing scrolled: its whole last answer shows between the title and the message box.
+    func seesLastAnswer(over box: XCUIElement, line: UInt = #line) {
+        let last = staticTexts.matching(NSPredicate(format: "label CONTAINS 'gets there or what comes of it'")).firstMatch
+        guard last.exists else { return XCTFail("the last answer isn't there", line: line) }
+        let title = navigationBars.firstMatch.frame.maxY
+        XCTAssertTrue(last.frame.minY >= title && last.frame.maxY <= box.frame.minY, "the last answer (\(last.frame)) shows whole between the title (\(title)) and the message box (\(box.frame))", line: line)
+        XCTAssertFalse(buttons["Jump to latest"].exists, "you are still at the latest message", line: line)
     }
 }
