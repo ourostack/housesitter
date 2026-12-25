@@ -81,7 +81,9 @@ import XCTest
     private func typeInALongChat(_ held: String, on hinge: OuroDuoHinge? = nil) async throws {
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start("13")
-        app.buttons["Ask Housesitter"].firstMatch.tap()
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 60), "just after the hinge moves, a tap can miss")
+        ask.tap()
         let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
         let box = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
