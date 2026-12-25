@@ -13,10 +13,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: plain-2s, kit: "exactVersion: 1.19.0", wait: 2, sends: 20, ios: "27.3" }
-          - { name: traced-2s, kit: "revision: d33c314f37df6e12255997ea39cbac2552919702", wait: 2, sends: 20, ios: "27.3" }
-          - { name: plain-2s-ios272, kit: "exactVersion: 1.19.0", wait: 2, sends: 20, ios: "27.2" }
-          - { name: plain-35s, kit: "exactVersion: 1.19.0", wait: 35, sends: 20, ios: "27.3" }
+          - { name: v1190-quiet, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", load: 0 }
+          - { name: v1190-busy3, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", load: 3 }
+          - { name: v1190-busy6, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", load: 6 }
+          - { name: v1190-busy12, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", load: 12 }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
       ANSWER_AFTER: ${{ matrix.wait }}
@@ -56,15 +56,18 @@ jobs:
           xcrun simctl bootstatus "$UDID"
       - name: Send
         run: |
+          set +e
           mkdir -p "$RUNNER_TEMP/out"
           python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+          sysctl -n hw.ncpu; for i in $(seq 1 ${{ matrix.load }}); do yes > /dev/null & done
           cd app
           xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/testProbeSend -resultBundlePath "$RUNNER_TEMP/r.xcresult" > "$RUNNER_TEMP/out/test.log" 2>&1
           status=$?
           grep -E "^PROBE|error:|Test Case.*(passed|failed)" "$RUNNER_TEMP/out/test.log"
-          cp /tmp/listtrace.log "$RUNNER_TEMP/out/" ; wc -l "$RUNNER_TEMP/out/listtrace.log"
+          pkill yes || true
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/r.xcresult" --output-path "$RUNNER_TEMP/out/pictures" > /dev/null
-          exit $status
+          grep -oE "^PROBE [0-9]+ [A-Z]+" "$RUNNER_TEMP/out/test.log" | cut -d" " -f3 | sort | uniq -c
+          exit 0 # a probe: it counts
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "${{ matrix.name }}", path: "${{ runner.temp }}/out" }

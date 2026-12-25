@@ -228,8 +228,9 @@ import XCTest
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment
         let wait = Int(env["WAIT"] ?? "2")!
-        func trace(_ line: String) { if let file = fopen("/tmp/listtrace.log", "a") { fputs(String(format: "%.3f TEST ", Date.now.timeIntervalSince1970) + line + "\n", file); fclose(file) } }
-        for n in 1...Int(env["SENDS"] ?? "20")! {
+        let ends = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'"))
+        let chip = app.buttons["Don’t ask about Studio"].firstMatch
+        for n in 1...Int(env["SENDS"] ?? "30")! {
             _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
             launch(["-looked", "YES", "-hour", n % 2 == 0 ? "23" : "12"])
             see("Studio").tap()
@@ -238,16 +239,27 @@ import XCTest
             sleep(2)
             words.tap()
             words.typeText("tell me in full what you did")
-            trace("\(n) sends")
+            let before = ends.count
             app.buttons["Send"].firstMatch.tap()
-            let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don\u{2019}t Allow"].firstMatch
-            let asked = no.waitForExistence(timeout: 1); if asked { no.tap() }
-            if wait > 5 { sleep(5); picture(String(format: "send %02d waiting", n)) }
-            sleep(UInt32(wait) + 4)
-            let end = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'")).allElementsBoundByIndex.last
-            trace("\(n) jump=\(app.buttons["Jump to latest"].exists)")
-            print("PROBE \(n) wait=\(wait) asked=\(asked) jump=\(app.buttons["Jump to latest"].exists) end=\(end.map { "\($0.frame.maxY)" } ?? "none") box=\(words.frame.minY)")
+            let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+            if no.waitForExistence(timeout: 1) { no.tap() }
+            var sent = "-"
+            if wait > 5 {
+                sleep(5)
+                let mine = app.staticTexts["tell me in full what you did"].firstMatch
+                sent = mine.exists && mine.frame.minY >= app.navigationBars.firstMatch.frame.maxY && mine.frame.maxY <= chip.frame.minY && !app.buttons["Jump to latest"].exists ? "whole" : "cut"
+                picture(String(format: "send %02d waiting", n))
+            }
+            // Measured only once the new answer is there: before that, the last one is an older answer.
+            let by = Date.now.addingTimeInterval(TimeInterval(wait + 30))
+            while ends.count <= before, .now < by { usleep(300_000) }
+            let came = ends.count > before
+            sleep(3)
+            let end = ends.allElementsBoundByIndex.last?.frame.maxY ?? -1
+            let good = came && end > app.navigationBars.firstMatch.frame.maxY && end <= chip.frame.minY && !app.buttons["Jump to latest"].exists
+            print("PROBE \(n) \(good ? "GOOD" : came ? "SHORT" : "NOANSWER") sent=\(sent) jump=\(app.buttons["Jump to latest"].exists) end=\(end) chip=\(chip.frame.minY)")
             picture(String(format: "send %02d answered", n))
+            app.seesNewAnswer(over: chip) // the check in #1558: it must fail where the line above says SHORT
         }
     }
 
