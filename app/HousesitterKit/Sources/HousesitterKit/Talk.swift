@@ -128,8 +128,24 @@ import Observation
     }
     @ObservationIgnored private var jumped: String?
 
+    /// Probe only: where the list is, and when a message is sent and taken. Written once the list has been still for a second, so writing can't slow it.
+    public func note(_ line: String) {
+        notes.append(String(format: "%.3f ", Date.now.timeIntervalSince1970) + line)
+        let count = notes.count
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            MainActor.assumeIsolated {
+                guard self.notes.count == count, let file = fopen("/tmp/apptrace.log", "a") else { return }
+                fputs(self.notes.joined(separator: "\n") + "\n", file)
+                fclose(file)
+                self.notes = []
+            }
+        }
+    }
+    @ObservationIgnored private var notes: [String] = []
+
     private func post(_ text: String, _ about: String?) async {
         let id = UUID().uuidString.lowercased()
+        note("app sent")
         outgoing = Outgoing(text: text, about: about, id: id, triedAt: .now, state: .sending)
         posting = true
         // `words` when they are about one Mac: a KVM that doesn't know `about` then refuses, instead of asking about the wrong Mac.
@@ -172,7 +188,7 @@ import Observation
             late = false
             slow = working && asks.isEmpty && last.map { $0.from == .me && -($0.date?.timeIntervalSinceNow ?? 0) > 60 } ?? false
             guard let it = outgoing, it.state != .failed, !posting else { return }
-            if got.said.contains(where: { $0.id == it.id }) { outgoing = nil; return }
+            if got.said.contains(where: { $0.id == it.id }) { note("app took"); outgoing = nil; return }
             struct Settled: Decodable, Sendable { var sent: Bool }
             // If it never got there, now it never will.
             let sent = try await kvm.ask("/api/talk", ["cancel": it.id], as: Settled.self).sent

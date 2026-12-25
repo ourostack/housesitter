@@ -48,7 +48,7 @@ struct TalkView: View {
                         }
                     }
                 }
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { was, now in if was - now > 50 { talk.jumpedBack(was - now) } } // probe only
+                .onScrollGeometryChange(for: [CGFloat].self) { [$0.contentOffset.y, $0.contentSize.height + $0.contentInsets.bottom - $0.containerSize.height] } action: { _, now in talk.note(String(format: "at %.1f end %.1f", now[0], now[1])) } // probe only
                 .onChange(of: talk.said, initial: true) { find(page) }
                 .onChange(of: alerts.turn) { find(page) }
             }
