@@ -907,12 +907,12 @@ async function main() {
   if (['click', 'type', 'key', 'scroll', 'computer'].includes(cmd)) othersActing(mac);
   const h = await hands(mac);
   if (cmd === 'screen-clear') {
-    const s = await h.screenshot({});
+    const s = await h.screenshot({ maxWidth: 3840 });
     const f = opt.out || saveShot(name, s.image);
     if (opt.out) fs.writeFileSync(f, s.image);
     const lines = ScreenClear.visionText(f);
     const actions = ScreenClear.readActions({ mac: mac.name, since: Date.now() - ScreenClear.QUIET_MS });
-    const v = ScreenClear.verdict({ screen: ScreenClear.readScreen(lines), actions, me: ScreenClear.actorOf() });
+    const v = ScreenClear.verdict({ screen: ScreenClear.readScreen(lines, s), actions, me: ScreenClear.actorOf() });
     if (json) emit({ file: f, via: s.via, read_with: lines ? 'macOS Vision' : null, ...v }); else say(ScreenClear.renderClear(v, { file: f, via: s.via }));
     return v.clear === true ? 0 : v.clear === false ? 2 : 1;
   }
