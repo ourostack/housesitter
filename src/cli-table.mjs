@@ -1,11 +1,11 @@
 // Housesitter's command table, declared with Ouro AX's kit. The kit checks every call against it: the words and flags a
-// command takes, the --why an action other people see needs, and the one-line refusals. bin/housesitter.mjs runs each
+// command takes, the --why Housesitter asks of an action other people see, and the one-line refusals. bin/housesitter.mjs runs each
 // command through its own switch, reading the flags and words the kit parsed. `effect` says who sees a command:
 // "others" when it acts on the Mac or sends a message, "private" when only the person sees it.
 import { defineCli, defineCommand, parse } from '../lib/ouro-ui/registry/ouro/ax/ax-command.ts';
 import { BASE_EXIT_CODES, defineExitCodes, FINDINGS_EXIT_CODE } from '../lib/ouro-ui/registry/ouro/ax/exit-codes.ts';
 import { runCli } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
-import { AxError } from '../lib/ouro-ui/registry/ouro/ax/problem.ts';
+import { AxError, errorJson, errorLine } from '../lib/ouro-ui/registry/ouro/ax/problem.ts';
 
 const mac = (description = 'the Mac: its name in the config, its hostname or its tailnet name') => ({ name: 'mac', description });
 const word = (name, description, extra = {}) => ({ name, description, ...extra });
@@ -92,7 +92,8 @@ const COMMAND_FLAGS = {
   'fleet run': 'serve quiet status id wait',
 };
 
-// Commands that act on the Mac or send a message: other people see them, so the kit needs --why, and a --dry-run that
+// Commands that act on the Mac or send a message: other people see them, so Housesitter needs --why (its own
+// rule: the kit takes a reason and asks for none), and a --dry-run that
 // does not act is answered with what it would do. adopt, restart-copilot and laptop-arrival keep their own --dry-run.
 const OWN_DRY_RUN = new Set(['adopt', 'restart-copilot', 'laptop-arrival', 'hold', 'build-sweep']);
 
@@ -180,7 +181,6 @@ const COMMANDS = [
 })).map((c) => (c.effect === 'others'
   ? {
     ...c,
-    why: 'required',
     flags: { ...c.flags, why: c.name === 'do'
       ? { ...WHY, required: false, description: 'Required for actions other people see; read-only actions need no --why.' }
       : { ...WHY, unless: ['dry-run', 'status', ...(SCHEDULED[c.name] ?? [])] } },
@@ -266,10 +266,18 @@ export async function refusalOf(argv, io) {
   try {
     parse(cli, argv);
     return null;
-  } catch {
-    return { exit: await runCli(cli, argv, io) };
+  } catch (e) {
+    if (!missesWhy(e)) return { exit: await runCli(cli, argv, io) };
+    const shape = { ...e.shape, code: 'needs-why' };
+    io.stderr.write(`${errorLine(cli.name, shape)}\n`);
+    if (argv.includes('--json')) io.stdout.write(`${JSON.stringify(errorJson(shape), null, 2)}\n`);
+    return { exit: shape.exit };
   }
 }
+
+// To the kit --why is a flag like any other, so it calls a missing one `missing-flag`. The reason is Housesitter's rule,
+// and callers know its refusal as `needs-why`.
+const missesWhy = (e) => e instanceof AxError && e.shape.code === 'missing-flag' && e.shape.problem.startsWith('needs --why:');
 
 /** The kit's parse of a call that `refusalOf` has passed: its command, its input and whether it asked for `--json`. */
 export const parseCall = (argv) => parse(cli, commandFirst(argv));
