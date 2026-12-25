@@ -392,7 +392,9 @@ On 15 November the app's window froze twice, it crashed once, and a macOS update
 
 ## Keep chosen launchd jobs off
 
-A `launchctl disable` in your user domain does not survive a restart: the job comes back at the next boot, and one that keeps crashing the Mac comes back with it. List those labels under `launchd_disabled` in `~/.config/housesitter/config.json` (`{"launchd_disabled": ["com.example.job"]}`) and `housesitter hold` keeps them off: each run disables any listed job that came back on and stops a running one by its PID (a SIGTERM to a process this user owns). `housesitter hold --dry-run` says what it would do, and `--quiet` prints only what it changed. `bot.ouro.housesitter.hold` runs it every hour (and at load), with no model turns; `--install-recovery` loads it with the others. Its output goes to its log, and nothing is sent to the agent. A job that cannot be stopped is reported, and the exit code is 1.
+List the jobs to keep off under `launchd_disabled` in `~/.config/housesitter/config.json` (`{"launchd_disabled": ["com.example.job"]}`). A job can come back after a restart, and `launchctl disable` alone leaves a loaded timer free to fire. `housesitter hold` disables each listed job if needed and unloads it with `launchctl bootout`, even when idle. It reports a job as off only after checking that it is disabled and `launchctl print` no longer finds it. If it stays loaded and running, `hold` sends SIGTERM to the PID launchd reports **after** the unload attempt. A failed unload or check still names the job and exits 1.
+
+`housesitter hold --dry-run` checks the jobs and previews changes without making them. `--quiet` prints only changes and errors. `bot.ouro.housesitter.hold` runs it every hour (and at load), with no model turns; `--install-recovery` loads it with the others. Its output goes to its log, and nothing is sent to the agent.
 
 ## Reach this Mac's sessions from another computer
 
