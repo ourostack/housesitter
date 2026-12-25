@@ -268,7 +268,7 @@ import XCTest
         // From the top, down to the table.
         for _ in 0..<8 { app.swipeDown() }
         let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '412 GB'")).firstMatch
-        for _ in 0..<6 where !(row.exists && row.frame.maxY < words.frame.minY - 200) { app.swipeUp(velocity: .slow) }
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(row.exists && row.isHittable, "a table shows its cells")
         sleep(1)
         picture("chat b a table")
