@@ -16,8 +16,7 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
 packages:
   OuroUIApple:
-    url: https://github.com/ourostack/ouro-ui-apple
-    exactVersion: 1.18.0
+    path: ../../../ouro-ui-apple/markdown-in-messages
   HousesitterKit:
     path: HousesitterKit
 targets:
@@ -44,7 +43,7 @@ targets:
   Notice:
     type: app-extension
     platform: iOS
-    sources: [Notice]
+    sources: [Notice, HousesitterKit/Sources/HousesitterKit/Words.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter.notice

@@ -670,7 +670,7 @@ class Push(PageCase):
         passed = lambda: [row.get("passed") for row in page.conversation()["said"] if row["from"] == "me"]
         with patch.object(page, "Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), patch.object(page, "recent", lambda line: got), patch.object(page, "PEER_LOG", log):
             self.assertEqual(passed(), ["Wasn't passed on", None, None], "whatever Housesitter said, nothing was sent; the last is still being worked on")
-            for at, text, says in (("09:59:59", "tidy it up", "Wasn't passed on"), ("10:00:30", "something else", "Wasn't passed on"), ("10:00:40", "For Ada's agent: tidy it up", "Sent to Copilot to pass to Ada's agent")):
+            for at, text, says in (("09:59:59", "tidy it up", "Wasn't passed on"), ("10:00:30", "something else", "Wasn't passed on"), ("10:00:40", "For Ada's agent: tidy it up", "Left with Copilot for Ada's agent. This app can't see whether it arrived.")):
                 with open(log, "a") as f:
                     f.write('cut off "sent"\n' + json.dumps({"dir": "sent", "logged": "2026-12-24T%sZ" % at, "msg": {"at": "2026-12-24T%sZ" % at, "text": text}}) + "\n")
                 self.assertEqual(passed(), [says, None, None])
@@ -685,11 +685,11 @@ class Push(PageCase):
         with patch.object(page, "Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), patch.object(page, "recent", lambda line: got), patch.object(page, "PEER_LOG", log):
             with open(log, "w") as f:
                 f.write(line("2026-12-24T10:02:30Z"))
-            self.assertEqual(passed(), ["Wasn't passed on", "Sent to Copilot to pass to Ada's agent"], "asked twice, passed on once")
+            self.assertEqual(passed(), ["Wasn't passed on", "Left with Copilot for Ada's agent. This app can't see whether it arrived."], "asked twice, passed on once")
             os.mkdir(outbox)
             with open(os.path.join(outbox, "1.json"), "w") as f:
                 json.dump({"at": "2026-12-24T10:00:30Z", "text": "restart it"}, f)
-            self.assertEqual(passed()[0], "Waiting to be sent to Copilot to pass to Ada's agent")
+            self.assertEqual(passed()[0], "Not sent to Copilot yet, to pass on to Ada's agent")
             os.remove(os.path.join(outbox, "1.json"))
             with open(log, "w") as f:
                 f.write(line("2026-12-24T10:00:30Z") + line("2026-12-24T10:01:30Z", dir="flush", much="x" * (1 << 18)) + line("2026-12-24T10:01:40Z"))
