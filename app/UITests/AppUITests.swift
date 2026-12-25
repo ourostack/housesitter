@@ -76,7 +76,9 @@ import XCTest
         _ = see("The screen of Studio")
         sleep(3)
         picture("controlling")
-        XCTAssertFalse(control.exists || app.buttons["Full screen"].exists, "VoiceOver finds nothing of the page behind")
+        for name in ["Control Studio", "Full screen", "Restart Studio", "Back"] {
+            XCTAssertFalse(app.buttons[name].exists, "VoiceOver finds \(name) behind the Mac you control")
+        }
         pad.tap()
         app.buttons["Command"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Command"].firstMatch.isSelected)
@@ -113,6 +115,7 @@ import XCTest
         let screen = see("The screen of Studio")
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         XCTAssertTrue(app.alerts.images.matching(NSPredicate(format: "label BEGINSWITH %@", "The screen of Studio")).firstMatch.exists, "VoiceOver stays with it: the app says it covers everything else")
+        XCTAssertFalse(control.exists || app.buttons["Back"].exists, "and finds nothing of the page behind")
         picture("full screen")
         XCTAssertEqual(screen.frame.width, app.frame.width, accuracy: 1)
         sleep(6)
