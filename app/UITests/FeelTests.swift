@@ -127,6 +127,12 @@ import XCTest
         }
     }
 
+    func testTrees() {
+        start("13")
+        Thread.sleep(forTimeInterval: 3)
+        saveTrees("house", app, in: self)
+    }
+
     private func see(_ label: String) -> XCUIElement {
         let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
         XCTAssertTrue(found.waitForExistence(timeout: 40), "no \(label)")
@@ -186,5 +192,23 @@ import XCTest
         if jump.exists { feel.expect(feel.listStaysFilled(list) { jump.tap() }) }
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
         feel.expect(feel.keyboardHasAWayDown(in: list))
+    }
+}
+
+/// Throwaway: what accessibility reads on one calm screen, for counting how much it asks of somebody.
+@MainActor private func saveTrees(_ name: String, _ app: XCUIApplication, in test: XCTestCase) {
+    print("[ouro-feel] probe only: saving trees")
+    var last = ""
+    for look in 0...8 {
+        let now = app.debugDescription
+        if now == last { return }
+        last = now
+        print("<<<TREE \(name)-\(look)\n\(now)\nTREE>>>")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "tree-\(name)-\(look)"
+        shot.lifetime = .keepAlways
+        test.add(shot)
+        app.swipeUp(velocity: .slow)
+        Thread.sleep(forTimeInterval: 1)
     }
 }

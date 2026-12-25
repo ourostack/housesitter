@@ -1,0 +1,14 @@
+name: Save a calm screen's element tree (throwaway)
+on: { push: { branches: [probe/trees] } }
+permissions: { contents: read }
+jobs:
+  trees:
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
+    with:
+      phones: '["iPhone 17"]'
+      name: Housesitter
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testTrees
+      prepare: cd app && xcodegen -q
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
