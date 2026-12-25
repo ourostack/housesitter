@@ -1,5 +1,4 @@
-// Keeping chosen launchd jobs off: a job whose disable was lost is disabled again, a running one is stopped by its PID,
-// and nothing is changed by a dry run. launchctl and kill are fakes; no Mac is touched.
+// A held job must be both disabled and unloaded. launchctl and kill are fakes; no Mac is touched.
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,96 +12,255 @@ import { acted, holdDisabled, renderHold } from '../src/hold.mjs';
 const UID = 501;
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'housesitter.mjs');
 
-// `disabledList`: label => whether launchd lists it disabled; `jobs`: label => launchctl print text.
-function fakeLaunchctl({ disabledList, jobs, failDisable = false }) {
+// Disabling prevents a later load, but only bootout removes a timer that's already loaded.
+function fakeLaunchctl({ disabledList, jobs, refuse, stayLoaded, printError }) {
   const calls = [];
   const run = (file, args) => {
+    assert.equal(file, '/bin/launchctl');
+    assert.equal(args.length, 2);
     calls.push(args.join(' '));
     if (args[0] === 'print-disabled') {
-      const body = Object.entries(disabledList).map(([l, d]) => `\t"${l}" => ${d ? 'disabled' : 'enabled'}`).join('\n');
+      assert.equal(args[1], `gui/${UID}`);
+      const body = Object.entries(disabledList).map(([l, d]) => `\t"${l}" => ${d}`).join('\n');
       return { status: 0, stdout: `disabled services = {\n${body}\n}\n`, stderr: '' };
     }
-    if (args[0] === 'disable') return failDisable ? { status: 1, stdout: '', stderr: 'nope' } : { status: 0, stdout: '', stderr: '' };
+    const label = args[1].split('/').pop();
+    assert.equal(args[1], `gui/${UID}/${label}`);
+    if (args[0] === 'disable') {
+      disabledList[label] = 'disabled';
+      return { status: 0 };
+    }
+    if (args[0] === 'bootout') {
+      if (refuse === label) return { status: 5, stderr: 'Operation not permitted' };
+      if (stayLoaded !== label) delete jobs[label];
+      return { status: 0 };
+    }
     if (args[0] === 'print') {
-      const label = args[1].split('/').pop();
-      return { status: jobs[label] ? 0 : 113, stdout: jobs[label] || '', stderr: '' };
+      if (printError) return printError;
+      return jobs[label] ? { status: 0, stdout: `${args[1]} = {\n${jobs[label]}\n}\n` } : { status: 113 };
     }
     throw new Error(`unexpected launchctl ${args.join(' ')}`);
   };
   return { calls, run };
 }
 
-const running = (pid) => `gui/${UID}/x = {\n\tstate = running\n\tpid = ${pid}\n}\n`;
-const stopped = 'gui/501/x = {\n\tstate = not running\n}\n';
+const running = (pid) => `\tstate = running\n\tpid = ${pid}`;
+const idle = '\tstate = not running\n\trun interval = 15 seconds';
+const timer = 'com.example.timer';
 
-test('a job whose disable was lost is disabled again, and a running one is stopped by its PID', () => {
+function cli(args, launchd) {
+  const config = path.join(os.tmpdir(), 'hold.json');
+  fs.writeFileSync(config, JSON.stringify({ launchd_disabled: launchd && [timer] }));
+  const loader = `
+    import assert from 'node:assert/strict';
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const UID = ${UID};
+    process.getuid = () => UID;
+    process.kill = () => assert.fail('unexpected signal');
+    childProcess.spawnSync = (${fakeLaunchctl})(${JSON.stringify(launchd || {})}).run;
+    syncBuiltinESMExports();
+  `;
+  return spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, BIN, 'hold', ...args],
+    { encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: config } });
+}
+
+test('hold reports unloading a disabled but idle timer, not "off already"', () => {
+  const r = cli(['--why', 'test'], { disabledList: { [timer]: 'disabled' }, jobs: { [timer]: idle } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /com\.example\.timer: unload/);
+});
+
+test('only the listed idle timer is unloaded, verified absent and left alone next time', () => {
+  const jobs = { [timer]: idle, 'com.example.timer.helper': running(50) };
+  const lc = fakeLaunchctl({ disabledList: { [timer]: true }, jobs });
+  const killed = [];
+  const hold = () => holdDisabled([timer], { uid: UID, run: lc.run, kill: (pid) => killed.push(pid) });
+  const rows = hold();
+  assert.deepEqual(acted(rows), [{ label: timer, disabled_again: false, unloaded: true, stopped: false, pid: null }]);
+  assert.deepEqual(jobs, { 'com.example.timer.helper': running(50) });
+  assert.deepEqual(lc.calls.filter((c) => !c.startsWith('print-disabled')), [
+    `print gui/${UID}/${timer}`, `bootout gui/${UID}/${timer}`, `print gui/${UID}/${timer}`,
+  ]);
+  lc.calls.length = 0;
+  assert.deepEqual(acted(hold()), []);
+  assert.deepEqual(lc.calls, [`print-disabled gui/${UID}`, `print gui/${UID}/${timer}`]);
+  assert.deepEqual(killed, []);
+});
+
+test('disable before unloading a running job; never signal the old PID after it is gone', () => {
   const lc = fakeLaunchctl({ disabledList: { 'com.apple.mediaanalysisd': false, 'bot.ouro.other': true }, jobs: { 'com.apple.mediaanalysisd': running(4242) } });
   const killed = [];
   const rows = holdDisabled(['com.apple.mediaanalysisd'], { uid: UID, run: lc.run, kill: (pid) => killed.push(pid) });
-  assert.deepEqual(rows, [{ label: 'com.apple.mediaanalysisd', disabled_again: true, stopped: true, pid: 4242 }]);
-  assert.deepEqual(killed, [4242]);
-  assert.ok(lc.calls.includes(`disable gui/${UID}/com.apple.mediaanalysisd`));
-  assert.equal(renderHold(rows), 'com.apple.mediaanalysisd: disable it again (it had come back on) and stop it (pid 4242)');
+  assert.deepEqual(rows, [{ label: 'com.apple.mediaanalysisd', disabled_again: true, unloaded: true, stopped: true, pid: 4242 }]);
+  assert.deepEqual(killed, []);
+  assert.deepEqual(lc.calls.filter((c) => !c.startsWith('print')), [`disable gui/${UID}/com.apple.mediaanalysisd`, `bootout gui/${UID}/com.apple.mediaanalysisd`]);
+  assert.match(renderHold(rows), /disable it again.*unload.*stop it \(pid 4242\)/);
 });
 
-test('an already-disabled, stopped job is left alone and reports nothing', () => {
-  const lc = fakeLaunchctl({ disabledList: { 'bot.ouro.x': true }, jobs: { 'bot.ouro.x': stopped } });
+test('refusal and continued presence are per-job errors, not a reason to skip the next job', () => {
+  const lc = fakeLaunchctl({ disabledList: { [timer]: true, 'job.stuck': true, 'job.off': true },
+    jobs: { [timer]: idle, 'job.stuck': idle, 'job.next': idle }, refuse: timer, stayLoaded: 'job.stuck' });
   const killed = [];
-  const rows = holdDisabled(['bot.ouro.x'], { uid: UID, run: lc.run, kill: (pid) => killed.push(pid) });
-  assert.deepEqual(acted(rows), []);
+  const rows = holdDisabled([timer, 'job.stuck', 'job.off', 'job.next'], { uid: UID, run: lc.run, kill: (pid) => killed.push(pid) });
+  assert.match(rows[0].error, /bootout.*Operation not permitted.*still loaded/);
+  assert.match(rows[1].error, /still loaded/);
+  assert.equal(rows[0].unloaded, false);
+  assert.equal(rows[1].unloaded, false);
+  assert.equal(rows[3].unloaded, true);
+  assert.deepEqual(acted(rows).map((r) => r.label), [timer, 'job.stuck', 'job.next']);
   assert.deepEqual(killed, []);
-  assert.ok(!lc.calls.some((c) => c.startsWith('disable ')));
+});
+
+test('only an explicit service-not-found confirms absence; a bad inspection or disable is an error', () => {
+  for (const [op, result] of [
+    ['print-disabled', { status: 1 }], ['print-disabled', { status: 0, stdout: 'unknown' }],
+    ['disable', { status: 1 }], ['disable', { status: 0 }], // success without changing the setting
+    ['print', { status: 1, stderr: 'denied' }], ['print', { status: null, error: { code: 'ENOENT' } }],
+    ['print', { status: 0, stdout: '' }], ['print', { status: 0, stdout: `gui/502/${timer} = {\n${running(77)}\n}` }],
+  ]) {
+    const lc = fakeLaunchctl({ disabledList: { [timer]: op !== 'disable' }, jobs: {} });
+    const run = (file, args) => args[0] === op ? result : lc.run(file, args);
+    const rows = holdDisabled([timer], { uid: UID, run, kill: assert.fail });
+    assert.match(rows[0].error, new RegExp(op));
+    assert.equal(acted(rows).length, 1);
+    assert.ok(!lc.calls.some((c) => /^(disable|bootout) /.test(c)));
+  }
 });
 
 test('a label that is not a launchd label is rejected without any launchctl call for it', () => {
   const lc = fakeLaunchctl({ disabledList: {}, jobs: {} });
-  const rows = holdDisabled(['../etc', 'ok.label'], { uid: UID, run: lc.run, kill: () => {} });
+  const rows = holdDisabled(['../etc', ['ok.label'], 'ok.label'], { uid: UID, run: lc.run, kill: assert.fail });
   assert.deepEqual(rows[0], { label: '../etc', error: 'not a launchd label' });
+  assert.equal(rows[1].error, 'not a launchd label');
   assert.ok(!lc.calls.some((c) => c.includes('../etc')));
 });
 
 // The Copilot app's own login item is a LaunchAgent labelled "GitHub Copilot" (a space, not reverse-DNS). Holding it
 // keeps a reboot from reopening the app outside restart-copilot (housesitter#1343); it must not be rejected as invalid.
 test('a launchd label with a space (the app login item) is held, not rejected', () => {
-  const lc = fakeLaunchctl({ disabledList: { 'GitHub Copilot': false }, jobs: {} });
-  const rows = holdDisabled(['GitHub Copilot'], { uid: UID, run: lc.run, kill: () => {} });
+  const lc = fakeLaunchctl({ disabledList: { 'GitHub Copilot': 'enabled' }, jobs: { 'GitHub Copilot': idle } });
+  const rows = holdDisabled(['GitHub Copilot'], { uid: UID, run: lc.run, kill: assert.fail });
   assert.equal(rows[0].error, undefined);
   assert.equal(rows[0].disabled_again, true);
   assert.ok(lc.calls.includes(`disable gui/${UID}/GitHub Copilot`));
+  assert.ok(lc.calls.includes(`bootout gui/${UID}/GitHub Copilot`));
+});
+
+test('after a refusal only a freshly reported running PID gets SIGTERM; the refusal still counts', () => {
+  const nested = `${idle}\n\tspawn = {\n\t\tstate = running\n\t\tpid = 99\n\t}`;
+  for (const [after, expected] of [[running(88), [88]], [running(1), []], [running('77x'), []], [running(4294967296), []], [nested, []], [null, []]]) {
+    const jobs = { [timer]: running(77) };
+    const lc = fakeLaunchctl({ disabledList: { [timer]: true }, jobs, refuse: timer });
+    const run = (file, args) => {
+      if (args[0] === 'bootout') jobs[timer] = after;
+      return lc.run(file, args);
+    };
+    const killed = [];
+    const rows = holdDisabled([timer], { uid: UID, run, kill: (pid) => killed.push(pid) });
+    assert.deepEqual(killed, expected);
+    assert.match(rows[0].error, /bootout/);
+    if (expected.length) assert.match(renderHold(rows), /sent SIGTERM to pid 88/);
+    assert.equal(rows[0].unloaded, false);
+  }
+});
+
+test('an unloaded job that lost its disable is not off', () => {
+  const disabledList = { [timer]: true };
+  const lc = fakeLaunchctl({ disabledList, jobs: { [timer]: idle } });
+  const run = (file, args) => {
+    if (args[0] === 'bootout') disabledList[timer] = false;
+    return lc.run(file, args);
+  };
+  const rows = holdDisabled([timer], { uid: UID, run, kill: assert.fail });
+  assert.match(rows[0].error, /disabled/);
+});
+
+test('a failed post-bootout inspection is neither absence nor permission to signal a stale PID', () => {
+  const lc = fakeLaunchctl({ disabledList: { [timer]: true }, jobs: { [timer]: running(77) } });
+  const run = (file, args) => args[0] === 'print' && lc.calls.some((c) => c.startsWith('bootout '))
+    ? { status: null, error: { code: 'ETIMEDOUT' } } : lc.run(file, args);
+  const killed = [];
+  const rows = holdDisabled([timer], { uid: UID, run, kill: (pid) => killed.push(pid) });
+  assert.match(rows[0].error, /print.*ETIMEDOUT/);
+  assert.equal(rows[0].unloaded, false);
+  assert.deepEqual(killed, []);
 });
 
 test('a kill that fails is reported in the row, not thrown', () => {
-  const lc = fakeLaunchctl({ disabledList: { 'bot.ouro.x': true }, jobs: { 'bot.ouro.x': running(77) } });
+  const lc = fakeLaunchctl({ disabledList: { 'bot.ouro.x': true }, jobs: { 'bot.ouro.x': running(77) }, refuse: 'bot.ouro.x' });
   const rows = holdDisabled(['bot.ouro.x'], {
     uid: UID,
     run: lc.run,
     kill: () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); },
   });
-  assert.deepEqual(rows, [{ label: 'bot.ouro.x', disabled_again: false, error: 'could not stop pid 77: EPERM' }]);
-  assert.match(renderHold(rows), /✗ bot\.ouro\.x: could not stop pid 77: EPERM/);
+  assert.match(renderHold(rows), /✗ bot\.ouro\.x: .*bootout.*could not stop pid 77: EPERM/);
 });
 
 test('a dry run changes nothing and says what it would do', () => {
-  const lc = fakeLaunchctl({ disabledList: { 'bot.ouro.x': false }, jobs: { 'bot.ouro.x': running(9) } });
+  const lc = fakeLaunchctl({ disabledList: { 'bot.ouro.x': false, [timer]: true }, jobs: { 'bot.ouro.x': running(9), [timer]: idle } });
   const killed = [];
-  const rows = holdDisabled(['bot.ouro.x'], { uid: UID, run: lc.run, kill: (pid) => killed.push(pid), dry: true });
+  const rows = holdDisabled(['bot.ouro.x', timer], { uid: UID, run: lc.run, kill: (pid) => killed.push(pid), dry: true });
   assert.deepEqual(killed, []);
-  assert.ok(!lc.calls.some((c) => c.startsWith('disable ')));
-  assert.match(renderHold(rows), /would disable it again.*would stop it \(pid 9\)/);
+  assert.ok(lc.calls.every((c) => c.startsWith('print')));
+  assert.match(renderHold(rows), /would disable it again.*would unload.*would stop it \(pid 9\)/);
+  assert.match(renderHold(rows), /com\.example\.timer: would unload/);
+});
+
+test('--quiet shows changes and errors only; JSON and exit status distinguish refusal and failed preview', () => {
+  const off = { disabledList: { [timer]: true }, jobs: {} };
+  const loaded = { ...off, jobs: { [timer]: idle } };
+  const quiet = cli(['--quiet'], off);
+  assert.equal(quiet.status, 0, quiet.stderr);
+  assert.equal(quiet.stdout, '');
+  assert.match(cli(['--quiet'], loaded).stdout, /unload/);
+  const refused = cli(['--quiet'], { ...loaded, refuse: timer });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stdout, /bootout.*still loaded/);
+  const json = cli(['--quiet', '--json'], { ...loaded, refuse: timer });
+  assert.equal(json.status, 1);
+  const result = JSON.parse(json.stdout);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'action-failed');
+  assert.match(result.rows[0].error, /bootout.*still loaded/);
+  const dry = cli(['--dry-run', '--json'], { ...loaded, printError: { status: 1 } });
+  assert.equal(dry.status, 1);
+  const preview = JSON.parse(dry.stdout);
+  assert.equal(preview.nothing_done, true);
+  assert.equal(preview.ok, false);
+  assert.match(preview.rows[0].error, /print/);
 });
 
 test('with no launchd_disabled list, hold refuses and names the key; --quiet stays silent; --dry-run names its audience', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-hold-'));
-  const env = { ...process.env, HOME: home, HOUSESITTER_CONFIG: path.join(home, 'config.json') };
-  fs.writeFileSync(env.HOUSESITTER_CONFIG, JSON.stringify({ macs: {} }));
-  const loud = spawnSync(process.execPath, [BIN, 'hold', '--why', 'test'], { encoding: 'utf8', env });
+  const loud = cli(['--why', 'test']);
   assert.notEqual(loud.status, 0);
   assert.match(loud.stdout + loud.stderr, /launchd_disabled/);
-  const quiet = spawnSync(process.execPath, [BIN, 'hold', '--quiet'], { encoding: 'utf8', env });
+  const quiet = cli(['--quiet']);
   assert.equal(quiet.status, 0, quiet.stderr);
   assert.equal(quiet.stdout, '');
-  const dry = spawnSync(process.execPath, [BIN, 'hold', '--dry-run'], { encoding: 'utf8', env });
+  const dry = cli(['--dry-run']);
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /other people see it/);
-  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('a job of ours that launchd starts while it is listed does nothing; run by hand, or unlisted, it runs', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-off-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, 'config.json');
+  const label = 'bot.ouro.housesitter.disk-prune';
+  // A stand-in for being started by launchd, whose jobs have pid 1 as their parent.
+  const byLaunchd = 'data:text/javascript,Object.defineProperty(process,"ppid",{get:()=>1})';
+  const start = (listed, parent, by = label) => {
+    fs.writeFileSync(config, JSON.stringify({ launchd_disabled: listed }));
+    return spawnSync(process.execPath, [...(parent ? ['--import', parent] : []), BIN, '--version'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: by } });
+  };
+  const ran = start([], null).stdout;
+  assert.ok(ran.trim());
+
+  const off = start([label], byLaunchd);
+  assert.equal(off.status, 0, off.stderr);
+  assert.match(off.stdout, /disk-prune is listed under launchd_disabled in .*, so it did nothing/);
+  assert.equal(start([label], null).stdout, ran, 'a person can still run it');
+  assert.equal(start(['bot.ouro.housesitter.build-sweep'], byLaunchd).stdout, ran, 'another job is off');
+  assert.equal(start(null, byLaunchd).stdout, ran, 'no list');
 });

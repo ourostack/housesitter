@@ -76,6 +76,9 @@ import XCTest
         _ = see("The screen of Studio")
         sleep(3)
         picture("controlling")
+        for name in ["Control Studio", "Full screen", "Restart Studio", "Back"] {
+            XCTAssertFalse(app.buttons[name].exists, "VoiceOver finds \(name) behind the Mac you control")
+        }
         pad.tap()
         app.buttons["Command"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Command"].firstMatch.isSelected)
@@ -112,6 +115,7 @@ import XCTest
         let screen = see("The screen of Studio")
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         XCTAssertTrue(app.alerts.images.matching(NSPredicate(format: "label BEGINSWITH %@", "The screen of Studio")).firstMatch.exists, "VoiceOver stays with it: the app says it covers everything else")
+        XCTAssertFalse(control.exists || app.buttons["Back"].exists, "and finds nothing of the page behind")
         picture("full screen")
         XCTAssertEqual(screen.frame.width, app.frame.width, accuracy: 1)
         sleep(6)
@@ -358,8 +362,10 @@ import XCTest
 
         // About a Mac Housesitter can't reach, it says whether that was really passed on.
         app.navigationBars.buttons.firstMatch.tap()
-        app.swipeUp() // it is further down the house
-        see("Mac mini").tap()
+        // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
+        let mini = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mac mini")).firstMatch
+        for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }
+        mini.tap()
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
