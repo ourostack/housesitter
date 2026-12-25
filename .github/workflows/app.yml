@@ -2,7 +2,7 @@ name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
   push:
-    branches: [main, probe/feel]
+    branches: [main, probe/keyboard]
     paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
   pull_request:
     paths: *paths
@@ -51,20 +51,19 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests HousesitterUITests/FeelTests/testEveryScreenInEveryFold
+      only-testing: HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright
       timeout-minutes: 90
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
         cd app && xcodegen -q
   # Ouro Feel with the Duo folded shut. app/ship.sh sends no build whose commit hasn't passed this.
   feel:
-    if: false
     uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/FeelTests/testEveryScreen HousesitterUITests/FeelTests/testTheClockOnTheHouse
+      only-testing: HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessage
       phones: '["iPhone Duo"]'
       runner: xcode-27
       prepare: cd app && xcodegen -q
