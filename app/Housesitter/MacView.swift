@@ -62,7 +62,8 @@ struct MacView: View {
             if mac?.isPrivate == true { OuroHaptics.play(.turned); seenRaised = true }
             withAnimation(still ? nil : .spring(duration: 0.9, bounce: 0.12)) { raised = 1 }
         }
-        .task(id: here) {
+        // Beside the house this is up before the Mac's own KVM has answered, so it asks once that has.
+        .task(id: here && mac?.mayControl == true ? mac?.address : nil) {
             guard here, let mac, mac.mayControl, let kvm = mac.address else { return }
             while !Task.isCancelled {
                 if let now = try? await Work.of(kvm) { withOuroAnimation(.base, reduceMotion: still) { work = now } }
@@ -136,12 +137,12 @@ struct MacView: View {
     }
 
     private func looking(_ mac: Mac) -> String? {
-        guard watching else { return nil }
+        guard watching, !mac.off || screens[id].live.state == .live else { return nil } // off says it all
         if let trouble = screens[id].live.trouble { return trouble }
         switch screens[id].live.state {
         case .waiting: return "Getting its screen…"
         case .live: return mac.frozen ? "Stuck on this picture. You’re only watching." : mac.off ? "You’re only watching." : "Live. You’re only watching."
-        case .dark: return mac.off ? nil : "No picture. It may be off, or its display asleep."
+        case .dark: return "No picture. It may be off, or its display asleep."
         case .lost: return "Lost its picture. Trying again…"
         }
     }
