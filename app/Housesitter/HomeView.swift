@@ -37,10 +37,16 @@ struct HomeView: View {
         // It is dark once the sun is down, and in the room you control a Mac from. By day it says light: left to itself,
         // iOS opens with a white clock, too faint on this sky.
         .preferredColorScheme(controlling == nil && sun.isUp && !dark ? .light : .dark)
-        .onChange(of: phase) { dark = Self.phoneIsDark }
+        // Nothing announces a change of the screen's setting, and a foldable's screen changes a moment after you come back.
+        .task(id: phase) {
+            while phase != .background, !Task.isCancelled {
+                dark = Self.phoneIsDark
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .task(id: here) {
             while here, !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 2)) { (sun, dark) = (.now, Self.phoneIsDark) }
+                withAnimation(.easeInOut(duration: 2)) { sun = .now }
                 try? await Task.sleep(for: .seconds(60))
             }
         }
