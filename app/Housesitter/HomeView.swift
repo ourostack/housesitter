@@ -23,6 +23,8 @@ struct HomeView: View {
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
     @State private var sun = Sun.now
+    /// Whether the phone itself is set to dark. Only its screen says: the window's colours are the ones set below.
+    @State private var dark = Self.phoneIsDark
     @Namespace private var windows
 
     var body: some View {
@@ -31,9 +33,17 @@ struct HomeView: View {
                 .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
-        .environment(\.sun, sun.dimmed(scheme == .dark))
-        // It is dark once the sun is down, and in the room you control a Mac from.
-        .preferredColorScheme(controlling == nil && sun.isUp ? nil : .dark)
+        .environment(\.sun, sun.dimmed(dark))
+        // It is dark once the sun is down, and in the room you control a Mac from. By day it says light: left to itself,
+        // iOS opens with a white clock, too faint on this sky.
+        .preferredColorScheme(controlling == nil && sun.isUp && !dark ? .light : .dark)
+        // Nothing announces a change of the screen's setting, and a foldable's screen changes a moment after you come back.
+        .task(id: phase) {
+            while phase != .background, !Task.isCancelled {
+                dark = Self.phoneIsDark
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
         .task(id: here) {
             while here, !Task.isCancelled {
                 withAnimation(.easeInOut(duration: 2)) { sun = .now }
@@ -55,6 +65,11 @@ struct HomeView: View {
         .onChange(of: fleet.sitter?.kvm, initial: true) { if let kvm = $1 { Told.keep(kvm) } }
     }
 
+    private static var phoneIsDark: Bool {
+        let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
+        return (scene?.screen.traitCollection ?? .current).userInterfaceStyle == .dark
+    }
+
     /// Open like a book, a foldable has the house on one page and the Mac you are at on the other.
     private func rooms(_ posture: OuroFoldPosture) -> some View {
         ZStack {
@@ -74,6 +89,9 @@ struct HomeView: View {
                             .toolbarVisibility(.hidden, for: .navigationBar)
                             .navigationDestination(for: Mac.ID.self) { id in
                                 MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
+                                    .background {
+                                        if #unavailable(iOS 27.2) { HomeBackLabel().allowsHitTesting(false) }
+                                    }
                                     .navigationTransition(.zoom(sourceID: id, in: windows))
                             }
                     }
@@ -182,6 +200,43 @@ struct HomeView: View {
         if let busy = fleet.macs.first(where: { $0.work?.now != nil }) { return "Busy with \(busy.name)" }
         return "All is well"
     }
+}
+
+/// iOS 27.1 leaves Back unnamed on the cover. The phone can fold while the Mac is already on top.
+private struct HomeBackLabel: UIViewControllerRepresentable {
+    @Environment(\.ouroFoldPosture) private var posture
+
+    final class Controller: UIViewController {
+        private weak var home: UINavigationItem?
+        private var original: UIBarButtonItem?
+        private let back = UIBarButtonItem(title: "", style: .plain, target: nil, action: nil)
+        var closed = false { didSet { reconcile() } }
+
+        override func viewIsAppearing(_ animated: Bool) {
+            super.viewIsAppearing(animated)
+            reconcile()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            reconcile()
+        }
+
+        private func reconcile() {
+            // UIKit takes the Back button from the item just below the visible page.
+            let item = closed ? navigationController?.navigationBar.backItem : nil
+            guard item !== home else { return }
+            if home?.backBarButtonItem === back { home?.backBarButtonItem = original }
+            home = item
+            original = item?.backBarButtonItem
+            back.accessibilityLabel = String(localized: "Back to Home")
+            item?.backBarButtonItem = back
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.closed = posture == .closed }
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Void) { controller.closed = false }
 }
 
 /// What the conversation was opened from.

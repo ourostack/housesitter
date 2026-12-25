@@ -17,7 +17,7 @@ import time
 import types
 import unittest
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
@@ -585,6 +585,23 @@ class Push(PageCase):
             self.assertEqual(page.say({"cancel": b}), (200, {"sent": False}))
             self.assertEqual((page.say({"text": "hi", "id": b})[0], len(journal)), (410, 1), "late, and refused")
         page.TALKING.clear()
+
+    def test_a_turn_that_ends_while_the_page_reads_is_never_called_stopped(self):
+        event = {"type": "user_message", "turnId": "a" * 32, "occurredAt": "2026-12-25T00:00:00Z", "data": {"text": "hi"}}
+
+        def read_while(change):
+            def read(line):
+                change()
+                return {"events": [event]}
+            with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", read):
+                got = page.conversation()
+            return got["working"], [row["from"] for row in got["said"]]
+        self.addCleanup(page.TALKING.clear)
+        page.TALKING.add(event["turnId"])
+        self.assertEqual(read_while(page.TALKING.clear), (True, ["me"]), "its answer comes with the next look")
+        self.assertEqual(read_while(lambda: page.TALKING.add(event["turnId"])), (True, ["me"]), "one that begins")
+        page.TALKING.clear()
+        self.assertEqual(read_while(lambda: None), (False, ["me", "app"]), "one that nothing runs any more was cut off")
 
     def test_what_you_send_while_it_works_reaches_the_turn_or_starts_the_next(self):
         journal, line_of, new = [], {}, [True]

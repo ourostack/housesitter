@@ -779,8 +779,10 @@ def passed_on(asked, owners):
 def conversation():
     """What the owner and the agent said, from the agent's own record, and whether it is still working on an answer."""
     next_up()
+    talking = set(TALKING)  # before the read: a turn that ends during it can be read as still open
     with Agent() as line:
         got = recent(line)
+    talking |= TALKING  # and one that began meanwhile
     said, open_turn, others, owners = [], None, [], {m["name"]: m.get("agent") for m in macs()}
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
@@ -797,13 +799,13 @@ def conversation():
                     other[1] = at
             if ENDS[kind]:
                 said.append({"from": "app", "text": ENDS[kind], "at": at, "id": e["turnId"]})
-    if open_turn and open_turn not in TALKING:
+    if open_turn and open_turn not in talking:
         said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None, "id": open_turn})
     heard = {row["id"] for row in said}
     said += [{"from": "me", "text": w["text"], "at": w["at"], "id": w["id"], "state": "waiting", **({"about": w["about"]} if w["about"] else {})} for w in waiting() if w["id"] not in heard]
     if others:
         passed_on(others, owners)
-    return {"said": said, "working": bool(TALKING), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
+    return {"said": said, "working": bool(talking), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
 
 
 def page_files(root=FILES):
