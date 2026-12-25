@@ -1,3 +1,4 @@
+import OuroHXTesting
 import XCTest
 
 /// The app against the page's made-up Macs (`python3 scripts/page-sample.py 4173`, started before the tests).
@@ -222,6 +223,31 @@ import XCTest
 
     /// A long conversation, used with the keyboard up on whatever phone this is: a shut iPhone Duo has the least room.
     func testUsesALongConversationWithTheKeyboardUp() throws { try useALongConversation(hour: "12") }
+
+    func testProbeSend() throws {
+        continueAfterFailure = true
+        try OuroDuoHinge().set(.closed)
+        for n in 1...20 {
+            let wait = n <= 10 ? 2 : 35
+            _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
+            launch(["-looked", "YES", "-hour", n % 2 == 0 ? "23" : "12"])
+            see("Studio").tap()
+            see("Ask about it").tap()
+            XCTAssertTrue(words.waitForExistence(timeout: 20))
+            sleep(2)
+            words.tap()
+            words.typeText("tell me in full after \(wait)")
+            NSLog("LISTTRACE test %d sends, answer after %d", n, wait)
+            app.buttons["Send"].firstMatch.tap()
+            let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don\u{2019}t Allow"].firstMatch
+            let asked = no.waitForExistence(timeout: 1); if asked { no.tap() }
+            if wait > 5 { sleep(5); picture(String(format: "send %02d waiting", n)) }
+            sleep(UInt32(wait) + 4)
+            let end = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'")).allElementsBoundByIndex.last
+            print("PROBE \(n) wait=\(wait) asked=\(asked) jump=\(app.buttons["Jump to latest"].exists) end=\(end.map { "\($0.frame.maxY)" } ?? "none") box=\(words.frame.minY)")
+            picture(String(format: "send %02d answered", n))
+        }
+    }
 
     func testUsesALongConversationAfterDark() throws { try useALongConversation(hour: "23") }
 
