@@ -325,15 +325,16 @@ extension XCUIApplication {
     func leavesFullScreen(of screen: XCUIElement, to page: XCUIElement) -> Bool {
         let close = buttons["Close full screen"].firstMatch
         for _ in 0..<6 {
-            if close.exists, let button = try? close.snapshot().frame, !button.isEmpty {
-                let corner = coordinate(withNormalizedOffset: .zero)
-                corner.withOffset(CGVector(dx: button.midX - frame.minX, dy: button.midY - frame.minY)).tap()
-                if page.waitForExistence(timeout: 2), !close.exists { return true }
-            } else {
-                screen.tap()
-                _ = close.waitForExistence(timeout: 2)
-            }
+            // Only one that has just come is sure to be there still.
+            _ = close.waitForNonExistence(timeout: 6)
+            screen.tap()
+            guard close.waitForExistence(timeout: 3) else { continue }
+            // It may be gone by the time the simulator taps. The next round tries again.
+            let late = XCTExpectedFailure.Options()
+            late.isStrict = false
+            XCTExpectFailure("The button hid before the tap", options: late) { close.tap() }
+            if page.waitForExistence(timeout: 3), !close.exists { return true }
         }
-        return page.waitForExistence(timeout: 5) && !close.exists
+        return false
     }
 }

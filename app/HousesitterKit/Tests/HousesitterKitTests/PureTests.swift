@@ -103,6 +103,20 @@ import Testing
         #expect(latest.filter { $0.name == "Laptop" }.map(\.word) == ["Needs a look"], "the latest check-in is the one told")
     }
 
+    /// Else the house gets shorter when Garage answers, and Studio slides away from under your finger.
+    @Test func theHouseIsTheSameWhicheverKVMComesFirst() throws {
+        let one = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true}]"#)
+        let all = Self.macs(#"[{"name":"Studio","word":"Up","tone":"good","here":true},{"name":"Garage","word":"Up","tone":"good","page":"https://kvm-garage.example:8443/"},{"name":"Attic","word":"Off","tone":"bad","page":"https://kvm-attic.example:8443/"},{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#)
+        let list = try #require(Fleet.merge([garage, studio], [garage: one, studio: all])), other = try #require(Fleet.merge([studio, garage], [garage: one, studio: all]))
+        #expect(Set(list.map(\.id)) == Set(other.map(\.id)) && list.count == 4 && other.count == 4)
+        let attic = try #require(list.first { $0.name == "Attic" })
+        #expect(!attic.reached && attic.kvm != nil && attic.hasHousesitter, "one that doesn't answer keeps its window")
+
+        // The new Housesitter has got its Mac, and Studio hasn't heard.
+        let new = KVM("kvm-new.example")!, mac = Self.macs(#"[{"name":"Shed","word":"Up","tone":"good","here":true}]"#)
+        #expect(Fleet.merge([garage, new, studio], [garage: one, new: mac, studio: all])?.contains(where: \.empty) == false, "it isn't also shown without one")
+    }
+
     /// Tailscale waking up is not a fault.
     @Test func aFirstOpenIsConnectingAndNotAFault() async throws {
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
