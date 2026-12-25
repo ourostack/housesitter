@@ -228,7 +228,7 @@ import XCTest
         continueAfterFailure = true
         let env = ProcessInfo.processInfo.environment
         let wait = Int(env["WAIT"] ?? "2")!
-        let ends = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'"))
+        let ends = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'That is all of it'"))
         let chip = app.buttons["Don’t ask about Studio"].firstMatch
         for n in 1...Int(env["SENDS"] ?? "30")! {
             _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
@@ -276,7 +276,7 @@ import XCTest
             sleep(2)
             words.tap()
             words.typeText("tell me in full what you did")
-            let ends = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no apps quit'")), before = ends.count
+            let ends = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'That is all of it'")), before = ends.count
             let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.2)), to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.45))
             app.buttons["Send"].firstMatch.tap()
             from.press(forDuration: 0.01, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
