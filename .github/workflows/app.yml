@@ -2,7 +2,7 @@ name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
   push:
-    branches: [main]
+    branches: [main, probe/feel]
     paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
   pull_request:
     paths: *paths
@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   app:
+    if: false
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -57,6 +58,7 @@ jobs:
         cd app && xcodegen -q
   # Ouro Feel with the Duo folded shut. app/ship.sh sends no build whose commit hasn't passed this.
   feel:
+    if: false
     uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter

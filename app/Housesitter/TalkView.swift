@@ -51,7 +51,6 @@ struct TalkView: View {
                 .onChange(of: talk.said, initial: true) { find(page) }
                 .onChange(of: alerts.turn) { find(page) }
             }
-            .padding(.horizontal)
             .background { Paint(scheme).wall.ignoresSafeArea() }
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -73,12 +72,16 @@ struct TalkView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 24).padding(.vertical, 8)
+                .padding(.horizontal, 16).padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
                 .background { Paint(scheme).wall.ignoresSafeArea() }
             }
             .navigationTitle("Housesitter")
             .navigationBarTitleDisplayMode(.inline)
+            // The words end at the bar: iOS's own blur leaves a bubble smeared behind the title.
+            .toolbarBackground(Paint(scheme).wall, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            .modifier(TitleStays())
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
         .onAppear {
@@ -172,7 +175,7 @@ struct TalkView: View {
             about(said.about, said.passed)
             if let state = said.state { Text(state == "waiting" ? "Not read yet" : "Read").font(.footnote).foregroundStyle(Paint(scheme).soft) }
         }
-        case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { Text(said.text) }
+        case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { OuroMarkdown(said.text) }
         case .app: note(said.text)
         }
     }
@@ -182,5 +185,17 @@ struct TalkView: View {
             .pending(sent.state == .sending, since: sent.triedAt)
             .unconfirmed(sent.state == .unsure)
             .failed(sent.state == .failed, onRetry: { Task { await talk.retry() } }, onEdit: { talk.edit() }, onDelete: { talk.drop() })
+    }
+}
+
+/// On a small screen iOS 27 hides the title as a list scrolls, and the words then ran to the sheet's very edge. A chat scrolls itself
+/// with each message, so its title would come and go, and move what you are reading.
+private struct TitleStays: ViewModifier {
+    func body(content: Content) -> some View {
+        #if canImport(SwiftUICore, _version: 8.0.85)
+        if #available(iOS 27, *) { content.toolbarMinimizationBehavior(.never, for: .navigationBar) } else { content }
+        #else
+        content
+        #endif
     }
 }
