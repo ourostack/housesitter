@@ -11,14 +11,41 @@ import XCTest
 
     override func setUp() async throws { continueAfterFailure = true }
 
-    func testEveryScreen() async throws { try await walk("shut") }
+    /// By day and after dark, whatever time it is: the house changes colour with the hour.
+    private let hours = [("by day", "13"), ("after dark", "22")]
+
+    func testEveryScreen() async throws { for (light, hour) in hours { try await walk("shut, \(light)", hour: hour) } }
+
+    /// The house's clock as you come and go: when the app opens, back from a Mac, and with Housesitter's work open and
+    /// closed again. By day it was white, too faint to read, until you had been to another page (2026-12-24).
+    func testTheClockOnTheHouse() {
+        for (light, hour) in hours {
+            let feel = OuroFeel(app)
+            func look(_ when: String) {
+                sleep(2)
+                XCTContext.runActivity(named: "the clock \(when), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
+            }
+            start(hour)
+            look("when it opens")
+            see("Studio").tap()
+            XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
+            look("on a Mac")
+            app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).firstMatch.tap()
+            _ = see("Studio")
+            look("back from a Mac")
+            openItsWork()
+            look("over its work")
+            app.buttons["Close"].firstMatch.tap()
+            look("with its work closed")
+        }
+    }
 
     func testEveryScreenInEveryFold() async throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge()
         for (posture, name) in [(OuroDuoHinge.Posture.closed, "shut"), (.open, "open"), (.partiallyOpen, "half open")] {
             try hinge.set(posture)
-            try await walk(name) { try hinge.shot("feel \(name) \($0)") }
+            for (light, hour) in hours { try await walk("\(name), \(light)", hour: hour) { try hinge.shot("feel \(name) \(light) \($0)") } }
         }
     }
 
@@ -28,28 +55,33 @@ import XCTest
         return found
     }
 
+    private func start(_ hour: String) {
+        app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"\(sample)\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+        app.launch()
+        _ = see("Studio")
+    }
+
+    private func openItsWork() {
+        let note = see("Housesitter is working on")
+        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        note.tap()
+        _ = see("Setting up the kitchen iMac")
+    }
+
     /// Each screen from a fresh start, so one that fails doesn't hide the next.
-    private func walk(_ posture: String, shot: (String) throws -> Void = { _ in }) async throws {
+    private func walk(_ posture: String, hour: String, shot: (String) throws -> Void = { _ in }) async throws {
         let feel = OuroFeel(app)
         func look(_ screen: String) throws {
             sleep(2)
             try shot(screen)
             XCTContext.runActivity(named: "\(screen), \(posture)") { _ in feel.look().forEach { feel.expect($0) } }
         }
-        func start() {
-            app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-kvms", "(\"\(sample)\")"]
-            app.launch()
-            _ = see("Studio")
-        }
-        start()
+        start(hour)
         try look("the house")
-        let note = see("Housesitter is working on")
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
-        note.tap()
-        _ = see("Setting up the kitchen iMac")
+        openItsWork()
         try look("its own work")
 
-        start()
+        start(hour)
         see("Studio").tap()
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20))
@@ -62,7 +94,7 @@ import XCTest
 
         // The chat as Ari used it: long, with the keyboard up (2026-12-24).
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
-        start()
+        start(hour)
         let list = "Conversation with Housesitter"
         feel.expect(feel.listStaysFilled(list, for: 5) { [app] in app.buttons["Ask Housesitter"].firstMatch.tap() })
         try look("the chat")
