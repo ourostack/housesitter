@@ -89,6 +89,20 @@ import Testing
         #expect(Fleet.merge([studio, garage], [studio: one, garage: two])?.map(\.kvm) == [studio.url, garage.url])
     }
 
+    /// Garage was off when the Mac without a KVM checked in. Its trouble must not leave the house because Garage comes first.
+    @Test func aMacWithoutAKVMStaysThoughTheFirstHasNotHeardOfIt() throws {
+        let first = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true}]"#)
+        let other = Self.macs(#"[{"name":"Studio","word":"Up","tone":"good","here":true},{"name":"Laptop","word":"Needs a look","tone":"warn","at":2000},{"name":"Garage","word":"Awake","tone":"good","at":2000}]"#)
+        let list = try #require(Fleet.merge([garage, studio], [garage: first, studio: other]))
+        #expect(list.map(\.name) == ["Garage", "Studio", "Laptop"], "each once")
+        #expect(list.last?.needsYou == true && list.last?.hasHousesitter == false)
+
+        let attic = KVM("kvm-attic.example")!
+        let old = Self.macs(#"[{"name":"Attic","word":"Up","tone":"good","here":true},{"name":"Laptop","word":"Not answering","tone":"bad","at":1000}]"#)
+        let latest = try #require(Fleet.merge([garage, attic, studio], [garage: first, attic: old, studio: other]))
+        #expect(latest.filter { $0.name == "Laptop" }.map(\.word) == ["Needs a look"], "the latest check-in is the one told")
+    }
+
     /// Tailscale waking up is not a fault.
     @Test func aFirstOpenIsConnectingAndNotAFault() async throws {
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))

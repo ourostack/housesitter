@@ -187,10 +187,10 @@ import Observation
         return Sitter(kvm: kvm, mac: mac.name)
     }
 
-    /// Each KVM speaks for its own Mac; the rest of the list is what the first to answer has heard.
+    /// Each KVM speaks for its own Mac; the rest of the list is what the first to answer has heard, and the Macs without a KVM that only another knows.
     static func merge(_ order: [KVM], _ answers: [KVM: [Mac]]) -> [Mac]? {
-        guard let from = order.first(where: { answers[$0] != nil }), let list = answers[from] else { return nil }
-        let known = list.map { heard in
+        guard let from = order.first(where: { answers[$0] != nil }), let first = answers[from] else { return nil }
+        let known = first.map { heard in
             guard let kvm = heard.here ? from : heard.page.flatMap({ KVM($0.absoluteString) }) else { return heard }
             let own = answers[kvm]?.first(where: \.here)
             var mac = own ?? heard
@@ -205,7 +205,15 @@ import Observation
             (mac.kvm, mac.page) = (kvm.url, kvm.url)
             return mac
         }
-        return known.filter { mac in mac.kvm != nil || !unheard.contains { $0.name == mac.name } } + unheard
+        let list = known.filter { mac in mac.kvm != nil || !unheard.contains { $0.name == mac.name } } + unheard
+        // A KVM that was off when a Mac without one checked in doesn't know of it. The others that answered do, the latest best.
+        let missed = order.flatMap { answers[$0] ?? [] }
+            .filter { mac in !mac.here && !mac.hasHousesitter && !list.contains { $0.name == mac.name } }
+            .reduce(into: [Mac]()) { all, mac in
+                guard let i = all.firstIndex(where: { $0.name == mac.name }) else { return all.append(mac) }
+                if (mac.at ?? 0) > (all[i].at ?? 0) { all[i] = mac }
+            }
+        return list + missed
     }
 
     /// The new list, each Mac where it was. One it leaves out stays while a KVM that may know it is still being asked, and for
