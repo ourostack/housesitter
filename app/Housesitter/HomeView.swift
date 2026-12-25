@@ -67,6 +67,7 @@ struct HomeView: View {
     }
 
     private static var phoneIsDark: Bool {
+        if UserDefaults.standard.bool(forKey: "dark") { return true } // a UI test's dark phone, as it can name the hour
         let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
         return (scene?.screen.traitCollection ?? .current).userInterfaceStyle == .dark
     }

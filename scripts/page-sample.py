@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(page)
+page.socket.getfqdn = lambda host="": "localhost"  # a server asks for its own name, which macOS may stop with a dialog about the local network
 page.HOME = tempfile.mkdtemp(prefix="page-sample-")
 page.Handler.person = page.Handler.owner = lambda self: True
 args = sys.argv[1:]

@@ -14,8 +14,10 @@ import XCTest
 
     private func button(_ name: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
 
-    private func says(_ words: String) {
-        XCTAssertTrue(app.staticTexts[words].firstMatch.waitForExistence(timeout: 40), "the gable says \(words)")
+    /// `short` is what it says where a name makes that too long for this phone's gable.
+    private func says(_ words: String, short: String? = nil) {
+        let either = app.staticTexts.matching(NSPredicate(format: "label IN %@", [words, short ?? words])).firstMatch
+        XCTAssertTrue(either.waitForExistence(timeout: 40), "the gable says \(words)")
     }
 
     private func picture(_ name: String) {
@@ -53,7 +55,7 @@ import XCTest
             picture("two at \(hour)")
 
             house(4183, ["-hour", hour])
-            says("Can’t reach Attic Mac")
+            says("Can’t reach Attic Mac", short: "Can’t reach one Mac")
             same(["Ada’s Mac mini", "Grace’s Mac mini", "Attic Mac"])
             sleep(4)
             picture("three at \(hour)")
@@ -86,9 +88,7 @@ import XCTest
 
     /// A phone kept dark by day has a dark sky, without a moon.
     func testADarkPhoneByDay() {
-        XCUIDevice.shared.appearance = .dark
-        defer { XCUIDevice.shared.appearance = .light }
-        house(4182, ["-hour", "9"])
+        house(4182, ["-hour", "9", "-dark", "YES"])
         says("All is well")
         sleep(4)
         picture("two at 9, on a dark phone")
