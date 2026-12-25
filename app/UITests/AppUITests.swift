@@ -220,6 +220,77 @@ import XCTest
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
     }
 
+    /// A long conversation, used with the keyboard up on whatever phone this is: a shut iPhone Duo has the least room.
+    func testUsesALongConversationWithTheKeyboardUp() throws { try useALongConversation(hour: "12") }
+
+    func testUsesALongConversationAfterDark() throws { try useALongConversation(hour: "23") }
+
+    private func useALongConversation(hour: String) throws {
+        _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
+        launch(["-looked", "YES", "-hour", hour])
+        see("Ask Housesitter").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        sleep(3)
+        picture("chat 1 opened")
+        words.tap()
+        let away = app.buttons["Hide keyboard"].firstMatch
+        XCTAssertTrue(away.waitForExistence(timeout: 10))
+        sleep(2)
+        picture("chat 1b first tap")
+        app.seesLastAnswer(over: words)
+        away.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "its button puts the keyboard away")
+        words.tap()
+        sleep(3)
+        picture("chat 2 keyboard up")
+        words.typeText("ok thanks. two lines of words to see how the box grows while I type this")
+        sleep(1)
+        picture("chat 3 typed")
+        app.swipeDown()
+        sleep(2)
+        picture("chat 4 pulled down")
+        app.buttons["Close"].firstMatch.tap()
+        see("Studio").tap()
+        see("Ask about it").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        sleep(2)
+        words.tap()
+        words.typeText("tell me in full what you did")
+        app.buttons["Send"].firstMatch.tap()
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        if no.waitForExistence(timeout: 3) { no.tap() }
+        picture("chat 5 sent, keyboard up")
+        XCTAssertTrue(app.staticTexts["Housesitter"].firstMatch.isHittable, "the title stays")
+        XCUIDevice.shared.press(.home) // a long answer comes while you are away
+        sleep(8)
+        app.activate()
+        sleep(1)
+        picture("chat 6 back")
+        sleep(3)
+        picture("chat 7 back, a moment later")
+        app.buttons["Close"].firstMatch.tap()
+        see("Ask about it").tap()
+        picture("chat 8 opening again")
+        sleep(3)
+        picture("chat 9 open again")
+        for mark in ["**", "###", "```", "]("] {
+            XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND NOT label CONTAINS 'to me'", mark)).count, 0, "its Markdown shows as \(mark)")
+        }
+        let typed = app.staticTexts["and **exactly** what you did to me"]
+        for _ in 0..<12 where !(typed.exists && typed.isHittable) { app.swipeDown() }
+        XCTAssertTrue(typed.isHittable, "your own words stay as you typed them")
+        picture("chat a your own words")
+        // To the top and no further, or the swipe closes the chat. Then down to the table.
+        let first = app.staticTexts["how's everything today?"]
+        for _ in 0..<8 where !(first.exists && first.isHittable) { app.swipeDown(velocity: .slow) }
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '412 GB'")).firstMatch
+        for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(row.exists && row.isHittable, "a table shows its cells")
+        sleep(1)
+        picture("chat b a table")
+    }
+
     /// You can say something more, or stop it, while it works, and see that it has read it.
     func testHearsYouWhileItWorks() {
         launch()
@@ -291,14 +362,16 @@ import XCTest
 
         // About a Mac Housesitter can't reach, it says whether that was really passed on.
         app.navigationBars.buttons.firstMatch.tap()
-        app.swipeUp() // it is further down the house
-        see("Mac mini").tap()
+        // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
+        let mini = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mac mini")).firstMatch
+        for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }
+        mini.tap()
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
         words.typeText("Tidy it up")
         app.buttons["Send"].firstMatch.tap()
-        _ = see("Sent to Ada's agent to pass to Build agent")
+        _ = see("Left with Ada's agent for Build agent. This app can't see whether it arrived")
         picture("passed on")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
@@ -317,5 +390,16 @@ import XCTest
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         app.swipeUp()
         picture("said no")
+    }
+}
+
+extension XCUIApplication {
+    /// The sample's long chat with nothing scrolled: its whole last answer shows between the title and the message box.
+    func seesLastAnswer(over box: XCUIElement, line: UInt = #line) {
+        let last = staticTexts.matching(NSPredicate(format: "label CONTAINS 'gets there or what comes of it'")).firstMatch
+        guard last.exists else { return XCTFail("the last answer isn't there", line: line) }
+        let title = navigationBars.firstMatch.frame.maxY
+        XCTAssertTrue(last.frame.minY >= title && last.frame.maxY <= box.frame.minY, "the last answer (\(last.frame)) shows whole between the title (\(title)) and the message box (\(box.frame))", line: line)
+        XCTAssertFalse(buttons["Jump to latest"].exists, "you are still at the latest message", line: line)
     }
 }

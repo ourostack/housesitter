@@ -241,7 +241,9 @@ async function fleetCheckIn(opt, json, password = null) {
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
   }
   const cfg = loadConfig();
-  const said = Object.fromEntries(Object.entries({ name: opt.as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
+  // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
+  const as = opt.as || (opt.install && !cfg.fleet?.name && !cfg._generated ? CheckIn.goodName(opt.agent || cfg.fleet?.agent) : null);
+  const said = Object.fromEntries(Object.entries({ name: as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
   if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
     throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
@@ -257,7 +259,10 @@ async function fleetCheckIn(opt, json, password = null) {
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   let kvms, net;
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const answers = await CheckIn.checkIn({ ...CheckIn.record({ fleet, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), ...(house ? { house } : {}) }, kvms, net);
+  const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Rec.readJson(promptsFile, []);
+  const { up, say: prompts } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: [], say: [] }; });
+  if (JSON.stringify(up) !== JSON.stringify(seen)) fs.writeFileSync(promptsFile, JSON.stringify(up));
+  const answers = await CheckIn.checkIn({ ...CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), ...(house ? { house } : {}) }, kvms, net);
   const told = answers.map(({ house: _, ...t }) => t);
   if (house) {
     const all = [...new Set([...known, ...answers.flatMap((a) => a.house ?? [])])];
@@ -700,6 +705,7 @@ async function main() {
     const x = {
       name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : kvmAddress(mac)),
       dryRun: !!opt['dry-run'], outbox: !!opt.outbox, notify: opt.notify, email: opt.email, watchedBy: opt['watched-by'], heartbeat: opt.heartbeat, location: opt.location, expectFingerprint: opt.fingerprint, macIfconfig: opt['this-mac'] ? hostIfconfig() : '', say,
+      goodName: opt['this-mac'] && !fake ? () => cfg.fleet?.name || CheckIn.goodName(mac.about?.agent || cfg.fleet?.agent) : null,
       deps: fake ? fake.deps : { ...realDeps(name, { secrets: store, saveMac: (fn) => updateMac(name, fn) }), tell: Rec.realTell({ state: Copilot.stateDir() }) }, configFile: configPath(),
     };
     if (fake) x.mac = { name, kvm: { endpoints: [] }, user_names: ['Ada'] };
@@ -707,7 +713,7 @@ async function main() {
     const results = await adopt(x);
     // Run on the Mac itself, adopt also puts it on the fleet page, under the name its KVM gives it.
     if (opt['this-mac'] && !fake && !x.dryRun && results.every((r) => r.ok || r.decision || r.id === 'plugin')) {
-      const about = mac.about || {};
+      const about = x.about || mac.about || {};
       try { await fleetCheckIn({ install: true, quiet: true, as: about.name || name, kind: about.kind, agent: about.agent }, false, () => store.get(mac.mac_password || x.refs.mac)); } catch (e) { say(`○ not on the fleet page yet: ${e.message}`); }
     }
     if (json) emit({ name, fake: Boolean(fake), results });
@@ -1302,8 +1308,16 @@ async function agentsPass(state = Copilot.stateDir()) {
 
 // Started by launchd itself, a job's exit code says whether it ran. What it found (a frozen app, a hub that is down) it has
 // already told, and a 1 for that would look the same as a job that cannot start.
-const launchdJob = process.ppid === 1 && /^bot\.ouro\.housesitter/.test(process.env.XPC_SERVICE_NAME || '');
-main().then((code) => exit(launchdJob ? 0 : code ?? 0)).catch((e) => {
+const launchdJob = process.ppid === 1 && /^bot\.ouro\.housesitter/.test(process.env.XPC_SERVICE_NAME || '') ? process.env.XPC_SERVICE_NAME : null;
+// launchd can start a job that's listed as off before the hold job has turned it off, at login above all. A list that can't
+// be read stops nothing here, so the jobs that report trouble still do.
+const listedOff = () => { try { return loadConfig().launchd_disabled.includes(launchdJob); } catch { return false; } };
+async function run() {
+  if (!launchdJob || !listedOff()) return main();
+  console.log(`${new Date().toISOString()} ${launchdJob} is listed under launchd_disabled in ${configPath()}, so it did nothing`);
+  return 0;
+}
+run().then((code) => exit(launchdJob ? 0 : code ?? 0)).catch((e) => {
   const code = typeof e.code === 'string' && /^[a-z]+(-[a-z]+)*$/.test(e.code) ? e.code : 'action-failed';
   if (json && !emitted) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}) });
   else console.error(`housesitter: ${e.message}${e.available ? `\n  available: ${e.available.join(', ')}` : ''}`);
