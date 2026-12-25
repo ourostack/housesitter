@@ -403,6 +403,33 @@ test('--now: the restart window starts when the sessions settle, however long th
   await w.done();
 });
 
+test('a day without an answer from Company Portal is asked about once a day, and an answer ends it', { skip }, async () => {
+  const w = await world({ hour: 14 });
+  w.listing = 'No new software available.';
+  let clock = Date.now();
+  const from = clock;
+  let answer = null;
+  w.deps.now = () => clock;
+  w.deps.compliance = async () => answer;
+  const hours = async (n) => { for (let i = 0; i < n; i++) { clock += 3600000; await pass(w.opts, w.deps); } };
+  await hours(24);
+  assert.equal(w.told.length, 0);
+  await hours(1);
+  assert.equal(w.told.length, 1);
+  assert.ok(w.told[0].includes(`Company Portal has given no answer since ${new Date(from + 3600000).toISOString().slice(0, 19)}Z`), w.told[0]);
+  await hours(23);
+  assert.equal(w.told.length, 1);
+  await hours(1);
+  assert.equal(w.told.length, 2);
+  answer = { at: clock + 3600000, ok: true, items: [] };
+  await hours(1);
+  assert.equal(w.deps.readState().unread_since, null);
+  answer = null;
+  await hours(24);
+  assert.equal(w.told.length, 2);
+  await w.done();
+});
+
 test('Company Portal is started once for each answer wanted, an old answer is unknown, and one that comes and goes is not news', { skip }, async () => {
   const w = await world({ hour: 14 });
   w.listing = 'No new software available.';
