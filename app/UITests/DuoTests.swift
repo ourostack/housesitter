@@ -143,7 +143,12 @@ extension DuoTests {
         XCTAssertTrue(studio.waitForNonExistence(timeout: 10))
     }
 
-    func testTrialWhatIsFoundBehind() throws {
+    func testTrial1() throws { try whatIsFoundBehind([1]) }
+    func testTrial2() throws { try whatIsFoundBehind([2]) }
+    func testTrial3() throws { try whatIsFoundBehind([3]) }
+    func testTrial4() throws { try whatIsFoundBehind([0]) }
+
+    private func whatIsFoundBehind(_ ways: [Int]) throws {
         let hinge = try shutDuo(), app = XCUIApplication()
         continueAfterFailure = true
         func found(_ when: String) {
@@ -151,7 +156,7 @@ extension DuoTests {
             func labels(_ e: any XCUIElementSnapshot) -> [String] { (e.label.isEmpty ? [] : ["\(e.elementType.rawValue):\(e.label)"]) + e.children.flatMap(labels) }
             do { print("TRIAL \(when): \(try labels(app.snapshot()).joined(separator: " | "))") } catch { print("TRIAL \(when): \(error)") }
         }
-        for way in [1, 2, 3, 0] {
+        for way in ways {
             try hinge.set(.closed)
             app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "(\"http://127.0.0.1:4173\")", "-cover", "\(way)"]
             app.launch()
