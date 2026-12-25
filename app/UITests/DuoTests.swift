@@ -2,7 +2,7 @@ import OuroHXTesting
 import XCTest
 
 /// The app on an iPhone Duo whose hinge really moves (ouro-ui-apple's Duo tour, in app.yml), against the page's made-up Macs.
-/// One test, in order, because the hinge is the simulator's state.
+/// Each test sets the hinge first, because it is the simulator's state.
 @MainActor final class DuoTests: XCTestCase {
     func testAMacFollowsTheFold() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
@@ -105,5 +105,40 @@ import XCTest
         XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
         stop.tap()
         XCTAssertTrue(control.waitForExistence(timeout: 20))
+    }
+}
+
+extension DuoTests {
+    func testBackFromAMacOnTheShutPhone() throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        let hinge = try OuroDuoHinge(), app = XCUIApplication()
+        try hinge.set(.closed)
+        let appearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = appearance }
+        let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch
+        let control = app.buttons["Control Studio"].firstMatch
+        let back = app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).element
+        for (name, look, hour) in [("light", XCUIDevice.Appearance.light, "13"), ("dark", .dark, "21")] {
+            XCUIDevice.shared.appearance = look
+            app.launchArguments = ["-fresh", "YES", "-hour", hour, "-tailnet", "(\"http://127.0.0.1:4173\")"]
+            app.launch()
+            XCTAssertTrue(studio.waitForExistence(timeout: 40))
+            studio.tap()
+            XCTAssertTrue(control.waitForExistence(timeout: 20))
+            XCTAssertTrue(studio.waitForNonExistence(timeout: 10))
+            try hinge.shot("shut-mac-\(name)")
+            let visit = "Shut Duo, iOS \(UIDevice.current.systemVersion), \(name)"
+            guard back.waitForExistence(timeout: 10) else {
+                XCTFail("\(visit): no named Back button. Labels: \(app.buttons.allElementsBoundByIndex.map(\.label))")
+                continue
+            }
+            XCTAssertTrue(back.isHittable)
+            print("\(visit): \(back.label)")
+            back.tap()
+            XCTAssertTrue(control.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(studio.waitForExistence(timeout: 10))
+            XCTAssertTrue(studio.isHittable)
+            try hinge.shot("shut-home-\(name)")
+        }
     }
 }
