@@ -64,3 +64,38 @@ jobs:
     timeout-minutes: 2
     steps:
       - run: test "${{ needs.node.result }}" = success && test "${{ needs.sitter.result }}" = success && test "${{ needs.actions.result }}" = success
+  sqlite-count:
+    name: Count SQLite launches for 1564
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.repository == 'ourostack/housesitter' &&
+      github.event.pull_request.head.repo.full_name == 'ourostack/housesitter' &&
+      github.head_ref == 'arimendelow-probe-sqlite-1564' &&
+      github.base_ref == 'main' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.auto_merge == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify probe, label and reviewed trees before setup
+        env:
+          REVIEWED_DELTA: 9c8e01a6f6eaea6f963c34bfa60e0fbdb74b8b6761cbc41609c3cfe6f7fbbf24
+        run: |
+          echo 'e7431cb59c5b682f770d13ce89c0f6238162fdd504bb79bb9784abbbf3a92d85  .github/sqlite-count/pair.py' | sha256sum --check --status
+          python3 -I .github/sqlite-count/pair.py --preflight
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: npm install --omit=dev --ignore-scripts --no-audit --no-fund
+      - run: python3 .github/sqlite-count/pair.py
