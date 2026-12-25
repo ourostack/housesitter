@@ -158,7 +158,7 @@ class Daemon(socketserver.StreamRequestHandler):
                         f.write(json.dumps({"logged": sent, "dir": "sent", "msg": {"at": sent, "text": p["message"].partition("]\n\n")[2]}}) + "\n")
                     answer = "I can't reach that Mac. I've asked Ada's agent to pass this on."
                 if "in full" in p["message"]:
-                    answer = LONG[3][1]
+                    answer = LONG[3][1] + " That is all of it."  # words no older answer has, so a test can find this one
                 self.note("assistant_delivery", p["turnId"], text=answer)
                 self.note("turn_completed", p["turnId"])
 
