@@ -23,6 +23,8 @@ struct HomeView: View {
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
     @State private var sun = Sun.now
+    /// Whether the phone itself is set to dark. The app can't tell from its own colours, which it sets.
+    @State private var dark = Self.phoneIsDark
     @Namespace private var windows
 
     var body: some View {
@@ -31,12 +33,14 @@ struct HomeView: View {
                 .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
-        .environment(\.sun, sun.dimmed(scheme == .dark))
-        // It is dark once the sun is down, and in the room you control a Mac from.
-        .preferredColorScheme(controlling == nil && sun.isUp ? nil : .dark)
+        .environment(\.sun, sun.dimmed(dark))
+        // It is dark once the sun is down, and in the room you control a Mac from. By day it says light: left to itself,
+        // iOS opens with a white clock, too faint on this sky.
+        .preferredColorScheme(controlling == nil && sun.isUp && !dark ? .light : .dark)
+        .onChange(of: phase) { dark = Self.phoneIsDark }
         .task(id: here) {
             while here, !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 2)) { sun = .now }
+                withAnimation(.easeInOut(duration: 2)) { (sun, dark) = (.now, Self.phoneIsDark) }
                 try? await Task.sleep(for: .seconds(60))
             }
         }
@@ -53,6 +57,11 @@ struct HomeView: View {
         .onChange(of: alerts.tapped, initial: true) { follow() }
         .onChange(of: fleet.sitter == nil) { follow() }
         .onChange(of: fleet.sitter?.kvm, initial: true) { if let kvm = $1 { Told.keep(kvm) } }
+    }
+
+    private static var phoneIsDark: Bool {
+        let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
+        return (scene?.traitCollection ?? .current).userInterfaceStyle == .dark
     }
 
     /// Open like a book, a foldable has the house on one page and the Mac you are at on the other.
