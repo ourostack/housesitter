@@ -53,7 +53,8 @@ struct Sun: Equatable {
         return Color(red: part(16) / 255, green: part(8) / 255, blue: part(0) / 255)
     }
 
-    var zenith: Color { blend([(-18, 0x030B12), (-8, 0x0E2233), (-3, 0x2A3A5E), (2, 0x4A5F86), (8, 0x4C8698), (16, 0x36908F), (30, 0x2E8E88)]) }
+    /// From -2 the app is in its daytime colours, so from there it is light enough for a black clock.
+    var zenith: Color { blend([(-18, 0x030B12), (-8, 0x0E2233), (-3, 0x2A3A5E), (-2, 0x6A7FA6), (2, 0x6A7FA6), (8, 0x4C8698), (16, 0x36908F), (30, 0x2E8E88)]) }
     var middle: Color { blend([(-18, 0x08201F), (-8, 0x2B4356), (-3, 0xA8647E), (2, 0xEE9C82), (8, 0xF2C295), (16, 0xA6D6BC), (30, 0x82CBB4)]) }
     var horizon: Color { blend([(-18, 0x123A32), (-8, 0x9C5F62), (-3, 0xF58A5B), (2, 0xFFB765), (8, 0xFFDB9A), (16, 0xF3EECB), (30, 0xDDF3E2)]) }
     var farHill: Color { blend([(-18, 0x0B2A25), (-8, 0x1C4641), (-3, 0x5A5566), (2, 0x9A7F66), (8, 0x93AD79), (16, 0x78BC98), (30, 0x72BD98)]) }
