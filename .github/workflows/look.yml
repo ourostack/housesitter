@@ -17,14 +17,11 @@ jobs:
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - run: |
-          mkdir -p in out/pictures; gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n app-tests -D in
-          xcrun xcresulttool get test-results activities --test-id "$TEST()" --path "in/$RESULTS.xcresult" > out/steps.json || true
-          xcrun xcresulttool export attachments --test-id "$TEST()" --path "in/$RESULTS.xcresult" --output-path out/pictures
+          mkdir -p in out; gh run download 51850669853 -R "$GITHUB_REPOSITORY" -n film-v1190-plain-early -D in
           brew install -q ffmpeg > /dev/null 2>&1
-          for f in out/pictures/*.mp4; do
+          for f in $(find in -name '*.mp4'); do
             ffprobe -v error -show_entries format=duration -of csv=p=0 "$f" | tee -a out/film.txt
-            ffmpeg -v error -sseof -75 -i "$f" -vf "fps=1/3,scale=240:-1,tile=9x3" -frames:v 1 "out/$(basename "$f" .mp4)-last75s.png"
-          done
-          rm -f out/pictures/*.mp4; du -sh out; ls -la out out/pictures | head -60
+            ffmpeg -v error -ss 50 -i "$f" -vf "fps=1/3,scale=240:-1,tile=9x4" -frames:v 1 "out/$(basename "$f" .mp4).png"
+          done; ls -la out
       - uses: actions/upload-artifact@v4
         with: { name: look, path: out }
