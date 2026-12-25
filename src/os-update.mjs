@@ -46,8 +46,6 @@ export const OS = {
 };
 
 const PORTAL = 'com.microsoft.CompanyPortalMac';
-// Hides Company Portal whenever it shows itself in its first 20 seconds. It asks AppKit, not the app, so macOS asks nobody to allow it.
-const HIDE = `ObjC.import('AppKit'); for (let i = 0; i < 200; i++) { const a = $.NSRunningApplication.runningApplicationsWithBundleIdentifier('${PORTAL}'); for (let j = 0; j < a.count; j++) if (!a.objectAtIndex(j).hidden) a.objectAtIndex(j).hide; delay(0.1); }`;
 
 // ---------- pure ----------
 
@@ -133,15 +131,16 @@ export function parseCompliance(log, serial) {
 const sameMajor = (a, b) => !a || !b || a.split('.')[0] === b.split('.')[0];
 
 // What the agent is asked to do about it, or null. A new major macOS is a person's choice until management requires it.
-export function askText({ update, enforced, compliance, version, now }) {
+export function askText({ update, enforced, compliance, unread = null, version, now }) {
   const due = dueOf({ update, enforced });
   const bad = compliance && !compliance.ok ? compliance : null;
   const install = update && (due || sameMajor(update.version, version));
-  if (!install && !bad) return null;
+  if (!install && !bad && !unread) return null;
   return [
     bad && `This Mac's management says it is not compliant (Company Portal, ${iso(bad.at)}):\n${bad.items.map((i) => `- ${i}`).join('\n') || '- it gives no reason'}`,
     install && `${update.title} is waiting${due ? `, and this Mac's management requires it (${enforced.at <= now ? `the deadline, ${due} local time, has passed` : `it restarts the Mac itself at ${due}, local time`})` : ''}. Install it now, unless a person is using the Mac: don't wait for a deadline, because the Mac can be marked non-compliant before it.\n1. Run: housesitter restart-copilot --os-updates --now --why "install ${update.title}". It brings every working session to a safe point, which can take an hour, and tells you when to restart.\n2. Then press Restart Now (or Update Now) in System Settings > General > Software Update. macOS asks for the Mac's password: have the sitter type its copy (sitter_type_secret, name "mac"); never type it yourself.\n3. The Mac can restart more than once and come back locked. The sitter unlocks it if it was taught that lock screen; if it stays locked, read the screen with housesitter look.`,
     bad && `Put each item right${install ? ' (the update may clear only its own)' : ''}, then press Check Status in Company Portal and read every item again: it is done when Company Portal says compliant. Then quit Company Portal. If only IT can change an item, tell the person who looks after this Mac, in the item's exact words.`,
+    unread && `Housesitter can't tell whether this Mac's management calls it compliant: Company Portal has given no answer since ${unread}. When nobody is using the Mac, open Company Portal, press Check Status and read what it says. If it says the Mac is not compliant, put each item right. If it asks for a sign-in only a person can do, tell the person who looks after this Mac. Then quit Company Portal.`,
   ].filter(Boolean).join('\n\n');
 }
 
@@ -218,7 +217,8 @@ export function realOsDeps({ home = os.homedir(), copilotHome, hackamore, state 
     native: async () => parseNative(parseDefaults((await run('/usr/bin/defaults', ['read', '/Library/Preferences/com.apple.SoftwareUpdate'])).stdout)),
     version: async () => (await run('/usr/bin/sw_vers', ['-productVersion'])).stdout.trim(),
     // Company Portal's last answer; given `since`, a newer one. It asks management when it starts, so it is started and closed again,
-    // only while nobody is at the Mac, and kept hidden: it shows its window by itself however it is opened. Undefined: it was not started.
+    // only while nobody is at the Mac. Its window must stay visible: hidden at the start, it never asks (five starts out of five, 24 December).
+    // Undefined: it was not started.
     compliance: async (since) => {
       const dir = path.join(home, 'Library', 'Logs', 'Company Portal');
       const serial = ((await run('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'])).stdout.match(/"IOPlatformSerialNumber" = "([^"]+)"/) || [])[1];
@@ -228,10 +228,9 @@ export function realOsDeps({ home = os.homedir(), copilotHome, hackamore, state 
       if (!fs.existsSync('/Applications/Company Portal.app') || !(await d.idleMs() >= OS.idle)) return undefined;
       const quit = () => run('/usr/bin/pkill', ['-x', 'Company Portal']);
       if ((await quit()).code === 0) await base.sleep(2000);
-      const hidden = run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', HIDE], { timeoutMs: 30000 });
       await run('/usr/bin/open', ['-gj', '-b', PORTAL]);
       for (let i = 0; i < 60 && !(c?.at >= since); i++) { await base.sleep(2000); c = read(); }
-      await quit(); await hidden;
+      await quit();
       return c;
     },
     installLog: () => { try { return fs.readFileSync('/var/log/install.log', 'utf8'); } catch { return ''; } },
@@ -290,9 +289,10 @@ export async function pass(opts, deps, say = () => {}) {
     let c = await deps.compliance();
     if (!(c?.at >= from) && !opts.dry_run && !(Date.parse(st.verdict_tried) >= from) && now - (boot || 0) >= t.reopen) {
       const fresh = await deps.compliance(from);
-      if (fresh !== undefined) { c = fresh; st.verdict_tried = iso(now); }
+      if (fresh !== undefined) { c = fresh; st.verdict_tried = iso(now); st.unread_since ||= st.verdict_tried; }
     }
     st.compliance = c?.at >= from ? c : null;
+    if (st.compliance) st.unread_since = null;
     save();
   }
   const update = st.pending || null;
@@ -314,8 +314,9 @@ export async function pass(opts, deps, say = () => {}) {
   const enforced = update ? st.enforced || null : null;
   // While the Mac is at a safe point for its restart there is nothing to ask; a marker nobody cleared stops counting.
   const restarting = st.reboot && !st.verified && now - Date.parse(st.reboot.at) < t.maxHold;
-  const ask = opts.force || restarting ? null : askText({ update: st.completed?.label === update?.label ? null : update, enforced, compliance: st.compliance, version: await deps.version(), now });
-  const about = [update?.label, ...(st.compliance?.items || [])].filter(Boolean);
+  const unread = st.unread_since && now - Date.parse(st.unread_since) >= t.reask ? st.unread_since : null;
+  const ask = opts.force || restarting ? null : askText({ update: st.completed?.label === update?.label ? null : update, enforced, compliance: st.compliance, unread, version: await deps.version(), now });
+  const about = [update?.label, ...(st.compliance?.items || []), unread && 'no answer from Company Portal'].filter(Boolean);
   // A restart ends the turn that was asked, so what it left undone is asked again.
   const last = st.asked && now - Date.parse(st.asked.at) < t.reask && Date.parse(st.asked.at) >= (boot || 0) ? st.asked : null;
   if (ask && !(last && about.every((x) => last.about.includes(x)))) {
