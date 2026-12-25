@@ -265,8 +265,9 @@ import XCTest
         for _ in 0..<12 where !(typed.exists && typed.isHittable) { app.swipeDown() }
         XCTAssertTrue(typed.isHittable, "your own words stay as you typed them")
         picture("chat a your own words")
-        // From the top, down to the table.
-        for _ in 0..<8 { app.swipeDown() }
+        // To the top and no further, or the swipe closes the chat. Then down to the table.
+        let first = app.staticTexts["how's everything today?"]
+        for _ in 0..<8 where !(first.exists && first.isHittable) { app.swipeDown(velocity: .slow) }
         let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '412 GB'")).firstMatch
         for _ in 0..<6 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(row.exists && row.isHittable, "a table shows its cells")
