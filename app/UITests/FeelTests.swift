@@ -82,22 +82,13 @@ import XCTest
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start("13")
         app.buttons["Ask Housesitter"].firstMatch.tap()
-        let last = see("check the build myself"), latest = app.buttons["Jump to latest"].firstMatch
         let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
         let box = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
-        let list = app.descendants(matching: .any)["Conversation with Housesitter"].firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 20))
         func showsTheLast(_ when: String) throws {
-            sleep(2)
+            sleep(3)
             try hinge?.shot("last message \(held) \(when)")
-            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            picture.name = "last message \(held) \(when)"
-            picture.lifetime = .keepAlways
-            add(picture)
-            XCTAssertFalse(latest.exists, "\(held), \(when): no way down is needed at the last message")
-            guard last.exists else { return XCTFail("\(held), \(when): the last message is gone") }
-            print("last message \(held) \(when): last \(last.frame), list \(list.frame), box \(box.frame)")
-            XCTAssertLessThanOrEqual(last.frame.maxY, box.frame.minY + 1, "\(held), \(when): the last message is above the box")
-            XCTAssertGreaterThanOrEqual(last.frame.maxY, list.frame.minY, "\(held), \(when): the last message is in view")
+            XCTContext.runActivity(named: "\(held), \(when)") { _ in app.seesLastAnswer(over: box) }
         }
         try showsTheLast("before typing")
         box.tap()
