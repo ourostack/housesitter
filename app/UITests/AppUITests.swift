@@ -232,7 +232,8 @@ import XCTest
         let chip = app.buttons["Don’t ask about Studio"].firstMatch
         for n in 1...Int(env["SENDS"] ?? "30")! {
             _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
-            launch(["-looked", "YES", "-hour", n % 2 == 0 ? "23" : "12"])
+            let taken = env["TAKEN"]?.split(separator: ",").map(String.init) ?? []
+            launch(["-looked", "YES", "-hour", n % 2 == 0 ? "23" : "12"] + (taken.isEmpty ? [] : ["-taken", taken[(n - 1) % taken.count]]))
             see("Studio").tap()
             see("Ask about it").tap()
             XCTAssertTrue(words.waitForExistence(timeout: 20))
@@ -257,8 +258,10 @@ import XCTest
             sleep(3)
             let end = ends.allElementsBoundByIndex.last?.frame.maxY ?? -1
             let good = came && end > app.navigationBars.firstMatch.frame.maxY && end <= chip.frame.minY && !app.buttons["Jump to latest"].exists
-            let takes = (env["TAKES"] ?? "0").split(separator: ",")
-            print("PROBE \(n) \(good ? "GOOD" : came ? "SHORT" : "NOANSWER") taken=\(takes[(n - 1) % takes.count]) sent=\(sent) jump=\(app.buttons["Jump to latest"].exists) end=\(end) chip=\(chip.frame.minY)")
+            let takes = taken.isEmpty ? (env["TAKES"] ?? "0").split(separator: ",").map(String.init) : taken
+            // Two faults: it stops short with your own message in view, or it goes back above where it was and your message is out of view.
+            let mine = app.staticTexts["tell me in full what you did"].firstMatch, at = mine.exists ? mine.frame.minY : -1
+            print("PROBE \(n) \(good ? "GOOD" : came ? (at >= chip.frame.minY ? "BACK" : "SHORT") : "NOANSWER") taken=\(takes[(n - 1) % takes.count]) sent=\(sent) jump=\(app.buttons["Jump to latest"].exists) end=\(end) mine=\(at) chip=\(chip.frame.minY)")
             picture(String(format: "send %02d answered", n))
             app.seesNewAnswer(over: chip) // the check in #1558: it must fail where the line above says SHORT
         }

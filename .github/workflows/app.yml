@@ -13,15 +13,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: v1190-traced, kit: "revision: d33c314f37df6e12255997ea39cbac2552919702", wait: 2, sends: 30, ios: "27.3", takes: "0", load: 0, tests: testProbeSend }
-          - { name: v1190-traced-busy3, kit: "revision: d33c314f37df6e12255997ea39cbac2552919702", wait: 2, sends: 30, ios: "27.3", takes: "0", load: 3, tests: testProbeSend }
-          - { name: v1190-plain-busy3, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", takes: "0", load: 3, tests: testProbeSend }
-          - { name: v1190-plain-busy8, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", takes: "0", load: 8, tests: testProbeSend }
+          - { name: v1190-plain-early, kit: "exactVersion: 1.19.0", wait: 2, sends: 30, ios: "27.3", takes: "0", taken: "0.02,0.03,0.04,0.05,0.06", load: 0, tests: testProbeSend }
+          - { name: v1190-traced-early, kit: "revision: d33c314f37df6e12255997ea39cbac2552919702", wait: 2, sends: 30, ios: "27.3", takes: "0", taken: "0.02,0.03,0.04,0.05,0.06", load: 0, tests: testProbeSend }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
       ANSWER_AFTER: ${{ matrix.wait }}
       TAKE_AFTER: ${{ matrix.takes }}
       TEST_RUNNER_TAKES: ${{ matrix.takes }}
+      TEST_RUNNER_TAKEN: ${{ matrix.taken }}
       TEST_RUNNER_WAIT: ${{ matrix.wait }}
       TEST_RUNNER_SENDS: ${{ matrix.sends }}
     steps:

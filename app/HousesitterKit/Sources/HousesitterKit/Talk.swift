@@ -109,6 +109,17 @@ import Observation
         let id = UUID().uuidString.lowercased()
         outgoing = Outgoing(text: text, about: about, id: id, triedAt: .now, state: .sending)
         posting = true
+        // Probe only: `-taken 0.04` takes the message in the app that long after Send, sooner than any stand-in can answer.
+        let taken = UserDefaults.standard.double(forKey: "taken")
+        if taken > 0 {
+            Task {
+                try? await Task.sleep(for: .seconds(taken))
+                guard outgoing?.id == id else { return }
+                said.append(Said(from: .me, text: text, at: Date.now.formatted(.iso8601), id: id, about: about))
+                working = true
+                outgoing = nil
+            }
+        }
         // `words` when they are about one Mac: a KVM that doesn't know `about` then refuses, instead of asking about the wrong Mac.
         var body: [String: any Sendable] = [about == nil ? "text" : "words": text, "id": id]
         body["about"] = about
