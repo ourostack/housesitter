@@ -2,7 +2,7 @@ import OuroHXTesting
 import XCTest
 
 /// The app on an iPhone Duo whose hinge really moves (ouro-ui-apple's Duo tour, in app.yml), against the page's made-up Macs.
-/// One test, in order, because the hinge is the simulator's state.
+/// Each test sets the hinge first, because it is the simulator's state.
 @MainActor final class DuoTests: XCTestCase {
     func testAMacFollowsTheFold() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
@@ -105,5 +105,38 @@ import XCTest
         XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
         stop.tap()
         XCTAssertTrue(control.waitForExistence(timeout: 20))
+    }
+
+    /// A long conversation on the open phone, by day and after dark.
+    func testTheChatOnTheOpenPhone() throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        continueAfterFailure = true
+        let hinge = try OuroDuoHinge(), app = XCUIApplication(), sample = "http://127.0.0.1:4173"
+        _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!); XCUIDevice.shared.appearance = .light }
+        try hinge.set(.open)
+        app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-kvms", "(\"\(sample)\")"]
+        app.launch()
+        let ask = app.buttons["Ask Housesitter"].firstMatch, close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 40))
+        for (name, look) in [("light", XCUIDevice.Appearance.light), ("dark", .dark)] {
+            XCUIDevice.shared.appearance = look
+            ask.tap()
+            let words = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
+            XCTAssertTrue(words.waitForExistence(timeout: 20))
+            sleep(3)
+            try hinge.shot("a-chat-\(name)")
+            words.tap()
+            sleep(3)
+            try hinge.shot("b-chat-\(name)-typing")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Housesitter is working on'")).firstMatch.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 10))
+            sleep(2)
+            try hinge.shot("c-work-\(name)")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        }
     }
 }

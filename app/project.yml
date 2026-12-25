@@ -16,7 +16,8 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
 packages:
   OuroUIApple:
-    path: ../../../ouro-ui-apple/markdown-in-messages
+    url: https://github.com/ourostack/ouro-ui-apple
+    branch: arimendelow/markdown-in-messages
   HousesitterKit:
     path: HousesitterKit
 targets:
