@@ -81,7 +81,6 @@ struct TalkView: View {
             // The words end at the bar: iOS's own blur leaves a bubble smeared behind the title.
             .toolbarBackground(Paint(scheme).wall, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
-            .modifier(TitleStays())
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
         .onAppear {
@@ -185,17 +184,5 @@ struct TalkView: View {
             .pending(sent.state == .sending, since: sent.triedAt)
             .unconfirmed(sent.state == .unsure)
             .failed(sent.state == .failed, onRetry: { Task { await talk.retry() } }, onEdit: { talk.edit() }, onDelete: { talk.drop() })
-    }
-}
-
-/// On a small screen iOS 27 hides the title as a list scrolls, and the words then ran to the sheet's very edge. A chat scrolls itself
-/// with each message, so its title would come and go, and move what you are reading.
-private struct TitleStays: ViewModifier {
-    func body(content: Content) -> some View {
-        #if canImport(SwiftUICore, _version: 8.0.85)
-        if #available(iOS 27, *) { content.toolbarMinimizationBehavior(.never, for: .navigationBar) } else { content }
-        #else
-        content
-        #endif
     }
 }

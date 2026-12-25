@@ -131,12 +131,12 @@ import XCTest
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!); XCUIDevice.shared.appearance = .light }
         try hinge.set(.open)
-        app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-kvms", "(\"\(sample)\")"]
-        app.launch()
         let ask = app.buttons["Ask Housesitter"].firstMatch, close = app.buttons["Close"].firstMatch
-        XCTAssertTrue(ask.waitForExistence(timeout: 40))
-        for (name, look) in [("light", XCUIDevice.Appearance.light), ("dark", .dark)] {
+        for (name, look, hour) in [("light", XCUIDevice.Appearance.light, "12"), ("dark", .dark, "23")] {
             XCUIDevice.shared.appearance = look
+            app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"\(sample)\")"]
+            app.launch()
+            XCTAssertTrue(ask.waitForExistence(timeout: 40))
             ask.tap()
             let words = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
             XCTAssertTrue(words.waitForExistence(timeout: 20))

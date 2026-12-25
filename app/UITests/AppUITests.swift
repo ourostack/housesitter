@@ -217,14 +217,23 @@ import XCTest
     }
 
     /// A long conversation, used with the keyboard up on whatever phone this is: a shut iPhone Duo has the least room.
-    func testUsesALongConversationWithTheKeyboardUp() throws {
+    func testUsesALongConversationWithTheKeyboardUp() throws { try useALongConversation(hour: "12") }
+
+    func testUsesALongConversationAfterDark() throws { try useALongConversation(hour: "23") }
+
+    private func useALongConversation(hour: String) throws {
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
-        launch(["-looked", "YES"])
+        launch(["-looked", "YES", "-hour", hour])
         see("Ask Housesitter").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         sleep(3)
         picture("chat 1 opened")
+        words.tap()
+        let away = app.buttons["Hide keyboard"].firstMatch
+        XCTAssertTrue(away.waitForExistence(timeout: 10))
+        away.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "its button puts the keyboard away")
         words.tap()
         sleep(3)
         picture("chat 2 keyboard up")
