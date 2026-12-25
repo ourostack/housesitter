@@ -33,7 +33,7 @@ import XCTest
             done.tap()
             XCTAssertTrue(done.waitForNonExistence(timeout: 5))
         }
-        one("Studio").tap()
+        tapAboveTheBox(one("Studio"), in: app)
         XCTAssertTrue(whole.waitForExistence(timeout: 20))
         whole.tap()
         try watched("1a-closed-full")
@@ -95,7 +95,7 @@ import XCTest
         try hinge.set(.partiallyOpen)
         sleep(3)
         try hinge.shot("7-tabletop")
-        if !control.waitForExistence(timeout: 5) { one("Studio").tap() }
+        if !control.waitForExistence(timeout: 5) { tapAboveTheBox(one("Studio"), in: app) }
         XCTAssertTrue(control.waitForExistence(timeout: 20))
         try hinge.shot("8-tabletop-mac")
         control.tap()
@@ -109,6 +109,20 @@ import XCTest
 }
 
 extension DuoTests {
+    /// Taps a window as a person does, once its middle is clear of "Ask Housesitter". XCTest calls a window under that box tappable, and its tap opens the chat.
+    private func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
+        let box = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 20))
+        for _ in 0..<4 where window.frame.midY > box.frame.minY - 10 {
+            let from = box.frame.minY - 20, by = min(window.frame.midY - box.frame.minY / 2, from - 60)
+            let finger = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.frame.midX - app.frame.minX, dy: from - app.frame.minY))
+            // Held at the end, so the house stops where the finger does.
+            finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -by)), withVelocity: .default, thenHoldForDuration: 0.3)
+        }
+        XCTAssertLessThan(window.frame.midY, box.frame.minY, "the window can be scrolled clear of the box")
+        window.tap()
+    }
+
     private func shutDuo() throws -> OuroDuoHinge {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         continueAfterFailure = false
@@ -141,7 +155,7 @@ extension DuoTests {
 
     private func openStudio(_ studio: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(studio.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        studio.tap()
+        tapAboveTheBox(studio, in: app)
         XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20), "Studio must be open before testing Back")
         XCTAssertTrue(studio.waitForNonExistence(timeout: 10))
     }
