@@ -105,22 +105,28 @@ import Observation
 
     public func drop() { if outgoing?.state == .failed { outgoing = nil } }
 
-    /// Probe only: `-taken 0.006` takes the message that long after the list hears that the box grew, sooner than any stand-in can answer.
-    public func boxGrew() {
+    /// Probe only: `-taken 0.02` takes the message that long after the list jumps back to where it was before the send, sooner than any stand-in can answer.
+    public func jumpedBack(_ far: Double) {
         let taken = UserDefaults.standard.double(forKey: "taken")
-        guard taken > 0, let it = outgoing, it.state == .sending, it.id != grew else { return }
-        grew = it.id
-        if let file = fopen("/tmp/listtrace.log", "a") { fputs(String(format: "%.3f grew\n", Date.now.timeIntervalSince1970), file); fclose(file) }
+        guard taken > 0, let it = outgoing, it.state == .sending, it.id != jumped, Date.now.timeIntervalSince(it.triedAt) < 0.1 else { return }
+        jumped = it.id
+        func log(_ line: String) {
+            guard let file = fopen("/tmp/listtrace.log", "a") else { return }
+            fputs(String(format: "%.3f \(line) %.3f\n", Date.now.timeIntervalSince1970, Date.now.timeIntervalSince(it.triedAt)), file)
+            fclose(file)
+        }
+        log("jumped back \(Int(far)) at")
         DispatchQueue.main.asyncAfter(deadline: .now() + taken) {
             MainActor.assumeIsolated {
                 guard self.outgoing?.id == it.id else { return }
+                log("took at")
                 self.said.append(Said(from: .me, text: it.text, at: Date.now.formatted(.iso8601), id: it.id, about: it.about))
                 self.working = true
                 self.outgoing = nil
             }
         }
     }
-    @ObservationIgnored private var grew: String?
+    @ObservationIgnored private var jumped: String?
 
     private func post(_ text: String, _ about: String?) async {
         let id = UUID().uuidString.lowercased()
