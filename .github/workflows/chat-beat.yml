@@ -1,0 +1,44 @@
+name: Chat freeze, unread
+# Not for merging. The app times its own main thread while the test reads nothing, and is sampled only while it is stuck (#1608).
+on:
+  push:
+    branches: [probe/chat-beat]
+permissions:
+  contents: read
+jobs:
+  beat:
+    runs-on: macos-26
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix: { copy: [1, 2, 3, 4] }
+    steps:
+      - uses: actions/checkout@v5
+      - working-directory: app
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" -q
+          out="$RUNNER_TEMP/out"; mkdir -p "$out/samples"; touch /tmp/beat.log
+          python3 ../scripts/page-sample.py 4173 > /dev/null 2>&1 &
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcodebuild build-for-testing -quiet -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" || exit 1
+          ( while :; do echo "$(date +%s) $(sysctl -n vm.loadavg)" >> "$out/load.log"; sleep 10; done ) &
+          ( seen=0; while :; do
+              n=$(grep -c STUCK /tmp/beat.log)
+              if [ "$n" -gt "$seen" ]; then
+                seen=$n; at=$(date +%s)
+                sample "$(pgrep -x Housesitter | head -1)" 1 20 -mayDie -file "$out/samples/$at-app.txt" > /dev/null 2>&1
+                ps -Ao pcpu,comm -r | head -12 > "$out/samples/$at-busiest.txt"
+              fi
+              sleep 0.3
+            done ) &
+          for n in $(seq 1 5); do
+            xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -only-testing:HousesitterUITests/AppUITests/testProbeQuiet -resultBundlePath "$RUNNER_TEMP/films/$n.xcresult" >> "$out/test.log" 2>&1
+          done
+          cp /tmp/beat.log "$out/"; cat /tmp/beat.log
+          grep -aE "Test Case.*(passed|failed) \(|: error:" "$out/test.log" | cut -c1-240
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "beat-${{ matrix.copy }}", path: "${{ runner.temp }}/out" }

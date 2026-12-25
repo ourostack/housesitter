@@ -296,6 +296,45 @@ import XCTest
         picture("chat b a table")
     }
 
+    /// Probe only (#1608): after each step that froze, nothing reads the app for a minute. The app times itself meanwhile.
+    func testProbeQuiet() throws {
+        continueAfterFailure = true
+        func note(_ line: String) {
+            guard let file = fopen("/tmp/beat.log", "a") else { return }
+            fputs(String(format: "%.2f ", Date.now.timeIntervalSince1970) + line + "\n", file)
+            fclose(file)
+        }
+        for n in 1...3 {
+            note("TEST launches \(n)")
+            _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
+            launch(["-looked", "YES", "-hour", "23"])
+            see("Studio").tap()
+            see("Ask about it").tap()
+            XCTAssertTrue(words.waitForExistence(timeout: 20))
+            sleep(2)
+            note("TEST taps the box")
+            words.tap()
+            note("TEST types")
+            words.typeText("tell me in full what you did")
+            note("TEST sends")
+            app.buttons["Send"].firstMatch.tap()
+            note("QUIET after a send")
+            Thread.sleep(forTimeInterval: 60)
+            note("READING again")
+            let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+            if no.exists { no.tap() }
+            XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 60), "the answer comes")
+            app.buttons["Close"].firstMatch.tap()
+            _ = try Data(contentsOf: URL(string: sample + "/sample/busy")!)
+            see("Ask about it").tap()
+            note("QUIET after opening the chat on a busy KVM")
+            Thread.sleep(forTimeInterval: 45)
+            note("READING again")
+            picture("round \(n)")
+        }
+        note("TEST ends")
+    }
+
     /// You can say something more, or stop it, while it works, and see that it has read it.
     func testHearsYouWhileItWorks() {
         launch()
