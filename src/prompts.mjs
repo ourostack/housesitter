@@ -104,6 +104,15 @@ export function askers({ log, crashes = [], procs = new Map(), jobs }) {
 
 const promptsIn = (windows) => windows.filter((w) => Object.hasOwn(PROMPTS, w.owner) && w.width >= 200);
 
+// The prompts that wait on this Mac's screen, for its check-in: `up` is each one there now, and `say` a short sentence for each
+// kind that was there at the last check-in too (`before`). One that came since may be a person's own, being answered. Reading
+// the list of windows needs no permission; what a prompt says is not read. A crash report waits for nobody.
+export async function openPrompts(before = [], windows = realDeps({}).windows) {
+  const now = promptsIn(await windows()).filter((w) => w.owner !== 'Problem Reporter');
+  const key = (w) => `${w.owner} ${w.id}`;
+  return { up: now.map(key), say: [...new Set(now.filter((w) => before.includes(key(w))).map((w) => `${PROMPTS[w.owner]} is waiting on its screen`))] };
+}
+
 // What each prompt says, per program, front window first: its labels only, never a field. Without the Accessibility permission
 // this finds nothing, and asking for it here would open one more prompt, so nothing asks.
 const WORDS = `ObjC.import("CoreGraphics"); ObjC.import("ApplicationServices");
