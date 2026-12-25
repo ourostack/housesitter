@@ -1,0 +1,23 @@
+name: See released fixes working
+# After something goes out, one open issue lists the fixes in it, for an agent who made none of them to try. A run of its own, so it
+# can't hold up a release. The tool and its tests: ourostack/.github's tools/see-it-working.
+on:
+  push:
+    tags: ["v*"]
+  deployment_status:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  list:
+    if: github.event_name != 'deployment_status' || (github.event.deployment.environment == 'testflight-builds' && github.event.deployment_status.state == 'success')
+    permissions:
+      deployments: read
+      contents: read
+      issues: write
+      pull-requests: read
+    uses: ourostack/.github/.github/workflows/see-it-working-reusable.yml@main
+    with:
+      from: 2026-12-25T22:36Z
+      ships: |
+        tags:v src/ bin/ lib/ device/ actions/ push/ npu/ plugins/ package.json
+        deployments:testflight-builds app/
