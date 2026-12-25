@@ -144,6 +144,7 @@ import XCTest
             try hinge.shot("a-chat-\(name)")
             words.tap()
             sleep(3)
+            app.seesLastAnswer(over: words)
             try hinge.shot("b-chat-\(name)-typing")
             close.tap()
             XCTAssertTrue(close.waitForNonExistence(timeout: 10))
