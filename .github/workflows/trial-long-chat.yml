@@ -1,0 +1,15 @@
+name: Trial, the long chat on Ouro HX 1.20
+on: { push: { branches: ["probe/long-chat-1.20"] } }
+permissions: { contents: read }
+jobs:
+  shut:
+    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
+    with:
+      name: Housesitter-long-chat
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testUsesALongChat
+      prepare: |
+        nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+        cd app && xcodegen -q
+      report-only: true
