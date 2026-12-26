@@ -8,12 +8,13 @@ jobs:
   sends:
     name: ${{ matrix.name }}
     runs-on: xcode-27
-    timeout-minutes: 75
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: v1190-held, kit: "revision: 2f352b10a6f6bc1ac09808ca50224f4390bde5a3", wait: 2, sends: 30, ios: "27.3", takes: "0.1,0.15,0.2,0.25,0.37", load: 0, tests: testProbeSend }
+          - { name: v1190-held-a, kit: "revision: 2f352b10a6f6bc1ac09808ca50224f4390bde5a3", wait: 2, sends: 15, ios: "27.3", takes: "0.1,0.15,0.2,0.25,0.37", load: 0, tests: testProbeSend }
+          - { name: v1190-held-b, kit: "revision: 2f352b10a6f6bc1ac09808ca50224f4390bde5a3", wait: 2, sends: 15, ios: "27.3", takes: "0.1,0.15,0.2,0.25,0.37", load: 0, tests: testProbeSend }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
       ANSWER_AFTER: ${{ matrix.wait }}
@@ -36,7 +37,7 @@ jobs:
           type=$(xcrun simctl list devicetypes -j | jq -r '[.devicetypes[]|select(.name|test("Duo"))][-1].identifier')
           echo "runtime $runtime type $type"
           udid=$(xcrun simctl create probe-duo "$type" "$runtime")
-          echo "UDID=$udid" >> "$GITHUB_ENV"
+          echo "UDID=$udid" >> "$GITHUB_ENV"; echo "SIM_TYPE=$type" >> "$GITHUB_ENV"; echo "SIM_RUNTIME=$runtime" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
       - name: Build
         run: |
@@ -63,14 +64,20 @@ jobs:
           cd app
           # In rounds of five, so one start that goes wrong costs one send and not the rest.
           log="$RUNNER_TEMP/out/test.log"; touch "$log"
-          for round in $(seq 1 9); do
+          had() { grep -cE "^(PROBE|SCROLL) " "$log"; }
+          for round in $(seq 1 12); do
             [ "$(grep -cE '^(PROBE|SCROLL) ' "$log")" -ge ${{ matrix.sends }} ] && break
-            echo "ROUND $round" >> "$log"
+            echo "ROUND $round" >> "$log"; was=$(had)
             xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$UDID" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/${{ matrix.tests }} -resultBundlePath "$RUNNER_TEMP/r$round.xcresult" >> "$log" 2>&1
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/r$round.xcresult" --output-path "$RUNNER_TEMP/out/pictures/$round" > /dev/null
             mkdir -p "$RUNNER_TEMP/films/$round"; mv "$RUNNER_TEMP/out/pictures/$round"/*.mp4 "$RUNNER_TEMP/films/$round/"
+            # Once the app fails to start on a simulator, it fails there every time.
+            if [ $(($(had) - was)) -lt 5 ]; then
+              echo "NEW SIMULATOR after round $round" >> "$log"
+              xcrun simctl shutdown "$UDID"; UDID=$(xcrun simctl create "probe-duo-$round" "$SIM_TYPE" "$SIM_RUNTIME"); xcrun simctl bootstatus "$UDID" -b > /dev/null; sleep 20
+            fi
           done
-          grep -E "^ROUND|^PROBE|^SCROLL|: error:|Test Case.*(passed|failed)" "$log"
+          grep -E "^ROUND|^NEW|^PROBE|^SCROLL|: error:|Test Case.*(passed|failed)" "$log"
           grep -oE "^(PROBE|SCROLL) [0-9]+ [A-Z]+" "$log" | cut -d" " -f3 | sort | uniq -c
           pkill yes; cp /tmp/listtrace.log /tmp/apptrace.log "$RUNNER_TEMP/out/"
           mkdir -p "$RUNNER_TEMP/out/crashes"; find ~/Library/Logs/DiagnosticReports -name '*ousesitter*' -exec cp {} "$RUNNER_TEMP/out/crashes/" \;
