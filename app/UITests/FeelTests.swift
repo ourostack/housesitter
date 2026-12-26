@@ -7,6 +7,7 @@ import XCTest
 @MainActor final class FeelTests: XCTestCase {
     private let sample = "http://127.0.0.1:4173"
     private let app = XCUIApplication()
+    private var starts = 0
 
     override func setUp() async throws {
         continueAfterFailure = true
@@ -172,12 +173,25 @@ import XCTest
 
     private func see(_ label: String) -> XCUIElement {
         let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
-        XCTAssertTrue(found.waitForExistence(timeout: 40), "no \(label)")
+        let began = Date()
+        if !found.waitForExistence(timeout: 40) { XCTFail(why(label, isMissing: found, after: Date().timeIntervalSince(began))) }
         return found
+    }
+
+    /// Which start it was on, and whether the sample or the app was the one that didn't answer (#1635). A wait that ran past
+    /// twice its limit is the Mac's: CI reads those words and tries again by itself (Ouro UI's `scripts/ci-ui-infra.sh`).
+    private func why(_ label: String, isMissing found: XCUIElement, after waited: TimeInterval) -> String {
+        let asked = Date()
+        let sample = (try? String(contentsOf: URL(string: sample + "/sample/asked")!, encoding: .utf8)) ?? "nothing"
+        let took = Date().timeIntervalSince(asked)
+        let later = found.waitForExistence(timeout: 30) ? "it came \(Int(Date().timeIntervalSince(asked))) s later" : "nor 30 s later"
+        let stalled = waited > 80 ? "The Mac stalled: a 40 s wait took \(Int(waited)) s. " : ""
+        return "\(stalled)no \(label) after \(Int(waited)) s, on start \(starts) of this test, \(later); the app's state is \(app.state.rawValue); the sample said \(sample) in \(Int(took)) s"
     }
 
     private func start(_ hour: String) {
         app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"\(sample)\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+        starts += 1
         app.launch()
         _ = see("Studio")
     }
