@@ -21,7 +21,7 @@ struct FullScreen: View {
                 LargePicture(screen: screen, size: screen.live.size) { offered.toggle() }
                     .saturation(mac.frozen ? 0.4 : 1)
                     .accessibilityElement()
-                    .accessibilityLabel("The screen of \(mac.name), \(mac.frozen ? "frozen" : "live")")
+                    .accessibilityLabel("The screen of \(mac.title), \(mac.frozen ? "frozen" : "live")")
                     .accessibilityAddTraits(.isImage)
                     .overlay(alignment: .bottom) {
                         if let words {

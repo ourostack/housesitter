@@ -55,12 +55,38 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
 
     public var id: String { kvm?.absoluteString ?? name }
 
+    /// Whether a Housesitter looks after it, which is what gives it a window. One that only checks in by itself has none.
+    public var hasHousesitter: Bool { kvm != nil || page != nil || onKVM }
+    /// It is on a KVM that none can reach just now, or that has no Mac yet. A Mac that only checks in has neither.
+    private var onKVM: Bool
+
+    /// What a person would call it. The Mac's own name is kept for asking about it, since the KVMs know it by that.
+    public var title: String {
+        if empty { return "New Housesitter" }
+        let name = name.replacing("'", with: "’")
+        guard let agent, Self.models.contains(name.lowercased()) else { return name }
+        return "\(agent.replacing("'", with: "’"))’s \(name)"
+    }
+    /// Whose it is, where its name doesn't say.
+    public var whose: String? {
+        guard let agent = agent?.replacing("'", with: "’"), !title.localizedCaseInsensitiveContains(agent) else { return nil }
+        return "\(agent)’s Mac"
+    }
+    /// A Housesitter with no Mac plugged in yet.
+    public var empty: Bool { word == "No Mac yet" }
+    /// How it is, inside a sentence.
+    public var how: String { needsYou || !plugOff ? state.prefix(1).lowercased() + state.dropFirst() : "its plug is off" }
+    /// How it is. A KVM that has gone quiet leaves its Mac "Awake" by the Mac's own word, with a warning.
+    public var state: String { word == "Awake" && tone == .warn ? "Can’t see its screen" : word }
+    /// A name that says only what kind of Mac it is, which every other one of that kind has too.
+    private static let models: Set = ["mac", "mac mini", "mac studio", "mac pro", "imac", "macbook", "macbook air", "macbook pro", "macbook neo"]
+
     public var needsYou: Bool { tone == .bad || tone == .warn }
     /// Its plug is off, and not because it is being restarted or turned on right now.
     public var plugOff: Bool { plug?.on == false && doing == nil && !lost }
     public var address: KVM? { kvm.flatMap { KVM($0.absoluteString) } }
 
-    enum CodingKeys: String, CodingKey { case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, work, plug, kvm }
+    enum CodingKeys: String, CodingKey { case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, work, plug, kvm, silent }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -83,6 +109,7 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
         work = try? c.decodeIfPresent(Glance.self, forKey: .work)
         plug = (try? c.decodeIfPresent(Plug.self, forKey: .plug)).flatMap { $0.mac == true ? $0 : nil }
         kvm = try c.decodeIfPresent(URL.self, forKey: .kvm)
+        onKVM = here || c.contains(.silent) || word == "No Mac yet"
     }
 
     /// What is kept for the next launch: what was seen, and nothing about what may be done.
@@ -98,5 +125,6 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(since, forKey: .since)
         try c.encodeIfPresent(page, forKey: .page)
         try c.encodeIfPresent(kvm, forKey: .kvm)
+        if onKVM { try c.encodeNil(forKey: .silent) }
     }
 }

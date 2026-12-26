@@ -29,7 +29,7 @@ struct MacView: View {
     var body: some View {
         Group {
             if let mac {
-                if posture.tabletop != nil {
+                if posture.tabletop != nil, mac.hasHousesitter {
                     // Half folded, the window stands above the fold and the rest lies below it.
                     OuroFoldReader { half, _ in
                         let split = half.tabletop
@@ -38,7 +38,7 @@ struct MacView: View {
                             ScrollView { story(mac) }.scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
                         }
                     }
-                } else if height == .compact {
+                } else if height == .compact, mac.hasHousesitter {
                     // Turned sideways, there is room for its screen and nothing else.
                     if seen { FullScreen(mac: mac, screen: screens[id]).toolbarBackgroundVisibility(.hidden, for: .navigationBar) } else { window(mac).padding(8).frame(maxWidth: .infinity) }
                 } else {
@@ -70,7 +70,7 @@ struct MacView: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
-        .ouroConfirmDialog("Restart \(mac?.name ?? "this Mac")?", isPresented: $restarting, description: "This cuts its power. Anything unsaved on it is lost.", confirmLabel: "Restart", tone: .destructive) {
+        .ouroConfirmDialog("Restart \(mac?.title ?? "this Mac")?", isPresented: $restarting, description: "This cuts its power. Anything unsaved on it is lost.", confirmLabel: "Restart", tone: .destructive) {
             if let mac { await fleet.start(mac) }
         }
     }
@@ -96,7 +96,7 @@ struct MacView: View {
 
     private func page(_ mac: Mac) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            window(mac).padding(.horizontal, 22).padding(.top, 6)
+            if mac.hasHousesitter { window(mac).padding(.horizontal, 22).padding(.top, 6) }
             story(mac)
         }
         .frame(maxWidth: 560).frame(maxWidth: .infinity)
@@ -105,7 +105,7 @@ struct MacView: View {
     private func story(_ mac: Mac) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(mac.name).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
+                Text(mac.title).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
                 if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
                 if let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
                 if mac.plug?.on == true, !mac.lost { Label("Runs from a smart plug, which is on", systemImage: "powerplug").foregroundStyle(house.soft) }
@@ -114,7 +114,7 @@ struct MacView: View {
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
                 // What was wrong when it last answered may not be now.
-                if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.word.lowercased())." : nil, alarm: true) } else if mac.needsYou { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
                 if mac.plugOff, !mac.needsYou { Entry(text: "Its smart plug is off", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, current: !mac.lost) }
@@ -126,7 +126,7 @@ struct MacView: View {
                 }
                 if mac.kvm == nil {
                     if !mac.needsYou, !mac.lost, fleet.reachedAny != false { Entry(text: mac.word, why: mac.at.map { "Last heard from it \(Date(milliseconds: $0).ago)." }) }
-                    Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft)
+                    if !mac.hasHousesitter { Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft) }
                 } else if !mac.mayControl, !mac.lost, fleet.reachedAny != false {
                     Text("Only the person who owns this Mac can see its screen, from their phone.").font(.subheadline).foregroundStyle(house.soft)
                 }
@@ -165,7 +165,7 @@ struct MacView: View {
     private func actions(_ mac: Mac) -> some View {
         VStack(spacing: 10) {
             if mac.mayControl, !mac.lost, mac.doing == nil, let action = mac.action {
-                OuroButton("\(action.word) \(mac.name)", size: .lg, shape: .pill, fullWidth: true) {
+                OuroButton("\(action.word) \(mac.title)", size: .lg, shape: .pill, fullWidth: true) {
                     if action.op == "power_cycle" { restarting = true } else { Task { await fleet.start(mac) } }
                 }
             }
@@ -173,7 +173,7 @@ struct MacView: View {
             row {
                 if let sitter = fleet.sitter { AskField("Ask about it") { asking = Asking(sitter: sitter, about: mac.name) } }
                 if mac.mayControl, !mac.lost {
-                    OuroButton(name: "Control \(mac.name)", variant: mac.action == nil ? .solid : .glass, size: .lg, shape: .pill, fullWidth: type.isAccessibilitySize) {
+                    OuroButton(name: "Control \(mac.title)", variant: mac.action == nil ? .solid : .glass, size: .lg, shape: .pill, fullWidth: type.isAccessibilitySize) {
                         withOuroAnimation(.base, reduceMotion: still) { controlling = mac.id }
                     } label: { Text("Control").padding(.horizontal, 8) }
                         .fixedSize(horizontal: !type.isAccessibilitySize, vertical: true)

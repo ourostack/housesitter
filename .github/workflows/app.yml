@@ -43,6 +43,19 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: app-tests, path: "${{ runner.temp }}/app" }
+      # The pictures alone, a few MB, for whoever only wants to look: the recordings above are hundreds.
+      - if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/pictures"
+          for run in first second; do
+            test -d "$RUNNER_TEMP/app/$run.xcresult" || continue
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/app/$run.xcresult" --output-path "$RUNNER_TEMP/all-$run"
+            jq -r '.[].attachments[] | select(.exportedFileName | endswith(".png")) | [.exportedFileName, (.suggestedHumanReadableName | sub("_[0-9]+_[0-9A-F-]{36}"; "") | gsub("[^A-Za-z0-9.]+"; "-"))] | @tsv' "$RUNNER_TEMP/all-$run/manifest.json" |
+              while IFS=$'\t' read -r file name; do cp "$RUNNER_TEMP/all-$run/$file" "$RUNNER_TEMP/pictures/$run-$name"; done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: app-pictures, path: "${{ runner.temp }}/pictures" }
   duo:
     uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
     with:

@@ -18,26 +18,34 @@ extension Paint {
 /// The house, with some words in its gable and what stands inside.
 struct Housefront<Inside: View>: View {
     let words: String
-    /// What to say instead when a long name makes that too long for the gable.
+    /// What to say instead when a long name makes that too long for the gable: in two lines, else without the name.
+    var lines: String?
     var short: String?
     var busy = false
     @ViewBuilder let inside: Inside
     @Environment(\.colorScheme) private var scheme
     @Environment(\.sun) private var sun
+    @Environment(\.low) private var low
 
     var body: some View {
         let paint = Paint(scheme)
-        Shell(paint: paint, sun: sun, busy: busy) {
+        Shell(paint: paint, sun: sun, busy: busy, roof: low ? 102 : 124) {
             VStack(spacing: 16) {
-                ViewThatFits(in: .horizontal) { Text(words); if let short { Text(short) }; Text(words).minimumScaleFactor(0.5) }
-                    .font(.title2.bold()).foregroundStyle(paint.ink).lineLimit(1)
-                    .contentTransition(.opacity).padding(.horizontal, 38).frame(height: 40).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                ViewThatFits(in: .horizontal) {
+                    Text(words).lineLimit(1).padding(.horizontal, 38)
+                    // The gable is wider where the second line is.
+                    if let lines { Text(lines).font(.title3.bold()).lineLimit(2).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16) }
+                    if let short { Text(short).lineLimit(1).padding(.horizontal, 38) }
+                    Text(words).lineLimit(1).minimumScaleFactor(0.5).padding(.horizontal, 38)
+                }
+                    .font(.title2.bold()).foregroundStyle(paint.ink)
+                    .contentTransition(.opacity).frame(height: 40).dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .accessibilityAddTraits(.isHeader)
                 inside
             }
-            .padding(.top, 78).padding(.horizontal, 26).padding(.bottom, 30)
+            .padding(.top, low ? 57 : 78).padding(.horizontal, 26).padding(.bottom, 30)
         }
-        .padding(.top, 74).padding(.horizontal, 30)
+        .padding(.top, low ? 16 : 74).padding(.horizontal, 30)
         .frame(maxWidth: 460)
     }
 }
@@ -52,6 +60,8 @@ struct Window: View {
     var raised = 0.0
     var door: (id: String, space: Namespace.ID)?
     var screen: Screen?
+    /// As large as every other window, rather than the shape of its Mac's screen.
+    var even = false
     @State private var grown = 0.0
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
@@ -61,7 +71,7 @@ struct Window: View {
         let blinds = mac.map { $0.kvm != nil && $0.isPrivate } ?? false
         let live = screen?.seen == nil ? nil : screen
         Casing(paint: Paint(scheme), lit: lit && !frozen, corner: corner, trim: trim, door: door) {
-            Color.clear.aspectRatio(live?.live.size ?? CGSize(width: 16, height: 9), contentMode: .fit)
+            Color.clear.aspectRatio((even ? nil : live?.live.size) ?? CGSize(width: 16, height: 9), contentMode: .fit)
                 .overlay {
                     ZStack {
                         if let live {
@@ -82,27 +92,18 @@ struct Window: View {
 
 extension Mac {
     /// Whether it answered, and is awake. A window lights up when it does.
-    var lit: Bool { reached && !lost && (tone == .good || tone == .warn) }
+    var lit: Bool { reached && !lost && !empty && (tone == .good || tone == .warn) }
     var frozen: Bool { word == "Frozen" && !lost }
     var off: Bool { word == "Off" && !lost }
     /// A work Mac's screen is fetched only once you go to its window.
     var isPrivate: Bool { kind != "personal" }
     var showsPicture: Bool { mayControl && !isPrivate }
 
-    /// Whose it is, so two of a kind can be told apart.
-    var whose: String? {
-        switch (agent, kind) {
-        case (let agent?, "work"): "\(agent)’s work Mac"
-        case (let agent?, _): "\(agent)’s Mac"
-        case (nil, let kind?): "\(kind.capitalized) Mac"
-        case (nil, nil): nil
-        }
-    }
-
     /// How it is, when there is something to say: a Mac that is fine just has its light on.
     var news: String? {
         if lost { return "Can’t reach it right now" }
-        if needsYou { return since.map { "\(word) since \(Date(milliseconds: $0).short)" } ?? word }
+        if needsYou { return since.map { "\(state) since \(Date(milliseconds: $0).short)" } ?? state }
+        if plugOff { return "Its smart plug is off" }
         return work?.now?.text ?? (tone == .good || !reached ? nil : word)
     }
 }
