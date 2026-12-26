@@ -157,10 +157,10 @@ import XCTest
     }
 }
 
-extension DuoTests {
+@MainActor extension XCTestCase {
     /// Taps a window as a person does, once its middle is clear of "Ask Housesitter". XCTest calls a window under that box tappable, and its tap opens the chat.
     /// Only for the upright phone: an open Duo counts as turned, and there a drag measured from the app's corner lands somewhere else.
-    private func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
+    func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
         let box = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
         for _ in 0..<4 where window.frame.midY > box.frame.minY - 10 {
@@ -172,7 +172,9 @@ extension DuoTests {
         XCTAssertLessThan(window.frame.midY, box.frame.minY, "the window can be scrolled clear of the box")
         window.tap()
     }
+}
 
+extension DuoTests {
     private func shutDuo() throws -> OuroDuoHinge {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         continueAfterFailure = false

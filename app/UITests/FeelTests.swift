@@ -1,0 +1,232 @@
+import OuroFeel
+import OuroFeelCore
+import OuroHXTesting
+import XCTest
+
+/// Ouro Feel on every main screen, against the page's made-up Macs. It can't judge an open Duo yet (ouro-ui-apple#486).
+@MainActor final class FeelTests: XCTestCase {
+    private let sample = "http://127.0.0.1:4173"
+    private let app = XCUIApplication()
+
+    override func setUp() async throws {
+        continueAfterFailure = true
+        // Another test can leave the phone on its side.
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// By day and after dark, whatever time it is: the house changes colour with the hour.
+    private let hours = [("by day", "13"), ("after dark", "22")]
+
+    func testEveryScreen() async throws { for (light, hour) in hours { try await walk("shut, \(light)", hour: hour) } }
+
+    /// The house's clock as you come and go: when the app opens, back from a Mac, and with Housesitter's work open and
+    /// closed again. By day it was white, too faint to read, until you had been to another page (2026-12-24).
+    func testTheClockOnTheHouse() {
+        for (light, hour) in hours {
+            let feel = OuroFeel(app)
+            func look(_ when: String) {
+                sleep(2)
+                let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                picture.name = "the clock \(when), \(light)"
+                picture.lifetime = .keepAlways
+                add(picture)
+                XCTContext.runActivity(named: "the clock \(when), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
+            }
+            start(hour)
+            look("when it opens")
+            tapAboveTheBox(see("Studio"), in: app)
+            XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
+            look("on a Mac")
+            // Pulling a Mac's page down, as the look does, already goes back to the house.
+            let back = app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).firstMatch
+            if back.exists { back.tap() }
+            XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
+            _ = see("Studio")
+            look("back from a Mac")
+            openItsWork()
+            look("over its work")
+            // The same pull closes its work.
+            let close = app.buttons["Close"].firstMatch
+            if close.exists { close.tap() }
+            XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
+            look("with its work closed")
+        }
+    }
+
+    /// A long conversation used as a person does on the shut phone: open it, type, send, leave and come back. Its last
+    /// message always shows, it never opens blank or away from its end, and the keyboard can always be put away.
+    func testUsesALongChat() async throws {
+        let box = try await openALongChat()
+        func check(_ when: String, _ sees: () -> Void) {
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = "the chat \(when)"
+            picture.lifetime = .keepAlways
+            add(picture)
+            XCTContext.runActivity(named: "the chat \(when)") { _ in sees() }
+        }
+        func putTheKeyboardAway(_ when: String) {
+            let away = app.buttons["Hide keyboard"].firstMatch
+            XCTAssertTrue(away.waitForExistence(timeout: 10), "the keyboard has its button, \(when)")
+            away.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "its button puts the keyboard away, \(when)")
+        }
+        func bringTheKeyboardUp() {
+            box.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+            sleep(3)
+        }
+        /// Soon after it shows, so a chat that opens blank and fills in later fails, and again once it has settled.
+        func comesBack(_ when: String) {
+            XCTAssertTrue(box.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 3), "the chat isn't blank \(when)")
+            sleep(1)
+            check("\(when), at once") { app.seesNewAnswer(over: box) }
+            sleep(3)
+            check("\(when), settled") { app.seesNewAnswer(over: box) }
+        }
+        sleep(3)
+        check("when it opens") { app.seesLastAnswer(over: box) }
+        bringTheKeyboardUp()
+        check("with the keyboard up") { app.seesLastAnswer(over: box) }
+        putTheKeyboardAway("before sending")
+        sleep(2)
+        check("with the keyboard put away") { app.seesLastAnswer(over: box) }
+        bringTheKeyboardUp()
+        box.typeText("tell me in full what you did")
+        sleep(1)
+        check("with words typed") { app.seesLastAnswer(over: box) }
+        app.buttons["Send"].firstMatch.tap()
+        // The first message asks whether answers may be sent as notifications.
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        if no.waitForExistence(timeout: 3) { no.tap() }
+        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes")
+        sleep(2)
+        check("once it answers") { app.seesNewAnswer(over: box) }
+        XCUIDevice.shared.press(.home)
+        sleep(8)
+        app.activate()
+        comesBack("back from the home screen")
+        if !app.keyboards.firstMatch.exists { bringTheKeyboardUp() }
+        putTheKeyboardAway("after sending")
+        sleep(2)
+        check("with the keyboard put away after sending") { app.seesNewAnswer(over: box) }
+        app.buttons["Close"].firstMatch.tap()
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 20), "the chat closes")
+        ask.tap()
+        comesBack("opened again")
+    }
+
+    /// Open and turned upright, the chat has the whole width.
+    func testTheChatKeepsItsLastMessageOpenUpright() async throws {
+        try await typeInALongChat("open, upright", on: openDuo(upright: true))
+    }
+
+    func testTheChatKeepsItsLastMessageBesideAMac() async throws {
+        try await typeInALongChat("beside a Mac", on: openDuo(upright: false))
+    }
+
+    /// The Duo opened, on its side with the house beside a Mac or turned upright.
+    private func openDuo(upright: Bool) throws -> OuroDuoHinge {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        let hinge = try OuroDuoHinge()
+        try hinge.set(.open)
+        start("13")
+        // The size can still be the one from before the last turn, so give each turn time to settle.
+        func isUpright() -> Bool { sleep(3); let size = app.windows.firstMatch.frame.size; return size.height > size.width }
+        for _ in 0..<3 {
+            if isUpright() == upright { break }
+            try hinge.rotateRight()
+        }
+        XCTAssertEqual(isUpright(), upright, "the open Duo is held the way this test needs")
+        // Beside the house, the Mac has its own button to ask from.
+        XCTAssertEqual(app.buttons["Ask about it"].firstMatch.exists, !upright, "the house is beside a Mac only on its side")
+        return hinge
+    }
+
+    /// The sample's long conversation, open from the house. Gives back its message box.
+    private func openALongChat() async throws -> XCUIElement {
+        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
+        start("13")
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 60), "just after the hinge moves, a tap can miss")
+        ask.tap()
+        let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
+        let box = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 20))
+        return box
+    }
+
+    private func typeInALongChat(_ held: String, on hinge: OuroDuoHinge) async throws {
+        let box = try await openALongChat()
+        func showsTheLast(_ when: String) throws {
+            sleep(3)
+            try hinge.shot("last message \(held) \(when)")
+            XCTContext.runActivity(named: "\(held), \(when)") { _ in app.seesLastAnswer(over: box) }
+        }
+        try showsTheLast("before typing")
+        box.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        try showsTheLast("with the keyboard up")
+    }
+
+    private func see(_ label: String) -> XCUIElement {
+        let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+        XCTAssertTrue(found.waitForExistence(timeout: 40), "no \(label)")
+        return found
+    }
+
+    private func start(_ hour: String) {
+        app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"\(sample)\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+        app.launch()
+        _ = see("Studio")
+    }
+
+    private func openItsWork() {
+        let note = see("Housesitter is working on")
+        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        note.tap()
+        _ = see("Setting up the kitchen iMac")
+    }
+
+    /// Each screen from a fresh start, so one that fails doesn't hide the next.
+    private func walk(_ posture: String, hour: String) async throws {
+        let feel = OuroFeel(app)
+        func look(_ screen: String) {
+            sleep(2)
+            XCTContext.runActivity(named: "\(screen), \(posture)") { _ in feel.look().forEach { feel.expect($0) } }
+        }
+        start(hour)
+        look("the house")
+        openItsWork()
+        look("its own work")
+
+        start(hour)
+        tapAboveTheBox(see("Studio"), in: app)
+        let control = app.buttons["Control Studio"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 20))
+        look("a Mac")
+        control.tap()
+        _ = see("The screen of Studio")
+        app.buttons["Keyboard"].firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        look("controlling a Mac, typing")
+
+        // A long chat with the keyboard up.
+        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
+        start(hour)
+        let list = "Conversation with Housesitter"
+        feel.expect(feel.listStaysFilled(list, for: 5) { [app] in app.buttons["Ask Housesitter"].firstMatch.tap() })
+        look("the chat")
+        feel.expect(feel.listReachesTheSides(list))
+        app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
+        feel.expect(feel.listStaysFilled(list))
+        look("the chat, typing")
+        feel.expect(feel.clockStaysReadable(scrolling: list))
+        look("the chat, scrolled up")
+        let jump = app.buttons["Jump to latest"].firstMatch
+        if jump.exists { feel.expect(feel.listStaysFilled(list) { jump.tap() }) }
+        app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
+        feel.expect(feel.keyboardHasAWayDown(in: list))
+    }
+}

@@ -62,7 +62,19 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests
+      only-testing: HousesitterUITests/DuoTests HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
         cd app && xcodegen -q
+  # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this.
+  feel:
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
+    with:
+      name: Housesitter
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testEveryScreen HousesitterUITests/FeelTests/testTheClockOnTheHouse HousesitterUITests/FeelTests/testUsesALongChat
+      phones: '["iPhone Duo"]'
+      runner: xcode-27
+      prepare: cd app && xcodegen -q
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
