@@ -50,7 +50,7 @@ jobs:
       name: Housesitter
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright
+      only-testing: HousesitterUITests/DuoTests HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
         cd app && xcodegen -q

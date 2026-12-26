@@ -214,11 +214,18 @@ test('a peer link names a Mac the config knows; a returning Mac is the one lapto
 // so freeze and crash recovery stopped. A scheduled job the person installed, a read-only look and a dry run act for
 // no one new, so they run without --why; an agent's own restart still needs one.
 test('installed jobs, read-only looks and dry runs run without --why; an agent\'s restart still needs one', async () => {
-  const { cli } = await import('../src/cli-table.mjs');
-  const { parse } = await import('../lib/ouro-ui/registry/ouro/ax/ax-command.ts');
+  const { refusalOf } = await import('../src/cli-table.mjs');
   const { AGENTS } = await import('../src/recovery.mjs');
-  const refusal = (argv) => { try { parse(cli, argv); return null; } catch (e) { return e.shape?.code ?? String(e); } };
-  const needsWhy = (argv) => refusal(argv) === 'needs-why';
+  const refusal = async (argv) => {
+    let out = '', err = '';
+    const refused = await refusalOf([...argv, '--json'], { stdout: { write: (t) => { out += t; return true; } }, stderr: { write: (t) => { err += t; return true; } } });
+    if (!refused) return null;
+    assert.equal(refused.exit, 2, argv.join(' '));
+    const { code } = JSON.parse(out).error;
+    if (code === 'needs-why') assert.match(err, /^housesitter: .*needs --why: .*Fix: housesitter .*--why /);
+    return code;
+  };
+  const needsWhy = async (argv) => await refusal(argv) === 'needs-why';
   const jobs = [
     ...Object.values(AGENTS).map((a) => a.args),
     ['restart-copilot', '--resume-only', '--watch', '--open-at-login'],
@@ -228,9 +235,9 @@ test('installed jobs, read-only looks and dry runs run without --why; an agent\'
     ['peer', 'watch', 'mini', '--agent', 'ouroboros', '--every', '60', '--ouro', '/tmp/ouro'],
     ['peer', 'watch', 'mini', '--once'],
   ];
-  for (const argv of jobs) assert.equal(refusal(argv), null, argv.join(' '));
-  for (const argv of [['restart-copilot', '--status'], ['restart-copilot', '--dry-run'], ['restart-copilot', '--dry-run', '--list'], ['apple-account', 'mini', '--status'], ['laptop-arrival', 'mini', '--dry-run'], ['deploy', 'shepherd', '--dry-run']]) assert.equal(needsWhy(argv), false, argv.join(' '));
-  for (const argv of [['restart-copilot', '--resume'], ['restart-copilot'], ['apple-account', 'mini', '--now'], ['peer', 'send', 'hi'], ['click', 'mini', '1', '2'], ['deploy', 'housesitter']]) assert.equal(needsWhy(argv), true, argv.join(' '));
+  for (const argv of jobs) assert.equal(await refusal(argv), null, argv.join(' '));
+  for (const argv of [['restart-copilot', '--status'], ['restart-copilot', '--dry-run'], ['restart-copilot', '--dry-run', '--list'], ['apple-account', 'mini', '--status'], ['laptop-arrival', 'mini', '--dry-run'], ['deploy', 'shepherd', '--dry-run']]) assert.equal(await needsWhy(argv), false, argv.join(' '));
+  for (const argv of [['restart-copilot', '--resume'], ['restart-copilot'], ['apple-account', 'mini', '--now'], ['peer', 'send', 'hi'], ['click', 'mini', '1', '2'], ['deploy', 'housesitter']]) assert.equal(await needsWhy(argv), true, argv.join(' '));
 });
 
 // One call per verb, written the way a launchd plist, Shepherd, peer-watch or Ouroboros writes it: the kit must still

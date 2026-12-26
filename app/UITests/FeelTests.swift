@@ -58,11 +58,15 @@ import XCTest
 
     /// Open and turned upright, the chat has the whole width.
     func testTheChatKeepsItsLastMessageOpenUpright() async throws {
-        try await typeInALongChat("open, upright", on: openUprightDuo())
+        try await typeInALongChat("open, upright", on: openDuo(upright: true))
     }
 
-    /// The Duo opened and turned upright.
-    private func openUprightDuo() throws -> OuroDuoHinge {
+    func testTheChatKeepsItsLastMessageBesideAMac() async throws {
+        try await typeInALongChat("beside a Mac", on: openDuo(upright: false))
+    }
+
+    /// The Duo opened, on its side with the house beside a Mac or turned upright.
+    private func openDuo(upright: Bool) throws -> OuroDuoHinge {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge()
         try hinge.set(.open)
@@ -70,10 +74,12 @@ import XCTest
         // The size can still be the one from before the last turn, so give each turn time to settle.
         func isUpright() -> Bool { sleep(3); let size = app.windows.firstMatch.frame.size; return size.height > size.width }
         for _ in 0..<3 {
-            if isUpright() { break }
+            if isUpright() == upright { break }
             try hinge.rotateRight()
         }
-        XCTAssertTrue(isUpright(), "the open Duo is upright")
+        XCTAssertEqual(isUpright(), upright, "the open Duo is held the way this test needs")
+        // Beside the house, the Mac has its own button to ask from.
+        XCTAssertEqual(app.buttons["Ask about it"].firstMatch.exists, !upright, "the house is beside a Mac only on its side")
         return hinge
     }
 

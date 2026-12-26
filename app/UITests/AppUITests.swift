@@ -291,8 +291,10 @@ import XCTest
 
         // About a Mac Housesitter can't reach, it says whether that was really passed on.
         app.navigationBars.buttons.firstMatch.tap()
-        app.swipeUp() // it is further down the house
-        see("Mac mini").tap()
+        // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
+        let mini = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mac mini")).firstMatch
+        for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }
+        mini.tap()
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
