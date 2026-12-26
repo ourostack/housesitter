@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { askers, nameOf, openerOf, parsePs, pass, readPrompts, readPromptsNow, renderPrompts, signIn } from '../src/prompts.mjs';
+import { askers, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, renderPrompts, signIn } from '../src/prompts.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-23T17:00:00Z');
 const AUTH = '/Users/a/.azureauth/0.9.5/azureauth aad --client 11111111-2222 --tenant organizations --output token --mode web --scope api://secret-app-id/WorkIQAgent.Ask';
@@ -19,6 +19,15 @@ function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null,
   return m;
 }
 const win = (id, owner, width = 460) => ({ id, owner, width });
+
+test('the check-in tells of a prompt that waits, not of one that comes and goes', async () => {
+  const look = (before, ...now) => openPrompts(before, async () => now);
+  const first = await look([], win(1, 'SecurityAgent'), win(2, 'SecurityAgent'), win(3, 'Problem Reporter'), win(4, 'Finder'));
+  assert.deepEqual(first, { up: ['SecurityAgent 1', 'SecurityAgent 2'], say: [] }, 'a person may be typing in it');
+  assert.deepEqual((await look(first.up, win(1, 'SecurityAgent'), win(2, 'SecurityAgent'))).say, ['a password or keychain prompt is waiting on its screen']);
+  assert.deepEqual((await look(first.up, win(5, 'SecurityAgent'))).say, [], 'another one, just opened');
+  assert.deepEqual(await look(first.up), { up: [], say: [] });
+});
 
 test('sign-ins that one app keeps opening are told once, with what opens them and why they cannot finish', async () => {
   const m = mac({ compliance: { at: T0 - 60 * MIN, ok: false, items: ['Update macOS: 27.3.1 is required'] } });
