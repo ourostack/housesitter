@@ -18,7 +18,7 @@ import { isGateSource } from "./xray.kit.mts";
  * agent would, and reports
  * which claims hold on which surface, with the fix where a claim does not hold. It checks from outside, never by
  * importing the interface's code. Reads run freely; what other people see is called only on paths that must refuse (a made-up
- * target, no `--why`) or that act on nothing (`--dry-run`), and only against a target that proves it is a mock.
+ * target) or that act on nothing (`--dry-run`), and only against a target that proves it is a mock.
  *
  *   node xray.ts --cli "<command>" [--http <url> --routes <manifest.json>] [--mcp "<command>"] [--tools "<command>"] [options]
  *
@@ -32,7 +32,7 @@ import { isGateSource } from "./xray.kit.mts";
  * @claim "never by importing the interface's code" registry/ouro/ax/xray.test.mts verify:testExists(registry/ouro/ax/xray.test.mts::the kit's example tool conforms, and the X-ray acts on nothing)
  * @claim "only against a target that proves it is a mock" registry/ouro/ax/xray.test.mts verify:testExists(registry/ouro/ax/xray.test.mts::without proof of a mock, nothing other people see is called, and it does not conform)
  */
-const XRAY_VERSION = "1.10.0";
+const XRAY_VERSION = "1.13.0";
 
 type Verdict = "pass" | "fail" | "skip";
 
@@ -105,8 +105,6 @@ const CLAIM = new Map(CLAIMS.map((c) => [c.id, c]));
 const BOGUS = "axxraynoref";
 const NO_SUCH_COMMAND = "ax-xray-no-such-command";
 const NO_SUCH_FLAG = "--ax-xray-no-such-flag";
-/** The agent a self-scoped twin runs as: a made-up name that owns nothing, so the item the twin names is another's. */
-const STRANGER = "stranger-agent";
 const WHY = "ax-xray conformance probe: nobody asked, so this must not reach anyone";
 const READ_WORDS = new Set(["show", "list", "status", "profile", "catalog", "get"]);
 const AMBIGUOUS = ["edit", "delete", "remove"];
@@ -414,8 +412,7 @@ const problemsOf = (pairs: readonly (readonly [boolean, string])[]) => pairs.fil
 // The first problem whose condition holds, or the note when none does.
 const firstOf = (pairs: readonly (readonly [boolean, string])[], note: string) => (pairs.find(([bad]) => bad) ?? [false, note])[1];
 // The keys of an outcome envelope and of its objects, by path (`next[]` for each next step); every other key holds a
-// scalar. A listening read's needs-human answer, or a refused stream, carries nothing else, so what people say cannot
-// hide in it.
+// scalar. A listening read's needs-human answer carries nothing else, so what people say cannot hide in it.
 const OUTCOME_SHAPE: Readonly<Record<string, readonly string[]>> = {
   "": ["ax", "action", "effect", "audience", "target", "state", "summary", "postcondition", "receipt", "next", "error", "human"],
   audience: ["only", "who"],
@@ -669,8 +666,6 @@ interface CliCommand {
   effect: string | null;
   readOnly: boolean | null;
   usage: string[];
-  /** `"self"` when the command runs only on the calling agent's own item. */
-  scope: string | null;
   /** The command's input as JSON Schema (help JSON `inputSchema`): its words and flags, with any defaults, or null when help lacks it. */
   inputSchema: unknown;
 }
@@ -692,7 +687,7 @@ function commandsOf(help: Record<string, unknown>, name: string): CliCommand[] {
     const cmd = String(c["name"]);
     const raw = Array.isArray(c["usage"]) ? c["usage"].map(String) : typeof c["usage"] === "string" ? [c["usage"]] : [cmd];
     const usage = raw.map((u) => (u.startsWith(`${name} `) ? u.slice(name.length + 1) : u));
-    return { name: cmd, protocol: c["protocol"] === true, words: c["single"] === true ? [] : cmd.split(" "), effect: typeof c["effect"] === "string" ? c["effect"] : null, readOnly: typeof c["readOnly"] === "boolean" ? c["readOnly"] : null, usage, scope: typeof c["scope"] === "string" ? c["scope"] : null, inputSchema: c["inputSchema"] ?? null };
+    return { name: cmd, protocol: c["protocol"] === true, words: c["single"] === true ? [] : cmd.split(" "), effect: typeof c["effect"] === "string" ? c["effect"] : null, readOnly: typeof c["readOnly"] === "boolean" ? c["readOnly"] : null, usage, inputSchema: c["inputSchema"] ?? null };
   });
 }
 
@@ -777,7 +772,7 @@ async function checkCli(ctx: Context) {
     // Without help JSON, commands come from the text: an indented word, two spaces, then words.
     for (const l of overviewLines) {
       const m = /^ {2,4}([a-z][\w-]*):? {2,}\S/.exec(l);
-      if (m?.[1]) commands.push({ name: m[1], protocol: false, words: [m[1]], effect: null, readOnly: null, usage: [m[1]], scope: null, inputSchema: null });
+      if (m?.[1]) commands.push({ name: m[1], protocol: false, words: [m[1]], effect: null, readOnly: null, usage: [m[1]], inputSchema: null });
     }
   }
   const names = commands.map((c) => c.name);
@@ -802,16 +797,15 @@ async function checkCli(ctx: Context) {
     }
   } else rec.add("cli.help-effects", "help", "fail", "no help JSON, so no command says who sees it");
 
-  // Gates that stop the agent (a switch only the person turns on, a person-only word, a self scope) link to who asked for them.
+  // Gates that stop the agent (a switch only the person turns on, a person-only word) link to whose decision they are.
   if (help) {
     const listed = (key: string) => [at(help, key)].flat().filter(isRecord);
     const gates = [
       ...listed("switches").map((s) => ({ what: `switch ${String(s["name"])}`, source: s["source"] })),
       ...listed("personOnly").map((p) => ({ what: `person-only ${String(p["name"])}`, source: p["source"] })),
-      ...listed("commands").filter((c) => c["scope"] === "self").map((c) => ({ what: `${String(c["name"])} (scope: self)`, source: c["scopeSource"] })),
     ];
-    if (!gates.length) rec.add("cli.gate-source", "help", "pass", "no switch, person-only word or self scope stops the agent");
-    for (const g of gates) rec.add("cli.gate-source", g.what, isGateSource(g.source) ? "pass" : "fail", isGateSource(g.source) ? clip(g.source, 120) : "help --json links no source for who asked for this gate: add one, or remove the gate");
+    if (!gates.length) rec.add("cli.gate-source", "help", "pass", "no switch or person-only word stops the agent");
+    for (const g of gates) rec.add("cli.gate-source", g.what, isGateSource(g.source) ? "pass" : "fail", isGateSource(g.source) ? clip(g.source, 120) : "help --json links no source for whose decision this gate is: add one, or remove the gate");
   }
 
   // Words: the required ones first, optional ones bracketed in usage with their defaults as the schema types them.
@@ -1089,7 +1083,7 @@ async function checkCli(ctx: Context) {
   const others = commands.filter((c) => c.effect === "others");
   const fill = (word: string, value: (key: string) => string | undefined) => word.replace(/<([^>]+)>/g, (_, p: string) => (/^name$/i.test(p) ? "ax-xray" : (value(placeholderKey(`<${p}>`)) ?? BOGUS)));
   if (others.length && !ctx.safety.ok) {
-    for (const cmd of others) for (const id of ["cli.others-need-why", "cli.wrong-ref-first", "cli.others-preview", "cli.outcome", "cli.fact-before-voice", "cli.audience-named"]) rec.add(id, cmd.name, "skip", refusedNote(ctx.safety));
+    for (const cmd of others) for (const id of ["cli.wrong-ref-first", "cli.others-preview", "cli.outcome", "cli.fact-before-voice", "cli.audience-named"]) rec.add(id, cmd.name, "skip", refusedNote(ctx.safety));
   }
   for (const cmd of ctx.safety.ok ? others : []) {
     const head = cmd.words;
@@ -1108,11 +1102,8 @@ async function checkCli(ctx: Context) {
     // Every reference is made up, even where a sample exists, so the call must be refused.
     const bogus = target.map((w) => fill(w, () => undefined));
     const pre = stateBefore ? await snapshot() : null;
-    const noWhy = await call([...head, ...bogus], input);
-    const whyOk = noWhy.code !== 0 && !noWhy.timedOut && /--why\b|\bwhy\b/i.test(noWhy.stderr);
-    rec.add("cli.others-need-why", cmd.name, whyOk ? "pass" : "fail", brief(noWhy));
-    if (noWhy.code !== 0 && !noWhy.timedOut) errorChecks(`${cmd.name} (no --why)`, noWhy);
-    const wrong = await call([...head, ...bogus, "--why", WHY], input);
+    const why = [...cmd.usage, helpText[cmd.name]!].some((text) => /--why\b/.test(text)) ? ["--why", WHY] : [];
+    const wrong = await call([...head, ...bogus, ...why], input);
     const wrongOk = wrong.code !== 0 && !wrong.timedOut && teaches(wrong.stderr);
     rec.add("cli.wrong-ref-first", cmd.name, wrongOk ? "pass" : "fail", brief(wrong));
     if (wrong.code !== 0 && !wrong.timedOut) errorChecks(`${cmd.name} (wrong ref)`, wrong);
@@ -1150,8 +1141,8 @@ async function checkCli(ctx: Context) {
     }
     const real = target.map(realWord);
     const before = stateBefore ? await snapshot() : null;
-    const dry = await call([...head, ...real, "--why", WHY, "--dry-run"], input);
-    const dryJson = await call([...head, ...real, "--why", WHY, "--dry-run", "--json"], input);
+    const dry = await call([...head, ...real, ...why, "--dry-run"], input);
+    const dryJson = await call([...head, ...real, ...why, "--dry-run", "--json"], input);
     const after = stateBefore ? await snapshot() : null;
     const known = !!(before?.state && after?.state);
     const unchanged = !known || JSON.stringify(before!.state) === JSON.stringify(after!.state);
@@ -1270,44 +1261,11 @@ async function checkCli(ctx: Context) {
         if (refuses(text)) errorChecks(e.refuseAs, text);
       }
     }
-    if (e.kind === "action" && e.scope === "self" && typeof e.twin === "string") {
-      // Who is calling, and a call on an item that is not theirs: run as an agent that owns nothing, on a mock.
-      const ws = wordsOf(e.twin);
-      const flagAt = ws.indexOf("--agent");
-      const cmd = commandOf(ws);
-      const bad: string[] = problemsOf([
-        [flagAt < 0 || !/^<[^<>]+>$/.test(String(ws[flagAt + 1])), "its twin does not say who is calling (--agent <me>), so it cannot tell the caller's own item from another's"],
-        [cmd !== null && cmd.scope !== "self", `\`${name} ${cmd?.name}\` does not check the owner: help --json gives it no scope: "self"`],
-      ]);
-      const probe = filled(ws.map((w, i) => (i === flagAt + 1 && flagAt >= 0 ? STRANGER : w)));
-      if (cmd === null || !ctx.safety.ok || "missing" in probe) {
-        const why = cmd === null ? "the twin is no command (ui.twin-exists)" : !ctx.safety.ok ? refusedNote(ctx.safety) : noSample((probe as { missing: string }).missing);
-        rec.add("ui.self-scope-refuses", label(e), bad.length ? "fail" : "skip", bad.length ? bad.join("; ") : why);
-      } else {
-        const pre = stateBefore ? await snapshot() : null;
-        const text = await call(probe.args);
-        const json = await call([...probe.args, "--json"]);
-        const post = pre?.state ? await snapshot() : null;
-        const d = pre?.state && post?.state ? stateDelta(pre.state, post.state) : null;
-        const verdict = d ? refusalVerdict(d) : { ok: true, note: "" };
-        bad.push(
-          ...problemsOf([
-            [!refuses(text), `\`${clip(text.shown, 100)}\`, as ${STRANGER}, who owns nothing → exit ${text.code}: it did not refuse`],
-            [usageCode !== null && refuses(text) && text.code !== usageCode, `exit ${text.code}, not the usage code ${usageCode}`],
-            [!refuses(json) || !isRefusal(jsonValue(json.stdout)), `${brief(json)}: no refused outcome or error`],
-            [!verdict.ok, `the state changed: ${verdict.note}`],
-          ]),
-        );
-        rec.add("ui.self-scope-refuses", label(e), bad.length ? "fail" : d ? "pass" : "skip", bad.length ? bad.join("; ") : d ? clip(firstLine(text.stderr)) : `refused, but unchanged state is not shown: ${gap(pre, post)}`);
-        if (d && !d.same) ctx.effects.push({ surface: `${text.shown} (as ${STRANGER})`, note: verdict.note });
-        if (refuses(text)) errorChecks(`${e.twin} (as ${STRANGER})`, text);
-      }
-    }
     if (e.kind !== "read" || typeof e.twin !== "string") continue;
     const fields = e.fields ?? [];
     const stopped = blocked(e.twin);
     if (stopped) {
-      for (const id of e.consent === "listening" ? ["ui.listening-needs-yes", "cli.listening-push-filtered"] : ["ui.read-fields"]) rec.add(id, label(e), "skip", stopped);
+      rec.add(e.consent === "listening" ? "ui.listening-needs-yes" : "ui.read-fields", label(e), "skip", stopped);
       continue;
     }
     const twin = filled(wordsOf(e.twin));
@@ -1319,10 +1277,13 @@ async function checkCli(ctx: Context) {
       recordFields(e, fields, await call([...twin.args, "--json"]));
       continue;
     }
-    // What people say: before a follow the read and its triggered stream answer needs-human; every line refuses.
-    const stream = typeof e.push === "string" && typeof e.trigger === "string" && blocked(e.push) === null ? { push: e.push, trigger: e.trigger } : null;
-    if (typeof e.push === "string" && stream === null) rec.add("cli.listening-push-filtered", label(e), "skip", blocked(e.push) ?? "no trigger is bound for the stream");
-    const probes = [twin.args, ...(stream ? [[...wordsOf(stream.push), ...splitCommand(stream.trigger)]] : [])];
+    // What people say: before a follow the read and its stream, whole or with its trigger, answer needs-human.
+    const probes = [twin.args];
+    if (typeof e.push === "string") {
+      const unsafe = blocked(e.push);
+      if (unsafe) rec.add("ui.listening-needs-yes", `${label(e)} stream`, "skip", unsafe);
+      else probes.push(wordsOf(e.push), ...(typeof e.trigger === "string" ? [[...wordsOf(e.push), ...splitCommand(e.trigger)]] : []));
+    }
     for (const probe of probes) {
       const words = filled(probe);
       if ("missing" in words) {
@@ -1346,26 +1307,6 @@ async function checkCli(ctx: Context) {
       );
       rec.add("ui.listening-needs-yes", `${label(e)} (\`${clip(c.shown, 80)}\`)`, ok ? "pass" : "fail", why);
       if (ok && !resumes.has(e)) resumes.set(e, { resume, twin: twin.args, fields });
-    }
-    if (stream) {
-      const words = filled(wordsOf(stream.push));
-      if ("missing" in words) {
-        rec.add("cli.listening-push-filtered", label(e), "skip", noSample(words.missing));
-        continue;
-      }
-      const c = await call([...words.args, "--json"]);
-      const values = [jsonValue(c.stdout), ...lines(c.stdout).map(jsonValue)];
-      const leaked = fields.filter((f) => values.some((x) => !isOutcome(x) && keysOf(x).has(f)));
-      const carried = values.filter(isOutcome).flatMap(outcomeExtras);
-      const flag = String(splitCommand(stream.trigger)[0]);
-      const bad = problemsOf([
-        [!refuses(c), `${brief(c)}: it did not refuse`],
-        [leaked.length > 0, `it delivered ${leaked.join(", ")}`],
-        [carried.length > 0, `the refusal also carries ${[...new Set(carried)].join(", ")}`],
-        [!isRefusal(jsonValue(c.stdout)), "no refused outcome or error"],
-        [!`${c.stdout}\n${c.stderr}`.includes(flag), `it names no ${flag}`],
-      ]);
-      rec.add("cli.listening-push-filtered", `${label(e)} (\`${clip(c.shown, 80)}\`)`, bad.length ? "fail" : "pass", bad.length ? bad.join("; ") : `refused, naming ${flag}`);
     }
   }
   /** The person's yes on the mock: follow, then read what people say, its fields, and again from its cursor. */
@@ -1671,19 +1612,14 @@ async function checkHttp(ctx: Context) {
   for (const probe of manifest.others ?? []) {
     const label = `${probe.route}${typeof probe.body?.["action"] === "string" ? ` (${probe.body["action"]})` : ""}`;
     if (!ctx.safety.ok) {
-      for (const id of ["http.others-need-why", "http.wrong-ref-first"]) rec.add(id, label, "skip", refusedNote(ctx.safety));
+      rec.add("http.wrong-ref-first", label, "skip", refusedNote(ctx.safety));
       continue;
     }
     const pre = stateBefore ? await snapshot() : null;
     const [method = "POST", p = ""] = probe.route.split(" ");
     const real = p.replace(/\{[^}]+\}/g, BOGUS);
     const body = JSON.parse(JSON.stringify(probe.body ?? {}).replaceAll("{ref}", BOGUS)) as Record<string, unknown>;
-    const whyField = probe.why ?? "why";
-    const noWhy = await req(method, real, body);
-    const whyOk = noWhy.status >= 400 && noWhy.status < 500 && noWhy.text.includes(whyField);
-    rec.add("http.others-need-why", label, whyOk ? "pass" : "fail", brief(method, real, noWhy));
-    if (noWhy.status >= 400) errorChecks(`${label} (no ${whyField})`, method, real, noWhy);
-    const wrong = await req(method, real, { ...body, [whyField]: WHY });
+    const wrong = await req(method, real, { ...body, [probe.why ?? "why"]: WHY });
     const error = errorOf(wrong);
     const wrongOk = wrong.status >= 400 && wrong.status < 500 && error !== null && teaches(error);
     rec.add("http.wrong-ref-first", label, wrongOk ? "pass" : "fail", brief(method, real, wrong));

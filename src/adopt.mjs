@@ -449,12 +449,16 @@ export function steps() {
         const owner = x.deps.owner?.(); // who may control it from a phone: whoever's tailnet this Mac is signed in to
         if (owner) config.owner = owner;
         if (Object.hasOwn(mac, 'about')) config.about = mac.about || null;
+        // Its Mac checks in by the same name (`x.about`). One it already has, here or there, comes before a new one.
+        const good = config.about?.name || had.about?.name || x.goodName?.();
+        if (good && config.about?.name !== good) config.about = { ...had.about, ...mac.about, name: good };
         if (Object.hasOwn(mac, 'outbox')) config.outbox = mac.outbox?.gist ? { gist: mac.outbox.gist, inbox: mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null;
         let r = await x.deps.ssh(INSTALL_SITTER, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `ssh to the KVM failed: ${String(r.stderr).slice(0, 200)}` };
         r = await x.deps.ssh(WRITE_CONFIG, JSON.stringify(config, null, 2));
         if (r.status !== 0) return { ok: false, stop: true, detail: `could not write ${CONFIG} on the KVM. Check free space and permissions, then run housesitter adopt ${x.name} again` };
         installed = config;
+        x.about = config.about;
         const s = await storeSecret(x, 'kvmd', x.deps.secrets.get(x.refs.admin));
         if (!s.ok) return { ok: false, stop: true, detail: `admin password: ${s.detail}` };
         const init = String((await x.deps.ssh(`if ${SYSTEMD}; then echo systemd; else echo busybox; fi`)).stdout).trim();
