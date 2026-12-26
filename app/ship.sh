@@ -1,37 +1,29 @@
 #!/bin/sh
-# Archives, signs and uploads the app to TestFlight: app/ship.sh <build number> [upload]. Without `upload` it stops at the signed file.
-# Once the build is in a tester group, app/ship.sh <build number> out marks it as out (out.mjs).
-# It adds the build to nobody's group. The App Store Connect key is read from Apple Distribution Kit's config on this Mac.
+# Archives and signs the app for TestFlight, and with `upload` sends it: app/ship.sh <build number> [upload].
+# .github/workflows/testflight.yml runs it. Signing is Apple's cloud-managed certificate, through the App Store Connect key, so nothing is created.
+# Apple Distribution Kit uploads, and refuses unless Ouro Feel passed on this very commit on a folded iPhone Duo.
 set -eu
 cd "$(dirname "$0")"
-if [ "${2:-}" = out ]; then exec node out.mjs "$1"; fi
-team=$(sed -n 's/^ *DEVELOPMENT_TEAM: *//p' project.yml); number=$1; where=${2:-export}; out=.build/ship; app=$out/H.xcarchive/Products/Applications/Housesitter.app
-config="$HOME/Library/Application Support/AppleDistributionKit/app-store-connect/config.json"
-commit=$(git rev-parse HEAD)
-rm -rf "$out"; mkdir -p "$out"; xcodegen -q
+team=$(sed -n 's/^ *DEVELOPMENT_TEAM: *//p' project.yml); number=$1; out=.build/ship; app=$out/H.xcarchive/Products/Applications/Housesitter.app
+key() { jq -r ".$1" "$APPLE_DISTRIBUTION_KIT_CONFIG"; }
+mkdir -p "$out"; xcodegen -q
 xcodebuild archive -quiet -project Housesitter.xcodeproj -scheme Housesitter -destination 'generic/platform=iOS' -archivePath "$out/H.xcarchive" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$number"
 # An unsigned archive has lost its entitlements, and the export signs only what it finds there. Without this the app can never be sent a notification.
 codesign -f -s - --entitlements Notice/Notice.entitlements "$app/PlugIns/Notice.appex"
 codesign -f -s - --entitlements Housesitter/Support/Housesitter.entitlements "$app"
-send() {
-  plutil -create xml1 "$out/$1.plist"
-  plutil -insert method -string app-store-connect "$out/$1.plist"
-  plutil -insert destination -string "$1" "$out/$1.plist"
-  plutil -insert teamID -string "$team" "$out/$1.plist"
-  plutil -insert signingStyle -string automatic "$out/$1.plist"
-  plutil -insert manageAppVersionAndBuildNumber -bool false "$out/$1.plist"
-  plutil -insert testFlightInternalTestingOnly -bool true "$out/$1.plist"
-  xcodebuild -exportArchive -quiet -archivePath "$out/H.xcarchive" -exportOptionsPlist "$out/$1.plist" -exportPath "$out/$1" -allowProvisioningUpdates \
-    -authenticationKeyPath "$(jq -r .privateKeyPath "$config")" -authenticationKeyID "$(jq -r .keyId "$config")" -authenticationKeyIssuerID "$(jq -r .issuerId "$config")"
-}
-send export
+cat > "$out/export.plist" <<P
+<plist version="1.0"><dict>
+<key>method</key><string>app-store-connect</string><key>teamID</key><string>$team</string><key>signingStyle</key><string>automatic</string>
+<key>manageAppVersionAndBuildNumber</key><false/><key>testFlightInternalTestingOnly</key><true/>
+</dict></plist>
+P
+xcodebuild -exportArchive -quiet -archivePath "$out/H.xcarchive" -exportOptionsPlist "$out/export.plist" -exportPath "$out/export" -allowProvisioningUpdates \
+  -authenticationKeyPath "$(key privateKeyPath)" -authenticationKeyID "$(key keyId)" -authenticationKeyIssuerID "$(key issuerId)"
 unzip -q "$out/export/Housesitter.ipa" -d "$out/signed"
 codesign -d --entitlements - --xml "$out/signed/Payload/Housesitter.app" 2>/dev/null | plutil -extract aps-environment raw -o - - | grep -qx production ||
   { echo "the signed app has no permission to be sent notifications; not uploading" >&2; exit 1; }
-echo "signed, with notifications: app/$out/export/Housesitter.ipa"
-if [ "$where" = upload ]; then
-  send upload; echo "uploaded build $number"
-  jq -n --arg ref "$commit" --arg n "$number" '{ref: $ref, environment: "testflight-builds", task: "testflight:build", description: "iPhone build \($n)", auto_merge: false, required_contexts: []}' |
-    gh api 'repos/{owner}/{repo}/deployments' --input - --silent
-  echo "add it to a tester group, then run app/ship.sh $number out"
-fi
+echo "build $number is signed, with notifications"
+[ "${2:-}" = upload ] || exit 0
+node "$APPLE_DISTRIBUTION_KIT_BIN" xcode run --kind altool-upload --mode apply --platform ios --package-path "$out/export/Housesitter.ipa" --why "$KIT_WHY" \
+  --api-key "$(key keyId)" --api-issuer "$(key issuerId)" --p8-file-path "$(key privateKeyPath)"
+echo "uploaded build $number"
