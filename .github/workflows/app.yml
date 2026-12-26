@@ -54,7 +54,7 @@ jobs:
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
         cd app && xcodegen -q
-  # Ouro Feel with the Duo folded shut. app/ship.sh sends no build whose commit hasn't passed this.
+  # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this.
   feel:
     uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
