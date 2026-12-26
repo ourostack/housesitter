@@ -44,7 +44,7 @@ targets:
   Notice:
     type: app-extension
     platform: iOS
-    sources: [Notice]
+    sources: [Notice, HousesitterKit/Sources/HousesitterKit/Words.swift]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter.notice

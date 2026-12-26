@@ -755,7 +755,7 @@ def passed_on(asked, owners):
                     row = json.loads(raw)
                     since = min(since, row["logged"])
                     if row["dir"] == "sent":
-                        sent.append(("Sent", row["msg"]))
+                        sent.append((True, row["msg"]))
                 except (ValueError, KeyError, TypeError):
                     pass
     except FileNotFoundError:
@@ -764,13 +764,14 @@ def passed_on(asked, owners):
         return
     waiting = os.path.join(os.path.dirname(PEER_LOG), "peer-outbox")
     for name in os.listdir(waiting) if os.path.isdir(waiting) else ():
-        sent.append(("Waiting to be sent", load(os.path.join(waiting, name), {})))
+        sent.append((False, load(os.path.join(waiting, name), {})))
     to = own_mac(int(time.time() * 1000)).get("agent") or "the agent on this Mac"
     for row, end, _ in asked:
         words = " ".join(row["text"].split())
-        how = next((how for how, msg in sent if isinstance(msg, dict) and row["at"][:19] <= str(msg.get("at"))[:19] <= (end or "9")[:19] and words in " ".join(str(msg.get("text")).split())), None)
-        if how:
-            row["passed"] = "%s to %s to pass to %s" % (how, to, owners.get(row["about"]) or "whoever looks after it")
+        went = next((went for went, msg in sent if isinstance(msg, dict) and row["at"][:19] <= str(msg.get("at"))[:19] <= (end or "9")[:19] and words in " ".join(str(msg.get("text")).split())), None)
+        if went is not None:
+            whose = owners.get(row["about"]) or "whoever looks after it"
+            row["passed"] = "Left with %s for %s. This app can't see whether it arrived." % (to, whose) if went else "Not sent to %s yet, to pass on to %s" % (to, whose)
         elif end and row["at"] >= since:
             row["passed"] = "Wasn't passed on"
 
