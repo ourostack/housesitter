@@ -24,6 +24,8 @@ struct Sun: Equatable {
     var across: Double
     /// From 0 at new, over 0.5 at full, to 1.
     var moon: Double
+    /// It is dark for the eyes and not outside, so no moon or stars.
+    var dim = false
     var isUp: Bool { altitude > -2 }
 
     init(_ date: Date, _ calendar: Calendar = .current) {
@@ -40,7 +42,7 @@ struct Sun: Equatable {
     /// For someone who keeps their phone dark by day, it is just after sunset.
     func dimmed(_ dark: Bool) -> Sun {
         var it = self
-        if dark { it.altitude = min(altitude, -7) }
+        if dark { (it.altitude, it.dim) = (min(altitude, -7), isUp) }
         return it
     }
 
@@ -102,8 +104,8 @@ private struct Distance: View, @MainActor Equatable {
             c.fill(Path(CGRect(origin: .zero, size: s)), with: .linearGradient(
                 Gradient(stops: [.init(color: sun.zenith, location: 0), .init(color: sun.middle, location: 0.6), .init(color: sun.horizon, location: 1)]),
                 startPoint: .zero, endPoint: CGPoint(x: 0, y: ground + 30)))
-            stars(c, CGSize(width: s.width, height: ground))
-            if sun.altitude > -4 { disc(c, s, ground) } else { moon(c, s) }
+            if !sun.dim { stars(c, CGSize(width: s.width, height: ground)) }
+            if sun.altitude > -4 { disc(c, s, ground) } else if !sun.dim { moon(c, s) }
             clouds(c, CGSize(width: s.width, height: ground))
         }
     }
