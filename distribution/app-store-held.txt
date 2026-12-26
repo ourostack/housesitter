@@ -1,4 +1,4 @@
-Housesitter for Macs is on TestFlight only. It is not ready for the App Store, and whether it goes there is not decided.
+Housesitter for Macs is on TestFlight only. It is not ready for the App Store yet, and goes there when it is.
 
 - The app shows nothing without Tailscale and a KVM set up with Housesitter, and it has no demo, so App Review could not try it.
 - Every TestFlight build is marked for internal testing only, which the App Store does not accept.
