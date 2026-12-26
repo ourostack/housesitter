@@ -17,7 +17,7 @@ settings:
 packages:
   OuroUIApple:
     url: https://github.com/ourostack/ouro-ui-apple
-    exactVersion: 1.19.0
+    revision: 14100e0c0cc171af3a3e43de43557a96744acffb
   HousesitterKit:
     path: HousesitterKit
 targets:

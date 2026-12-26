@@ -22,6 +22,7 @@ struct TalkView: View {
         _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about))
     }
 
+    @State private var trialShown = false
     var body: some View {
         NavigationStack {
             ScrollViewReader { page in
@@ -32,7 +33,7 @@ struct TalkView: View {
                         note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
                     }
                     answered(after: 0)
-                    ForEach(rows, id: \.offset) { row in
+                    ForEach(trialShown ? rows : [], id: \.offset) { row in
                         if let day = row.day { note(day) }
                         message(row.said, continued: row.continued)
                         answered(after: row.offset + 1)
@@ -52,7 +53,7 @@ struct TalkView: View {
                 .onChange(of: alerts.turn) { find(page) }
             }
             .background { Paint(scheme).wall.ignoresSafeArea() }
-            .safeAreaInset(edge: .bottom) {
+            .overlay(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
                     if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Paint(scheme).alarm) }
                     OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: wait) { text in
@@ -85,6 +86,7 @@ struct TalkView: View {
         }
         .onAppear {
             alerts.talking = true
+            Task { try? await Task.sleep(for: .seconds(8)); trialShown = true }
         }
         .onDisappear {
             alerts.talking = false
