@@ -69,6 +69,13 @@ async function open(t, options, config = {}) {
 const until = async (what) => { for (;;) { const got = await what(); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } };
 const EVIL = { origin: 'https://evil.example', 'x-forwarded-host': 'kvm.example.ts.net' };
 
+test('the sample says how long ago the app asked for its Macs, for a UI test that finds none', async (t) => {
+  const { ask } = await open(t);
+  assert.equal((await ask('/sample/asked')).macs_asked_for_seconds_ago, null);
+  await ask('/api/macs');
+  assert.ok((await ask('/sample/asked')).macs_asked_for_seconds_ago < 30);
+});
+
 test('looking at a Mac sends it nothing', async (t) => {
   const { hands, line } = await open(t);
   const screen = line('/api/screen');

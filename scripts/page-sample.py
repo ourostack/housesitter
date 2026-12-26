@@ -257,17 +257,21 @@ def chat(rows):
             SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
 
 
-answer, BUSY = page.Handler.do_GET, [0.0]
+answer, BUSY, ASKED = page.Handler.do_GET, [0.0], [None]
 
 
 def get(self):
-    """Addresses for tests: how often a Mac's hands were reached for, a KVM too busy to give its conversation for 15 s, and a
-    conversation that is long, or not begun."""
+    """Addresses for tests: how often a Mac's hands were reached for, how many seconds ago the Macs were asked for, a KVM too
+    busy to give its conversation for 15 s, and a conversation that is long, or not begun."""
     if self.path in ("/sample/chat/long", "/sample/chat/new"):
         chat(LONG if self.path.endswith("long") else ())
         return self.answer(200, {"ok": True})
     if self.path == "/sample/hands":
         return self.answer(200, {"took": TOOK[0]})
+    if self.path == "/sample/asked":
+        return self.answer(200, {"macs_asked_for_seconds_ago": ASKED[0] and round(time.time() - ASKED[0], 1)})
+    if self.path == "/api/macs":
+        ASKED[0] = time.time()
     if self.path == "/sample/busy":
         BUSY[0] = time.time() + 15
         return self.answer(200, {"ok": True})
