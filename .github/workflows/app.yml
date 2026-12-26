@@ -1,7 +1,7 @@
 name: App
 on:
   push:
-    branches: [probe/held-sends]
+    branches: [probe/held-fix]
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: v1190-held, kit: "revision: 2f352b10a6f6bc1ac09808ca50224f4390bde5a3", wait: 2, sends: 30, ios: "27.3", takes: "0.1,0.15,0.2,0.25,0.37", load: 0, tests: testProbeSend }
+          - { name: fix-held, kit: "revision: cb69dd86f59a1b17d5120c004ac17f471524bb8d", wait: 2, sends: 30, ios: "27.3", takes: "0.1,0.15,0.2,0.25,0.37", load: 0, tests: testProbeSend }
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
       ANSWER_AFTER: ${{ matrix.wait }}
