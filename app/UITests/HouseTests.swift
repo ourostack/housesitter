@@ -1,0 +1,96 @@
+import OuroHXTesting
+import XCTest
+
+/// Houses of one, two, three and five Macs (`house` in scripts/page-sample.py), as someone first sees them.
+@MainActor final class HouseTests: XCTestCase {
+    private let app = XCUIApplication()
+
+    override func setUp() async throws { continueAfterFailure = true }
+
+    private func house(_ port: Int, _ more: [String] = []) {
+        app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-kvms", "(\"http://127.0.0.1:\(port)\")"] + more
+        app.launch()
+    }
+
+    private func button(_ name: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
+
+    /// `lines` is how it says that where a name makes it too long for one line.
+    private func says(_ words: String, lines: String? = nil) {
+        let either = app.staticTexts.matching(NSPredicate(format: "label IN %@", [words, lines ?? words])).firstMatch
+        XCTAssertTrue(either.waitForExistence(timeout: 40), "the gable says \(words)")
+    }
+
+    private func picture(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        (shot.name, shot.lifetime) = (name, .keepAlways)
+        add(shot)
+    }
+
+    /// Whoever's Mac it is, however it is and however many there are, its window is as large as the next.
+    private func same(_ names: [String]) {
+        var sizes: [CGSize] = []
+        for name in names {
+            let window = button(name)
+            guard window.waitForExistence(timeout: 20) else { XCTFail("no window for \(name)"); continue }
+            sizes.append(window.frame.size)
+            let label = window.label
+            for part in label.components(separatedBy: ", ").dropFirst() { XCTAssertFalse(part.hasPrefix(String(name.prefix { $0 != "’" })), "\(label) says a name twice") }
+        }
+        for size in sizes { XCTAssertEqual(size.width, sizes[0].width, accuracy: 1, "\(names): \(sizes)") }
+    }
+
+    func testEveryMacHasTheSameWindow() {
+        for hour in ["13", "22"] {
+            house(4181, ["-hour", hour])
+            says("All is well")
+            same(["Ada’s Mac mini"])
+            sleep(4)
+            picture("one at \(hour)")
+
+            house(4182, ["-hour", hour])
+            says("All is well")
+            same(["Ada’s Mac mini", "Grace’s Mac mini"])
+            XCTAssertFalse(button("Ada’s old MacBook").exists, "no Housesitter, no window")
+            sleep(4)
+            picture("two at \(hour)")
+
+            house(4183, ["-hour", hour])
+            says("Can’t reach Evangeline’s Mac mini", lines: "Can’t reach\nEvangeline’s Mac mini")
+            same(["Ada’s Mac mini", "Grace’s Mac mini", "Evangeline’s Mac mini"])
+            sleep(4)
+            picture("three at \(hour)")
+            app.swipeUp()
+            picture("three at \(hour), further down")
+
+            house(4185, ["-hour", hour])
+            says("3 Macs need a look")
+            same(["Ada’s Mac mini", "Grace’s Mac mini", "Studio", "Attic Mac", "Kitchen iMac"])
+            sleep(4)
+            picture("five at \(hour)")
+            app.swipeUp()
+            picture("five at \(hour), further down")
+            app.swipeUp()
+            picture("five at \(hour), at the bottom")
+        }
+    }
+
+    /// Without a window, a Mac in trouble is still named, with what is wrong, and opens.
+    func testTroubleOnAMacWithoutAWindowIsStillTold() {
+        house(4185, ["-hour", "13"])
+        says("3 Macs need a look")
+        let note = button("Ada’s old MacBook")
+        XCTAssertTrue(note.waitForExistence(timeout: 20))
+        XCTAssertTrue(note.label.contains("Needs a look") && note.label.contains("Disk 3 GB free"), note.label)
+        note.tap()
+        XCTAssertTrue(app.staticTexts["Disk 3 GB free, below 20 GB."].firstMatch.waitForExistence(timeout: 20))
+        picture("a Mac without a window")
+    }
+
+    /// A phone kept dark by day has a dark sky, without a moon.
+    func testADarkPhoneByDay() {
+        house(4182, ["-hour", "9", "-dark", "YES"])
+        says("All is well")
+        sleep(4)
+        picture("two at 9, on a dark phone")
+    }
+}

@@ -34,7 +34,7 @@ import XCTest
             }
             start(hour)
             look("when it opens")
-            see("Studio").tap()
+            tapAboveTheBox(see("Studio"), in: app)
             XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
             look("on a Mac")
             // Pulling a Mac's page down, as the look does, already goes back to the house.
@@ -202,7 +202,7 @@ import XCTest
         look("its own work")
 
         start(hour)
-        see("Studio").tap()
+        tapAboveTheBox(see("Studio"), in: app)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20))
         look("a Mac")

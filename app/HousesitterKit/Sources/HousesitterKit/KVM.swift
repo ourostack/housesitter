@@ -37,7 +37,8 @@ public struct KVM: Sendable, Hashable {
     /// The KVM takes control only from its own app, which says so with this header, as a browser does for a page.
     func request(_ path: String, socket: Bool = false) -> URLRequest {
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-        parts.path = path
+        let halves = path.split(separator: "?", maxSplits: 1).map(String.init)
+        (parts.path, parts.query) = (halves[0], halves.count > 1 ? halves[1] : nil)
         if socket { parts.scheme = parts.scheme == "https" ? "wss" : "ws" }
         var request = URLRequest(url: parts.url!, timeoutInterval: 12)
         request.setValue(url.absoluteString, forHTTPHeaderField: "Origin")

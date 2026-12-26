@@ -135,10 +135,7 @@ import XCTest
         picture("full screen sideways")
         XCTAssertGreaterThan(screen.frame.width, screen.frame.height)
         XCTAssertGreaterThanOrEqual(screen.frame.height, app.frame.height - 1)
-        screen.tap()
-        await fulfillment(of: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: close)], timeout: 5)
-        close.tap()
-        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 10), "turned sideways, the way back is the page's own")
+        XCTAssertTrue(app.leavesFullScreen(of: screen, to: app.navigationBars.buttons.firstMatch), "turned sideways, the way back is the page's own")
         sleep(1)
         picture("sideways, not opened")
         XCUIDevice.shared.orientation = .portrait
@@ -368,7 +365,7 @@ import XCTest
         // About a Mac Housesitter can't reach, it says whether that was really passed on.
         app.navigationBars.buttons.firstMatch.tap()
         // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
-        let mini = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Mac mini")).firstMatch
+        let mini = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Kitchen iMac")).firstMatch
         for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }
         mini.tap()
         see("Ask about it").tap()
@@ -399,6 +396,24 @@ import XCTest
 }
 
 extension XCUIApplication {
+    /// Closes the full screen as a person does. Its button hides after four seconds, and a tap can take the simulator as long:
+    /// one that comes too late lands on the picture, which brings the button back for the next.
+    func leavesFullScreen(of screen: XCUIElement, to page: XCUIElement) -> Bool {
+        let close = buttons["Close full screen"].firstMatch
+        for _ in 0..<6 {
+            // Only one that has just come is sure to be there still.
+            _ = close.waitForNonExistence(timeout: 6)
+            screen.tap()
+            guard close.waitForExistence(timeout: 3) else { continue }
+            // It may be gone by the time the simulator taps. The next round tries again.
+            let late = XCTExpectedFailure.Options()
+            late.isStrict = false
+            XCTExpectFailure("The button hid before the tap", options: late) { close.tap() }
+            if page.waitForExistence(timeout: 3), !close.exists { return true }
+        }
+        return false
+    }
+
     /// The sample's long chat with nothing scrolled: its whole last answer shows between the title and the message box.
     func seesLastAnswer(over box: XCUIElement, line: UInt = #line) {
         let last = staticTexts.matching(NSPredicate(format: "label CONTAINS 'gets there or what comes of it'")).firstMatch

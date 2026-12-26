@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(page)
+page.socket.getfqdn = lambda host="": "localhost"  # a server asks for its own name, which macOS may stop with a dialog about the local network
 page.HOME = tempfile.mkdtemp(prefix="page-sample-")
 page.Handler.person = page.Handler.owner = lambda self: True
 args = sys.argv[1:]
@@ -54,7 +55,7 @@ def report():
         now = frozen["at"] = int(time.time() * 1000)
         page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6, "plug_on": True}, "can": {"plug": True}})
         page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
-        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
         page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
         reported.set()
         time.sleep(30)
@@ -196,6 +197,42 @@ at = "http://127.0.0.1:%d" % garage.server_address[1]
 page.CSP = page.CSP.replace("connect-src 'self'", "connect-src 'self' %s ws%s" % (at, at[4:]))
 heard = page.kvm_macs
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
+
+
+def house(port, *macs):
+    """A house of its own for the app's pictures: its first Mac's KVM is at `port`, and every other Mac's at one of its own,
+    unless nothing answers there or the Mac has no KVM."""
+    def tell(at, rows):
+        class Kvm(page.Handler):
+            def seen(self):
+                now = int(time.time() * 1000)
+                return {"macs": [dict(m, at=now) for m in rows()]}
+        kvm = page.http.server.ThreadingHTTPServer(("127.0.0.1", at), Kvm)
+        threading.Thread(target=kvm.serve_forever, daemon=True).start()
+        return "http://127.0.0.1:%d/" % kvm.server_address[1]
+
+    def own(m):
+        return dict({k: v for k, v in m.items() if k != "kvm"}, here=True, action=["power_cycle", "Restart"] if m["word"] == "Frozen" else None, housesitter="Housesitter")
+
+    rows = [own(macs[0])]
+    for m in macs[1:]:
+        kvm = m.pop("kvm")
+        rows.append(dict(m, page="http://127.0.0.1:9/" if kvm == "gone" else tell(0, lambda m=m: [own(m)])) if kvm else m)
+    tell(port, lambda: rows)
+
+
+def mac(name, agent, word="Awake", tone="good", kind="personal", kvm="here", **more):
+    return dict({"name": name, "agent": agent, "kind": kind, "word": word, "tone": tone, "note": None, "kvm": kvm}, **more)
+
+
+if not config and args[:1] != ["0"]:  # on any free port others may run beside it, and these ports are fixed. Houses of one, two, three and five windows, named as real Macs are
+    ADA, GRACE = mac("Ada's Mac mini", "Ada"), mac("Mac mini", "Grace", kind="work")
+    LAPTOP = mac("Ada's old MacBook", "Ada", kvm=None)
+    house(4181, dict(ADA))
+    house(4182, dict(ADA), dict(GRACE), dict(LAPTOP))
+    house(4183, dict(ADA), dict(GRACE), mac("Mac mini", "Evangeline", kvm="gone"))  # a long name
+    house(4185, dict(ADA), dict(GRACE), mac("Studio", "Ada", "Frozen", "bad", note="It has power but isn't answering.", since=ago(40)),
+          mac("Attic Mac", "Ada", kvm="gone"), mac("Kitchen iMac", "Grace"), dict(LAPTOP, word="Needs a look", tone="warn", note="Disk 3 GB free, below 20 GB."))
 
 LONG = (  # as agents write: long, and in Markdown
     (None, "how's everything today?"),

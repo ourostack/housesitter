@@ -36,7 +36,7 @@ import XCTest
         try hinge.shot("1-closed")
 
         // Watching on all of it, whichever way it is held.
-        let whole = app.buttons["Full screen"].firstMatch, done = app.buttons["Close full screen"].firstMatch, seen = one("The screen of Studio")
+        let whole = app.buttons["Full screen"].firstMatch, seen = one("The screen of Studio")
         func watched(_ name: String) throws {
             sleep(3)
             try hinge.shot(name)
@@ -45,12 +45,9 @@ import XCTest
             XCTAssertEqual(min(seen.frame.width, seen.frame.height), min(app.frame.width, app.frame.height), accuracy: 1, name)
         }
         func leave() {
-            if !done.isHittable { seen.tap() }
-            wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: done)], timeout: 5)
-            done.tap()
-            XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.leavesFullScreen(of: seen, to: whole))
         }
-        one("Studio").tap()
+        tapAboveTheBox(one("Studio"), in: app)
         XCTAssertTrue(whole.waitForExistence(timeout: 20))
         whole.tap()
         try watched("1a-closed-full")
@@ -114,7 +111,7 @@ import XCTest
         try hinge.set(.partiallyOpen)
         sleep(3)
         try hinge.shot("7-tabletop")
-        if !control.waitForExistence(timeout: 5) { one("Studio").tap() }
+        if !control.waitForExistence(timeout: 5) { tapAboveTheBox(one("Studio"), in: app) }
         XCTAssertTrue(control.waitForExistence(timeout: 20))
         try hinge.shot("8-tabletop-mac")
         control.tap()
@@ -160,6 +157,23 @@ import XCTest
     }
 }
 
+@MainActor extension XCTestCase {
+    /// Taps a window as a person does, once its middle is clear of "Ask Housesitter". XCTest calls a window under that box tappable, and its tap opens the chat.
+    /// Only for the upright phone: an open Duo counts as turned, and there a drag measured from the app's corner lands somewhere else.
+    func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
+        let box = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(box.waitForExistence(timeout: 20))
+        for _ in 0..<4 where window.frame.midY > box.frame.minY - 10 {
+            let from = box.frame.minY - 20, by = min(window.frame.midY - box.frame.minY / 2, from - 60)
+            let finger = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.frame.midX - app.frame.minX, dy: from - app.frame.minY))
+            // Held at the end, so the house stops where the finger does.
+            finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -by)), withVelocity: .default, thenHoldForDuration: 0.3)
+        }
+        XCTAssertLessThan(window.frame.midY, box.frame.minY, "the window can be scrolled clear of the box")
+        window.tap()
+    }
+}
+
 extension DuoTests {
     private func shutDuo() throws -> OuroDuoHinge {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
@@ -174,7 +188,11 @@ extension DuoTests {
         app.launch()
         let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch
         XCTAssertTrue(studio.waitForExistence(timeout: 40))
+        try turnUpright(app, on: hinge)
+        return studio
+    }
 
+    private func turnUpright(_ app: XCUIApplication, on hinge: OuroDuoHinge) throws {
         // A launch can undo XCUIDevice's orientation request. Turn the physical Duo and read the settled cover window.
         let window = app.windows.firstMatch
         for _ in 0..<3 {
@@ -185,12 +203,11 @@ extension DuoTests {
         let size = window.frame.size
         XCTAssertTrue(size.width > 0 && size.height > size.width, "Expected the upright cover after launch, got \(size)")
         print("Upright cover after launch: \(size)")
-        return studio
     }
 
     private func openStudio(_ studio: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(studio.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        studio.tap()
+        tapAboveTheBox(studio, in: app)
         XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20), "Studio must be open before testing Back")
         XCTAssertTrue(studio.waitForNonExistence(timeout: 10))
     }
@@ -246,8 +263,8 @@ extension DuoTests {
         let hinge = try shutDuo(), app = XCUIApplication()
         let studio = try launchHouse(app, on: hinge, hour: "13")
         continueAfterFailure = true
-        try open(hinge, until: studio)
-        studio.tap()
+        openStudio(studio, in: app)
+        try open(hinge, until: app.buttons["Control Studio"].firstMatch)
         let page = ["Control Studio", "Full screen", "Restart Studio", "Ask about it", "Ask Housesitter"]
         func isBack(_ when: String) {
             for name in page { XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 20), "\(name) is there \(when)") }
@@ -309,5 +326,36 @@ extension DuoTests {
         XCTAssertTrue(studio.waitForNonExistence(timeout: 10))
         XCTAssertTrue(buttons.element.wait(for: \.label, toEqual: original, timeout: 10), "the tabletop keeps its original Back label")
         print("Back on the tabletop with Studio, original label restored: \(original)")
+    }
+}
+
+/// The same houses on the shut and the open Duo.
+extension DuoTests {
+    func testHousesOnTheFoldingPhone() throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        let hinge = try OuroDuoHinge(), app = XCUIApplication()
+        continueAfterFailure = true // every picture is wanted
+        for (port, name) in [(4181, "one"), (4182, "two"), (4183, "three"), (4185, "five")] {
+            for hour in ["13", "22"] {
+                try hinge.set(.closed)
+                app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"http://127.0.0.1:\(port)\")"]
+                app.launch()
+                let ada = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Mac mini'")).firstMatch
+                XCTAssertTrue(ada.waitForExistence(timeout: 40))
+                try turnUpright(app, on: hinge)
+                sleep(port >= 4183 ? 18 : 4) // one that can't be reached is called so after a while
+                try hinge.shot("house-\(name)-\(hour)-shut")
+                if port == 4182 { // both windows and both names, without a swipe
+                    let ask = app.buttons["Ask Housesitter"].firstMatch.frame
+                    for mac in ["Ada’s Mac mini", "Grace’s Mac mini"] {
+                        let window = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", mac)).firstMatch.frame
+                        XCTAssertTrue(window.height > 0 && window.minY >= 0 && window.maxY <= ask.minY, "\(mac) at \(window) is clear of the box at \(ask)")
+                    }
+                }
+                try hinge.set(.open)
+                sleep(4)
+                try hinge.shot("house-\(name)-\(hour)-open")
+            }
+        }
     }
 }

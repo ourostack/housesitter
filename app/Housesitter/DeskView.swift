@@ -2,12 +2,12 @@ import HousesitterKit
 import OuroHX
 import SwiftUI
 
-/// What Housesitter is busy with when no Mac needs it: a note on the house, which opens to the rest.
-struct DeskNote: View {
+/// A note on the house, which opens to the rest: what Housesitter is busy with, or a Mac without a window that needs you.
+struct HouseNote: View {
     let lead: String
     let text: String
-    /// How many things it can't go on with yet, besides this one.
-    var held = 0
+    var more: String?
+    var alarm = false
     let open: () -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var type
@@ -17,9 +17,9 @@ struct DeskNote: View {
         Button(action: open) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(lead).foregroundStyle(house.soft)
-                    Text(text).fontWeight(.semibold).foregroundStyle(house.ink).lineLimit(type.isAccessibilitySize ? 4 : 2)
-                    if held > 0 { Text(held == 1 ? "One more thing is on hold" : "\(held) more things are on hold").foregroundStyle(house.soft) }
+                    Text(lead).fontWeight(alarm ? .semibold : .regular).foregroundStyle(alarm ? house.ink : house.soft)
+                    Text(text).fontWeight(alarm ? .regular : .semibold).foregroundStyle(alarm ? house.alarm : house.ink).lineLimit(type.isAccessibilitySize ? 4 : 2)
+                    if let more { Text(more).foregroundStyle(house.soft) }
                 }
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                 if !type.isAccessibilitySize { Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(house.soft).accessibilityHidden(true) }

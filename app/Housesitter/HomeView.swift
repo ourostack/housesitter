@@ -62,10 +62,12 @@ struct HomeView: View {
         }
         .onChange(of: alerts.tapped, initial: true) { follow() }
         .onChange(of: fleet.sitter == nil) { follow() }
+        .onChange(of: asking == nil) { if $1 { Task { await fleet.refreshAsks() } } } // you may just have given it leave
         .onChange(of: fleet.sitter?.kvm, initial: true) { if let kvm = $1 { Told.keep(kvm) } }
     }
 
     private static var phoneIsDark: Bool {
+        if UserDefaults.standard.bool(forKey: "dark") { return true } // a UI test's dark phone, as it can name the hour
         let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
         return (scene?.screen.traitCollection ?? .current).userInterfaceStyle == .dark
     }
@@ -135,9 +137,9 @@ struct HomeView: View {
     private func front(beside: Bool = false, open: @escaping (Mac.ID) -> Void) -> some View {
         ScrollView {
             VStack(spacing: 18) {
-                Housefront(words: words, short: short, busy: fleet.macs.contains { $0.work?.now != nil }) {
+                Housefront(words: fleet.gable.words, lines: fleet.gable.lines, short: fleet.gable.short, busy: fleet.macs.contains { $0.work?.now != nil }) {
                     if !looked, fleet.macs.contains(where: \.mayControl) {
-                        Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.kvm != nil && $0.isPrivate } ? " A work Mac’s blinds stay down until you do." : "")")
+                        Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.kvm != nil && $0.isPrivate } ? " Blinds stay down until you do." : "")")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
@@ -167,14 +169,17 @@ struct HomeView: View {
     @ViewBuilder private var desk: some View {
         if looked, fleet.reachedAny != false, fleet.sitterDown == nil, let desk = fleet.desk {
             if let now = desk.now {
-                DeskNote(lead: "Housesitter is working on", text: now.text, held: desk.held.count) { atDesk = true }
+                HouseNote(lead: "Housesitter is working on", text: now.text, more: onHold(desk.held.count)) { atDesk = true }
             } else if let held = desk.held.first {
-                DeskNote(lead: "Housesitter has this on hold", text: held.text, held: desk.held.count - 1) { atDesk = true }
+                HouseNote(lead: "Housesitter has this on hold", text: held.text, more: onHold(desk.held.count - 1)) { atDesk = true }
             } else if let last = desk.past.first {
-                DeskNote(lead: "Housesitter’s latest work, \(last.date.short)", text: last.text) { atDesk = true }
+                HouseNote(lead: "Housesitter’s latest work, \(last.date.short)", text: last.text) { atDesk = true }
             }
         }
     }
+
+    /// How many things it can't go on with yet, besides the one it names.
+    private func onHold(_ more: Int) -> String? { more == 0 ? nil : more == 1 ? "One more thing is on hold" : "\(more) more things are on hold" }
 
     /// Notifications, until they are on. After a no, iOS leaves only its Settings to turn them on.
     @ViewBuilder private var offer: some View {
@@ -189,24 +194,6 @@ struct HomeView: View {
     @ViewBuilder private var off: some View {
         Text("Notifications are off.")
         Button { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) } label: { Text("Open Settings").multilineTextAlignment(.leading) }.fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
-    }
-
-    private var short: String? {
-        guard fleet.reachedAny != false else { return nil }
-        let need = fleet.macs.filter { $0.needsYou || $0.lost }
-        if let one = need.first { return need.count > 1 ? nil : one.lost ? "Can’t reach one Mac" : "One Mac: \(one.word.lowercased())" }
-        return fleet.macs.contains { $0.work?.now != nil } ? "Housesitter is busy" : nil
-    }
-
-    /// How they all are, short enough for the gable.
-    private var words: String {
-        if fleet.reachedAny == false { return fleet.tailscaleOff ? "Tailscale is off" : "Can’t reach home" }
-        let need = fleet.macs.filter { $0.needsYou || $0.lost }
-        if need.count > 1 { return "\(need.count) Macs need a look" }
-        if let one = need.first { return one.lost ? "Can’t reach \(one.name)" : "\(one.name): \(one.word.lowercased())" }
-        if fleet.reachedAny == nil || fleet.macs.contains(where: { !$0.reached }) { return "Connecting…" }
-        if let busy = fleet.macs.first(where: { $0.work?.now != nil }) { return "Busy with \(busy.name)" }
-        return "All is well"
     }
 }
 
@@ -332,6 +319,8 @@ private struct OnTheGround: ViewModifier {
 extension EnvironmentValues {
     /// How tall the screen a house stands in is.
     @Entry var viewport = 0.0
+    /// That is little, as on a shut Duo: the sky, the roof and the gaps give way, so that two windows and their names still fit.
+    var low: Bool { viewport > 0 && viewport < 690 }
 }
 
 /// Outside, behind a house that scrolls. Once it does, the sky comes down over it, so the clock can still be read.
@@ -393,7 +382,7 @@ struct AskField: View {
     }
 }
 
-/// The windows: a large one for each Mac whose screen may show or that needs you, the rest side by side. The first KVM to answer
+/// The windows, one for each Mac with a Housesitter and all the same size, whoever's it is. The first KVM to answer
 /// knows that of every Mac, so no window moves under your finger when the others do.
 private struct Floors: View {
     let macs: [Mac]
@@ -402,28 +391,25 @@ private struct Floors: View {
     /// None of them can be reached: the gable says so once, for all.
     let away: Bool
     let open: (Mac.ID) -> Void
-    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.low) private var low
 
     var body: some View {
-        // One left over takes a row of its own, not half of one.
-        let big = { (mac: Mac) in mac.kvm != nil && (!mac.isPrivate || mac.needsYou) }
-        let alone = macs.filter { !big($0) }.count == 1
-        let large = macs.filter { alone || type.isAccessibilitySize || big($0) }
-        let small = macs.filter { mac in !large.contains { $0.id == mac.id } }
-        VStack(alignment: .leading, spacing: 22) {
-            if macs.isEmpty { Window(mac: nil) }
-            ForEach(large) { window($0, large: true) }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 28, alignment: .top), GridItem(.flexible(), alignment: .top)], alignment: .leading, spacing: 22) {
-                ForEach(small) { window($0, large: false) }
+        let housed = macs.filter(\.hasHousesitter)
+        VStack(alignment: .leading, spacing: low ? 14 : 22) {
+            // Without a Housesitter it has no window, and you still hear when it needs you.
+            ForEach(macs.filter { !$0.hasHousesitter && $0.needsYou && !away }) { mac in
+                HouseNote(lead: mac.title, text: mac.news ?? mac.word, more: mac.note, alarm: true) { open(mac.id) }
             }
+            if housed.isEmpty { Window(mac: nil) }
+            ForEach(housed) { window($0) }
         }
     }
 
-    private func window(_ mac: Mac, large: Bool) -> some View {
-        Button { open(mac.id) } label: { Sill(mac: mac, large: large, windows: windows, looks: looks, away: away) }
+    private func window(_ mac: Mac) -> some View {
+        Button { open(mac.id) } label: { Sill(mac: mac, windows: windows, looks: looks, away: away) }
             .buttonStyle(.ouroPress)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([mac.name, away ? nil : mac.news, mac.whose].compactMap(\.self).joined(separator: ", ")) // a Mac that is fine says nothing more
+            .accessibilityLabel([mac.title, away ? nil : mac.news, mac.whose].compactMap(\.self).joined(separator: ", ")) // a Mac that is fine says nothing more
             .accessibilityAddTraits(.isButton)
     }
 }
@@ -431,23 +417,23 @@ private struct Floors: View {
 /// A window with its Mac's name under it.
 private struct Sill: View {
     let mac: Mac
-    let large: Bool
     let windows: Namespace.ID
     let looks: Bool
     let away: Bool
     @Environment(Screens.self) private var screens
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.low) private var low
     /// Whether you have been to any window, and whether you have seen blinds go up at one. The first is told above the windows.
     @AppStorage("looked") private var looked = false
     @AppStorage("raised") private var raised = false
 
     var body: some View {
         let paint = Paint(scheme)
-        VStack(alignment: .leading, spacing: 11) {
-            Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil)
+        VStack(alignment: .leading, spacing: low ? 7 : 11) {
+            Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil, even: true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(mac.name).font(large ? .title3.weight(.semibold) : .headline).foregroundStyle(paint.ink)
-                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost) ? paint.alarm : paint.soft) }
+                Text(mac.title).font(.title3.weight(.semibold)).foregroundStyle(paint.ink)
+                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost || mac.plugOff) ? paint.alarm : paint.soft) }
                 if looked, !raised, !away, mac.news == nil, mac.mayControl, mac.isPrivate { Text("Tap to look in").foregroundStyle(paint.soft) }
             }
             .font(.subheadline)

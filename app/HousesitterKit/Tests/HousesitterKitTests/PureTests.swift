@@ -15,6 +15,10 @@ import Testing
         #expect(KVM(link: URL(string: "https://add?kvm=x.example")!) == nil)
     }
 
+    @Test func asksWithAQuestion() {
+        #expect(KVM("kvm.example.ts.net")!.request("/api/talk?notice").url?.absoluteString == "https://kvm.example.ts.net:8443/api/talk?notice")
+    }
+
     /// The KVM takes control only from its own app, by this header (`from_app` in device/page.py).
     @Test func saysWhereItComesFrom() {
         let request = KVM("kvm.example.ts.net")!.request("/api/hands", socket: true)
@@ -85,6 +89,34 @@ import Testing
         #expect(Fleet.merge([studio, garage], [studio: one, garage: two])?.map(\.kvm) == [studio.url, garage.url])
     }
 
+    /// Garage was off when the Mac without a KVM checked in. Its trouble must not leave the house because Garage comes first.
+    @Test func aMacWithoutAKVMStaysThoughTheFirstHasNotHeardOfIt() throws {
+        let first = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true}]"#)
+        let other = Self.macs(#"[{"name":"Studio","word":"Up","tone":"good","here":true},{"name":"Laptop","word":"Needs a look","tone":"warn","at":2000},{"name":"Garage","word":"Awake","tone":"good","at":2000}]"#)
+        let list = try #require(Fleet.merge([garage, studio], [garage: first, studio: other]))
+        #expect(list.map(\.name) == ["Garage", "Studio", "Laptop"], "each once")
+        #expect(list.last?.needsYou == true && list.last?.hasHousesitter == false)
+
+        let attic = KVM("kvm-attic.example")!
+        let old = Self.macs(#"[{"name":"Attic","word":"Up","tone":"good","here":true},{"name":"Laptop","word":"Not answering","tone":"bad","at":1000}]"#)
+        let latest = try #require(Fleet.merge([garage, attic, studio], [garage: first, attic: old, studio: other]))
+        #expect(latest.filter { $0.name == "Laptop" }.map(\.word) == ["Needs a look"], "the latest check-in is the one told")
+    }
+
+    /// Else the house gets shorter when Garage answers, and Studio slides away from under your finger.
+    @Test func theHouseIsTheSameWhicheverKVMComesFirst() throws {
+        let one = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true}]"#)
+        let all = Self.macs(#"[{"name":"Studio","word":"Up","tone":"good","here":true},{"name":"Garage","word":"Up","tone":"good","page":"https://kvm-garage.example:8443/"},{"name":"Attic","word":"Off","tone":"bad","page":"https://kvm-attic.example:8443/"},{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#)
+        let list = try #require(Fleet.merge([garage, studio], [garage: one, studio: all])), other = try #require(Fleet.merge([studio, garage], [garage: one, studio: all]))
+        #expect(Set(list.map(\.id)) == Set(other.map(\.id)) && list.count == 4 && other.count == 4)
+        let attic = try #require(list.first { $0.name == "Attic" })
+        #expect(!attic.reached && attic.kvm != nil && attic.hasHousesitter, "one that doesn't answer keeps its window")
+
+        // The new Housesitter has got its Mac, and Studio hasn't heard.
+        let new = KVM("kvm-new.example")!, mac = Self.macs(#"[{"name":"Shed","word":"Up","tone":"good","here":true}]"#)
+        #expect(Fleet.merge([garage, new, studio], [garage: one, new: mac, studio: all])?.contains(where: \.empty) == false, "it isn't also shown without one")
+    }
+
     /// Tailscale waking up is not a fault.
     @Test func aFirstOpenIsConnectingAndNotAFault() async throws {
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
@@ -128,12 +160,47 @@ import Testing
         #expect(Self.macs(#"[{"name":"A","word":"New","tone":"sparkling","extra":{"a":1}}]"#)[0].tone == .quiet)
     }
 
-    @Test func saysHowTheyAreInOneLine() {
+    @Test func saysAllIsWellOnlyWhenNothingWaitsForYou() {
         let well = #"{"name":"A","word":"Up","tone":"good"}"#
         let bad = { (n: String, w: String) in "{\"name\":\"\(n)\",\"word\":\"\(w)\",\"tone\":\"bad\"}" }
-        #expect(Fleet.summary(Self.macs("[\(well)]")) == "All well.")
-        #expect(Fleet.summary(Self.macs("[\(bad("B", "Frozen")),\(well),\(bad("C", "Frozen"))]")) == "B and C: frozen.")
-        #expect(Fleet.summary(Self.macs("[\(bad("B", "Frozen")),\(bad("C", "Off"))]")) == "B: frozen. 1 other needs a look.")
+        let say = { (json: String, asks: Int, held: Int) in Fleet.gable(Self.macs(json), reachedAny: true, asks: asks, held: held).words }
+        #expect(say("[\(well)]", 0, 0) == "All is well")
+        #expect(say("[\(well)]", 1, 1) == "Housesitter needs your OK")
+        #expect(say("[\(well)]", 0, 1) == "Every Mac is well", "something on hold may wait for you")
+        #expect(say("[\(well),\(bad("B", "Frozen"))]", 1, 1) == "B: frozen", "a Mac in trouble comes first")
+        #expect(say("[\(bad("B", "Frozen")),\(well),\(bad("C", "Off"))]", 0, 0) == "2 Macs need a look")
+        #expect(say(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}}]"#, 0, 0) == "A: its plug is off")
+        #expect(say(#"[{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#, 0, 0) == "New Housesitter: no Mac yet")
+        #expect(say(#"[{"name":"A","word":"Awake","tone":"warn"}]"#, 0, 0) == "A: can’t see its screen", "its KVM went quiet")
+        #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: true, asks: nil).words == "Every Mac is well", "Housesitter has not said whether it waits for you")
+        #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: nil).words == "Connecting…")
+        #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: false).words == "Can’t reach home")
+        var gone = Self.macs("[\(well)]")
+        gone[0].reached = false
+        #expect(Fleet.gable(gone, reachedAny: true).words == "Connecting…", "what one said before is not how it is now")
+        gone[0].lost = true
+        #expect(Fleet.gable(gone, reachedAny: true) == Fleet.Gable(words: "Can’t reach A", lines: "Can’t reach\nA", short: "Can’t reach one Mac"), "a long name gets a line of its own before it goes")
+    }
+
+    /// A Mac that says only what kind it is gets its agent's name, and no window says a name twice.
+    @Test func callsAMacWhatAPersonWould() {
+        let called = { (name: String, agent: String?) in
+            let agent = agent.map { ",\"agent\":\"\($0)\"" } ?? ""
+            let mac = Self.macs("[{\"name\":\"\(name)\",\"kind\":\"work\",\"word\":\"Up\",\"tone\":\"good\"\(agent)}]")[0]
+            return [mac.title, mac.whose]
+        }
+        #expect(called("Mac mini", "Grace") == ["Grace’s Mac mini", nil])
+        #expect(called("Ada's Mac mini", "Ada") == ["Ada’s Mac mini", nil])
+        #expect(called("Studio", "Ada") == ["Studio", "Ada’s Mac"], "work or not is not said")
+        #expect(called("Mac mini", nil) == ["Mac mini", nil])
+    }
+
+    /// Only a Mac on a KVM has a window, also when that KVM is silent, has no Mac yet, or was last seen before the app closed.
+    @Test func knowsWhichMacsHaveAHousesitter() throws {
+        let macs = Self.macs(#"[{"name":"A","word":"Up","tone":"good","here":true},{"name":"B","word":"Up","tone":"good","page":"https://b.example:8443/"},{"name":"C","word":"No news","tone":"bad","silent":null},{"name":"kvm-d","word":"No Mac yet","tone":"warn"},{"name":"Laptop","word":"Awake","tone":"good"}]"#)
+        #expect(macs.map(\.hasHousesitter) == [true, true, true, true, false])
+        let kept = try JSONDecoder().decode([Mac].self, from: JSONEncoder().encode(macs))
+        #expect(kept.map(\.hasHousesitter) == [true, true, true, true, false])
     }
 
     @Test func keepsWhatItSawAndNothingItMayDo() throws {
