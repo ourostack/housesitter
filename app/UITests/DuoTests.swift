@@ -162,6 +162,7 @@ import XCTest
 
 extension DuoTests {
     /// Taps a window as a person does, once its middle is clear of "Ask Housesitter". XCTest calls a window under that box tappable, and its tap opens the chat.
+    /// Only for the upright phone: an open Duo counts as turned, and there a drag measured from the app's corner lands somewhere else.
     private func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
         let box = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
@@ -263,8 +264,8 @@ extension DuoTests {
         let hinge = try shutDuo(), app = XCUIApplication()
         let studio = try launchHouse(app, on: hinge, hour: "13")
         continueAfterFailure = true
-        try open(hinge, until: studio)
-        tapAboveTheBox(studio, in: app)
+        openStudio(studio, in: app)
+        try open(hinge, until: app.buttons["Control Studio"].firstMatch)
         let page = ["Control Studio", "Full screen", "Restart Studio", "Ask about it", "Ask Housesitter"]
         func isBack(_ when: String) {
             for name in page { XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 20), "\(name) is there \(when)") }
