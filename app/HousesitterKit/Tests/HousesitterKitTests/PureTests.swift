@@ -277,3 +277,14 @@ import Testing
         #expect(Fleet.down(Fleet.Sitter(kvm: studio.url, mac: "Studio"), macs) == down)
     }
 }
+
+@Suite struct WordsTests {
+    @Test func aNotificationHasNoMarkdown() {
+        let answer = "# Done\nOn **Studio** I:\n\n1. Closed `Update`\n2. Left [the files](https://example.com)\n\n- one\n  - *under* it\n\n```\nls -la\n```\n\n---\n\n| Mac | Free |\n|---|---|\n| Studio | 412 GB |"
+        #expect(plainWords(answer) == "Done\nOn Studio I:\n1. Closed Update\n2. Left the files\n• one\n• under it\nls -la\nMac, Free\nStudio, 412 GB")
+    }
+
+    @Test func plainWordsStayAsTheyAre() {
+        for text in ["Studio froze at 9:16. It still has power.", "2 * 3 * 4, snake_case_name and **half a", ""] { #expect(plainWords(text) == text) }
+    }
+}

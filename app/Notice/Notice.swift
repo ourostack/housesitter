@@ -34,7 +34,7 @@ final class Notice: UNNotificationServiceExtension, @unchecked Sendable {
         while Date.now < until {
             if let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)), let record = try? JSONDecoder().decode(Record.self, from: data) {
                 if kind == "leave" { return record.asks.first?.text }
-                return record.said.last { $0.from != "me" && (turn == nil || $0.id == turn) }.map { String($0.text.prefix(600)) }
+                return record.said.last { $0.from != "me" && (turn == nil || $0.id == turn) }.map { String(plainWords($0.text).prefix(600)) }
             }
             try? await Task.sleep(for: .seconds(1))
         }
