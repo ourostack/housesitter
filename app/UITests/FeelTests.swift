@@ -53,8 +53,69 @@ import XCTest
         }
     }
 
-    /// The chat rests at its last message, and still shows it once the keyboard is up.
-    func testTheChatKeepsItsLastMessage() async throws { try await typeInALongChat("shut") }
+    /// A long conversation used as a person does on the shut phone: open it, type, send, leave and come back. Its last
+    /// message always shows, it never opens blank or away from its end, and the keyboard can always be put away.
+    func testUsesALongChat() async throws {
+        let box = try await openALongChat()
+        func check(_ when: String, _ sees: () -> Void) {
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = "the chat \(when)"
+            picture.lifetime = .keepAlways
+            add(picture)
+            XCTContext.runActivity(named: "the chat \(when)") { _ in sees() }
+        }
+        func putTheKeyboardAway(_ when: String) {
+            let away = app.buttons["Hide keyboard"].firstMatch
+            XCTAssertTrue(away.waitForExistence(timeout: 10), "the keyboard has its button, \(when)")
+            away.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "its button puts the keyboard away, \(when)")
+        }
+        func bringTheKeyboardUp() {
+            box.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+            sleep(3)
+        }
+        /// Soon after it shows, so a chat that opens blank and fills in later fails, and again once it has settled.
+        func comesBack(_ when: String) {
+            XCTAssertTrue(box.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 3), "the chat isn't blank \(when)")
+            sleep(1)
+            check("\(when), at once") { app.seesNewAnswer(over: box) }
+            sleep(3)
+            check("\(when), settled") { app.seesNewAnswer(over: box) }
+        }
+        sleep(3)
+        check("when it opens") { app.seesLastAnswer(over: box) }
+        bringTheKeyboardUp()
+        check("with the keyboard up") { app.seesLastAnswer(over: box) }
+        putTheKeyboardAway("before sending")
+        sleep(2)
+        check("with the keyboard put away") { app.seesLastAnswer(over: box) }
+        bringTheKeyboardUp()
+        box.typeText("tell me in full what you did")
+        sleep(1)
+        check("with words typed") { app.seesLastAnswer(over: box) }
+        app.buttons["Send"].firstMatch.tap()
+        // The first message asks whether answers may be sent as notifications.
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        if no.waitForExistence(timeout: 3) { no.tap() }
+        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes")
+        sleep(2)
+        check("once it answers") { app.seesNewAnswer(over: box) }
+        XCUIDevice.shared.press(.home)
+        sleep(8)
+        app.activate()
+        comesBack("back from the home screen")
+        if !app.keyboards.firstMatch.exists { bringTheKeyboardUp() }
+        putTheKeyboardAway("after sending")
+        sleep(2)
+        check("with the keyboard put away after sending") { app.seesNewAnswer(over: box) }
+        app.buttons["Close"].firstMatch.tap()
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 20), "the chat closes")
+        ask.tap()
+        comesBack("opened again")
+    }
 
     /// Open and turned upright, the chat has the whole width.
     func testTheChatKeepsItsLastMessageOpenUpright() async throws {
@@ -83,7 +144,8 @@ import XCTest
         return hinge
     }
 
-    private func typeInALongChat(_ held: String, on hinge: OuroDuoHinge? = nil) async throws {
+    /// The sample's long conversation, open from the house. Gives back its message box.
+    private func openALongChat() async throws -> XCUIElement {
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start("13")
         let ask = app.buttons["Ask Housesitter"].firstMatch
@@ -92,9 +154,14 @@ import XCTest
         let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
         let box = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
+        return box
+    }
+
+    private func typeInALongChat(_ held: String, on hinge: OuroDuoHinge) async throws {
+        let box = try await openALongChat()
         func showsTheLast(_ when: String) throws {
             sleep(3)
-            try hinge?.shot("last message \(held) \(when)")
+            try hinge.shot("last message \(held) \(when)")
             XCTContext.runActivity(named: "\(held), \(when)") { _ in app.seesLastAnswer(over: box) }
         }
         try showsTheLast("before typing")
