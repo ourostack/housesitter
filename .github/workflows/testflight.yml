@@ -30,7 +30,7 @@ jobs:
     needs: pick
     if: needs.pick.outputs.sha != ''
     # The App Store Connect key is this environment's, and only main can use it.
-    environment: testflight
+    environment: internal-testflight
     # Xcode 27.1 is the first that knows the iPhone Duo's hinge: an older one builds the app without its Duo layout.
     runs-on: xcode-27
     timeout-minutes: 100
