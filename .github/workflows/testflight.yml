@@ -2,6 +2,11 @@ name: TestFlight
 # A change to the app that passes its App run on main, Ouro Feel on a folded iPhone Duo included, goes to Ari's TestFlight group.
 # app/testflight.mjs chooses the commit and talks to Apple; app/ship.sh signs and uploads. By hand it signs main and sends nothing.
 on:
+  workflow_run:
+    workflows: [App]
+    types: [completed]
+    branches: [main]
+  schedule: [{ cron: "23 * * * *" }] # in case a finished run started nothing, and for the one more try after a failure
   workflow_dispatch:
 permissions:
   contents: read
