@@ -125,6 +125,39 @@ import XCTest
         stop.tap()
         XCTAssertTrue(control.waitForExistence(timeout: 20))
     }
+
+    /// A long conversation on the open phone, by day and after dark.
+    func testTheChatOnTheOpenPhone() throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        continueAfterFailure = true
+        let hinge = try OuroDuoHinge(), app = XCUIApplication(), sample = "http://127.0.0.1:4173"
+        _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!); XCUIDevice.shared.appearance = .light }
+        try hinge.set(.open)
+        let ask = app.buttons["Ask Housesitter"].firstMatch, close = app.buttons["Close"].firstMatch
+        for (name, look, hour) in [("light", XCUIDevice.Appearance.light, "12"), ("dark", .dark, "23")] {
+            XCUIDevice.shared.appearance = look
+            app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"\(sample)\")"]
+            app.launch()
+            XCTAssertTrue(ask.waitForExistence(timeout: 40))
+            ask.tap()
+            let words = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
+            XCTAssertTrue(words.waitForExistence(timeout: 20))
+            sleep(3)
+            try hinge.shot("a-chat-\(name)")
+            words.tap()
+            sleep(3)
+            try hinge.shot("b-chat-\(name)-typing")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Housesitter is working on'")).firstMatch.tap()
+            XCTAssertTrue(close.waitForExistence(timeout: 10))
+            sleep(2)
+            try hinge.shot("c-work-\(name)")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 10))
+        }
+    }
 }
 
 extension DuoTests {
