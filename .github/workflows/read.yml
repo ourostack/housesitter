@@ -1,0 +1,33 @@
+name: Read results
+# Not for merging. Reads another run's results on GitHub and prints the counts here, so nothing is downloaded to a Mac.
+on:
+  push:
+    branches: [probe/read]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          set +e
+          for run in $(cat probe-read/runs); do
+            for n in $(gh api repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=50 -q '.artifacts[].name' | grep -v '^film'); do
+              d=$RUNNER_TEMP/$run/$n; gh run download $run -R $GITHUB_REPOSITORY -n $n -D $d
+              echo "#### $run $n"
+              if [ -f $d/beat.log ]; then
+                cat probe-read/quiet.py > /tmp/quiet.py; python3 -I /tmp/quiet.py $d; ls $d/samples 2>/dev/null | wc -l
+                python3 -I probe-read/waits.py $d
+              else
+                grep -aoE '^(PROBE|SCROLL) [0-9]+ [A-Z]+' $d/test.log | cut -d' ' -f1,3 | sort | uniq -c
+                grep -aE '^PROBE [0-9]+ (SHORT|BACK|NOANSWER)|^SCROLL [0-9]+ (MOVED|UNCLEAR|PULLED)|: error:' $d/test.log | cut -c1-230 | head -30
+                if grep -q 'hold starts' $d/listtrace.log 2>/dev/null; then python3 -I probe-read/held.py $d; fi
+                [ -f $d/apptrace.log ] && python3 -I probe-read/away.py $d
+                grep -c 'look again' $d/listtrace.log 2>/dev/null
+              fi
+            done
+          done
