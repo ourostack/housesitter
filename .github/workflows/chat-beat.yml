@@ -16,6 +16,7 @@ jobs:
       - uses: actions/checkout@v5
       - working-directory: app
         run: |
+          set +e
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
           bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" -q
@@ -46,11 +47,11 @@ jobs:
             case "${{ matrix.copy }}" in calm-*) calm || echo "$(date +%s) NOT CALM" >> /tmp/beat.log ;; esac
             echo "$(date +%s) ROUND $n load $(sysctl -n vm.loadavg)" >> /tmp/beat.log
             xcodebuild test-without-building -parallel-testing-enabled NO -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -only-testing:HousesitterUITests/AppUITests/testProbeQuiet -resultBundlePath "$RUNNER_TEMP/films/$n.xcresult" >> "$out/test.log" 2>&1
-            echo "$(date +%s) ROUND $n over, load $(sysctl -n vm.loadavg)" >> /tmp/beat.log
+            echo "$(date +%s) ROUND $n over, load $(sysctl -n vm.loadavg)" >> /tmp/beat.log; cp /tmp/beat.log "$out/"
           done
           cp /tmp/beat.log "$out/"; cat /tmp/beat.log
           grep -aE "Test Case.*(passed|failed) \(|: error:" "$out/test.log" | cut -c1-240
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "beat-${{ matrix.copy }}", path: "${{ runner.temp }}/out" }
+        with: { name: "beat-${{ matrix.copy }}-b", path: "${{ runner.temp }}/out" }
