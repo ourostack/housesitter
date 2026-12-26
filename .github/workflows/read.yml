@@ -27,7 +27,9 @@ jobs:
                 grep -aE '^PROBE [0-9]+ (SHORT|BACK|NOANSWER)|^SCROLL [0-9]+ (MOVED|UNCLEAR|PULLED)|: error:' $d/test.log | cut -c1-230 | head -30
                 if grep -q 'hold starts' $d/listtrace.log 2>/dev/null; then python3 -I probe-read/held.py $d; fi
                 [ -f $d/apptrace.log ] && python3 -I probe-read/away.py $d
-                grep -c 'look again' $d/listtrace.log 2>/dev/null
+                grep -q '^[0-9.]* look' $d/listtrace.log 2>/dev/null && python3 -I probe-read/asks.py $d
+                true
               fi
             done
           done
+          exit 0
