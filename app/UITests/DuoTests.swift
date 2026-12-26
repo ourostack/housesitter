@@ -36,7 +36,7 @@ import XCTest
         try hinge.shot("1-closed")
 
         // Watching on all of it, whichever way it is held.
-        let whole = app.buttons["Full screen"].firstMatch, done = app.buttons["Close full screen"].firstMatch, seen = one("The screen of Studio")
+        let whole = app.buttons["Full screen"].firstMatch, seen = one("The screen of Studio")
         func watched(_ name: String) throws {
             sleep(3)
             try hinge.shot(name)
@@ -45,10 +45,7 @@ import XCTest
             XCTAssertEqual(min(seen.frame.width, seen.frame.height), min(app.frame.width, app.frame.height), accuracy: 1, name)
         }
         func leave() {
-            if !done.isHittable { seen.tap() }
-            wait(for: [expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: done)], timeout: 5)
-            done.tap()
-            XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.leavesFullScreen(of: seen, to: whole))
         }
         tapAboveTheBox(one("Studio"), in: app)
         XCTAssertTrue(whole.waitForExistence(timeout: 20))

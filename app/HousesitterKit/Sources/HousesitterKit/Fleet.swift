@@ -187,10 +187,10 @@ import Observation
         return Sitter(kvm: kvm, mac: mac.name)
     }
 
-    /// Each KVM speaks for its own Mac; the rest of the list is what the first to answer has heard.
+    /// Each KVM speaks for its own Mac; the rest of the list is what the first to answer has heard, and what only another knows.
     static func merge(_ order: [KVM], _ answers: [KVM: [Mac]]) -> [Mac]? {
-        guard let from = order.first(where: { answers[$0] != nil }), let list = answers[from] else { return nil }
-        let known = list.map { heard in
+        guard let from = order.first(where: { answers[$0] != nil }), let first = answers[from] else { return nil }
+        let known = first.map { heard in
             guard let kvm = heard.here ? from : heard.page.flatMap({ KVM($0.absoluteString) }) else { return heard }
             let own = answers[kvm]?.first(where: \.here)
             var mac = own ?? heard
@@ -205,7 +205,31 @@ import Observation
             (mac.kvm, mac.page) = (kvm.url, kvm.url)
             return mac
         }
-        return known.filter { mac in mac.kvm != nil || !unheard.contains { $0.name == mac.name } } + unheard
+        let list = known.filter { mac in mac.kvm != nil || !unheard.contains { $0.name == mac.name } } + unheard
+        // What only another KVM knows stays too, the latest word on each. Else the house changes with which KVM comes first,
+        // trouble goes unsaid, and a window moves under your finger.
+        var missed: [Mac] = []
+        for asked in order where asked != from {
+            for heard in answers[asked] ?? [] where !heard.here {
+                var mac: Mac = heard
+                if let page = heard.page, let kvm = KVM(page.absoluteString) {
+                    (mac.kvm, mac.page, mac.reached) = (kvm.url, kvm.url, false)
+                    if list.contains(where: { $0.kvm == kvm.url }) { continue }
+                } else if list.contains(where: { Self.same(mac, $0) }) { continue }
+                guard let at = missed.firstIndex(where: { $0.id == mac.id }) else { missed.append(mac); continue }
+                let old: Double = missed[at].at ?? 0, new: Double = mac.at ?? 0
+                if new > old { missed[at] = mac }
+            }
+        }
+        let housed: [Mac] = missed.filter { $0.kvm != nil }
+        return list + missed.filter { mac in mac.kvm != nil || !housed.contains(where: { Self.same(mac, $0) }) }
+    }
+
+    /// Whether what is told by name alone is `known`: by its name, or for a Housesitter that had no Mac yet, by its KVM's.
+    private static func same(_ mac: Mac, _ known: Mac) -> Bool {
+        if known.name == mac.name { return true }
+        guard mac.empty, let host = known.kvm?.host() else { return false }
+        return host.prefix { $0 != "." } == mac.name
     }
 
     /// The new list, each Mac where it was. One it leaves out stays while a KVM that may know it is still being asked, and for
