@@ -1,0 +1,102 @@
+name: TestFlight
+# A change to the app that passes its App run on main, Ouro Feel on a folded iPhone Duo included, goes to Ari's TestFlight group.
+# app/testflight.mjs chooses the commit and talks to Apple; app/ship.sh signs and uploads. By hand it signs main and sends nothing.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+# Written out because it adds pipefail: without it, a step that pipes to tee passes whatever happened.
+defaults:
+  run: { shell: bash }
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, actions: read, deployments: read }
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: main, fetch-depth: 0 }
+      - id: pick
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then sha=$GITHUB_SHA; else sha=$(node app/testflight.mjs pick); fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+  publish:
+    needs: pick
+    if: needs.pick.outputs.sha != ''
+    # The App Store Connect key is this environment's, and only main can use it.
+    environment: testflight
+    # Xcode 27.1 is the first that knows the iPhone Duo's hinge: an older one builds the app without its Duo layout.
+    runs-on: xcode-27
+    timeout-minutes: 100
+    permissions: { contents: read, actions: read, checks: read, deployments: write }
+    outputs:
+      build: ${{ steps.start.outputs.build }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KIT_WHY: "Slugger decided on 2026-12-26 that every change to the Housesitter app that passes on main reaches Ari's TestFlight group."
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: "${{ needs.pick.outputs.sha }}", persist-credentials: false }
+      - name: Use the newest Xcode 27
+        run: |
+          xcode=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR=$xcode/Contents/Developer xcodebuild -version
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Build Apple Distribution Kit
+        run: |
+          git clone -q https://github.com/ourostack/apple-distribution-kit "$RUNNER_TEMP/kit" && cd "$RUNNER_TEMP/kit"
+          git checkout -q 8d6da2fb3b464759d5bcacf2b5ff2d883ebcaa29
+          npm ci --loglevel=error && npm run build
+          echo "APPLE_DISTRIBUTION_KIT_BIN=$PWD/dist/cli.js" >> "$GITHUB_ENV"
+      - name: Write the App Store Connect key
+        id: key
+        env:
+          ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ISSUER: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+        run: |
+          umask 077; mkdir -p "$RUNNER_TEMP/asc"; printf %s "$KEY" | base64 -D > "$RUNNER_TEMP/asc/AuthKey.p8"
+          jq -n --arg id "$ID" --arg issuer "$ISSUER" --arg key "$RUNNER_TEMP/asc/AuthKey.p8" '{keyId: $id, issuerId: $issuer, privateKeyPath: $key}' > "$RUNNER_TEMP/asc/config.json"
+          echo "APPLE_DISTRIBUTION_KIT_CONFIG=$RUNNER_TEMP/asc/config.json" >> "$GITHUB_ENV"
+      - name: Note which certificates exist
+        run: node "$APPLE_DISTRIBUTION_KIT_BIN" signing snapshot-certificates --out "$RUNNER_TEMP/certificates.json"
+      - name: Record this try and take the next build number
+        id: start
+        if: github.event_name != 'workflow_dispatch'
+        run: build=$(node app/testflight.mjs start "$(git rev-parse HEAD)"); echo "build=$build" >> "$GITHUB_OUTPUT"
+      - name: Sign, and send to Apple
+        env: { BUILD: "${{ steps.start.outputs.build }}" }
+        run: app/ship.sh "${BUILD:-0}" ${BUILD:+upload}
+      - name: Signing made no certificate
+        if: always() && steps.key.outcome == 'success'
+        run: node "$APPLE_DISTRIBUTION_KIT_BIN" signing revoke-api-certificates --why "$KIT_WHY" --best-effort --baseline "$RUNNER_TEMP/certificates.json" | grep "Nothing to revoke"
+      - name: Put it in Ari's group, and read that back from Apple
+        if: github.event_name != 'workflow_dispatch'
+        env: { BUILD: "${{ steps.start.outputs.build }}" }
+        run: node app/testflight.mjs out "$BUILD" | tee -a "$GITHUB_STEP_SUMMARY"
+  after:
+    needs: [pick, publish]
+    if: always() && needs.pick.outputs.sha != '' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, actions: write, deployments: write, issues: write }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v5
+      # GitHub starts nothing from what a workflow marks, so the list of fixes to try is asked for by name.
+      - if: needs.publish.result == 'success'
+        run: gh workflow run see-it-working.yml
+      - if: needs.publish.result != 'success'
+        run: node app/testflight.mjs failed "${{ needs.pick.outputs.sha }}" "${{ needs.publish.outputs.build }}"
