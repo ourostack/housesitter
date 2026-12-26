@@ -170,10 +170,15 @@ extension DuoTests {
     }
 
     private func launchHouse(_ app: XCUIApplication, on hinge: OuroDuoHinge, hour: String) throws -> XCUIElement {
-        app.launchArguments = ["-fresh", "YES", "-hour", hour, "-tailnet", "(\"http://127.0.0.1:4173\")"]
-        app.launch()
         let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch
-        XCTAssertTrue(studio.waitForExistence(timeout: 40))
+        try launchUpright(app, on: hinge, ["-hour", hour, "-tailnet", "(\"http://127.0.0.1:4173\")"], until: studio)
+        return studio
+    }
+
+    private func launchUpright(_ app: XCUIApplication, on hinge: OuroDuoHinge, _ more: [String], until element: XCUIElement) throws {
+        app.launchArguments = ["-fresh", "YES"] + more
+        app.launch()
+        XCTAssertTrue(element.waitForExistence(timeout: 40))
 
         // A launch can undo XCUIDevice's orientation request. Turn the physical Duo and read the settled cover window.
         let window = app.windows.firstMatch
@@ -185,7 +190,27 @@ extension DuoTests {
         let size = window.frame.size
         XCTAssertTrue(size.width > 0 && size.height > size.width, "Expected the upright cover after launch, got \(size)")
         print("Upright cover after launch: \(size)")
-        return studio
+    }
+
+    /// New Year on the cover, as on an iPhone: on a new phone where no Mac needs anyone, then at midnight with a Mac frozen.
+    func testFireworksOnTheShutPhone() throws {
+        let hinge = try shutDuo(), app = XCUIApplication()
+        func seen(_ what: String) -> Bool { app.descendants(matching: .any).matching(identifier: what).firstMatch.exists }
+        let looking = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Looking for your Macs'")).firstMatch
+        for (date, name, fireworks, rockets) in [("2026-12-31T21:00", "1-eve", true, false), ("2027-01-01T00:00", "2-midnight", true, true),
+                                                 ("2027-01-01T10:00", "3-morning-after", false, true), ("2027-01-02T00:00", "4-over", false, false)] {
+            try launchUpright(app, on: hinge, ["-date", date, "-tailnet", "(\"http://127.0.0.1:9\")"], until: looking)
+            sleep(2)
+            try hinge.shot("new-year-\(name)")
+            XCTAssertEqual(seen("Fireworks"), fireworks, "\(name): fireworks")
+            XCTAssertEqual(seen("Spent rockets"), rockets, "\(name): spent rockets")
+        }
+        let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch
+        try launchUpright(app, on: hinge, ["-date", "2027-01-01T00:00", "-tailnet", "(\"http://127.0.0.1:4173\")"], until: studio)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch.waitForNonExistence(timeout: 10), "trouble is never dressed up")
+        XCTAssertFalse(seen("Spent rockets"))
+        sleep(2)
+        try hinge.shot("new-year-5-a-mac-needs-you")
     }
 
     private func openStudio(_ studio: XCUIElement, in app: XCUIApplication) {

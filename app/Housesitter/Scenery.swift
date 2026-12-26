@@ -64,20 +64,122 @@ struct Sun: Equatable {
     var gold: Double { max(0, 1 - abs(altitude - 3) / 9) }
 }
 
+/// What New Year's Eve brings outside, by the phone's own clock: from dark on 31 December a firework now and then, far off; at
+/// midnight a show that thins out and stops by one; and all of 1 January a few spent rockets on the lawn. Any other day, nothing.
+struct NewYear: Equatable {
+    /// How many of the moments a firework could go up in one does: none, a few in the evening, all of them at midnight.
+    var sky = 0.0
+    /// Whether spent rockets lie on the lawn.
+    var lawn = false
+    static let ordinary = NewYear()
+
+    init() {}
+
+    /// By the sun itself, not as it is dimmed for a phone kept dark by day.
+    init(_ date: Date, _ calendar: Calendar = .current) {
+        let at = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        let minutes = Double((at.hour ?? 0) * 60 + (at.minute ?? 0))
+        switch (at.month ?? 0, at.day ?? 0) {
+        case (12, 31): sky = Sun(date, calendar).altitude < -6 ? 0.02 : 0
+        case (1, 1): (sky, lawn) = (min(1, max(0, (60 - minutes) / 50)), true)
+        default: break
+        }
+    }
+}
+
 /// Outside: the sky as it is now, and the hills the house stands among.
 struct Outdoors: View {
     let sun: Sun
+    var newYear = NewYear.ordinary
     /// How far the phone is turned from how you hold it, from -1 to 1. What is further away goes with it more.
     var lean = CGPoint.zero
+    /// VoiceOver says nothing of it. A UI test that sets the date finds what New Year brings by name.
+    private static let tested = UserDefaults.standard.string(forKey: "date") != nil
 
     var body: some View {
         ZStack {
             ForEach(Array([14.0, 9, 6, 3.5, 0].enumerated()), id: \.offset) { depth, far in
                 Distance(sun: sun, depth: depth).equatable().padding(-14).offset(x: lean.x * far, y: lean.y * far * 0.6)
+                // Fireworks between the sky and the hills, and what came down of them on the lawn.
+                if depth == 0, newYear.sky > 0 { Fireworks(often: newYear.sky).padding(-14).offset(x: lean.x * 11, y: lean.y * 11 * 0.6).named("Fireworks") }
+                if depth == 4, newYear.lawn { SpentRockets(sun: sun).padding(-14).named("Spent rockets") }
             }
         }
         .ignoresSafeArea()
-        .accessibilityHidden(true)
+        .accessibilityHidden(!Self.tested)
+    }
+}
+
+private extension View {
+    func named(_ name: String) -> some View { accessibilityElement().accessibilityLabel(name).accessibilityIdentifier(name) }
+}
+
+/// Fireworks far off behind the hills. Each opens and fades softly, no more than three go up in a second, and with Reduce Motion
+/// one hangs still. Nothing moves while the app is out of sight.
+private struct Fireworks: View {
+    let often: Double
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.scenePhase) private var phase
+    /// One may go up every `beat` seconds, and each lasts `life`.
+    private let beat = 0.4, life = 2.6
+
+    var body: some View {
+        let still = still
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: still || phase != .active)) { time in
+            Canvas { c, s in
+                let sky = CGSize(width: s.width, height: s.height * 0.60)
+                c.blendMode = .plusLighter
+                guard !still else { return burst(c, sky, Dice(31), age: 0.4) }
+                let now = time.date.timeIntervalSinceReferenceDate, last = Int(now / beat)
+                for k in (last - Int(life / beat))...last {
+                    var dice = Dice(UInt64(max(0, k)))
+                    if dice.roll() < often { burst(c, sky, dice, age: (now - Double(k) * beat) / life) }
+                }
+            }
+        }
+    }
+
+    /// One burst, from `age` 0 as it opens to 1 as the last of it fades.
+    private func burst(_ c: GraphicsContext, _ sky: CGSize, _ dice: Dice, age: Double) {
+        guard age > 0.01, age < 1 else { return }
+        var dice = dice
+        let at = CGPoint(x: sky.width * dice.roll(0.10...0.90), y: sky.height * dice.roll(0.22...0.62))
+        let size = min(sky.width, 460) * (often < 0.5 ? dice.roll(0.04...0.06) : dice.roll(0.06...0.10))
+        let color = Color.hex([0xFFD27A, 0xFF9AAE, 0x9EF0C9, 0xA9CCFF, 0xFFF1D6][Int(dice.roll() * 5)])
+        // It opens fast and slows, sinks a little, and comes and goes gently: never a flash.
+        let reach = size * (1 - pow(1 - age, 3)), light = min(1, age / 0.15) * pow(1 - age, 1.5)
+        let middle = CGPoint(x: at.x, y: at.y + size * 0.5 * age * age)
+        c.fill(Path(ellipseIn: CGRect(x: middle.x - reach * 1.4, y: middle.y - reach * 1.4, width: reach * 2.8, height: reach * 2.8)),
+               with: .radialGradient(Gradient(colors: [color.opacity(0.18 * light), .clear]), center: middle, startRadius: 0, endRadius: reach * 1.4))
+        for i in 0..<18 {
+            let a = 2 * Double.pi * (Double(i) + dice.roll(-0.3...0.3)) / 18, r = reach * dice.roll(0.8...1)
+            let tip = CGPoint(x: middle.x + cos(a) * r, y: middle.y + sin(a) * r), tail = CGPoint(x: middle.x + cos(a) * r * 0.7, y: middle.y + sin(a) * r * 0.7)
+            var spark = Path()
+            spark.move(to: tail); spark.addLine(to: tip)
+            c.stroke(spark, with: .linearGradient(Gradient(colors: [color.opacity(0), color.opacity(light)]), startPoint: tail, endPoint: tip), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+        }
+    }
+}
+
+/// The morning after: a few spent rockets on the lawn, out at the sides where the house leaves grass.
+private struct SpentRockets: View {
+    let sun: Sun
+
+    var body: some View {
+        Canvas { c, s in
+            let dim = sun.isUp ? 0 : 0.55
+            // How far in from its side (from the right when less than 0), how far down, which way it lies, and its paper.
+            for (x, y, turn, paper) in [(29.0, 0.845, -0.35, 0xC8463C), (31.0, 0.885, 0.3, 0x3D6FB0), (-29.0, 0.86, 2.7, 0xD9A53A), (-31.0, 0.9, 3.4, 0xC8463C)] as [(Double, Double, Double, UInt32)] {
+                c.drawLayer { r in
+                    r.translateBy(x: x < 0 ? s.width + x : x, y: s.height * y)
+                    r.rotate(by: .radians(turn))
+                    // Its stick, its tube and the burnt end.
+                    r.fill(Path(CGRect(x: -13, y: -0.4, width: 16, height: 0.8)), with: .color(Color.hex(0x9A7B55).mix(with: .black, by: dim)))
+                    r.fill(Path(roundedRect: CGRect(x: 2, y: -1.6, width: 9, height: 3.2), cornerRadius: 1), with: .color(Color.hex(paper).mix(with: .black, by: dim)))
+                    r.fill(Path(CGRect(x: 10, y: -1.6, width: 2, height: 3.2)), with: .color(Color.hex(0x2A2522).mix(with: .black, by: dim)))
+                }
+            }
+        }
     }
 }
 

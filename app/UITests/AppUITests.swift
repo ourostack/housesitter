@@ -296,6 +296,39 @@ import XCTest
         picture("chat b a table")
     }
 
+    /// The house on a new phone at a set day and time (`-date`), where no Mac needs anyone, and whether New Year shows outside.
+    private func newYear(_ date: String, _ name: String, fireworks: Bool, rockets: Bool) {
+        launch(adding: false, ["-date", date, "-tailnet", "(\"http://127.0.0.1:9\")"])
+        _ = see("Looking for your Macs")
+        sleep(2)
+        picture(name)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch.exists, fireworks, "\(name): fireworks")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "Spent rockets").firstMatch.exists, rockets, "\(name): spent rockets")
+    }
+
+    /// By the phone's own clock: a firework now and then from dark on 31 December, a show at midnight, spent rockets the next day.
+    func testFireworksOnNewYearsEve() {
+        newYear("2026-12-31T21:00", "new year 1 eve", fireworks: true, rockets: false)
+        newYear("2027-01-01T00:00", "new year 2 midnight", fireworks: true, rockets: true)
+        newYear("2027-01-01T10:00", "new year 3 the morning after", fireworks: false, rockets: true)
+    }
+
+    func testNoFireworksOnAnOrdinaryDay() {
+        newYear("2027-01-02T00:00", "new year 4 over", fireworks: false, rockets: false)
+        newYear("2026-12-30T21:00", "the evening before", fireworks: false, rockets: false)
+        newYear("2026-12-31T12:00", "new year's eve at noon", fireworks: false, rockets: false)
+    }
+
+    /// Trouble is never dressed up: at midnight on New Year's Eve, with a Mac frozen, the sky is as on any other night.
+    func testNoFireworksWhileAMacNeedsYou() {
+        launch(["-date", "2027-01-01T00:00"])
+        _ = see("Garage mini")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "Spent rockets").firstMatch.exists)
+        sleep(2)
+        picture("new year 5 a Mac needs you")
+    }
+
     /// You can say something more, or stop it, while it works, and see that it has read it.
     func testHearsYouWhileItWorks() {
         launch()
