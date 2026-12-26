@@ -51,7 +51,6 @@ struct TalkView: View {
                 .onChange(of: talk.said, initial: true) { find(page) }
                 .onChange(of: alerts.turn) { find(page) }
             }
-            .padding(.horizontal)
             .background { Paint(scheme).wall.ignoresSafeArea() }
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -73,12 +72,15 @@ struct TalkView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 24).padding(.vertical, 8)
+                .padding(.horizontal, 16).padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
                 .background { Paint(scheme).wall.ignoresSafeArea() }
             }
             .navigationTitle("Housesitter")
             .navigationBarTitleDisplayMode(.inline)
+            // The words end at the bar: iOS's own blur leaves a bubble smeared behind the title.
+            .toolbarBackground(Paint(scheme).wall, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
         .onAppear {
@@ -172,7 +174,7 @@ struct TalkView: View {
             about(said.about, said.passed)
             if let state = said.state { Text(state == "waiting" ? "Not read yet" : "Read").font(.footnote).foregroundStyle(Paint(scheme).soft) }
         }
-        case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { Text(said.text) }
+        case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { OuroMarkdown(said.text) }
         case .app: note(said.text)
         }
     }

@@ -1,0 +1,26 @@
+name: Trial, Feel on what will be Ouro HX 1.20.0
+on: { push: { branches: ["probe/feel-1.20"] } }
+permissions: { contents: read }
+jobs:
+  shut:
+    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
+    with:
+      name: Housesitter-shut
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testEveryScreen HousesitterUITests/FeelTests/testTheClockOnTheHouse HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessage
+      prepare: |
+        nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+        cd app && xcodegen -q
+      report-only: true
+  open:
+    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
+    with:
+      name: Housesitter-open
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/DuoTests HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac
+      prepare: |
+        nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+        cd app && xcodegen -q
+      report-only: true
