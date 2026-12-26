@@ -316,6 +316,7 @@ import XCTest
     func testNoFireworksOnAnOrdinaryDay() {
         newYear("2027-01-02T00:00", "new year 4 over", fireworks: false, rockets: false)
         newYear("2026-12-30T21:00", "the evening before", fireworks: false, rockets: false)
+        newYear("2026-12-31T03:00", "the night before new year's eve", fireworks: false, rockets: false)
         newYear("2026-12-31T12:00", "new year's eve at noon", fireworks: false, rockets: false)
     }
 

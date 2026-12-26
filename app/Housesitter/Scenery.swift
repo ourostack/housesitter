@@ -80,7 +80,7 @@ struct NewYear: Equatable {
         let at = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
         let minutes = Double((at.hour ?? 0) * 60 + (at.minute ?? 0))
         switch (at.month ?? 0, at.day ?? 0) {
-        case (12, 31): sky = Sun(date, calendar).altitude < -6 ? 0.02 : 0
+        case (12, 31): sky = minutes >= 12 * 60 && Sun(date, calendar).altitude < -6 ? 0.02 : 0 // the evening, not the night before
         case (1, 1): (sky, lawn) = (min(1, max(0, (60 - minutes) / 50)), true)
         default: break
         }
