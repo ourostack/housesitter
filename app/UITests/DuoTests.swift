@@ -228,7 +228,7 @@ extension DuoTests {
         let studio = try launchHouse(app, on: hinge, hour: "13")
         continueAfterFailure = true
         try open(hinge, until: studio)
-        studio.tap()
+        tapAboveTheBox(studio, in: app)
         let page = ["Control Studio", "Full screen", "Restart Studio", "Ask about it", "Ask Housesitter"]
         func isBack(_ when: String) {
             for name in page { XCTAssertTrue(app.buttons[name].firstMatch.waitForExistence(timeout: 20), "\(name) is there \(when)") }
