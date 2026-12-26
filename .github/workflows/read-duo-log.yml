@@ -1,0 +1,21 @@
+name: Read a Duo log
+on:
+  push:
+    branches: [probe/read-duo-log]
+permissions:
+  actions: read
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: "51879403957"
+        run: |
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n duo-tour-Housesitter -D out
+          log=$(find out -name test.log | head -1)
+          echo "== results"
+          grep -E "\.swift:[0-9]+: error:|Test Case .*(started|passed|failed)|no touches|Upright cover" "$log" | cut -c1-600
+          echo "== failing tests, step by step"
+          awk '/Test Case .*started/{b=""} {b=b $0 "\n"} /Test Case .* failed/{printf "%s", b; b=""}' "$log" \
+            | grep -E "Test Case|error:|    t = " | grep -vE "Checking (for|existence)|Requesting snapshot|Find the|Find: |Get number|Get all|Waiting .* to idle|Check for interrupting" | cut -c1-260 | tail -330
