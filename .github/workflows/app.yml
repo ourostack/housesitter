@@ -6,7 +6,6 @@ on:
     paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
   pull_request:
     paths: *paths
-  workflow_dispatch: # for a commit that changed nothing here, before app/ship.sh sends it
 permissions:
   contents: read
 concurrency:
