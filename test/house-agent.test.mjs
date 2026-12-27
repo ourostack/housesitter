@@ -347,12 +347,12 @@ test('no check-in starts a cleaner: a new Mac and one already joined only say th
   const SWEEP = 'bot.ouro.housesitter.build-sweep', none = "nothing cleans this Mac's disk by itself: run housesitter doctor on it";
   const fresh = mac(t), joined = mac(t, { name: 'Studio' });
   for (const [m, r] of [[fresh, fresh.run(['--install', '--kind', 'personal'])], [fresh, fresh.job()], [joined, joined.job()], [joined, joined.run(['--install'])], [joined, joined.job()]]) {
-    assert.ok(r.all.find((x) => x.page).problems.includes(none), r.stderr);
+    assert.ok(r.all.find((x) => x.page).record.problems.includes(none), r.stderr);
     const changes = r.all.filter((x) => x.launchctl && !x.launchctl.startsWith('print'));
     assert.ok(changes.every((x) => x.what.includes(LABEL)), JSON.stringify(changes));
     const jobs = path.dirname(m.plist);
     assert.deepEqual(fs.existsSync(jobs) ? fs.readdirSync(jobs).filter((f) => f !== `${LABEL}.plist`) : [], []);
   }
   fs.writeFileSync(joined.config, JSON.stringify({ macs: {}, fleet: { name: 'Studio' }, launchd_disabled: [SWEEP] }));
-  assert.ok(!joined.job().all.find((x) => x.page).problems.includes(none), 'switched off on purpose is not a fault');
+  assert.ok(!joined.job().all.find((x) => x.page).record.problems.includes(none), 'switched off on purpose is not a fault');
 });
