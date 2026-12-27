@@ -168,7 +168,7 @@ test('a busy check or a pending Hub repair spends no verify tries, but real fail
     checks++;
     return { ok: true, out: JSON.stringify({ ok: false, problems }) };
   };
-  for (problems of [['steer-busy'], ['repair-wait', 'hub-disconnected'], ['service-unread']]) {
+  for (problems of [['steer-busy'], ['repair-wait', 'hub-disconnected'], ['hub-restarting']]) {
     const { steps } = await r.tick();
     assert.equal(steps.verify.status, 'wait');
     assert.equal(steps.verify.tries, 0);
@@ -177,6 +177,30 @@ test('a busy check or a pending Hub repair spends no verify tries, but real fail
   for (let i = 0; i <= CFG.step_tries; i++) await r.tick();
   assert.equal(checks, 3 + CFG.step_tries);
   assert.equal(r.state.epoch.steps.verify.status, 'fail');
+  assert.deepEqual(r.told, []);
+});
+
+test('an unreadable service after an offline reading does not strand macd behind a healthy local Hub', async () => {
+  const cfg = { ...CFG, macd_update: true };
+  const r = rig({ gate: 'CLOSED: laptop in use' }, { cfg });
+  const sh = r.deps.sh;
+  let result = { ok: false, problems: ['repair-wait', 'device-offline'] };
+  r.deps.sh = (cmd) => cmd === SCRIPTS.verify(cfg.mini_device_name) ? { ok: true, out: JSON.stringify(result) } : sh(cmd);
+  await r.tick();
+  assert.equal(r.state.epoch.steps.macd, undefined);
+  result = { ok: true, problems: [], peer: { online: false } };
+  await r.tick();
+  assert.equal(r.state.epoch.steps.verify.status, 'wait');
+  assert.equal(r.state.epoch.steps.macd, undefined);
+  result = { ok: false, problems: ['service-unread'] };
+  await r.tick();
+  const { verify, macd, app } = r.state.epoch.steps;
+  assert.equal(verify.status, 'done');
+  assert.match(verify.detail, /not proven/);
+  assert.equal(macd.status, 'done');
+  assert.equal(app.status, 'wait');
+  await r.tick();
+  assert.equal(r.L.macdRun.pid, 11, 'updated only once');
   assert.deepEqual(r.told, []);
 });
 
