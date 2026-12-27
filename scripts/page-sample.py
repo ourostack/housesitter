@@ -48,7 +48,7 @@ with open(page.JOURNAL, "w") as f:
         f.write(json.dumps({"ts": ago(minutes) / 1000, "started_ts": ago(minutes) / 1000 - 2, "tool": "sitter_click", "ok": True, "note": why}) + "\n")
 page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True, "takes": True}, "3", now - 9 * 3600000)
 page.check_in({"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "takes": True}, "4", now - 40 * 60000)
-frozen = {"name": "Garage mini", "kind": "personal", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
+frozen = {"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
 
 
 def report():
@@ -268,7 +268,7 @@ LONG = (  # as agents write: long, and in Markdown
     (None, "and **exactly** what you did to me"),
     (None, "Nothing: I only touched the Mac."),
     ("Mac mini", "hello! is the build stuck? it's been a while :)"),
-    (None, "The build isn't stuck. It has 12 of 40 steps to go."),
+    (None, "The build isn't stuck: it has done 28 of its 40 steps, and the slowest one is behind it. I'll write here when it's done, or if it stops, and say what it stopped on."),
 )
 
 

@@ -659,7 +659,7 @@ def which(about, to=None):
         to, found = None, found if len(found) > 1 else {}
     if len(found) < 2 or to:
         return to or next(iter(found), None), None
-    return None, [{"to": k, "name": "Where %s lives" % m["agent"] if m.get("agent") else "The one with no agent"} for k, m in found.items()]
+    return None, [{"to": k, "name": "Where %s lives" % m["agent"] if m.get("agent") else "The one that doesn’t say whose it is"} for k, m in found.items()]
 
 
 def with_mail(said):

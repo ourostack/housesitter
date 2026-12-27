@@ -448,7 +448,7 @@ extension XCUIApplication {
 
     /// The sample's long chat with nothing scrolled: its whole last answer shows between the title and the message box.
     func seesLastAnswer(over box: XCUIElement, line: UInt = #line) {
-        let last = staticTexts.matching(NSPredicate(format: "label CONTAINS 'gets there or what comes of it'")).firstMatch
+        let last = staticTexts.matching(NSPredicate(format: "label CONTAINS 'say what it stopped on'")).firstMatch
         guard last.exists else { return XCTFail("the last answer isn't there", line: line) }
         let title = navigationBars.firstMatch.frame.maxY
         XCTAssertTrue(last.frame.minY >= title && last.frame.maxY <= box.frame.minY, "the last answer (\(last.frame)) shows whole between the title (\(title)) and the message box (\(box.frame))", line: line)
