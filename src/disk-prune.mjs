@@ -2307,7 +2307,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // The disk images in Copilot sessions' files folders, for `sweepSessionImages`. macOS can attach an image through a process of its own
     // that lsof can't show, so hdiutil is asked too: `attached` is the text that names them, null when it didn't answer.
     sessionImages: {
-      list: (until) => sessionImages(canon(sessions), until),
+      list: (until) => (fs.existsSync(sessions) ? sessionImages(canon(sessions), until) : []),
       attached: () => {
         if (process.platform !== 'darwin') return '';
         const r = sh('/usr/bin/hdiutil', ['info', '-plist'], { timeout: 60000 });

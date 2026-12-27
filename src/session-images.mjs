@@ -15,7 +15,6 @@ const changed = (st) => Math.max(st.mtimeMs, st.ctimeMs);
  * built on an image that would go. */
 export function sessionImages(root, until = Infinity) {
   const found = [];
-  if (!stat(root)) return found;
   for (const id of fs.readdirSync(root)) {
     const own = path.join(root, id), files = path.join(own, 'files');
     if (!SESSION.test(id) || !stat(own)?.isDirectory() || !stat(files)?.isDirectory()) continue;
