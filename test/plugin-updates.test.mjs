@@ -171,19 +171,28 @@ function patches(options) {
   return m;
 }
 
-test('one notice across consecutive patches without an answer; a caught-up app gets a fresh decision', async () => {
+test('Desk 3.2.1517 through 3.2.1556: 40 distinct notices reduce to one pending restart without an answer', async () => {
   const m = patches();
-  for (let patch = 101; patch <= 128; patch++) {
+  const loaded = path.join(m.deps.sessionsDir, 'agency-plugin-X101.p101/root-0/desk');
+  plugin(loaded, 'desk', '3.2.1516');
+  // A stateless control renders each candidate without touching the recipient's pending decision.
+  const candidates = new Set();
+  const control = { ...m.deps, readState: () => ({}), writeState: () => {}, tell: async (text) => { candidates.add(text); return { ok: true }; } };
+  for (let patch = 1517; patch <= 1556; patch++) {
     m.release(patch, { 'skills/s/SKILL.md': `revision ${patch}`, [`skills/${patch}/SKILL.md`]: 'added', 'hooks/start.js': 'same hook' });
-    await pass(check, m.deps);
+    await pass(check, control);
+    const r = await pass(check, m.deps);
+    assert.equal(r.decision.code, patch === 1517 ? 'update' : 'told');
     m.time += 300000;
   }
+  assert.equal(candidates.size, 40);
   assert.equal(m.told.length, 1);
+  assert.match(m.told[0], /desk 3\.2\.1516 → 3\.2\.1517/);
   assert.match(m.told[0], /housesitter restart-copilot --plugin-updates --defer-until/);
-  plugin(path.join(m.deps.sessionsDir, 'agency-plugin-X101.p101/root-0/desk'), 'desk', '3.2.128');
-  m.release(129);
+  plugin(loaded, 'desk', '3.2.1556');
+  m.release(1557);
   assert.equal((await pass(check, m.deps)).told, true);
-  assert.match(m.told[1], /desk 3\.2\.128 → 3\.2\.129/);
+  assert.match(m.told[1], /desk 3\.2\.1556 → 3\.2\.1557/);
 });
 
 test('a deferral answered during delivery survives; overlapping checks send one reminder at the deadline', async () => {
