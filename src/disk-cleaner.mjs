@@ -62,7 +62,10 @@ export async function sweepByHand({ job, home = os.homedir(), remove = false, in
   if (job.dry) return remove ? { ok: true, dry_run: true, label: SWEEP, plist: agentPath(SWEEP, home) } : install(job);
   if (!remove) return install({ ...job, before: async () => noteBy(home, 'hand') });
   // Noted first, so that a check-in in the same second doesn't put back what is being removed. It is removed even if that fails.
-  try { noteBy(home, 'hand'); } finally { await uninstall({ label: SWEEP, home }); }
+  let why;
+  try { noteBy(home, 'hand'); } catch (e) { why = e.message; }
+  await uninstall({ label: SWEEP, home });
+  if (why) throw new Error(`build-sweep is removed, but a check-in may add it again, because that could not be noted: ${why}. To keep it off, list ${SWEEP} in launchd_disabled in ${configPath()}`);
   return { ok: true, label: SWEEP, plist: agentPath(SWEEP, home) };
 }
 
@@ -82,7 +85,7 @@ export async function keepCleaner({ job, home = os.homedir(), look = diskCleaner
 
 /** `fleet check-in --uninstall` takes out only the cleaner that a check-in added. */
 export async function dropCleaner({ home = os.homedir(), uninstall = uninstallAgent } = {}) {
-  if (readJson(noteFile(home))?.by !== 'check-in') return false;
+  if (readJson(noteFile(home))?.by !== 'check-in' || !fs.existsSync(agentPath(SWEEP, home))) return false; // gone already: somebody removed it
   await uninstall({ label: SWEEP, home });
   noteBy(home, 'left');
   return true;

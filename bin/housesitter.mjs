@@ -384,7 +384,7 @@ async function buildSweepCmd() {
   if (opt.install || opt.uninstall) {
     const r = await sweepByHand({ job: { ...sweepJob(), dry: !!opt['dry-run'] }, remove: !!opt.uninstall });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${r.label}: ${r.error}`);
-    if (json) emit(r); else say(r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: a run each day, and every 10 min under the disk floor`);
+    if (json) emit(r); else say(r.held ? `not installed: ${r.skipped}` : r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: a run each day, and every 10 min under the disk floor`);
     return 0;
   }
   if (!opt.now && !opt['if-due'] && !opt['dry-run']) throw new Refusal('input-invalid', 'build-sweep removes files, so say when: --now runs it now, --dry-run lists what it would remove, --install runs it daily, and every 10 min under the disk floor (disk_prune.floor_gib).');

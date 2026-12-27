@@ -79,14 +79,18 @@ test('doctor says it only on a Mac that checks in', async () => {
 test('a cleaner somebody added, had or removed stays as they left it', async () => {
   const made = (m) => {
     const it = mac(m), did = [], { home } = it;
-    const install = async (j) => { await j.before?.(); did.push('install'); return { ok: true }; }, uninstall = async () => { did.push('uninstall'); return { ok: true }; };
-    return { ...it, did, checkIn: (look = it.look) => keepCleaner({ home, job: {}, look, install }), byHand: (o) => sweepByHand({ home, job: {}, install, uninstall, ...o }), leave: () => dropCleaner({ home, uninstall }) };
+    const plist = path.join(home, 'Library', 'LaunchAgents', `${SWEEP}.plist`);
+    const install = async (j) => { await j.before?.(); fs.writeFileSync(plist, ''); did.push('install'); return { ok: true }; }, uninstall = async () => { fs.rmSync(plist, { force: true }); did.push('uninstall'); return { ok: true }; };
+    return { ...it, did, plist, checkIn: (look = it.look) => keepCleaner({ home, job: {}, look, install }), byHand: (o) => sweepByHand({ home, job: {}, install, uninstall, ...o }), leave: () => dropCleaner({ home, uninstall }) };
   };
   const never = made();
   assert.equal((await never.checkIn()).added, true);
-  assert.equal((await never.checkIn()).state, 'missing', 'once, whoever took it out');
   assert.equal(await never.leave(), true);
   assert.equal((await never.checkIn()).added, true, 'a Mac that left and joined again');
+  fs.rmSync(never.plist);
+  assert.equal((await never.checkIn()).state, 'missing', 'once, whoever took it out');
+  assert.equal(await never.leave(), false);
+  assert.equal((await never.checkIn()).state, 'missing', 'and leaving does not forget that');
 
   const removed = made();
   await removed.byHand({ remove: true });
@@ -112,6 +116,6 @@ test('a cleaner somebody added, had or removed stays as they left it', async () 
   const full = made();
   fs.writeFileSync(path.join(full.home, '.config'), '');
   assert.ok((await full.checkIn()).failed);
-  await assert.rejects(full.byHand({ remove: true }));
+  await assert.rejects(full.byHand({ remove: true }), /build-sweep is removed, but/);
   assert.deepEqual(full.did, ['uninstall']);
 });
