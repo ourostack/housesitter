@@ -230,6 +230,129 @@ private extension XCUIElementQuery {
 
     func testUsesALongConversationAfterDark() throws { try useALongConversation(hour: "23") }
 
+    /// A reader reaches the newest answer without waiting for the whole day's conversation.
+    func testReadingTheLatestAnswerInALongChat() throws {
+        XCUIDevice.shared.orientation = .portrait
+        launch(["-looked", "YES", "-hour", "13"])
+        _ = see("Studio")
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
+
+        typealias Reading = (tree: Double, find: Double, ready: Double, nodes: Int)
+        func times(_ screen: String, lookingFor label: String, open: () -> Void = {}) throws -> Reading {
+            func target() -> XCUIElement {
+                app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            }
+            let start = ProcessInfo.processInfo.systemUptime
+            open()
+            XCTAssertTrue(target().wait(for: \.isHittable, toEqual: true, timeout: 30), label)
+            let ready = ProcessInfo.processInfo.systemUptime - start
+            var nodes = 0
+            var trees = [Double](), finds = [Double]()
+            for i in 0..<3 {
+                func find() {
+                    let start = ProcessInfo.processInfo.systemUptime
+                    let found = target().exists
+                    finds.append(ProcessInfo.processInfo.systemUptime - start)
+                    XCTAssertTrue(found, label)
+                }
+                if i == 1 { find() }
+                let start = ProcessInfo.processInfo.systemUptime
+                let tree = try app.snapshot()
+                trees.append(ProcessInfo.processInfo.systemUptime - start)
+                if i != 1 { find() }
+                var stack = [tree], found = false
+                nodes = 0
+                while let node = stack.popLast() {
+                    nodes += 1
+                    if node.label.contains(label) { found = true }
+                    stack.append(contentsOf: node.children)
+                }
+                XCTAssertTrue(found, label)
+            }
+            print("Chat AX \(screen) (\(nodes) nodes): tree \(trees) s, find \(finds) s, ready \(ready) s")
+            return (trees.sorted()[1], finds.sorted()[1], ready, nodes)
+        }
+
+        let ask = "Ask Housesitter"
+        var short = [Reading](), long = [Reading](), house = [Reading]()
+        for pair in 0..<4 {
+            house.append(try times("house", lookingFor: ask))
+            for count in pair.isMultiple(of: 2) ? [8, 264] : [264, 8] {
+                let data = try Data(contentsOf: URL(string: sample + "/sample/chat/\(count)")!)
+                struct Ends: Decodable { let first, latest, earlier: String }
+                let ends = try JSONDecoder().decode(Ends.self, from: data)
+                struct Record: Decodable { struct Said: Decodable { let text: String }; let said: [Said] }
+                let said = try JSONDecoder().decode(Record.self, from: Data(contentsOf: URL(string: sample + "/api/talk")!)).said.map(\.text)
+                XCTAssertEqual(said.count, count)
+                XCTAssertEqual(said.filter { $0 == ends.latest }.count, 1)
+                XCTAssertEqual(said.last, ends.latest)
+                let reading = try times("\(count) messages", lookingFor: ends.latest) { app.buttons[ask].firstMatch.tap() }
+                if count == 8 { short.append(reading) } else { long.append(reading) }
+                if pair == 0 { picture("Latest of \(count) messages") }
+                if count == 8 {
+                    XCTAssertTrue(app.staticTexts[ends.first].firstMatch.exists)
+                } else if pair == 3 {
+                    let latest = app.staticTexts[ends.latest].firstMatch
+                    let jump = app.buttons["Jump to latest"].firstMatch
+                    XCTAssertLessThanOrEqual(latest.frame.maxY, words.frame.minY)
+                    XCTAssertFalse(jump.exists)
+                    let more = app.buttons["Show earlier messages"].firstMatch
+                    XCTAssertTrue(more.exists)
+                    for _ in 0..<12 where !more.isHittable { app.swipeDown(velocity: .slow) }
+                    XCTAssertTrue(more.isHittable)
+                    picture("At the start of the recent messages")
+                    more.tap()
+                    let earlier = app.staticTexts[ends.earlier].firstMatch
+                    XCTAssertTrue(earlier.wait(for: \.isHittable, toEqual: true, timeout: 10), "The answer just before the recent messages")
+                    picture("Reading an earlier answer")
+                    jump.tap()
+                    XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 10))
+                    words.tap()
+                    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+                    let above = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in latest.frame.maxY <= self.words.frame.minY && !jump.exists }, object: nil)
+                    XCTAssertEqual(XCTWaiter().wait(for: [above], timeout: 10), .completed, "The latest answer above the keyboard")
+                    picture("Back at the latest answer, typing")
+                    app.buttons["Hide keyboard"].firstMatch.tap()
+                }
+                app.buttons["Close"].firstMatch.tap()
+                XCTAssertTrue(app.buttons[ask].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 20))
+            }
+        }
+        // The extra wait must exceed both a read of the house and 100 ms in at least three pairs.
+        continueAfterFailure = true
+        func compare(_ what: String, _ key: KeyPath<Reading, Double>, allowance: Double = 0.1) {
+            let small = short.map { $0[keyPath: key] }, large = long.map { $0[keyPath: key] }
+            let slow = small.indices.filter { i in
+                large[i] > 2 * small[i] && large[i] - small[i] > max(allowance, house[i][keyPath: key])
+            }
+            XCTAssertLessThan(slow.count, 3, "\(what) in seconds: 8 messages \(small), 264 messages \(large)")
+        }
+        // However busy the simulator is: the chat opens with a few messages, not all of them.
+        XCTAssertLessThan(long[0].nodes, 2 * short[0].nodes)
+        compare("Reading the screen", \.tree)
+        compare("Finding the latest answer", \.find)
+        compare("Opening to the latest answer", \.ready, allowance: 1)
+    }
+
+    /// With messages so short that the list may still be at its end, earlier ones come into view and stay there.
+    func testShowsEarlierShortMessages() throws {
+        XCUIDevice.shared.orientation = .portrait
+        _ = try Data(contentsOf: URL(string: sample + "/sample/chat/brief")!)
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
+        launch(["-looked", "YES", "-hour", "13"])
+        app.buttons["Ask Housesitter"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Word 39"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        XCTAssertFalse(app.staticTexts["Word 27"].exists)
+        let more = app.buttons["Show earlier messages"].firstMatch
+        for _ in 0..<6 where !more.isHittable { app.swipeDown(velocity: .slow) }
+        more.tap()
+        let earlier = app.staticTexts["Word 27"].firstMatch
+        XCTAssertTrue(earlier.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(earlier.isHittable, "It stays where the reader is")
+        picture("Earlier short messages")
+    }
+
     private func useALongConversation(hour: String) throws {
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
