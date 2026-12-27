@@ -14,8 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { loadConfig } from './config.mjs';
-import { CLEANERS } from './disk-cleaner.mjs';
 import { Refusal } from './hands.mjs';
+import { CLEANERS } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;

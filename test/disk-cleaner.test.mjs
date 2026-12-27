@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { record } from '../src/check-in.mjs';
-import { CHECK_IN, SWEEP, diskCleaner, doctorCleaner } from '../src/disk-cleaner.mjs';
+import { CHECK_IN, diskCleaner, doctorCleaner } from '../src/disk-cleaner.mjs';
+import { SWEEP } from '../src/recovery.mjs';
 
 const FULL = 'bot.ouro.housesitter.disk-prune';
 const ran = (exit = 0) => `x = {\n\tstate = not running\n\truns = 3\n\tlast exit code = ${exit}\n}`;

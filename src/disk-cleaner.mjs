@@ -4,13 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { configPath, loadConfig } from './config.mjs';
-import { AGENTS, agentPath, run } from './recovery.mjs';
+import { AGENTS, SWEEP, agentPath, run } from './recovery.mjs';
 
-export const SWEEP = 'bot.ouro.housesitter.build-sweep';
 export const CHECK_IN = 'bot.ouro.housesitter.check-in';
 const JOBS = [[AGENTS.disk.label, 'disk-prune'], [SWEEP, 'build-sweep']];
-/** Jobs that delete files. Once one is unloaded, only somebody on that Mac may load it again (deploy.mjs). */
-export const CLEANERS = JOBS.map(([label]) => label);
 const NOTHING = "nothing cleans this Mac's disk by itself", PROBLEM = `${NOTHING}: run housesitter doctor on it`;
 // Read by agents too, so it says whose choice it is before it says how.
 const choice = (label, how) => `A cleaner deletes files, so whoever looks after this Mac decides. If it's off on purpose, add "${label}" to launchd_disabled in ${configPath()}. If not, ${how}`;
