@@ -272,9 +272,10 @@ def get(self):
         # 33 copies use 396 of the 400 events the page reads. Even two visits to the same size must
         # end differently: the phone can show the last 60 saved messages while the rest are coming.
         rows = LONG * (33 if self.path.endswith("/264") else 1)
-        latest = "Studio answered check number %d." % next(checks)
-        chat(rows[:-1] + ((None, latest),))
-        return self.answer(200, {"latest": latest})
+        check = next(checks)
+        first, latest = "Start check number %d." % check, "Studio answered check number %d." % check
+        chat(((None, first),) + rows[1:-1] + ((None, latest),))
+        return self.answer(200, {"first": first, "latest": latest})
     if self.path == "/sample/hands":
         return self.answer(200, {"took": TOOK[0]})
     if self.path == "/sample/asked":

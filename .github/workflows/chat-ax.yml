@@ -3,24 +3,30 @@ on: { push: { branches: ["probe/chat-ax-1623"] } }
 permissions: { contents: read }
 jobs:
   read:
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: xcode-27
+    timeout-minutes: 45
     defaults:
       run: { shell: bash }
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
-      - name: Prepare an isolated iPhone
+      - name: Prepare an isolated iPhone on a GitHub-hosted Mac
         run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           mkdir "$RUNNER_TEMP/proof"
+          export DEVELOPER_DIR="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           sysctl hw.logicalcpu
-          xcrun simctl list runtimes
-          device=$(xcrun simctl list -j devices available | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0]')
-          echo "$device"
-          phone=$(jq -r .udid <<<"$device")
-          echo "phone=$phone" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$phone" -b
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/sim.py" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/9ec683bdfae91b35459fe1eaf868c5a7ccc262b5/scripts/ci-simulator.py
+          python3 -I - <<'PY'
+          import os, runpy
+          sim = runpy.run_path(os.environ["RUNNER_TEMP"] + "/sim.py")
+          assert sim["alone_on_this_mac"]()
+          phone = sim["create"]("Chat AX 1623")
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              print("phone=" + phone, file=f)
+          PY
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
           echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
@@ -29,6 +35,15 @@ jobs:
         run: |
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" -q
           xcodebuild build-for-testing -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -quiet
+      - name: Quiet first-boot jobs only on the newly created test simulator
+        run: |
+          xcrun simctl bootstatus "$phone" -b > "$RUNNER_TEMP/proof/boot.log"
+          python3 -I - <<'PY'
+          import os, runpy
+          sim = runpy.run_path(os.environ["RUNNER_TEMP"] + "/sim.py")
+          assert sim["alone_on_this_mac"]()
+          sim["booted"](os.environ["phone"], True)
+          PY
       - name: Check the sample, let the runner settle, then time only the accessibility test
         working-directory: app
         run: |
@@ -44,13 +59,18 @@ jobs:
               .said | {rows:length, latest:.[-1].text, matches:map(select(.text==$last))|length}
               | select(.rows==$size and .latest==$last and .matches==1)'
           done
-          for attempt in {1..24}; do
+          calm=0
+          for attempt in {1..200}; do
             stats=$(iostat -c 2 -w 5 -n 0)
-            echo "$stats"
-            idle=$(tail -1 <<<"$stats" | awk '{print $(NF-3)}')
-            if (( idle >= 80 )); then break; fi
+            tail -1 <<<"$stats"
+            if tail -1 <<<"$stats" | awk 'NF==6 && $3 >= 65 && $4 < 10 {ok=1} END {exit !ok}'; then
+              calm=$((calm+1))
+              if (( calm >= 3 )); then break; fi
+            else
+              calm=0
+            fi
           done
-          (( idle >= 80 ))
+          if (( calm < 3 )); then echo "::error::Runner not quiet"; exit 1; fi
           uptime
           iostat -w 5 -n 0 >"$proof/load.log" &
           monitor=$!

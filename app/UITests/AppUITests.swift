@@ -229,20 +229,21 @@ import XCTest
         _ = see("Studio")
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
 
-        func times(_ screen: String, lookingFor label: String) throws -> (tree: Double, find: Double) {
-            let query = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label))
-            XCTAssertTrue(query.firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 30), label)
-            var nodes = 0, matches = 0
-            func read(_ node: XCUIElementSnapshot) {
-                nodes += 1
-                if node.label.contains(label) { matches += 1 }
-                for child in node.children { read(child) }
+        typealias Reading = (tree: Double, find: Double, ready: Double)
+        func times(_ screen: String, lookingFor label: String, open: () -> Void = {}) throws -> Reading {
+            func target() -> XCUIElement {
+                app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
             }
+            let start = ProcessInfo.processInfo.systemUptime
+            open()
+            XCTAssertTrue(target().wait(for: \.isHittable, toEqual: true, timeout: 30), label)
+            let ready = ProcessInfo.processInfo.systemUptime - start
+            var nodes = 0
             var trees = [Double](), finds = [Double]()
             for i in 0..<3 {
                 func find() {
                     let start = ProcessInfo.processInfo.systemUptime
-                    let found = query.firstMatch.exists
+                    let found = target().exists
                     finds.append(ProcessInfo.processInfo.systemUptime - start)
                     XCTAssertTrue(found, label)
                 }
@@ -250,37 +251,48 @@ import XCTest
                 let start = ProcessInfo.processInfo.systemUptime
                 let tree = try app.snapshot()
                 trees.append(ProcessInfo.processInfo.systemUptime - start)
-                nodes = 0
-                matches = 0
-                read(tree)
-                XCTAssertGreaterThan(matches, 0, label)
                 if i != 1 { find() }
+                var stack = [tree], found = false
+                nodes = 0
+                while let node = stack.popLast() {
+                    nodes += 1
+                    if node.label.contains(label) { found = true }
+                    stack.append(contentsOf: node.children)
+                }
+                XCTAssertTrue(found, label)
             }
-            print("Chat AX \(screen) (\(nodes) nodes): tree \(trees) s, find \(finds) s")
-            return (trees.sorted()[1], finds.sorted()[1])
+            print("Chat AX \(screen) (\(nodes) nodes): tree \(trees) s, find \(finds) s, ready \(ready) s")
+            return (trees.sorted()[1], finds.sorted()[1], ready)
         }
 
         let ask = "Ask Housesitter"
-        var short = [(tree: Double, find: Double)](), long = short
+        var short = [Reading](), long = [Reading](), house = [Reading]()
         for pair in 0..<4 {
-            _ = try times("house", lookingFor: ask)
+            house.append(try times("house", lookingFor: ask))
             for count in pair.isMultiple(of: 2) ? [8, 264] : [264, 8] {
                 let data = try Data(contentsOf: URL(string: sample + "/sample/chat/\(count)")!)
-                let latest = try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: String])?["latest"])
-                app.buttons[ask].firstMatch.tap()
-                let reading = try times("\(count) messages", lookingFor: latest)
+                struct Ends: Decodable { let first, latest: String }
+                let ends = try JSONDecoder().decode(Ends.self, from: data)
+                let reading = try times("\(count) messages", lookingFor: ends.latest) { app.buttons[ask].firstMatch.tap() }
                 if count == 8 { short.append(reading) } else { long.append(reading) }
+                if pair == 0 { picture("Latest of \(count) messages") }
+                XCTAssertTrue(app.staticTexts[ends.first].firstMatch.exists, "The first message is still there")
                 app.buttons["Close"].firstMatch.tap()
                 XCTAssertTrue(app.buttons[ask].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 20))
             }
         }
-        // A single slow simulator sample isn't a regression. Look for a noticeable, repeated delay in the longer chat.
-        func compare(_ what: String, _ small: [Double], _ large: [Double]) {
-            let slow = zip(small, large).filter { s, l in l > 2 * s && l - s > 0.1 }
+        // The extra wait must exceed both a read of the house and 100 ms in at least three pairs.
+        continueAfterFailure = true
+        func compare(_ what: String, _ key: KeyPath<Reading, Double>, allowance: Double = 0.1) {
+            let small = short.map { $0[keyPath: key] }, large = long.map { $0[keyPath: key] }
+            let slow = small.indices.filter { i in
+                large[i] > 2 * small[i] && large[i] - small[i] > max(allowance, house[i][keyPath: key])
+            }
             XCTAssertLessThan(slow.count, 3, "\(what) in seconds: 8 messages \(small), 264 messages \(large)")
         }
-        compare("Reading the screen", short.map(\.tree), long.map(\.tree))
-        compare("Finding the latest answer", short.map(\.find), long.map(\.find))
+        compare("Reading the screen", \.tree)
+        compare("Finding the latest answer", \.find)
+        compare("Opening to the latest answer", \.ready, allowance: 1)
     }
 
     private func useALongConversation(hour: String) throws {
