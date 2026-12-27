@@ -45,6 +45,9 @@ const CHECK_MAC_CRED = `python3 -c '${statFile(MAC_CRED)}'`;
 const WRITE_CONFIG = `umask 077; cat > ${CONFIG}.new && chmod 600 ${CONFIG}.new && mv ${CONFIG}.new ${CONFIG}`;
 // What an update replaces is kept beside it, so going back needs no network: the sitter and the settings it ran with. Running
 // adopt again with the same sitter keeps the older copy.
+export const RELEASE = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '../package.json'), 'utf8')).version;
+// Which release is on the KVM, for update-kvm (device/kvm-update.py). Written first, so a Mac on an older release never puts its own files back.
+export const STAMP_RELEASE = `mkdir -p ${DIR} && chmod 700 ${DIR} && cat > ${DIR}/release.json`;
 export const INSTALL_SITTER = `mkdir -p ${DIR} && chmod 700 ${DIR} && cd ${DIR} && cat > sitter.py.new && if [ -f sitter.py ] && ! cmp -s sitter.py sitter.py.new; then cp -p sitter.py sitter.py.previous && { [ ! -f config.json ] || cp -p config.json config.json.previous; }; fi && mv sitter.py.new sitter.py`;
 export const RESTART = `if ${SYSTEMD}; then systemctl restart housesitter; else HOUSESITTER_START_SOURCE=adopt /etc/init.d/S99housesitter restart; fi`;
 // GL.iNet's V1.5.1 ships without the two programs the sitter reads the picture with; V1.7.1 has them (2026-12-23). They go
@@ -454,6 +457,7 @@ export function steps() {
         const good = config.about?.name || had.about?.name || x.goodName?.();
         if (good && config.about?.name !== good) config.about = { ...had.about, ...mac.about, name: good };
         if (Object.hasOwn(mac, 'outbox')) config.outbox = mac.outbox?.gist ? { gist: mac.outbox.gist, inbox: mac.outbox.inbox, poll_sec: 2, beat_min: 10 } : null;
+        await x.deps.ssh(STAMP_RELEASE, JSON.stringify({ release: RELEASE }));
         let r = await x.deps.ssh(INSTALL_SITTER, x.deps.readDevice('sitter.py'));
         if (r.status !== 0) return { ok: false, stop: true, detail: `ssh to the KVM failed: ${String(r.stderr).slice(0, 200)}` };
         r = await x.deps.ssh(WRITE_CONFIG, JSON.stringify(config, null, 2));

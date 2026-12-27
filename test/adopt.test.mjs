@@ -29,6 +29,7 @@ test('a new KVM: password set, API checked, sitter installed, secrets sealed on 
   assert.equal(f.s.saved.kvm.tls_sha256, f.world.pin);
   assert.equal(f.s.saved.mac_password, 'keychain:housesitter/studio-mac-password');
   assert.ok(f.s.files['/etc/init.d/S99housesitter'] != null, 'BusyBox init script installed');
+  assert.match(f.s.files['/etc/kvmd/user/housesitter/release.json'], /"release":"\d/, 'so an older Mac never puts its own sitter back');
 });
 
 test('a second adoption refuses a shared endpoint, certificate or password reference before any device write', async () => {

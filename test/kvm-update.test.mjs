@@ -1,0 +1,221 @@
+// The sitter's update runs for real here, against a made-up KVM in a temp folder. Its "restart" only counts; a
+// stand-in sitter takes a look a few times a second.
+import './setup.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PLUGIN_COMMAND } from '../src/kvm-plugin.mjs';
+import { readKvmSitter, sitterItem, tellOfUpdates, updateKvm } from '../src/kvm-update.mjs';
+
+const sha = (s) => createHash('sha256').update(s).digest('hex');
+const NEW = { 'sitter.py': 'VERSION = "0.3.33"\n# fixed\n', 'page.py': '# page\n', 'page/app.js': 'new' };
+const release = (version, files = NEW, adopt = {}) => ({
+  want: { release: version, sitter: files['sitter.py'].match(/"(.*)"/)[1], files: Object.fromEntries(Object.entries(files).map(([f, s]) => [f, sha(s)])), adopt },
+  contents: Object.fromEntries(Object.entries(files).map(([f, s]) => [f, Buffer.from(s).toString('base64')])),
+});
+
+function kvm(t, { looks = 'any', plugin = { state: 'missing' } } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kvm-update-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const read = (f) => fs.readFileSync(path.join(home, f), 'utf8');
+  const write = (f, s) => { fs.mkdirSync(path.dirname(path.join(home, f)), { recursive: true }); fs.writeFileSync(path.join(home, f), typeof s === 'string' ? s : JSON.stringify(s)); };
+  // The version alone can't show this sitter is old: a fix can land without a new one.
+  write('sitter.py', 'VERSION = "0.3.33"\n# old\n'); write('page.py', '# page\n'); write('page/app.js', 'old');
+  write('config.json', { name: 'studio', interval_sec: 1 }); write('status.json', { at: Date.now(), sitter: '0.3.33' });
+  write('looks.py', `import json, os, sys, time
+home, looks = sys.argv[1:]
+n = 0
+while True:
+    code = open(home + "/sitter.py").read()
+    if looks != "old" or "# old" in code:
+        json.dump({"at": int(time.time() * 1000), "sitter": code.split('"')[1]}, open(home + "/s", "w"))
+        os.replace(home + "/s", home + "/status.json")
+        if looks == "taking requests":  # each one starts right after a look, and leaves only its id
+            n += 1
+            json.dump({"seen_ids": [n]}, open(home + "/s", "w"))
+            os.replace(home + "/s", home + "/state.json")
+    time.sleep(0.3)
+`);
+  if (looks !== 'none') {
+    const sitter = spawn('python3', [path.join(home, 'looks.py'), home, looks], { stdio: 'ignore' });
+    t.after(() => new Promise((r) => { sitter.once('exit', r); sitter.kill('SIGKILL'); }));
+  }
+  const ssh = async (cmd, input) => {
+    if (cmd === PLUGIN_COMMAND) return { status: 0, stdout: JSON.stringify(plugin) };
+    assert.equal(cmd, 'python3 -IB -');
+    return spawnSync('python3', ['-IB', '-'], { input, encoding: 'utf8' });
+  };
+  const restarts = () => (fs.existsSync(path.join(home, 'restarts')) ? read('restarts').length : 0);
+  const go = (b = release('0.6.230'), o = {}) => updateKvm({ name: 'studio', ssh, home, b, restart: `printf x >> '${home}/restarts'`, proc: path.join(home, 'proc'), wait: 1, ...o });
+  return { home, read, write, ssh, restarts, go, look: (b = release('0.6.230')) => readKvmSitter(ssh, null, { home, b }) };
+}
+
+test('a sitter behind the release is said to be, then updated and read back, and keeps its settings', async (t) => {
+  const k = kvm(t);
+  assert.match(sitterItem(await k.look(), 'studio').text, /behind release 0\.6\.230; update with housesitter update-kvm studio/);
+  const dry = await k.go(undefined, { dryRun: true });
+  assert.match(dry.text, /would be updated/);
+  assert.equal(k.read('page/app.js'), 'old');
+  const r = await k.go();
+  assert.equal(r.ok, true, r.text);
+  assert.deepEqual([k.read('sitter.py'), k.read('page/app.js'), k.read('config.json'), k.restarts()], [NEW['sitter.py'], 'new', '{"name":"studio","interval_sec":1}', 1]);
+  assert.match(k.read('sitter.py.previous'), /# old/);
+  assert.equal((await k.look()).state, 'current');
+  // The next release only changes a file of the page's, which is read for each request.
+  const next = await k.go(release('0.6.231', { ...NEW, 'page/app.js': 'newer' }));
+  assert.deepEqual([next.ok, k.read('page/app.js'), k.restarts()], [true, 'newer', 1]);
+  // One the page doesn't know yet is served only after a restart.
+  await k.go(release('0.6.232', { ...NEW, 'page/app.js': 'newer', 'page/more.js': 'more' }));
+  assert.equal(k.restarts(), 2);
+  // A second Mac on an older release leaves it alone.
+  assert.equal((await k.go()).sitter.state, 'newer');
+  assert.equal(k.read('page/app.js'), 'newer');
+});
+
+test('it never restarts the sitter in setup mode, while the Mac starts, or during an unlock or power cycle', async (t) => {
+  const now = Date.now();
+  const cases = {
+    'setup mode': ['setup.json', { until: now + 60000 }],
+    'last 10 minutes': ['state.json', { ledger: [{ kind: 'unlock', at: now - 5000, result: 'started' }] }],
+    starting: ['state.json', { boot: { pending: true } }],
+    'busy with a request': ['status.json', { at: now - 200000, sitter: '0.3.33' }],
+    'from the app': ['control', ''],
+    'what someone asked': ['proc/42/cmdline', 'python3\0/x/sitter.py\0do\0power_cycle\0'],
+  };
+  for (const [why, [file, body]] of Object.entries(cases)) {
+    const k = kvm(t, { looks: 'none' });
+    k.write(file, body);
+    const r = await k.go();
+    assert.deepEqual([r.ok, r.later, k.restarts()], [false, true, 0], why);
+    assert.match(r.text, new RegExp(why));
+    assert.match(k.read('sitter.py'), /# old/, why);
+  }
+  // None of these is a reason to wait.
+  const k = kvm(t);
+  k.write('setup.json', { until: now - 1 });
+  k.write('state.json', { ledger: [{ kind: 'unlock', at: now - 3600000, result: 'started' }, { kind: 'notify', at: now }], boot: { boot_at: null } });
+  k.write('proc/42/cmdline', 'python3\0/x/sitter.py\0do\0status\0');
+  k.write('proc/43/cmdline', 'python3\0/x/sitter.py\0npu-worker\0/x/npu/clock.rknn\0');
+  assert.equal((await k.go()).ok, true);
+});
+
+test('a power cycle whose safety checks have only begun leaves no record, and is not cut short', async (t) => {
+  for (const looks of ['none', 'taking requests']) {
+    const k = kvm(t, { looks });
+    const r = await k.go();
+    assert.deepEqual([r.later, k.restarts()], [true, 0], looks);
+    assert.match(r.text, /busy with a request/);
+  }
+});
+
+test("a sitter that holds its lock is starting something, so the update waits for it and then sees what it was", async (t) => {
+  const k = kvm(t);
+  const holder = spawn('python3', ['-c', `import fcntl, json, sys, time
+f = open(sys.argv[1] + "/state.lock", "a"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(1.5)
+json.dump({"ledger": [{"kind": "power_cycle", "at": int(time.time() * 1000), "result": "started"}]}, open(sys.argv[1] + "/state.json", "w"))`, k.home]);
+  await new Promise((r) => holder.stdout.once('data', r));
+  const r = await k.go();
+  assert.deepEqual([r.later, k.restarts()], [true, 0]);
+});
+
+test('a sitter that takes no look is put back, not tried again each hour, and told once', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  const r = await k.go();
+  assert.match(r.text, /the old one was put back and is looking again/);
+  assert.deepEqual([k.read('page/app.js'), k.restarts()], ['old', 2]);
+  assert.match(k.read('sitter.py'), /# old/);
+  assert.match(sitterItem(await k.look(), 'studio').text, /tried and put back/);
+  const again = await k.go(undefined, { retry: false });
+  assert.deepEqual([again.ok, k.restarts()], [false, 2]);
+  const sent = [], tell = async (s) => { sent.push(s); return { ok: true }; };
+  const kept = await tellOfUpdates([again], await tellOfUpdates([r], {}, tell), tell);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /To try again: housesitter update-kvm studio\.$/);
+  assert.deepEqual(await tellOfUpdates([{ name: 'studio', ok: true, whys: {} }], kept, tell), {});
+  await k.go();
+  assert.equal(k.restarts(), 4, 'a run by hand tries again');
+});
+
+test('an adopt from a newer release during the wait keeps its files', async (t) => {
+  const k = kvm(t, { looks: 'none' });
+  spawn('python3', ['-c', `import json, os, sys, time
+home = sys.argv[1]
+time.sleep(0.8)
+json.dump({"release": "0.6.240"}, open(home + "/release.json", "w"))
+open(home + "/sitter.py", "w").write('VERSION = "0.3.33"\\n# newest\\n')
+json.dump({"at": int(time.time() * 1000)}, open(home + "/s", "w")); os.replace(home + "/s", home + "/status.json")`, k.home]);
+  const r = await k.go(undefined, { wait: 20 });
+  assert.deepEqual([r.sitter.state, k.restarts()], ['newer', 0], r.text);
+  assert.match(k.read('sitter.py'), /# newest/);
+});
+
+test('an update cut off before the restart is finished by the next run, or put back from what it kept', async (t) => {
+  for (const looks of ['any', 'old']) {
+    const k = kvm(t, { looks });
+    await k.go(undefined, { restart: 'kill -9 $PPID' });
+    assert.deepEqual([k.read('sitter.py'), (await k.look()).state], [NEW['sitter.py'], 'behind']);
+    if (looks === 'old') k.write('status.json', { at: 1 }); // the new sitter never looked
+    const r = await k.go();
+    assert.equal(r.ok, looks === 'any', r.text);
+    assert.equal(k.read('sitter.py'), looks === 'any' ? NEW['sitter.py'] : 'VERSION = "0.3.33"\n# old\n');
+    assert.equal(k.read('page/app.js'), looks === 'any' ? 'new' : 'old');
+  }
+});
+
+test('a KVM that keeps an update waiting is told of once, after a day', async () => {
+  const sent = [], tell = async (s) => { sent.push(s); return { ok: true }; };
+  const r = { name: 'studio', ok: false, later: true, whys: { sitter: 'waiting' }, text: "studio's KVM: setup mode is on" };
+  let st = await tellOfUpdates([r], {}, tell, 1);
+  assert.equal(sent.length, 0);
+  st = await tellOfUpdates([r], st, tell, 86400002);
+  await tellOfUpdates([r], st, tell, 90000000);
+  assert.equal(sent.length, 1);
+});
+
+test('a clock model only adopt can replace, and a plugin that needs repair, are each told once with their own fix', async (t) => {
+  const k = kvm(t, { plugin: { state: 'behind', problem: 'exchange', version: '0.1.0' } });
+  k.write('npu/clock.rknn', 'old model');
+  const b = release('0.6.230', NEW, { 'npu/clock.rknn': sha('new model'), '/etc/init.d/no-such-script': sha('x') });
+  const r = await k.go(b);
+  assert.match(r.text, /its clock models are older .* housesitter adopt studio/);
+  assert.match(r.text, /Could not confirm the update\..* then run housesitter update-kvm studio/);
+  assert.match(sitterItem(await k.look(b), 'studio').text, /clock models are not; housesitter adopt studio/);
+  const sent = [], tell = async (s) => { sent.push(s); return { ok: true }; };
+  let st = {};
+  for (const w of [r.whys, { ...r.whys, sitter: 'waiting' }, r.whys, { sitter: 'unreached' }, r.whys]) st = await tellOfUpdates([{ ...r, whys: w }], st, tell);
+  assert.equal(sent.length, 1);
+});
+
+test('without root here, only an older version is called behind', async () => {
+  const b = release('0.6.230');
+  assert.equal((await readKvmSitter(null, { sitter: '0.3.32' }, { b })).state, 'behind');
+  const same = await readKvmSitter(null, { sitter: '0.3.33' }, { b });
+  assert.match(sitterItem(same, 'studio').text, /needs a Mac with the KVM's root key/);
+});
+
+test('tools that started before the plugin was replaced are counted', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kvm-tools-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const plugin = path.join(root, 'plugins/housesitter'), swapped = path.join(root, '.housesitter-x/next'), proc = path.join(root, 'proc');
+  for (const d of [path.join(plugin, '.claude-plugin'), swapped, proc]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(plugin, '.claude-plugin/plugin.json'), '{}');
+  fs.utimesSync(path.join(plugin, '.claude-plugin/plugin.json'), Date.now() / 1000 - 100, Date.now() / 1000 - 100);
+  fs.writeFileSync(path.join(proc, 'uptime'), '1000.0 1\n');
+  const hz = Number(spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).stdout);
+  const run = (pid, argv, cwd, started) => {
+    fs.mkdirSync(path.join(proc, pid));
+    fs.writeFileSync(path.join(proc, pid, 'cmdline'), `${argv.join('\0')}\0`);
+    fs.symlinkSync(cwd, path.join(proc, pid, 'cwd'));
+    fs.writeFileSync(path.join(proc, pid, 'stat'), `${pid} (py (x)) S ${Array(18).fill(0).join(' ')} ${started * hz} 0`);
+  };
+  run('1', ['python3', 'mcp/server.py'], swapped, 100); // started in the folder that was swapped out
+  run('2', ['python3', path.join(plugin, 'watch.py')], root, 100); // before the update
+  run('3', ['python3', 'mcp/server.py'], plugin, 950); // after it
+  run('4', ['python3', '/elsewhere/other.py'], root, 100);
+  const script = `${fs.readFileSync('device/kvm-plugin.py', 'utf8')}\nprint(old_tools(Path(${JSON.stringify(plugin)}), Path(${JSON.stringify(proc)})))\n`;
+  assert.equal(spawnSync('python3', ['-IB', '-'], { input: script, encoding: 'utf8' }).stdout.trim(), '2');
+});
