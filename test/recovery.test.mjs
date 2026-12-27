@@ -123,4 +123,8 @@ test('a message to an agent on ouro-v2 is sent as a turn; a turn that cannot sta
   script('.local/bin/ouro-v2', 'echo "no credential" >&2; exit 2');
   assert.deepEqual(await tell('three'), { ok: false, error: 'no credential' });
   assert.deepEqual(fs.readFileSync(path.join(state, 'told.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).ok), [false, true, false]);
+  await realTell({ state, home: path.join(state, 'nobody'), agent: 'sam' })('the private words', { logged: 'without them' });
+  const kept = fs.readFileSync(path.join(state, 'told.log'), 'utf8');
+  assert.match(kept, /without them/);
+  assert.doesNotMatch(kept, /private words/);
 });
