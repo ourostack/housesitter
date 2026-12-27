@@ -283,9 +283,14 @@ import XCTest
                     let jump = app.buttons["Jump to latest"].firstMatch
                     XCTAssertLessThanOrEqual(latest.frame.maxY, words.frame.minY)
                     XCTAssertFalse(jump.exists)
+                    let more = app.buttons["Show earlier messages"].firstMatch
+                    XCTAssertTrue(more.exists)
+                    for _ in 0..<12 where !more.isHittable { app.swipeDown(velocity: .slow) }
+                    XCTAssertTrue(more.isHittable)
+                    picture("At the start of the recent messages")
+                    more.tap()
                     let earlier = app.staticTexts[ends.earlier].firstMatch
-                    for _ in 0..<15 where !(earlier.exists && earlier.isHittable) { app.swipeDown(velocity: .slow) }
-                    XCTAssertTrue(earlier.exists && earlier.isHittable, "Scrolling back reaches the answer just before the recent messages")
+                    XCTAssertTrue(earlier.wait(for: \.isHittable, toEqual: true, timeout: 10), "The answer just before the recent messages")
                     picture("Reading an earlier answer")
                     jump.tap()
                     XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 10))

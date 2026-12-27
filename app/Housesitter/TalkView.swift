@@ -7,7 +7,7 @@ struct TalkView: View {
     @State private var talk: Talk
     @State private var answering = false
     // OuroMessageList lays out every row it gets, including its accessibility elements. Start with
-    // six exchanges and bring in the preceding ones as the reader scrolls back.
+    // six exchanges and bring in the preceding ones when the reader asks.
     private static let batch = 12
     @State private var first: Int?
     /// What you answered while this was open, each with how many messages stood above it. The record doesn't keep the questions.
@@ -35,15 +35,18 @@ struct TalkView: View {
                     } else if talk.said.isEmpty, talk.outgoing == nil, talk.read {
                         note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
                     }
-                    answered(after: 0)
+                    if start > 0 {
+                        OuroButton("Show earlier messages", variant: .outline) {
+                            let previous = start - 1
+                            first = max(0, start - Self.batch)
+                            Task { page.scrollTo(previous, anchor: .center) }
+                        }
+                    } else {
+                        answered(after: 0)
+                    }
                     ForEach(rows, id: \.offset) { row in
                         if let day = row.day { note(day) }
                         message(row.said, continued: row.continued)
-                            .onScrollVisibilityChange(threshold: 0.01) { visible in
-                                if visible, row.offset == start + 1, start > 0 {
-                                    first = max(0, start - Self.batch)
-                                }
-                            }
                         answered(after: row.offset + 1)
                     }
                     if let sent = talk.outgoing { outgoing(sent) }
@@ -57,7 +60,10 @@ struct TalkView: View {
                         }
                     }
                 }
-                .onChange(of: talk.read) { first = recent }
+                .onChange(of: talk.read) {
+                    if first == nil { first = recent }
+                    find(page)
+                }
                 .onChange(of: talk.said, initial: true) { find(page) }
                 .onChange(of: alerts.turn) { find(page) }
             }
@@ -183,7 +189,7 @@ struct TalkView: View {
 
     /// Shows the answer a tapped notification was about from its first line, once it is here.
     private func find(_ page: ScrollViewProxy) {
-        guard let turn = alerts.turn, let row = talk.said.lastIndex(where: { $0.id == turn && $0.from == .agent }) else { return }
+        guard talk.read, let turn = alerts.turn, let row = talk.said.lastIndex(where: { $0.id == turn && $0.from == .agent }) else { return }
         first = min(start, row)
         alerts.turn = nil
         Task { page.scrollTo(row, anchor: .top) } // after the list has laid it out

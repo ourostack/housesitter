@@ -9,7 +9,13 @@ jobs:
       run: { shell: bash }
     steps:
       - uses: actions/checkout@v5
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: Test this patch against current main, without changing the delivery branch
+        run: |
+          git rev-parse origin/main
+          git -c user.name=Probe -c user.email=probe@example.invalid merge --no-commit --no-ff origin/main
+          git diff --check origin/main -- app scripts
+          git diff --stat origin/main -- app scripts
       - name: Prepare an isolated iPhone on a GitHub-hosted Mac
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -77,7 +83,7 @@ jobs:
           trap 'kill "$server" "$monitor"; wait "$server" "$monitor" || true; cat "$proof/load.log"; uptime' EXIT
           xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" \
             -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/testReadingTheLatestAnswerInALongChat \
-            -resultBundlePath "$proof/chat.xcresult" | tee "$proof/test.log" | grep -E 'Chat AX|error:|^Test Case|^Executed|^\*\*'
+            -resultBundlePath "$proof/chat.xcresult" | tee "$proof/test.log" | grep -E 'Chat AX|error:|^Test Case|^Executed|^\*\*|Swipe down|earlier messages|check number [0-9]+.*[Tt]ap'
           test "$(grep -c 'Chat AX ' "$proof/test.log")" -eq 12
           grep -E 'Test Case.*testReadingTheLatestAnswerInALongChat.*passed' "$proof/test.log"
       - name: Record synthetic screenshots from this test only
