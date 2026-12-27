@@ -412,6 +412,18 @@ On 15 November the app's window froze twice, it crashed once, and a macOS update
 
   **Simulators nobody uses (`"disk_prune": { "idle_simulators": true }`, off by default).** Every run also deletes, with `simctl delete`, each simulator that is shut down, wasn't used for 24 hours and that no running command names. The ones macOS made itself stay, and so does any that still has its device type's name (`iPhone 17`). **A simulator a person made and named goes too**, with the apps and data in it: nothing records whether a person or an agent made it. Under the disk floor, a scheduled run stops once enough space is free. `--dry-run` lists them even while it is off.
 
+  **Disk images of finished Copilot sessions (`"disk_prune": { "session_images": true }`, off by default).** `build-sweep` then also removes `.img`, `.qcow2`, `.cpio` and `.iso` files from the `files` folder of each Copilot session whose task is complete, once the image and the session's history have both been unchanged for 6 hours. A session still open in Copilot counts too when its task is complete. A scheduled run that started because the disk was low stops once enough is free. Everything else in the session's folder stays: its history (`events.jsonl`), scripts, notes and archives such as a tar. **The images aren't copied first**, so one that was the session's result is lost.
+
+  An image stays while any of these is true:
+
+  - a process has it open, or a running command works in the session's folder or names anything in it
+  - macOS has it attached
+  - it lies in a Git checkout in the session's folder, or under AgentBundles or a vault
+  - it has a second name (a hard link), so removing it would free nothing
+  - a qcow2 file that stays in any session's `files` folder is built on it
+
+  When a file or folder in any session's `files` can't be read, the images it may need stay, which can be all of them, and the run names it. The sweep doesn't see which files or folders another user's processes (root's too) have open. It doesn't look for images built on these ones in other places or in formats other than qcow2. `--dry-run` lists what would go even while the setting is off.
+
   **Colima data stays.** If a sweep starts below the floor and has not reached the margin, `--dry-run` and ordinary runs also check `~/.colima/_lima/_disks` on the same volume. Safe mode skips this check. The `colima` report counts disks without a matching instance folder or visible open handle (`retained_disks`) and sums their per-file allocations (`allocated_bytes`). APFS can share blocks between files. None of these bytes count as freed or removable. The report skips known protected paths. It marks the check `incomplete` if it finds launchd jobs, including the sweep itself, because it does not open their settings to check for other protected paths. It also flags [custom storage locations](https://github.com/abiosoft/colima/blob/v0.10.3/config/files.go#L49-L99) and unfinished checks.
 
   Check retained entries against your private test records: another instance may use a disk, or its owner may want the data back. When tearing down your own disposable test profile, use [`colima delete --data <profile>`](https://github.com/abiosoft/colima/blob/v0.10.3/cmd/delete.go#L27-L32) only if you intend to erase all its container data. `-f` alone skips the prompt and [keeps the data disk](https://github.com/abiosoft/colima/blob/v0.10.3/app/app.go#L277-L292).
