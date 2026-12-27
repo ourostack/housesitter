@@ -118,9 +118,9 @@ struct HomeView: View {
         }
     }
 
-    /// The Mac beside the house before you pick one: one that needs you, else one whose screen isn't private.
+    /// The Mac beside the house before you pick one: one that needs you, else the first with a screen to see.
     private var facing: Mac.ID? {
-        (fleet.macs.first { $0.needsYou && !($0.kvm != nil && $0.isPrivate) } ?? fleet.macs.first(where: \.showsPicture))?.id
+        (fleet.macs.first { $0.needsYou } ?? fleet.macs.first(where: \.mayControl))?.id
     }
 
     /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
@@ -139,7 +139,7 @@ struct HomeView: View {
             VStack(spacing: 18) {
                 Housefront(words: fleet.gable.words, lines: fleet.gable.lines, short: fleet.gable.short, busy: fleet.macs.contains { $0.work?.now != nil }) {
                     if !looked, fleet.macs.contains(where: \.mayControl) {
-                        Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.kvm != nil && $0.isPrivate } ? " Blinds stay down until you do." : "")")
+                        Text("Tap a window to look in. It won’t disturb the Mac.")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
@@ -423,25 +423,21 @@ private struct Sill: View {
     @Environment(Screens.self) private var screens
     @Environment(\.colorScheme) private var scheme
     @Environment(\.low) private var low
-    /// Whether you have been to any window, and whether you have seen blinds go up at one. The first is told above the windows.
-    @AppStorage("looked") private var looked = false
-    @AppStorage("raised") private var raised = false
 
     var body: some View {
         let paint = Paint(scheme)
         VStack(alignment: .leading, spacing: low ? 7 : 11) {
-            Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil, even: true)
+            Window(mac: mac, door: (mac.id, windows), screen: mac.mayControl ? screens[mac.id] : nil, even: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.title).font(.title3.weight(.semibold)).foregroundStyle(paint.ink)
                 if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost || mac.plugOff) ? paint.alarm : paint.soft) }
-                if looked, !raised, !away, mac.news == nil, mac.mayControl, mac.isPrivate { Text("Tap to look in").foregroundStyle(paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)
         }
         .contentShape(.rect)
-        .task(id: looks && mac.showsPicture) {
-            if looks, mac.showsPicture, let kvm = mac.address { await screens[mac.id].glance(kvm) }
+        .task(id: looks && mac.mayControl) {
+            if looks, mac.mayControl, let kvm = mac.address { await screens[mac.id].glance(kvm) }
         }
     }
 }

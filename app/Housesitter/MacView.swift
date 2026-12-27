@@ -19,8 +19,6 @@ struct MacView: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var work: Work?
-    @State private var raised = 0.0
-    @AppStorage("raised") private var seenRaised = false
     @State private var restarting = false
 
     private var mac: Mac? { fleet.macs.first { $0.id == id } }
@@ -56,12 +54,6 @@ struct MacView: View {
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
             screens[id].stop()
         }
-        .onChange(of: screens[id].seen != nil && watching, initial: true) { _, there in
-            // The blinds go up once there is something behind them.
-            guard there, raised == 0 else { return }
-            if mac?.isPrivate == true { OuroHaptics.play(.turned); seenRaised = true }
-            withAnimation(still ? nil : .spring(duration: 0.9, bounce: 0.12)) { raised = 1 }
-        }
         // Beside the house this is up before the Mac's own KVM has answered, so it asks once that has.
         .task(id: here && mac?.mayControl == true ? mac?.address : nil) {
             guard here, let mac, mac.mayControl, let kvm = mac.address else { return }
@@ -80,7 +72,7 @@ struct MacView: View {
     private var seen: Bool { mac?.mayControl == true && screens[id].seen != nil }
 
     private func window(_ mac: Mac) -> some View {
-        Window(mac: mac, corner: 7, trim: 11, raised: raised, screen: mac.mayControl ? screens[id] : nil)
+        Window(mac: mac, corner: 7, trim: 11, screen: mac.mayControl ? screens[id] : nil)
             .overlay {
                 if seen {
                     Button { withOuroAnimation(.base, reduceMotion: still) { full = id } } label: {
