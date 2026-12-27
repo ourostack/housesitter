@@ -54,7 +54,7 @@ import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mj
 import { maintainPacks } from './git-packs.mjs';
 import { shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
-import { isXcodeOutput, oneAtATime, sweepIdleScratch } from './idle-agents.mjs';
+import { isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch } from './idle-agents.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -1135,12 +1135,13 @@ function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, out }) {
   const held = (dir) => (HELD.test(dir) ? 'it is under AgentBundles or a vault' : deps.protectedDirect(dir) ? 'launchd or Housesitter runs from it' : null);
   // Scratch first: taking a build out of a checkout in it would count as a change today.
   const scratch = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders: () => idle.folders().filter((d) => !listed(d)) } }, now, quiet: t.idleAgentQuiet, dry, held, keep: (why) => keep(`scratch: ${why}`), out, until: stageEnd, late });
-  const s = (dry ? scratch() : oneAtATime(idle.lock, pidNumAlive, scratch)) || { removed: [], bytes: 0 };
+  let s = dry ? scratch() : oneAtATime(idle.lock, pidNumAlive, scratch);
+  if (!s) { s = { removed: [], bytes: 0 }; keep('scratch: another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); }
   gone.push(...s.removed.map((x) => x.dir));
   const buildOutputs = (o) => deps.buildOutputs({ ...o, xcode: true }).filter((x) => !x.standalone && !listed(x.dir));
   // Xcode's output is known by what it holds, so it may go without a .gitignore line as long as nothing in it is committed.
   const ignored = (d) => deps.ignored(d) || (isXcodeOutput(d) && idle.untracked(d));
-  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, tandemCacheTemps: null, sessionScratch: null }, dry, out, keep: (_, why) => keep(why), isOpen: deps.openFresh, late, stageEnd });
+  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, tandemCacheTemps: null, sessionScratch: null }, dry, out, keep: (_, why) => keep(why), isOpen: (d) => { const all = idle.processes(); return !all || namedBy(d, all) || deps.openFresh(d); }, late, stageEnd });
   return { removed: [...s.removed, ...b.removed], bytes: s.bytes + b.bytes, open: b.open, kept };
 }
 
@@ -2134,10 +2135,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         // A scratchpad that is a link leads out of the session, so it is left alone.
         folders: () => this.sessionScratch().map((d) => path.join(canon(d), 'scratchpad')).filter((d) => fs.lstatSync(d, { throwIfNoEntry: false })?.isDirectory()).flatMap(dirs),
         saved: (d, skip) => this.scratchSaved(d, skip), gitsIn, git, gitAt, untracked, rescueRoot, lock: path.join(state, 'idle-agents.lock'),
-        // Every running command line and working folder; null when either could not be listed.
+        // Every running process's command line and working folder; null when either could not be listed.
         processes: () => {
-          const ps = sh('/bin/ps', ['-axww', '-o', 'command='], { timeout: 60000 }), cwd = sh(LSOF, ['-nP', '-w', '-a', '-d', 'cwd', '-F', 'n'], { timeout: 60000 });
-          return ps.error || ps.status !== 0 || cwd.error || !cwd.stdout ? null : [...ps.stdout.split('\n'), ...cwd.stdout.split('\n').filter((l) => l.startsWith('n/')).map((l) => l.slice(1))];
+          const ps = sh('/bin/ps', ['-axww', '-o', 'pid=,command='], { timeout: 60000 }), cwd = sh(LSOF, ['-nP', '-w', '-a', '-d', 'cwd', '-F', 'pn'], { timeout: 60000 });
+          if (ps.error || ps.status !== 0 || cwd.error || !cwd.stdout) return null;
+          const at = new Map([...cwd.stdout.matchAll(/^p(\d+)\n(?:f.*\n)?n(\/.*)$/gm)].map((m) => [m[1], m[2]]));
+          return ps.stdout.split('\n').map((l) => l.match(/^\s*(\d+)\s(.*)$/)).filter(Boolean).map((m) => ({ command: m[2], cwd: at.get(m[1]) }));
         },
         // A file marked unchangeable would stop the removal half way.
         locked: (d) => { if (process.platform !== 'darwin') return false; const r = sh('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: 120000 }); return Boolean(r.error || r.status !== 0 || r.stdout); },

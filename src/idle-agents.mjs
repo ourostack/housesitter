@@ -13,14 +13,14 @@ const PROTECTED = /^(AgentBundles|vault|vm-extra\.img)$/i;
 const LOG = /\.(log|jsonl)$/i;
 const has = (...p) => fs.existsSync(path.join(...p));
 
-// Xcode's derived data under any name (`dd`, `DD4`): known by what it holds. One other entry beside Xcode's own, such as sources when
-// somebody built into the project folder itself, and it is not only build output.
-export function isXcodeOutput(dir) {
-  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return false; }
-  const holds = (n, kind) => ents.some((e) => e.name === n && e[kind]());
-  return (holds('ModuleCache.noindex', 'isDirectory') || (holds('info.plist', 'isFile') && holds('Build', 'isDirectory')))
-    && ents.every((e) => /^(Build|Index|Logs|SourcePackages|TextIndex|info\.plist|\.DS_Store|.+\.noindex)$/.test(e.name));
-}
+// Xcode's derived data under any name (`dd`, `DD4`): known by what it holds.
+const XCODE = /^(Build|Index|Logs|SourcePackages|TextIndex|info\.plist|\.DS_Store|.+\.noindex)$/;
+const madeByXcode = (dir) => {
+  const is = (n, kind) => { try { return fs.lstatSync(path.join(dir, n))[kind](); } catch { return false; } };
+  return is('ModuleCache.noindex', 'isDirectory') || (is('info.plist', 'isFile') && is('Build', 'isDirectory'));
+};
+// ... and nothing else: with sources beside it, because somebody built into the project folder itself, it is not only build output.
+export function isXcodeOutput(dir) { try { return madeByXcode(dir) && fs.readdirSync(dir).every((n) => XCODE.test(n)); } catch { return false; } }
 
 // What a tool makes again: 'xcode', 'swiftpm', 'cargo' (under any name, by the cache mark and record it writes) or 'packages'; or null.
 function outputKind(dir) {
@@ -28,10 +28,12 @@ function outputKind(dir) {
   if (name === 'node_modules' || name === '__pycache__' || (/^\.?venv$/.test(name) && has(dir, 'pyvenv.cfg'))) return 'packages';
   if (name === '.build' && has(dir, '..', 'Package.swift')) return 'swiftpm';
   if (has(dir, 'CACHEDIR.TAG') && has(dir, '.rustc_info.json')) return 'cargo';
-  return isXcodeOutput(dir) ? 'xcode' : null;
+  return madeByXcode(dir) ? 'xcode' : null;
 }
-// Cargo's own entries at the top of its folder; anything else there is somebody's.
-const CARGO = /^(CACHEDIR\.TAG|\.rustc_info\.json|\.rustdoc_fingerprint\.json|\.future-incompat-report\.json|\.cargo-lock|debug|release|doc|package|tmp|build|(aarch64|arm|x86_64|i\d86|wasm|riscv|thumb)\w*-[\w.-]+)$/;
+// Whether the tool made this entry at the top of its folder; anything else there is somebody's. Cargo names a folder for each build
+// profile and target, and keeps `.fingerprint` in a profile's.
+const CARGO = /^(CACHEDIR\.TAG|\.rustc_info\.json|\.rustdoc_fingerprint\.json|\.future-incompat-report\.json|\.cargo-lock|debug|release|(aarch64|arm|x86_64|i\d86|wasm|riscv|thumb)\w*-[\w.-]+)$/;
+const madeEntry = (kind, dir, n) => (kind === 'xcode' ? XCODE.test(n) : kind === 'cargo' ? CARGO.test(n) || has(dir, n, '.fingerprint') : Boolean(kind));
 // The clones of packages Xcode and SwiftPM keep: the one place in build output where a git checkout is not somebody's work.
 const PACKAGE_CLONES = { xcode: ['SourcePackages/checkouts', 'SourcePackages/repositories'], swiftpm: ['checkouts', 'repositories'] };
 
@@ -55,9 +57,9 @@ function look(top, { since, until, moved = false }) {
     if (Math.max(st.mtimeMs, moved && p === top ? 0 : st.ctimeMs) >= since) return { why: 'it changed within 24 h' };
     if (!st.isDirectory()) { if (st.isFile() && !output && !checkout) files.push({ p, size: st.size }); continue; }
     let names; try { names = fs.readdirSync(p); } catch { return { why: 'it could not be read' }; }
-    const kind = output ? null : outputKind(p), git = checkout || names.includes('.git') || ['HEAD', 'objects', 'refs'].every((n) => names.includes(n));
+    const git = names.includes('.git') || ['HEAD', 'objects', 'refs'].every((n) => names.includes(n)), kind = output || git ? null : outputKind(p);
     if (kind) { outputs.push(p); clones.push(...(PACKAGE_CLONES[kind] || []).map((n) => path.join(p, n))); }
-    for (const n of names) stack.push({ p: path.join(p, n), output: output || (kind === 'cargo' ? CARGO.test(n) : Boolean(kind)), checkout: git && kind !== 'cargo' });
+    for (const n of names) stack.push({ p: path.join(p, n), output: output || madeEntry(kind, p, n), checkout: git || (checkout && !kind) });
   }
   return { outputs, clones, files };
 }
@@ -81,11 +83,11 @@ function ignoredFiles(gits, outputs, git) {
 // What `git status` and the branches don't show: why a checkout holds work of its own after all, or null.
 function hiddenWork({ dir, gitDir, own }, git) {
   const ask = (...a) => { const r = git(dir, ['--no-optional-locks', ...a]); return r.status === 0 ? r.stdout : null; };
-  if (['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'sequencer'].some((n) => has(gitDir, n))) return 'a git checkout in it is in the middle of a rebase, merge or bisect';
-  if (own && has(gitDir, 'modules')) return 'a git checkout in it has submodules';
-  const flags = ask('ls-files', '-v', '-z'), tags = own ? ask('log', '--oneline', '-1', '--tags', '--not', '--remotes') : '';
-  if (flags == null || tags == null) return 'a git checkout in it could not be read';
-  if (tags) return 'a git checkout in it has a tag that is not on a remote branch';
+  if (['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG', 'sequencer', 'MERGE_AUTOSTASH'].some((n) => has(gitDir, n))) return 'a git checkout in it is in the middle of a rebase, merge or bisect';
+  const flags = ask('ls-files', '-v', '-z'), entries = ask('ls-files', '-s', '-z'), refs = own ? ask('log', '--oneline', '-1', '--all', '--not', '--remotes') : '';
+  if (flags == null || entries == null || refs == null) return 'a git checkout in it could not be read';
+  if (has(gitDir, 'modules') || entries.split('\0').some((l) => l.startsWith('160000 '))) return 'a git checkout in it has submodules'; // git says nothing about files in one that isn't checked out
+  if (refs) return 'a git checkout in it has a tag or other ref that is not on a remote branch';
   return flags.split('\0').some((l) => /^[a-zS]/.test(l) && has(dir, l.slice(2))) ? 'a git checkout in it has files git was told not to compare' : null;
 }
 
@@ -101,7 +103,10 @@ function empty(dir, remove) {
   remove(dir);
 }
 
-// Copies `files` out of `from` and reads every copy back. Only this user can open the folder they go to.
+// A new folder nobody else has, that only this user can open.
+function rescueFolder(root, name) { fs.mkdirSync(root, { recursive: true, mode: 0o700 }); return fs.mkdtempSync(path.join(root, name)); }
+
+// Copies `files` out of `from` and reads every copy back.
 function copyOut(files, from, to) {
   fs.mkdirSync(to, { recursive: true, mode: 0o700 });
   for (const { rel } of files) {
@@ -113,39 +118,45 @@ function copyOut(files, from, to) {
   }
 }
 
-// Whether a running process works with the folder without holding it open: a command names it, or a command or working folder is the
-// scratchpad itself, as in `cd <scratchpad> && while sleep 30; do ./tools/poll.sh; done`. Null when ps or lsof did not answer.
-function inUse(dir, processes) {
-  const says = processes(); if (!says) return null;
-  const short = (p) => p.replace(/^\/private(?=\/)/, ''), pad = short(path.dirname(dir)), me = short(dir);
-  const after = (p, re) => says.some((c) => c.split(p).slice(1).some((rest) => re.test(rest)));
-  return after(me, /^(?![\w.-])/) || after(pad, /^\/*(?![\w.\-/])/);
+const plain = (p) => p.replace(/^\/private(?=\/)/, ''); // /tmp and /private/tmp are one folder
+const says = (p, next, before = '') => new RegExp(`${before}${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${next}`);
+/** Whether a running process works with the folder without holding it open: its command names it, in full or from its working folder, as
+ * in `while sleep 30; do ../tools/poll.sh; done`. `processes`: [{ command, cwd }]. */
+export function namedBy(dir, processes) {
+  const me = plain(dir), end = '(?![\\w.-])', full = says(me, end);
+  return processes.some(({ command, cwd }) => full.test(command) || (cwd && plain(cwd) !== me && says(path.relative(plain(cwd), me), end, '(?<![\\w.-])').test(command)));
+}
+// Whether one works in the scratchpad itself, or names it: from there it can use any folder in it.
+function inPad(pad, processes) {
+  const me = plain(pad), itself = says(me, '/*(?![\\w.\\-/])');
+  return processes.some(({ command, cwd }) => (cwd && plain(cwd) === me) || itself.test(command));
 }
 
 /** Judges every scratch folder `deps.idle.folders()` names. Returns { removed: [{ dir, bytes, saved, left_out }], bytes }: `saved` is
- * where its small files went, `left_out` names those too big to copy. */
+ * the folder with copies of its small files and a list, `left_out` names those too big to copy. */
 export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false }) {
   const { folders, saved, gitsIn, git, gitAt, processes, locked: fixed, rescueRoot } = deps.idle, removed = [], since = now - quiet;
-  const OPEN = 'a process has it open', USED = 'a running process names or works in it, or in the scratchpad itself', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+  const OPEN = 'a process has it open', USED = 'a running process names it, or works in the scratchpad itself', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
   let bytes = 0;
   for (const dir of folders()) {
     if (late()) break;
     const stay = (why) => { keep(why); if (!/changed within|no time left/.test(why)) out(`kept scratch ${dir}: ${why}`); };
-    const busy = (p) => { const u = inUse(dir, processes); return u == null ? 'the running processes could not be listed' : u ? USED : deps.openFresh(p) ? OPEN : null; };
+    const busy = (p) => { const all = processes(); return !all ? 'the running processes could not be listed' : inPad(path.dirname(dir), all) || namedBy(dir, all) ? USED : deps.openFresh(p) ? OPEN : null; };
     if (dir.endsWith(EMPTYING)) { // everything in it was checked and copied out before the run that began this stopped
       const size = deps.size(dir);
+      if (deps.openFresh(dir)) { stay(OPEN); continue; }
       if (!dry) { try { empty(dir, deps.remove); } catch (e) { stay(`what is left of it could not be removed (${e.code || e.message})`); continue; } }
       bytes += size; removed.push({ dir, bytes: size }); out(`${dry ? 'would remove' : 'removed'} the rest of ${dir}`);
       continue;
     }
     if (dir.endsWith(ASIDE)) { // nothing was removed yet: give it its name back, and judge it another day
       const back = dir.slice(0, -ASIDE.length);
-      if (!dry && !fs.existsSync(back)) fs.renameSync(dir, back);
+      try { if (!dry && !fs.existsSync(back)) fs.renameSync(dir, back); } catch { /* the next run tries again */ }
       stay('an earlier run stopped while checking it');
       continue;
     }
-    // ps and lsof write other characters their own way, so a command that names it could go unseen.
-    const why = held(dir) || (/[^ -~]/.test(dir) ? 'its name has characters a process list may not show' : null);
+    // A shell escapes a space, and ps writes other alphabets its own way, so a command that names it could go unseen.
+    const why = held(dir) || (/[^\w./@%+=:,~-]/.test(dir) ? 'its name has characters a process list may show another way' : null);
     if (why) { stay(why); continue; }
     const seen = look(dir, { since, until });
     if (seen.why) { stay(seen.why); continue; }
@@ -164,25 +175,30 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     if (used) { stay(used); continue; }
     const row = { dir, bytes: size, ...(big.length ? { left_out: big } : {}) };
     if (!dry) {
-      const aside = dir + ASIDE, emptying = dir + EMPTYING, to = path.join(rescueRoot, `scratch-${path.basename(path.resolve(dir, '../..')).slice(0, 8)}-${path.basename(dir)}-${now}`);
+      const aside = dir + ASIDE, emptying = dir + EMPTYING;
       let bad = null;
       try {
         fs.renameSync(dir, aside);
         bad = look(aside, { since, until, moved: true }).why || busy(aside);
-        if (!bad && small.length) { row.saved = to; copyOut(small, aside, to); }
+        if (!bad && all.length) {
+          row.saved = rescueFolder(rescueRoot, `scratch-${path.basename(path.resolve(dir, '../..')).slice(0, 8)}-${path.basename(dir)}-`);
+          copyOut(small, aside, path.join(row.saved, 'files'));
+          // Written before anything goes, so a run cut short still says what was here.
+          fs.writeFileSync(path.join(row.saved, 'removed.json'), JSON.stringify({ dir, at: new Date(now).toISOString(), copied: small.map((f) => f.rel), not_copied: big }, null, 1));
+        }
         if (!bad) fs.renameSync(aside, emptying);
       } catch (e) { bad = `it could not be set aside and copied (${e.code || e.message})`; }
       if (bad) {
-        try { if (row.saved) deps.remove(to); } catch { /* a spare copy */ }
+        try { if (row.saved) deps.remove(row.saved); } catch { /* a spare copy */ }
         try { if (fs.existsSync(aside) && !fs.existsSync(dir)) fs.renameSync(aside, dir); } catch { /* the next run gives it its name back */ }
         stay(fs.existsSync(aside) ? `${bad}; it is now at ${aside}` : bad);
         continue;
       }
       try {
+        // The checkout is out of its place, so this only drops the repository's note of it.
+        for (const g of linked) if (gitAt(g.common, ['worktree', 'remove', g.dir]).status !== 0) out(`git still lists the removed worktree ${g.dir}`);
         empty(emptying, deps.remove);
-      } catch (e) { stay(`part of it could not be removed (${e.code || e.message}); the rest is at ${emptying}${row.saved ? `, copies of its small files at ${row.saved}` : ''}`); continue; }
-      // Its checkout is gone, so this only drops the repository's note of it.
-      for (const g of linked) if (gitAt(g.common, ['worktree', 'remove', g.dir]).status !== 0) out(`git still lists the removed worktree ${g.dir}`);
+      } catch (e) { stay(`part of it could not be removed (${e.code || e.message}); the rest is at ${emptying}${row.saved ? `, and ${row.saved} says what it held` : ''}`); continue; }
     }
     bytes += size; removed.push(row);
     out(`${dry ? 'would remove' : 'removed'} idle scratch ${dir}: ${(size / 1073741824).toFixed(1)} GiB${small.length ? `; ${plural(small.length, 'small file')} ${dry ? 'would be ' : ''}copied to ${row.saved || rescueRoot}` : ''}${big.length ? `; not copied, over ${SAVE.file / 1048576} MiB: ${big.slice(0, 5).join(', ')}${big.length > 5 ? ` and ${big.length - 5} more` : ''}` : ''}`);
@@ -190,15 +206,16 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   return { removed, bytes };
 }
 
-/** Runs `work` unless another run is at it: two would undo each other's renames. A lock whose process is gone, or 6 hours old, is taken over. */
+/** Runs `work` unless another run is at it: two would undo each other's renames. A lock whose process is gone, or 6 hours old, is taken
+ * over. Null when it could not have the lock. */
 export function oneAtATime(file, alive, work) {
-  const take = () => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, String(process.pid), { flag: 'wx' }); };
-  try { take(); } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-    let stale; try { stale = !alive(Number(fs.readFileSync(file, 'utf8'))) || Date.now() - fs.statSync(file).mtimeMs > 6 * 3600000; } catch { stale = false; }
-    if (!stale) return null;
+  const take = () => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, String(process.pid), { flag: 'wx' }); return true; } catch { return false; } };
+  const holder = () => { try { return Number(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+  if (!take()) {
+    const pid = holder();
+    if (pid == null || (alive(pid) && Date.now() - fs.statSync(file).mtimeMs < 6 * 3600000)) return null;
     fs.rmSync(file, { force: true });
-    try { take(); } catch { return null; }
+    if (!take()) return null;
   }
-  try { return work(); } finally { fs.rmSync(file, { force: true }); }
+  try { return work(); } finally { if (holder() === process.pid) fs.rmSync(file, { force: true }); }
 }
