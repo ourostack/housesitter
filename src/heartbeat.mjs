@@ -16,7 +16,7 @@ import path from 'node:path';
 import { appGeneration, appReady, appRestores, findMain, finishResumes, isDone, pendingRestart, restart, resumeSummary, runInProgress, skipOf, snapshot, stateDir, T, unheldResults, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
 import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
-import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, writeJson } from './recovery.mjs';
+import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, withoutMessages, writeJson } from './recovery.mjs';
 
 export const HB = {
   freeze: 0, // the silence itself (see progress.mjs) is the wait
@@ -177,11 +177,11 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
     capture: async (dir, { pid, others = [] }) => {
       fs.mkdirSync(dir, { recursive: true });
       const files = [];
-      const grab = async (name, file, argv, timeoutMs = 20000) => { const r = await run(file, argv, { timeoutMs }); try { fs.writeFileSync(path.join(dir, name), r.stdout + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')); files.push(name); } catch { /* best effort */ } return r; };
+      const grab = async (name, file, argv, keep = (s) => s) => { const r = await run(file, argv, { timeoutMs: 20000 }); try { fs.writeFileSync(path.join(dir, name), keep(r.stdout) + (r.stderr ? `\n[stderr]\n${r.stderr}` : '')); files.push(name); } catch { /* best effort */ } return r; };
       await Promise.all([
         run('/usr/bin/sample', [String(pid), '5', '-mayDie', '-file', path.join(dir, 'sample-main.txt')], { timeoutMs: 30000 }).then(() => files.push('sample-main.txt')),
         ...others.slice(0, 4).map((p) => run('/usr/bin/sample', [String(p), '3', '-mayDie', '-file', path.join(dir, `sample-${p}.txt`)], { timeoutMs: 30000 }).then(() => files.push(`sample-${p}.txt`))),
-        grab('ps.txt', '/bin/ps', ['-axo', 'pid,ppid,stat,pcpu,pmem,etime,command']),
+        grab('ps.txt', '/bin/ps', ['-axo', 'pid,ppid,stat,pcpu,pmem,etime,command'], withoutMessages),
         grab('uptime.txt', '/usr/bin/uptime', []),
         grab('vm_stat.txt', '/usr/bin/vm_stat', []),
         grab('swap.txt', '/usr/sbin/sysctl', ['vm.swapusage', 'kern.boottime']),
