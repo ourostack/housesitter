@@ -80,19 +80,39 @@ import XCTest
                 }
             }
 
-            func testLiteralDraft() throws {
-                continueAfterFailure = false
-                try select("rich")
-                launch()
-                app.buttons["Ask Housesitter"].firstMatch.tap()
-                let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
-                let draft = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
-                XCTAssertTrue(draft.waitForExistence(timeout: 15))
-                draft.tap()
-                draft.typeText("**Literal** _mine_ [North](https://example.invalid) `x_y`")
-                print("OBSERVE draft \(String(describing: draft.value))")
-                observe("unsent-draft")
-            }
         }
+    }
+
+    func testLiteralDraft() throws {
+        continueAfterFailure = false
+        try select("rich")
+        launch()
+        app.buttons["Ask Housesitter"].firstMatch.tap()
+        let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
+        let draft = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
+        draft.tap()
+        draft.typeText("**Literal** _mine_ [North](https://example.invalid) `x_y`")
+        print("OBSERVE draft \(String(describing: draft.value))")
+        observe("unsent-draft")
+    }
+
+    func testExistingHouse() throws {
+        continueAfterFailure = false
+        let all = [4173, 4174, 4175]
+        for key in ["existing", "named"] {
+            try select(key)
+            launch(ports: all)
+            sleep(8)
+            observe(key)
+            app.swipeUp(velocity: .slow)
+            observe(key + "-lower")
+        }
+        try select("offline")
+        sleep(32)
+        observe("away")
+        try select("named")
+        sleep(13)
+        observe("reconnected")
     }
 }

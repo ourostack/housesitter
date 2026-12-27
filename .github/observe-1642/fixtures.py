@@ -33,6 +33,7 @@ answers = {
     "long": "FirstWord\n\n" + "\n\n".join(f"**Section {n}**: keep every leaf, bark and branch." for n in range(1, 25)) + "\n\n" + "z" * 120 + "\n\nFinalWord",
 }
 current = "rich"
+offline = False
 
 
 class Events(socketserver.StreamRequestHandler):
@@ -118,14 +119,19 @@ class Sample:
         return self.headers.get("Origin", "").startswith("http://127.0.0.1:")
 
     def do_GET(self):
-        global current
+        global current, offline
         if self.path.startswith("/case/"):
             key = self.path.split("/")[-1]
-            if key in answers:
+            offline = key == "offline"
+            if offline:
+                print("one loopback page offline")
+            elif key in answers:
                 current = key
             else:
                 house(key)
             return self.answer(200, {"case": key})
+        if offline and self.server.server_port == 4174:
+            return self.answer(503, {"error": "fake Mac offline"})
         if self.path in ("/api/macs", "/api/talk", "/api/talk?notice", "/api/work", "/api/screen"):
             return super().do_GET()
         self.answer(404, {"error": "fixture: GET not in scenario"})

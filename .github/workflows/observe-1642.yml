@@ -53,10 +53,16 @@ jobs:
           fi
           node observer/.github/observe-1642/check-ins.mjs > evidence/checks.json
           jq '.result | map_values(map(.posted | [.name,.problems]))' evidence/checks.json
-          if command -v ffmpeg; then
+          if ! command -v ffmpeg; then
+            python3 -m pip install --only-binary=:all: --target "$RUNNER_TEMP/frames" --no-deps imageio-ffmpeg==0.6.0
+            ff=$(PYTHONPATH="$RUNNER_TEMP/frames" python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+          else
+            ff=ffmpeg
+          fi
+          if "$ff" -version | head -1; then
             for pair in 0:640x360:blue 1:480x360:orange 2:720x360:purple; do
               IFS=: read -r id size ink <<< "$pair"
-              ffmpeg -loglevel error -f lavfi -i "color=c=$ink:s=$size" -frames:v 1 -c:v libx264 -pix_fmt yuv420p -f h264 "$RUNNER_TEMP/$id.h264"
+              "$ff" -loglevel error -f lavfi -i "color=c=$ink:s=$size" -frames:v 1 -c:v libx264 -pix_fmt yuv420p -f h264 "$RUNNER_TEMP/$id.h264"
             done
           else
             echo 'No ffmpeg: real video aspect ratios not exercised' | tee -a evidence/identity.txt
@@ -90,8 +96,10 @@ jobs:
           else
             echo 'Notice callback could not be built' | tee -a evidence/identity.txt
           fi
-          xcodebuild test-without-building "${opts[@]}" -only-testing:HousesitterUITests/Observation \
+          xcodebuild test-without-building "${opts[@]}" -only-testing:HousesitterUITests/Observation/testExistingHouse -only-testing:HousesitterUITests/Observation/testLiteralDraft \
             -resultBundlePath "$RUNNER_TEMP/observations.xcresult" > "$RUNNER_TEMP/test.log" 2>&1 || { tail -30 "$RUNNER_TEMP/test.log"; exit 1; }
+          grep -q 'testLiteralDraft.*passed' "$RUNNER_TEMP/test.log"
+          grep -q 'testExistingHouse.*passed' "$RUNNER_TEMP/test.log"
       - name: Retain only named synthetic captures and observations
         if: always()
         run: |
