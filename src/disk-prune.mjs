@@ -54,7 +54,7 @@ import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mj
 import { maintainPacks } from './git-packs.mjs';
 import { shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
-import { isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch } from './idle-agents.mjs';
+import { isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch, sweepIdleSimulators } from './idle-agents.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -117,6 +117,7 @@ export const DP = {
   sessionScratchQuiet: 6 * 3600000, // under the floor, a Claude session's scratch goes once it and the transcript were untouched this long
   buildSweepEvery: 24 * 3600000,
   idleAgents: false, // opt-in: build-sweep also judges each build folder and each scratch folder of a session by itself, so an idle agent keeps neither (idle-agents.mjs)
+  idleSimulators: false, // opt-in: build-sweep also deletes simulators somebody made that nobody used for `idleAgentQuiet`
   idleAgentQuiet: 24 * 3600000, // ... once nothing in that folder changed for this long
   buildSweepBudget: 30 * 60000,
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
@@ -133,7 +134,7 @@ export const DP = {
 const GIB = 1073741824;
 export const gib = (b) => `${(b / GIB).toFixed(1)} GiB`;
 
-// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, share_worktree_files, compress_idle_sessions, idle_agents, hygiene }.
+// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, share_worktree_files, compress_idle_sessions, idle_agents, idle_simulators, hygiene }.
 // `disk_prune.repo_roots`: the folders whose repositories' worktrees the build-output stage searches; ~ is the home folder. Anything else keeps the default.
 export const repoRootsOf = (cfg = {}, home = os.homedir()) => (Array.isArray(cfg?.repo_roots) && cfg.repo_roots.every((d) => typeof d === 'string') ? { repoRoots: cfg.repo_roots.map((d) => d.replace(/^~(?=\/|$)/, home)) } : {});
 
@@ -152,6 +153,7 @@ export function diskPruneSettings(cfg = {}) {
     ...(c.share_worktree_files === true ? { shareWorktreeFiles: true } : {}),
     ...(c.compress_idle_sessions === true ? { compressIdleSessions: true } : {}),
     ...(c.idle_agents === true ? { idleAgents: true } : {}),
+    ...(c.idle_simulators === true ? { idleSimulators: true } : {}),
     hygiene: hygieneSettings(c.hygiene),
   };
 }
@@ -1112,6 +1114,16 @@ export async function buildSweep(opts, deps, say = () => {}) {
       idle = null;
     }
   }
+  let sims = null;
+  if (given.simulators && (t.idleSimulators || opts.dry_run)) {
+    const on = t.idleSimulators, kept = {};
+    sims = { ...sweepIdleSimulators({ sims: given.simulators, processes: given.idle().processes, now, quiet: t.idleAgentQuiet, dry: opts.dry_run, late, until: stageEnd, keep: (why) => { kept[why] = (kept[why] || 0) + 1; }, out: on ? out : (m) => out(`with disk_prune.idle_simulators on: ${m}`) }), kept };
+    if (on) {
+      r.removed.push(...sims.removed); r.bytes += sims.bytes;
+      for (const [k, v] of Object.entries(kept)) keeps[`simulator: ${k}`] = v;
+      sims = null;
+    }
+  }
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
     const c = retainedColima(deps, stageEnd);
@@ -1122,7 +1134,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
       out(`${kept}${c.incomplete ? 'Colima check incomplete. ' : ''}${check}`);
     }
   }
-  if (opts.dry_run) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}) };
+  if (opts.dry_run) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}) };
   deps.writeSweep({ at: now }); deps.sweepLog(row);
   return { action: 'swept', ...row };
 }
@@ -1151,10 +1163,12 @@ export function buildSweepSummary(r) {
   let text = `build sweep (${r.why}): ${preview ? 'would free' : 'freed'} ${gib(r.freed)} from ${r.removed.length} folder(s); ${gib(r.free_after)} free${kept ? `; kept ${kept}` : ''}`;
   if (preview) {
     text += '\nDry run; nothing was removed.';
-    if (r.removed.length) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
-    else text += ' No agent on this Mac would see a change.';
+    if (r.removed.some((x) => x.simulator)) text += ' Each simulator marked "would delete" goes with the apps and data in it.';
+    if (r.removed.some((x) => !x.simulator)) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
+    if (!r.removed.length) text += ' No agent on this Mac would see a change.';
     if (r.colima) text += ' Colima data stays.';
     if (r.with_idle_agents) text += ` With disk_prune.idle_agents on, it would also free ${gib(r.with_idle_agents.bytes)} from ${r.with_idle_agents.removed.length} folder(s) of idle agents.`;
+    if (r.with_idle_simulators) text += ` With disk_prune.idle_simulators on, it would also free ${gib(r.with_idle_simulators.bytes)} from ${r.with_idle_simulators.removed.length} simulator(s).`;
   }
   return text;
 }
@@ -2127,6 +2141,28 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     sessionScratch: () => {
       const dirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
       return dirs(claudeTmp).flatMap(dirs).filter((d) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(path.basename(d)));
+    },
+    // This user's simulators; null when simctl did not answer, or the record of the ones macOS made itself could not be read. No simulator folder means none, and nothing is run: on a Mac without
+    // developer tools xcrun asks the person to install them.
+    simulators: {
+      list: () => {
+        const root = path.join(home, 'Library', 'Developer', 'CoreSimulator', 'Devices');
+        if (!fs.existsSync(root)) return [];
+        const r = sh('/usr/bin/xcrun', ['simctl', 'list', '-j', 'devices', 'devicetypes'], { timeout: 120000 });
+        // DefaultDevices names, by runtime and device type, each simulator macOS made itself.
+        const own = sh('/usr/bin/plutil', ['-extract', 'DefaultDevices', 'xml1', '-o', '-', path.join(root, 'device_set.plist')], { timeout: 60000 });
+        if (own.error || own.status !== 0) return null;
+        const record = (udid) => { try { return fs.statSync(path.join(root, udid, 'device.plist')).mtimeMs; } catch { return NaN; } }; // no date: it stays
+        try {
+          const { devices, devicetypes } = JSON.parse(r.stdout), types = new Map(devicetypes.map((x) => [x.identifier, x.name]));
+          return Object.values(devices).flat().map((d) => {
+            const dir = path.join(root, d.udid);
+            // Its record also changes when it is made, renamed, started or stopped.
+            return { udid: d.udid, dir, name: d.name, type: types.get(d.deviceTypeIdentifier), own: own.stdout.includes(d.udid), state: d.state, used: Math.max(Date.parse(d.lastUsedAt) || 0, record(d.udid)), bytes: (d.dataPathSize || 0) + (d.logPathSize || 0) };
+          });
+        } catch { return null; }
+      },
+      remove: (udid) => sh('/usr/bin/xcrun', ['simctl', 'delete', udid], { timeout: 300000 }).status === 0,
     },
     // What `sweepIdleScratch` asks: every folder in a session's scratchpad, and the git and process questions about one.
     idle() {

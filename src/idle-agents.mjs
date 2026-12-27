@@ -211,6 +211,39 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   return { removed, bytes };
 }
 
+/** Deletes simulators somebody made and left: shut down, not used for `quiet`, and named by no running command. The ones
+ * macOS made itself stay (`own`; deleted, they don't come back), and so does any that still has its device type's name. Nothing says
+ * whether a person or an agent made the rest, so one a person made and named goes too, with everything in it. `sims.list()`:
+ * [{ udid, name, type, own, state, used, bytes }], or null. */
+export function sweepIdleSimulators({ sims, processes, now, quiet, dry, keep, out, until, late = () => false }) {
+  const removed = [], why = (d, all) => {
+    if (d.own || d.name === d.type || !d.type) return 'it may be one of Xcode\'s own';
+    if (d.state !== 'Shutdown') return 'it is not shut down';
+    if (!(d.used < now - quiet)) return 'it was used within 24 h';
+    const named = ({ command }) => [d.udid, d.name].some((n) => command.toLowerCase().includes(n.toLowerCase()));
+    return !all ? 'the running processes could not be listed' : all.some(named) ? 'a running process names it' : null;
+  };
+  let bytes = 0;
+  const found = sims.list();
+  if (!found) { keep('they could not be listed'); out('kept all simulators: they could not be listed'); return { removed, bytes }; }
+  for (let d of found) {
+    if (late()) break;
+    const { udid } = d;
+    if (Date.now() > until) { keep('there was no time left to check it'); continue; }
+    let kept = why(d, []), all;
+    if (!kept) kept = why(d, all = processes());
+    if (!kept && !dry) { // listed again last thing: somebody may have started it since
+      d = (sims.list() || []).find((x) => x.udid === udid);
+      kept = d ? why(d, all) : 'it could not be listed again';
+    }
+    if (kept) { keep(kept); continue; }
+    if (!dry && !sims.remove(udid)) { keep('simctl would not delete it'); out(`simctl would not delete simulator ${d.name} (${udid})`); continue; }
+    bytes += d.bytes; removed.push({ dir: d.dir, simulator: d.name, bytes: d.bytes });
+    out(`${dry ? 'would delete' : 'deleted'} idle simulator ${d.name} (${udid}): ${(d.bytes / 1073741824).toFixed(1)} GiB`);
+  }
+  return { removed, bytes };
+}
+
 /** Runs `work` unless another run is at it: two would undo each other's renames. A lock whose process is gone, or 6 hours old, is taken
  * over. Null when it could not have the lock. */
 export function oneAtATime(file, alive, work) {
