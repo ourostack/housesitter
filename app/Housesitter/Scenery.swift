@@ -145,20 +145,24 @@ private struct Fireworks: View {
     private func burst(_ c: GraphicsContext, _ sky: CGSize, _ dice: Dice, age: Double) {
         guard age > 0.01, age < 1 else { return }
         var dice = dice
-        let at = CGPoint(x: sky.width * dice.roll(0.10...0.90), y: sky.height * dice.roll(0.22...0.62))
-        let size = min(sky.width, 460) * (often < 0.5 ? dice.roll(0.04...0.06) : dice.roll(0.06...0.10))
+        // High, where the roof leaves sky: lower down, the house hides most of each one.
+        let at = CGPoint(x: sky.width * dice.roll(0.10...0.90), y: sky.height * dice.roll(0.18...0.38))
+        // At midnight they are the show: larger, with longer and brighter sparks. In the evening one is small and far off.
+        let show = often >= 0.5, sparks = show ? 22 : 18, width = show ? 2.4 : 1.5, from = show ? 0.45 : 0.7
+        let size = min(sky.width, 460) * (show ? dice.roll(0.10...0.15) : dice.roll(0.04...0.06))
         let color = Color.hex([0xFFD27A, 0xFF9AAE, 0x9EF0C9, 0xA9CCFF, 0xFFF1D6][Int(dice.roll() * 5)])
         // It opens fast and slows, sinks a little, and comes and goes gently: never a flash.
         let reach = size * (1 - pow(1 - age, 3)), light = min(1, age / 0.15) * pow(1 - age, 1.5)
         let middle = CGPoint(x: at.x, y: at.y + size * 0.5 * age * age)
         c.fill(Path(ellipseIn: CGRect(x: middle.x - reach * 1.4, y: middle.y - reach * 1.4, width: reach * 2.8, height: reach * 2.8)),
-               with: .radialGradient(Gradient(colors: [color.opacity(0.18 * light), .clear]), center: middle, startRadius: 0, endRadius: reach * 1.4))
-        for i in 0..<18 {
-            let a = 2 * Double.pi * (Double(i) + dice.roll(-0.3...0.3)) / 18, r = reach * dice.roll(0.8...1)
-            let tip = CGPoint(x: middle.x + cos(a) * r, y: middle.y + sin(a) * r), tail = CGPoint(x: middle.x + cos(a) * r * 0.7, y: middle.y + sin(a) * r * 0.7)
+               with: .radialGradient(Gradient(colors: [color.opacity((show ? 0.32 : 0.18) * light), .clear]), center: middle, startRadius: 0, endRadius: reach * 1.4))
+        for i in 0..<sparks {
+            let a = 2 * Double.pi * (Double(i) + dice.roll(-0.3...0.3)) / Double(sparks), r = reach * dice.roll(0.8...1)
+            let tip = CGPoint(x: middle.x + cos(a) * r, y: middle.y + sin(a) * r), tail = CGPoint(x: middle.x + cos(a) * r * from, y: middle.y + sin(a) * r * from)
             var spark = Path()
             spark.move(to: tail); spark.addLine(to: tip)
-            c.stroke(spark, with: .linearGradient(Gradient(colors: [color.opacity(0), color.opacity(light)]), startPoint: tail, endPoint: tip), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            c.stroke(spark, with: .linearGradient(Gradient(colors: [color.opacity(0), color.opacity(light)]), startPoint: tail, endPoint: tip), style: StrokeStyle(lineWidth: width, lineCap: .round))
+            if show { c.fill(Path(ellipseIn: CGRect(x: tip.x - width, y: tip.y - width, width: width * 2, height: width * 2)), with: .color(color.opacity(light))) }
         }
     }
 }
