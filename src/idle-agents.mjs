@@ -14,7 +14,7 @@ const LOG = /\.(log|jsonl)$/i;
 const has = (...p) => fs.existsSync(path.join(...p));
 
 // Xcode's derived data under any name (`dd`, `DD4`): known by what it holds.
-const XCODE = /^(Build|Index|Logs|SourcePackages|TextIndex|info\.plist|\.DS_Store|.+\.noindex)$/;
+const XCODE = /^(Build|Index|Logs|SourcePackages|TextIndex|info\.plist|\.DS_Store|(ModuleCache|Index|SDKStatCaches|CompilationCache|SymbolCache|Intermediates)\.noindex)$/;
 const madeByXcode = (dir) => {
   const is = (n, kind) => { try { return fs.lstatSync(path.join(dir, n))[kind](); } catch { return false; } };
   return is('ModuleCache.noindex', 'isDirectory') || (is('info.plist', 'isFile') && is('Build', 'isDirectory'));
@@ -87,6 +87,11 @@ function hiddenWork({ dir, gitDir, own }, git) {
   const flags = ask('ls-files', '-v', '-z'), entries = ask('ls-files', '-s', '-z'), refs = own ? ask('log', '--oneline', '-1', '--all', '--not', '--remotes') : '';
   if (flags == null || entries == null || refs == null) return 'a git checkout in it could not be read';
   if (has(gitDir, 'modules') || entries.split('\0').some((l) => l.startsWith('160000 '))) return 'a git checkout in it has submodules'; // git says nothing about files in one that isn't checked out
+  // "Pushed" is git's own note of a remote. One on this Mac may be gone, or be in the same folder.
+  const urls = git(dir, ['config', '--get-regexp', '^remote\\..*\\.url$']), top = ask('rev-parse', '--show-toplevel');
+  if (urls.status > 1 || top == null) return 'a git checkout in it could not be read';
+  if (urls.stdout.split('\n').filter(Boolean).some((l) => !/^(?!file:)[\w+.-]+:\/\/|^[^/\s]+:(?!\/\/)/.test(l.slice(l.indexOf(' ') + 1)))) return 'a git checkout in it has a remote that is a folder on this Mac';
+  if (top.replace(/\n$/, '') !== fs.realpathSync(dir)) return 'a git checkout in it keeps its files somewhere else';
   if (refs) return 'a git checkout in it has a tag or other ref that is not on a remote branch';
   return flags.split('\0').some((l) => /^[a-zS]/.test(l) && has(dir, l.slice(2))) ? 'a git checkout in it has files git was told not to compare' : null;
 }

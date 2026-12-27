@@ -27,11 +27,12 @@ function mac() {
   execFileSync('git', ['init', '-q', '--bare', origin]); execFileSync('git', ['init', '-q', repo]);
   write(path.join(repo, '.gitignore'), 'dd\nkeep.env\nnode_modules\nout\n'); write(path.join(repo, 'a'));
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'a'); git(repo, 'remote', 'add', 'origin', origin); git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/x'); git(repo, 'fetch', '-q');
+  const away = (d) => git(d, 'remote', 'set-url', 'origin', 'https://github.com/example/repo.git'); // a remote on this Mac proves nothing
   const now = Date.now() + 48 * HOUR;
   const deps = { ...realDiskDeps({ home, state: path.join(home, 'st'), sharedTmp: tmp, claudeTmp: tmp, repoRoots: [path.join(home, 'code')], laneRoots: [] }), now: () => now, usage: () => ({ free: 300 * GIB, size: 460 * GIB }), sweepLog: (r) => rows.push(r) };
   const sweep = (t = ON, opts = {}, more = {}) => buildSweep({ ...opts, t }, { ...deps, ...more }, (l) => lines.push(l));
   const rescue = path.join(home, 'AgentBundles', 'disk-rescue');
-  return { home, session, pad, repo, origin, now, rows, lines, sweep, deps, rescue, clone: (d) => execFileSync('git', ['clone', '-q', '-b', 'x', origin, d], { stdio: 'pipe' }), done: () => fs.rmSync(home, { recursive: true, force: true }) };
+  return { home, session, pad, repo, origin, now, rows, lines, sweep, deps, rescue, away, clone: (d) => { execFileSync('git', ['clone', '-q', '-b', 'x', origin, d], { stdio: 'pipe' }); away(d); }, done: () => fs.rmSync(home, { recursive: true, force: true }) };
 }
 const holding = async ({ file = '', args = [], cwd }) => { // the opened file goes in the environment, so the command does not name it
   const p = spawn(process.execPath, ['-e', 'const f = process.env.HOLD; if (f) globalThis.h = require("fs").openSync(f, "r"); console.log("up"); setInterval(() => {}, 1000)', ...args], { cwd, env: { ...process.env, HOLD: file }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -46,14 +47,17 @@ test('an idle but running session loses its old build and scratch folders, and k
     write(at('notes', 'plan.md'), 'plan'); write(at('notes', 'run.log'), 'log'); write(at('notes', 'big.bin'), Buffer.alloc(SAVE.file + 1)); write(at('notes', 'node_modules', 'p', 'i.js'));
     write(at('sealed', 'mod', 'f.go'), 'go'); fs.chmodSync(at('sealed', 'mod', 'f.go'), 0o444); fs.chmodSync(at('sealed', 'mod'), 0o555);
     m.clone(at('pushed')); write(at('pushed', 'keep.env'), 'secret'); write(at('pushed', 'node_modules', 'i.js'));
-    git(m.repo, 'worktree', 'add', '-q', '--detach', at('linked', 'wt'));
+    m.away(m.repo); git(m.repo, 'worktree', 'add', '-q', '--detach', at('linked', 'wt'));
     git(m.repo, 'worktree', 'add', '-q', '--detach', at('locked', 'wt')); git(m.repo, 'worktree', 'lock', at('locked', 'wt'));
     m.clone(at('unpushed')); write(at('unpushed', 'b')); git(at('unpushed'), 'add', '.'); git(at('unpushed'), 'commit', '-qm', 'b');
     m.clone(at('unsaved')); write(at('unsaved', 'b'));
     for (const n of ['hour', 'fresh-inside', 'open', 'cwd', 'named']) write(at(n, 'deep', 'f'));
     // Work git status doesn't show, and work among what a tool made.
     m.clone(at('tagged')); write(at('tagged', 'b')); for (const a of [['checkout', '-q', '--detach'], ['add', '.'], ['commit', '-qm', 'b'], ['tag', 'mine'], ['checkout', '-q', 'x']]) git(at('tagged'), ...a);
-    m.clone(at('module')); git(at('module'), 'update-index', '--add', '--cacheinfo', `160000,${git(m.repo, 'rev-parse', 'HEAD').trim()},sub`); git(at('module'), 'commit', '-qm', 'sub'); git(at('module'), 'push', '-q', 'origin', 'HEAD:refs/heads/sub'); write(at('module', 'sub', 'only-copy.md'));
+    m.clone(at('module')); git(at('module'), 'update-index', '--add', '--cacheinfo', `160000,${git(m.repo, 'rev-parse', 'HEAD').trim()},sub`); git(at('module'), 'commit', '-qm', 'sub'); git(at('module'), 'update-ref', 'refs/remotes/origin/sub', 'HEAD'); write(at('module', 'sub', 'only-copy.md'));
+    m.clone(at('nearby')); git(at('nearby'), 'remote', 'set-url', 'origin', m.origin);
+    m.clone(at('elsewhere')); git(at('elsewhere'), 'config', 'core.worktree', m.repo);
+    xcode(at('kept-out')); write(at('kept-out', 'mine.noindex', 'n.md'));
     m.clone(at('uncompared')); git(at('uncompared'), 'update-index', '--skip-worktree', 'a'); write(at('uncompared', 'a'), 'mine');
     m.clone(at('hushed')); git(at('hushed'), 'config', 'status.showUntrackedFiles', 'no'); write(at('hushed', 'b'));
     m.clone(at('paused')); write(path.join(at('paused'), '.git', 'rebase-merge', 'autostash'));
@@ -75,24 +79,24 @@ test('an idle but running session loses its old build and scratch folders, and k
     await m.sweep({}); assert.deepEqual(files(m.home).filter((f) => !f.startsWith('st/')), before, 'with the setting off nothing goes');
     const p = await m.sweep({}, { dry_run: true });
     assert.deepEqual(files(m.home).filter((f) => !f.startsWith('st/')), before, 'a dry run removes nothing');
-    assert.deepEqual(p.removed, []); assert.match(buildSweepSummary(p), /With disk_prune\.idle_agents on, it would also free .* from 8 folder/);
+    assert.deepEqual(p.removed, []); assert.match(buildSweepSummary(p), /With disk_prune\.idle_agents on, it would also free .* from 9 folder/);
 
     const r = await m.sweep();
-    assert.deepEqual(fs.readdirSync(m.pad).sort(), ['cwd', 'fresh-inside', 'hour', 'hushed', 'link', 'linked-dep', 'locked', 'loose.txt', 'module', 'my notes', 'named', 'open', 'paused', 'tagged', 'uncompared', 'unpushed', 'unsaved', 'vaulted']);
+    assert.deepEqual(fs.readdirSync(m.pad).sort(), ['cwd', 'elsewhere', 'fresh-inside', 'hour', 'hushed', 'link', 'linked-dep', 'locked', 'loose.txt', 'module', 'my notes', 'named', 'nearby', 'open', 'paused', 'tagged', 'uncompared', 'unpushed', 'unsaved', 'vaulted']);
     assert.deepEqual(fs.readdirSync(m.repo).sort(), ['.git', '.gitignore', 'a', 'in-use'], 'both builds left the checkout an agent works in');
     assert.ok(fs.existsSync(path.join(m.session, 'tasks', 'old', 'f'))); assert.ok(fs.existsSync(path.join(m.home, 'mine', 'project', 'f')));
     assert.deepEqual(p.with_idle_agents.removed.map((x) => x.dir).sort(), r.removed.map((x) => x.dir).sort(), 'the preview named the same folders');
     assert.doesNotMatch(git(m.repo, 'worktree', 'list'), /linked/); assert.match(git(m.repo, 'worktree', 'list'), /locked/);
     const saved = Object.fromEntries(r.removed.filter((x) => x.saved).map((x) => [path.basename(x.dir), files(path.join(x.saved, 'files'))]));
-    assert.deepEqual(saved, { notes: ['plan.md', 'run.log'], pushed: ['keep.env', 'out/results.json', 'out/tgt/notes.md'], sealed: ['mod/f.go'], tgt: ['doc/mine.md', 'findings.md', 'runs/a.log'], dd: ['xcodebuild.log'] });
+    assert.deepEqual(saved, { notes: ['plan.md', 'run.log'], pushed: ['keep.env', 'out/results.json', 'out/tgt/notes.md'], sealed: ['mod/f.go'], tgt: ['doc/mine.md', 'findings.md', 'runs/a.log'], dd: ['xcodebuild.log'], 'kept-out': ['mine.noindex/n.md'] });
     const notes = r.removed.find((x) => x.dir.endsWith('notes'));
     assert.deepEqual(notes.left_out, ['big.bin']); assert.deepEqual(JSON.parse(fs.readFileSync(path.join(notes.saved, 'removed.json'))).not_copied, ['big.bin']); assert.equal(fs.readFileSync(path.join(notes.saved, 'files', 'plan.md'), 'utf8'), 'plan'); assert.equal(fs.statSync(m.rescue).mode & 0o777, 0o700);
     const why = (n) => m.lines.filter((l) => l.includes(`kept scratch ${at(n)}: `)).at(-1)?.split(`${at(n)}: `)[1];
-    assert.deepEqual(Object.fromEntries(['open', 'cwd', 'named', 'unpushed', 'unsaved', 'locked', 'vaulted', 'tagged', 'uncompared', 'hushed', 'paused', 'linked-dep', 'module', 'my notes'].map((n) => [n, why(n)])), {
+    assert.deepEqual(Object.fromEntries(['open', 'cwd', 'named', 'unpushed', 'unsaved', 'locked', 'vaulted', 'tagged', 'uncompared', 'hushed', 'paused', 'linked-dep', 'module', 'my notes', 'nearby'].map((n) => [n, why(n)])), {
       open: 'a process has it open', cwd: 'a process has it open', named: 'a running process names it, or works in the scratchpad itself', unpushed: 'a git checkout in it has commits that are not on a remote',
       unsaved: 'a git checkout in it has uncommitted or untracked changes', locked: 'a git worktree in it is locked', vaulted: 'it holds AgentBundles or a vault',
       tagged: 'a git checkout in it has a tag or other ref that is not on a remote branch', uncompared: 'a git checkout in it has files git was told not to compare', hushed: 'a git checkout in it has uncommitted or untracked changes',
-      module: 'a git checkout in it has submodules', 'my notes': 'its name has characters a process list may show another way',
+      nearby: 'a git checkout in it has a remote that is a folder on this Mac', module: 'a git checkout in it has submodules', 'my notes': 'its name has characters a process list may show another way',
       paused: 'a git checkout in it is in the middle of a rebase, merge or bisect', 'linked-dep': 'a git checkout in it has uncommitted or untracked changes',
     });
     assert.equal(r.kept['idle agents: scratch: it changed within 24 h'], 2);
