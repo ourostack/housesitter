@@ -67,7 +67,7 @@ export function startTurn({ agent, text, state, notice = NOTICE, home = os.homed
     const look = key ? setInterval(() => { if (accepted()) done(0); }, 500) : null;
     const timer = setTimeout(() => (key ? done(1, 'ouro-v2 has not taken it yet') : done(0, 'the turn was still running')), waitMs);
     child.on('error', (e) => done(1, e.message));
-    child.on('exit', (code) => (key && accepted() ? done(0) : done(code ?? 1, code === 0 ? '' : fs.readFileSync(log).subarray(from).toString().trim() || `ouro-v2 run-turn exited ${code}`)));
+    child.on('exit', (code) => (key && accepted() ? done(0) : key && code === 0 ? done(1, 'ouro-v2 ended without recording it') : done(code ?? 1, code === 0 ? '' : fs.readFileSync(log).subarray(from).toString().trim() || `ouro-v2 run-turn exited ${code}`)));
   });
 }
 

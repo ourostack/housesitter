@@ -252,6 +252,22 @@ test('a message ouro-v2 did not take stays on the KVM, and an id that is none is
   assert.deepEqual(await hand(o, null, [{ kvm: KVM, mail: [{ ...MAIL, id: "' or 1=1 --" }] }, { kvm: KVM }, { kvm: KVM, mail: 'x' }]), []);
 });
 
+test('ouro-v2 that ends well without recording it, or cannot be started, costs nobody a message or the check-in', async (t) => {
+  const o = madeUpOuro(t), heard = [], ok = async (url) => { heard.push(url); return Response.json({ ok: true }); };
+  fs.writeFileSync(o.bin, '#!/bin/bash\nexit 0\n');
+  assert.match((await hand(o, ok))[0].why, /without recording it/);
+  assert.deepEqual(heard, []);
+  const bad = await hand(madeUpOuro(t), ok, [{ kvm: KVM, mail: [{ ...MAIL, id: 'b'.repeat(32), text: 'a\0b' }, { ...MAIL, id: 'c'.repeat(32) }] }]);
+  assert.deepEqual(bad.map((r) => r.ok), [false, true]);
+});
+
+test('what a KVM sends never names another address, nor becomes part of the command', async (t) => {
+  const o = madeUpOuro(t), heard = [];
+  await hand(o, async (url) => { heard.push(url); return Response.json({ ok: true }); }, [{ kvm: KVM, mail: [{ ...MAIL, kvm: 'x; touch /tmp/no #' }] }]);
+  assert.deepEqual(heard, [`https://${KVM}:8443/api/mail`]);
+  assert.doesNotMatch(o.given(), /touch/);
+});
+
 test('an answer sent twice has one id, other words have another, and a refusal is said', async () => {
   const ids = [], fetchFn = async (_, req) => { ids.push(JSON.parse(req.body).id); return Response.json({ ok: true, new: true }); };
   for (const words of ['Done.', 'Done.', 'And the disk too.']) await answer(KVM, MAIL.id, words, { fetchFn });

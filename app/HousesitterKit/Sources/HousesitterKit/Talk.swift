@@ -131,8 +131,8 @@ import Observation
         let id = UUID().uuidString.lowercased()
         outgoing = Outgoing(text: text, about: about, id: id, triedAt: .now, state: .sending)
         posting = true
-        // `words` when they are about one Mac: a KVM that doesn't know `about` then refuses, instead of asking about the wrong Mac.
-        var body: [String: any Sendable] = [about == nil ? "text" : "words": text, "id": id]
+        // `message` when it is about one Mac: an older KVM, which would give it to Housesitter, then refuses.
+        var body: [String: any Sendable] = [about == nil ? "text" : "message": text, "id": id]
         body["about"] = about
         body["to"] = to
         do { _ = try await kvm.ask("/api/talk", body, as: Nothing.self) } catch {

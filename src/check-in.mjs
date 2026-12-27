@@ -206,18 +206,21 @@ The answer shows in the app as yours, with a notification. Run it again with oth
 
 /** Hands each message to the agent, then tells its KVM that the agent has it. One that fails stays on the KVM, which gives it again in a minute. */
 export async function handOver(answers, { agent, give, has = (id) => hasIt(agent, id), command = 'housesitter', fetchFn = fetch }) {
-  const all = answers.flatMap(({ kvm, mail }) => (Array.isArray(mail) ? mail : []).filter((m) => ID.test(m?.id) && typeof m.text === 'string').map((m) => ({ kvm, ...m })));
+  const all = answers.flatMap(({ kvm, mail }) => (Array.isArray(mail) ? mail : []).filter((m) => ID.test(m?.id) && typeof m.text === 'string').map((m) => ({ ...m, kvm })));
   return Promise.all(all.map(async ({ kvm, ...m }) => {
-    const r = has(m.id) ? { code: 0 } : await give({ key: m.id, text: letter(m, kvm, command), accepted: () => has(m.id) });
-    if (r.code !== 0) return { kvm, id: m.id, ok: false, why: r.stderr };
-    try { await post(kvm, { message: m.id }, fetchFn); return { kvm, id: m.id, ok: true }; } catch (e) { return { kvm, id: m.id, ok: false, why: e.message }; }
+    try { // one that can't be given never keeps the others, or the rest of the check-in, from going on
+      const r = has(m.id) ? { code: 0 } : await give({ key: m.id, text: letter(m, kvm, command), accepted: () => has(m.id) });
+      if (r.code !== 0) return { kvm, id: m.id, ok: false, why: r.stderr };
+      await post(kvm, { message: m.id }, fetchFn);
+      return { kvm, id: m.id, ok: true };
+    } catch (e) { return { kvm, id: m.id, ok: false, why: e.message }; }
   }));
 }
 
 async function post(kvm, body, fetchFn) {
   const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/mail`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
   const said = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(said.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(said.error || `HTTP ${r.status}`), { refused: r.status < 500 });
   return said;
 }
 

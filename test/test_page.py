@@ -716,7 +716,7 @@ class Mail(ServerCase):
         return self.post("/api/check-in", device, name=name, agent="Ada's agent", takes=takes)[1].get("mail")
 
     def send(self, turn=ID, **more):
-        return self.post("/api/talk", **dict({"words": "It's slow.\nLook?", "about": "Studio", "id": turn}, **more))
+        return self.post("/api/talk", **dict({"message": "It's slow.\nLook?", "about": "Studio", "id": turn}, **more))
 
     def said(self):
         return page.conversation()["said"]
@@ -732,7 +732,7 @@ class Mail(ServerCase):
         for _ in range(2):  # given again until that Mac says its agent has it
             [got] = self.check_in()
             self.assertEqual({k: got[k] for k in ("id", "text", "about", "by")}, {"id": self.ID, "text": "It's slow.\nLook?", "about": "Studio", "by": "Adá Example"})
-        self.assertEqual(self.said()[0]["passed"], "Waiting for Studio to pick it up", "handed over isn't had")
+        self.assertEqual(self.said()[0]["passed"], "Studio picked it up, but Ada’s agent doesn’t have it yet", "handed over isn't had")
         for wrong in (self.OTHER, "100.64.0.2"):
             self.assertEqual(self.post("/api/mail", wrong, message=self.ID)[0], 404)
             self.assertEqual(self.post("/api/mail", wrong, message=self.ID, id="b" * 32, text="Not me")[0], 404)
@@ -773,21 +773,81 @@ class Mail(ServerCase):
         self.assertEqual(self.post("/api/talk", cancel="c" * 32), (200, {"sent": True}))
 
     def test_two_macs_with_one_name_are_told_apart_by_you(self):
-        self.check_in(self.OTHER)
+        self.post("/api/check-in", self.OTHER, name="Studio", agent="Grace", takes=True)
         code, asked = self.send()
         self.assertEqual((code, sorted(w["to"] for w in asked["which"])), (409, [self.OTHER, self.MAC]))
         self.assertEqual((self.said(), self.told), ([], []), "nothing went to either")
         self.assertEqual(self.send(to="100.64.0.77")[0], 409)
         self.assertEqual(self.send(to=self.OTHER)[0], 200)
-        self.assertEqual((self.check_in(), [m["id"] for m in self.check_in(self.OTHER)]), ([], [self.ID]))
+        self.assertEqual((self.check_in(), [m["id"] for m in page.due(self.OTHER)]), ([], [self.ID]))
 
     def test_a_mac_that_takes_none_says_so_and_this_kvms_own_goes_to_the_agent_here(self):
         self.check_in(takes=False)
         self.assertEqual(self.send()[0], 409)
         self.assertIn("Studio can’t take messages from the app", self.send()[1]["error"])
-        self.check_in("100.64.0.7", "Mac mini")
+        self.post("/api/check-in", "100.64.0.7", name="Mac mini", agent=page.own_mac(0)["agent"], takes=True)
         self.assertEqual(self.send(about="Mac mini")[0], 200)
         self.assertEqual(([t[0] for t in self.told], page.mail()), (["It's slow.\nLook?"], []))
+
+    def test_leave_given_to_the_agent_here_sends_it_no_message(self):
+        with patch.object(page.Agent, "ask", lambda *a, **k: {}, create=True):
+            self.assertEqual(self.post("/api/talk", ask="r1", allow=True), (200, {"ok": True}))
+        self.assertEqual((self.told, page.mail()), ([], []))
+
+    def test_twins_with_a_kvm_never_get_each_others_messages(self):
+        own = page.own_mac(0)
+        self.check_in("100.64.0.7", own["name"])  # another Mac, with this KVM's Mac's name and another agent
+        code, asked = self.send(about=own["name"])
+        self.assertEqual((code, sorted(w["to"] for w in asked["which"])), (409, ["100.64.0.7", "own"]))
+        self.post("/api/check-in", "100.64.0.6", name=own["name"], agent=own["agent"], takes=True)  # this KVM's own Mac
+        self.assertEqual(sorted(w["to"] for w in self.send(about=own["name"])[1]["which"]), ["100.64.0.7", "own"], "listed once")
+        now = int(time.time() * 1000)
+        self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": {"name": "Studio", "agent": "Ada's agent", "word": "Awake", "tone": "good", "note": None}, "read": now, "listed": now, "online": True}})
+        self.assertEqual(self.send("a" * 32)[0], 200, "one Mac, known by its KVM and by itself")
+        self.post("/api/check-in", self.OTHER, name="Studio", agent="Grace", takes=True)
+        self.assertEqual(sorted(w["to"] for w in self.send("b" * 32)[1]["which"]), [self.OTHER, self.MAC])
+        self.assertEqual(self.send("b" * 32, to="100.64.0.77")[0], 409, "one that is gone is not swapped for its twin")
+        self.assertEqual(self.told, [])
+
+    def test_twins_that_nothing_tells_apart_get_nothing_and_a_new_address_is_no_twin(self):
+        self.check_in(self.OTHER)
+        self.assertIn("can’t be told apart", self.send()[1]["error"])
+        self.later(10)
+        self.check_in(self.OTHER)
+        self.assertEqual(self.send()[0], 200)
+        self.assertEqual([m["to"] for m in page.mail()], [self.OTHER])
+
+    def test_no_waiting_message_is_dropped_for_newer_ones(self):
+        ids = ["%032x" % i for i in range(160)]
+        for turn in ids[:120]:
+            self.send(turn)
+            self.post("/api/mail", self.MAC, message=turn)
+        self.assertEqual([m["id"] for m in page.mail()], ids[20:120])
+        self.assertEqual({self.send(turn)[0] for turn in ids[120:]}, {200})
+        self.assertEqual([self.send("%032x" % (200 + i))[0] for i in range(11)], [200] * 10 + [409])
+        self.assertEqual(len(self.check_in()), 50)
+
+    def test_what_a_mac_says_now_is_what_you_read(self):
+        self.send()
+        self.check_in(takes=False)
+        self.assertEqual(self.said()[0]["passed"], "Studio no longer takes messages from the app, so nobody has this.")
+        self.assertEqual(self.send("b" * 32, message="a\0b")[0], 400, "no program takes that as its input")
+
+    def test_answers_from_other_macs_are_read_while_the_agent_here_is_down(self):
+        self.send()
+        self.post("/api/mail", self.MAC, message=self.ID, id="b" * 32, text="Done")
+        def down(line):
+            raise OSError("no agent")
+        with patch.object(page, "recent", down):
+            self.assertEqual([row["text"] for row in self.said()], ["It's slow.\nLook?", "Done", "Housesitter isn’t answering just now, so its newest messages may be missing."])
+            page.mail(lambda kept: [])
+            self.assertRaises(OSError, page.conversation)
+
+    def test_a_message_sent_again_stays_with_the_agent_it_was_for(self):
+        self.send()
+        self.put("macs.json", {})
+        self.assertEqual(self.send(), (200, {"ok": True}))
+        self.assertEqual(self.told, [])
 
 
 class Shared(unittest.TestCase):
