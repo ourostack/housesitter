@@ -80,6 +80,14 @@ jobs:
             -resultBundlePath "$proof/chat.xcresult" | tee "$proof/test.log" | grep -E 'Chat AX|error:|^Test Case|^Executed|^\*\*'
           test "$(grep -c 'Chat AX ' "$proof/test.log")" -eq 12
           grep -E 'Test Case.*testReadingTheLatestAnswerInALongChat.*passed' "$proof/test.log"
+      - name: Record synthetic screenshots from this test only
+        if: always()
+        run: |
+          proof="$RUNNER_TEMP/proof"
+          if [[ -d "$proof/chat.xcresult" ]]; then
+            xcrun xcresulttool export attachments --path "$proof/chat.xcresult" --output-path "$proof/pictures"
+            jq -r '.[].attachments[] | select(.exportedFileName | endswith(".png")) | [.exportedFileName, .suggestedHumanReadableName] | @tsv' "$proof/pictures/manifest.json" | head -20
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: chat-ax, path: "${{ runner.temp }}/proof", if-no-files-found: error }

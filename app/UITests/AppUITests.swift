@@ -271,12 +271,31 @@ import XCTest
             house.append(try times("house", lookingFor: ask))
             for count in pair.isMultiple(of: 2) ? [8, 264] : [264, 8] {
                 let data = try Data(contentsOf: URL(string: sample + "/sample/chat/\(count)")!)
-                struct Ends: Decodable { let first, latest: String }
+                struct Ends: Decodable { let first, latest, earlier: String }
                 let ends = try JSONDecoder().decode(Ends.self, from: data)
                 let reading = try times("\(count) messages", lookingFor: ends.latest) { app.buttons[ask].firstMatch.tap() }
                 if count == 8 { short.append(reading) } else { long.append(reading) }
                 if pair == 0 { picture("Latest of \(count) messages") }
-                XCTAssertTrue(app.staticTexts[ends.first].firstMatch.exists, "The first message is still there")
+                if count == 8 {
+                    XCTAssertTrue(app.staticTexts[ends.first].firstMatch.exists)
+                } else if pair == 3 {
+                    let latest = app.staticTexts[ends.latest].firstMatch
+                    let jump = app.buttons["Jump to latest"].firstMatch
+                    XCTAssertLessThanOrEqual(latest.frame.maxY, words.frame.minY)
+                    XCTAssertFalse(jump.exists)
+                    let earlier = app.staticTexts[ends.earlier].firstMatch
+                    for _ in 0..<15 where !(earlier.exists && earlier.isHittable) { app.swipeDown(velocity: .slow) }
+                    XCTAssertTrue(earlier.exists && earlier.isHittable, "Scrolling back reaches the answer just before the recent messages")
+                    picture("Reading an earlier answer")
+                    jump.tap()
+                    XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 10))
+                    words.tap()
+                    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+                    XCTAssertLessThanOrEqual(latest.frame.maxY, words.frame.minY)
+                    XCTAssertFalse(jump.exists)
+                    picture("Back at the latest answer, typing")
+                    app.buttons["Hide keyboard"].firstMatch.tap()
+                }
                 app.buttons["Close"].firstMatch.tap()
                 XCTAssertTrue(app.buttons[ask].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 20))
             }

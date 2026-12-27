@@ -274,8 +274,11 @@ def get(self):
         rows = LONG * (33 if self.path.endswith("/264") else 1)
         check = next(checks)
         first, latest = "Start check number %d." % check, "Studio answered check number %d." % check
+        earlier = "I checked the network for message %d." % check
+        if len(rows) > 8:
+            rows = rows[:-13] + ((None, earlier),) + rows[-12:]
         chat(((None, first),) + rows[1:-1] + ((None, latest),))
-        return self.answer(200, {"first": first, "latest": latest})
+        return self.answer(200, {"first": first, "latest": latest, "earlier": earlier})
     if self.path == "/sample/hands":
         return self.answer(200, {"took": TOOK[0]})
     if self.path == "/sample/asked":
