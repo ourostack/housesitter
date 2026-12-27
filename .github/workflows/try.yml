@@ -1,0 +1,33 @@
+name: Try file sharing in the release
+# Made-up folders on throwaway machines. Installs each release as a person would; no source from this repository is checked out.
+on: [push]
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { release: v0.6.202, setting: "on" }
+          - { release: v0.6.203, setting: "on" }
+          - { release: v0.6.220, setting: "on" }
+          - { release: v0.6.220, setting: "off" }
+    name: ${{ matrix.release }}, setting ${{ matrix.setting }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install the release
+        run: |
+          npm install -g "github:ourostack/housesitter#${{ matrix.release }}" --no-audit --no-fund
+          which housesitter
+          housesitter --version
+          npm ls -g --long=false
+          git ls-remote https://github.com/ourostack/housesitter "refs/tags/${{ matrix.release }}*"
+          diskutil info /System/Volumes/Data | grep -E 'Personality|Free Space'
+      - name: Try it
+        run: python3 -I try.py "${{ matrix.setting }}"
