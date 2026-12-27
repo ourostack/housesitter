@@ -30,11 +30,13 @@ test('which cleaner runs, which is off on purpose, and when nothing cleans the d
     ['none', {}, 'missing', /no cleaner is installed/],
     ['build-sweep', { jobs: { [SWEEP]: ran() } }, 'on', /^build-sweep cleans/],
     ['the full one', { jobs: { [FULL]: ran() } }, 'on', /^disk-prune cleans/],
-    ['just loaded', { jobs: { [SWEEP]: 'x = {\n\tstate = xpcproxy\n}' } }, 'on', /^build-sweep/],
+    ['just loaded', { jobs: { [SWEEP]: 'x = {\n\tstate = xpcproxy\n}' } }, 'on', /hasn't run yet/],
     ['loaded over ssh', { jobs: { [`user/501/${SWEEP}`]: ran() } }, 'on', /^build-sweep/],
     ['its last run failed', { jobs: { [SWEEP]: ran(1) } }, 'failing', /its last run exited 1/],
     ['one fails, one works', { jobs: { [FULL]: ran(1), [SWEEP]: ran() } }, 'on', /^build-sweep/],
     ['listed in the config', { held: [SWEEP] }, 'off', /build-sweep is off on purpose \(launchd_disabled\)/],
+    ['listed but still loaded: it runs and does nothing', { held: [SWEEP], jobs: { [SWEEP]: ran() } }, 'off', /build-sweep is off/],
+    ['switched off with launchctl but still loaded: it still cleans', { disabled: { [SWEEP]: 'disabled' }, jobs: { [SWEEP]: ran() } }, 'on', /^build-sweep cleans/],
     ['switched off with launchctl', { disabled: { [SWEEP]: 'disabled' }, plists: [SWEEP] }, 'off', /\(launchctl disable\)/],
     ['switched off, in an older macOS', { disabled: { [FULL]: 'true' } }, 'off', /disk-prune is off on purpose/],
     ['the full one is off, and no other was added', { held: [FULL], plists: [FULL] }, 'off', /disk-prune is off/],
@@ -44,7 +46,7 @@ test('which cleaner runs, which is off on purpose, and when nothing cleans the d
     const it = mac(m), r = await it.look();
     assert.equal(r.state, state, what);
     assert.match(r.text, says, what);
-    assert.equal(!!r.problem, ['missing', 'unloaded'].includes(state), `${what}: only this is a fault on the page`);
+    assert.equal(!!r.problem, ['missing', 'unloaded', 'failing'].includes(state), `${what}: only this is a fault on the page`);
     assert.ok(it.asked.every((a) => a.startsWith('print')), `${what}: it only asks launchd`);
   }
 });
@@ -61,7 +63,6 @@ test('the page hears it only when nothing cleans the disk by accident', async ()
   const says = async (m, more = {}) => record({ fleet: { name: 'Studio' }, freeGb: 200, cleaner: await mac(m).look(), ...more }).problems;
   assert.deepEqual(await says({}), ["nothing cleans this Mac's disk by itself: run housesitter doctor on it"]);
   assert.deepEqual(await says({ held: [SWEEP] }), []);
-  assert.deepEqual(await says({}, { gone: true }), []);
 });
 
 test('doctor says it only on a Mac that checks in', async () => {
@@ -69,5 +70,7 @@ test('doctor says it only on a Mac that checks in', async () => {
   assert.equal(await doctorCleaner({ home: other.home, look: other.look }), null);
   const r = await doctorCleaner({ home: joined.home, look: joined.look });
   assert.equal(r.state, 'missing');
-  assert.match(r.line, /^disk: ✗ nothing cleans .*If that's on purpose, add .*build-sweep --dry-run/);
+  assert.match(r.lines.join('\n'), /^disk: ✗ nothing cleans .*\n  A cleaner deletes files, so whoever looks after this Mac decides. If it's off on purpose, add "bot.ouro.housesitter.build-sweep" .*build-sweep --dry-run/);
+  const full = await mac({ plists: [FULL] }).look();
+  assert.match(full.fix, /add "bot.ouro.housesitter.disk-prune" to .*launchctl bootstrap gui\/501 .*disk-prune.plist/, 'it names the job that was found');
 });

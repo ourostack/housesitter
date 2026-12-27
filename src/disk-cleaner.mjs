@@ -3,16 +3,20 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
-import { disabledMap } from './calendar-jobs.mjs';
 import { configPath, loadConfig } from './config.mjs';
 import { AGENTS, agentPath, run } from './recovery.mjs';
 
 export const SWEEP = 'bot.ouro.housesitter.build-sweep';
 export const CHECK_IN = 'bot.ouro.housesitter.check-in';
 const JOBS = [[AGENTS.disk.label, 'disk-prune'], [SWEEP, 'build-sweep']];
+/** Jobs that delete files. Once one is unloaded, only somebody on that Mac may load it again (deploy.mjs). */
+export const CLEANERS = JOBS.map(([label]) => label);
+const NOTHING = "nothing cleans this Mac's disk by itself", PROBLEM = `${NOTHING}: run housesitter doctor on it`;
+// Read by agents too, so it says whose choice it is before it says how.
+const choice = (label, how) => `A cleaner deletes files, so whoever looks after this Mac decides. If it's off on purpose, add "${label}" to launchd_disabled in ${configPath()}. If not, ${how}`;
 const NOT_FOUND = 113; // launchctl print, for a job it doesn't have
 
-/** { state: on | failing | off | unloaded | missing | unknown, text, problem }. `problem` is the sentence for the Mac's page, only when nothing cleans the disk and nobody chose that. Null off a Mac. */
+/** { state: on | failing | off | unloaded | missing | unknown, text, fix, problem }. `problem` is the sentence for the Mac's page: only when nothing cleans the disk and nobody chose that. Null off a Mac. */
 export async function diskCleaner({ home = os.homedir(), uid = process.getuid?.(), platform = process.platform, held = () => loadConfig().launchd_disabled, launchctl = (a) => run('/bin/launchctl', a, { timeoutMs: 5000 }) } = {}) {
   if (platform !== 'darwin') return null;
   try {
@@ -20,26 +24,26 @@ export async function diskCleaner({ home = os.homedir(), uid = process.getuid?.(
     if (!Array.isArray(listed)) throw new Error(`launchd_disabled in ${configPath()} must be a list of launchd labels`);
     const ask = async (args) => {
       const r = await launchctl(args);
-      if (r.code !== 0 && !(args[0] === 'print' && r.code === NOT_FOUND)) throw new Error(`launchctl ${args[0]} failed: ${r.stderr.trim() || `exit ${r.code}`}`);
+      if (r.code !== 0 && !(args[0] === 'print' && r.code === NOT_FOUND)) throw new Error(`launchctl ${args[0]} failed: ${r.stderr.trim().split('\n').pop() || `exit ${r.code}`}`);
       return r.code === 0 ? r.stdout : '';
     };
-    const disabled = disabledMap(await ask(['print-disabled', `gui/${uid}`]));
+    const disabled = await ask(['print-disabled', `gui/${uid}`]);
     const found = [];
     for (const [label, name] of JOBS) {
+      // Housesitter's own jobs do nothing while they are listed, loaded or not.
+      if (listed.includes(label)) { found.push({ state: 'off', text: `${NOTHING}: ${name} is off on purpose (launchd_disabled)` }); continue; }
       // A job loaded over ssh can be in the user's domain instead of the desktop's.
       let a = parseAgent(await ask(['print', `gui/${uid}/${label}`]));
       if (!a.loaded) a = parseAgent(await ask(['print', `user/${uid}/${label}`]));
-      const off = listed.includes(label) || disabled.get(label);
       const health = judgeAgent({ label, a });
-      if (a.loaded) found.push(health.bad_run ? { state: 'failing', text: `${name} cleans this Mac's disk, but ${health.why}: see its log in ~/Library/Logs` } : { state: 'on', text: `${name} cleans this Mac's disk by itself` });
-      else if (off) found.push({ state: 'off', text: `nothing cleans this Mac's disk by itself: ${name} is off on purpose (${listed.includes(label) ? 'launchd_disabled' : 'launchctl disable'})` });
-      else if (fs.existsSync(agentPath(label, home))) found.push({ state: 'unloaded', text: `nothing cleans this Mac's disk by itself: ${name} is installed but not loaded` });
+      if (health.bad_run) found.push({ state: 'failing', text: `${name} should clean this Mac's disk, but ${health.why}`, fix: 'Read its log in ~/Library/Logs', problem: "the job that cleans this Mac's disk fails: run housesitter doctor on it" });
+      else if (a.loaded) found.push({ state: 'on', text: a.runs || a.running ? `${name} cleans this Mac's disk by itself` : `${name} is set to clean this Mac's disk, and hasn't run yet` });
+      else if (new RegExp(`"${label}" => (disabled|true)`).test(disabled)) found.push({ state: 'off', text: `${NOTHING}: ${name} is off on purpose (launchctl disable)` });
+      else if (fs.existsSync(agentPath(label, home))) found.push({ state: 'unloaded', text: `${NOTHING}: ${name} is installed but not loaded`, fix: choice(label, `launchctl bootstrap gui/${uid} '${agentPath(label, home)}' loads it again`), problem: PROBLEM });
     }
     // One that runs is the answer. Then one that somebody switched off: that choice covers the other cleaner too.
-    const best = ['on', 'failing', 'off', 'unloaded'].map((s) => found.find((f) => f.state === s)).find(Boolean) ?? { state: 'missing', text: "nothing cleans this Mac's disk by itself: no cleaner is installed" };
-    if (!['unloaded', 'missing'].includes(best.state)) return best;
-    return { ...best, text: `${best.text}. If that's on purpose, add "${SWEEP}" to launchd_disabled in ${configPath()}. If not, housesitter build-sweep --dry-run lists what a cleaner would remove, and housesitter build-sweep --install adds one`,
-      problem: "nothing cleans this Mac's disk by itself: run housesitter doctor on it" };
+    return ['on', 'failing', 'off', 'unloaded'].map((s) => found.find((f) => f.state === s)).find(Boolean)
+      ?? { state: 'missing', text: `${NOTHING}: no cleaner is installed`, fix: choice(SWEEP, 'housesitter build-sweep --dry-run lists what one would remove, and housesitter build-sweep --install adds it'), problem: PROBLEM };
   } catch (e) {
     return { state: 'unknown', text: `couldn't tell whether anything cleans this Mac's disk: ${e.message}` };
   }
@@ -49,5 +53,5 @@ export async function diskCleaner({ home = os.homedir(), uid = process.getuid?.(
 export async function doctorCleaner({ home = os.homedir(), look = diskCleaner } = {}) {
   if (!fs.existsSync(agentPath(CHECK_IN, home))) return null;
   const c = await look({ home });
-  return c && { state: c.state, line: `disk: ${{ on: '✓', off: '○' }[c.state] ?? '✗'} ${c.text}` };
+  return c && { state: c.state, lines: [`disk: ${{ on: '✓', off: '○', unknown: '?' }[c.state] ?? '✗'} ${c.text}`, ...(c.fix ? [`  ${c.fix}`] : [])] };
 }
