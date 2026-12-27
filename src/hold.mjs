@@ -105,7 +105,8 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     const row = user ? { ...gui, pid: user.pid ?? gui.pid } : gui;
     for (const k of user ? ['disabled_again', 'unloaded', 'stopped', 'still_loaded'] : []) if (user[k]) row[k] = true;
     const why = [...new Set([gui.error, user?.error].filter(Boolean))].join('; ');
-    if (why) row.error = `${why}. Check with housesitter hold --dry-run`;
+    if (row.still_loaded) row.unloaded = false; // loaded in either domain is loaded
+    if (why) { row.error = `${why}. Check with housesitter hold --dry-run`; delete row.still_loaded; }
     return row;
   });
 }

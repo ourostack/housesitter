@@ -275,6 +275,14 @@ test('a job in the user domain is held there, and is off only when neither domai
   const stuck = hold({ jobs: { [label]: stopped }, userJobs: { [label]: running(77) }, refuse: label });
   assert.match(stuck.error, /still running as pid 77 after 5 seconds; sent SIGTERM to pid 77\. Check with/);
 
+  assert.equal(stuck.still_loaded, undefined, 'one copy held and one failed is a failure');
+  const partly = hold({ jobs: { [label]: stopped }, userJobs: { [label]: stopped } }, { run: (() => {
+    const lc = fakeLaunchctl({ disabledList: { ...off }, jobs: { [label]: stopped }, userJobs: { [label]: stopped } });
+    const no = fakeLaunchctl({ disabledList: { ...off }, jobs: {}, refuse: label });
+    return (file, args) => (args[0] === 'bootout' && args[1].startsWith('user/') ? no : lc).run(file, args);
+  })() });
+  assert.deepEqual([partly.error, partly.unloaded, partly.still_loaded], [undefined, false, true], 'loaded in either is loaded');
+
   const back = hold({ disabledList: {}, userJobs: { [label]: running(77) } }, { dry: true });
   assert.match(back.text, /would disable it again.*would try to unload it.*would stop it \(pid 77\)/);
   assert.ok(back.calls.every((c) => c.startsWith('print')) && !back.killed.length, 'a preview changes nothing');
