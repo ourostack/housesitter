@@ -4,11 +4,12 @@ import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
-import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { buildOutputsIn, buildSweep, diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -1735,6 +1736,210 @@ test('under the floor, a cache a live process holds a file open in, or works in,
   } finally { for (const k of kids) k.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+function idleMac(t) {
+  const home = '/fixture', state = `${home}/state`, tmp = '/private/tmp/claude-501', id = '11111111-1111-4111-8111-111111111111';
+  const scratch = `${tmp}/-project/${id}`;
+  const entries = new Map(), effects = [], opens = new Map(), commands = [], lines = [];
+  const old = NOW - 2 * DAY, recent = NOW - 3600000;
+  function put(p, body = null, extra = {}) {
+    if (p !== '/' && !entries.has(path.dirname(p))) put(path.dirname(p));
+    const dir = body === null;
+    entries.set(p, {
+      name: path.basename(p), uid: process.getuid(), dev: 1, ino: entries.size + 1, nlink: 1, mode: dir ? 0o700 : 0o600,
+      isDirectory: () => dir, isFile: () => !dir, isSymbolicLink: () => false, mtimeMs: old, ctimeMs: old,
+      size: body?.length ?? 0, blocks: dir ? 0 : 8, body, ...extra,
+    });
+    return p;
+  }
+  put(scratch);
+  const session = put(`${home}/.claude/sessions/42.json`, JSON.stringify({ pid: 42, sessionId: id }));
+  const stat = (p, opts) => {
+    const e = entries.get(p);
+    if (e instanceof Error) throw e;
+    if (!e && opts?.throwIfNoEntry !== false) throw Object.assign(new Error(p), { code: 'ENOENT' });
+    return e;
+  };
+  t.mock.method(Date, 'now', () => NOW);
+  t.mock.method(fs, 'existsSync', (p) => entries.has(p));
+  t.mock.method(fs, 'realpathSync', (p) => { stat(p); return p; });
+  for (const fn of ['lstatSync', 'statSync']) t.mock.method(fs, fn, stat);
+  t.mock.method(fs, 'readdirSync', (p, opts) => {
+    assert.ok(stat(p).isDirectory());
+    return [...entries.keys()].filter((k) => k !== p && path.dirname(k) === p).map((k) => opts?.withFileTypes ? entries.get(k) : path.basename(k));
+  });
+  t.mock.method(fs, 'readFileSync', (p, enc) => {
+    const body = stat(p).body;
+    return enc ? String(body) : Buffer.from(body);
+  });
+  t.mock.method(fs, 'mkdirSync', (p) => { if (!entries.has(p)) put(p); });
+  t.mock.method(fs, 'mkdtempSync', (p) => put(`${p}${entries.size}`));
+  t.mock.method(fs, 'writeFileSync', (p, body, opts) => {
+    assert.equal(opts.flag, 'wx');
+    assert.ok(p.startsWith(`${home}/AgentBundles/disk-rescue/`));
+    effects.push(['save', p, String(body)]);
+    put(p, body);
+  });
+  t.mock.method(fs, 'rmSync', assert.fail);
+  t.mock.method(childProcess, 'spawnSync', (cmd, args) => {
+    const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
+    if (cmd === '/bin/ps') return ok(args.includes('pid=,comm=') ? ' 42 claude\n' : `claude\n${commands.join('\n')}`);
+    if (cmd === '/usr/bin/git') {
+      const p = args[args.indexOf('-C') + 1];
+      if (args.includes('rev-parse')) {
+        if (p.includes('/unknown-git/')) return { status: 1 };
+        if (p.includes('/linked/')) return ok('/origin/.git/worktrees/test\n/origin/.git\n');
+        return ok(`${p}/.git\n${p}/.git\n`);
+      }
+      if (args.includes('worktree') && args.includes('remove')) { effects.push(['git', args.at(-1)]); return ok(); }
+      if (args.includes('status') && p.includes('/dirty/')) return ok(' M work');
+      if (args.includes('log') && p.includes('/ahead/')) return ok('commit');
+      if (args.includes('worktree') && args.includes('list')) return ok(`worktree ${p}\n`);
+      if (args.includes('check-ignore') && p.endsWith('/tracked')) return { status: 1 };
+      if (args.includes('ls-files')) return ok(p.endsWith('/forced') ? 'out/keep\0' : '');
+      if (args.some((a) => ['status', 'log', 'stash', 'check-ignore'].includes(a))) return ok();
+    }
+    assert.fail(`unexpected command ${cmd} ${args.join(' ')}`);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const d = {
+    ...realDiskDeps({ home, state, claudeTmp: tmp, laneRoots: [], repoRoots: [] }),
+    usage: () => ({ free: 150 * GIB, size: 500 * GIB }), readSweep: () => ({}), colima: null,
+    writeSweep: () => effects.push(['stamp']), sweepLog: () => effects.push(['log']),
+    openFresh: (p) => opens.has(p) ? opens.get(p) : false, remove: (p) => effects.push(['remove', p]),
+  };
+  const run = (opts = {}) => buildSweep(opts, d, (s) => lines.push(s));
+  return { d, run, put, scratch, home, entries, effects, opens, commands, lines, recent, session };
+}
+
+test('idle Mac: preview finds a running session’s old dd, not the rest of the session', async (t) => {
+  const { run, put, scratch, opens, recent, effects, lines } = idleMac(t);
+  const dd = `${scratch}/dd`;
+  put(`${dd}/info.plist`, 'plist'); put(`${dd}/Build/app.o`, 'object', { size: GIB, blocks: GIB / 512 });
+  put(`${dd}/notes/keep.md`, 'only copy'); put(`${dd}/test.sh`, 'script'); put(`${dd}/result.json`, 'result');
+  put(`${scratch}/loose.txt`, 'stay');
+  put(`${scratch}/recent/sub/new`, 'edited', { mtimeMs: recent });
+  opens.set(put(`${scratch}/open`), [71]);
+  for (const name of ['dirty', 'ahead']) put(`${scratch}/${name}/deep/nested/.git`);
+  const preview = await run({ dry_run: true });
+  assert.deepEqual(preview.removed.map((r) => r.dir), [dd]);
+  assert.equal(preview.freed, GIB, 'the copies kept elsewhere do not count toward savings');
+  assert.deepEqual(effects, []);
+  assert.ok(lines.some((s) => s.includes('would remove') && s.includes(dd)));
+  assert.ok(lines.some((s) => s.includes('would save loose files') && s.includes(dd)));
+  const actual = await run();
+  assert.deepEqual(actual.removed.map((r) => r.dir), [dd]);
+  assert.deepEqual(effects.filter(([op]) => op !== 'save'), [['remove', dd], ['stamp'], ['log']]);
+  const saved = effects.slice(0, effects.findIndex(([op]) => op === 'remove'));
+  for (const [file, body] of [['notes/keep.md', 'only copy'], ['test.sh', 'script'], ['result.json', 'result']]) {
+    assert.ok(saved.some(([op, p, content]) => op === 'save' && p.endsWith(`/${file}`) && content === body));
+  }
+  assert.ok(actual.scratch_kept.some((x) => x.dir.endsWith('/ahead') && x.why.includes('remote')));
+  assert.ok(actual.scratch_kept.some((x) => x.dir.endsWith('/dirty') && x.why.includes('uncommitted')));
+});
+
+test('idle Mac: ignored Xcode, Rust and Swift output ages independently of the checkout, not its siblings', async (t) => {
+  const { run, put, home, recent, opens, commands, effects } = idleMac(t);
+  const root = `${home}/code/project`;
+  put(`${root}/.git`); put(`${root}/edited`, 'x', { mtimeMs: recent }); opens.set(root, [42]);
+  put(`${root}/dd-main/info.plist`, 'x'); put(`${root}/dd-main/Build`);
+  put(`${root}/DD4/ModuleCache.noindex`);
+  put(`${root}/target/CACHEDIR.TAG`, 'x'); put(`${root}/Cargo.toml`, 'x');
+  put(`${root}/.build/debug`, null, { isDirectory: () => false, isSymbolicLink: () => true }); put(`${root}/Package.swift`, 'x');
+  put(`${root}/DerivedData`); put(`${root}/partial/Build`); put(`${root}/other/info.plist`, 'x');
+  put(`${root}/linked/ModuleCache.noindex`, null, { isDirectory: () => false, isSymbolicLink: () => true });
+  const want = ['dd-main', 'DD4', 'target', '.build'].map((name) => `${root}/${name}`);
+  assert.deepEqual(buildOutputsIn(root).sort(), want.sort());
+  for (const name of ['open', 'unknown', 'young', 'tracked', 'forced', 'protected', 'nested']) put(`${root}/${name}/out/ModuleCache.noindex`);
+  opens.set(`${root}/open/out`, [73]); opens.set(`${root}/unknown/out`, null);
+  put(`${root}/young/out/sub/changed`, 'x', { mtimeMs: NOW - DAY + 1 });
+  put(`${root}/protected/out/vault`); put(`${root}/nested/out/deep/.git`);
+  commands.push(`xcodebuild -derivedDataPath ${root}/dd-main`);
+  assert.deepEqual((await run()).removed, [], 'a build names this checkout');
+  commands.length = 0;
+  const r = await run();
+  assert.deepEqual(r.removed.map((x) => x.dir).sort(), want);
+  assert.deepEqual(effects.filter(([op]) => op === 'remove').map(([, p]) => p).sort(), want);
+});
+
+test('idle Mac: unknown state, session records, protected data and nested checkouts cannot take the build shortcut', async (t) => {
+  const { d, run, put, scratch, session, opens, commands, effects, entries } = idleMac(t);
+  for (const f of ['events.jsonl', 'history.json', 'session.db', 'logs/part', 'build.log', 'session-state/session/notes', 'AgentBundles/data', 'vault/private', 'CoreSimulator/Devices/agent-manual/data']) {
+    put(`${scratch}/hold-${entries.size}/${f}`, 'stay');
+  }
+  put(`${scratch}/dirty/checkout/.git`); put(`${scratch}/dirty/checkout/old/ModuleCache.noindex`);
+  put(`${scratch}/unknown-git/checkout/.git`); put(`${scratch}/not-mine`, null, { uid: process.getuid() + 1 });
+  put(`${scratch}/linked-root`, null, { isDirectory: () => false, isSymbolicLink: () => true });
+  put(`${scratch}/unreadable/item`, 'x'); entries.set(`${scratch}/unreadable/item`, new Error('denied'));
+  opens.set(put(`${scratch}/unknown-open`), undefined);
+  commands.push(`swift build --package-path ${put(`${scratch}/building`)}`);
+  d.usage = () => ({ free: 60 * GIB, size: 500 * GIB });
+  assert.deepEqual((await run()).removed, []);
+  put(`${scratch}/otherwise-idle/dd/ModuleCache.noindex`);
+  const ps = d.buildCommands;
+  d.buildCommands = () => null;
+  assert.deepEqual((await run()).removed, []);
+  d.buildCommands = ps;
+  put(session, '{');
+  assert.deepEqual((await run()).removed, []);
+  assert.ok(effects.every(([op]) => ['stamp', 'log'].includes(op)));
+});
+
+test('idle Mac: save and verify every loose file before Git or cleanup; a failure or renewed use keeps the original', async (t) => {
+  const { d, run, put, scratch, effects, entries, opens } = idleMac(t);
+  const dir = `${scratch}/linked`, wt = put(`${dir}/checkout`);
+  put(`${wt}/.git`, 'gitdir: /origin/.git/worktrees/test');
+  put(`${dir}/one/note`, 'first'); put(`${dir}/two/note`, 'second');
+  const write = fs.writeFileSync;
+  for (const failure of ['full', 'corrupt', 'open', 'changed']) {
+    let n = 0;
+    fs.writeFileSync = (p, body, opts) => {
+      if (++n === 2) {
+        if (failure === 'full') throw new Error('disk full');
+        if (failure === 'corrupt') body = 'bad copy';
+        if (failure === 'open') opens.set(dir, [104]);
+        if (failure === 'changed') put(`${dir}/new`, 'fresh', { mtimeMs: NOW });
+      }
+      write(p, body, opts);
+    };
+    const r = await run();
+    assert.equal(n, 2);
+    assert.deepEqual(r.removed, []);
+    assert.equal(r.freed, 0);
+    assert.ok(r.scratch_kept.some((x) => x.dir === dir));
+    assert.ok(!effects.some(([op]) => op === 'git' || op === 'remove'));
+    opens.clear();
+  }
+  entries.get(`${dir}/new`).mtimeMs = NOW - DAY * 2;
+  fs.writeFileSync = write;
+  effects.length = 0;
+  const r = await run();
+  assert.deepEqual(effects.map(([op]) => op), ['save', 'save', 'save', 'git', 'remove', 'stamp', 'log']);
+  assert.deepEqual(effects[3], ['git', wt]);
+  assert.equal(String(entries.get(`${r.removed[0].saved}/one/note`).body), 'first');
+  assert.equal(String(entries.get(`${r.removed[0].saved}/two/note`).body), 'second');
+});
+
+test('idle Mac: a day-old child can go below the floor; an ended session still needs a quiet transcript and a rescue', async (t) => {
+  const { d, run, put, scratch, home, session, effects, recent, entries } = idleMac(t);
+  const child = put(`${scratch}/task`, null, { mtimeMs: NOW - DAY });
+  put(`${child}/checkout/.git`); put(`${child}/checkout/readme`, 'work');
+  put(`${scratch}/notes.txt`, 'one copy');
+  d.usage = () => ({ free: 60 * GIB, size: 500 * GIB });
+  assert.deepEqual((await run({ dry_run: true })).removed.map((x) => x.dir), [child]);
+  assert.deepEqual((await run({ dry_run: true, t: { safeMode: true } })).removed, []);
+  put(session, JSON.stringify({ pid: 42, sessionId: '22222222-2222-4222-8222-222222222222' }));
+  const transcript = put(`${home}/.claude/projects/-project/${path.basename(scratch)}.jsonl`, 'stay', { mtimeMs: recent });
+  assert.deepEqual((await run({ dry_run: true })).removed, []);
+  assert.deepEqual(effects, []);
+  entries.get(transcript).mtimeMs = NOW - DAY;
+  const r = await run();
+  assert.deepEqual(r.removed.map((x) => x.dir), [scratch]);
+  assert.deepEqual(effects.map(([op]) => op), ['save', 'save', 'remove', 'stamp', 'log']);
+  assert.equal(effects[2][1], scratch);
+  assert.equal(String(entries.get(`${r.removed[0].saved}/notes.txt`).body), 'one copy');
+});
+
 test('under the floor, only quiet scratch of an ended session with its git work saved goes, and a linked worktree goes through git', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
   const { buildSweep } = await import('../src/disk-prune.mjs');
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-ses-'))), tmp = path.join(home, 'tmp'), reg = path.join(home, '.claude', 'sessions'), ids = {};
@@ -1917,7 +2122,7 @@ test('build output is found in every worktree git lists for repositories under t
   const orca = path.join(home, 'orca', 'workspaces', 'app', 'recovery-turn'); g(repo, 'worktree', 'add', '-q', '-b', 'recovery-turn', orca);
   for (const w of [repo, plain, orca]) {
     put(path.join(w, 'engine', 'target', 'CACHEDIR.TAG')); put(path.join(w, '.build', 'debug', 'x.o'));
-    put(path.join(w, 'node_modules', '.cache', 'c')); put(path.join(w, 'node_modules', 'left', 'index.js')); put(path.join(w, 'ios', 'DerivedData', 'd'));
+    put(path.join(w, 'node_modules', '.cache', 'c')); put(path.join(w, 'node_modules', 'left', 'index.js')); put(path.join(w, 'ios', 'DerivedData', 'ModuleCache.noindex', 'd'));
   }
   put(path.join(plain, 'src', 'target', 'keep.rs')); // a folder named target with no CACHEDIR.TAG is source
   const want = (w) => ['.build', 'engine/target', 'ios/DerivedData', 'node_modules/.cache'].map((p) => path.join(w, p));
@@ -2159,7 +2364,7 @@ test('build-sweep runs daily, and on every pass under the disk floor, where it j
     const d = {
       now: () => NOW, usage: () => ({ free: (free + log.removed.length) * GIB, size: 460 * GIB }), caches: () => ['/h/.npm/_cacache', '/h/Library/Caches/ms-playwright'], readSweep: () => ({ at: last }), writeSweep: (s) => { log.state = s; }, sweepLog: (r) => log.rows.push(r),
       buildOutputs: () => [o('idle'), o('busy'), o('open')], buildCommands: () => [], ignored: () => true, size: () => GIB, remove: (p) => log.removed.push(p),
-      quietSince: (p, ms) => { log.quietAsked.push(ms); return !p.startsWith(low ? o('busy').dir : o('busy').checkout); }, openFresh: (p) => p === (low ? o('open').dir : o('open').checkout) && [42], open: () => { throw new Error('the snapshot is not used'); },
+      quietSince: (p, ms) => { log.quietAsked.push(ms); return !p.startsWith(low ? o('busy').dir : o('busy').checkout) && !(p === o('open').dir && ms === DAY); }, openFresh: (p) => p === (low ? o('open').dir : o('open').checkout) && [42], open: () => { throw new Error('the snapshot is not used'); },
     };
     return { d, log };
   };
@@ -2180,8 +2385,8 @@ test('build-sweep runs daily, and on every pass under the disk floor, where it j
   assert.deepEqual(f.log.removed, [o('idle').dir], 'it stops once free space is past the floor and its margin');
   f = mk({ free: 130, last: NOW - DAY });
   assert.equal((await buildSweep({ if_due: true }, f.d)).why, 'daily run');
-  assert.deepEqual(f.log.removed, [o('idle').dir], 'above the floor, a checkout in use keeps its build, and caches stay');
-  assert.deepEqual(new Set(f.log.quietAsked), new Set([2 * 3600000]));
+  assert.deepEqual(f.log.removed, [o('idle').dir], 'above the floor, a checkout in use keeps a build younger than a day, and caches stay');
+  assert.deepEqual(new Set(f.log.quietAsked), new Set([DAY, 2 * 3600000]));
   const nonempty = await buildSweep({ dry_run: true }, f.d);
   assert.equal(nonempty.colima, undefined);
   assert.match(buildSweepSummary(nonempty), /agents on this Mac may see slower builds/i);
