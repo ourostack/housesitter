@@ -237,7 +237,7 @@ export async function hygiene(t, deps, ctx) {
       const entry = { dir: w.dir, branch: w.branch, sha: w.head, bytes, why: how };
       if (!dry) {
         deps.log?.({ ...entry, kind: 'finished worktree', at: new Date(now).toISOString(), restore: `git worktree add ${w.dir} ${w.branch || w.head}` });
-        if (!deps.remove(repo, w.dir)) { keep('hygiene worktrees', 'git worktree remove refused'); ctx.out?.(`could not remove finished worktree ${w.dir}`); continue; }
+        if (!deps.remove(repo, w.dir, w)) { keep('hygiene worktrees', 'git worktree remove refused'); ctx.out?.(`could not remove finished worktree ${w.dir}`); continue; }
       }
       res.worktrees.push(entry); res.bytes += bytes;
       ctx.out?.(`hygiene: ${verb('removed', 'would remove')} finished worktree ${w.dir} (${w.branch || 'detached'} at ${String(w.head).slice(0, 12)}; ${how})`);
@@ -274,11 +274,11 @@ export async function hygiene(t, deps, ctx) {
 
 const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...o });
 
-// Real deps, built inside realDiskDeps from its helpers: `git(d, args, o)`, `gitAt(common, args, o)` and `hung` (a git that
+// Real deps, built inside realDiskDeps from its helpers: `git(d, args, o)`, `remove(repo, dir, listed)` and `hung` (a git that
 // timed out), `gitCommon(d)`, `fetched` (repositories fetched this pass), `ghBin`, `canon`, `q(sql)`, `open(p)` (the pass's
 // lsof snapshot), `quietSince(d, ms)`, `dirty(d)`, `protectedDirect(d)`, `size(d)`, `removalLog(r)`, `archiveSession(id)`, `drains()`.
 export function realHygieneDeps(x) {
-  const { home, copilotHome, state, git, gitAt, hung, gitCommon, fetched, ghBin, canon, q, open, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, removeMs, prListLimit = PR_LIST_LIMIT } = x;
+  const { home, copilotHome, state, git, remove, hung, gitCommon, fetched, ghBin, canon, q, open, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, prListLimit = PR_LIST_LIMIT } = x;
   const ok = (r) => r.status === 0;
   let ghCalls = 0, branchGhCalls = 0;
   const prCache = new Map(), branchPrCache = new Map();
@@ -407,8 +407,7 @@ export function realHygieneDeps(x) {
       return r.stdout.split('\n').some((l) => l.startsWith('n/') && roots.some((x) => l.slice(1) === x || l.slice(1).startsWith(`${x}/`)));
     },
     size,
-    // `git worktree remove` without --force: git refuses a worktree with changes or a lock.
-    remove: (repo, dir) => { const c = gitCommon(repo); if (!c) return false; gitAt(c, ['worktree', 'remove', dir], { timeout: removeMs }); return !fs.existsSync(dir); },
+    remove,
     defaultBranch,
     merged: (repo, ref) => { const r = git(repo, ['for-each-ref', `--merged=${ref}`, '--format=%(refname:short)', 'refs/heads']); return ok(r) ? new Set(r.stdout.split('\n').filter(Boolean)) : null; },
     // Local branches with their tip and when they last moved (the reflog's mtime, else the tip's commit time).

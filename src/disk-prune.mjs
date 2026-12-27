@@ -45,6 +45,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { archive, compressHistory, deps as shepherdDeps, readTail } from '@ouro.bot/shepherd';
 import { realDeps, snapshot, stateDir } from './copilot-app.mjs';
 import { iso, readJson, realTell, writeJson } from './recovery.mjs';
@@ -173,6 +174,73 @@ export const HELD = /(^|\/)(AgentBundles|vault|tandem-wt\.noindex|vm-extra\.img)
 export const TEMP_CWD = /^(\/private)?\/(tmp|var\/folders)(\/|$)/;
 export const CACHES = ['.npm/_cacache', '.cache/gh', 'Library/Caches/ms-playwright', 'Library/Caches/pip', 'Library/Caches/go-build', 'Library/Caches/pnpm'];
 const POOL_RESERVED = /^(keeper-|copilot-prewarm-)/;
+
+// Only a regular file in the commit named by origin's symbolic HEAD can vouch for install output.
+// Read raw Git objects, never the checkout's copy, filters or install script.
+const originHead = (read) => read('for-each-ref', '--format=%(refname) %(symref) %(objecttype) %(objectname)', 'refs/remotes/origin/HEAD');
+function installChecksums(read) {
+  const head = originHead(read);
+  const tip = head?.match(/^refs\/remotes\/origin\/HEAD refs\/remotes\/origin\/\S+ commit ([0-9a-f]{40,64})\n$/)?.[1];
+  if (!tip) return null;
+  const entry = read('ls-tree', '--full-name', tip, '--', '.housesitter-generated.sha256');
+  const blob = entry?.match(/^100644 blob ([0-9a-f]{40,64})\t\.housesitter-generated\.sha256\n$/)?.[1];
+  if (!blob) return null;
+  const text = read('cat-file', 'blob', blob);
+  if (!text || text.includes('\ufffd')) return null;
+  const files = new Map();
+  for (const line of text.replace(/\n$/, '').split('\n')) {
+    const row = /^([0-9a-f]{64})  ([^\\\x00-\x1f]+)$/.exec(line);
+    if (!row) return null;
+    const [, sum, name] = row;
+    if (files.has(name) || PROTECTED_PATH.test(name) || name.split('/').some((s) => !s || s === '.' || s === '..' || s.toLowerCase() === '.git')) return null;
+    files.set(name, sum);
+    for (let dir = path.dirname(name); dir !== '.'; dir = path.dirname(dir)) {
+      if (files.get(dir)) return null;
+      files.set(dir, null);
+    }
+  }
+  return { files, head };
+}
+
+// Git collapses a whole ignored directory into one entry. Check every child, so one extra
+// file keeps the worktree even alongside exact copies of the generated files.
+function matchesInstallOutputs(root, names, files, unchanged) {
+  try {
+    const base = fs.realpathSync.native(root), observed = new Map();
+    for (const name of names) {
+      const expected = files.get(name);
+      if (expected === undefined) return false;
+      const file = path.join(base, name);
+      const st = fs.lstatSync(file);
+      if (st.isSymbolicLink() || fs.realpathSync.native(file) !== file) return false;
+      observed.set(file, st);
+      if (expected === null) {
+        if (!st.isDirectory()) return false;
+        const entries = fs.readdirSync(file);
+        if (!entries.length) return false;
+        for (const child of entries) names.push(`${name}/${child}`);
+        continue;
+      }
+      if (!st.isFile() || st.size > 64 * 1024 * 1024) return false;
+      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      try {
+        const bytes = Buffer.allocUnsafe(st.size);
+        if (fs.readSync(fd, bytes) !== st.size || createHash('sha256').update(bytes).digest('hex') !== expected) return false;
+      } finally { fs.closeSync(fd); }
+    }
+    // Git can see new top-level paths, but not a new child of a collapsed folder or a change
+    // to an ignored file read early in the pass. Check those files and directories last.
+    if (!unchanged()) return false;
+    for (const [file, before] of observed) {
+      const after = fs.lstatSync(file);
+      if (before.dev !== after.dev || before.ino !== after.ino || before.ctimeMs !== after.ctimeMs || before.size !== after.size) return false;
+    }
+    return true;
+  } catch (e) {
+    if (e.code) return false; // An unreadable or disappearing entry keeps the worktree.
+    throw e;
+  }
+}
 
 // Why a worktree may not be removed now, or null when it may. `w`: { dir, linked, usedByApp, open, changedAt, protectedBy }.
 export function whyKeep(w, now, t = DP) {
@@ -746,7 +814,7 @@ export async function pass(opts, deps, say = () => {}) {
       for (const c of deps.clonesIn(sdir.heavy)) {
         let b = null;
         try {
-          const g = deps.git(c);
+          const g = deps.git(c, { allowInstall: false });
           if (g.unknown) unknown = true;
           else if (g.dirty || g.unpushed) { if (t.keepUnsaved) unknown = true; else b = deps.rescue(c); }
         } catch { unknown = true; }
@@ -802,7 +870,7 @@ export async function pass(opts, deps, say = () => {}) {
       // A session that still lists the folder is archived first (reversible), so none is left pointing at a missing folder.
       if (used.has(dir)) { const a = await deps.archiveSessions(dir); if (!a.ok) { out(`kept ${dir}: could not archive its session first (${a.error})`); continue; } }
       deps.removalLog?.({ dir, kind: 'unused worktree', bytes: n, bundle: b, at: iso(now) });
-      deps.removeWorktree(dir);
+      if (deps.removeWorktree(dir) === false) { keep('worktrees', 'git worktree remove refused'); out(`kept ${dir}: git worktree remove refused`); continue; }
     }
     reclaimed.worktrees.push(dir); out(`removed worktree ${dir}: ${gib(n)}`);
   }
@@ -1391,14 +1459,6 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const wt = path.join(copilotHome, 'copilot-worktrees');
   const sessions = path.join(copilotHome, 'session-state');
   const rescueRoot = path.join(home, 'AgentBundles', 'disk-rescue');
-  // `status --porcelain` leaves out ignored files (.env, notes, vault data). With `keepIgnored`, an ignored top-level entry that is not a
-  // known rebuildable output counts as unsaved work, so the worktree is kept.
-  const ignoredData = (d) => {
-    if (!keepIgnored) return false;
-    const r = git(d, ['status', '--porcelain', '--ignored=matching']);
-    if (r.status !== 0) return true;
-    return r.stdout.split('\n').some((l) => l.startsWith('!! ') && !REBUILDABLE.test(l.slice(3).replace(/\/$/, '')));
-  };
   const q = async (sql) => { try { return await base.sql(sql); } catch { return null; } };
   const fetched = new Set();
   let ghLookups = 0;
@@ -1414,6 +1474,56 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   };
   const git = (d, args, o) => runGit(d, ['-C', d], args, o);
   const gitAt = (common, args, o) => runGit(common, ['--git-dir', common], args, o);
+  // A clean result carries the same Git settings into the final check Git does during removal.
+  const cleanWithIgnored = (d, allowInstall = true) => {
+    // Keep the host's ignore list without loading its command filters during status.
+    const local = { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
+    const excludes = git(d, ['config', '-z', '--path', '--get', 'core.excludesFile'], { env: local });
+    if (excludes.error || excludes.stderr || ![0, 1].includes(excludes.status)) return null;
+    const ignore = excludes.status === 0 ? ['-c', `core.excludesFile=${excludes.stdout.slice(0, -1)}`] : [];
+    const config = ['-c', 'core.hooksPath=/dev/null', '--no-optional-locks', ...ignore];
+    const isolated = { ...local, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+    const inspect = (...args) => git(d, [...config, ...args], { env: isolated });
+    const read = (...args) => {
+      const r = inspect(...args);
+      return r.status === 0 && !r.error && !r.stderr ? r.stdout : null;
+    };
+    const snapshot = () => {
+      // Attributes can select a configured command even during status. Submodules have their own filters.
+      const filters = inspect('config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process)$');
+      if (filters.status !== 1 || filters.error || filters.stderr) return null;
+      const modes = read('ls-files', '--format=%(objectmode)');
+      if (modes == null || modes.includes('160000')) return null;
+      return read('status', '--porcelain', '-z', '--untracked-files=normal', '--ignored=matching');
+    };
+    const status = snapshot();
+    if (status == null || status.includes('\ufffd') || (status && !status.endsWith('\0'))) return null;
+    const names = [];
+    for (const entry of status.split('\0')) {
+      if (!entry) continue;
+      if (!entry.startsWith('!! ')) return null;
+      const name = entry.slice(3).replace(/\/$/, '');
+      if (!REBUILDABLE.test(name)) names.push(name);
+    }
+    const checkout = () => read('rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD');
+    const head = checkout();
+    if (!head || !/^[0-9a-f]{40,64}\n(?:HEAD|refs\/heads\/\S+)\n$/.test(head)) return null;
+    if (names.length) {
+      const declared = allowInstall && installChecksums(read);
+      if (!declared) return null;
+      const unchanged = () => originHead(read) === declared.head && snapshot() === status && checkout() === head;
+      if (!matchesInstallOutputs(d, names, declared.files, unchanged)) return null;
+    }
+    return { config, env: isolated, head };
+  };
+  // The saved/landed proof that follows this check belongs only to this branch and commit.
+  const checkedHeads = new Map();
+  const dirtyWithIgnored = (dir, allowInstall = true) => {
+    checkedHeads.delete(dir);
+    const proof = cleanWithIgnored(dir, allowInstall);
+    if (proof && allowInstall) checkedHeads.set(dir, proof.head);
+    return !proof;
+  };
   const ghBin = ghPath || [path.join(home, '.local', 'bin', 'gh'), '/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find((p) => fs.existsSync(p)) || 'gh';
   let hygieneDeps = null;
   let loaded = false, poolPaths = null;
@@ -1441,6 +1551,18 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   let protectedPaths = null;
   const commons = new Map();
   const gitCommon = (d) => { if (!commons.has(d)) commons.set(d, gitCommonDir(d)); return commons.get(d); };
+  // A fetch, PR lookup or session archive can outlast the earlier proof. Git's own check skips ignored files.
+  const removeClean = (repo, dir, listed) => {
+    const common = gitCommon(repo);
+    if (!common || gitCommonDir(dir) !== common || hung.has(dir)) return false;
+    const proof = keepIgnored ? cleanWithIgnored(dir) : { config: [] };
+    if (keepIgnored) {
+      if (!proof || proof.head !== checkedHeads.get(dir)) return false;
+      if (listed && proof.head !== `${listed.head}\n${listed.detached ? 'HEAD' : `refs/heads/${listed.branch}`}\n`) return false;
+    }
+    const r = gitAt(common, [...proof.config, 'worktree', 'remove', dir], { env: proof.env, timeout: removeMs });
+    return r.status === 0 && !fs.existsSync(dir);
+  };
   // Every git repository and worktree inside a folder: { dir, common, own } (own: its history lives here, not in another checkout; null
   // when git did not say). Null when a folder could not be read. A bare repository is found by its HEAD, objects and refs.
   // `skip` names folders not to look into: SwiftPM keeps clones of packages in its build output.
@@ -2075,8 +2197,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       if (hung.has(d)) return Date.now();
       try { return Math.max(fs.statSync(d).mtimeMs, gitActivity(d), (Number.isFinite(c) ? c : 0) * 1000); } catch { return Date.now(); }
     },
-    git: (d) => {
-      const dirty = git(d, ['status', '--porcelain']).stdout.trim() !== '' || ignoredData(d);
+    git: (d, { allowInstall = true } = {}) => {
+      const dirty = keepIgnored ? dirtyWithIgnored(d, allowInstall) : git(d, ['status', '--porcelain']).stdout.trim() !== '';
       const unpushed = git(d, ['log', '--oneline', 'HEAD', '--not', '--remotes']).stdout.trim() !== '';
       return { dirty, unpushed, unknown: hung.has(d) };
     },
@@ -2164,7 +2286,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       }
       this.remove(d);
     },
-    dirty: (d) => { const r = git(d, ['status', '--porcelain']); return r.status !== 0 || r.stdout.trim() !== '' || ignoredData(d); },
+    dirty: (d) => {
+      if (keepIgnored) return dirtyWithIgnored(d);
+      const r = git(d, ['status', '--porcelain']);
+      return r.status !== 0 || r.stdout.trim() !== '';
+    },
     // True when a git on this worktree timed out this pass: what it said is unknown, so the worktree is kept.
     gitHung: (d) => hung.has(d),
     // Every git that timed out this pass, for the pass row.
@@ -2204,12 +2330,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     // `git worktree remove` without --force: git itself refuses a worktree with changes or a lock.
     removeLanded: (d) => {
-      const common = gitCommon(d); if (!common) return false;
-      gitAt(common, ['worktree', 'remove', d], { timeout: removeMs });
-      gitAt(common, ['worktree', 'prune']);
-      return !fs.existsSync(d);
+      if (!removeClean(d, d)) return false;
+      gitAt(gitCommon(d), ['worktree', 'prune']);
+      return true;
     },
     removeWorktree: (d) => {
+      if (keepIgnored) return removeClean(d, d);
       const common = git(d, ['rev-parse', '--git-common-dir']).stdout.trim();
       if (!common) return;
       const g = path.resolve(d, common);
@@ -2287,7 +2413,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         } catch (e) { return { ok: false, error: e.message }; }
       };
       return (hygieneDeps = realHygieneDeps({
-        home, copilotHome, state, git, gitAt, hung, gitCommon, fetched, ghBin, canon, q, removeMs, archiveSession, drains: () => drainTargets(home), size: sizeOf,
+        home, copilotHome, state, git, hung, gitCommon, fetched, ghBin, canon, q, remove: removeClean, archiveSession, drains: () => drainTargets(home), size: sizeOf,
         open: (p) => this.open(p), quietSince: (d, ms) => this.quietSince(d, ms), dirty: (d) => this.dirty(d), protectedDirect: (d) => this.protectedDirect(d), removalLog: (r) => this.removalLog(r),
       }));
     },

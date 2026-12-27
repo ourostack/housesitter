@@ -5,9 +5,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
+import { whyKeepTip } from '../src/worktree-hygiene.mjs';
 import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
@@ -1542,6 +1544,219 @@ test('keepIgnored counts ignored data (.env) as unsaved work, but not rebuildabl
   assert.equal(realDiskDeps({ home: root, keepIgnored: true }).dirty(root), true);
   assert.equal(realDiskDeps({ home: root }).dirty(root), false);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+function installOutputs() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-install-'));
+  const repo = path.join(home, 'repo'), wt = path.join(home, 'worktree'), manifest = '.housesitter-generated.sha256';
+  const git = (cwd, ...args) => execFileSync('/usr/bin/git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
+  git(home, 'init', '-q', '-b', 'trunk', repo);
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'docs/*.md\nregistry.json\ntest/generated/\nnode_modules/\n.env\n');
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { postinstall: 'touch ran-postinstall' } }));
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'install');
+  git(repo, 'worktree', 'add', '-q', '-b', 'topic', wt);
+  const outputs = { 'docs/quick start.md': 'generated\n', 'registry.json': '{}\n', 'test/generated/nested/data': Buffer.from([0, 255, 1]) };
+  const write = (name, data) => {
+    const file = path.join(wt, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, data);
+  };
+  for (const [name, data] of Object.entries(outputs)) write(name, data);
+  write('node_modules/pkg/index.js', 'dependency');
+  const sums = Object.entries(outputs).map(([name, data]) => `${createHash('sha256').update(data).digest('hex')}  ${name}\n`).join('');
+  const declare = (text) => {
+    fs.writeFileSync(path.join(repo, manifest), text);
+    git(repo, 'add', manifest); git(repo, 'commit', '-qm', 'declare outputs');
+    git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  };
+  declare(sums);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  return { home, wt, repo, git, manifest, sums, declare, write, deps: realDiskDeps({ home, keepIgnored: true }) };
+}
+
+test('keepIgnored accepts exact install outputs from the default branch, including a collapsed ignored folder', () => {
+  const { wt, repo, git, write, deps } = installOutputs();
+  const checkout = { dir: wt, sha: git(wt, 'rev-parse', 'HEAD'), branch: 'topic', prs: [] };
+  const keep = () => whyKeepTip(deps.hygieneDeps().tip(repo, checkout));
+  assert.equal(keep(), null);
+  assert.deepEqual(deps.git(wt), { dirty: false, unpushed: false, unknown: false });
+  write('test/generated/nested/data', Buffer.from([0, 254, 1]));
+  assert.match(keep(), /unsaved ignored/, 'even a one-byte edit inside the folder is unsaved');
+  assert.equal(deps.git(wt).dirty, true);
+  write('test/generated/nested/data', Buffer.from([0, 255, 1]));
+  write('test/generated/nested/notes', 'generated\n');
+  assert.equal(deps.dirty(wt), true, 'a checksum for another path does not cover a sibling');
+  assert.equal(fs.existsSync(path.join(wt, 'ran-postinstall')), false);
+});
+
+test('keepIgnored refuses a checkout that can run a clean filter during status', () => {
+  const { home, wt, git, write, deps } = installOutputs();
+  fs.writeFileSync(path.join(home, 'ignore'), '.DS_Store\n');
+  git(wt, 'config', '--file', path.join(home, '.gitconfig'), 'core.excludesFile', '~/ignore');
+  write('.DS_Store', 'marker');
+  assert.equal(deps.dirty(wt), false, 'the host ignore list still applies to ordinary build and OS markers');
+  git(wt, 'config', 'filter.install.clean', './install');
+  assert.equal(deps.dirty(wt), true, 'a configured filter could execute code from the checkout');
+});
+
+// Intercept the destructive commands outside the checkout. Report whether Git could see a host
+// filter there, without ever invoking a filter or removing a worktree.
+function simulatedRemoval(home) {
+  const gitPath = path.join(home, 'git'), calls = path.join(home, 'attempts');
+  fs.writeFileSync(gitPath, `#!/bin/sh
+case " $* " in
+  *" worktree remove "*)
+    if HOME='${home}' /usr/bin/git config --global --get filter.install.process >/dev/null; then echo exposed; else echo isolated; fi >> '${calls}'
+    exit 1 ;;
+  *" worktree prune "*) exit 1 ;;
+esac
+exec /usr/bin/git "$@"
+`, { mode: 0o755 });
+  const d = realDiskDeps({ home, gitPath, keepIgnored: true });
+  return { d, attempts: () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [] };
+}
+
+test('keepIgnored rechecks files and the default declaration at the last step of every worktree removal', async () => {
+  const { home, repo, wt, write, declare } = installOutputs();
+  const { d, attempts } = simulatedRemoval(home);
+  assert.equal(d.dirty(wt), false);
+  write('registry.json', 'late edit');
+  d.hygieneDeps().remove(repo, wt);
+  write('registry.json', '{}\n');
+  assert.equal(d.dirty(wt), false);
+  declare('no longer declared\n');
+  d.removeLanded(wt);
+  assert.deepEqual(attempts(), []);
+
+  const f = installOutputs(), unused = simulatedRemoval(f.home);
+  const session = fake({ wts: { [f.wt]: { ageMs: 2 * DAY } }, used: [f.wt], done: [f.wt] });
+  const result = await pass({ t: { keepUnsaved: true } }, {
+    ...session.d, git: unused.d.git, removeWorktree: unused.d.removeWorktree,
+    archiveSessions: async () => { f.write('test/generated/late', 'unsaved'); return { ok: true }; },
+  });
+  assert.deepEqual(unused.attempts(), []);
+  assert.deepEqual(result.reclaimed.worktrees, []);
+});
+
+test('keepIgnored isolates the final Git check from host filters', () => {
+  const { home, repo, wt, git } = installOutputs();
+  const { d, attempts } = simulatedRemoval(home);
+  git(wt, 'config', '--file', path.join(home, '.gitconfig'), 'filter.install.process', './install');
+  assert.equal(d.dirty(wt), false);
+  d.hygieneDeps().remove(repo, wt);
+  d.removeLanded(wt);
+  d.removeWorktree(wt);
+  assert.deepEqual(attempts(), ['isolated', 'isolated', 'isolated']);
+});
+
+test('keepIgnored rejects a default ref pointing directly to a tree instead of a commit', () => {
+  const { repo, wt, git, deps } = installOutputs();
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD^{tree}');
+  assert.equal(deps.dirty(wt), true);
+});
+
+test('keepIgnored leaves gitlinks alone before status could run a submodule filter', () => {
+  const { wt, git, deps } = installOutputs();
+  git(wt, 'update-index', '--add', '--cacheinfo', `160000,${git(wt, 'rev-parse', 'HEAD')},library`);
+  git(wt, 'commit', '-qm', 'gitlink');
+  fs.mkdirSync(path.join(wt, 'library'));
+  assert.equal(deps.dirty(wt), true);
+});
+
+// Change the checkout as the last generated file is read, without depending on wall-clock timing.
+function duringChecksum(t) {
+  const read = fs.readSync;
+  let change;
+  t.mock.method(fs, 'readSync', (fd, bytes, ...args) => {
+    const n = read(fd, bytes, ...args);
+    if (change && bytes.equals(Buffer.from([0, 255, 1]))) {
+      const run = change;
+      change = null;
+      run();
+    }
+    return n;
+  });
+  return (mutate, check) => {
+    change = mutate;
+    const result = check();
+    assert.equal(change, null, 'the change happened during verification');
+    return result;
+  };
+}
+
+test('keepIgnored catches new ignored paths and edits that arrive during the final checksum pass', (t) => {
+  const { home, wt, write } = installOutputs();
+  const { d, attempts } = simulatedRemoval(home);
+  assert.equal(d.dirty(wt), false);
+  const during = duringChecksum(t);
+  for (const name of ['.env', 'test/generated/nested/draft', 'registry.json']) {
+    during(() => write(name, 'unsaved'), () => d.removeLanded(wt));
+    assert.deepEqual(attempts(), [], name);
+    if (name !== 'registry.json') fs.unlinkSync(path.join(wt, name));
+  }
+});
+
+test('keepIgnored rejects a different branch or a new detached commit even when the files still match', (t) => {
+  const { home, repo, wt, git } = installOutputs();
+  const { d, attempts } = simulatedRemoval(home);
+  const listed = { head: git(wt, 'rev-parse', 'HEAD'), branch: 'topic' };
+  assert.equal(d.dirty(wt), false);
+  git(wt, 'switch', '-q', '--detach');
+  d.removeLanded(wt);
+  assert.deepEqual(attempts(), [], 'the branch changed after the landing check');
+  assert.equal(d.dirty(wt), false);
+  d.hygieneDeps().remove(repo, wt, listed);
+  assert.deepEqual(attempts(), [], 'the branch changed after the worktree listing');
+  const during = duringChecksum(t);
+  during(() => git(wt, 'commit', '--allow-empty', '-qm', 'new unpublished work'), () => d.removeWorktree(wt));
+  assert.deepEqual(attempts(), [], 'the detached tip advanced during the final file check');
+});
+
+test('keepIgnored rechecks filter configuration before a second status during verification', (t) => {
+  const { wt, git, deps } = installOutputs();
+  const during = duringChecksum(t);
+  assert.equal(during(() => git(wt, 'config', 'filter.install.process', './install'), () => deps.dirty(wt)), true);
+});
+
+test('keepIgnored never takes declarations from the candidate, a guessed default or an invalid manifest', () => {
+  const { wt, repo, git, manifest, sums, declare, write, deps } = installOutputs();
+  write(manifest, sums);
+  git(wt, 'add', manifest); git(wt, 'commit', '-qm', 'candidate declaration');
+  git(wt, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(wt, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+  assert.equal(deps.dirty(wt), true, 'no default is known');
+  git(wt, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/heads/topic');
+  assert.equal(deps.dirty(wt), true, 'a local branch is not proof');
+  git(wt, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'trunk~1');
+  assert.equal(deps.dirty(wt), true, 'the producer has not published a declaration, even though the candidate has one');
+  for (const bad of [sums + 'invalid\n', sums + sums, sums.replace('registry.json', '../registry.json')]) {
+    declare(bad);
+    assert.equal(deps.dirty(wt), true);
+  }
+  declare(sums);
+  fs.writeFileSync(path.join(repo, manifest), 'uncommitted');
+  assert.equal(deps.dirty(wt), false, 'only the committed default counts');
+  write('registry.json', '[]\n');
+  write(manifest, sums.replace(createHash('sha256').update('{}\n').digest('hex'), createHash('sha256').update('[]\n').digest('hex')));
+  git(wt, 'commit', '-qam', 'claim an edit is generated');
+  assert.equal(deps.dirty(wt), true);
+});
+
+test('keepIgnored still keeps links, unrelated ignored data, untracked files and tracked edits', () => {
+  const { wt, write, deps } = installOutputs();
+  assert.equal(deps.dirty(wt), false);
+  const file = path.join(wt, 'registry.json');
+  fs.renameSync(file, path.join(wt, 'node_modules', 'copy'));
+  fs.symlinkSync('node_modules/copy', file);
+  assert.equal(deps.dirty(wt), true, 'a link to identical bytes is not the generated file');
+  fs.unlinkSync(file);
+  fs.renameSync(path.join(wt, 'node_modules', 'copy'), file);
+  for (const name of ['.env', 'notes', 'package.json']) {
+    write(name, 'keep');
+    assert.equal(deps.dirty(wt), true, name);
+    fs.unlinkSync(path.join(wt, name));
+  }
 });
 
 test('safeMode leaves session files, scratch, loose work, worktrees, clones, lane output and hooks alone; a failed lsof means open', async () => {

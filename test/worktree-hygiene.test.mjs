@@ -9,7 +9,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { HYGIENE, hygiene, hygieneSettings, prFacts, readTailGz, realHygieneDeps, whyKeepBranch, whyKeepSession, whyKeepTip, whyKeepWorktree } from '../src/worktree-hygiene.mjs';
-import { pass } from '../src/disk-prune.mjs';
+import { pass, realDiskDeps } from '../src/disk-prune.mjs';
 
 const H = 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -211,12 +211,12 @@ test('realHygieneDeps: git proofs on a real repository', () => {
     g(repo, 'worktree', 'add', '-q', path.join(root, 'wt-new'), '-b', 'new');
     fs.writeFileSync(path.join(root, 'wt-new', 'b'), '2'); g(path.join(root, 'wt-new'), 'add', 'b'); g(path.join(root, 'wt-new'), 'commit', '-qm', 'b');
     const git = (d, args, o = {}) => { try { return { status: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...o }) }; } catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; } };
-    const gitAt = (c, args) => git(path.dirname(c), args);
+    const { remove } = realDiskDeps({ home: root }).hygieneDeps();
     const gitCommon = (d) => { const r = git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return r.status === 0 ? r.stdout.trim() : null; };
     const x = realHygieneDeps({
-      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, gitAt, hung: new Set(), gitCommon, fetched: new Set(), ghBin: '/nonexistent/gh',
+      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, remove, hung: new Set(), gitCommon, fetched: new Set(), ghBin: '/nonexistent/gh',
       canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q: async () => null, open: () => false, quietSince: () => true,
-      dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(), removeMs: 30000,
+      dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(),
     });
     assert.deepEqual(x.repos(), [repo]);
     const wts = x.worktrees(repo);
@@ -283,12 +283,11 @@ test('realHygieneDeps: falls back to per-branch gh lookup when repo PR list hits
     fs.writeFileSync(gh, `#!/bin/sh\necho "$*" >> "${callsLog}"\nbranch=""\nwhile [ $# -gt 0 ]; do if [ "$1" = "--head" ]; then branch="$2"; shift 2; else shift; fi; done\nnode -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(JSON.stringify(process.argv[2] ? (d.byBranch[process.argv[2]]||[]) : d.all));' "${path.join(root, 'gh.json')}" "$branch"\n`, { mode: 0o755 });
 
     const git = (d, args, o = {}) => { try { return { status: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...o }) }; } catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; } };
-    const gitAt = (c, args) => git(path.dirname(c), args);
     const gitCommon = (d) => { const r = git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return r.status === 0 ? r.stdout.trim() : null; };
     const x = realHygieneDeps({
-      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, gitAt, hung: new Set(), gitCommon, fetched: new Set(), ghBin: gh, prListLimit: 2,
+      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, hung: new Set(), gitCommon, fetched: new Set(), ghBin: gh, prListLimit: 2,
       canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q: async () => null, open: () => false, quietSince: () => true,
-      dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(), removeMs: 30000,
+      dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(),
     });
     assert.deepEqual(x.repos().sort(), [copilotRepo, repo].sort(), 'discovers both ~/code/* and ~/.copilot/repos/*');
 
@@ -360,12 +359,11 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
       return [];
     };
     const git = (d, args, o = {}) => { try { return { status: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...o }) }; } catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; } };
-    const gitAt = (c, args) => git(path.dirname(c), args);
     const gitCommon = (d) => { const r = git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return r.status === 0 ? r.stdout.trim() : null; };
     const x = realHygieneDeps({
-      home: root, copilotHome, state: path.join(root, 'state'), git, gitAt, hung: new Set(), gitCommon, fetched: new Set(), ghBin: '/nonexistent/gh',
+      home: root, copilotHome, state: path.join(root, 'state'), git, hung: new Set(), gitCommon, fetched: new Set(), ghBin: '/nonexistent/gh',
       canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q, open: () => false, quietSince: () => true,
-      dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(), removeMs: 30000,
+      dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(),
     });
     const sessions = await x.sessions(HYGIENE, NOW);
     const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
