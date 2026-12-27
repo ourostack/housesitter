@@ -5,6 +5,8 @@ import SwiftUI
 extension EnvironmentValues {
     /// Where the sun is now, for everything it shines on.
     @Entry var sun = Sun(.now)
+    /// What New Year's Eve brings outside, if anything.
+    @Entry var newYear = NewYear.ordinary
 }
 
 extension Paint {

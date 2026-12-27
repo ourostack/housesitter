@@ -22,7 +22,8 @@ struct HomeView: View {
     @State private var full: Mac.ID?
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
-    @State private var sun = Sun.now
+    @State private var sun = Sun(.scene)
+    @State private var newYear = NewYear(.scene)
     /// Whether the phone itself is set to dark. Only its screen says: the window's colours are the ones set below.
     @State private var dark = Self.phoneIsDark
     @Namespace private var windows
@@ -34,6 +35,8 @@ struct HomeView: View {
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
         .environment(\.sun, sun.dimmed(dark))
+        // Trouble is never dressed up.
+        .environment(\.newYear, fleet.macs.contains { $0.needsYou || $0.lost } ? .ordinary : newYear)
         // It is dark once the sun is down, and in the room you control a Mac from. By day it says light: left to itself,
         // iOS opens with a white clock, too faint on this sky.
         .preferredColorScheme(controlling == nil && sun.isUp && !dark ? .light : .dark)
@@ -46,7 +49,8 @@ struct HomeView: View {
         }
         .task(id: here) {
             while here, !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 2)) { sun = .now }
+                let now = Date.scene
+                withAnimation(.easeInOut(duration: 2)) { (sun, newYear) = (Sun(now), NewYear(now)) }
                 try? await Task.sleep(for: .seconds(60))
             }
         }
@@ -276,18 +280,20 @@ struct Asking: Identifiable {
 
 struct Sky: ViewModifier {
     @Environment(\.sun) private var sun
-    func body(content: Content) -> some View { content.background { Leaning(sun: sun) } }
+    @Environment(\.newYear) private var newYear
+    func body(content: Content) -> some View { content.background { Leaning(sun: sun, newYear: newYear) } }
 }
 
 /// The view outside, which shifts a little behind the house as you turn the phone.
 private struct Leaning: View {
     let sun: Sun
+    let newYear: NewYear
     @State private var lean = CGPoint.zero
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        Outdoors(sun: sun, lean: lean)
+        Outdoors(sun: sun, newYear: newYear, lean: lean)
             .task(id: still || phase != .active) {
                 guard !still, phase == .active else { return withAnimation(.easeOut) { lean = .zero } }
                 let motion = CMMotionManager()
@@ -356,11 +362,15 @@ struct Wall: View {
     }
 }
 
-private extension Sun {
-    /// A UI test can name the hour, so its pictures don't depend on when it runs.
-    static var now: Sun {
-        let hour = UserDefaults.standard.double(forKey: "hour")
-        return Sun(hour > 0 ? Calendar.current.startOfDay(for: .now) + hour * 3600 : .now)
+private extension Date {
+    /// A UI test can name the hour of today (`-hour 21`), or the day and time (`-date 2026-12-31T21:00`), so its pictures don't
+    /// depend on when it runs.
+    static var scene: Date {
+        let defaults = UserDefaults.standard, hour = defaults.double(forKey: "hour"), pinned = DateFormatter()
+        pinned.locale = Locale(identifier: "en_US_POSIX")
+        pinned.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        if let day = defaults.string(forKey: "date").flatMap(pinned.date(from:)) { return day }
+        return hour > 0 ? Calendar.current.startOfDay(for: .now) + hour * 3600 : .now
     }
 }
 
