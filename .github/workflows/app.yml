@@ -45,7 +45,7 @@ jobs:
       - name: Record the midnight show
         working-directory: app
         # About 80 s on a well runner. A slow one can stall it, and a missing recording never fails the tests.
-        timeout-minutes: 3
+        timeout-minutes: 5
         continue-on-error: true
         run: |
           said() { echo "$(date -u +%T) $*"; }
@@ -61,10 +61,20 @@ jobs:
             -kvms '("http://127.0.0.1:4182")' -date 2027-01-01T00:00
           said "launched"
           sleep 10
-          mkdir -p "$RUNNER_TEMP/pictures"
-          xcrun simctl io "$phone" recordVideo --codec=h264 --force "$RUNNER_TEMP/pictures/midnight-every-mac-well.mp4" & rec=$!
+          # Recorded beside the pictures, not among them: a recorder that never stops would keep growing a file being uploaded.
+          # It stops only once it has started, so it is told to stop after it says so, and killed if it won't.
+          video="$RUNNER_TEMP/midnight.mp4" log="$RUNNER_TEMP/midnight.log"
+          xcrun simctl io "$phone" recordVideo --codec=h264 --force "$video" > "$log" 2>&1 & rec=$!
+          for _ in $(seq 60); do grep -q "Recording started" "$log" && break; sleep 1; done
+          said "recording"
           sleep 12
-          kill -INT "$rec" || true; wait "$rec" || true
+          kill -INT "$rec" 2> /dev/null || true
+          for _ in $(seq 30); do kill -0 "$rec" 2> /dev/null || break; sleep 1; done
+          kill -KILL "$rec" 2> /dev/null || true
+          cat "$log"
+          grep -q "Wrote video" "$log"
+          mkdir -p "$RUNNER_TEMP/pictures"
+          mv "$video" "$RUNNER_TEMP/pictures/midnight-every-mac-well.mp4"
           said "recorded $(stat -f%z "$RUNNER_TEMP/pictures/midnight-every-mac-well.mp4") bytes"
       - uses: actions/upload-artifact@v4
         if: always()
