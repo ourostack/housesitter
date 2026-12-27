@@ -8,5 +8,6 @@ let package = Package(
     targets: [
         .target(name: "HousesitterKit"),
         .testTarget(name: "HousesitterKitTests", dependencies: ["HousesitterKit"]),
+        .testTarget(name: "NoticeTests"),
     ]
 )
