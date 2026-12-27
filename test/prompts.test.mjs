@@ -15,7 +15,7 @@ const session = (n, age = '00:23') => `${2000 + n} 1031 01:00 /Users/a/.config/a
 function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null, told = true } = {}) {
   const m = { ps, windows, log, crashes, compliance, told, sent: [], logReads: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-prompts-')) };
   const deps = { host: 'mini', uid: 501, ps: async () => m.ps, jobs: async () => new Map([[700, 'com.microsoft.agency.session-manager'], [1031, 'application.com.github.githubapp.1']]), windows: async () => { if (m.windows instanceof Error) throw m.windows; return m.windows; }, log: async () => { m.logReads += 1; return m.log; }, crashes: async () => m.crashes, compliance: () => m.compliance };
-  m.pass = (min, o = {}) => pass({ state: m.state, now: T0 + min * MIN, deps, tell: async (t) => { m.sent.push(t); return { ok: m.told }; }, ...o });
+  m.pass = (min, o = {}) => pass({ state: m.state, now: T0 + min * MIN, deps, tell: async (t, o2) => { assert.equal(o2?.quiet, true, 'the reply is not kept'); m.sent.push(t); return { ok: m.told }; }, ...o });
   return m;
 }
 const win = (id, owner, width = 460) => ({ id, owner, width });
@@ -36,7 +36,7 @@ test('the agent hears once about each prompt that stays up, with where, how long
   const logs = [];
   const beat = async (min, ...windows) => {
     ({ up } = await openPrompts(up, { windows: async () => windows, words: deps.words, looked }, T0 + min * MIN));
-    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t, { logged }) => { sent.push(t); logs.push(logged); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
+    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t, { logged, quiet }) => { assert.equal(quiet, true, 'its reply is never kept, whether or not the words were read'); sent.push(t); logs.push(logged); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
   };
   for (let i = 0; i < 5; i += 1) await beat(i, win(1, 'SecurityAgent'));
   assert.equal(sent.length, 0, 'a person may still be answering it');
@@ -111,6 +111,81 @@ test('a notice that a program quit is not a prompt', async () => {
   const after = await tellOfPrompts(unread.up, tell, { name: 'mini', deps: { words }, now: T0 + 10 * MIN });
   assert.equal(sent.length, 1);
   assert.deepEqual((await look(after, [both[0]])).say, []);
+});
+
+test('a crash notice that could not be read stops counting once its words can be, before and after the message', async () => {
+  const quit = ['Example quit unexpectedly.'], ask = ['Example would like to find devices.'], both = [win(1, 'UserNotificationCenter'), win(2, 'UserNotificationCenter')];
+  for (const none of [null, {}, { 1: [], 2: [] }]) {
+    for (const readable of [3, 7, 300, 1450]) {
+      let reads = 0, up = [], say, sent = 0;
+      const beat = async (min) => {
+        const words = async () => { reads += 1; return min < readable ? none : { 1: quit, 2: ask }; }, now = T0 + min * MIN;
+        const saved = JSON.stringify(up), was = up;
+        ({ up, say } = await openPrompts(up, { windows: async () => both, words }, now));
+        assert.equal(JSON.stringify(was), saved, 'the check-in saves only what differs from this');
+        up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async () => { sent += 1; return { ok: true }; }, { name: 'mini', deps: { words }, now });
+      };
+      for (let i = 0; i < readable; i += 1) await beat(i);
+      assert.deepEqual(up.map((w) => w.notice), [undefined, undefined]);
+      assert.ok(reads < 40, `${reads} reads: each can open a tab in Orca`);
+      for (let i = readable; i < readable + 61; i += 1) await beat(i);
+      assert.deepEqual(up.map((w) => w.notice), [true, false], `readable at minute ${readable}`);
+      assert.equal(say.length, 1, 'the question still counts');
+      assert.deepEqual((await openPrompts(up.slice(0, 1), { windows: async () => both.slice(0, 1), words: async () => null }, T0 + 999 * MIN)).say, []);
+      assert.equal(sent, 1);
+      const settled = reads;
+      await beat(readable + 200);
+      assert.equal(reads, settled, 'once known, never read again');
+    }
+  }
+});
+
+test('a crash notice an older release saved as a question is read again, also when the first read fails', async () => {
+  const old = { key: 'UserNotificationCenter 1', owner: 'UserNotificationCenter', at: new Date(T0).toISOString(), notice: false, told: new Date(T0 + 5 * MIN).toISOString() };
+  const look = (before, min, words) => openPrompts(before, { windows: async () => [win(1, 'UserNotificationCenter')], words: async () => words }, T0 + min * MIN);
+  const quit = { 1: ['Example quit unexpectedly.'] };
+  const once = await look([old], 60, quit);
+  assert.deepEqual([once.say, once.up[0].notice, once.up[0].told], [[], true, old.told]);
+  const failed = await look([old], 60, null), later = await look(failed.up, 91, quit);
+  assert.deepEqual([failed.say.length, later.say], [1, []]);
+});
+
+test('words that come with another prompt are used at once', async () => {
+  const both = [win(1, 'UserNotificationCenter'), win(2, 'UserNotificationCenter')], quit = { 1: ['Example quit unexpectedly.'] };
+  const waiting = { key: 'UserNotificationCenter 1', owner: 'UserNotificationCenter', at: new Date(T0).toISOString(), read_at: new Date(T0 + 100 * MIN).toISOString(), told: new Date(T0).toISOString() };
+  const other = { key: 'UserNotificationCenter 2', owner: 'UserNotificationCenter', at: new Date(T0 + 101 * MIN).toISOString() };
+  const r = await openPrompts([waiting, other], { windows: async () => both, words: async () => quit }, T0 + 102 * MIN);
+  assert.deepEqual(r.up.map((w) => w.notice), [true, undefined]);
+});
+
+test('the one message has the words if they can be read by then, however lately a read failed', async () => {
+  for (const ahead of [0, 0.5, 1, 1.5, 1.9]) {
+    const looked = [{ id: 1, owner: 'UserNotificationCenter', at: new Date(T0 - ahead * MIN).toISOString(), up: true }], sent = [];
+    let up = [];
+    for (let i = 0; i < 8; i += 1) {
+      const words = async () => (i < 4 ? null : { 1: ['Example asks for something.'] }), now = T0 + i * MIN;
+      ({ up } = await openPrompts(up, { windows: async () => [win(1, 'UserNotificationCenter')], words, looked }, now));
+      up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words }, now });
+    }
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /Example asks for something/, `seen ${ahead} minutes earlier`);
+  }
+});
+
+test('a message that keeps failing does not read the words each time', async () => {
+  for (const owner of ['UserNotificationCenter', 'SecurityAgent']) {
+    let up = [], reads = 0, tries = 0, said = null, text;
+    const words = async () => { reads += 1; return said; };
+    const beat = async (min) => {
+      ({ up } = await openPrompts(up, { windows: async () => [win(1, owner)], words }, T0 + min * MIN));
+      up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t) => { tries += 1; text = t; return { ok: false }; }, { name: 'mini', deps: { words, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + min * MIN });
+    };
+    for (let i = 0; i < 600; i += 1) await beat(i);
+    assert.ok(tries > 100 && reads < 30, `${owner}: ${tries} tries, ${reads} reads`);
+    said = { 1: ['Example asks for something.'] };
+    for (let i = 600; i < 670; i += 1) await beat(i);
+    assert.match(text, /Example asks for something/, 'and they are in the message once they can be read');
+  }
 });
 
 test('sign-ins that one app keeps opening are told once, with what opens them and why they cannot finish', async () => {
