@@ -1,10 +1,10 @@
 name: Pages
-# Saves every page of an iPhone build that's out, with made-up Macs, and compares them with the last build's: pages, buttons, and
-# taps to control a Mac. What grew goes in the run's summary (ouro-ui-apple#578). TestFlight starts it, and it holds nothing back.
+# Saves every page of an iPhone build that's out, with made-up Macs, and compares them with the last ones saved: pages, buttons, and
+# taps to control a Mac. What grew goes in the run's summary (ouro-ui-apple#578). TestFlight starts it, and no build waits for it.
 on:
   workflow_dispatch:
     inputs:
-      sha: { description: "The commit that went out (default the newest)", type: string }
+      sha: { description: "The commit that went out (default main's newest)", type: string }
 permissions: {}
 concurrency: pages
 jobs:

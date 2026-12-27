@@ -33,6 +33,12 @@ import XCTest
         work.tap()
         _ = see("Setting up the kitchen iMac")
         save("Its own work")
+
+        // The one page somebody new may meet before the house: a phone without Tailscale on.
+        app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "()"]
+        app.launch()
+        _ = see("Tailscale is off on this phone")
+        save("First run 1: Tailscale is off")
     }
 
     private func start() {
