@@ -37,7 +37,7 @@ import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
 import * as AfterBoot from '../src/after-boot.mjs';
 import * as Prompts from '../src/prompts.mjs';
-import { saveShot, sweepShots } from '../src/shots.mjs';
+import { lastPicture, saveShot, sweepShots } from '../src/shots.mjs';
 import * as CalendarJobs from '../src/calendar-jobs.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
@@ -121,7 +121,7 @@ let emitted = false;
 const emit = (o) => { emitted = true; console.log(JSON.stringify(o)); };
 
 async function hands(mac) {
-  return open(mac.name, { deps: { mac, sitter: sitterClient(mac) } });
+  return open(mac.name, { deps: { mac, sitter: sitterClient(mac), last: lastPicture(mac.name) } });
 }
 
 async function kvmLook(mac) {
@@ -533,7 +533,10 @@ async function restartCopilot() {
     let r;
     try { r = await Disk.pass({ ...opts, progress, force: !!opt.now, t }, dd, (l) => { if (!json && !opt.quiet) console.log(l); }); } finally { unguard(); }
     if (json) emit({ ...r, orphans, reins_restart: reins }); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
-    return 0;
+    // Someone decides from a preview, so one that couldn't finish must not look like a finished one. A real pass tries again by itself.
+    const incomplete = opts.dry_run ? Disk.previewErrors(r) : [];
+    if (incomplete.length) console.error(`housesitter: this preview is incomplete: ${incomplete.join('; ')}`);
+    return incomplete.length ? 1 : 0;
   }
   if (opt['os-updates']) {
     const od = OsUp.realOsDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)), mac: opt.mac || 'mini', listing: opt.listing ? path.resolve(opt.listing) : null });
@@ -1027,7 +1030,7 @@ async function main() {
   if (['click', 'type', 'key', 'scroll', 'computer'].includes(cmd)) othersActing(mac);
   const h = await hands(mac);
   if (cmd === 'screen-clear') {
-    const s = await h.screenshot({ maxWidth: 3840 });
+    const s = await h.screenshot({ maxWidth: 3840, remember: false }); // run between a screenshot and a click, it must not move the click
     const f = opt.out || saveShot(name, s.image);
     if (opt.out) fs.writeFileSync(f, s.image);
     const lines = ScreenClear.visionText(f);
@@ -1048,7 +1051,7 @@ async function main() {
     else say(`${f}  ${s.width}x${s.height} (the Mac drives ${s.real.width}x${s.real.height}) via ${s.via}${offline ? '\n  ⚠ taken WITHOUT live video — this may be a stale or placeholder frame, not the Mac\'s screen now' : ''}`);
     return 0;
   }
-  if (cmd === 'click') { const r = await h.click(Number(rest[0]), Number(rest[1]), { button: opt.right ? 'right' : 'left', double: !!opt.double }); json ? emit(r) : say(`clicked via ${r.via}`); return 0; }
+  if (cmd === 'click') { const r = await h.click(Number(rest[0]), Number(rest[1]), { button: opt.right ? 'right' : 'left', double: !!opt.double }); json ? emit(r) : say(`clicked ${rest[0]},${rest[1]} in the ${r.picture.width}x${r.picture.height} screenshot via ${r.via}`); return 0; }
   if (cmd === 'type') { const r = await h.type(rest.join(' ')); json ? emit(r) : say(`typed via ${r.via}`); return 0; }
   if (cmd === 'key') { const r = await h.key(rest[0]); json ? emit(r) : say(`pressed ${rest[0]} via ${r.via}`); return 0; }
   if (cmd === 'scroll') { const r = await h.scroll(null, null, { direction: rest[0] || 'down', amount: Number(rest[1]) || 3 }); json ? emit(r) : say(`scrolled via ${r.via}`); return 0; }

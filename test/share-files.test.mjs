@@ -113,11 +113,16 @@ test('a helper error stops the stage and is said', async () => {
   assert.equal(res.error, 'boom');
   assert.equal(res.waiting, 2);
   assert.match(res.message, /stopped: boom/);
+  const dry = (await plan(f, { dry: true, run: async () => ({ error: 'boom' }) })).res;
+  assert.match(dry.message, /^the preview is incomplete, it stopped early: boom; /);
+  assert.doesNotMatch(dry.message, /would share/, 'a count from a preview that stopped is not an answer');
+  assert.deepEqual(Disk.previewErrors({ sharedFiles: dry }), ['identical files: boom']);
 });
 
 test('the disk pass shares them for real, and leaves Git and the files as they were', { skip: process.platform !== 'darwin' }, async () => {
   const f = fixture();
   f.dirs.forEach(f.age);
+  fs.rmdirSync(f.state); // a Mac that has never run Housesitter (#1746)
   const real = Disk.realDiskDeps({ home: f.home, state: f.state, repoRoots: [path.join(f.home, 'code')], claudeTmp: path.join(f.root, 'none') });
   const rows = [];
   let data = {};
@@ -132,6 +137,9 @@ test('the disk pass shares them for real, and leaves Git and the files as they w
   assert.equal((await run({ shareWorktreeFiles: true, safeMode: true })).sharedFiles, undefined);
   const dry = await run({ shareWorktreeFiles: true }, { dry_run: true });
   assert.equal(dry.sharedFiles.files, 2, JSON.stringify(dry.sharedFiles));
+  assert.equal(dry.sharedFiles.error, undefined);
+  assert.deepEqual(Disk.previewErrors(dry), []);
+  assert.ok(!fs.existsSync(f.state), 'a preview makes nothing');
   assert.deepEqual(ino(), before);
   const got = await run({ shareWorktreeFiles: true });
   assert.equal(got.sharedFiles.error, undefined, JSON.stringify(got.sharedFiles));

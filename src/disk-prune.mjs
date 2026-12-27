@@ -319,6 +319,13 @@ export function hangGuard({ ms = DP.hangAfter, progress = {}, passLog, exit, set
   return () => clearTimer(h);
 }
 
+// What stopped a dry run's stages early, one line each; none when it finished.
+export const previewErrors = (r) => [
+  r.sharedFiles?.error && `identical files: ${r.sharedFiles.error}`,
+  r.sessionLogs?.error && `session logs: ${r.sessionLogs.error}`,
+  r.gitPacks?.status === 'failed' && r.gitPacks.message,
+].filter(Boolean);
+
 export async function pass(opts, deps, say = () => {}) {
   const t = { ...DP, ...(opts.t || {}) };
   const now = deps.now();

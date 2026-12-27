@@ -90,11 +90,12 @@ export async function shareWorktreeFiles({ on, dry, state, until, previous = {},
   }
   // Up to: a file may have shared its blocks with another copy already, and only the disk's free space shows that.
   res.message = [
-    `${dry ? 'would share' : 'shared'} ${res.files} identical files in ${res.worktrees} idle worktrees (up to ${gib(res.sharedUpTo)})`,
+    dry && res.error && `the preview is incomplete, it stopped early: ${res.error}`,
+    `${dry ? (res.error ? 'before that it counted' : 'would share') : 'shared'} ${res.files} identical files in ${res.worktrees} idle worktrees (up to ${gib(res.sharedUpTo)})`,
     res.waiting && `${res.waiting} wait for a later pass`,
     res.recovered && `finished ${res.recovered} files an interrupted run left`,
     res.kept.length && `kept ${res.kept.length} files another program had deleted or replaced: ${res.kept.join(', ')}`,
-    res.error && `stopped: ${res.error}`,
+    !dry && res.error && `stopped: ${res.error}`,
   ].filter(Boolean).join('; ');
   return res;
 }

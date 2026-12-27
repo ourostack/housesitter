@@ -87,7 +87,11 @@ def share(job, sw):
     out = {"done": False, "shared": 0, "bytes": 0, "kept": [], "left": n}
     late = lambda: STOP or time.time() >= job["until"]  # noqa: E731
     found = []
-    disk = os.stat(os.path.dirname(job["stage"])).st_dev
+    # On a Mac's first preview the folder isn't there yet (#1746). A preview makes nothing, so ask where it would be made.
+    home = job["stage"]
+    while not os.path.exists(home):
+        home = os.path.dirname(home)
+    disk = os.stat(home).st_dev
     again = False
     try:
         watch = Watch(top, job.get("lsof", S.LSOF))
