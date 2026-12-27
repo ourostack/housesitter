@@ -1,0 +1,68 @@
+name: "Hosted observations only: #1642"
+on:
+  push:
+    branches: ["shepherd-*"]
+    paths: [.github/workflows/read-observations-1642.yml]
+permissions:
+  actions: read
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52054735670
+          pattern: synthetic-*
+          path: observations
+      - name: Measure only the fixed synthetic input set on the runner
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          from collections import Counter
+          import subprocess, sys
+          try:
+              from PIL import Image
+          except ImportError:
+              subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", "--target", "reader", "Pillow"], check=True)
+              sys.path.insert(0, "reader")
+              from PIL import Image
+          folders = sorted(Path("observations").glob("synthetic-*"))
+          assert len(folders) == 2
+          for folder in folders:
+              def notice(message):
+                  print("::notice::" + folder.name[:18] + " " + message.replace("%", "%25").replace("\r", " ").replace("\n", " "))
+              identity = (folder / "identity.txt").read_text()
+              notice(identity.splitlines()[0] + "; " + identity.splitlines()[-1])
+              rows = (folder / "readings.txt").read_text().splitlines()
+              notice(" ".join(r[:170] for r in rows if r.startswith("OBSERVE draft ") or "error:" in r))
+              notice("Stream openings " + str((folder / "fixture.txt").read_text().count("stream ")))
+              for key in ["existing", "existing-lower", "named", "named-lower", "away", "reconnected", "unsent-draft"]:
+                  shot = folder / ("observe-" + key + ".png")
+                  if not shot.exists():
+                      notice("No " + key + " screenshot")
+                      continue
+                  im = Image.open(shot).convert("RGB")
+                  labels = []
+                  for line in rows:
+                      if not line.startswith("OBSERVE " + key + " ") or "label: " not in line:
+                          continue
+                      if not re.search("pine|birch|well|reach|look in|literal", line, re.I):
+                          continue
+                      label = re.sub("0x[0-9a-f]+, ", "", line.split(key + " ", 1)[1])
+                      if label not in labels:
+                          labels.append(label)
+                  notice(key + " " + "; ".join(labels)[:1500])
+                  spans = {}
+                  for color, rgb in zip(["blue", "orange", "purple"], [(0,0,255), (255,165,0), (128,0,128)]):
+                      widths = Counter()
+                      for y in range(0, im.height, 6):
+                          xs = [x for x in range(0, im.width, 3) if max(abs(a-b) for a,b in zip(im.getpixel((x,y)), rgb)) <= 15]
+                          if len(xs) > 20:
+                              widths[max(xs)-min(xs)+3] += 1
+                      if widths:
+                          spans[color] = widths.most_common(1)[0]
+                  notice(key + " screen color width px and matching sampled rows " + str(spans))
+          PY
