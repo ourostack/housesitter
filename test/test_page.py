@@ -111,6 +111,24 @@ class CheckIn(PageCase):
         self.see("hung")
         self.assertEqual([m["word"] for m in page.macs(NOW)], ["Frozen"])
 
+    def test_a_display_name_neither_moves_nor_hides_a_prompt(self):
+        self.put("config.json", {"name": "birch-mini", "about": {"agent": "Birch"}})
+        prompt = ["a system prompt is waiting on its screen"]
+        body = {"name": "birch-mini", "agent": "Birch", "display_names": ["Birch's Mac mini"], "problems": prompt}
+        self.assertIsNone(page.check_in(body, "b", NOW))
+        window, = page.macs(NOW)
+        self.assertEqual((window["name"], window["display_names"], window["word"]), ("birch-mini", ["Birch's Mac mini"], "Needs a look"))
+        self.assertEqual(window["note"], "A system prompt is waiting on its screen.")
+        self.assertIsNone(page.check_in(dict(body, display_names=["not\none line"]), "b", NOW))
+        self.assertFalse(page.macs(NOW)[0].get("display_names"))
+        self.assertEqual(page.macs(NOW)[0]["word"], "Needs a look")
+        self.assertIsNone(page.check_in(dict(body, problems=[]), "b", NOW))
+        self.assertEqual(page.macs(NOW)[0]["word"], "Awake")
+        self.assertIsNone(page.check_in(dict(body, name="birchwood-mini", display_names=["birch-mini"]), "other", NOW))
+        other, own = page.macs(NOW)
+        self.assertEqual((other["name"], other["display_names"], other["word"]), ("birchwood-mini", ["birch-mini"], "Needs a look"))
+        self.assertEqual((own["name"], own["word"]), ("birch-mini", "Awake"))
+
     def test_what_does_not_fit_is_refused(self):
         for bad in (None, [], {}, {"name": ""}, {"name": "a\nb"}, {"name": "x" * 65}, {"name": "x", "kind": "other"}, {"name": "x", "agent": 3}, {"name": "x", "problems": "all"}, {"name": "x", "problems": ["y" * 301]}):
             self.assertTrue(page.check_in(bad, "b", NOW), bad)

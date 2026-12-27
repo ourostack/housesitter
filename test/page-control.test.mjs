@@ -182,6 +182,36 @@ test('a KVM that joins the tailnet is on the other KVM\'s page at the next check
   assert.equal(set.macs.find((m) => m.name === 'New mini').page, 'https://kvm-b.home.ts.net:8443/');
 });
 
+test('ordinary check-ins label the matching windows, not another Mac with a similar name', async (t) => {
+  const agents = ['Birch', 'Birchwood'];
+  const names = agents.map((agent) => `${agent.toLowerCase()}-mini`);
+  const pages = await Promise.all(agents.map((agent, i) => open(t, {}, { about: { name: names[i], agent } })));
+  const kvms = names.map((name) => ({ kvm: `${name}.example.ts.net`, online: true }));
+  for (const [i, agent] of agents.entries()) {
+    const run = (cmd) => ({ stdout: cmd.endsWith('scutil') ? names[i] : 'Model Name: Mac mini\n' });
+    const fetchFn = (url, opts) => {
+      const { hostname, pathname } = new URL(url);
+      const page = pages[kvms.findIndex((k) => k.kvm === hostname)];
+      return fetch(page.url + pathname, { ...opts, headers: { 'x-forwarded-host': hostname, 'x-forwarded-for': `100.64.0.${i + 1}` } });
+    };
+    const rec = record({ fleet: { agent }, hostname: `${names[i]}.local`, run, freeGb: 200 });
+    const answers = await checkIn(rec, await heardFrom(kvms, { fetchFn }), { fetchFn });
+    assert.ok(answers.every((a) => a.ok));
+  }
+  for (const [i, page] of pages.entries()) {
+    const { macs } = await page.ask('/api/macs');
+    const windows = macs.filter((m) => agents.includes(m.agent));
+    assert.equal(windows.length, 2);
+    for (const [j, agent] of agents.entries()) {
+      const m = windows.find((m) => m.name === names[j]);
+      assert.deepEqual(m.display_names, [`${agent}'s Mac mini`]);
+      assert.equal(m.agent, agent);
+      assert.equal(!!m.here, i === j);
+      assert.equal(m.page, i === j ? undefined : `https://${kvms[j].kvm}:8443/`);
+    }
+  }
+});
+
 test('the owner is the person this Mac is signed in to Tailscale as, never a tag', () => {
   const User = { 7: { LoginName: 'ada@example.com' } };
   assert.equal(ownerOf({ Self: { UserID: 7 }, User }), 'ada@example.com');

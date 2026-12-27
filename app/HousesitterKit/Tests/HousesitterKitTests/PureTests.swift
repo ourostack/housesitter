@@ -210,6 +210,26 @@ import Testing
         #expect(twins.map(\.title) == ["Grace’s Mac mini", "Ada’s Mac mini"])
     }
 
+    @Test func anExistingMacKeepsItsAddressAndOneCaptionAcrossLaunches() throws {
+        let own = Self.macs(#"[{"name":"birch-mini","display_names":["Birch's Mac mini"],"agent":"Birch","here":true,"word":"Needs a look","tone":"warn"}]"#)
+        let merged = try #require(Fleet.merge([studio], [studio: own]))
+        let kept = try JSONDecoder().decode([Mac].self, from: JSONEncoder().encode(merged))
+        for mac in [merged[0], kept[0]] {
+            #expect(mac.title == "Birch’s Mac mini" && mac.whose == nil)
+            #expect(mac.name == "birch-mini" && mac.id == studio.url.absoluteString)
+            #expect(Fleet.gable([mac], reachedAny: true).words == "Birch’s Mac mini: needs a look")
+        }
+        #expect(own[0].id == "birch-mini, Birch")
+    }
+
+    @Test func matchingCaptionsDoNotHideWhichMacIsWhich() {
+        let pair = Self.macs(#"[{"name":"a-mini","display_names":["The Workshop","Birch's Mac mini"],"agent":"Birch","word":"Up","tone":"good"},{"name":"b-mini","display_names":["The Workshop","Birchwood's Mac mini"],"agent":"Birchwood","word":"Up","tone":"good"}]"#)
+        #expect(pair[0].title == "The Workshop" && pair[0].whose == nil)
+        let both = Fleet.keep(pair, [], added: [], waiting: false)
+        #expect(both.map(\.title) == ["Birch’s Mac mini", "Birchwood’s Mac mini"])
+        #expect(both.map(\.id) == ["a-mini, Birch", "b-mini, Birchwood"])
+    }
+
     /// Only a Mac on a KVM has a window, also when that KVM is silent, has no Mac yet, or was last seen before the app closed.
     @Test func knowsWhichMacsHaveAHousesitter() throws {
         let macs = Self.macs(#"[{"name":"A","word":"Up","tone":"good","here":true},{"name":"B","word":"Up","tone":"good","page":"https://b.example:8443/"},{"name":"C","word":"No news","tone":"bad","silent":null},{"name":"kvm-d","word":"No Mac yet","tone":"warn"},{"name":"Laptop","word":"Awake","tone":"good"}]"#)

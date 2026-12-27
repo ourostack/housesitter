@@ -444,29 +444,6 @@ struct Glint: View {
     var body: some View { LinearGradient(stops: [.init(color: .white.opacity(0.20), location: 0), .init(color: .white.opacity(0.06), location: 0.30), .init(color: .clear, location: 0.31), .init(color: .clear, location: 0.40), .init(color: .white.opacity(0.07), location: 0.41), .init(color: .clear, location: 0.52)], startPoint: .topLeading, endPoint: .bottomTrailing) }
 }
 
-/// Blinds that gather at the top as they go up, with the room's light behind them.
-struct Blinds: View, @MainActor Animatable {
-    var raised: Double
-    let lit: Bool
-    var animatableData: Double { get { raised } set { raised = newValue } }
-
-    var body: some View {
-        Canvas { c, s in
-            let slats = max(8, Int(s.height / 9)), drop = s.height * (1 - raised), step = drop / Double(slats)
-            if raised == 0 { c.fill(Path(CGRect(origin: .zero, size: s)), with: .color(lit ? .hex(0xFFD27A) : .hex(0x0B1A1E))) }
-            for i in 0..<slats {
-                let r = CGRect(x: 0, y: Double(i) * step, width: s.width, height: step * 0.86)
-                c.fill(Path(r), with: .linearGradient(Gradient(colors: lit ? [.hex(0xF6E3BC), .hex(0xE2C48C), .hex(0xBD9558)] : [.hex(0x6D8780), .hex(0x4B645E), .hex(0x33484A)]), startPoint: r.origin, endPoint: CGPoint(x: 0, y: r.maxY)))
-            }
-            // The lamp shows through where it stands.
-            if lit { c.blendMode = .plusLighter; c.fill(Path(CGRect(x: 0, y: 0, width: s.width, height: drop)), with: .radialGradient(Gradient(colors: [.hex(0xFFC868).opacity(0.34), .clear]), center: CGPoint(x: s.width * 0.70, y: s.height * 0.5), startRadius: 0, endRadius: s.width * 0.48)); c.blendMode = .normal }
-            for x in [0.17, 0.83] { c.fill(Path(CGRect(x: s.width * x, y: 0, width: 1.5, height: drop)), with: .color(.hex(0x7C6840).opacity(0.65))) }
-            c.fill(Path(CGRect(x: 0, y: drop - 5, width: s.width, height: 5)), with: .color(lit ? .hex(0xF3E4C2) : .hex(0x5D7771)))
-        }
-        .opacity(raised >= 1 ? 0 : 1)
-    }
-}
-
 /// Ice that grows in from the corners of the glass and leaves the middle clear.
 struct Ice: View, @MainActor Animatable {
     var grown: Double

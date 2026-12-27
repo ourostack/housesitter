@@ -124,18 +124,26 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
-export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, prompts = [] }) {
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || fleet.tell || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(spotlight ? [spotlight] : [])] };
+export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, prompts = [], run = spawnSync }) {
+  // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
+  const names = !fleet.name && fleet.agent && !gone ? goodNames(fleet.agent, run) : [];
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), ...(names.length ? { display_names: names } : {}), kind: fleet.kind || null, agent: fleet.agent || fleet.tell || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(spotlight ? [spotlight] : [])] };
 }
 
 /** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,
  *  not just a hostname, or else its agent's and what kind of Mac it is. */
 export function goodName(agent, run = spawnSync) {
+  return goodNames(agent, run)[0] ?? null;
+}
+
+// Two Macs may share the name in Settings. Only the phone sees the whole house and can tell.
+function goodNames(agent, run) {
   const read = (...cmd) => String(run(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: 10000 }).stdout || '');
   const model = /Model Name: (.+)/.exec(read('/usr/sbin/system_profiler', 'SPHardwareDataType'))?.[1].trim() || null;
   const own = read('/usr/sbin/scutil', '--get', 'ComputerName').trim().replace(/ \(\d+\)$/, ''); // macOS numbers a name that is taken
-  if (own.includes(' ') && own !== model && own.length <= 64) return own;
-  return model && agent ? `${agent}'s ${model}`.slice(0, 64) : null; // the model alone would be every other one's name too
+  const names = own.includes(' ') && own !== model && own.length <= 64 ? [own] : [];
+  if (model && agent) names.push(`${agent}'s ${model}`.slice(0, 64));
+  return [...new Set(names)];
 }
 
 /** A laptop that is let sleep goes silent for good reasons; any other Mac's silence is something to look at. */

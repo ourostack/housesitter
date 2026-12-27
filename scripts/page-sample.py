@@ -10,6 +10,7 @@ import json
 import os
 import socketserver
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -232,12 +233,30 @@ def mac(name, agent, word="Awake", tone="good", kind="personal", kvm="here", **m
     return dict({"name": name, "agent": agent, "kind": kind, "word": word, "tone": tone, "note": None, "kvm": kvm}, **more)
 
 
+def existing_macs():
+    """The windows a pair of already-installed Macs get, not names chosen by the test."""
+    sample = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sample)
+    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")])
+    for line in records.splitlines():
+        body = json.loads(line)
+        sample.HOME = tempfile.mkdtemp(prefix="existing-mac-")
+        sample.save("config.json", {"name": body["agent"].lower() + "-mini", "about": {"agent": body["agent"], "kind": body["kind"]}})
+        sample.save("status.json", {"state": "healthy", "at": now})
+        error = sample.check_in(body, "sample", now)
+        if error:
+            raise ValueError(error)
+        window, = sample.macs(now)
+        yield dict(window, kvm="here")
+
+
 if not config and args[:1] != ["0"]:  # on any free port others may run beside it, and these ports are fixed. Houses of one, two, three and five windows, named as real Macs are
     ADA, GRACE = mac("Ada's Mac mini", "Ada"), mac("Mac mini", "Grace", kind="work")
     LAPTOP = mac("Ada's old MacBook", "Ada", kvm=None)
     house(4181, dict(ADA))
     house(4182, dict(ADA), dict(GRACE), dict(LAPTOP))
     house(4183, dict(ADA), dict(GRACE), mac("Mac mini", "Evangeline", kvm="gone"))  # a long name
+    house(4184, *existing_macs())
     house(4185, dict(ADA), dict(GRACE), mac("Studio", "Ada", "Frozen", "bad", note="It has power but isn't answering.", since=ago(40)),
           mac("Attic Mac", "Ada", kvm="gone"), mac("Kitchen iMac", "Grace"), dict(LAPTOP, word="Needs a look", tone="warn", note="Disk 3 GB free, below 20 GB."))
 

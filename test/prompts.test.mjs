@@ -21,7 +21,7 @@ function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null,
 const win = (id, owner, width = 460) => ({ id, owner, width });
 
 test('the check-in tells of a prompt that waits, not of one that comes and goes', async () => {
-  const look = (before, ...now) => openPrompts(before, async () => now, T0);
+  const look = (before, ...now) => openPrompts(before, { windows: async () => now, words: async () => null }, T0);
   const first = await look([], win(1, 'SecurityAgent'), win(2, 'SecurityAgent'), win(3, 'Problem Reporter'), win(4, 'Finder'));
   assert.deepEqual([first.up.map((w) => w.key), first.say], [['SecurityAgent 1', 'SecurityAgent 2'], []], 'a person may be typing in it');
   assert.deepEqual((await look(first.up, win(1, 'SecurityAgent'), win(2, 'SecurityAgent'))).say, ['a password or keychain prompt is waiting on its screen']);
@@ -31,11 +31,12 @@ test('the check-in tells of a prompt that waits, not of one that comes and goes'
 
 test('the agent hears once about each prompt that stays up, with where, how long, what asked and what to do', async () => {
   const m = mac({ log: 'securityd[1] displaying keychain prompt for /Applications/Foo.app/Contents/MacOS/foo(43844)' }), sent = [], ranges = [];
-  const deps = { ps: async () => '', jobs: async () => new Map(), log: async (range) => { ranges.push(range); return m.log; } };
-  let up = [], ok = true;
+  const deps = { ps: async () => '', jobs: async () => new Map(), words: async () => said, log: async (range) => { ranges.push(range); return m.log; } };
+  let up = [], ok = true, said = null, looked = [];
+  const logs = [];
   const beat = async (min, ...windows) => {
-    ({ up } = await openPrompts(up, async () => windows, T0 + min * MIN));
-    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t) => { sent.push(t); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
+    ({ up } = await openPrompts(up, { windows: async () => windows, words: deps.words, looked }, T0 + min * MIN));
+    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t, { logged }) => { sent.push(t); logs.push(logged); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
   };
   for (let i = 0; i < 5; i += 1) await beat(i, win(1, 'SecurityAgent'));
   assert.equal(sent.length, 0, 'a person may still be answering it');
@@ -44,6 +45,9 @@ test('the agent hears once about each prompt that stays up, with where, how long
   assert.match(sent[0], /^Ada's Mac mini: a prompt is waiting on this Mac's screen/);
   assert.match(sent[0], /a password or keychain prompt \(SecurityAgent\), up for 5 minutes, since \d\d:\d\d on .*2026\. Asked for by Foo\./);
   assert.match(sent[0], /cancel it, then fix that program so it stops asking/);
+  assert.match(sent[0], /never copy them into GitHub/);
+  assert.match(sent[0], /1\. This Mac's config has no KVM for it/);
+  assert.doesNotMatch(sent[0], /housesitter (?:look|screenshot|click)/, 'no command that cannot work here');
   assert.deepEqual(ranges, [{ from: T0 - 2 * MIN, to: T0 + 5000 }], 'only the log from when it came');
 
   // Another one is told on its own, and one that could not be sent is tried again five minutes later.
@@ -51,7 +55,7 @@ test('the agent hears once about each prompt that stays up, with where, how long
   for (let i = 20; i < 27; i += 1) await beat(i, win(1, 'SecurityAgent'), win(2, 'CoreServicesUIAgent'));
   assert.equal(sent.length, 2);
   assert.doesNotMatch(sent[1], /SecurityAgent/);
-  assert.match(sent[1], /What asked for it isn't known, so read the prompt\./);
+  assert.match(sent[1], /What asked for it isn't known\.\n  What it says could not be read from here\./);
   ok = true;
   for (let i = 27; i < 40; i += 1) await beat(i, win(1, 'SecurityAgent'), win(2, 'CoreServicesUIAgent'));
   assert.equal(sent.length, 3);
@@ -69,6 +73,44 @@ test('the agent hears once about each prompt that stays up, with where, how long
   deps.ps = async () => { throw new Error('ps failed'); };
   for (let i = 50; i < 60; i += 1) await beat(i, win(8, 'SecurityAgent'));
   assert.equal(sent.length, 5, 'it is told even when who asked cannot be looked up');
+
+  // What it says, by its own window's number, and since when the heartbeat saw it.
+  said = { 9: ['Foo wants to use your confidential information', 'Foo wants to use your confidential information', 'Deny'], 8: ['Another one'] };
+  looked = [{ id: 9, owner: 'SecurityAgent', at: new Date(T0 - 180 * MIN).toISOString(), up: true }, { id: 9, owner: 'CoreServicesUIAgent', at: new Date(0).toISOString(), up: true }];
+  await beat(60, win(9, 'SecurityAgent'));
+  assert.equal(sent.length, 6, 'it has waited long before the first check-in saw it');
+  assert.match(sent[5], /up for 4 hours, since /);
+  assert.match(sent[5], /It says: "Foo wants to use your confidential information \/ Deny"/);
+  assert.doesNotMatch(sent[5], /Another one/);
+  assert.doesNotMatch(JSON.stringify([up, logs]), /confidential/, 'the words are not kept');
+  assert.match(logs[5], /SecurityAgent[^]*It says: \(not kept here\)/);
+});
+
+test('a notice that a program quit is not a prompt', async () => {
+  const quit = ['Google Chrome quit unexpectedly.', 'Click Reopen to open it again.'], ask = ['Foo would like to find devices on your local network.'];
+  const both = [win(1, 'UserNotificationCenter'), win(2, 'UserNotificationCenter')];
+  let reads = 0, said = { 1: quit, 2: ask };
+  const words = async () => { reads += 1; return said; }, sent = [], tell = async (t) => { sent.push(t); return { ok: true }; };
+  const look = (before, now) => openPrompts(before, { windows: async () => now, words }, T0);
+  const first = await look([], both), second = await look(first.up, both), third = await look(second.up, both);
+  assert.equal(reads, 1, 'the words are read once');
+  assert.deepEqual(second.up.map((w) => w.notice), [true, false]);
+  assert.deepEqual(third.say, ['a system prompt is waiting on its screen'], 'the other one is a question');
+  assert.deepEqual((await look(third.up, [both[0]])).say, []);
+  await tellOfPrompts(third.up, tell, { name: 'mini', kvm: 'mini', deps: { words }, now: T0 + 10 * MIN });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /a prompt is waiting[^]*local network/);
+  assert.match(sent[0], /housesitter screenshot mini --out prompt\.jpg, then housesitter click mini <x> <y> --why /);
+  assert.doesNotMatch(sent[0], /Chrome/);
+
+  // Where the first read failed it counts as a prompt until the next one.
+  said = null;
+  const unread = await look((await look([], [both[0]])).up, [both[0]]);
+  assert.equal(unread.say.length, 1);
+  said = { 1: quit };
+  const after = await tellOfPrompts(unread.up, tell, { name: 'mini', deps: { words }, now: T0 + 10 * MIN });
+  assert.equal(sent.length, 1);
+  assert.deepEqual((await look(after, [both[0]])).say, []);
 });
 
 test('sign-ins that one app keeps opening are told once, with what opens them and why they cannot finish', async () => {
@@ -212,7 +254,7 @@ test('the status shows the prompts on the screen now: closed ones are gone, a ne
   assert.match(later, /1 on the screen \(a privacy permission prompt for Screen Recording, universalAccessAuthWarn, new\)/);
   assert.doesNotMatch(later, /UserNotificationCenter/);
   const two = async () => [{ id: 2, owner: 'universalAccessAuthWarn', width: 461 }, { id: 3, owner: 'UserNotificationCenter', width: 410 }];
-  const said = await now(two, async (owners) => { assert.deepEqual(owners, ['universalAccessAuthWarn', 'UserNotificationCenter']); return { universalAccessAuthWarn: [['Screen Recording', '“Tool” would like to record this computer’s screen and audio.']], UserNotificationCenter: [['Allow “Tool” to find devices on local networks?', 'More.']] }; });
+  const said = await now(two, async (owners) => { assert.deepEqual(owners, ['universalAccessAuthWarn', 'UserNotificationCenter']); return { 3: ['Allow “Tool” to find devices on local networks?', 'More.'], 2: ['Screen Recording', '“Tool” would like to record this computer’s screen and audio.'] }; });
   assert.match(said, /\n  it says: “Tool” would like to record this computer’s screen and audio\.\n  it says: Allow “Tool” to find devices on local networks\?/);
   assert.match(await now(two, async () => { throw new Error('not allowed'); }), /2 on the screen[^\n]*$/, 'without the words, the prompts are still listed');
   assert.match(await now(async () => []), /none on the screen/);
