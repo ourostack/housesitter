@@ -42,12 +42,14 @@ struct TalkView: View {
                     if start > 0 {
                         OuroButton("Show earlier messages", variant: .outline) {
                             // As many again, so the start of a long conversation is a few taps away.
-                            let start = start, before = talk.said[start - 1]
+                            let start = start
+                            guard start > 0 else { return }
                             opened = .init(talk.said, from: max(0, 2 * start - talk.said.count))
-                            guard let row = rows.last(where: { $0.offset < start && $0.said == before })?.id else { return }
+                            guard let row = rows.first(where: { $0.offset == start - 1 }) else { return }
                             Task { // after the list has laid them out
-                                page.scrollTo(row, anchor: .bottom)
-                                reading = row
+                                page.scrollTo(row.said.key, anchor: .bottom)
+                                try? await Task.sleep(for: .seconds(0.1))
+                                reading = row.id
                             }
                         }
                     } else {
@@ -55,7 +57,9 @@ struct TalkView: View {
                     }
                     ForEach(rows) { row in
                         if let day = row.day { note(day) }
-                        message(row.said, continued: row.continued).accessibilityFocused($reading, equals: row.id)
+                        message(row.said, continued: row.continued)
+                            .accessibilityFocused($reading, equals: row.id)
+                            .id(row.said.key) // the message without the day above it
                         answered(after: row.offset + 1)
                     }
                     if let sent = talk.outgoing { outgoing(sent) }
@@ -70,7 +74,6 @@ struct TalkView: View {
                         }
                     }
                 }
-                .onChange(of: talk.read) { keep() }
                 .onChange(of: talk.said, initial: true) { keep(); find(page) }
                 .onChange(of: alerts.turn) { find(page) }
             }
@@ -147,8 +150,8 @@ struct TalkView: View {
 
     private var start: Int { Talk.Opened.start(talk.said, opened) }
 
-    /// Once the record is here, what is open stays open: an answer must not take away the words someone is reading.
-    private func keep() { if talk.read || opened != nil { opened = .init(talk.said, from: start) } }
+    /// What is open stays open: an answer must not take away the words someone is reading.
+    private func keep() { opened = .init(talk.said, from: start) }
 
     /// The day or time stands above what came more than an hour after the last.
     private var rows: [Row] {

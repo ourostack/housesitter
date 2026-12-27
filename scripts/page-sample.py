@@ -300,6 +300,9 @@ def get(self):
     if self.path in ("/sample/chat/long", "/sample/chat/new"):
         chat(LONG if self.path.endswith("long") else ())
         return self.answer(200, {"ok": True})
+    if self.path == "/sample/chat/brief":  # so short that all the phone opens with may fit on its screen
+        chat([(None, "Word %d" % i) for i in range(40)])
+        return self.answer(200, {"ok": True})
     if self.path in ("/sample/chat/8", "/sample/chat/264"):
         # 33 copies use 396 of the 400 events the page reads. Even two visits to the same size must
         # end differently: the phone can show the last 60 saved messages while the rest are coming.

@@ -326,6 +326,25 @@ import XCTest
         compare("Opening to the latest answer", \.ready, allowance: 1)
     }
 
+    /// With messages so short that the list may still be at its end, earlier ones come into view and stay there.
+    func testShowsEarlierShortMessages() throws {
+        XCUIDevice.shared.orientation = .portrait
+        _ = try Data(contentsOf: URL(string: sample + "/sample/chat/brief")!)
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
+        launch(["-looked", "YES", "-hour", "13"])
+        app.buttons["Ask Housesitter"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Word 39"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        XCTAssertFalse(app.staticTexts["Word 27"].exists)
+        let more = app.buttons["Show earlier messages"].firstMatch
+        for _ in 0..<6 where !more.isHittable { app.swipeDown(velocity: .slow) }
+        more.tap()
+        let earlier = app.staticTexts["Word 27"].firstMatch
+        XCTAssertTrue(earlier.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(earlier.isHittable, "It stays where the reader is")
+        picture("Earlier short messages")
+    }
+
     private func useALongConversation(hour: String) throws {
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
