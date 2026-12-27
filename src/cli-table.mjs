@@ -25,6 +25,7 @@ const VALUE_FLAGS = {
   app: 'application to restart', settle: 'settle time in seconds', 'settle-max': 'maximum settle time in seconds',
   grace: 'grace time in seconds', 'person-wait': 'time to wait for the person, in seconds', 'copilot-home': 'Copilot state directory',
   'floor-gib': 'disk floor in GiB', window: 'update window as start-end hours', listing: 'saved update listing',
+  'defer-until': 'with --plugin-updates: remind me once at a future ISO time with Z or a UTC offset, unless hooks or security change sooner',
   peer: 'peer to inspect', config: 'configuration file', ref: 'release tag or ref', clone: 'release clone directory',
 };
 const SWITCH_FLAGS = {
@@ -82,7 +83,7 @@ const COMMAND_FLAGS = {
   'peer flush': 'as now',
   'peer watch': 'as agent ouro every once',
   'peer drill': 'as end minutes',
-  'restart-copilot': 'app also skip resume sigterm dry-run open-at-login settle settle-max grace person-wait copilot-home status cancel install-recovery uninstall-recovery calendar-jobs disk-prune floor-gib now quiet os-updates window listing heartbeat hackamore install-plugin-updates uninstall-plugin-updates plugin-updates install-keeper resume-only watch detach',
+  'restart-copilot': 'app also skip resume sigterm dry-run open-at-login settle settle-max grace person-wait copilot-home status cancel install-recovery uninstall-recovery calendar-jobs disk-prune floor-gib now quiet os-updates window listing heartbeat hackamore install-plugin-updates uninstall-plugin-updates plugin-updates defer-until install-keeper resume-only watch detach',
   deploy: 'ref clone allow-downgrade install uninstall quiet',
   'build-sweep': 'install uninstall dry-run now if-due quiet',
   hold: 'quiet dry-run',
