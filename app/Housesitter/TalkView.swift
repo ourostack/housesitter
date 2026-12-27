@@ -6,6 +6,10 @@ import SwiftUI
 struct TalkView: View {
     @State private var talk: Talk
     @State private var answering = false
+    // OuroMessageList lays out every row it gets, including its accessibility elements. Start with
+    // six exchanges and bring in the preceding ones when the reader asks.
+    private static let batch = 12
+    @State private var first: Int?
     /// What you answered while this was open, each with how many messages stood above it. The record doesn't keep the questions.
     @State private var answers: [Answer] = []
     private struct Answer { var ask: Talk.Ask, allow: Bool, after: Int }
@@ -31,7 +35,15 @@ struct TalkView: View {
                     } else if talk.said.isEmpty, talk.outgoing == nil, talk.read {
                         note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
                     }
-                    answered(after: 0)
+                    if start > 0 {
+                        OuroButton("Show earlier messages", variant: .outline) {
+                            let previous = start - 1
+                            first = max(0, start - Self.batch)
+                            Task { page.scrollTo(previous, anchor: .center) }
+                        }
+                    } else {
+                        answered(after: 0)
+                    }
                     ForEach(rows, id: \.offset) { row in
                         if let day = row.day { note(day) }
                         message(row.said, continued: row.continued)
@@ -47,6 +59,10 @@ struct TalkView: View {
                             Text(talk.slow ? "Still working on it. After a quiet spell that can take a few minutes. You can leave: \(alerts.allowed == true && alerts.trouble == nil ? "you’ll get a notification" : "the answer will be here")." : talk.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                         }
                     }
+                }
+                .onChange(of: talk.read) {
+                    if first == nil { first = recent }
+                    find(page)
                 }
                 .onChange(of: talk.said, initial: true) { find(page) }
                 .onChange(of: alerts.turn) { find(page) }
@@ -117,13 +133,25 @@ struct TalkView: View {
 
     private struct Row { var offset: Int; var said: Talk.Said; var day: String?; var continued: Bool }
 
+    /// Pin the start once the saved messages have given way to the full record. An arriving
+    /// answer must not take away the words someone is reading.
+    private var recent: Int { max(0, talk.said.count - Self.batch) }
+
+    private var start: Int {
+        let edge = min(first ?? recent, recent, talk.said.firstIndex(where: \.waiting) ?? recent)
+        guard edge > 0, let turn = talk.said[edge].id else { return edge }
+        return talk.said[..<edge].lastIndex { $0.from == .me && $0.id == turn } ?? edge
+    }
+
     /// The day or time stands above what came more than an hour after the last.
     private var rows: [Row] {
+        let start = start
         var last: Date?
-        return talk.said.enumerated().map { i, said in
+        return talk.said.indices.dropFirst(start).map { i in
+            let said = talk.said[i]
             defer { last = said.date ?? last }
             let day = said.date.flatMap { date in last.map { date.timeIntervalSince($0) > 3600 } ?? true ? date.short : nil }
-            return Row(offset: i, said: said, day: day, continued: day == nil && i > 0 && talk.said[i - 1].from == said.from && !answers.contains { $0.after == i })
+            return Row(offset: i, said: said, day: day, continued: day == nil && i > start && talk.said[i - 1].from == said.from && !answers.contains { $0.after == i })
         }
     }
 
@@ -161,7 +189,8 @@ struct TalkView: View {
 
     /// Shows the answer a tapped notification was about from its first line, once it is here.
     private func find(_ page: ScrollViewProxy) {
-        guard let turn = alerts.turn, let row = talk.said.lastIndex(where: { $0.id == turn && $0.from == .agent }) else { return }
+        guard talk.read, let turn = alerts.turn, let row = talk.said.lastIndex(where: { $0.id == turn && $0.from == .agent }) else { return }
+        first = min(start, row)
         alerts.turn = nil
         Task { page.scrollTo(row, anchor: .top) } // after the list has laid it out
     }
