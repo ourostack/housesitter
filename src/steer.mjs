@@ -10,18 +10,20 @@
 // `agency hub stop` then `agency hub autostart enable --track-all`); nothing else is ever changed.
 // State: steer.json beside the other recovery state. The agent hears once when a repair did not take, and once when it did.
 
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { iso, readJson, realTell, run, writeJson } from './recovery.mjs';
 import { stateDir } from './copilot-app.mjs';
+import { parseEtime } from './orphan-reap.mjs';
 
 export const HUB_BASE = 'https://agencysessionmanager.app.prod.gitops.startclean.microsoft.com/api/v1';
 export const HUB_RESOURCE = 'api://81bbac67-d541-4a6d-a48b-b1c0f9a57888';
 export const HUB_LABEL = 'com.microsoft.agency.session-manager';
 export const REPAIR_AFTER = 2; // consecutive bad passes before a repair
-export const TELL_AFTER_MS = 10 * 60000; // a repair that has not held for this long is told
+export const TELL_AFTER_MS = 10 * 60000;
+const STARTUP_MS = 10 * 60000;
+const MAX_RETRY_MS = 60 * 60000;
 
 // `agency hub status` prints a banner, then "hub daemon (PID n)" and indented "Key: value" lines.
 export function parseHubStatus(text) {
@@ -40,17 +42,18 @@ export function parseLaunchd(text) {
 // What is wrong, as { code, why, repair } rows. `f` is the facts from gather().
 export function judge(f) {
   const bad = [];
-  const h = f.hub || {};
+  const h = f.hub || {}, l = f.launchd || {};
   if (!f.agency) return [{ code: 'no-agency', why: 'the Agency CLI was not found', repair: false }];
-  if (!h.running) bad.push({ code: 'hub-down', why: 'the Hub daemon is not running', repair: true });
+  if (h.unread) bad.push({ code: 'hub-status-unread', why: `agency hub status ${h.unread}`, repair: false });
+  else if (!h.running) bad.push({ code: 'hub-down', why: 'the Hub daemon is not running', repair: true });
   else {
     if (!/^connected/i.test(h.connection || '')) bad.push({ code: 'hub-disconnected', why: `the Hub daemon says "${h.connection || 'nothing'}", not connected`, repair: true });
     if (!/track-all/i.test(h.tracking || '')) bad.push({ code: 'not-track-all', why: `the Hub daemon tracks "${h.tracking || 'nothing'}", not every session`, repair: true });
     if (!/disabled/i.test(h.autoShutdown || '')) bad.push({ code: 'auto-shutdown', why: 'the Hub daemon is set to shut itself down', repair: true });
   }
-  const l = f.launchd || {};
-  if (!l.running) bad.push({ code: 'not-under-launchd', why: `launchd's ${HUB_LABEL} is ${l.loaded ? 'loaded but not running' : 'not loaded'}`, repair: true });
-  else if (h.pid && l.pid && h.pid !== l.pid) bad.push({ code: 'daemon-unsupervised', why: `the Hub daemon is process ${h.pid} but launchd owns ${l.pid}: a crash would not bring it back`, repair: true });
+  if (l.unread) bad.push({ code: 'launchd-unread', why: 'launchd did not report the state of the Hub job', repair: false });
+  else if (!l.running) bad.push({ code: 'not-under-launchd', why: `launchd's ${HUB_LABEL} is ${l.loaded ? 'loaded but not running' : 'not loaded'}`, repair: true });
+  else if (!h.unread && h.pid && l.pid && h.pid !== l.pid) bad.push({ code: 'daemon-unsupervised', why: `the Hub daemon is process ${h.pid} but launchd owns ${l.pid}: a crash would not bring it back`, repair: true });
   if (f.device && f.device.online === false) bad.push({ code: 'device-offline', why: 'Hub\'s service lists this Mac as offline', repair: true });
   if (f.deviceError) bad.push({ code: 'service-unread', why: `Hub's service could not be read (${f.deviceError})`, repair: false, soft: true });
   return bad;
@@ -58,9 +61,12 @@ export function judge(f) {
 
 export function renderFacts(f, bad) {
   const h = f.hub || {}, l = f.launchd || {};
+  let status = bad.some((b) => b.code === 'hub-starting') ? 'starting' : 'not running';
+  if (h.unread) status = `status ${h.unread}`;
+  else if (h.running) status = `process ${h.pid}, ${h.connection}, ${h.tracking}, auto-shutdown ${h.autoShutdown}`;
   const rows = [
-    `hub daemon   ${h.running ? `process ${h.pid}, ${h.connection}, ${h.tracking}, auto-shutdown ${h.autoShutdown}` : 'not running'}`,
-    `launchd      ${l.running ? `${HUB_LABEL} owns process ${l.pid}${h.pid === l.pid ? ' (the same one)' : ''}` : `${HUB_LABEL}: ${l.loaded ? 'loaded, not running' : 'not loaded'}`}`,
+    `hub daemon   ${status}`,
+    `launchd      ${l.unread ? 'status unavailable' : l.running ? `${HUB_LABEL} owns process ${l.pid}${!h.unread && h.pid === l.pid ? ' (the same one)' : ''}` : `${HUB_LABEL}: ${l.loaded ? 'loaded, not running' : 'not loaded'}`}`,
     f.device ? `device       ${f.device.name}: ${f.device.online ? 'online' : 'OFFLINE'}, ${f.device.activeSessionCount} active sessions, last seen ${f.device.lastSeenAt}` : `device       ${f.deviceError ? `unread (${f.deviceError})` : 'not listed'}`,
     f.sessions ? `sessions     ${f.sessions.visible} of ${f.sessions.checked} live app sessions are readable through Hub${f.sessions.missing.length ? `; not found: ${f.sessions.missing.map((s) => s.slice(0, 8)).join(', ')}` : ''}` : 'sessions     not checked',
     f.remote ? `remote       new sessions start ${f.remote.default}; ${f.remote.on} sessions have Remote control on, ${f.remote.export} view only, ${f.remote.off} off` : 'remote       not read',
@@ -78,17 +84,15 @@ export function realSteerDeps({ home = os.homedir(), state = stateDir(), copilot
   // Agency ignores GH_TOKEN and says so on every call.
   const noWarn = { ...env };
   delete noWarn.GH_TOKEN; delete noWarn.GITHUB_TOKEN;
-  const exec = (file, argv, timeoutMs) => new Promise((res) => {
-    execFile(file, argv, { timeout: timeoutMs, env: noWarn, maxBuffer: 16 << 20 }, (err, stdout, stderr) => res({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') }));
-  });
+  const exec = (file, argv, timeoutMs) => run(file, argv, { timeoutMs, env: noWarn });
   let token = null;
   return {
     agency,
     state,
     now: () => Date.now(),
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     agencyRun: (argv, timeoutMs = 60000) => exec(agency, argv, timeoutMs),
     launchctl: (argv) => run('/bin/launchctl', argv),
+    ageMs: async (pid) => parseEtime((await run('/bin/ps', ['-o', 'etime=', '-p', String(pid)])).stdout),
     uid: process.getuid(),
     // A Hub token lives in memory for the pass only.
     hubGet: async (p) => {
@@ -116,8 +120,6 @@ export function realSteerDeps({ home = os.homedir(), state = stateDir(), copilot
 export async function gather(deps, { sessions = true, peer = null } = {}) {
   const f = { at: iso(deps.now()), agency: deps.agency };
   if (!deps.agency) return f;
-  f.hub = parseHubStatus((await deps.agencyRun(['hub', 'status'], 40000)).stdout);
-  f.launchd = parseLaunchd((await deps.launchctl(['print', `gui/${deps.uid}/${HUB_LABEL}`])).stdout);
   try {
     const d = await deps.hubGet('/devices');
     const list = Array.isArray(d.body) ? d.body : [];
@@ -138,6 +140,17 @@ export async function gather(deps, { sessions = true, peer = null } = {}) {
     f.remote = { default: mode, on: n('on'), export: n('export'), off: n('off') };
   } catch { /* the app's database is optional here */ }
   if (sessions && f.device) f.sessions = await readable(deps);
+  // Sample the daemon and its owner together.
+  const status = await deps.agencyRun(['hub', 'status'], 40000);
+  f.hub = parseHubStatus(status.stdout);
+  const complete = f.hub.running && f.hub.connection && f.hub.tracking && f.hub.autoShutdown;
+  if (status.timedOut) f.hub.unread = 'timed out';
+  else if (!/hub daemon is not running/i.test(status.stdout) && (status.code !== 0 || !complete)) f.hub.unread = 'was unavailable or incomplete';
+  if (f.hub.unread) f.hub.running = null;
+  const job = await deps.launchctl(['print', `gui/${deps.uid}/${HUB_LABEL}`]);
+  f.launchd = parseLaunchd(job.stdout);
+  if (job.timedOut || (!f.launchd.loaded && !/could not find service/i.test(job.stderr || job.stdout))) f.launchd.unread = true;
+  else if (f.launchd.running && f.launchd.pid) f.launchd.ageMs = await deps.ageMs(f.launchd.pid);
   return f;
 }
 
@@ -165,41 +178,102 @@ export async function repairHub(deps) {
   steps.push(`hub stop: exit ${stop.code}`);
   const en = await deps.agencyRun(['hub', 'autostart', 'enable', '--track-all'], 90000);
   steps.push(`autostart enable --track-all: exit ${en.code}`);
-  await deps.sleep(8000);
   return { ok: en.code === 0, steps };
 }
 
-// One pass. A bad state is repaired on its second consecutive sighting (a restart in flight looks bad for a moment);
-// the agent hears once if it is still bad TELL_AFTER_MS after the first sighting, and once when it is good again.
-export async function pass({ repair = false, sessions = true, peer = null, immediate = false } = {}, deps, say = () => {}) {
-  const now = deps.now();
-  let f = await gather(deps, { sessions, peer });
+// A new launchd process and our own last attempt each get time to settle. If ps cannot
+// date the process, use its first sighting, not a fresh ten minutes on every pass.
+function assess(f, st, now) {
+  const l = f.launchd;
+  if (l?.running && l.pid && !l.unread) {
+    if (l.ageMs != null) st.process = { pid: l.pid, since: now - l.ageMs };
+    else if (st.process?.pid !== l.pid) st.process = { pid: l.pid, since: now };
+  } else if (l && !l.unread && !l.running) delete st.process;
   let bad = judge(f).filter((b) => !b.soft);
-  const st = deps.readState() || {};
-  const next = { ...st, at: iso(now), ok: !bad.length, problems: bad.map((b) => b.code) };
+  // An optional device check cannot prove recovery from a previously observed outage.
+  if (f.device?.online) delete st.device_offline;
+  else if (f.device?.online === false) st.device_offline = true;
+  else if (st.device_offline) bad.push({ code: 'service-unread', why: 'Hub has not confirmed this Mac is back online', repair: false });
+  const actionable = bad.some((b) => b.repair);
+  const start = st.process ? st.process.since + STARTUP_MS : 0;
+  const wait = Math.min(MAX_RETRY_MS, STARTUP_MS * 2 ** Math.max(0, st.repair_attempts - 1));
+  const retry = st.last_repair ? Date.parse(st.last_repair.at) + wait : 0;
+  const until = Math.max(start, retry);
+  if (bad.length && until > now) {
+    f.repairAfter = iso(until);
+    const starting = start > now;
+    if (starting) bad = bad.filter((b) => b.code !== 'hub-down');
+    const reason = starting ? 'giving Hub time to connect' : 'waiting after a repair attempt';
+    bad.unshift({ code: starting ? 'hub-starting' : 'repair-wait', why: `${reason}; no repair before ${f.repairAfter}`, repair: false });
+  }
+  return { bad, actionable };
+}
+
+// The scheduled check and restart-copilot share the decision and the outage record.
+// A crashed caller must not disable repairs forever.
+function lockState(state) {
+  fs.mkdirSync(state, { recursive: true });
+  const dir = path.join(state, 'steer.lock');
+  const old = fs.statSync(dir, { throwIfNoEntry: false });
+  if (old && Date.now() - old.mtimeMs > STARTUP_MS) fs.rmdirSync(dir);
+  try { fs.mkdirSync(dir); } catch (e) { if (e.code === 'EEXIST') return null; throw e; }
+  const held = fs.statSync(dir);
+  return () => { if (fs.statSync(dir, { throwIfNoEntry: false })?.ino === held.ino) fs.rmdirSync(dir); };
+}
+
+export async function pass({ repair = false, sessions = true, peer = null, immediate = false } = {}, deps, say = () => {}) {
+  // Forty session reads can outlast startup. Never repair from a snapshot that old.
+  const f = await gather(deps, { sessions: false, peer });
+  const unlock = deps.state ? lockState(deps.state) : null;
+  if (deps.state && !unlock) {
+    const busy = { code: 'steer-busy', why: 'another check is in progress; run housesitter steer again shortly', repair: false };
+    return { facts: f, bad: [busy], repaired: [] };
+  }
+  let result;
+  try { result = await decide(f, { repair, immediate, peer }, deps, say); }
+  finally { unlock?.(); }
+  if (sessions && f.device && !result.repaired.length) f.sessions = await readable(deps);
+  return result;
+}
+
+// The outage clock survives retries. Only consecutive actionable faults count toward a stop.
+async function decide(f, { repair, immediate, peer }, deps, say) {
+  const now = deps.now();
+  const next = { ...deps.readState(), at: iso(now) };
+  // An older steer.json has the last attempt but no count.
+  next.repair_attempts ??= next.last_repair?.ok === false && Date.parse(next.last_repair.at) >= Date.parse(next.bad_since) ? 1 : 0;
+  let { bad, actionable } = assess(f, next, now);
   const repaired = [];
   if (bad.length) {
-    next.bad_runs = (st.bad_runs || 0) + 1;
-    next.bad_since = st.bad_since || iso(now);
-    if (repair && (immediate || next.bad_runs >= REPAIR_AFTER) && bad.some((b) => b.repair)) {
+    next.bad_since ||= iso(now);
+    next.bad_runs = actionable ? (next.bad_runs || 0) + 1 : 0;
+    if (repair && actionable && !f.repairAfter && (immediate || next.bad_runs >= REPAIR_AFTER)) {
       say(`${iso(now)} steer: ${bad.map((b) => b.code).join(', ')}: repairing`);
+      next.repair_attempts++;
+      next.bad_runs = 0;
+      next.last_repair = { at: iso(now), steps: [], ok: false };
+      // Even an interrupted enable deserves a full startup window.
+      deps.writeState({ ...next, ok: false, problems: bad.map((b) => b.code) });
       const r = await repairHub(deps);
       repaired.push(...r.steps);
+      next.last_repair = { at: new Date(deps.now()).toISOString(), steps: r.steps, ok: false };
       f = await gather(deps, { sessions: false, peer });
-      bad = judge(f).filter((b) => !b.soft);
-      next.ok = !bad.length;
-      next.problems = bad.map((b) => b.code);
-      next.last_repair = { at: iso(now), steps: r.steps, ok: !bad.length };
+      bad = assess(f, next, deps.now()).bad;
+      next.last_repair.ok = !bad.length;
     }
-    if (!bad.length) { delete next.bad_runs; delete next.bad_since; if (st.told_bad) await deps.tell('Housesitter: Agency Hub is reachable again, so another computer can see and drive this Mac\'s sessions.'); delete next.told_bad; }
-    else if (!st.told_bad && now - Date.parse(next.bad_since) >= TELL_AFTER_MS) {
-      const t = await deps.tell(`Housesitter: another computer cannot reliably see and drive this Mac's sessions through Agency Hub since ${next.bad_since}: ${bad.map((b) => b.why).join('; ')}.${repaired.length ? ` A repair was tried (${repaired.join('; ')}) and did not hold.` : ''}`);
+  }
+  if (bad.length) {
+    if (!next.told_bad && deps.now() - Date.parse(next.bad_since) >= TELL_AFTER_MS) {
+      const attempts = next.repair_attempts;
+      const t = await deps.tell(`Housesitter: another computer cannot reliably see and drive this Mac's sessions through Agency Hub since ${next.bad_since}: ${bad.map((b) => b.why).join('; ')}. Tried ${attempts} repair${attempts === 1 ? '' : 's'}. Check with housesitter steer.`);
       next.told_bad = t.ok;
     }
   } else {
-    if (st.told_bad) await deps.tell('Housesitter: Agency Hub is reachable again, so another computer can see and drive this Mac\'s sessions.');
-    delete next.bad_runs; delete next.bad_since; delete next.told_bad;
+    if (next.told_bad) await deps.tell('Housesitter: Agency Hub is reachable again, so another computer can see and drive this Mac\'s sessions.');
+    delete next.bad_runs; delete next.bad_since; delete next.told_bad; delete next.repair_attempts;
   }
+  next.ok = !bad.length;
+  next.problems = bad.map((b) => b.code);
   deps.writeState(next);
   return { facts: f, bad, repaired };
 }
