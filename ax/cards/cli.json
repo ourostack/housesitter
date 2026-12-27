@@ -164,7 +164,7 @@
     },
     {
       "id": "cli:fleet answer", "group": "fleet", "effect": "write",
-      "when": "To say more, after your reply, about a message the owner sent you from the Housesitter app. Housesitter posts the reply itself. The message gives this command with its id and KVM filled in; run it where the shell has the network.",
+      "when": "To say more about a message the owner sent you from the app, after your reply, which Housesitter posts itself. Copy the command from the message and run it where the shell has the network.",
       "errors": [
         { "code": "input-missing", "means": "--kvm or the words of the answer are missing.", "fix": "Copy the whole command from the message, and put the answer on stdin or after the id." },
         { "code": "input-invalid", "means": "--kvm names no KVM on this tailnet, or the KVM won't take the answer: the message was sent to another Mac, or the answer is over 8,000 characters. The error says which.", "fix": "Don't send the same again. Use the id and --kvm the message gives, and split a long answer." },
