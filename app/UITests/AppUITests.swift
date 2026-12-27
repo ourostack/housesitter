@@ -273,6 +273,11 @@ import XCTest
                 let data = try Data(contentsOf: URL(string: sample + "/sample/chat/\(count)")!)
                 struct Ends: Decodable { let first, latest, earlier: String }
                 let ends = try JSONDecoder().decode(Ends.self, from: data)
+                struct Record: Decodable { struct Said: Decodable { let text: String }; let said: [Said] }
+                let said = try JSONDecoder().decode(Record.self, from: Data(contentsOf: URL(string: sample + "/api/talk")!)).said.map(\.text)
+                XCTAssertEqual(said.count, count)
+                XCTAssertEqual(said.filter { $0 == ends.latest }.count, 1)
+                XCTAssertEqual(said.last, ends.latest)
                 let reading = try times("\(count) messages", lookingFor: ends.latest) { app.buttons[ask].firstMatch.tap() }
                 if count == 8 { short.append(reading) } else { long.append(reading) }
                 if pair == 0 { picture("Latest of \(count) messages") }

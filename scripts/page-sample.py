@@ -303,7 +303,8 @@ def get(self):
     if self.path in ("/sample/chat/8", "/sample/chat/264"):
         # 33 copies use 396 of the 400 events the page reads. Even two visits to the same size must
         # end differently: the phone can show the last 60 saved messages while the rest are coming.
-        rows = LONG * (33 if self.path.endswith("/264") else 1)
+        # A question for another Mac ends the sample's chat, so every one here is for the agent.
+        rows = tuple((None, text) for _, text in LONG) * (33 if self.path.endswith("/264") else 1)
         check = next(checks)
         first, latest = "Start check number %d." % check, "Studio answered check number %d." % check
         earlier = "I checked the network for message %d." % check
