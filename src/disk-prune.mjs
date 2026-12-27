@@ -2213,11 +2213,14 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         list.push({ name, size, grew: before == null ? 0 : size - before });
       }
       const largest = Object.entries(ses).sort((a, b) => b[1] - a[1]);
+      const limit = 50;
+      // Only a complete list proves a missing session is new.
+      const allListed = prev?.sessionSizes && Object.keys(prev.sessionSizes).length < limit && !prev.unmeasured?.includes('sessions');
       for (const [id, size] of largest.slice(0, 8)) {
-        const before = prev?.sessionSizes?.[id] ?? (prev && !prev.unmeasured?.includes('sessions') ? 0 : undefined);
+        const before = prev?.sessionSizes?.[id] ?? (allListed ? 0 : undefined);
         list.push({ name: `session ${id.slice(0, 8)}`, size, grew: before == null ? 0 : size - before });
       }
-      const sessionSizes = Object.fromEntries(largest.slice(0, 50));
+      const sessionSizes = Object.fromEntries(largest.slice(0, limit));
       return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
     // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.

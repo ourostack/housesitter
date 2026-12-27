@@ -2156,6 +2156,16 @@ test('the breakdown retries an unanswered session instead of saving zero in its 
   assert.equal(second.top.find((x) => x.name === 'session abc').grew, 0);
 });
 
+test('a session missing from a full shortlist has no baseline when larger sessions go unread', (t) => {
+  const prior = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`big${i}`, 3 * GIB]));
+  const breakdown = breakdownFixture(t, ['.copilot/session-state/big0', '.copilot/session-state/small'], (id) =>
+    id === 'big0' ? { status: 1, stdout: '' } : { status: 0, stdout: `2097152\t${id}\n` });
+  const growth = (sessionSizes) => breakdown({ sessionSizes }).top.find((x) => x.name === 'session small').grew;
+  assert.equal(growth(prior), 0);
+  assert.equal(growth({ small: GIB }), GIB);
+  assert.equal(growth({}), 2 * GIB);
+});
+
 test('breakdown budget: roots the walk did not reach are named unmeasured, not counted as empty', () => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-bd-')));
   fs.mkdirSync(path.join(home, 'code', 'x'), { recursive: true });
