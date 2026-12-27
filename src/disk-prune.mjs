@@ -1092,9 +1092,30 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   return { removed, bytes, open, scratchKept };
 }
 
+const COLIMA_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+
+// Only the simulation supplies the owner's creation-time grants and the in-memory inventory,
+// including stopped instances. A name alone cannot authorize a replacement disk.
+function disposableColimaDisk({ permissions, inventory }, profile, data) {
+  if (!(permissions instanceof Map)) return false;
+  const grant = permissions.get(profile);
+  if (grant?.disposable !== true || grant.profile !== profile) return false;
+  for (const field of ['dev', 'ino', 'birthtimeNs']) {
+    if (typeof data[field] !== 'bigint' || data[field] <= 0n || grant[field] !== data[field]) return false;
+  }
+  if (typeof data.ctimeNs !== 'bigint' || inventory?.complete !== true || !Array.isArray(inventory.instances)) return false;
+  const aliases = [profile.toLowerCase(), `colima-${profile.toLowerCase()}`];
+  const unrelated = (name) => typeof name === 'string' && COLIMA_NAME.test(name) && !aliases.includes(name.toLowerCase());
+  for (const instance of inventory.instances) {
+    if (!unrelated(instance?.name) || !Array.isArray(instance.disks)) return false;
+    for (const disk of instance.disks) if (!unrelated(disk)) return false;
+  }
+  return true;
+}
+
 // Colima keeps container data for reuse after deleting a profile. Even a disk without a matching
 // instance can belong to another instance. Measure only metadata; never pass these paths to take() or remove().
-function retainedColima(deps, until) {
+function retainedColima(deps, until, simulation) {
   const { root, volume, custom, xdg, protection } = deps.colima;
   const lima = path.join(root, '_lima'), disks = path.join(lima, '_disks');
   const report = { retained_disks: 0, allocated_bytes: 0, incomplete: false };
@@ -1103,7 +1124,8 @@ function retainedColima(deps, until) {
   const stat = (p) => fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
   const unchanged = (p, before) => {
     const after = stat(p);
-    return after && before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs && before.blocks === after.blocks && before.size === after.size;
+    return after && before.dev === after.dev && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs &&
+      before.ctimeNs === after.ctimeNs && before.nlink === after.nlink && before.blocks === after.blocks && before.size === after.size;
   };
   const parents = [];
   let names, device, exclusions;
@@ -1134,7 +1156,7 @@ function retainedColima(deps, until) {
     if (!name.startsWith('colima-') || /vault/i.test(name)) continue;
     const profile = name.slice('colima-'.length), dir = path.join(disks, name), file = path.join(dir, 'datadisk');
     if (/^(default|colima)$/i.test(profile) || PROTECTED_PATH.test(profile) || PROTECTED_PATH.test(dir)) continue;
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(profile)) { report.incomplete = true; continue; }
+    if (!COLIMA_NAME.test(profile)) { report.incomplete = true; continue; }
     const references = [path.join(lima, name), path.join(lima, profile), path.join(root, profile), path.join(root, name), path.join(dir, 'in_use_by')];
     try {
       if (!stable()) { report.incomplete = true; break; }
@@ -1144,18 +1166,29 @@ function retainedColima(deps, until) {
       exclusions ??= protection(stat, until);
       if (!exclusions) return incomplete();
       if (exclusions.incomplete) report.incomplete = true;
-      if (exclusions.paths.some((p) => file === p || file.startsWith(`${p}/`))) continue;
+      const held = (check) => check.paths.some((p) => file === p || file.startsWith(`${p}/`));
+      if (held(exclusions)) continue;
       const files = fs.readdirSync(dir);
       const data = stat(file);
       if (files.length !== 1 || files[0] !== 'datadisk' || !data?.isFile() || data.dev !== folder.dev || data.nlink !== 1n) { report.incomplete = true; continue; }
       const bytes = Number(data.blocks) * 512;
       if (!Number.isSafeInteger(report.allocated_bytes + bytes) || bytes < 0 || Date.now() >= until) { report.incomplete = true; continue; }
-      const open = deps.openFresh?.(file, { until, checkedFile: true });
+      const checkOpen = () => deps.openFresh?.(file, { until, checkedFile: true });
+      const intact = () => unchanged(dir, folder) && unchanged(file, data) && !references.some(stat);
+      const candidate = simulation && exclusions.incomplete === false && disposableColimaDisk(simulation, profile, data);
+      const open = checkOpen();
       if (Date.now() >= until || !stable()) { report.incomplete = true; break; }
       if (Array.isArray(open) && open.length) continue;
-      if (open !== false || !unchanged(dir, folder) || !unchanged(file, data) || references.some(stat)) {
-        report.incomplete = true;
-        continue;
+      if (open !== false || !intact()) { report.incomplete = true; continue; }
+      if (candidate) {
+        const current = protection(stat, until);
+        if (current?.incomplete !== false || held(current) || Date.now() >= until || checkOpen() !== false ||
+            !stable() || !intact() || simulation !== deps.colima.simulation ||
+            !disposableColimaDisk(simulation, profile, data) || Date.now() >= until) {
+          report.incomplete = true;
+          continue;
+        }
+        simulation.record(name);
       }
       report.retained_disks++;
       report.allocated_bytes += bytes;
@@ -1204,7 +1237,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
   }
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
-    const c = retainedColima(deps, end);
+    const c = retainedColima(deps, end, opts.dry_run ? undefined : deps.colima.simulation);
     if (c?.retained_disks || c?.incomplete) {
       row.colima = c;
       const kept = c.retained_disks ? `kept ${c.retained_disks} Colima data disk${c.retained_disks === 1 ? '' : 's'} without a matching instance folder (${gib(c.allocated_bytes)} allocated; APFS blocks may be shared). No visible open handle was found. ` : '';

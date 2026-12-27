@@ -2316,7 +2316,8 @@ function colimaSweep(t, env = {}) {
   t.mock.method(fs, 'lstatSync', (p, opts) => {
     const st = entries.get(p);
     if (st instanceof Error) throw st;
-    if (st || opts?.throwIfNoEntry === false) return st;
+    if (st) return { ...st }; // lstat returns a snapshot, not a live view of a changing file.
+    if (opts?.throwIfNoEntry === false) return undefined;
     throw Object.assign(new Error(p), { code: 'ENOENT' });
   });
   t.mock.method(fs, 'readdirSync', (p) => {
@@ -2331,6 +2332,112 @@ function colimaSweep(t, env = {}) {
   };
   return { home, lima, volume, agents, entries, put, disk, d, rows, lines, probes, writes };
 }
+
+function disposableColima(t) {
+  const fixture = colimaSweep(t), { d, disk, entries } = fixture;
+  const permissions = new Map(), instances = [], effects = [];
+  const mark = (profile) => {
+    const dir = disk(profile, { birthtimeNs: 1n });
+    const { dev, ino, birthtimeNs } = entries.get(`${dir}/datadisk`);
+    permissions.set(profile, { profile, disposable: true, dev, ino, birthtimeNs });
+    return dir;
+  };
+  d.colima.simulation = { permissions, inventory: { complete: true, instances }, record: (name) => effects.push(name) };
+  return { ...fixture, mark, permissions, instances, effects };
+}
+
+test('build-sweep simulates only an explicitly disposable Colima disk, and never counts it as freed', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, disk, mark, instances, effects, probes, rows, lines } = disposableColima(t);
+  const unmarked = disk('throwaway-test', { birthtimeNs: 1n }), marked = mark('sample');
+  instances.push({ name: 'colima-other', disks: ['colima-spare'] });
+  await buildSweep({ dry_run: true }, d);
+  assert.deepEqual([effects, rows], [[], []]);
+  assert.deepEqual(probes, [unmarked, marked].map((dir) => `${dir}/datadisk`));
+  probes.length = 0;
+  const run = await buildSweep({}, d, (s) => lines.push(s));
+  assert.deepEqual(effects, ['colima-sample']);
+  assert.deepEqual(probes, [unmarked, marked, marked].map((dir) => `${dir}/datadisk`));
+  assert.deepEqual(run.colima, { retained_disks: 2, allocated_bytes: 6 * GIB, incomplete: false });
+  assert.equal(run.freed, 0);
+  assert.deepEqual(run.removed, []);
+  assert.doesNotMatch(JSON.stringify([rows, lines]), /throwaway-test|sample|fixture/);
+});
+
+test('build-sweep keeps Colima disks with stale permission, a profile, a link or a reference from another instance', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, permissions, instances, put, home, lima, effects, entries } = disposableColima(t);
+  mark('restored'); put(`${home}/restored`);
+  mark('stopped'); put(`${lima}/colima-stopped`);
+  put(`${mark('linked')}/in_use_by`, 'link');
+  mark('shared'); instances.push({ name: 'colima-other', disks: ['colima-shared'] });
+  mark('unconfirmed'); permissions.get('unconfirmed').disposable = 'true';
+  mark('wrong'); permissions.set('wrong', { ...permissions.get('wrong'), profile: 'another' });
+  const reused = mark('reused');
+  entries.get(`${reused}/datadisk`).birthtimeNs++;
+  const unknown = mark('unknown');
+  delete entries.get(`${unknown}/datadisk`).ino;
+  delete permissions.get('unknown').ino;
+  await buildSweep({}, d);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep rechecks Colima ownership, all instances, open handles and disk identity before the simulated effect', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, permissions, instances, put, home, lima, entries, effects } = disposableColima(t);
+  const changes = {
+    revoked: () => { permissions.delete('revoked'); },
+    restored: () => { put(`${home}/restored`); },
+    stopped: () => { put(`${lima}/colima-stopped`); },
+    linked: (dir) => { put(`${dir}/in_use_by`, 'link'); },
+    referenced: () => { instances.push({ name: 'colima-other', disks: ['colima-referenced'] }); },
+    replaced: (dir) => { put(`${dir}/datadisk`, 'file', { ino: 999n }); },
+    changed: (dir) => { entries.get(`${dir}/datadisk`).ctimeNs++; },
+    opened: () => [42],
+    unknown: () => true,
+    withdrawn: () => { delete d.colima.simulation; },
+  };
+  const pending = new Map(Object.entries(changes).map(([profile, change]) => [mark(profile), change]));
+  const seen = new Set();
+  d.openFresh = (file) => {
+    const dir = path.dirname(file);
+    if (!seen.has(dir)) { seen.add(dir); return false; }
+    const change = pending.get(dir);
+    pending.delete(dir);
+    return change(dir) ?? false;
+  };
+  await buildSweep({}, d);
+  assert.equal(pending.size, 0);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep checks handles after the last Colima protection probe', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, effects } = disposableColima(t);
+  mark('sample');
+  let checks = 0;
+  const { protection } = d.colima;
+  d.colima.protection = (...args) => { checks++; return protection(...args); };
+  d.openFresh = () => checks > 1 ? [42] : false;
+  await buildSweep({}, d);
+  assert.equal(checks, 2);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep keeps disposable Colima data on an incomplete instance inventory or uncertain protection', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, effects, agents, put } = disposableColima(t);
+  mark('sample');
+  const { simulation } = d.colima, { inventory } = simulation;
+  for (const state of [null, { complete: false }, { instances: null }, { instances: [{ name: 'other' }] }]) {
+    simulation.inventory = state && { ...inventory, ...state };
+    await buildSweep({}, d);
+  }
+  simulation.inventory = inventory;
+  put(`${agents}/other.plist`, 'file');
+  await buildSweep({}, d);
+  assert.deepEqual(effects, []);
+});
 
 test('build-sweep reports allocated Colima data without counting it as freed, even when the sweep removes nothing', async (t) => {
   const { buildSweep, buildSweepSummary } = await import('../src/disk-prune.mjs');
