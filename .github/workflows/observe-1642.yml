@@ -43,6 +43,24 @@ jobs:
           cp observer/.github/observe-1642/Observation.swift phone/app/UITests/
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
           bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - name: Collect the actual tagged check-in payloads for fake computers
+        run: |
+          set -euo pipefail
+          if ! node --input-type=module -e "import './mac/src/prompts.mjs'"; then
+            (cd mac && npm install --omit=dev --ignore-scripts --no-audit --no-fund)
+          fi
+          node observer/.github/observe-1642/check-ins.mjs > evidence/checks.json
+          jq '.result | map_values(map(.posted | [.name,.problems]))' evidence/checks.json
+          if command -v ffmpeg; then
+            for pair in 0:640x360:blue 1:480x360:orange 2:720x360:purple; do
+              IFS=: read -r id size ink <<< "$pair"
+              ffmpeg -loglevel error -f lavfi -i "color=c=$ink:s=$size" -frames:v 1 -c:v libx264 -pix_fmt yuv420p -f h264 "$RUNNER_TEMP/$id.h264"
+            done
+          else
+            echo 'No ffmpeg: real video aspect ratios not exercised' | tee -a evidence/identity.txt
+          fi
       - name: Observe the two reports with synthetic events only
         run: |
           set -euo pipefail
@@ -64,6 +82,14 @@ jobs:
           trap finish EXIT
           curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/api/macs
           curl -fsS http://127.0.0.1:4173/api/talk
+          words=phone/app/HousesitterKit/Sources/HousesitterKit/Words.swift
+          sources=(observer/.github/observe-1642/Preview.swift phone/app/Notice/Notice.swift)
+          if test -e "$words"; then sources+=("$words"); fi
+          if swiftc -parse-as-library "${sources[@]}" -o "$RUNNER_TEMP/preview"; then
+            "$RUNNER_TEMP/preview" | tee evidence/notice.txt
+          else
+            echo 'Notice callback could not be built' | tee -a evidence/identity.txt
+          fi
           xcodebuild test-without-building "${opts[@]}" -only-testing:HousesitterUITests/Observation \
             -resultBundlePath "$RUNNER_TEMP/observations.xcresult" > "$RUNNER_TEMP/test.log" 2>&1 || { tail -30 "$RUNNER_TEMP/test.log"; exit 1; }
       - name: Retain only named synthetic captures and observations
