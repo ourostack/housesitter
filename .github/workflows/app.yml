@@ -44,7 +44,9 @@ jobs:
       # Mac is well, in app-pictures, to watch before changing them. The simulator records no sound.
       - name: Record the midnight show
         working-directory: app
-        timeout-minutes: 5
+        # About 80 s on a well runner. A slow one can stall it, and a missing recording never fails the tests.
+        timeout-minutes: 3
+        continue-on-error: true
         run: |
           said() { echo "$(date -u +%T) $*"; }
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
