@@ -76,10 +76,8 @@ const procs = [
 
 function mac(ag, { running = true, state = {}, reach = true } = {}) {
   const m = { told: [], saved: [], logs: [], state, reach };
-  const { claim, sending } = realPluginDeps({ home: path.dirname(ag.cacheDir) });
   m.deps = {
-    claim, sending,
-    now: () => Date.parse('2026-11-15T16:00:00Z'), appDir: () => BUNDLE, ps: async () => (running ? procs : []), appExe: async () => 'fake', startedAt: async () => 5,
+    now: () => Date.parse('2026-11-15T16:00:00Z'), appDir: () => BUNDLE, ps: async () => (running ? procs : []), appExe: async () => 'fake', startedAt: async () => m.started ?? 5,
     sessionsDir: ag.sessionsDir, cacheDir: ag.cacheDir,
     readState: () => m.state, writeState: (o) => { m.state = o; m.saved.push(o); },
     tell: async (text) => { m.told.push(text); return m.reach ? { ok: true } : { ok: false, error: 'no answer' }; },
@@ -142,7 +140,7 @@ test('pass: tells the agent once, restarts nothing, and tries again when the not
   const ag = fakePluginCache({ 101: { desk: '3.2.154' }, 102: { desk: '3.2.167' }, 900: { desk: '1.0.0' } }, [{ spec: spec('desk', 'release'), name: 'desk', version: '3.2.167' }]);
   const m = mac(ag, { reach: false });
   const lost = await pass({ app: 'Fake Copilot' }, m.deps);
-  assert.deepEqual([lost.told, m.saved], [false, []], 'an undelivered notice is not recorded as told');
+  assert.deepEqual([lost.told, m.state.told], [false, {}], 'an undelivered notice is not recorded as told');
   assert.match(m.logs[0], /could not tell the agent: no answer/);
   m.reach = true;
   const r = await pass({ app: 'Fake Copilot' }, m.deps);
@@ -189,7 +187,8 @@ test('Desk 3.2.1517 through 3.2.1556: 40 distinct notices reduce to one pending 
   assert.equal(m.told.length, 1);
   assert.match(m.told[0], /desk 3\.2\.1516 → 3\.2\.1517/);
   assert.match(m.told[0], /housesitter restart-copilot --plugin-updates --defer-until/);
-  plugin(loaded, 'desk', '3.2.1556');
+  plugin(loaded, 'desk', '3.2.1556'); // the app restarted and picked it up
+  m.started = 6;
   m.release(1557);
   assert.equal((await pass(check, m.deps)).told, true);
   assert.match(m.told[1], /desk 3\.2\.1556 → 3\.2\.1557/);
@@ -269,17 +268,18 @@ test('only material changes break through; a repeat names the exact delta since 
   m.release(104, next);
   await pass(check, m.deps);
   assert.equal(m.told.length, 3);
-  m.release(105, { ...next, 'skills/security-fix/SKILL.md': 'fix' });
+  const fixed = { ...next, 'plugin.json': JSON.stringify({ name: 'desk', version: '3.2.105', security_fix: 'CVE-2026-1' }) };
+  m.release(105, fixed);
   await pass(check, m.deps);
-  assert.match(m.told[3], /security-fix\/SKILL\.md/);
+  assert.match(m.told[3], /security fix: CVE-2026-1/);
   assert.doesNotMatch(m.told[3], /hooks\/start|add-\d/);
-  m.release(106, { ...next, 'skills/security-fix/SKILL.md': 'fix', 'skills/new.md': 'later' });
+  m.release(106, { ...fixed, 'skills/new.md': 'later' });
   await pass(check, m.deps);
   assert.equal(m.told.length, 4);
   m.time = Date.parse(until);
   await pass(check, m.deps);
   assert.match(m.told[4], /reminder.*skills\/new\.md/i);
-  assert.doesNotMatch(m.told[4], /security-fix|hooks\/start/);
+  assert.doesNotMatch(m.told[4], /security fix:|hooks\/start/);
 });
 
 test('a legacy notice migrates quietly, but a newly declared security fix matters even on the same path', async () => {
@@ -334,6 +334,90 @@ test('live Desk scripts and security skill bodies do not break through; a change
   await pass(check, m.deps);
   assert.match(m.told[1], /hooks\/copilot-hooks\.json/);
   assert.doesNotMatch(m.told[1], /helper\.cjs|security\/SKILL/);
+});
+
+test('sessions that come and go in one run of the app bring no notice per patch', async () => {
+  const m = patches();
+  const loaded = path.join(m.deps.sessionsDir, 'agency-plugin-X101.p101/root-0/desk');
+  for (let patch = 101; patch <= 106; patch++) {
+    m.release(patch, { 'skills/s/SKILL.md': `revision ${patch}` });
+    await pass(check, m.deps);
+    plugin(loaded, 'desk', `3.2.${patch}`, { files: { 'skills/s/SKILL.md': `revision ${patch}` } }); // a new session loads what is newest
+  }
+  assert.equal(m.told.length, 1);
+});
+
+test('a deadline holds through a restart of the app', async () => {
+  const m = patches();
+  await pass(check, m.deps);
+  await pass({ ...check, defer_until: until }, m.deps);
+  plugin(path.join(m.deps.sessionsDir, 'agency-plugin-X101.p101/root-0/desk'), 'desk', '3.2.101');
+  m.started = 6;
+  m.release(102, { 'skills/s/SKILL.md': 'newer' });
+  assert.equal((await pass(check, m.deps)).decision.code, 'deferred');
+  m.time = Date.parse(until);
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 2);
+  assert.match(m.told[1], /3\.2\.101 → 3\.2\.102/);
+});
+
+test('a check cut off while sending keeps the next one quiet for ten minutes, never for good', async () => {
+  const m = patches();
+  const send = m.deps.tell;
+  m.deps.tell = () => new Promise(() => {}); // the Mac goes down here
+  void pass(check, m.deps);
+  while (!m.state.told) await new Promise(setImmediate);
+  m.deps.tell = send;
+  m.time += 9 * 60000;
+  assert.equal((await pass(check, m.deps)).decision.code, 'busy');
+  m.time += 60000;
+  assert.equal((await pass(check, m.deps)).told, true);
+  assert.equal((await pass(check, m.deps)).decision.code, 'told');
+  assert.equal(m.told.length, 1);
+});
+
+test('an answer counts even when its delivery is reported as failed', async () => {
+  const m = patches();
+  m.deps.tell = async () => { await pass({ ...check, defer_until: until }, m.deps); throw new Error('no answer in time'); };
+  assert.equal((await pass(check, m.deps)).told, false);
+  assert.equal((await pass(check, m.deps)).decision.code, 'deferred');
+});
+
+test('a state file that cannot be read costs one extra notice, not every later one', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-state-'));
+  fs.writeFileSync(path.join(home, 'plugin-updates.json'), '{"told":{"desk"');
+  const deps = realPluginDeps({ home, state: home });
+  assert.deepEqual(deps.readState(), {});
+  deps.writeState({ told: { desk: '1' } });
+  assert.deepEqual(deps.readState(), { told: { desk: '1' } });
+});
+
+test("another host's hook list, an old session leaving and a fix already loaded change nothing for the agent", async () => {
+  const m = patches();
+  const loaded = path.join(m.deps.sessionsDir, 'agency-plugin-X101.p101/root-0/desk');
+  const manifest = (patch) => ({ 'plugin.json': JSON.stringify({ name: 'desk', version: `3.2.${patch}`, hooks: './hooks/copilot-hooks.json', security_fix: 'CVE-2026-2' }) });
+  plugin(loaded, 'desk', '3.2.100', { files: manifest(100) });
+  m.release(101, { ...manifest(101), 'hooks/hooks.json': 'one', 'hooks/copilot-hooks.json': 'same' });
+  await pass(check, m.deps);
+  assert.doesNotMatch(m.told[0], /security fix:/);
+  m.release(102, { ...manifest(102), 'hooks/hooks.json': 'two', 'hooks/copilot-hooks.json': 'same' });
+  await pass(check, m.deps);
+  m.release(103, { ...manifest(103), 'hooks/hooks.json': 'two' });
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 1);
+  m.release(104, { ...manifest(104), 'hooks/copilot-hooks.json': 'changed' });
+  await pass(check, m.deps);
+  assert.match(m.told[1], /hooks\/copilot-hooks\.json/);
+});
+
+test('a long first notice lists 40 files and says where the rest are; a bare version bump of agency.json is nothing', async () => {
+  const m = patches();
+  m.release(101, Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`skills/n${i}.md`, 'new'])));
+  await pass(check, m.deps);
+  assert.match(m.told[0], / and 21 more \(all of them: housesitter restart-copilot --plugin-updates --dry-run\)/);
+  const a = fs.mkdtempSync(path.join(SCRATCH, 'a-')), b = fs.mkdtempSync(path.join(SCRATCH, 'b-'));
+  for (const [dir, version] of [[a, '1'], [b, '2']]) plugin(dir, 'desk', version, { files: { 'agency.json': JSON.stringify({ version, engines: ['copilot'] }) } });
+  assert.deepEqual(changedFixed(a, b, 'desk'), []);
 });
 
 test('deferral is local, validates the instant and respects dry run', async () => {

@@ -551,6 +551,7 @@ async function restartCopilot() {
     const pd = Plugins.realPluginDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir });
     const r = await Plugins.pass({ ...opts, defer_until: opt['defer-until'] }, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
     if (json) emit(r); else if (opts.dry_run) say(Plugins.renderPass(r));
+    if (opt['defer-until'] && r.decision.action !== 'defer') return 1; // nothing was deferred, and the reason was printed
     return r.decision.action === 'tell' && !r.told && !opts.dry_run ? 1 : 0;
   }
   if (opt['install-keeper']) {

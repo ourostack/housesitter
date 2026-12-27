@@ -10,11 +10,10 @@
 // A launchd agent runs one pass every five minutes (--install-plugin-updates). Everything that touches the Mac goes
 // through `deps`, so tests run it against a fake sessions folder and a fake cache.
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { atomicState } from './calendar-jobs.mjs';
 import { appGeneration, family, realDeps, stateDir } from './copilot-app.mjs';
@@ -41,14 +40,15 @@ export function cmpVersion(a, b) {
   return 0;
 }
 
-// The plugin's name, version and optional security fix from its manifest, or null.
+// The plugin's name and version from its manifest, with the advisory it says it fixes and the hook file it names; or null.
 export function readManifest(dir) {
   for (const f of [path.join(dir, 'plugin.json'), path.join(dir, '.claude-plugin', 'plugin.json')]) {
     try {
       const j = JSON.parse(fs.readFileSync(f, 'utf8'));
       if (j && typeof j.name === 'string' && typeof j.version === 'string') {
         const man = { name: j.name, version: j.version };
-        if (j.security_fix === true || (typeof j.security_fix === 'string' && /^[\w.-]+$/.test(j.security_fix))) man.security_fix = j.security_fix;
+        if (typeof j.security_fix === 'string' && /^[\w.-]+$/.test(j.security_fix)) man.security_fix = j.security_fix;
+        if (typeof j.hooks === 'string') man.hooks = path.posix.normalize(j.hooks);
         return man;
       }
     } catch { /* not here */ }
@@ -91,7 +91,7 @@ export function newestReleases(cacheDir) {
     const man = readManifest(path.join(cacheDir, 'entries', e.dir_name));
     if (!man) continue;
     const had = out.get(man.name);
-    if (!had || e.fetched_at > had.fetched_at) out.set(man.name, { version: man.version, security_fix: man.security_fix, sha: e.resolved_sha || null, spec: e.spec, fetched_at: e.fetched_at, dir: path.join(cacheDir, 'entries', e.dir_name) });
+    if (!had || e.fetched_at > had.fetched_at) out.set(man.name, { version: man.version, security_fix: man.security_fix, hooks: man.hooks, sha: e.resolved_sha || null, spec: e.spec, fetched_at: e.fetched_at, dir: path.join(cacheDir, 'entries', e.dir_name) });
   }
   return out;
 }
@@ -128,7 +128,7 @@ function contentOf(file, rel, live) {
       const header = buf.toString('utf8').match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
       return Buffer.from(header?.[1] ?? '');
     }
-    if (!rel.endsWith('plugin.json')) return buf;
+    if (!rel.endsWith('plugin.json') && rel !== 'agency.json') return buf;
     const { version, security_fix, ...rest } = JSON.parse(buf.toString('utf8'));
     return Buffer.from(JSON.stringify(rest));
   } catch { return null; }
@@ -211,7 +211,10 @@ export function findUpdates(loaded, newest, { watched = null, changes = changedF
     }
     const u = { name, from, to: rel.version, sha: rel.sha, sessions: new Set(older.map((l) => l.pid)).size, loaded: [...new Set(mine.map((l) => l.version))].sort(cmpVersion), changed: [...changed].sort() };
     // Keep the exact content compared, not just the paths: a hook can change twice under the same name.
-    if (snapshots && changed.size) snapshots.set(name, { to: u.to, security_fix: rel.security_fix, files: Object.fromEntries(u.changed.map((f) => [f, fingerprints.get(f) ?? null])) });
+    if (snapshots && changed.size) {
+      const fix = rel.security_fix && older.some((o) => readManifest(o.root)?.security_fix !== rel.security_fix) ? { security_fix: rel.security_fix } : {};
+      snapshots.set(name, { to: u.to, ...fix, hooks: rel.hooks, files: Object.fromEntries(u.changed.map((f) => [f, fingerprints.get(f) ?? null])) });
+    }
     (changed.size ? updates : runtime_only).push(u);
   }
   return { updates, runtime_only };
@@ -219,52 +222,65 @@ export function findUpdates(loaded, newest, { watched = null, changes = changedF
 
 export const reasonFor = (updates) => `a plugin update (${updates.map((u) => `${u.name} ${u.from} → ${u.to}`).join(', ')})`;
 
-function previous(told, u) {
-  // The agent may have deferred a later release than the one in the notice. Older state held just a version.
-  const saved = Object.hasOwn(told, u.name) && told[u.name];
-  const last = typeof saved === 'string' ? { to: saved } : saved;
-  return last && [last.through, last.to].some((v) => v && cmpVersion(u.from, v) < 0) ? last : null;
+const SENDING_MS = 10 * 60000; // a notice still being sent after this was cut off: the turn it starts is waited on for two minutes at most
+const LISTED = 40;
+const deferCommand = 'housesitter restart-copilot --plugin-updates --defer-until';
+const exceptions = 'a hook change or security fix can notify you sooner';
+
+// The notice that already covers this update, or null. One notice covers the rest of the app's run, whichever sessions come
+// and go in it, and a deadline the agent set holds through a restart too. `app` is that run, or null when macOS did not say.
+function covering(told, u, { app, now }) {
+  const saved = Object.hasOwn(told, u.name) ? told[u.name] : null;
+  let last = typeof saved === 'string' ? { to: saved } : saved; // the first version of this job kept only the release
+  if (last?.sending && Math.abs(now - last.sending) >= SENDING_MS) last = last.prior;
+  if (!last) return null;
+  if (now < Date.parse(last.until)) return last;
+  if (last.app) return !app || last.app === app ? last : null;
+  return cmpVersion(u.from, last.to) < 0 ? last : null;
 }
 
-const material = (f) => /^hooks\/|(?:^|[./_-])(?:security|cve-\d+|ghsa)(?:[./_-]|$)/i.test(f);
-const exceptions = 'a hook change or security fix can notify you sooner';
-const deferCommand = 'housesitter restart-copilot --plugin-updates --defer-until';
+// Could the change matter before the app's next ordinary restart? Of the hook lists (.json), only the one the app reads counts.
+const urgent = (f, hooks) => f.startsWith('hooks/') && !(hooks && f.endsWith('.json') && f !== hooks);
 
-function detail(u, last, current, now) {
-  const { files, security_fix: fix } = current ?? { files: Object.fromEntries((u.changed ?? []).map((f) => [f, null])) };
-  const security = fix && fix !== last?.security_fix ? `security fix${fix === true ? '' : `: ${fix}`}` : '';
-  const due = last?.until && now >= Date.parse(last.until);
-  if (!last?.files) {
-    const items = [security, ...Object.keys(files)].filter(Boolean).join(', ');
-    if (!last?.to) return `Changed: ${u.name}: ${items}`;
-    if (!due && (cmpVersion(u.to, last.to) <= 0 || (!security && !Object.keys(files).some(material)))) return null;
-    return `${due ? 'Reminder. ' : ''}The ${u.name} ${last.to} notice did not record paths. Now pending: ${items}`;
+const list = (files) => (files.length > LISTED ? `${files.slice(0, LISTED).join(', ')} and ${files.length - LISTED} more (all of them: housesitter restart-copilot --plugin-updates --dry-run)` : files.join(', '));
+
+// What to tell the agent about one update, or null when the last notice still covers it.
+function detail(u, last, snapshot, now) {
+  const { files, hooks, security_fix: fix } = snapshot ?? { files: Object.fromEntries((u.changed ?? []).map((f) => [f, null])) };
+  const security = fix && fix !== last?.security_fix ? `security fix: ${fix}` : '';
+  const due = now >= Date.parse(last?.until);
+  const said = (changed, gone = []) => [security, list(changed), gone.length && `no longer pending: ${list(gone)}`].filter(Boolean).join('; ');
+  if (!last) return `Changed: ${u.name}: ${said(Object.keys(files))}`;
+  if (!last.files) {
+    if (!due && !security && (cmpVersion(u.to, last.to) <= 0 || !Object.keys(files).some((f) => urgent(f, hooks)))) return null;
+    return `${due ? 'Reminder. ' : ''}The ${u.name} ${last.to} notice did not record paths. Now pending: ${said(Object.keys(files))}`;
   }
   const changed = Object.keys(files).filter((f) => files[f] !== last.files[f]);
-  const gone = Object.keys(last.files).filter((f) => !Object.hasOwn(files, f));
-  if (!due && !security && !changed.some(material) && !gone.some(material)) return null;
-  const delta = [security, changed.join(', '), gone.length && `no longer pending: ${gone.join(', ')}`].filter(Boolean).join('; ');
-  return `${due ? 'Reminder. ' : ''}Since the last notice for ${u.name}: ${delta || 'nothing new'}`;
+  if (!due && !security && !changed.some((f) => urgent(f, hooks))) return null;
+  return `${due ? 'Reminder. ' : ''}Since the last notice for ${u.name}: ${said(changed, Object.keys(last.files).filter((f) => !Object.hasOwn(files, f))) || 'nothing new'}`;
 }
 
-export function decide({ appRunning, updates, runtimeOnly = [], told = {}, snapshots = new Map(), now, deferUntil, dryRun, sending = [] }) {
+export function decide({ appRunning, updates, runtimeOnly = [], told = {}, snapshots = new Map(), now, app = null, deferUntil, dryRun }) {
   if (!appRunning) return { action: 'none', code: 'app-not-running', why: 'the Copilot app is not running' };
   if (!updates.length && runtimeOnly.length) return { action: 'none', code: 'runtime-only', why: `${reasonFor(runtimeOnly)}: the newer release changes nothing a process fixes at its start (no skill, hook, agent or MCP session file), so a restart would add nothing` };
   if (!updates.length) return { action: 'none', code: 'current', why: 'every loaded plugin is at the newest release in the plugin cache' };
+  const last = new Map(updates.map((u) => [u.name, covering(told, u, { app, now })]));
   if (deferUntil) {
-    const waiting = updates.filter((u) => previous(told, u) || sending.includes(u.name));
+    const waiting = updates.filter((u) => last.get(u.name));
     if (!waiting.length) return { action: 'none', code: 'not-notified', why: 'no pending notice to defer; check with housesitter restart-copilot --plugin-updates --dry-run' };
     return { action: 'defer', code: 'deferred', until: deferUntil, plugins: waiting.map((u) => u.name), why: `${dryRun ? 'would defer' : 'deferred'} reminders for ${reasonFor(waiting)} until ${deferUntil}; ${exceptions}` };
   }
-  const notices = [];
-  const deferred = [];
+  const notices = [], deferred = [];
+  let busy = false;
   for (const u of updates) {
-    const last = previous(told, u);
-    const text = detail(u, last, snapshots.get(u.name), now);
+    const l = last.get(u.name);
+    if (l?.sending) { busy = true; continue; }
+    const text = detail(u, l, snapshots.get(u.name), now);
     if (text) notices.push({ name: u.name, from: u.from, to: u.to, text });
-    else if (last?.until) deferred.push(`${u.name} until ${last.until}`);
+    else if (l.until) deferred.push(`${u.name} until ${l.until}`);
   }
   if (notices.length) return { action: 'tell', code: 'update', why: `${reasonFor(notices)} is waiting for the app's next restart`, notices };
+  if (busy) return { action: 'none', code: 'busy', why: 'another check is sending the plugin notice' };
   if (deferred.length) return { action: 'none', code: 'deferred', why: `reminders deferred for ${deferred.join(', ')}; ${exceptions}` };
   return { action: 'none', code: 'told', why: `${reasonFor(updates)} is waiting for the app's next restart; the agent was told` };
 }
@@ -284,42 +300,13 @@ function deadline(value, now) {
 export function realPluginDeps({ home = os.homedir(), copilotHome, state = stateDir(home) } = {}) {
   const file = path.join(state, 'plugin-updates.json');
   const logFile = path.join(state, 'plugin-updates.log');
-  const sending = path.join(state, 'plugin-updates.sending');
-  const deps = realDeps({ copilotHome, home, state });
-  const readClaim = (claim) => {
-    let data;
-    try { data = fs.readFileSync(claim, 'utf8'); }
-    catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-    return JSON.parse(data);
-  };
   return {
-    ...deps,
+    ...realDeps({ copilotHome, home, state }),
     sessionsDir: path.join(pluginHome(home), 'sessions'),
     cacheDir: path.join(pluginHome(home), 'cache'),
     tell: realTell({ state, home, notice: null }),
-    sending: () => {
-      const owner = readClaim(sending);
-      return owner && deps.alive(owner.pid) ? owner.names : [];
-    },
-    claim: (names) => {
-      const claim = names ? sending : path.join(state, 'plugin-updates.saving');
-      fs.mkdirSync(state, { recursive: true });
-      // Publish the complete claim exclusively so a simultaneous answer never reads a partial file.
-      const tmp = `${claim}.${randomUUID()}`;
-      fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, names }), { flag: 'wx', mode: 0o600 });
-      try { fs.linkSync(tmp, claim); }
-      catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-        const owner = readClaim(claim);
-        if (owner && !deps.alive(owner.pid)) fs.unlinkSync(claim);
-        return null;
-      } finally { fs.unlinkSync(tmp); }
-      return () => fs.unlinkSync(claim);
-    },
-    readState: () => {
-      try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
-      catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
-    },
+    // One it can't read costs one extra notice; stopping here would cost every later one.
+    readState: () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { return {}; } },
     writeState: (o) => { fs.mkdirSync(state, { recursive: true }); atomicState(file, o); },
     log: (line) => {
       fs.mkdirSync(state, { recursive: true });
@@ -344,68 +331,52 @@ export async function pass(opts, deps, say = () => {}) {
   const changes = deps.changes ?? await changesFor(newest, loaded);
   const snapshots = new Map();
   const { updates, runtime_only: runtimeOnly } = findUpdates(loaded, newest, { watched: opts.watched, changes, snapshots });
+  const app = g.startedAt ? g.key : null;
   const told = deps.readState?.().told || {};
-  const sending = deferUntil ? deps.sending?.() ?? [] : [];
-  const d = decide({ appRunning: Boolean(g.main), updates, snapshots, runtimeOnly, told, now, deferUntil, sending, dryRun: opts.dry_run });
+  const d = decide({ appRunning: Boolean(g.main), updates, snapshots, runtimeOnly, told, now, app, deferUntil, dryRun: opts.dry_run });
   // Which version of each plugin the app's processes run now, for callers that need a floor (the laptop's arrival check).
   const loadedVersions = [...new Map(loaded.map((l) => [`${l.name}@${l.version}`, { name: l.name, version: l.version }])).values()];
   const res = { decision: d, updates, runtime_only: runtimeOnly, loaded: loadedVersions, loaded_processes: new Set(loaded.map((l) => l.pid)).size, told: false };
   if (opts.dry_run) { out(`${d.action === 'tell' ? 'would tell the agent: ' : ''}${d.why}`); return res; }
+  // Read again for each save: the agent can answer, from its own process, while this one waits on its turn.
+  const save = (change) => {
+    const was = deps.readState?.().told ?? {}, next = change({ ...was });
+    if (JSON.stringify(next) !== JSON.stringify(was)) deps.writeState?.({ told: next });
+  };
   if (d.action !== 'tell') {
-    if (d.action === 'defer' || updates.some((u) => !previous(told, u)?.files) || runtimeOnly.some((u) => Object.hasOwn(told, u.name))) {
-      await remember(deps, res, snapshots, now);
-    }
+    save((all) => {
+      for (const u of updates) {
+        const last = covering(all, u, { app, now }), snapshot = { ...snapshots.get(u.name), app };
+        // An answer shows that the notice arrived, so it is no longer being sent.
+        if (d.plugins?.includes(u.name) && last) { const { sending, prior, ...notice } = last; all[u.name] = { ...(notice.files ? {} : snapshot), ...notice, until: d.until }; }
+        else if (last && !last.files) all[u.name] = { ...last, ...snapshot };
+      }
+      return all;
+    });
     out(d.why);
     return res;
   }
-  // Manual checks can overlap launchd. The answer must still get through while the sender waits.
-  const release = deps.claim?.(d.notices.map((n) => n.name));
-  try {
-    if (release === null || (release && JSON.stringify(deps.readState().told ?? {}) !== JSON.stringify(told))) {
-      res.decision = { action: 'none', code: 'busy', why: 'another check is handling the plugin notice' };
-      out(res.decision.why);
-      return res;
+  // Saved before the turn starts, so a check that overlaps it does not send the notice too.
+  save((all) => {
+    for (const { name } of d.notices) {
+      const prior = covering(all, updates.find((u) => u.name === name), { app, now });
+      all[name] = { ...snapshots.get(name), app, ...(now < Date.parse(prior?.until) ? { until: prior.until } : {}), sending: now, prior };
     }
-    const text = `${d.why}. ${d.notices.map((n) => n.text).join('. ')}. Nothing was restarted. For one reminder, run only: ${deferCommand} YYYY-MM-DDThh:mm:ssZ (UTC); ${exceptions}. Otherwise take no action. Reply in one line.`;
-    const r = await deps.tell(text);
-    if (!r.ok) { out(`could not tell the agent: ${r.error}`); return res; }
-    res.told = true;
-    await remember(deps, res, snapshots, now);
-    out(`told the agent: ${d.why}`);
-    return res;
-  } finally { release?.(); }
-}
-
-// Hold the state lock only for the read/merge/write, never for the agent's turn.
-async function remember(deps, res, snapshots, now) {
-  let release = deps.claim?.();
-  for (let i = 0; release === null && i < 40; i++) {
-    await wait(25);
-    release = deps.claim();
-  }
-  if (release === null) throw new Refusal('action-failed', 'Could not save the plugin notice while another check was writing. Retry housesitter restart-copilot --plugin-updates.');
-  try {
-    const told = deps.readState?.().told ?? {};
-    const next = afterPass(res, snapshots, told, now);
-    if (JSON.stringify(next) !== JSON.stringify(told)) deps.writeState({ told: next });
-  } finally { release?.(); }
-}
-
-function afterPass({ decision: d, updates, runtime_only: runtimeOnly }, snapshots, told, now) {
-  const next = Object.assign(Object.create(null), told);
-  for (const u of runtimeOnly) delete next[u.name];
-  for (const u of updates) {
-    const last = previous(told, u);
-    const current = snapshots.get(u.name);
-    if (d.plugins?.includes(u.name)) {
-      const baseline = !last?.files && last?.to === u.to ? current : last;
-      next[u.name] = { ...baseline, through: u.to, until: d.until };
-    } else if (d.notices?.some((n) => n.name === u.name)) {
-      const reminder = Date.parse(last?.until) > now ? { until: last.until, through: last.through } : {};
-      next[u.name] = { ...current, ...reminder };
-    } else if (last?.to && !last.files) next[u.name] = { ...last, ...current };
-  }
-  return next;
+    return all;
+  });
+  const text = `${d.why}. ${d.notices.map((n) => n.text).join('. ')}. Nothing was restarted. For one reminder, run only: ${deferCommand} YYYY-MM-DDThh:mm:ssZ (UTC); ${exceptions}. Otherwise take no action. Reply in one line.`;
+  const r = await deps.tell(text).catch((e) => ({ ok: false, error: e.message }));
+  save((all) => {
+    for (const { name } of d.notices) {
+      const { sending, prior, ...notice } = all[name] ?? {};
+      if (sending !== now) continue; // the agent has answered it
+      if (r.ok) all[name] = notice; else if (prior) all[name] = prior; else delete all[name];
+    }
+    return all;
+  });
+  res.told = r.ok;
+  out(r.ok ? `told the agent: ${d.why}` : `could not tell the agent: ${r.error}`);
+  return res;
 }
 
 // ---------- the launchd agent ----------
