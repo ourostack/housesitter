@@ -40,6 +40,24 @@ jobs:
           test -n "$failed"
           echo "::warning::Trying again: $failed"
           tests second $failed
+      # Fireworks move, and a still can't say how bright they look: a few seconds of the midnight show over a house where every
+      # Mac is well, in app-pictures, to watch before changing them. The simulator records no sound.
+      - name: Record the midnight show
+        working-directory: app
+        run: |
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          app=$(find ~/Library/Developer/Xcode/DerivedData -maxdepth 5 -path '*/Debug-iphonesimulator/Housesitter.app' | head -1)
+          nc -z 127.0.0.1 4182 || { python3 ../scripts/page-sample.py 4173 > /dev/null 2>&1 & sleep 5; }
+          xcrun simctl boot "$phone" 2> /dev/null || true
+          xcrun simctl bootstatus "$phone" -b > /dev/null
+          xcrun simctl install "$phone" "$app"
+          xcrun simctl launch --terminate-running-process "$phone" bot.ouro.housesitter -fresh YES -looked YES \
+            -kvms '("http://127.0.0.1:4182")' -date 2027-01-01T00:00
+          sleep 10
+          mkdir -p "$RUNNER_TEMP/pictures"
+          xcrun simctl io "$phone" recordVideo --codec=h264 --force "$RUNNER_TEMP/pictures/midnight-every-mac-well.mp4" & rec=$!
+          sleep 12
+          kill -INT "$rec" || true; wait "$rec" || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: app-tests, path: "${{ runner.temp }}/app" }
