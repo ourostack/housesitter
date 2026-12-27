@@ -11,10 +11,11 @@ public enum NightSky {
     public static func moon(in size: CGSize) -> CGPoint { CGPoint(x: size.width * 0.18, y: size.height * 0.118) }
 
     /// An evening firework: small, and in the open sky on the right, so that neither the moon's glow nor the house hides it. On a
-    /// short screen the roof is near the top, and only beyond its chimney is there sky.
+    /// short screen the roof is near the top, and only beyond its chimney is there sky; on a
+    /// tall one the chimney starts 130 points down.
     public static func evening(in size: CGSize, _ roll: (ClosedRange<Double>) -> Double) -> (middle: CGPoint, size: Double) {
         let burst = min(size.width, 460) * roll(0.05...0.065), across = size.height < 750 ? 0.77...0.85 : 0.60...0.90
-        return (CGPoint(x: size.width * roll(across), y: size.height * roll(0.09...0.144)), burst)
+        return (CGPoint(x: size.width * roll(across), y: roll(size.height * 0.09...min(size.height * 0.144, 130))), burst)
     }
 
     /// Whether one goes up in the evening at this `beat`: once in every 50, never in the last 10 of them, so two are never close
