@@ -1,20 +1,22 @@
 // `housesitter peer watch`: the Mac's counterpart of plugins/housesitter/watch.py. Each tick it peeks at
 // Housesitter's gist (a conditional GET, cheap when nothing changed) and wakes the agent on the Mac with
-// `ouro msg --to <agent>` (or a turn, when the agent runs on ouro-v2) once per new message; then it flushes the agent's queued sends if they're due. It marks
+// a keyed turn on ouro-v2 or `ouro msg --to <agent>` on v1; then it flushes the agent's queued sends if they're due. It marks
 // nothing read (the agent does that with `peer inbox`) and writes to GitHub only through flush().
 //
 // It also keeps an eye on the agent's daemon for Housesitter: when the daemon's socket stops answering for two ticks it
 // tells Housesitter (and again when it answers), and a message from Housesitter with "do": "ouro-up" (its
 // peer_bring_back_ouroboros tool) makes it run `ouro up` and report the result back. That is the one action it takes.
 //
-// State, beside the peer log: peer-watch.json {etag, woken[], wake_fails, wake_dead_since, wake_until, read_until, daemon, down_ticks,
+// State, beside the peer log: peer-watch.json {etag, woken[], waking[], unconfirmed[], read_until, daemon, down_ticks,
 // down_since, done[]}; peer-watch.log, one line per action.
 
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { hasIt, ouroDb } from './check-in.mjs';
 import { loadConfig } from './config.mjs';
 import { DRILL_NOTE, drillLabel, SEEN_MAX } from './peer.mjs';
 import { ON_V2, startTurn } from './recovery.mjs';
@@ -29,6 +31,7 @@ const oneLine = (t, n) => { const s = String(t).replace(/\s+/g, ' ').trim(); ret
 const LOG_MAX = 1 << 20;
 const RESTART_STALE_MS = 20 * 60000;
 const WAKE_STALE_MS = 60 * 60000; // after wakes have failed this long, the next one says the messages may be old
+const wakeKey = (ids) => `housesitter-peer:${createHash('sha256').update(JSON.stringify(ids)).digest('hex')}`;
 
 // The first executable called name on PATH, or null.
 export function which(name, PATH = process.env.PATH || '') {
@@ -41,7 +44,10 @@ export function which(name, PATH = process.env.PATH || '') {
 }
 
 const runFile = (file, argv, { timeoutMs = 60000 } = {}) => new Promise((res) => {
-  execFile(file, argv, { timeout: timeoutMs, maxBuffer: 1 << 20 }, (err, stdout, stderr) => res({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || err?.message || '') }));
+  execFile(file, argv, { timeout: timeoutMs, maxBuffer: 1 << 20 }, (err, stdout, stderr) => res({
+    code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || err?.message || ''),
+    uncertain: Boolean(err?.killed || err?.signal || err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'),
+  }));
 });
 
 // Does the daemon answer on its socket? A connection accepted within 3 s is enough.
@@ -59,8 +65,9 @@ export const WHY_RELAY = 'Housesitter\'s peer watch on this Mac relays what Hous
 export const WHY_RESTART = 'Housesitter\'s peer watch on this Mac reports a Copilot app restart problem on this Mac';
 
 export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stableNode(process.execPath), every = 30, exec = runFile, turn = startTurn, keepOpen = () => loadConfig().keep_app_open === true, clock = Date.now, print = () => {},
+  home = os.homedir(), has = (key) => hasIt(agent, key, { home }),
   socket = '/tmp/ouroboros-daemon.sock', probe = socketAnswers, host = os.hostname().replace(/\.local$/, ''),
-  restartDir = path.join(os.homedir(), 'Library', 'Caches', 'housesitter', 'restart-copilot') }) {
+  restartDir = path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot') }) {
   const stateFile = path.join(dir, 'peer-watch.json');
   const logFile = path.join(dir, 'peer-watch.log');
   const log = (line) => {
@@ -71,11 +78,10 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     print(l);
   };
 
-  // The agent decides what to do with a wake, so unlike a notice it does not end with "take no action".
-  const wake = async (why, text) => {
-    const r = await exec(ouro, ['msg', '--to', agent, '--why', why, text]);
-    return ON_V2(r) ? turn({ agent, text, state: dir, notice: null }) : r;
-  };
+  const msg = (why, text) => exec(ouro, ['msg', '--to', agent, '--why', why, text]);
+  // Current `ouro msg` starts an unkeyed turn itself. Recognise a local v2 bundle before sending anything.
+  const localV2 = () => fs.existsSync(ouroDb(agent, home)) || fs.existsSync(path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'daemon.json'))
+    || fs.existsSync(path.join(home, 'Library', 'LaunchAgents', `bot.ouro.v2.${agent}.plist`));
 
   const wakeText = (fresh, deadSince) => {
     const n = fresh.length, told = fresh.slice(-WAKE_SHOWN), left = n - told.length;
@@ -93,12 +99,65 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     return label ? ` ${DRILL_NOTE(label)}` : '';
   };
 
+  function forget(st, batch) {
+    st.waking = st.waking.filter((b) => b !== batch);
+  }
+
+  function woke(st, batch) {
+    const ids = batch.offered ?? batch.ids;
+    st.woken = [...(st.woken || []), ...ids].slice(-SEEN_MAX);
+    forget(st, batch);
+    log(`woke ${agent} for ${ids.join(', ')}`);
+  }
+
+  function unconfirmed(st, batch) {
+    const ids = batch.offered ?? batch.ids;
+    st.unconfirmed = [...(st.unconfirmed || []), ...ids].slice(-SEEN_MAX);
+    forget(st, batch);
+    log(`wake unconfirmed for ${ids.join(', ')}: ouro msg was interrupted; not resending without a key. Check housesitter peer inbox --peek`);
+  }
+
+  async function relay(st, batch, messages) {
+    const text = wakeText(messages, clock() - Date.parse(batch.dead_since) >= WAKE_STALE_MS && batch.dead_since);
+    // Keep the original IDs for the key, but don't acknowledge an ID omitted from a retry.
+    if (messages.length !== batch.ids.length) batch.offered = messages.map((m) => m.id);
+    else delete batch.offered;
+    if (!batch.session && !localV2()) {
+      if (!ouro) { backoff(batch, 'ouro is not on PATH (use --ouro <path>)'); return; }
+      batch.sending = true;
+      writeJson(stateFile, st);
+      const r = await msg(WHY_RELAY, text);
+      delete batch.sending;
+      if (r.uncertain) { unconfirmed(st, batch); return; }
+      if (!ON_V2(r)) {
+        if (r.code === 0) woke(st, batch);
+        else backoff(batch, `exit ${r.code}: ${oneLine(r.stderr || r.stdout, 300)}`);
+        return;
+      }
+      batch.session = 'housesitter'; // the session used by the older CLI's explicit v2 fallback
+    }
+    batch.session ??= 'cli'; // the conversation ouro msg uses on v2
+    writeJson(stateFile, st);
+    const inboundKey = wakeKey(batch.ids);
+    let taken = false;
+    const accepted = () => taken ||= has(inboundKey);
+    if (accepted()) { woke(st, batch); return; }
+    const r = await turn({ agent, home, session: batch.session, text, state: dir, notice: null, why: WHY_RELAY, inboundKey, accepted });
+    if (accepted()) woke(st, batch);
+    else backoff(batch, r.code && !r.timedOut ? `exit ${r.code}: ${oneLine(r.stderr || r.stdout, 300)}` : 'no receipt from ouro-v2');
+  }
+
   async function read(st) {
     const now = clock();
+    st.waking ??= [];
+    for (const batch of st.waking) {
+      if (batch.sending) unconfirmed(st, batch);
+      else if (batch.session && has(wakeKey(batch.ids))) woke(st, batch);
+    }
     if (now < (st.read_until || 0)) return;
     let r;
     try {
-      r = await p.peek(st.etag || null);
+      r = await p.peek(st.waking.length ? null : st.etag || null);
     } catch (e) {
       if (e.status === 403 || e.status === 429) {
         const until = e.reset ? e.reset * 1000 : now + (e.retryAfter ?? 60) * 1000;
@@ -112,17 +171,21 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     delete st.read_until;
     if (r.unchanged) { log('tick: unchanged'); return; }
     for (const m of r.messages) if (m.do === 'ouro-up' && !(st.done || []).includes(m.id)) await bringBack(st, m);
-    const woken = new Set(st.woken || []);
-    const fresh = r.messages.filter((m) => !woken.has(m.id));
-    if (!fresh.length) { delete st.wake_fails; delete st.wake_until; delete st.wake_dead_since; st.etag = r.etag; log(`tick: ${r.messages.length} unread, none new`); return; }
-    if (now < (st.wake_until || 0)) return; // the etag stays old, so the next read sees them again
-    if (!ouro) { backoff(st, now, 'ouro is not on PATH (use --ouro <path>)'); return; }
-    const res = await wake(WHY_RELAY, wakeText(fresh, now - Date.parse(st.wake_dead_since) >= WAKE_STALE_MS && st.wake_dead_since));
-    if (res.code !== 0) { backoff(st, now, `exit ${res.code}: ${oneLine(res.stderr || res.stdout, 300)}`); return; }
-    st.woken = [...(st.woken || []), ...fresh.map((m) => m.id)].slice(-SEEN_MAX);
-    st.etag = r.etag;
-    delete st.wake_fails; delete st.wake_until; delete st.wake_dead_since;
-    log(`woke ${agent} for ${fresh.map((m) => m.id).join(', ')}`);
+    // A later arrival gets its own wake even if a previous receipt is still missing.
+    const known = new Set([...(st.woken || []), ...(st.unconfirmed || []), ...st.waking.flatMap((b) => b.ids)]);
+    const fresh = r.messages.filter((m) => !known.has(m.id));
+    if (fresh.length) st.waking.push({ ids: fresh.map((m) => m.id), fails: st.wake_fails, until: st.wake_until, dead_since: st.wake_dead_since });
+    delete st.wake_fails; delete st.wake_until; delete st.wake_dead_since; // previous watch versions backed off the whole inbox
+    if (!st.waking.length) log(`tick: ${r.messages.length} unread, none new`);
+    const results = await Promise.allSettled(st.waking.map(async (batch) => {
+      const messages = r.messages.filter((m) => batch.ids.includes(m.id));
+      if (!messages.length) { forget(st, batch); log(`no longer waking ${agent} for ${batch.ids.join(', ')}: read, or gone from the gist`); }
+      else if (now >= (batch.until || 0)) await relay(st, batch, messages);
+    }));
+    // Don't release the tick claim on the first error while a different wake is still handing over.
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) { writeJson(stateFile, st); throw failed.reason; }
+    if (!st.waking.length) st.etag = r.etag;
   }
 
   // Housesitter asked for the daemon back: `ouro up`, then say what happened.
@@ -132,7 +195,10 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     log(`ouro-up for ${m.id}: running ${ouro} up (${oneLine(m.text, 120)})`);
     const res = await exec(ouro, ['up'], { timeoutMs: 300000 });
     const back = await probe(socket);
-    if (back) { st.daemon = 'up'; st.down_ticks = 0; delete st.down_since; delete st.wake_until; delete st.wake_fails; }
+    if (back) {
+      st.daemon = 'up'; st.down_ticks = 0; delete st.down_since; delete st.wake_until; delete st.wake_fails;
+      for (const batch of st.waking) { delete batch.until; delete batch.fails; }
+    }
     log(`ouro-up for ${m.id}: exit ${res.code}; daemon ${back ? 'answering' : 'not answering'}`);
     await tell(`peer-watch on ${host}: ran \`ouro up\` for your ${m.id} at ${iso(clock())}: exit ${res.code}; ${agent}'s daemon is ${back ? 'answering again' : 'still not answering'}.`
       + (res.code !== 0 ? ` Output: ${oneLine(res.stderr || res.stdout, 300)}` : ''), m.id);
@@ -174,31 +240,76 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     if (!ouro) return;
     let own = true; // a config that cannot be read counts as such a Mac, as in copilot-app's appRestores
     try { own = keepOpen(); } catch { /* stays true */ }
-    const res = await wake(WHY_RESTART, `The Copilot app restart that started ${s.started} on ${host} ${what}.${not} Read the report with: '${node}' '${bin}' restart-copilot --status. ${own ? 'This Mac keeps the app open and the app reopens its own sessions, so do not resume the others.' : 'Then check each session with app_sessions_list and send app_sessions_resume to any that is not running, at most 3 at a time.'}`);
+    const text = `The Copilot app restart that started ${s.started} on ${host} ${what}.${not} Read the report with: '${node}' '${bin}' restart-copilot --status. ${own ? 'This Mac keeps the app open and the app reopens its own sessions, so do not resume the others.' : 'Then check each session with app_sessions_list and send app_sessions_resume to any that is not running, at most 3 at a time.'}`;
+    let res = await msg(WHY_RESTART, text);
+    if (ON_V2(res)) res = await turn({ agent, home, text, state: dir, notice: null });
     if (res.code !== 0) log(`wake about the restart failed: exit ${res.code}`);
   }
 
-  function backoff(st, now, why) {
-    st.wake_fails = (st.wake_fails || 0) + 1;
-    st.wake_dead_since ||= iso(now);
-    const wait = Math.min(900, every * 2 ** st.wake_fails);
-    st.wake_until = now + wait * 1000;
-    log(`wake failed: ${why}; retry in ${wait} s`);
+  function backoff(batch, why) {
+    batch.fails = (batch.fails || 0) + 1;
+    batch.dead_since ||= iso(clock());
+    const wait = Math.min(900, every * 2 ** batch.fails);
+    batch.until = clock() + wait * 1000;
+    log(`wake ${batch.session ? 'unconfirmed' : 'failed'}: ${why}; retry in ${wait} s`);
   }
 
-  async function tick() {
-    fs.mkdirSync(dir, { recursive: true });
-    const st = readJson(stateFile, {}) || {};
+  // A state file that can't be read (cut short by a power cut, say) can cost one more wake for each message still unread.
+  // Stopping here instead would end every later wake, and the reports about the daemon too.
+  function savedState() {
+    if (!fs.existsSync(stateFile)) return {};
+    try {
+      const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      if (st && typeof st === 'object') return st;
+    } catch { /* set aside below */ }
+    fs.renameSync(stateFile, `${stateFile}.unreadable`);
+    log(`could not read ${path.basename(stateFile)}: kept as ${path.basename(stateFile)}.unreadable, starting afresh`);
+    return {};
+  }
+
+  async function check() {
+    const st = savedState();
     await health(st);
     await read(st);
-    await restartCheck(st).catch((e) => log(`restart check failed: ${oneLine(e.message, 300)}`));
+    const restartTold = st.restart_told;
     writeJson(stateFile, st);
+    await restartCheck(st).catch((e) => log(`restart check failed: ${oneLine(e.message, 300)}`));
+    if (restartTold !== st.restart_told) writeJson(stateFile, st);
     try {
       const f = await p.flush();
       if (f.sent?.length) log(`flushed ${f.sent.length} queued message${f.sent.length === 1 ? '' : 's'}: ${f.sent.join(', ')}`);
       else if (f.rate_limited) log(`GitHub asked us to wait: ${f.queued} queued until ${f.retry_at}`);
     } catch (e) {
       log(`flush failed: ${oneLine(e.message, 300)}`);
+    }
+  }
+
+  // A --once and the LaunchAgent could otherwise form two overlapping batches with different keys.
+  // Publish our claim before looking for others. Two simultaneous contenders may both defer, never both send.
+  async function tick() {
+    fs.mkdirSync(dir, { recursive: true });
+    const mine = `peer-watch.${process.pid}.${randomUUID()}.lock`;
+    fs.writeFileSync(path.join(dir, mine), '', { flag: 'wx' });
+    try {
+      for (const file of fs.readdirSync(dir)) {
+        const match = /^peer-watch\.([1-9]\d*)\.[0-9a-f-]{36}\.lock$/.exec(file);
+        if (!match || file === mine) continue;
+        const claim = path.join(dir, file);
+        const stat = fs.statSync(claim, { throwIfNoEntry: false });
+        if (!stat) continue;
+        // A PID may have been reused since the watch died.
+        const owner = spawnSync('/bin/ps', ['-p', match[1], '-o', 'lstart='], { encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: 5000 });
+        if (owner.error) throw owner.error;
+        if (owner.status === 1 || Date.parse(owner.stdout.trim()) > stat.mtimeMs) {
+          fs.rmSync(claim, { force: true });
+          continue;
+        }
+        log('tick: another peer watch is checking the inbox');
+        return;
+      }
+      await check();
+    } finally {
+      fs.unlinkSync(path.join(dir, mine));
     }
   }
 

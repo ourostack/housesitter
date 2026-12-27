@@ -89,9 +89,9 @@ housesitter peer inbox [--peek]          Housesitter's new messages, oldest firs
                                          also sends queued messages that are due
 housesitter peer flush <mac> [--now]   send the queued messages if due (--now: at once, within the hourly cap)
 housesitter peer watch <mac> [--agent ouroboros] [--every 30] [--once] [--ouro <path>]
-housesitter peer drill <label> [--minutes 60] | --end   mark a planned drill: the link labels everything sent meanwhile
-                                         wake the agent with ouro msg when Housesitter writes (marks nothing read),
+                                         wake the agent when Housesitter writes (marks nothing read),
                                          and send its queued messages when due; logs to peer-watch.log beside the config
+housesitter peer drill <label> [--minutes 60] | --end   mark a planned drill: the link labels everything sent meanwhile
 housesitter restart-copilot [--resume] [--dry-run|--detach]   restart the GitHub Copilot app on this Mac and lose no session's work:
                                          ask working sessions to reach a safe point, quit through the app's Quit menu
                                          (hackamore), relaunch, then send each session that was working a resume message
