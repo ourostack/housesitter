@@ -1,0 +1,85 @@
+name: "Observation only: chat and house (#1642)"
+on:
+  push:
+    branches: ["shepherd-*"]
+    paths: [.github/workflows/observe-1642.yml, .github/observe-1642/**]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: macos-26
+    timeout-minutes: 26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v0.6.191
+            mac: 1f1590830340fb32311ef01ef3005fecdea68659
+            phone: 87e02b16dbe99533c6af859387e64644c6efd124
+            source: build-11-source
+          - tag: v0.6.190
+            mac: 08a22ee50dccdc409f849324416a34aa8666cece
+            phone: a570c7c0559ab28faacc65eada19f0d513747659
+            source: pre-report-not-attested-as-build-8
+    steps:
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false, path: observer}
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false, path: mac, ref: "${{ matrix.tag }}"}
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false, path: phone, ref: "${{ matrix.phone }}"}
+      - name: Identify inputs and stage a UI observer outside the application target
+        run: |
+          set -eu
+          mkdir evidence
+          test "$(git -C mac rev-parse HEAD)" = "${{ matrix.mac }}"
+          test "$(git -C phone rev-parse HEAD)" = "${{ matrix.phone }}"
+          {
+            echo "${{ matrix.tag }} ${{ matrix.mac }} / ${{ matrix.source }} ${{ matrix.phone }}"
+            node -p "require('./mac/package.json').version"
+            xcodebuild -version
+            shasum -a 256 mac/device/page.py mac/src/check-in.mjs phone/app/project.yml
+          } | tee evidence/identity.txt
+          cp observer/.github/observe-1642/Observation.swift phone/app/UITests/
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+      - name: Observe the two reports with synthetic events only
+        run: |
+          set -euo pipefail
+          (cd phone/app && xcodegen -q)
+          udid=$(xcrun simctl list devices available -j | jq -er '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl list devices available | grep -F "$udid" | tee -a evidence/identity.txt
+          opts=(-project phone/app/Housesitter.xcodeproj -scheme Housesitter -destination "id=$udid" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/Build")
+          xcodebuild build-for-testing "${opts[@]}" > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E 'error:|failed|not found' "$RUNNER_TEMP/build.log" | tail -30; exit 1; }
+          shasum -a 256 "$RUNNER_TEMP/Build/Build/Products/Debug-iphonesimulator/Housesitter.app/Housesitter" | tee -a evidence/identity.txt
+          git -C phone diff --exit-code --stat -- app/Housesitter app/HousesitterKit app/Notice
+          python3 -Bu observer/.github/observe-1642/fixtures.py > evidence/fixture.txt 2>&1 &
+          fixture=$!
+          finish() {
+            if kill -0 "$fixture" 2>/dev/null; then kill "$fixture"; fi
+            wait "$fixture" || test "$?" = 143
+            if kill -0 "$fixture" 2>/dev/null; then exit 1; fi
+            echo 'Loopback fixture exited' | tee -a evidence/identity.txt
+          }
+          trap finish EXIT
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/api/macs
+          curl -fsS http://127.0.0.1:4173/api/talk
+          xcodebuild test-without-building "${opts[@]}" -only-testing:HousesitterUITests/Observation \
+            -resultBundlePath "$RUNNER_TEMP/observations.xcresult" > "$RUNNER_TEMP/test.log" 2>&1 || { tail -30 "$RUNNER_TEMP/test.log"; exit 1; }
+      - name: Retain only named synthetic captures and observations
+        if: always()
+        run: |
+          set -eu
+          if test -f "$RUNNER_TEMP/test.log"; then
+            grep -E 'OBSERVE |Test Case|error:' "$RUNNER_TEMP/test.log" | tee evidence/readings.txt
+          fi
+          if test -d "$RUNNER_TEMP/observations.xcresult"; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/observations.xcresult" --output-path "$RUNNER_TEMP/shots"
+            jq -r '.[].attachments[] | select((.suggestedHumanReadableName | startswith("observe-")) and (.exportedFileName | endswith(".png"))) | [.exportedFileName, (.suggestedHumanReadableName | split("_")[0] | split(".")[0])] | @tsv' "$RUNNER_TEMP/shots/manifest.json" |
+              while IFS=$'\t' read -r file title; do cp "$RUNNER_TEMP/shots/$file" "evidence/$title.png"; done
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-${{ matrix.tag }}-${{ matrix.source }}
+          path: evidence
