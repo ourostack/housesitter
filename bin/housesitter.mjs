@@ -275,7 +275,7 @@ async function fleetCheckIn(opt, json, password = null) {
     if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
   }
   if (fleet.tell && !opt.uninstall) {
-    const cfg = loadConfig(), own = macName(os.hostname(), cfg);
+    const own = macName(os.hostname(), cfg);
     if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), up);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
