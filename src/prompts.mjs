@@ -11,7 +11,7 @@ import { readOs } from './os-update.mjs';
 import { hhmm, iso, readJson, recordIncident, run } from './recovery.mjs';
 
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
-export const T = { waiting: 10000, windowsEvery: 110000, inHour: 3, inDay: 6, up: 3, quiet: DAY, resend: 5 * MIN };
+export const T = { waiting: 10000, windowsEvery: 110000, inHour: 3, inDay: 6, up: 3, quiet: DAY, resend: 5 * MIN, stays: 5 * MIN };
 const LOGGED = { SecurityAgent: 1, universalAccessAuthWarn: 1 };
 export const fileOf = (state) => path.join(state, 'prompts.json');
 
@@ -104,13 +104,47 @@ export function askers({ log, crashes = [], procs = new Map(), jobs }) {
 
 const promptsIn = (windows) => windows.filter((w) => Object.hasOwn(PROMPTS, w.owner) && w.width >= 200);
 
-// The prompts that wait on this Mac's screen, for its check-in: `up` is each one there now, and `say` a short sentence for each
-// kind that was there at the last check-in too (`before`). One that came since may be a person's own, being answered. Reading
-// the list of windows needs no permission; what a prompt says is not read. A crash report waits for nobody.
-export async function openPrompts(before = [], windows = realDeps({}).windows) {
-  const now = promptsIn(await windows()).filter((w) => w.owner !== 'Problem Reporter');
-  const key = (w) => `${w.owner} ${w.id}`;
-  return { up: now.map(key), say: [...new Set(now.filter((w) => before.includes(key(w))).map((w) => `${PROMPTS[w.owner]} is waiting on its screen`))] };
+// The prompts that wait on this Mac's screen, for its check-in: `up` is each one there now, `{ key, owner, at }` with when a
+// check-in first saw it, and `say` a short sentence for each kind that was there at the last check-in too (`before`). One that
+// came since may be a person's own, being answered. Reading the list of windows needs no permission; what a prompt says is
+// not read. A crash report waits for nobody.
+export async function openPrompts(before = [], windows = realDeps({}).windows, now = Date.now()) {
+  const up = promptsIn(await windows()).filter((w) => w.owner !== 'Problem Reporter').map(({ owner, id }) => {
+    const key = `${owner} ${id}`;
+    return before.find((w) => w.key === key) ?? { key, owner, at: iso(now) };
+  });
+  const seen = new Set(before.map((w) => w.key));
+  return { up, say: [...new Set(up.filter((w) => seen.has(w.key)).map((w) => `${PROMPTS[w.owner]} is waiting on its screen`))] };
+}
+
+/** What the last check-in saved of openPrompts. Up to 0.6.191 it kept only the keys, so such a prompt came some time before
+ *  the file was written (`earlier`). */
+export function savedPrompts(file) {
+  return readJson(file, []).map((w) => (typeof w === 'string' ? { key: w, owner: w.replace(/ \d+$/, ''), at: iso(fs.statSync(file).mtimeMs), earlier: true } : w));
+}
+
+/** Tells this Mac's agent about each prompt that has stayed up for five minutes, once. `up` is what openPrompts gave, and
+ *  what comes back is to be saved in its place. A message that fails is tried again five minutes later. */
+export async function tellOfPrompts(up, tell, { name, deps: d = realDeps({}), now = Date.now() }) {
+  const due = up.filter((w) => !w.told && now - Date.parse(w.at) >= T.stays && !(now - Date.parse(w.tried_at || 0) < T.resend));
+  if (!due.length) return up;
+  const lines = [];
+  for (const w of due) {
+    let by = null;
+    if (w.owner in LOGGED && !w.earlier) {
+      // Only the log around the minute it came: another prompt of its kind may have been asked for by something else.
+      const at = Date.parse(w.at);
+      try { by = askers({ log: await d.log({ from: at - 2 * MIN, to: at + 5000 }), procs: parsePs(await d.ps()), jobs: await d.jobs() })[w.owner]; } catch { /* the message matters more than who asked */ }
+    }
+    const mins = Math.round((now - Date.parse(w.at)) / MIN), when = `${hhmm(Date.parse(w.at))} on ${new Date(w.at).toDateString()}`;
+    lines.push(`- ${PROMPTS[w.owner]} (${w.owner}), up for ${w.earlier ? 'at least ' : ''}${mins < 120 ? `${mins} minutes` : `${Math.round(mins / 60)} hours`}, since ${w.earlier ? 'before ' : ''}${when}. ${by ? `Asked for by ${by.join('; or by ')}.` : "What asked for it isn't known, so read the prompt."}`);
+  }
+  const one = due.length === 1;
+  const text = [`${name}: ${one ? 'a prompt is' : `${due.length} prompts are`} waiting on this Mac's screen, and nobody has answered. The Housesitter app shows this Mac as "Needs a look" until ${one ? 'it is' : 'they are'} gone.`, ...lines, `Do this on ${name}, which may not be the Mac you are on:`,
+    `1. Look at its screen and read the prompt. Where the Mac has a KVM: housesitter look`, ...[...new Set(due.map((w) => HANDLE[w.owner]))].map((h, i) => `${i + 2}. ${h}`),
+    'Ask a person only for what you cannot do yourself: a password, a fingerprint or an approval on a phone. Never type a password into a prompt. Housesitter has changed nothing, and tells you once about each prompt.'].join('\n');
+  const { ok } = await tell(text);
+  return up.map((w) => (!due.includes(w) ? w : { key: w.key, owner: w.owner, at: w.at, ...(w.earlier ? { earlier: true } : {}), ...(ok ? { told: iso(now) } : { tried_at: iso(now) }) }));
 }
 
 // What each prompt says, per program, front window first: its labels only, never a field. Without the Accessibility permission
@@ -131,7 +165,7 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
     jobs: async () => new Map(String((await run('/bin/launchctl', ['list'])).stdout || '').split('\n').map((l) => l.split('\t')).filter((c) => Number(c[0])).map((c) => [Number(c[0]), c[2]])),
     windows: async () => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA], { timeoutMs: 10000 }), 'the window list')),
     words: async (owners) => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', WORDS, ...owners], { timeoutMs: 10000 }), 'the words')),
-    log: async () => { const r = await run('/usr/bin/log', ['show', '--last', '1h', '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs: 15000 }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
+    log: async ({ from, to } = {}) => { const r = await run('/usr/bin/log', ['show', ...(from ? ['--start', `@${Math.floor(from / 1000)}`, '--end', `@${Math.ceil(to / 1000)}`] : ['--last', '1h']), '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs: 15000 }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
     crashes: async (since) => [path.join(home, 'Library', 'Logs', 'DiagnosticReports'), '/Library/Logs/DiagnosticReports'].flatMap((dir) => {
       try { return fs.readdirSync(dir).filter((f) => f.endsWith('.ips') && !/^(?:ExcUserFault_|JetsamEvent)/.test(f) && fs.statSync(path.join(dir, f)).mtimeMs > since).map((f) => f.replace(/-\d{4}-\d\d-\d\d-.*$/, '')); } catch { return []; }
     }),
