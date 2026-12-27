@@ -1282,7 +1282,14 @@ export function realOpenSnapshot({ ignoreHardLinks = false } = {}) {
   }
   return (p) => { let real = p; try { real = fs.realpathSync(p); } catch { /* gone */ } return !open.size || open.has(p) || open.has(real); };
 }
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, claudeTmp = `/private/tmp/claude-${process.getuid?.()}`, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+
+const realSessionProbe = {
+  ps: () => sh('/bin/ps', ['-axo', 'pid=,comm='], { timeout: 60000 }),
+  lsof: (pid) => sh(LSOF, ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], { timeout: 60000 }),
+  alive: pidNumAlive,
+};
+
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, claudeTmp = `/private/tmp/claude-${process.getuid?.()}`, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -1362,15 +1369,19 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   // one: a `claude` process missing there protects every session of the project it works in. No answer counts as running.
   const sessionRunning = (d) => {
     const unknown = 'the running Claude sessions could not be listed', reg = path.join(home, '.claude', 'sessions'), known = new Map();
-    const r = sh('/bin/ps', ['-axo', 'pid=,comm='], { timeout: 60000 });
-    if (r.status !== 0) return unknown;
+    const r = sessionProbe.ps();
+    if (r.status !== 0 || !r.stdout?.trim()) return unknown;
     try { for (const f of fs.readdirSync(reg)) if (f.endsWith('.json')) { const x = JSON.parse(fs.readFileSync(path.join(reg, f), 'utf8')); known.set(Number(x.pid), x.sessionId); } } catch { return unknown; }
     for (const [, id, comm] of r.stdout.matchAll(/^ *(\d+) (.*)$/gm)) {
       const pid = Number(id);
       if (known.has(pid)) { if (known.get(pid) === path.basename(d)) return `its session is running (pid ${pid})`; continue; }
       if (path.basename(comm.trim()) !== 'claude' && !comm.includes('/claude/versions/')) continue;
-      const cwd = sh(LSOF, ['-a', '-p', id, '-d', 'cwd', '-Fn'], { timeout: 60000 }).stdout?.match(/^n(\/.*)$/m)?.[1];
-      if (!cwd) { if (pidNumAlive(pid)) return unknown; continue; }
+      const folder = sessionProbe.lsof(pid);
+      const cwd = folder.status === 0 && folder.stdout?.match(/^n(\/.*)$/m)?.[1];
+      if (!cwd) {
+        if (sessionProbe.alive(pid)) return `the working folder of a running Claude session is unknown (pid ${pid})`;
+        continue;
+      }
       if (path.basename(path.dirname(d)).startsWith(cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 150))) return `an unlisted Claude session is running in its project (pid ${pid})`;
     }
     return null;
