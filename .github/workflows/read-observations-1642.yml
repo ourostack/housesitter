@@ -35,14 +35,15 @@ jobs:
               def notice(message):
                   print("::notice::" + folder.name[:18] + " " + message.replace("%", "%25").replace("\r", " ").replace("\n", " "))
               identity = (folder / "identity.txt").read_text()
-              notice(identity.splitlines()[0] + "; " + identity.splitlines()[-1])
               rows = (folder / "readings.txt").read_text().splitlines()
-              notice(" ".join(r[:170] for r in rows if r.startswith("OBSERVE draft ") or "error:" in r))
-              notice("Stream openings " + str((folder / "fixture.txt").read_text().count("stream ")))
+              draft = " ".join(r[:170] for r in rows if r.startswith("OBSERVE draft ") or "error:" in r)
+              streams = (folder / "fixture.txt").read_text().count("stream ")
+              notice(f"{identity.splitlines()[0]}; {identity.splitlines()[-1]}; {streams} stream openings; {draft}")
+              summary = []
               for key in ["existing", "existing-lower", "named", "named-lower", "away", "reconnected", "unsent-draft"]:
                   shot = folder / ("observe-" + key + ".png")
                   if not shot.exists():
-                      notice("No " + key + " screenshot")
+                      summary.append("No " + key + " screenshot")
                       continue
                   im = Image.open(shot).convert("RGB")
                   labels = []
@@ -54,7 +55,10 @@ jobs:
                       label = re.sub("0x[0-9a-f]+, ", "", line.split(key + " ", 1)[1])
                       if label not in labels:
                           labels.append(label)
-                  notice(key + " " + "; ".join(labels)[:1500])
+                  if key in ("existing", "named"):
+                      notice(key + " " + "; ".join(labels)[:1500])
+                  if key in ("away", "reconnected"):
+                      summary.append(key + " " + "; ".join(labels)[:370])
                   spans = {}
                   for color, rgb in zip(["blue", "orange", "purple"], [(0,0,255), (255,165,0), (128,0,128)]):
                       widths = Counter()
@@ -64,5 +68,6 @@ jobs:
                               widths[max(xs)-min(xs)+3] += 1
                       if widths:
                           spans[color] = widths.most_common(1)[0]
-                  notice(key + " screen color width px and matching sampled rows " + str(spans))
+                  summary.append(key + " " + str(spans))
+              notice("Color widths in px and sample row counts: " + "; ".join(summary))
           PY
