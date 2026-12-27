@@ -29,9 +29,17 @@ jobs:
           cd "$prefix"
           # Install the checked-out Git commit, including a PR's merge commit, not the tip of main.
           npm install -g --prefix "$prefix" "git+file://$GITHUB_WORKSPACE#$GITHUB_SHA"
-          "$prefix/bin/housesitter" --version > version
+          bin="$prefix/bin/housesitter"
+          "$bin" --version > version 2> err || { cat err >&2; exit 1; }
           echo "$expected" | diff -u - version
-          "$prefix/bin/housesitter" --help > /dev/null
+          diff -u /dev/null err
+          "$bin" --help > /dev/null
+          status=0
+          "$bin" no-such-command > out 2> err || status=$?
+          test "$status" -eq 2
+          test ! -s out
+          grep -Fq 'there is no command "no-such-command"' err
+          test "$(wc -l < err)" -eq 1
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'

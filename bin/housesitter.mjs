@@ -2,7 +2,6 @@
 // housesitter: keep an always-on Mac that hosts your agents alive and drivable, hands-off, through a cheap IP-KVM.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
@@ -56,15 +55,35 @@ import * as Access from '../src/kvm-access.mjs';
 import * as ScreenClear from '../src/screen-clear.mjs';
 import * as SetUp from '../src/set-up.mjs';
 
-// Node won't strip types under node_modules. Load only our copy of the AX kit this way, before the table imports it.
-const kit = new URL('../lib/ouro-ui/registry/ouro/ax/', import.meta.url).href;
-const hook = kit.includes('/node_modules/') ? registerHooks({
-  load(url, context, nextLoad) {
-    if (!url.startsWith(kit) || !url.endsWith('.ts')) return nextLoad(url, context);
-    const source = stripTypeScriptTypes(fs.readFileSync(new URL(url), 'utf8'));
-    return { format: 'module', source, shortCircuit: true };
-  },
-}) : null;
+// Node won't strip types under node_modules. A clone or deployed release needs neither loader API.
+async function npmKitHook() {
+  if (!import.meta.url.includes('/node_modules/')) return;
+  const { registerHooks, stripTypeScriptTypes } = await import('node:module');
+  if (!registerHooks || !stripTypeScriptTypes) {
+    console.error(`housesitter: Node ${process.versions.node} can't load this npm install. Use Node 22.18 or later in 22.x, or Node 23.5 or later, then run housesitter --version.`);
+    process.exit(1);
+  }
+  const kit = new URL('../lib/ouro-ui/registry/ouro/ax/', import.meta.url).href;
+  return registerHooks({
+    load(url, context, nextLoad) {
+      if (!url.startsWith(kit) || !url.endsWith('.ts')) return nextLoad(url, context);
+      const text = fs.readFileSync(new URL(url), 'utf8');
+      // Only the synchronous stripper's own notice, never other warnings or diagnostics from running the kit.
+      const emit = process.emitWarning;
+      process.emitWarning = function (...args) {
+        if (args[1] === 'ExperimentalWarning' && args[0] === 'stripTypeScriptTypes is an experimental feature and might change at any time') return;
+        return emit.apply(this, args);
+      };
+      try {
+        return { format: 'module', source: stripTypeScriptTypes(text), shortCircuit: true };
+      } finally {
+        process.emitWarning = emit;
+      }
+    },
+  });
+}
+
+const hook = await npmKitHook();
 const { isCommand, parseCall, previewOf, refusalOf, runHelp, needsWhy } = await import('../src/cli-table.mjs');
 const { quietPipes } = await import('#ouro-ax/cli.ts');
 hook?.deregister();
