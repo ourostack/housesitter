@@ -575,7 +575,7 @@ Deploy with `housesitter deploy housesitter` or `housesitter deploy shepherd`, n
 
 1. If this Mac updates itself, run `housesitter deploy housesitter --uninstall --why "<who asked, and what they said>"`, and the same for `shepherd`.
 2. Add the setting to the config.
-3. Get a fresh copy that knows the setting: `git clone https://github.com/ourostack/housesitter housesitter-new`, then `cd housesitter-new`, `git checkout $(git describe --tags --abbrev=0)` for the newest release, and `npm install --omit=dev`.
+3. Get a fresh copy that knows the setting: `git clone https://github.com/ourostack/housesitter housesitter-new`, then `cd housesitter-new`, `git checkout "$(git tag --list 'v[0-9]*' --sort=-v:refname | head -1)"` for the newest release, and `npm install --omit=dev`.
 4. Run `node bin/housesitter.mjs deploy housesitter --clone . --dry-run`. Go on only if `prune` says `keeping all` and nothing says `would-remove`; otherwise that release doesn't have the setting yet.
 5. Run `node bin/housesitter.mjs deploy housesitter --clone . --why "<who asked, and what they said>"`.
 6. Turn the updates you stopped back on: `housesitter deploy housesitter --install --why "<who asked, and what they said>"`, and the same for `shepherd`.
