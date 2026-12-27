@@ -934,11 +934,10 @@ export async function pass(opts, deps, say = () => {}) {
 // ---------- the real world ----------
 
 const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...o });
-// The breakdown's walks run at background priority (taskpolicy -b throttles disk as well as CPU) so they never compete with the sessions.
+// Git maintenance yields disk and CPU to the sessions.
 const background = (cmd, args) => (fs.existsSync('/usr/sbin/taskpolicy')
   ? ['/usr/sbin/taskpolicy', ['-b', '/usr/bin/nice', '-n', '10', cmd, ...args]]
   : ['/usr/bin/nice', ['-n', '10', cmd, ...args]]);
-const nice = (cmd, args, o) => sh(...background(cmd, args), o);
 
 // Both the daily breakdown and check-in leave the folders macOS asks the user's permission to read alone.
 const personal = ['Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public'];
@@ -2139,20 +2138,28 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const roots = { sessions, worktrees: wt, code: path.join(home, 'code'), caches: path.join(home, 'Library', 'Caches'), trash: path.join(home, '.Trash'), rescue: rescueRoot };
       // The walk has a budget: on a loaded Mac one du of ~/code took over an hour and held the pass. A root it didn't finish is
       // named in `unmeasured` and left out, so it isn't read as a root that emptied.
-      const until = Date.now() + budget, left = (cap) => Math.min(cap, until - Date.now());
-      const duOrNull = (p, cap) => { const ms = left(cap); if (ms < 1000) return null; const r = nice('/usr/bin/du', ['-sk', p], { timeout: ms }); if (r.error || r.signal) return null; const k = Number(String(r.stdout).split(/\s+/)[0]); return Number.isFinite(k) ? k * 1024 : null; };
-      const duBytes = (p) => duOrNull(p, 3600000) ?? 0;
-      // ~/Library/Caches is summed child by child: under launchd one child's open() can block for as long as du is let run (a prompt
-      // nobody sees), which held whole passes for an hour. A child that doesn't answer is named; one that stalled last time gets a minute.
+      const until = Date.now() + budget;
+      const duOrNull = (p, cap = 3600000) => {
+        const timeout = Math.min(cap, until - Date.now());
+        if (timeout < 1000) return null;
+        // As in measureFolders, yield CPU but don't let taskpolicy hold the read past its deadline.
+        const r = sh('/usr/bin/nice', ['-n', '10', '/usr/bin/du', '-sk', p], { timeout, killSignal: 'SIGKILL' });
+        if (r.error || r.signal) return null;
+        const bytes = Number(/^(\d+)\s/.exec(r.stdout)?.[1]) * 1024;
+        return Number.isSafeInteger(bytes) ? bytes : null;
+      };
+      // One stalled child must not hide its siblings. Give it a minute next time, whatever held it up.
       const stalled = [];
       const cachesBytes = (dir) => {
+        let names;
+        try { names = fs.readdirSync(dir); } catch { return null; }
         let total = 0;
-        for (const n of (() => { try { return fs.readdirSync(dir); } catch { return []; } })()) {
+        for (const n of names) {
           const b = duOrNull(path.join(dir, n), (prev?.stalled || []).includes(`Caches/${n}`) ? 60000 : 600000);
           if (b == null) { stalled.push(`Caches/${n}`); continue; }
           total += b;
         }
-        return total;
+        return names.length && stalled.length === names.length ? null : total;
       };
       // The rest of the disk, by top-level child, so a fall that is not agent storage still has a name: ~/Library/Metadata (Spotlight),
       // every other ~/Library child, the rest of ~/.copilot and of home. The folders macOS asks the user's leave to read are left out.
@@ -2162,14 +2169,20 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       for (const [p, n] of kids(home, claimed)) roots[`~/${n}`] = p;
       // The session folders are measured through the index, so only a folder that changed is walked; their root is their sum.
       const ses = {};
-      try {
-        const ids = fs.readdirSync(sessions);
-        for (const id of ids) { try { ses[id] = index().size(id, path.join(sessions, id), duBytes); } catch { /* gone */ } }
+      let ids, sessionsComplete = true;
+      try { ids = fs.readdirSync(sessions); } catch (e) { sessionsComplete = e.code === 'ENOENT'; }
+      if (ids) {
+        for (const id of ids) {
+          const bytes = index().size(id, path.join(sessions, id), duOrNull);
+          if (bytes == null) sessionsComplete = false;
+          else ses[id] = bytes;
+        }
         saveIndex(new Set(ids));
-      } catch { /* none */ }
+      }
+      const sessionBytes = sessionsComplete ? Object.values(ses).reduce((a, b) => a + b, 0) : null;
       const sizes = {}, unmeasured = [];
       for (const [k, p] of Object.entries(roots)) {
-        const v = k === 'sessions' ? Object.values(ses).reduce((a, b) => a + b, 0) : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duOrNull(p, 3600000);
+        const v = k === 'sessions' ? sessionBytes : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duOrNull(p);
         if (v == null) unmeasured.push(k); else sizes[k] = v;
       }
       // Swap lives in its own APFS volume: what the kernel says is used, and what that volume has consumed.
@@ -2178,9 +2191,19 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const vm = Number(String(sh('/bin/df', ['-k', '/System/Volumes/VM']).stdout).trim().split('\n').pop().split(/\s+/)[2]);
       if (Number.isFinite(vm)) sizes['swap VM volume'] = vm * 1024;
       for (const v of siblingsNow()) sizes[`volume ${v.name}`] = v.used;
-      const prevSes = prev?.sessionSizes || {};
-      const list = [...Object.entries(sizes).map(([k, v]) => ({ name: k, size: v, grew: prev?.roots && k in prev.roots ? v - prev.roots[k] : 0 })), ...Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => ({ name: `session ${k.slice(0, 8)}`, size: v, grew: prev ? v - (prevSes[k] || 0) : 0 }))];
-      const sessionSizes = Object.fromEntries(Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 50));
+      // A partial cache sum is useful in state, but it can't tell us what grew or shrank.
+      const list = [];
+      for (const [name, size] of Object.entries(sizes)) {
+        if (name === 'caches' && stalled.length) continue;
+        const before = name === 'caches' && prev?.stalled?.length ? undefined : prev?.roots?.[name];
+        list.push({ name, size, grew: before == null ? 0 : size - before });
+      }
+      const largest = Object.entries(ses).sort((a, b) => b[1] - a[1]);
+      for (const [id, size] of largest.slice(0, 8)) {
+        const before = prev?.sessionSizes?.[id] ?? (prev && !prev.unmeasured?.includes('sessions') ? 0 : undefined);
+        list.push({ name: `session ${id.slice(0, 8)}`, size, grew: before == null ? 0 : size - before });
+      }
+      const sessionSizes = Object.fromEntries(largest.slice(0, 50));
       return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
     // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.
