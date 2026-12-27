@@ -476,6 +476,8 @@ async function restartCopilot() {
     const w = (opt.window || '').match(/^(\d+)-(\d+)$/);
     const r = await OsUp.pass({ ...opts, force: !!opt.now, os: w ? { windowStart: Number(w[1]), windowEnd: Number(w[2]) } : {} }, od, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
+    // After the macOS check, and never able to fail it. Also in --disk-prune, which a Mac may have switched off.
+    if (!opts.dry_run) try { await Reins.pass({}, Reins.realReinsDeps({ state: stateDir, cfgLoad: () => loadConfig() }), (l) => { if (!json) console.log(l); }); } catch (e) { console.error(`housesitter: could not look after the Reins agent: ${e.message}`); }
     if (json) emit({ decision: r.decision, update: r.update || null, ok: r.report ? r.report.ok : null }); else if (!opt.quiet) say(OsUp.renderPass(r));
     return r.report && !r.report.ok ? 1 : 0;
   }
