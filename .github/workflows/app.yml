@@ -68,6 +68,7 @@ jobs:
         cd app && xcodegen -q
   # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this.
   feel:
+    permissions: { contents: read, issues: write } # a phone that stalls goes on an issue here (ouro-ui-apple#558)
     uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter
