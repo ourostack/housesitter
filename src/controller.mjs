@@ -5,7 +5,8 @@
 // Over a plain `ssh <host>`: <host> gets the Mac's config entry (what its own lacks) and the pinned KVM host key, and
 // makes its OWN root key (the private half never leaves it); the admin password goes into `housesitter secret <mac>
 // kvm-admin` there on stdin, never argv, a log or a file; this Mac puts <host>'s public key on the KVM with its root
-// key; <host> then proves root SSH to the KVM, and both Macs list each other under "controllers".
+// key; <host> then proves root SSH to the KVM and seals its own signing key there, so what it sends on the peer link is
+// trusted while the first Mac is down; and both Macs list each other under "controllers".
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -132,6 +133,19 @@ export function steps() {
         if (!facts) return { ok: false, stop: true, detail: hostWhy(x.host, r, 'housesitter doctor') };
         if (!facts.password || facts.rootKey !== true) return { ok: false, stop: true, detail: `${got.here} ${!facts.password ? `does not read the admin password (${facts.passwordRef})` : `has a root key that did not get in (${facts.keyPath})`}. Run housesitter doctor ${x.name} on ${got.here}` };
         return { ok: true, detail: `${got.here} holds ${facts.passwordRef}, and its root key gets in` };
+      },
+    },
+    {
+      // Over <host>'s own root SSH, so the key goes from it to the KVM and never through this Mac.
+      id: 'peer-key', title: "The other Mac's own signing key onto the KVM, so what it sends on the peer link is trusted",
+      async run(x) {
+        if (x.dryRun) return { ok: true, detail: `would have ${got.here} seal its signing key on the KVM, over its own root SSH` };
+        const r = await x.deps.host(onHost(['controller', 'add', x.name, x.host, '--receive', '--json']), JSON.stringify({ peerKey: true }));
+        if (r.status !== 0) return { ok: false, detail: hostWhy(x.host, r, 'sealing its signing key') };
+        const peer = lastJson(r.stdout)?.peer;
+        if (!peer) return { ok: false, detail: `${got.here}'s housesitter is older than this one and sealed no signing key: update it there (housesitter deploy housesitter), then run this again` };
+        if (!peer.ok) return { ok: false, detail: `${got.here} could not seal its signing key: ${peer.detail}. Everything before this is done; run this again` };
+        return { ok: true, detail: `key ${peer.kid} sealed; the KVM now trusts ${peer.keys.join(', ')}` };
       },
     },
     {

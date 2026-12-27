@@ -3804,6 +3804,14 @@ def ring_app(opener=urllib.request.urlopen, to=""):
 APP_PUSH = "https://housesitter-push.mendelow-studio.workers.dev/"
 
 
+def check_in_house():
+    """A slow look must not delay evidence that the house is up, or a slow post delay a look."""
+    while True:
+        due = time.monotonic() + 60
+        ring_app(to="here/")
+        time.sleep(max(1, due - time.monotonic()))
+
+
 def notify(cfg, subject, body, needs=True, **how):
     """Tell the owner, and wake the iPhone app when the Mac needs them (`needs`), not when it's only news. A message that
     fails is tried again, so the app is woken only once it has gone."""
@@ -5328,7 +5336,8 @@ def main(argv):
     boot_every = dict(BOOT, **cfg.get("boot", {}))["tick_sec"]
     ing = {}
     page = None
-    next_look = next_here = 0
+    threading.Thread(target=check_in_house, daemon=True).start()
+    next_look = 0
     next_boot = 0 if cfg.get("boot_watch", True) is not False else float("inf")
     while True:
         if time.time() >= ing.get("next", 0):
@@ -5339,9 +5348,6 @@ def main(argv):
                 boot_watch(cfg, kvmd, log)
             except Exception as e:  # noqa: BLE001
                 log("boot-watch failed: %s" % str(e)[:160])
-        if time.time() >= next_here:
-            next_here = time.time() + 300
-            threading.Thread(target=ring_app, kwargs={"to": "here/"}, daemon=True).start()  # with no internet it waits, and the look mustn't
         if time.time() >= next_look:
             next_look = time.time() + interval
             try:

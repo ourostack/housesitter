@@ -238,7 +238,14 @@ import Observation
         let left = was.filter { mac in
             !list.contains { $0.id == mac.id || $0.name == mac.name && (mac.kvm == nil || $0.kvm != nil) } && (waiting || added.contains { $0.url == mac.kvm })
         }
-        let all = list.filter { mac in mac.kvm != nil || !left.contains { $0.name == mac.name } } + left
+        var all = list.filter { mac in mac.kvm != nil || !left.contains { $0.name == mac.name } } + left
+        // If two Macs share a name in Settings, try the agent and model. Never change a chosen name.
+        while true {
+            let titles = Dictionary(grouping: all.indices, by: { all[$0].title.lowercased() })
+            let clashes = titles.values.filter { $0.count > 1 }.joined().filter { !all[$0].displayNames.isEmpty }
+            if clashes.isEmpty { break }
+            for i in clashes { all[i].displayNames.removeFirst() }
+        }
         let place = { (mac: Mac) in was.firstIndex { $0.id == mac.id } ?? was.firstIndex { $0.name == mac.name } ?? was.count }
         return all.enumerated().sorted { (place($0.element), $0.offset) < (place($1.element), $1.offset) }.map(\.element)
     }
@@ -277,7 +284,7 @@ import Observation
     /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
     static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0) -> Gable {
         if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
-        let need = macs.filter { $0.needsYou || $0.lost || $0.plugOff }
+        let need = macs.filter(\.inTrouble)
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
         if let one = need.first {
             if one.lost { return Gable(words: "Can’t reach \(one.title)", lines: "Can’t reach\n\(one.title)", short: "Can’t reach one Mac") }

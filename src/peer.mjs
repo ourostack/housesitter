@@ -103,11 +103,13 @@ export function peer({ dir, token, user, ghToken = ghCliToken, env = process.env
 
   // Every well-formed message in a gist, oldest first; a file that isn't one is skipped.
   async function messages(g) {
+    if (g?.truncated) throw new Error('GitHub returned an incomplete peer gist; the inbox has not been marked read');
     const out = [];
     for (const [name, f] of Object.entries(g?.files || {}).sort(([a], [b]) => a.localeCompare(b))) {
       if (!NAME.test(name) || !f) continue;
+      // A failed download is not a malformed message. Don't commit an ETag for a partial inbox.
+      const content = f.truncated && f.raw_url ? (await req('GET', f.raw_url, { raw: true })).body : f.content;
       try {
-        const content = f.truncated && f.raw_url ? (await req('GET', f.raw_url, { raw: true })).body : f.content;
         const m = JSON.parse(content);
         if (m && m.id && m.at && typeof m.text === 'string') out.push({ ...m, file: name });
       } catch { /* not a message */ }

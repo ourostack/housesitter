@@ -42,6 +42,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import * as Reply from '../src/app-reply.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
@@ -54,8 +55,39 @@ import * as KvmVault from '../src/kvm-vault.mjs';
 import * as Access from '../src/kvm-access.mjs';
 import * as ScreenClear from '../src/screen-clear.mjs';
 import * as SetUp from '../src/set-up.mjs';
-import { isCommand, parseCall, previewOf, refusalOf, runHelp, needsWhy } from '../src/cli-table.mjs';
-import { quietPipes } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
+
+// Node won't strip types under node_modules. A clone or deployed release needs neither loader API.
+async function npmKitHook() {
+  if (!import.meta.url.includes('/node_modules/')) return;
+  const { registerHooks, stripTypeScriptTypes } = await import('node:module');
+  if (!registerHooks || !stripTypeScriptTypes) {
+    console.error(`housesitter: Node ${process.versions.node} can't load this npm install. Use Node 22.18 or later in 22.x, or Node 23.5 or later, then run housesitter --version.`);
+    process.exit(1);
+  }
+  const kit = new URL('../lib/ouro-ui/registry/ouro/ax/', import.meta.url).href;
+  return registerHooks({
+    load(url, context, nextLoad) {
+      if (!url.startsWith(kit) || !url.endsWith('.ts')) return nextLoad(url, context);
+      const text = fs.readFileSync(new URL(url), 'utf8');
+      // Only the synchronous stripper's own notice, never other warnings or diagnostics from running the kit.
+      const emit = process.emitWarning;
+      process.emitWarning = function (...args) {
+        if (args[1] === 'ExperimentalWarning' && args[0] === 'stripTypeScriptTypes is an experimental feature and might change at any time') return;
+        return emit.apply(this, args);
+      };
+      try {
+        return { format: 'module', source: stripTypeScriptTypes(text), shortCircuit: true };
+      } finally {
+        process.emitWarning = emit;
+      }
+    },
+  });
+}
+
+const hook = await npmKitHook();
+const { isCommand, parseCall, previewOf, refusalOf, runHelp, needsWhy } = await import('../src/cli-table.mjs');
+const { quietPipes } = await import('#ouro-ax/cli.ts');
+hook?.deregister();
 
 quietPipes(process);
 const kitIo = { stdout: process.stdout, stderr: process.stderr };
@@ -214,7 +246,7 @@ async function holdCmd() {
   if (labels === null && !dry && !quiet) throw new Refusal('input-invalid', Hold.NO_LIST);
   const rows = labels ? Hold.holdDisabled(labels, { dry }) : [];
   const failed = rows.some((r) => r.error);
-  const text = labels === null ? Hold.NO_LIST : Hold.acted(rows).length ? Hold.renderHold(rows) : Hold.ALL_OFF(rows.length);
+  const text = labels === null ? Hold.NO_LIST : Hold.renderHold(rows) || Hold.ALL_OFF(rows.length);
   if (dry) {
     if (json) emit({ ok: !failed, ...(failed ? { code: 'action-failed', message: 'launchctl would not turn some jobs off: see the rows' } : {}), dry_run: true, nothing_done: true, rows, message: `${text}\n${Hold.PREVIEW}` });
     else console.log(`${text}\n${Hold.PREVIEW}`);
@@ -253,41 +285,79 @@ async function fleetCheckIn(opt, json, password = null) {
   if (notHouse && !opt.quiet && !json) say(`○ not checking in for the house: ${notHouse}`);
   // First, and from what it already knows: it must get out when Tailscale or every KVM is down.
   const house = fleet.house === 'on' && !opt.uninstall && !notHouse, phones = path.join(path.dirname(configPath()), 'house.json');
-  const saved = house ? Rec.readJson(phones) ?? [] : [], known = await CheckIn.stillHere(saved);
+  const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
+  // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
+  // would go on saying it, and five minutes later the phone would hear that the agent can't answer.
+  const job = launchdJob === label;
+  const retired = opt.uninstall || (job && notHouse !== CheckIn.UNSAID) ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
+  const { known } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
+  // The rest can take minutes when an agent is slow to take a message, and launchd starts no second run meanwhile.
+  if (job && house && fleet.agent) setInterval(() => CheckIn.stillHere(Rec.readJson(phones) ?? [], { report: CheckIn.agentReport(fleet.agent) }), 60000).unref();
   const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
   if (spotlight?.changed) say(opt.uninstall ? '✓ nothing adds to the folders Spotlight skips any more; those on its list stay' : "✓ Spotlight stays out of agents' folders, and is kept out");
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   let kvms, net;
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Rec.readJson(promptsFile, []);
-  const { up, say: prompts } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: [], say: [] }; });
-  if (JSON.stringify(up) !== JSON.stringify(seen)) fs.writeFileSync(promptsFile, JSON.stringify(up));
-  const answers = await CheckIn.checkIn({ ...CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), ...(house ? { house } : {}) }, kvms, net);
-  const told = answers.map(({ house: _, ...t }) => t);
-  if (house) {
-    const all = [...new Set([...known, ...answers.flatMap((a) => a.house ?? [])])];
-    if (opt.house && !json) {
-      say((await CheckIn.stillHere(all)).length ? '✓ your iPhone hears once if the whole house goes quiet, and once when it is back'
-        : `○ this Mac will check in for the house each minute, but ${all.length ? 'the Worker outside it does not know your iPhone yet: a KVM names it within five minutes' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
-    }
-    if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
-  }
+  // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
+  if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
+  const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
+  const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
+  const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
+  keepPrompts(up, seen);
+  const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
+  const told = answers.map(({ house: _, mail: __, ...t }) => t);
+  const allPhones = house ? CheckIn.housePhones(known, answers) : [];
+  if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
   if (fleet.tell && !opt.uninstall) {
+    const own = macName(os.hostname(), cfg);
+    if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), up);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
     if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
   }
+  // After the silence alerts, which must not wait for an agent that is slow to take a message.
+  const mailDir = path.join(Copilot.stateDir(), 'app-mail');
+  if (fleet.tell) Reply.goOn(mailDir, { has: (id) => CheckIn.hasIt(fleet.tell, id) });
+  const give = Reply.giver(mailDir, { agent: fleet.tell });
+  const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give });
+  for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
-    say('✓ this Mac now checks in every minute');
+    say(r.held ? Rec.recoveryLine(r) : '✓ this Mac now checks in every minute');
+    if (house && !r.held) {
+      if (opt.house && !json) {
+        say((await CheckIn.stillHere(allPhones)).received ? '✓ your iPhone hears once if the whole house goes quiet, and once when it is back'
+          : `○ this Mac will check in for the house each minute, but ${allPhones.length ? 'the Worker has not confirmed your iPhone yet; a KVM names it each minute' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
+      }
+      const report = CheckIn.agentReport(fleet.agent); // the job goes on saying it from here
+      if (report) say((await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
+        : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
+    }
   }
   if (json) emit({ told, ...(spotlight ? { spotlight } : {}) });
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
+  // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
+  if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
   return told.every((t) => t.ok) && spotlight?.ok !== false ? 0 : 1;
+}
+
+// `fleet answer`: this Mac's agent answers a message the owner sent it from the app.
+async function fleetAnswer() {
+  const [id, ...words] = rest, text = (words.join(' ') || (process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8'))).trim();
+  if (!opt.kvm) throw new Refusal('input-missing', 'fleet answer needs --kvm <the KVM the message came from>, as the message itself gives it');
+  if (!text) throw new Refusal('input-missing', 'fleet answer needs the words: after the id, or on stdin');
+  let net;
+  try { net = CheckIn.tailnet(); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  if (!CheckIn.kvmsOf(net.status).some((k) => k.kvm === opt.kvm)) throw new Refusal('input-invalid', `${opt.kvm} is not a KVM on this tailnet; nothing was sent`);
+  let sent;
+  try { sent = await CheckIn.answer(opt.kvm, id, text, net); } catch (e) { if (e.refused) throw new Refusal('input-invalid', `the KVM did not take the answer: ${e.message}`); throw new Refusal('action-failed', `the answer may not have arrived: ${e.message}. Run the same command again; an answer sent twice shows once`); }
+  if (json) emit({ sent: true, already: !sent.new }); else say(sent.new ? '✓ your answer is in the app' : '○ that same answer was already in the app');
+  return 0;
 }
 
 // `build-sweep`: only disk-prune's build-output stage (src/disk-prune.mjs `buildSweep`), over the worktrees of every repository
@@ -455,6 +525,8 @@ async function restartCopilot() {
     const w = (opt.window || '').match(/^(\d+)-(\d+)$/);
     const r = await OsUp.pass({ ...opts, force: !!opt.now, os: w ? { windowStart: Number(w[1]), windowEnd: Number(w[2]) } : {} }, od, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
+    // After the macOS check, and never able to fail it. Also in --disk-prune, which a Mac may have switched off.
+    if (!opts.dry_run) try { await Reins.pass({}, Reins.realReinsDeps({ state: stateDir, cfgLoad: () => loadConfig() }), (l) => { if (!json) console.log(l); }); } catch (e) { console.error(`housesitter: could not look after the Reins agent: ${e.message}`); }
     if (json) emit({ decision: r.decision, update: r.update || null, ok: r.report ? r.report.ok : null }); else if (!opt.quiet) say(OsUp.renderPass(r));
     return r.report && !r.report.ok ? 1 : 0;
   }
@@ -477,8 +549,9 @@ async function restartCopilot() {
   }
   if (opt['plugin-updates']) {
     const pd = Plugins.realPluginDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir });
-    const r = await Plugins.pass(opts, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
+    const r = await Plugins.pass({ ...opts, defer_until: opt['defer-until'] }, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
     if (json) emit(r); else if (opts.dry_run) say(Plugins.renderPass(r));
+    if (opt['defer-until'] && r.decision.action !== 'defer') return 1; // nothing was deferred, and the reason was printed
     return r.decision.action === 'tell' && !r.told && !opts.dry_run ? 1 : 0;
   }
   if (opt['install-keeper']) {
@@ -549,8 +622,9 @@ async function controllerAdd(mac, host) {
   if (/^-|\s/.test(host)) throw new Refusal('input-invalid', `"${host}" is not a host ssh can name: give it as \`ssh <host>\` reaches it`);
   if (opt.receive) {
     if (process.stdin.isTTY) throw new Refusal('input-invalid', `--receive is the other Mac's half, run over SSH. On a Mac that administers ${mac}'s KVM, run: housesitter controller add ${mac} ${host}`);
-    const { entry, knownHosts, controllers } = JSON.parse((await new Promise((res) => { let b = ''; process.stdin.on('data', (d) => { b += d; }); process.stdin.on('end', () => res(b)); })) || '{}');
+    const { entry, knownHosts, controllers, peerKey } = JSON.parse((await new Promise((res) => { let b = ''; process.stdin.on('data', (d) => { b += d; }); process.stdin.on('end', () => res(b)); })) || '{}');
     const r = Controller.receive({ name: mac, entry, knownHosts, controllers, dryRun: !!opt['dry-run'], cfg: loadConfig(), save: (fn) => updateMac(mac, fn), keygen: Controller.keygen(spawnSync) });
+    if (peerKey && !opt['dry-run']) r.peer = await pushPeerTrust({ configFile: configPath(), deps: { ssh: sitterSsh(macConfig(mac)) } }, { keyOnly: true });
     if (json) emit(r); else say(`${r.here}: ${r.filled.length ? `filled ${r.filled.join(', ')}` : 'entry complete'}; ${r.known_hosts} host key line(s) added; root key ${r.key}`);
     return 0;
   }
@@ -605,6 +679,9 @@ async function main() {
   opt = call.input;
   json = call.json;
   const words = call.command.name.split(' ');
+  if (opt['defer-until'] != null && (!opt['plugin-updates'] || Object.keys(opt).some((k) => !['plugin-updates', 'defer-until', 'dry-run', 'json', 'quiet', 'why'].includes(k)))) {
+    throw new Refusal('input-invalid', 'Nothing was deferred. Use housesitter restart-copilot --plugin-updates --defer-until <ISO time with zone> without other restart options.');
+  }
   if (call.command.name === 'laptop-arrival' && opt.status && (opt.install || opt.uninstall)) {
     throw new Refusal('input-invalid', 'laptop-arrival: --status cannot be combined with --install or --uninstall; nothing was changed.');
   }
@@ -649,6 +726,8 @@ async function main() {
   if (cmd === 'fleet' && name === 'run') return fleetRun();
 
   if (cmd === 'fleet' && name === 'check-in') return fleetCheckIn(opt, json);
+
+  if (cmd === 'fleet' && name === 'answer') return fleetAnswer();
 
   if (cmd === 'fleet') {
     let beats;
@@ -1081,8 +1160,7 @@ async function peerCmd() {
     const ops = PeerSign.parseOps(opt.ops);
     const sa = { by: opt.by || 'Ari', on: new Date().toISOString().slice(0, 10), ops, quote: opt.quote || 'standing authorization for signed peer requests' };
     saveConfig({ ...cfg, peer: { ...(cfg.peer || {}), standing_auth: sa } });
-    const x = { name: macName, mac, configFile: configPath(), deps: realDeps(macName, { secrets: secretStore(), saveMac: (fn) => updateMac(macName, fn) }) };
-    const r = await pushPeerTrust(x);
+    const r = await pushPeerTrust({ configFile: configPath(), deps: { ssh: sitterSsh(mac) } });
     if (!r.ok) throw new Refusal('action-failed', `recorded in the config, but the KVM did not take it: ${r.detail}. Run housesitter peer authorize ${macName} again once the KVM is reachable`);
     json ? emit({ ok: true, standing_auth: sa, ...r }) : say(`recorded: ${sa.by} authorizes signed requests for ${PeerSign.formatOps(sa.ops)}; key ${r.kid} is on the KVM`);
     return 0;

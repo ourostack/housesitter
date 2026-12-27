@@ -21,7 +21,12 @@ struct TalkView: View {
     @Environment(\.ouroFoldSheetClose) private var close
     @Environment(\.colorScheme) private var scheme
 
-    init(sitter: Fleet.Sitter, about: String? = nil) {
+    private let sitter: Fleet.Sitter
+    /// Goes to a Mac's window, away from the conversation.
+    private let show: (Mac.ID) -> Void
+
+    init(sitter: Fleet.Sitter, about: String? = nil, show: @escaping (Mac.ID) -> Void = { _ in }) {
+        (self.sitter, self.show) = (sitter, show)
         // The address came from a KVM that answered.
         _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about))
     }
@@ -50,6 +55,7 @@ struct TalkView: View {
                         answered(after: row.offset + 1)
                     }
                     if let sent = talk.outgoing { outgoing(sent) }
+                    if let sent = talk.outgoing, sent.state == .which { which(sent) }
                     if talk.late, !talk.said.isEmpty || talk.outgoing != nil, talk.trouble == nil { note("Housesitter is slow to answer right now. Still trying…") }
                     ForEach(talk.asks.filter { ask in !answers.contains { $0.ask.id == ask.id } }) { ask in
                         question(ask, after: talk.said.count, open: true)
@@ -71,14 +77,14 @@ struct TalkView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 8) {
                     if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Paint(scheme).alarm) }
-                    OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message", sendDisabledReason: wait) { text in
+                    OuroComposer("Message \(reader ?? "Housesitter")", text: $talk.draft, placeholder: reader.map { "Message \($0)" } ?? "Message", sendDisabledReason: wait) { text in
                         Task {
                             await talk.send(text)
                             // Now you are waiting for something, so iOS can ask whether it may tell you.
                             if alerts.allowed == nil, talk.outgoing?.state != .failed { await alerts.ask() }
                         }
                     } actions: { EmptyView() } attachments: {
-                        if let about = talk.about {
+                        if let about = talk.about.map({ fleet.macs.title(of: $0) }) {
                             HStack(spacing: 0) {
                                 OuroBadge(about, systemImage: "desktopcomputer").accessibilityLabel("About \(about)")
                                 Button { talk.about = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Paint(scheme).soft).frame(width: 44, height: 44).contentShape(Rectangle()) }
@@ -123,13 +129,14 @@ struct TalkView: View {
     private var wait: String? {
         switch talk.outgoing?.state {
         case .failed: "Retry, edit or delete the one that didn’t go"
+        case .which: "Choose which Mac your last message is for"
         case .unsure: "Checking whether your last message arrived"
         case .sending: "Sending your last message"
         case nil: talk.canSend ? nil : "Housesitter is waiting for your answer"
         }
     }
 
-    private static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")
+    static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")
 
     private struct Row { var offset: Int; var said: Talk.Said; var day: String?; var continued: Bool }
 
@@ -151,7 +158,7 @@ struct TalkView: View {
             let said = talk.said[i]
             defer { last = said.date ?? last }
             let day = said.date.flatMap { date in last.map { date.timeIntervalSince($0) > 3600 } ?? true ? date.short : nil }
-            return Row(offset: i, said: said, day: day, continued: day == nil && i > start && talk.said[i - 1].from == said.from && !answers.contains { $0.after == i })
+            return Row(offset: i, said: said, day: day, continued: day == nil && i > start && talk.said[i - 1].from == said.from && talk.said[i - 1].who == said.who && !answers.contains { $0.after == i })
         }
     }
 
@@ -170,6 +177,23 @@ struct TalkView: View {
         }
     }
 
+    /// Who gets a message about another Mac: its own agent, and not Housesitter.
+    private var reader: String? {
+        guard let about = talk.about else { return nil }
+        let macs = fleet.macs.filter { $0.name == about }
+        return macs.count == 1 && macs[0].kvm != sitter.kvm ? macs[0].agent : nil
+    }
+
+    private func which(_ sent: Talk.Outgoing) -> some View {
+        OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("More than one of your Macs is called “\(sent.about ?? "")”. Which one do you mean?")
+                ForEach(sent.which ?? [], id: \.to) { mac in OuroButton(mac.name) { Task { await talk.choose(mac) } } }
+                OuroButton("Don’t send it", variant: .outline) { talk.edit() }
+            }
+        }
+    }
+
     private func answered(after above: Int) -> some View {
         ForEach(answers.filter { $0.after == above }, id: \.ask.id) { answer in
             question(answer.ask, after: answer.after, open: false)
@@ -179,10 +203,10 @@ struct TalkView: View {
 
     /// Which Mac a message was about, under it and apart from its words.
     @ViewBuilder private func about(_ mac: String?, _ passed: String? = nil) -> some View {
-        if let mac {
+        if let mac = mac.map({ fleet.macs.title(of: $0) }) {
             VStack(alignment: .trailing, spacing: 6) {
                 OuroBadge(mac, systemImage: "desktopcomputer").accessibilityLabel("About \(mac)")
-                if let passed { Text(passed).font(.footnote).foregroundStyle(Paint(scheme).soft) }
+                if let passed { Text(passed).multilineTextAlignment(.trailing).font(.footnote).foregroundStyle(Paint(scheme).soft) }
             }
         }
     }
@@ -201,9 +225,15 @@ struct TalkView: View {
         switch said.from {
         case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) } footer: {
             about(said.about, said.passed)
+            if said.back == true, let id = said.id {
+                HStack(spacing: 10) {
+                    if said.quiet == true, let mac = fleet.macs.first(where: { $0.name == said.about && $0.hasHousesitter }) { OuroButton("Go to \(mac.title)", size: .sm) { show(mac.id) } }
+                    OuroButton("Take back", variant: .outline, size: .sm) { Task { await talk.takeBack(id) } }
+                }
+            }
             if let state = said.state { Text(state == "waiting" ? "Not read yet" : "Read").font(.footnote).foregroundStyle(Paint(scheme).soft) }
         }
-        case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { OuroMarkdown(said.text) }
+        case .agent: OuroMessage(role: .assistant, name: said.who ?? "Housesitter", imageURL: said.who == nil ? Self.face : nil, continued: continued) { OuroMarkdown(said.text) }
         case .app: note(said.text)
         }
     }

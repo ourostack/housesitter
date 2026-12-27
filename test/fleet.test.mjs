@@ -75,6 +75,39 @@ test('housesitter fleet reads a saved gist, exits 1 when anything is wrong, and 
   assert.match(missing.stdout + missing.stderr, /could not read the fleet's health records.*gh auth status.*--from/s);
 });
 
+test('fleet --from shows intentional holds without failing, but an unsent alert still fails alongside them', () => {
+  const now = Date.now();
+  const at = new Date(now - 60000).toISOString();
+  const since = new Date(now - 3 * 3600000).toISOString();
+  const held = [{ name: 'tool', version: '1.2', newest: '1.4', since, why: 'waiting for approval' }];
+  const unsent = { why: 'relay offline', issues: ['update failed', 'retry overdue'] };
+  const hold = `    tool held at 1.2 (newest 1.4) since ${since} (3 h ago): waiting for approval`;
+  const warning = 'fleet sync alert unsent (relay offline): update failed; retry overdue';
+  const file = path.join(scratch, 'sync.json');
+  const run = (status, ...args) => {
+    const result = spawnSync(process.execPath, [BIN, 'fleet', '--from', file, ...args], { encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    return result.stdout;
+  };
+  fs.writeFileSync(file, JSON.stringify(gist({ 'mini.json': rec('mini', at, { sync: { held, unsent: null } }) })));
+  assert.equal(run(0), `○ mini             record 1 min ago · up 10 h · disk 300 GB free\n${hold}\n    healthy\n`);
+  const [healthy] = JSON.parse(run(0, '--json')).rows;
+  assert.equal(healthy.healthy, true);
+  assert.deepEqual(healthy.issues, []);
+  assert.deepEqual(healthy.sync, { held: [{ ...held[0], age_min: 180 }], unsent: null });
+
+  fs.writeFileSync(file, JSON.stringify(gist({ 'mini.json': rec('mini', at, { sync: { held, unsent } }) })));
+  assert.equal(run(1), `● mini             record 1 min ago · up 10 h · disk 300 GB free\n${hold}\n    ⚠ ${warning}\n`);
+  assert.deepEqual(JSON.parse(run(1, '--json')).rows, [
+    { ...healthy, healthy: false, issues: [warning], sync: { ...healthy.sync, unsent } },
+  ]);
+});
+
+test('an unsent sync alert needs no hold or pending issues to be a problem', () => {
+  const sync = { unsent: { why: 'relay offline', issues: [] } };
+  assert.deepEqual(problems({ sync }), ['fleet sync alert unsent (relay offline)']);
+});
+
 test('swap: healthy at or below 90%, flagged strictly above 90%, and rendered cleanly', () => {
   assert.equal(SWAP_MAX_PCT, 90);
   assert.deepEqual(problems(rec('mini', '2026-11-14T19:59:00Z', { swap: { used_gb: 0, total_gb: 0 } })), []);
@@ -147,9 +180,11 @@ test('copilot: a shared runtime with many sessions each holding one MCP set is h
 test('older records without swap or copilot stay backward-compatible and render unchanged', () => {
   const old = rec('studio', '2026-11-14T19:55:00Z');
   const rows = fleetRows({ studio: old }, { now: NOW });
-  assert.equal(rows[0].swap, null);
-  assert.equal(rows[0].copilot, null);
-  assert.equal(rows[0].healthy, true);
+  assert.deepEqual(rows, [{
+    name: 'studio', age_min: 5, stale: false, healthy: true, uptime_min: 600, disk_free_gb: 300,
+    swap: null, copilot: null, screen: null, accounts: [], issues: [],
+  }]);
+  assert.deepEqual(fleetRows({ studio: { ...old, sync: { held: [], unsent: null } } }, { now: NOW }), rows);
   assert.deepEqual(renderFleet(rows), [
     '○ studio           record 5 min ago · up 10 h · disk 300 GB free',
     '    healthy',

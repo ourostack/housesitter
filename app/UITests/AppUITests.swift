@@ -390,6 +390,40 @@ import XCTest
         picture("chat b a table")
     }
 
+    /// The house on a new phone at a set day and time (`-date`), where no Mac needs anyone, and whether New Year shows outside.
+    private func newYear(_ date: String, _ name: String, fireworks: Bool, rockets: Bool) {
+        launch(adding: false, ["-date", date, "-tailnet", "(\"http://127.0.0.1:9\")"])
+        _ = see("Looking for your Macs")
+        sleep(2)
+        picture(name)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch.exists, fireworks, "\(name): fireworks")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "Spent rockets").firstMatch.exists, rockets, "\(name): spent rockets")
+    }
+
+    /// By the phone's own clock: a firework now and then from dark on 31 December, a show at midnight, spent rockets the next day.
+    func testFireworksOnNewYearsEve() {
+        newYear("2026-12-31T21:00", "new year 1 eve", fireworks: true, rockets: false)
+        newYear("2027-01-01T00:00", "new year 2 midnight", fireworks: true, rockets: true)
+        newYear("2027-01-01T10:00", "new year 3 the morning after", fireworks: false, rockets: true)
+    }
+
+    func testNoFireworksOnAnOrdinaryDay() {
+        newYear("2027-01-02T00:00", "new year 4 over", fireworks: false, rockets: false)
+        newYear("2026-12-30T21:00", "the evening before", fireworks: false, rockets: false)
+        newYear("2026-12-31T03:00", "the night before new year's eve", fireworks: false, rockets: false)
+        newYear("2026-12-31T12:00", "new year's eve at noon", fireworks: false, rockets: false)
+    }
+
+    /// Trouble is never dressed up: at midnight on New Year's Eve, with a Mac frozen, the sky is as on any other night.
+    func testNoFireworksWhileAMacNeedsYou() {
+        launch(["-date", "2027-01-01T00:00"])
+        _ = see("Garage mini")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "Spent rockets").firstMatch.exists)
+        sleep(2)
+        picture("new year 5 a Mac needs you")
+    }
+
     /// You can say something more, or stop it, while it works, and see that it has read it.
     func testHearsYouWhileItWorks() {
         launch()
@@ -423,6 +457,8 @@ import XCTest
         picture("the note on the house")
         note.tap()
         _ = see("Setting up the kitchen iMac")
+        let speakers = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Housesitter' AND label CONTAINS 'assistant that looks after your Macs'"))
+        XCTAssertEqual(speakers.count, 1, "VoiceOver says once whose notes these are")
         _ = see("Its power cord has to go in the smart plug")
         _ = see("Found out why the clock was wrong after a restart")
         picture("its own work")
@@ -430,6 +466,32 @@ import XCTest
         see("Studio").tap()
         _ = see("Runs from a smart plug")
         picture("on a plug")
+    }
+
+    /// A frozen Mac can't pick your message up. It says so, offers that Mac's window, and you can have the message back.
+    func testAMessageWaitsForAMacThatIsAway() {
+        launch()
+        see("Garage mini").tap()
+        see("Ask about it").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        words.tap()
+        words.typeText("Are you there?")
+        app.buttons["Send"].firstMatch.tap()
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        if no.waitForExistence(timeout: 5) { no.tap() }
+        _ = see("Garage mini hasn’t checked in for", 20)
+        picture("its Mac is away")
+        app.buttons["Take back"].firstMatch.tap()
+        _ = see("Taken back", 10)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "may have seen")).firstMatch.exists, "it never left the KVM")
+        words.tap()
+        words.typeText("Still there?")
+        app.buttons["Send"].firstMatch.tap()
+        let go = app.buttons["Go to Garage mini"].firstMatch
+        XCTAssertTrue(go.waitForExistence(timeout: 20))
+        go.tap()
+        XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 20), "its own Restart is there")
+        picture("at its window")
     }
 
     /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
@@ -459,7 +521,7 @@ import XCTest
         XCTAssertFalse(off.exists, "it can be taken off")
         app.buttons["Close"].firstMatch.tap()
 
-        // About a Mac Housesitter can't reach, it says whether that was really passed on.
+        // About another Mac, it goes straight to that Mac's own agent, and says when that agent has it.
         app.navigationBars.buttons.firstMatch.tap()
         // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
         let mini = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Kitchen iMac")).firstMatch
@@ -468,10 +530,12 @@ import XCTest
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
+        XCTAssertEqual(words.placeholderValue, "Message Build agent", "you see who gets it")
         words.typeText("Tidy it up")
         app.buttons["Send"].firstMatch.tap()
-        _ = see("Left with Ada's agent for Build agent. This app can't see whether it arrived")
-        picture("passed on")
+        _ = see("Build agent has it", 20)
+        _ = see("7 windows", 20)
+        picture("its own agent answered")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
         app.swipeDown()
@@ -513,7 +577,7 @@ extension XCUIApplication {
 
     /// The sample's long chat with nothing scrolled: its whole last answer shows between the title and the message box.
     func seesLastAnswer(over box: XCUIElement, line: UInt = #line) {
-        let last = staticTexts.matching(NSPredicate(format: "label CONTAINS 'gets there or what comes of it'")).firstMatch
+        let last = staticTexts.matching(NSPredicate(format: "label CONTAINS 'say what it stopped on'")).firstMatch
         guard last.exists else { return XCTFail("the last answer isn't there", line: line) }
         let title = navigationBars.firstMatch.frame.maxY
         XCTAssertTrue(last.frame.minY >= title && last.frame.maxY <= box.frame.minY, "the last answer (\(last.frame)) shows whole between the title (\(title)) and the message box (\(box.frame))", line: line)

@@ -1,6 +1,7 @@
 // `housesitter fleet check-in`: this Mac tells every KVM on the tailnet that it's here, so it is on the fleet page they
 // serve (device/page.py), KVM of its own or not. The KVMs are found through Tailscale, by their tag; nothing lists them.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -8,6 +9,7 @@ import path from 'node:path';
 import { Duplex, Writable } from 'node:stream';
 import tls from 'node:tls';
 import { problems } from './fleet.mjs';
+import { readJson } from './recovery.mjs';
 
 export const PAGE_PORT = 8443; // HTTPS_PORT in device/page.py; the KVM's own web page keeps 443
 export const TAG = 'tag:kvm';
@@ -123,18 +125,26 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
-export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, prompts = [] }) {
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), kind: fleet.kind || null, agent: fleet.agent || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(spotlight ? [spotlight] : [])] };
+export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, prompts = [], run = spawnSync }) {
+  // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
+  const names = !fleet.name && fleet.agent && !gone ? goodNames(fleet.agent, run) : [];
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), ...(names.length ? { display_names: names } : {}), kind: fleet.kind || null, agent: fleet.agent || fleet.tell || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(spotlight ? [spotlight] : [])] };
 }
 
 /** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,
  *  not just a hostname, or else its agent's and what kind of Mac it is. */
 export function goodName(agent, run = spawnSync) {
+  return goodNames(agent, run)[0] ?? null;
+}
+
+// Two Macs may share the name in Settings. Only the phone sees the whole house and can tell.
+function goodNames(agent, run) {
   const read = (...cmd) => String(run(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: 10000 }).stdout || '');
   const model = /Model Name: (.+)/.exec(read('/usr/sbin/system_profiler', 'SPHardwareDataType'))?.[1].trim() || null;
   const own = read('/usr/sbin/scutil', '--get', 'ComputerName').trim().replace(/ \(\d+\)$/, ''); // macOS numbers a name that is taken
-  if (own.includes(' ') && own !== model && own.length <= 64) return own;
-  return model && agent ? `${agent}'s ${model}`.slice(0, 64) : null; // the model alone would be every other one's name too
+  const names = own.includes(' ') && own !== model && own.length <= 64 ? [own] : [];
+  if (model && agent) names.push(`${agent}'s ${model}`.slice(0, 64));
+  return [...new Set(names)];
 }
 
 /** A laptop that is let sleep goes silent for good reasons; any other Mac's silence is something to look at. */
@@ -145,27 +155,152 @@ export function maySleep(run = spawnSync) {
 
 export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir); return Math.round((s.bavail * s.bsize) / 1e9); };
 
+export const UNSAID = 'macOS would not say whether this Mac is managed';
+
 /** Why this Mac may not say the house is there, or null. Asked every time: a Mac can be enrolled, or start to sleep, later. */
 export function notForHouse({ kind } = {}, run = spawnSync) {
   if (kind !== 'personal') return 'it takes a Mac marked --kind personal';
-  if (!/^MDM enrollment: No/m.test(run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 5000 }).stdout || '')) return 'this Mac is managed, or macOS would not say';
+  const [, managed] = /^MDM enrollment: (\w+)/m.exec(run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 5000 }).stdout || '') ?? [];
+  if (managed !== 'No') return managed ? 'this Mac is managed' : UNSAID;
   return maySleep(run) ? 'this Mac sleeps, or goes elsewhere, where it would hide an outage' : null;
 }
 
-/** Tells the Worker outside the house (push/worker.mjs) that this Mac is there, for each phone in `ids`. A phone it doesn't
- *  know is left out of what this returns; after any other failure it stays, to be tried again next time. */
-export async function stillHere(ids, { fetchFn = fetch } = {}) {
-  const known = await Promise.all(ids.map((id) => fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers: { 'user-agent': 'housesitter-mac' }, signal: AbortSignal.timeout(20000) }).then((r) => r.status !== 404, () => true)));
-  return ids.filter((_, i) => known[i]);
+// A display name alone doesn't enroll an agent. A matching Ouro v2 status does, even
+// when the daemon is down: status can report a ready bundle with no running daemon.
+// Ouroboros takes only its own spelling, the agent's folder: "slugger", where the fleet's name for it may be "Slugger".
+export function agentReport(name, { run = spawnSync, home = os.homedir() } = {}) {
+  if (!name) return null;
+  const agent = name.trim().toLowerCase();
+  let folders = [];
+  try { folders = fs.readdirSync(path.join(home, 'AgentBundles')); } catch { /* none here: ouro-v2 says so below */ }
+  const own = folders.find((f) => f.toLowerCase() === `${agent}.ouro`)?.slice(0, -'.ouro'.length) ?? name;
+  const r = run(path.join(home, '.local', 'bin', 'ouro-v2'), ['status', '--agent', own, '--json'], { encoding: 'utf8', timeout: 10000 });
+  let data;
+  if (r.status === 0) {
+    try { data = JSON.parse(r.stdout)?.data; } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+  }
+  if (typeof data?.agent !== 'string' || data.agent.toLowerCase() !== agent) {
+    console.error(`No matching agent status. A watched copy will count as unavailable. Check ouro-v2 status --agent ${own} --json.`);
+    return null; // absence still counts for a copy the Worker already knows
+  }
+  // A pause is the person's own choice, and stops only what the agent sends unprompted, never its replies.
+  return { agent, ready: data.daemon_running === true && data.ready === true };
 }
 
-/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it. One that fails never keeps the others from hearing. */
+// Upgrade a hash from an older KVM once. Keep the same copy even if its tailnet address changes.
+export function housePhones(known, answers) {
+  const phones = new Map();
+  for (const key of [...known, ...answers.flatMap((a) => a.house ?? [])]) {
+    const [id, copy] = key.split('.');
+    if (!phones.has(id) || (copy && phones.get(id) === id)) phones.set(id, key);
+  }
+  return [...phones.values()];
+}
+
+/** Keep phones through transient failures, but only confirm what the Worker actually accepted. */
+export async function stillHere(ids, { fetchFn = fetch, report } = {}) {
+  const results = await Promise.all(ids.map(async (key) => {
+    const [id, copy, proof] = key.split('.');
+    const headers = { 'user-agent': 'housesitter-mac' };
+    let body;
+    if (report && proof) {
+      const agent = createHash('sha256').update(JSON.stringify([id, report.agent])).digest('hex').slice(0, 32);
+      headers['content-type'] = 'application/json';
+      body = JSON.stringify({ agent, copy, proof, ready: report.ready, gone: report.gone });
+    }
+    const r = await fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(20000) }).catch(() => null);
+    if (r?.status === 404 || (report?.gone && r?.status === 200)) return { known: false };
+    if (body && r?.status !== 200) console.error(`Agent check-in failed (${r ? `HTTP ${r.status}` : 'no connection'}). ${report.gone ? 'The phone may still warn about this copy.' : 'The next check-in will try again.'}`);
+    const watched = body && !report.gone && r?.status === 200 && (await r.json().catch(() => ({}))).watched === true;
+    return { known: true, received: r?.status === 200, watched };
+  }));
+  return { known: ids.filter((_, i) => results[i].known), received: results.some((r) => r.received), watched: results.some((r) => r.watched) };
+}
+
+// Retirement isn't a check-in: it doesn't say the house is online, even if the Mac now sleeps.
+async function retireCopies(pending, fetchFn) {
+  const left = [];
+  for (const { agent, phones } of pending) {
+    const { known } = await stillHere(phones, { fetchFn, report: { agent, gone: true } });
+    if (known.length) left.push({ agent, phones: known });
+  }
+  return left;
+}
+
+/** Notes in `file` which agent this Mac now reports, or none, and tells the Worker that the one it reported before is gone
+ *  from here. It is noted before it is sent, so a Mac that goes down in between still does it. False while some wait. */
+export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
+  const was = readJson(file, {}), on = name?.trim().toLowerCase() || null;
+  const keep = (retiring) => { const now = { on, retiring }; if (JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
+  const ended = was.on && was.on !== on ? [{ agent: was.on, phones: phones.filter((key) => key.includes('.')) }] : [];
+  const retiring = keep([...(was.retiring ?? []).filter((p) => p.agent !== was.on), ...ended].filter((p) => p.agent !== on && p.phones.length));
+  return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
+}
+
+/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and `mail`, what waits there for this Mac's agent, when `rec.takes`. One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
-      if (r.ok && rec.house) return { kvm, ok: true, house: (await r.json()).house };
+      if (r.ok && (rec.house || rec.takes)) { const { house, mail } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes ? { mail } : {}) }; }
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));
 }
+
+// ---------- messages the owner sends this Mac's agent from the app ----------
+
+const ID = /^[0-9a-f-]{32,36}$/;
+export const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
+
+/** Does this Mac's agent take messages from the app? Only ouro-v2 promises to run one that comes twice once. */
+export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(path.join(home, '.local', 'bin', 'ouro-v2')) && fs.existsSync(ouroDb(agent, home));
+
+/** Has ouro-v2 this message? Asked of its own journal, which it writes before the turn: a list kept here could miss one if this Mac went down in between. */
+export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) {
+  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
+  return String(r.stdout || '').trim() === '1';
+}
+
+/** One message as the agent gets it: whose words they are, how that is known, and how to answer. */
+export function letter({ id, text, about, at, by }, kvm, command) {
+  const day = new Date(at);
+  const when = Number.isNaN(day.getTime()) ? 'at a time the KVM did not say' : day.toLocaleString('en-US', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  return `This is ${by}'s own message to you, word for word below. ${by} sent it from the Housesitter app, about this Mac (${about}), ${when}. The KVM at ${kvm} checked with Tailscale that it came from ${by}'s own phone or tablet. No other agent has seen it.
+
+--- the message ---
+${text}
+--- end of the message ---
+
+Your reply to this is what ${by} reads: Housesitter puts it in the app as yours, word for word, with a notification. If that fails, Housesitter tells you.
+
+To say more later, such as when a longer job is done, run this in a session whose shell has the network. This turn's has none:
+
+${command} fleet answer ${id} --kvm ${kvm} <<'ANSWER'
+<your words>
+ANSWER`;
+}
+
+/** Hands each message to the agent, then tells its KVM that the agent has it. One that fails stays on the KVM, which gives it again in a minute. */
+export async function handOver(answers, { agent, give, has = (id) => hasIt(agent, id), command = 'housesitter', fetchFn = fetch }) {
+  const all = answers.flatMap(({ kvm, mail }) => (Array.isArray(mail) ? mail : []).filter((m) => ID.test(m?.id) && typeof m.text === 'string').map((m) => ({ ...m, kvm })));
+  return Promise.all(all.map(async ({ kvm, ...m }) => {
+    try { // one that can't be given never keeps the others, or the rest of the check-in, from going on
+      const r = has(m.id) ? { code: 0 } : await give({ id: m.id, kvm, by: m.by, text: m.text, letter: letter(m, kvm, command), accepted: () => has(m.id) });
+      if (r.code !== 0) return { kvm, id: m.id, ok: false, why: r.stderr };
+      await post(kvm, { message: m.id }, fetchFn);
+      return { kvm, id: m.id, ok: true };
+    } catch (e) { return { kvm, id: m.id, ok: false, why: e.message }; }
+  }));
+}
+
+async function post(kvm, body, fetchFn) {
+  const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/mail`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+  const said = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(said.error || `HTTP ${r.status}`), { refused: r.status < 500 });
+  return said;
+}
+
+/** Answers one. Its id comes from the message and the words, so an answer sent again after a lost reply shows once. */
+export const answer = (kvm, message, text, { fetchFn = fetch } = {}) =>
+  post(kvm, { message, id: createHash('sha256').update(`${message}\n${text}`).digest('hex').slice(0, 32), text }, fetchFn);

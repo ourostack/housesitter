@@ -22,7 +22,8 @@ struct HomeView: View {
     @State private var full: Mac.ID?
     /// Whether you have been to a window before, on this phone.
     @AppStorage("looked") private var looked = false
-    @State private var sun = Sun.now
+    @State private var sun = Sun(.scene)
+    @State private var newYear = NewYear(.scene)
     /// Whether the phone itself is set to dark. Only its screen says: the window's colours are the ones set below.
     @State private var dark = Self.phoneIsDark
     @Namespace private var windows
@@ -30,10 +31,12 @@ struct HomeView: View {
     var body: some View {
         OuroFoldReader { posture, _ in
             rooms(posture)
-                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
+                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) { path = [$0]; asking = nil } }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
         .environment(\.sun, sun.dimmed(dark))
+        // Trouble is never dressed up.
+        .environment(\.newYear, fleet.macs.contains(where: \.inTrouble) ? .ordinary : newYear)
         // It is dark once the sun is down, and in the room you control a Mac from. By day it says light: left to itself,
         // iOS opens with a white clock, too faint on this sky.
         .preferredColorScheme(controlling == nil && sun.isUp && !dark ? .light : .dark)
@@ -46,7 +49,8 @@ struct HomeView: View {
         }
         .task(id: here) {
             while here, !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 2)) { sun = .now }
+                let now = Date.scene
+                withAnimation(.easeInOut(duration: 2)) { (sun, newYear) = (Sun(now), NewYear(now)) }
                 try? await Task.sleep(for: .seconds(60))
             }
         }
@@ -118,9 +122,9 @@ struct HomeView: View {
         }
     }
 
-    /// The Mac beside the house before you pick one: one that needs you, else one whose screen isn't private.
+    /// The Mac beside the house before you pick one: one that needs you, else the first with a screen to see.
     private var facing: Mac.ID? {
-        (fleet.macs.first { $0.needsYou && !($0.kvm != nil && $0.isPrivate) } ?? fleet.macs.first(where: \.showsPicture))?.id
+        (fleet.macs.first { $0.needsYou } ?? fleet.macs.first(where: \.mayControl))?.id
     }
 
     /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
@@ -139,7 +143,7 @@ struct HomeView: View {
             VStack(spacing: 18) {
                 Housefront(words: fleet.gable.words, lines: fleet.gable.lines, short: fleet.gable.short, busy: fleet.macs.contains { $0.work?.now != nil }) {
                     if !looked, fleet.macs.contains(where: \.mayControl) {
-                        Text("Tap a window to look in. It won’t disturb the Mac.\(fleet.macs.contains { $0.kvm != nil && $0.isPrivate } ? " Blinds stay down until you do." : "")")
+                        Text("Tap a window to look in. It won’t disturb the Mac.")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
@@ -276,18 +280,20 @@ struct Asking: Identifiable {
 
 struct Sky: ViewModifier {
     @Environment(\.sun) private var sun
-    func body(content: Content) -> some View { content.background { Leaning(sun: sun) } }
+    @Environment(\.newYear) private var newYear
+    func body(content: Content) -> some View { content.background { Leaning(sun: sun, newYear: newYear) } }
 }
 
 /// The view outside, which shifts a little behind the house as you turn the phone.
 private struct Leaning: View {
     let sun: Sun
+    let newYear: NewYear
     @State private var lean = CGPoint.zero
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        Outdoors(sun: sun, lean: lean)
+        Outdoors(sun: sun, newYear: newYear, lean: lean)
             .task(id: still || phase != .active) {
                 guard !still, phase == .active else { return withAnimation(.easeOut) { lean = .zero } }
                 let motion = CMMotionManager()
@@ -356,11 +362,15 @@ struct Wall: View {
     }
 }
 
-private extension Sun {
-    /// A UI test can name the hour, so its pictures don't depend on when it runs.
-    static var now: Sun {
-        let hour = UserDefaults.standard.double(forKey: "hour")
-        return Sun(hour > 0 ? Calendar.current.startOfDay(for: .now) + hour * 3600 : .now)
+private extension Date {
+    /// A UI test can name the hour of today (`-hour 21`), or the day and time (`-date 2026-12-31T21:00`), so its pictures don't
+    /// depend on when it runs.
+    static var scene: Date {
+        let defaults = UserDefaults.standard, hour = defaults.double(forKey: "hour"), pinned = DateFormatter()
+        pinned.locale = Locale(identifier: "en_US_POSIX")
+        pinned.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        if let day = defaults.string(forKey: "date").flatMap(pinned.date(from:)) { return day }
+        return hour > 0 ? Calendar.current.startOfDay(for: .now) + hour * 3600 : .now
     }
 }
 
@@ -423,25 +433,21 @@ private struct Sill: View {
     @Environment(Screens.self) private var screens
     @Environment(\.colorScheme) private var scheme
     @Environment(\.low) private var low
-    /// Whether you have been to any window, and whether you have seen blinds go up at one. The first is told above the windows.
-    @AppStorage("looked") private var looked = false
-    @AppStorage("raised") private var raised = false
 
     var body: some View {
         let paint = Paint(scheme)
         VStack(alignment: .leading, spacing: low ? 7 : 11) {
-            Window(mac: mac, door: (mac.id, windows), screen: mac.showsPicture ? screens[mac.id] : nil, even: true)
+            Window(mac: mac, door: (mac.id, windows), screen: mac.mayControl ? screens[mac.id] : nil, even: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.title).font(.title3.weight(.semibold)).foregroundStyle(paint.ink)
-                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost || mac.plugOff) ? paint.alarm : paint.soft) }
-                if looked, !raised, !away, mac.news == nil, mac.mayControl, mac.isPrivate { Text("Tap to look in").foregroundStyle(paint.soft) }
+                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && mac.inTrouble ? paint.alarm : paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)
         }
         .contentShape(.rect)
-        .task(id: looks && mac.showsPicture) {
-            if looks, mac.showsPicture, let kvm = mac.address { await screens[mac.id].glance(kvm) }
+        .task(id: looks && mac.mayControl) {
+            if looks, mac.mayControl, let kvm = mac.address { await screens[mac.id].glance(kvm) }
         }
     }
 }

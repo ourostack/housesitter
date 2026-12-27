@@ -89,9 +89,9 @@ housesitter peer inbox [--peek]          Housesitter's new messages, oldest firs
                                          also sends queued messages that are due
 housesitter peer flush <mac> [--now]   send the queued messages if due (--now: at once, within the hourly cap)
 housesitter peer watch <mac> [--agent ouroboros] [--every 30] [--once] [--ouro <path>]
-housesitter peer drill <label> [--minutes 60] | --end   mark a planned drill: the link labels everything sent meanwhile
-                                         wake the agent with ouro msg when Housesitter writes (marks nothing read),
+                                         wake the agent when Housesitter writes (marks nothing read),
                                          and send its queued messages when due; logs to peer-watch.log beside the config
+housesitter peer drill <label> [--minutes 60] | --end   mark a planned drill: the link labels everything sent meanwhile
 housesitter restart-copilot [--resume] [--dry-run|--detach]   restart the GitHub Copilot app on this Mac and lose no session's work:
                                          ask working sessions to reach a safe point, quit through the app's Quit menu
                                          (hackamore), relaunch, then send each session that was working a resume message
@@ -127,9 +127,11 @@ housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start 
 housesitter restart-copilot --cancel   call off the restart that is running (before the quit it touches nothing and tells the sessions it asked to carry on)
 housesitter restart-copilot --install-keeper [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.copilot-resume)
                                          that runs --resume-only --watch --open-at-login at login and keeps it running
-housesitter restart-copilot --plugin-updates [--dry-run]   one pass: when a plugin the app loaded is older than the
+housesitter restart-copilot --plugin-updates [--defer-until <ISO time>] [--dry-run]   one pass: when a plugin the app loaded is older than the
                                          newest release in the app's plugin cache and that release changes a skill, hook, agent or Desk's MCP tool list,
-                                         tell the agent once; restarts nothing; logs the decision
+                                         tell the agent once while it waits, not once per patch; restarts nothing; logs the decision
+    [--defer-until 2027-01-15T18:00:00Z]  ask for one reminder at or after this time (Z or UTC offset) if still waiting; a hook change or security fix
+                                         can notify the agent sooner. Repeats name what changed since the last notice.
 housesitter restart-copilot --install-plugin-updates [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.plugin-update-restart)
                                          that runs --plugin-updates every 5 minutes; --uninstall-plugin-updates removes it
     [--why "a Desk runtime upgrade"] [--also <session id>]... [--skip <session id>]... [--sigterm] [--hackamore "<command>"] [--app "<name>"]
@@ -144,12 +146,13 @@ housesitter steer [--repair] [--list] [--no-sessions] [--peer <device name>] [--
                                          --repair puts the daemon back under launchd with track-all; --list shows the sessions as Hub reads them;
                                          --peer says whether this Mac can read another Mac's device (the laptop's view of the mini);
                                          --install loads bot.ouro.housesitter.steer (every 2 min, no model turns); exit 1 when something is wrong
-housesitter hold [--dry-run] [--json] [--quiet] [--why "<reason>"]   disable and unload the jobs listed under launchd_disabled in config, even idle timers; --dry-run checks and previews without changes; --quiet prints only changes and errors; bot.ouro.housesitter.hold runs it hourly (installed by --install-recovery); exit 1 if an action fails or a job cannot be verified disabled and unloaded
+housesitter hold [--dry-run] [--json] [--quiet] [--why "<reason>"]   disable and unload the jobs listed under launchd_disabled in config, even idle timers; --dry-run checks and previews without changes; --quiet prints only changes and errors; bot.ouro.housesitter.hold runs it hourly (installed by --install-recovery); exit 1 if an action fails or a job cannot be verified disabled and unloaded; an Apple job that macOS won't unload passes once it is disabled and seen stopped
 housesitter laptop-arrival <mac> [--config <file>] [--dry-run] [--status] [--install|--uninstall]   when a Mac that was away is back online, bring it up to
                                          date and tell the agent once: update and restart its Copilot app (sessions saved and resumed), unload the jobs
                                          this Mac took over, verify its Hub daemon; every step checks first, so a second run changes nothing
 housesitter fleet [--stale-min 15] [--disk-floor-gb 20] [--always-on <mac>,<mac>] [--from <gist.json>]   every Mac side by side from the fleet
-housesitter fleet check-in [--install | --uninstall] [--as <name>] [--kind personal|work] [--agent <name>] [--tell <agent>] [--house on|off]   put this Mac on the fleet page every KVM serves to your phone; --install checks in every minute and, with an administrator's password, keeps Spotlight out of agents' folders; --tell messages that agent on this Mac when a KVM goes silent and when it is back; --install --house on also says, outside the house, that this Mac is there, so your iPhone hears when the whole house goes quiet (a personal Mac that never leaves it)
+housesitter fleet check-in [--install | --uninstall] [--as <name>] [--kind personal|work] [--agent <name>] [--tell <agent>] [--house on|off]   put this Mac on the fleet page every KVM serves to your phone; --install checks in every minute and, with an administrator's password, keeps Spotlight out of agents' folders; --tell messages that agent on this Mac once about each prompt that waits on its screen for five minutes, and when a KVM goes silent and when it is back; --install --house on also says, outside the house, that this Mac is there, so your iPhone hears when the whole house goes quiet (a personal Mac that never leaves it); with --agent set to the same Ouro v2 name on each copy, it also reports readiness so you hear when none can answer for five minutes and when one can again
+housesitter fleet answer <message> --kvm <kvm> [<text>]   say more later about a message the owner sent this Mac's agent from the iPhone app (Housesitter posts the agent's reply to the message itself, and the message gives this command filled in); without <text>, the answer is read from stdin; an answer sent twice shows once
 housesitter fleet run <host> <step> [--wait <s>] --why "<reason>"   ask another Mac, through the fleet gist, to run one step on its allowlist (`caretakers.fleet_run` in its config); it runs once, expires after a day, and posts its exit code and last lines back
 housesitter fleet run --status [--id <id>]   the requests and what became of each; exit 1 when one failed, timed out, was refused or expired
 housesitter fleet run --serve [--quiet]   one serving pass on this Mac: run what is asked of it and allowed (bot.ouro.housesitter.fleet-run runs it every minute; installed by --install-recovery)

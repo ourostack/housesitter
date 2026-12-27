@@ -107,6 +107,17 @@ test('unsupported previews and conflicting check-in options refuse before effect
   assert.match(installPreview.stdout, /would write/);
 });
 
+test('answering a plugin notice cannot request a restart or run another job', () => {
+  for (const flags of [['--why', 'test'], ['--plugin-updates', '--detach'], ['--plugin-updates', '--heartbeat']]) {
+    const r = run(['restart-copilot', ...flags, '--defer-until', '2030-01-01T12:00Z', '--json']);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(JSON.parse(r.stdout).message, /without other restart options/);
+  }
+  const r = run(['restart-copilot', '--plugin-updates', '--defer-until', 'noon', '--json']);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(JSON.parse(r.stdout).message, /future ISO time/);
+});
+
 test('--install-recovery installs only the jobs named by their own flag', () => {
   const jobs = (...flags) => JSON.parse(run(['restart-copilot', '--install-recovery', ...flags, '--dry-run', '--json']).stdout).agents.map((a) => a.label.split('.').at(-1));
   assert.deepEqual(jobs('--calendar-jobs'), ['calendar-jobs']);
@@ -287,6 +298,7 @@ const VERBS = [
   ['steer --list', 'steer', { list: true }],
   ['laptop-arrival laptop --config /tmp/l.json --quiet', 'laptop-arrival', { mac: 'laptop', config: '/tmp/l.json', quiet: true }],
   ['fleet --stale-min 15 --disk-floor-gb 20 --always-on mini,studio', 'fleet', { 'stale-min': '15', 'disk-floor-gb': '20', 'always-on': 'mini,studio' }],
+  ['fleet answer abc --kvm kvm-a.example.ts.net It works now', 'fleet answer', { message: 'abc', kvm: 'kvm-a.example.ts.net', text: 'It works now' }],
   ['fleet check-in --install --as Studio --kind personal --agent Slugger', 'fleet check-in', { install: true, as: 'Studio', kind: 'personal', agent: 'Slugger' }],
   [`fleet run laptop runner --wait 60 ${WHY.join(' ')}`, 'fleet run', { host: 'laptop', step: 'runner', wait: '60' }],
   ['tailnet-policy', 'tailnet-policy', {}],

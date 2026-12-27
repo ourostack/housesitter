@@ -7,8 +7,10 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { checkIn, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
+import { agentReport, answer, checkIn, handOver, hasIt, housePhones, letter, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, UNSAID, watching, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
+import { giver, goOn, keep, PROGRAM, reply } from '../src/app-reply.mjs';
+import { readJson } from '../src/recovery.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
   const Peer = {
@@ -28,14 +30,33 @@ test('a Mac goes by its config\'s name, else its own, and says when its disk is 
   assert.deepEqual([r.name, r.kind, r.agent, r.problems.length], ['Studio', 'personal', 'Slugger', 1]);
 });
 
+const mac = (own, model) => (cmd) => ({ stdout: cmd.endsWith('scutil') ? `${own}\n` : model ? `      Model Name: ${model}\n      Chip: Apple M5\n` : '' });
+
 test('a Mac given no name gets one a person would call it', () => {
-  const mac = (own, model) => (cmd) => ({ stdout: cmd.endsWith('scutil') ? `${own}\n` : model ? `      Model Name: ${model}\n      Chip: Apple M5\n` : '' });
   assert.equal(goodName('Grace', mac("Ada's Mac mini", 'Mac mini')), "Ada's Mac mini", 'the name in its settings');
   assert.equal(goodName('Grace', mac('grace-mini', 'Mac mini')), "Grace's Mac mini", 'a hostname is no name');
   assert.equal(goodName('Grace', mac('Mac mini', 'Mac mini')), "Grace's Mac mini", 'nor is what every Mac mini is called');
   assert.equal(goodName('Grace', mac('Mac mini (2)', 'Mac mini')), "Grace's Mac mini", 'numbered by macOS');
   assert.equal(goodName(null, mac('grace-mini', 'Mac mini')), null, 'no name rather than one that others have');
   assert.equal(goodName('Grace', mac('grace-mini', null)), null, 'macOS would not say');
+});
+
+test('an existing Mac shows the same name as at setup without changing how it checks in', () => {
+  const fleet = Object.freeze({ agent: 'Birch', kind: 'personal' });
+  const input = { fleet, hostname: 'birch-mini.local', freeGb: 200 };
+  for (const own of ['birch-mini', 'Mac mini (2)', 'The Workshop']) {
+    const run = mac(own, 'Mac mini');
+    const ordinary = record({ ...input, run });
+    const setup = record({ ...input, fleet: { ...fleet, name: goodName(fleet.agent, run) } });
+    assert.equal(ordinary.name, 'birch-mini');
+    assert.equal(ordinary.display_names[0], setup.name);
+    assert.equal(setup.display_names, undefined);
+  }
+  assert.deepEqual(record({ ...input, run: mac('The Workshop (2)', 'Mac mini') }).display_names, ['The Workshop', "Birch's Mac mini"]);
+  const chosen = record({ ...input, fleet: { ...fleet, name: 'Studio' }, run: () => assert.fail('already named') });
+  assert.deepEqual([chosen.name, chosen.display_names], ['Studio', undefined]);
+  const unknown = record({ ...input, run: mac('birch-mini', null) });
+  assert.deepEqual([unknown.name, unknown.display_names], ['birch-mini', undefined]);
 });
 
 test('a prompt that waits on the screen is one of its problems', () => {
@@ -174,10 +195,83 @@ test('every KVM is told, and one that fails says why', async () => {
 test('a Mac says the house is there for each phone, and drops only one the Worker does not know', async () => {
   const seen = [];
   const fetchFn = async (url, o) => { seen.push([o.method, new URL(url).pathname]); if (url.endsWith('c')) throw new Error('offline'); return { status: url.endsWith('b') ? 404 : url.endsWith('d') ? 500 : 200 }; };
-  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), ['a', 'c', 'd']);
+  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), { known: ['a', 'c', 'd'], received: true, watched: false });
+  assert.equal((await stillHere(['c', 'd'], { fetchFn })).received, false);
   assert.deepEqual(seen[0], ['POST', '/here/a']);
   const page = async (_, o) => ({ ok: true, json: async () => (JSON.parse(o.body).house ? { house: ['a'] } : {}) });
   assert.deepEqual(await checkIn({ name: 'Studio', house: true }, [{ kvm: 'up', online: true }], { fetchFn: page }), [{ kvm: 'up', ok: true, house: ['a'] }]);
+});
+
+test('the agent is asked for by its own folder, however the fleet spells it', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-spelling-'));
+  for (const f of ['Tern.ouro', 'ferry.ouro', 'ferry-old.ouro']) fs.mkdirSync(path.join(home, 'AgentBundles', f), { recursive: true });
+  t.mock.method(console, 'error', () => {});
+  const asked = (name) => { let as; agentReport(name, { home, run: (_, args) => { as = args[2]; return { status: 1 }; } }); return as; };
+  assert.deepEqual(['Ferry', ' ferry ', 'tern', 'Gull'].map(asked), ['ferry', 'ferry', 'Tern', 'Gull']);
+});
+
+test('only a matching, answering daemon counts, not a live Mac or an offline bundle; a pause stops no reply', (t) => {
+  const logs = t.mock.method(console, 'error', () => {});
+  const ask = (data, status = 0) => agentReport('Ferry', { home: '/fixture', run: (bin, args, opts) => {
+    assert.equal(bin, '/fixture/.local/bin/ouro-v2');
+    assert.deepEqual(args, ['status', '--agent', 'Ferry', '--json']);
+    assert.ok(opts.timeout > 0 && opts.timeout < 60000);
+    return { status, stdout: data ? JSON.stringify({ data }) : 'not JSON' };
+  } });
+  const up = { agent: 'ferry', ready: true, daemon_running: true, paused: false };
+  assert.equal(ask(up).ready, true);
+  assert.equal(ask({ ...up, paused: true }).ready, true, 'the person paused its notes, and it still answers');
+  for (const patch of [{ ready: false }, { daemon_running: false }, { daemon_running: false, paused: true }, { daemon_running: 'true' }]) {
+    assert.equal(ask({ ...up, ...patch }).ready, false);
+  }
+  for (const report of [ask({ ...up, agent: 'other' }), ask(up, null), ask(null)]) assert.equal(report, null);
+  assert.equal(logs.mock.callCount(), 3);
+  assert.equal(agentReport(null, { run: () => assert.fail('no agent configured') }), null);
+});
+
+test('the Worker gets only per-phone tags and readiness, never the local names or status details', async () => {
+  const payloads = [];
+  const fetchFn = async (_, opts) => { payloads.push(opts.body && JSON.parse(opts.body)); return Response.json({}); };
+  const data = { agent: 'ferry', ready: true, daemon_running: true, chats: ['private'], message: 'private' };
+  const run = () => ({ status: 0, stdout: JSON.stringify({ data }) });
+  const key = (id, n) => `${id}.${n.repeat(32)}.${n.repeat(64)}`;
+  const phones = housePhones(['one'], [{ house: [key('one', '1'), key('two', '2')] }, { house: ['one'] }]);
+  assert.deepEqual(phones, [key('one', '1'), key('two', '2')]);
+  assert.deepEqual(housePhones(phones, [{ house: [key('one', '4')] }]), phones, 'a new tailnet address is not a new Mac');
+  assert.equal((await stillHere(phones, { fetchFn, report: agentReport('Ferry', { run }) })).watched, false, 'old Worker');
+  await stillHere([key('one', '3'), 'one'], { fetchFn, report: agentReport('ferry', { run }) });
+  const [first, second, copy, legacy] = payloads;
+  for (const p of [first, second, copy]) {
+    assert.deepEqual(Object.keys(p).sort(), ['agent', 'copy', 'proof', 'ready']);
+    assert.match(p.agent, /^[0-9a-f]{32}$/);
+    assert.match(p.copy, /^[0-9a-f]{32}$/);
+    assert.equal(p.ready, true);
+  }
+  assert.notEqual(first.agent, second.agent);
+  assert.notEqual(first.copy, second.copy);
+  assert.equal(first.agent, copy.agent);
+  assert.notEqual(first.copy, copy.copy);
+  assert.equal(legacy, undefined);
+});
+
+test('the copy this Mac reported before is retired until the Worker confirms it, and one it reports again is left alone', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-watching-')), 'house-agent.json');
+  const keys = ['one.a.b', 'two.c.d', 'three.e.f', 'old'], none = () => assert.fail('nothing to retire');
+  let gone = [];
+  const answers = (codes) => async (url, opts) => { assert.equal(JSON.parse(opts.body).gone, true); const id = url.split('/').at(-1); gone.push(id); return { status: codes[id] ?? 200 }; };
+  assert.equal(await watching(file, null, keys, { fetchFn: none }), true, 'a Mac that never reported one');
+  assert.equal(await watching(file, 'Ferry', keys, { fetchFn: none }), true);
+  assert.equal(await watching(file, 'ferry ', keys, { fetchFn: none }), true, 'the same agent');
+  assert.equal(await watching(file, 'Gull', keys, { fetchFn: answers({ two: 404, three: 503 }) }), false);
+  assert.deepEqual(gone.splice(0), ['one', 'two', 'three']);
+  assert.equal(await watching(file, 'Gull', keys, { fetchFn: answers({ three: 503 }) }), false);
+  assert.deepEqual(gone.splice(0), ['three'], 'only what the Worker did not confirm');
+  assert.equal(await watching(file, null, ['one.a.b'], { fetchFn: answers({}) }), true);
+  assert.deepEqual(gone.splice(0), ['three', 'one'], 'both agents are done with');
+  await watching(file, 'Ferry', keys, { fetchFn: none });
+  assert.equal(await watching(file, null, keys, { fetchFn: answers({ one: 503 }) }), false);
+  assert.equal(await watching(file, 'Ferry', keys, { fetchFn: none }), true, 'it is reported again');
 });
 
 test('only a personal Mac that is not managed and never sleeps speaks for the house', () => {
@@ -185,6 +279,7 @@ test('only a personal Mac that is not managed and never sleeps speaks for the ho
   const no = 'Enrolled via DEP: No\nMDM enrollment: No\n';
   assert.equal(notForHouse({ kind: 'personal' }, mac(no)), null);
   for (const [fleet, run] of [[{}, mac(no)], [{ kind: 'work' }, mac(no)], [{ kind: 'personal' }, mac('MDM enrollment: Yes (User Approved)')], [{ kind: 'personal' }, mac(undefined)], [{ kind: 'personal' }, mac(no, 'InternalBattery-0')]]) assert.ok(notForHouse(fleet, run));
+  assert.equal(notForHouse({ kind: 'personal' }, mac(undefined)), UNSAID, 'one unanswered question is not a managed Mac');
 });
 
 test('installing the page puts its server and every file it serves on the KVM', async () => {
@@ -195,4 +290,187 @@ test('installing the page puts its server and every file it serves on the KVM', 
   assert.equal(put.filter((f) => f.includes('ouro/')).length, 4);
   assert.equal((await installPage({ ssh: async () => ({ status: 1, stderr: 'No space left' }), readDevice: () => 'x' })).ok, false);
   assert.equal(realDeps('mini', {}).readDevice('page/icon-180.png')[0], 0x89, 'a picture goes over as it is, never as text');
+});
+
+// A made-up ouro-v2 with a real journal: it writes the message's key before its turn, as the real one does, then does `then`.
+// Both rows come at once: a test that sees the key counts the turn too.
+function madeUpOuro(t, then = '') {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mail-')), db = path.join(home, 'AgentBundles', 'ada.ouro', 'state', 'ouro.db'), bin = path.join(home, '.local', 'bin', 'ouro-v2');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  assert.equal(takes('ada', home), false, 'no ouro-v2 here');
+  for (const f of [db, bin]) fs.mkdirSync(path.dirname(f), { recursive: true });
+  spawnSync('/usr/bin/sqlite3', [db, 'create table inbound_journal (idempotency_key text primary key); create table turns (words text); create trigger ran after insert on inbound_journal begin insert into turns values (new.idempotency_key); end']);
+  fs.writeFileSync(bin, `#!/bin/bash
+while [ $# -gt 0 ]; do case $1 in --inbound-key) key=$2;; --message) words=$2;; esac; shift; done
+echo "$words" >> '${home}/given'
+/usr/bin/sqlite3 '${db}' '.timeout 3000' "insert into inbound_journal values ('$key')" || exit 0
+${then}
+`, { mode: 0o755 });
+  assert.deepEqual([takes('ada', home), takes(undefined, home)], [true, false]);
+  return { home, bin, turns: () => Number(spawnSync('/usr/bin/sqlite3', [db, 'select count(*) from turns'], { encoding: 'utf8' }).stdout), given: () => fs.readFileSync(path.join(home, 'given'), 'utf8') };
+}
+const KVM = 'kvm-a.example.ts.net', MAIL = { id: '11111111-2222-4333-8444-555555555555', text: "it's slow\nlook?", about: 'Studio', at: '2026-12-24T10:00:00Z', by: 'Ada Example' };
+const mailDir = (o) => path.join(o.home, 'state', 'app-mail');
+// The program itself, as the check-in starts it, with the made-up home.
+const hand = (o, fetchFn, answers = [{ kvm: KVM, mail: [MAIL] }], waitMs = 5000) => handOver(answers, { agent: 'ada', has: (id) => hasIt('ada', id, { home: o.home }), fetchFn, give: giver(mailDir(o), { agent: 'ada', waitMs, node: ['/usr/bin/env', `HOME=${o.home}`, process.execPath, PROGRAM] }) });
+
+test('the owner\'s message counts as delivered once ouro-v2 has it, whatever becomes of the turn', async (t) => {
+  for (const then of ['sleep 30', 'exit 1']) {
+    const o = madeUpOuro(t, then), said = [], from = Date.now();
+    const r = await hand(o, async (url, req) => { said.push([url, JSON.parse(req.body)]); return Response.json({ ok: true }); });
+    assert.deepEqual(r, [{ kvm: KVM, id: MAIL.id, ok: true }]);
+    assert.ok(Date.now() - from < 5000, 'the check-in never waits for the turn');
+    assert.deepEqual(said, [[`https://${KVM}:8443/api/mail`, { message: MAIL.id }]]);
+    assert.match(o.given(), /Ada Example's own message to you.*about this Mac \(Studio\).*December 24/s);
+    assert.ok(o.given().includes(MAIL.text) && o.given().includes(`fleet answer ${MAIL.id} --kvm ${KVM} <<'ANSWER'`));
+  }
+});
+
+test('a Mac that goes down after handing a message over, before the KVM hears, gives it to its agent once', async (t) => {
+  const o = madeUpOuro(t);
+  const [cut] = await hand(o, async () => { throw new Error('the power went'); });
+  assert.deepEqual([cut.ok, o.turns()], [false, 1]);
+  const [again] = await hand(o, async () => Response.json({ ok: true })); // the KVM still has it, so gives it again
+  assert.deepEqual([again.ok, o.turns()], [true, 1]);
+  assert.equal(o.given().split('--- the message ---').length - 1, 1, 'nor was it asked twice');
+  // Both KVMs, and twice at the same moment: ouro-v2's own key settles it.
+  await Promise.all([1, 2].map(() => hand(o, async () => Response.json({ ok: true }), [{ kvm: KVM, mail: [{ ...MAIL, id: 'a'.repeat(32) }] }])));
+  assert.equal(o.turns(), 2);
+});
+
+test('a message ouro-v2 did not take stays on the KVM, and an id that is none is never used', async (t) => {
+  const o = madeUpOuro(t), heard = [];
+  fs.writeFileSync(o.bin, '#!/bin/bash\necho "no daemon" >&2; exit 4\n');
+  const [r] = await hand(o, async (url) => { heard.push(url); });
+  assert.deepEqual([r.ok, heard], [false, []]);
+  assert.match(r.why, /no daemon/);
+  fs.writeFileSync(o.bin, '#!/bin/bash\nexec sleep 3\n');
+  assert.match((await hand(o, async (url) => { heard.push(url); }, undefined, 700))[0].why, /not taken it yet/);
+  assert.deepEqual(await hand(o, null, [{ kvm: KVM, mail: [{ ...MAIL, id: "' or 1=1 --" }] }, { kvm: KVM }, { kvm: KVM, mail: 'x' }]), []);
+});
+
+test('ouro-v2 that ends without recording it, or cannot be started, costs nobody a message or the check-in', async (t) => {
+  const o = madeUpOuro(t), heard = [], ok = async (url) => { heard.push(url); return Response.json({ ok: true }); };
+  fs.writeFileSync(o.bin, '#!/bin/bash\nexit 0\n');
+  assert.match((await hand(o, ok))[0].why, /not yet/);
+  assert.deepEqual(heard, []);
+  const bad = await hand(madeUpOuro(t), ok, [{ kvm: KVM, mail: [{ ...MAIL, id: 'b'.repeat(32), text: 'a\0b' }, { ...MAIL, id: 'c'.repeat(32) }] }]);
+  assert.deepEqual(bad.map((r) => r.ok), [false, true]);
+});
+
+test('a Mac that takes messages always says for whom', () => {
+  assert.equal(record({ fleet: { tell: 'ada' }, freeGb: 100 }).agent, 'ada');
+  assert.equal(record({ fleet: { tell: 'ada', agent: 'Ada' }, freeGb: 100 }).agent, 'Ada');
+});
+
+test('what a KVM sends never names another address, nor becomes part of the command', async (t) => {
+  const o = madeUpOuro(t), heard = [];
+  await hand(o, async (url) => { heard.push(url); return Response.json({ ok: true }); }, [{ kvm: KVM, mail: [{ ...MAIL, kvm: 'x; touch /tmp/no #' }] }]);
+  assert.deepEqual(heard, [`https://${KVM}:8443/api/mail`]);
+  assert.doesNotMatch(o.given(), /touch/);
+});
+
+test('an answer sent twice has one id, other words have another, and a refusal is said', async () => {
+  const ids = [], fetchFn = async (_, req) => { ids.push(JSON.parse(req.body).id); return Response.json({ ok: true, new: true }); };
+  for (const words of ['Done.', 'Done.', 'And the disk too.']) await answer(KVM, MAIL.id, words, { fetchFn });
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[0], ids[2]);
+  await assert.rejects(answer(KVM, MAIL.id, 'x', { fetchFn: async () => Response.json({ error: 'No message with that id was sent to this Mac.' }, { status: 404 }) }), /No message with that id/);
+  assert.match(letter({ ...MAIL, at: 'x' }, KVM, 'hs'), /at a time the KVM did not say/);
+});
+
+// ---------- the agent's reply, which Housesitter posts ----------
+
+const GIVEN = { kvm: KVM, by: 'Ada Example', text: MAIL.text, letter: 'the letter', agent: 'ada', session: 'housesitter-app', at: 1000 };
+const END = { at: 2000, status: 'completed', text: 'It is the disk.', steps: 2, rest: false, delivered: false };
+function box(t) {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-reply-')), 'app-mail'), posted = [], told = [];
+  t.after(() => fs.rmSync(path.dirname(dir), { recursive: true, force: true }));
+  const deps = { has: () => true, ask: async () => END, post: async (...a) => { posted.push(a); }, tell: async (agent, text) => { told.push([agent, text]); return { ok: true }; }, now: () => 3000 };
+  return { dir, posted, told, deps, note: (id = MAIL.id) => readJson(path.join(dir, `${id}.json`)) };
+}
+
+test('the agent\'s reply is posted once, and its words are kept only until then', async (t) => {
+  const b = box(t);
+  keep(b.dir, MAIL.id, GIVEN);
+  assert.equal(await reply(b.dir, MAIL.id, b.deps), 'posted');
+  assert.equal(await reply(b.dir, MAIL.id, b.deps), 'done');
+  assert.deepEqual([b.posted, b.told], [[[KVM, MAIL.id, 'It is the disk.']], []]);
+  assert.doesNotMatch(JSON.stringify(b.note()), /disk|slow|letter/);
+});
+
+test('a Mac that restarts between the reply and the post posts it later, without asking the agent again', async (t) => {
+  const b = box(t), begun = [];
+  keep(b.dir, MAIL.id, GIVEN);
+  assert.equal(await reply(b.dir, MAIL.id, { ...b.deps, post: async () => { throw new Error('fetch failed'); } }), 'not yet');
+  assert.equal(b.note().end.text, 'It is the disk.');
+  const look = (more) => goOn(b.dir, { has: () => true, going: () => false, begin: (_, id) => begun.push(id), now: 3000, ...more });
+  look({ going: () => true });
+  assert.deepEqual(begun, [], 'one that is still at it is left alone');
+  look();
+  assert.deepEqual(begun, [MAIL.id]);
+  assert.equal(await reply(b.dir, MAIL.id, { ...b.deps, ask: () => assert.fail('asked again') }), 'posted');
+  look();
+  assert.deepEqual([begun.length, b.posted.length], [1, 1]);
+  look({ now: 1000 + 2 * 86400000 });
+  assert.deepEqual(fs.readdirSync(b.dir), []);
+});
+
+test('a message ouro-v2 never took is left to the KVM, which still has it', async (t) => {
+  const b = box(t);
+  keep(b.dir, MAIL.id, GIVEN);
+  assert.equal(await reply(b.dir, MAIL.id, { ...b.deps, ask: async () => null }), 'not yet');
+  assert.equal(await reply(b.dir, MAIL.id, { ...b.deps, has: () => false }), 'not yet');
+  goOn(b.dir, { has: () => false, going: () => false, begin: () => assert.fail('started'), now: 3000 });
+  assert.deepEqual([b.posted, b.told, b.note().end], [[], [], undefined]);
+});
+
+test('after a restart, an ouro-v2 that is still starting is asked again, and after ten minutes the agent hears', async (t) => {
+  const b = box(t), down = { ...b.deps, ask: async () => ({ why: 'no daemon' }) };
+  keep(b.dir, MAIL.id, GIVEN);
+  assert.equal(await reply(b.dir, MAIL.id, down), 'not yet');
+  assert.equal(await reply(b.dir, MAIL.id, { ...down, now: () => 3000 + 11 * 60000 }), 'told');
+  assert.match(b.told[0][1], /no daemon/);
+  keep(b.dir, MAIL.id, GIVEN);
+  await reply(b.dir, MAIL.id, down);
+  assert.equal(await reply(b.dir, MAIL.id, b.deps), 'posted');
+});
+
+test('what is no reply never reaches the owner, and the agent hears why', async (t) => {
+  for (const [end, why] of [
+    [{ status: 'duplicate', text: 'already handled; the model was not called again' }, /went down before/],
+    [{ rest: true, text: 'NO_REPLY' }, /without a reply/], [{ text: '' }, /without a reply/],
+    [{ status: 'cancelled', text: 'half', why: 'the turn was stopped' }, /was stopped/], [{ text: 'x'.repeat(8001) }, /8001 characters/],
+  ]) {
+    const b = box(t);
+    keep(b.dir, MAIL.id, GIVEN);
+    assert.equal(await reply(b.dir, MAIL.id, { ...b.deps, ask: async () => ({ ...END, ...end }) }), 'told');
+    assert.deepEqual([b.posted, b.told.length, b.told[0][0]], [[], 1, 'ada']);
+    assert.match(b.told[0][1], why);
+    assert.ok(b.told[0][1].includes(MAIL.text));
+    assert.ok(!b.told[0][1].includes('already handled'));
+  }
+});
+
+test('a reply the KVM refuses, or can\'t be given for ten minutes, goes back to the agent, which is told until it hears', async (t) => {
+  for (const [error, now] of [[Object.assign(new Error('No message with that id was sent to this Mac.'), { refused: true }), 3000], [new Error('fetch failed'), 2000 + 11 * 60000]]) {
+    const b = box(t), deps = { ...b.deps, now: () => now, post: async () => { throw error; } };
+    keep(b.dir, MAIL.id, GIVEN);
+    assert.equal(await reply(b.dir, MAIL.id, { ...deps, tell: async () => ({ ok: false }) }), 'not yet');
+    assert.equal(await reply(b.dir, MAIL.id, deps), 'told');
+    assert.ok(b.told[0][1].includes(error.message) && b.told[0][1].includes('It is the disk.'));
+  }
+});
+
+test('two messages that one turn answered get one reply, and the same words from two turns are two', async (t) => {
+  const b = box(t), other = 'd'.repeat(32), joined = { ...b.deps, ask: async () => ({ ...END, steps: 0 }) };
+  keep(b.dir, MAIL.id, GIVEN);
+  keep(b.dir, other, { ...GIVEN, at: 1500 });
+  assert.equal(await reply(b.dir, other, joined), 'not yet', 'the turn that ran may not have said so yet');
+  assert.equal(await reply(b.dir, MAIL.id, b.deps), 'posted');
+  assert.equal(await reply(b.dir, other, joined), 'answered with another');
+  const later = 'e'.repeat(32);
+  keep(b.dir, later, { ...GIVEN, at: 2500 });
+  assert.equal(await reply(b.dir, later, joined), 'posted');
+  assert.equal(b.posted.length, 2);
 });

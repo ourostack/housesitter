@@ -17,6 +17,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const round1 = (n) => Math.round(n * 10) / 10;
 const round2 = (n) => Math.round(n * 100) / 100;
 const finite = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const ageMinutes = (at, now) => finite(Math.max(0, Math.round((now - Date.parse(at)) / 60000)));
 const fmtPct = (pct, cap = SWAP_MAX_PCT) => (pct > cap && Math.round(pct) <= cap ? String(round1(pct)) : String(Math.round(pct)));
 const shortSession = (id) => (id.length > 12 && /^[0-9a-f-]+$/i.test(id) ? id.slice(0, 8) : id);
 
@@ -76,6 +77,14 @@ function normalizeCopilot(rec) {
   }
   if (processes == null && rss_gb == null && sessions == null && mb_per_session == null && !raw.mcp_by_session) return null;
   return { processes, rss_gb, sessions, mb_per_session, duplicate_mcp_sessions };
+}
+
+function normalizeSync(sync, now) {
+  const held = Array.isArray(sync?.held) ? sync.held.filter((h) => h?.name).map(({ name, version, newest, since, why }) => ({
+    name, version, newest, since, why, age_min: ageMinutes(since, now),
+  })) : [];
+  const unsent = sync?.unsent ? { why: sync.unsent.why, issues: sync.unsent.issues } : null;
+  return held.length || unsent ? { held, unsent } : null;
 }
 
 /** Parse macOS `sysctl vm.swapusage` output into `{ used_gb, total_gb, pct }`, or null when unreadable. */
@@ -265,6 +274,11 @@ export function problems(rec, { diskFloorGb = DISK_FLOOR_GB, swapMaxPct = SWAP_M
   if (missing.length) p.push(`${plural(missing.length, 'USB device')} missing: ${missing.map((d) => `${d.name}${d.why?.length ? ` (${d.why.join(', ')})` : ''}`).join('; ')}`);
   if (rec.net && rec.net.default_if === null) p.push('no network route');
   if (rec.alerts?.length) p.push(`${plural(rec.alerts.length, 'system alert')} waiting for a person`);
+  if (rec.sync?.unsent) {
+    const { why, issues } = rec.sync.unsent;
+    const message = Array.isArray(issues) ? issues.join('; ') : issues;
+    p.push(`fleet sync alert unsent${why ? ` (${why})` : ''}${message ? `: ${message}` : ''}`);
+  }
   return p;
 }
 
@@ -284,17 +298,19 @@ export function beatsFromGist(gist) {
 export function fleetRows(beats, { now = Date.now(), staleMin = STALE_MIN, diskFloorGb, swapMaxPct, alwaysOn } = {}) {
   return Object.keys(beats).sort().map((name) => {
     const b = beats[name];
-    const age = Math.max(0, Math.round((now - Date.parse(b.at)) / 60000));
+    const age = ageMinutes(b.at, now);
+    const sync = normalizeSync(b.sync, now);
     const issues = problems(b, { diskFloorGb, swapMaxPct, alwaysOn });
-    const stale = Number.isNaN(age) || age > staleMin;
-    if (stale) issues.unshift(Number.isNaN(age) ? 'its last record has no usable time' : `last record ${age} min old; the Mac is off, asleep or cannot publish`);
+    const stale = age == null || age > staleMin;
+    if (stale) issues.unshift(age == null ? 'its last record has no usable time' : `last record ${age} min old; the Mac is off, asleep or cannot publish`);
     return {
-      name, age_min: Number.isNaN(age) ? null : age, stale, healthy: issues.length === 0,
+      name, age_min: age, stale, healthy: issues.length === 0,
       uptime_min: b.uptime_min ?? null, disk_free_gb: b.disk?.free_gb ?? null,
       swap: normalizeSwap(b),
       copilot: normalizeCopilot(b),
       screen: b.screen ? (b.screen.locked ? 'locked' : `unlocked, idle ${b.screen.idle_sec} s`) : null,
       accounts: b.app_accounts || [], issues,
+      ...(sync ? { sync } : {}),
     };
   });
 }
@@ -318,6 +334,12 @@ function renderCopilot(c) {
   return parts.length || per ? `copilot: ${parts.join(' · ')}${per}`.trim() : null;
 }
 
+function renderHold(h) {
+  const since = h.since ? ` since ${h.since}` : '';
+  const age = h.age_min == null ? '' : ` (${span(h.age_min)} ago)`;
+  return `    ${h.name} held at ${h.version ?? '?'} (newest ${h.newest ?? '?'})${since}${age}${h.why ? `: ${h.why}` : ''}`;
+}
+
 /** The rows as lines for a person. */
 export function renderFleet(rows) {
   if (!rows.length) return ['No health records in the fleet gist. Whatever runs on each Mac publishes `<machine>.json` there; check HOUSESITTER_FLEET_GIST.'];
@@ -328,6 +350,7 @@ export function renderFleet(rows) {
       `${r.healthy ? '○' : '●'} ${r.name.padEnd(16)} record ${span(r.age_min)} ago · up ${span(r.uptime_min)} · disk ${r.disk_free_gb ?? '?'} GB free${swap ? ` · ${swap}` : ''}${r.screen ? ` · screen ${r.screen}` : ''}`,
       ...(copilot ? [`    ${copilot}`] : []),
       ...(r.accounts.length ? [`    app accounts: ${r.accounts.join(', ')}`] : []),
+      ...(r.sync?.held || []).map(renderHold),
       ...(r.issues.length ? r.issues.map((i) => `    ⚠ ${i}`) : ['    healthy']),
     ];
   });

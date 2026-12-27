@@ -5,6 +5,8 @@ import SwiftUI
 extension EnvironmentValues {
     /// Where the sun is now, for everything it shines on.
     @Entry var sun = Sun(.now)
+    /// What New Year's Eve brings outside, if anything.
+    @Entry var newYear = NewYear.ordinary
 }
 
 extension Paint {
@@ -48,14 +50,12 @@ struct Housefront<Inside: View>: View {
     }
 }
 
-/// One Mac's window: its screen, blinds where that is private, or the room where there is none to see. It is lit once the
+/// One Mac's window: its screen, or the room where there is none to see. It is lit once the
 /// Mac has answered, and dark until then or where no Mac is known yet.
 struct Window: View {
     let mac: Mac?
     var corner = 5.0
     var trim = 7.0
-    /// How far the blinds are up.
-    var raised = 0.0
     var door: (id: String, space: Namespace.ID)?
     var screen: Screen?
     /// As large as every other window, rather than the shape of its Mac's screen.
@@ -66,7 +66,6 @@ struct Window: View {
 
     var body: some View {
         let lit = mac?.lit ?? false, frozen = mac?.frozen ?? false
-        let blinds = mac.map { $0.kvm != nil && $0.isPrivate } ?? false
         let live = screen?.seen == nil ? nil : screen
         Casing(paint: Paint(scheme), lit: lit && !frozen, corner: corner, trim: trim, door: door) {
             Color.clear.aspectRatio((even ? nil : live?.live.size) ?? CGSize(width: 16, height: 9), contentMode: .fit)
@@ -74,10 +73,9 @@ struct Window: View {
                     ZStack {
                         if let live {
                             Picture(screen: live).background(.black).saturation(frozen ? 0.4 : mac?.lost == true ? 0 : 1).opacity(mac?.lost == true ? 0.45 : 1).transition(.opacity)
-                        } else if !blinds {
+                        } else {
                             Room(name: mac?.name ?? "", lit: lit).transition(.opacity)
                         }
-                        if blinds { Blinds(raised: raised, lit: lit) }
                         if frozen { Ice(grown: grown).onAppear { withAnimation(still ? nil : .easeOut(duration: 2.6)) { grown = 1 } } }
                     }
                 }
@@ -93,9 +91,6 @@ extension Mac {
     var lit: Bool { reached && !lost && !empty && (tone == .good || tone == .warn) }
     var frozen: Bool { word == "Frozen" && !lost }
     var off: Bool { word == "Off" && !lost }
-    /// A work Mac's screen is fetched only once you go to its window.
-    var isPrivate: Bool { kind != "personal" }
-    var showsPicture: Bool { mayControl && !isPrivate }
 
     /// How it is, when there is something to say: a Mac that is fine just has its light on.
     var news: String? {

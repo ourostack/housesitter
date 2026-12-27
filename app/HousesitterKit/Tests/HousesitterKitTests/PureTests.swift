@@ -103,6 +103,14 @@ import Testing
         #expect(latest.filter { $0.name == "Laptop" }.map(\.word) == ["Needs a look"], "the latest check-in is the one told")
     }
 
+    /// The chat is about "Mac mini" to the KVMs, and about Grace's to you.
+    @Test func theChatCallsAMacWhatItsWindowDoes() {
+        let house = Self.macs(#"[{"name":"Mac mini","agent":"Grace","word":"Up","tone":"good"},{"name":"Studio","agent":"Ada","word":"Up","tone":"good"}]"#)
+        #expect(["Mac mini", "Studio", "Sold last year"].map(house.title) == ["Grace’s Mac mini", "Studio", "Sold last year"])
+        let two = house + Self.macs(#"[{"name":"Mac mini","agent":"Evangeline","word":"Up","tone":"good"}]"#)
+        #expect(two.title(of: "Mac mini") == "Mac mini", "it doesn't guess between two")
+    }
+
     /// Else the house gets shorter when Garage answers, and Studio slides away from under your finger.
     @Test func theHouseIsTheSameWhicheverKVMComesFirst() throws {
         let one = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true}]"#)
@@ -146,6 +154,8 @@ import Testing
         // Off is news, but not while Housesitter has it off for a restart.
         let off = Self.macs(#"[{"name":"A","word":"Off","tone":"bad","plug":{"on":false,"mac":true}},{"name":"A","word":"Off","tone":"bad","plug":{"on":false,"mac":true},"doing":"power_cycle"}]"#).map(\.plugOff)
         #expect(off == [true, false])
+        let trouble = Self.macs(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}},{"name":"A","word":"Up","tone":"good","plug":{"on":true,"mac":true}},{"name":"A","word":"Frozen","tone":"bad"}]"#).map(\.inTrouble)
+        #expect(trouble == [true, false, true], "a Mac that says it is well is in trouble while its plug is off")
     }
 
     @Test func readsWhatWasDoneAndByWhom() throws {
@@ -193,6 +203,33 @@ import Testing
         #expect(called("Ada's Mac mini", "Ada") == ["Ada’s Mac mini", nil])
         #expect(called("Studio", "Ada") == ["Studio", "Ada’s Mac"], "work or not is not said")
         #expect(called("Mac mini", nil) == ["Mac mini", nil])
+    }
+
+    /// Two Macs with one name are two cards, each under its own agent's name.
+    @Test func tellsTwoMacsWithOneNameApart() {
+        let twins = Self.macs(#"[{"name":"Mac mini","agent":"Grace","word":"Needs a look","tone":"warn"},{"name":"Mac mini","agent":"Ada","word":"Needs a look","tone":"warn"}]"#)
+        #expect(Set(twins.map(\.id)).count == 2)
+        #expect(twins.map(\.title) == ["Grace’s Mac mini", "Ada’s Mac mini"])
+    }
+
+    @Test func anExistingMacKeepsItsAddressAndOneCaptionAcrossLaunches() throws {
+        let own = Self.macs(#"[{"name":"birch-mini","display_names":["Birch's Mac mini"],"agent":"Birch","here":true,"word":"Needs a look","tone":"warn"}]"#)
+        let merged = try #require(Fleet.merge([studio], [studio: own]))
+        let kept = try JSONDecoder().decode([Mac].self, from: JSONEncoder().encode(merged))
+        for mac in [merged[0], kept[0]] {
+            #expect(mac.title == "Birch’s Mac mini" && mac.whose == nil)
+            #expect(mac.name == "birch-mini" && mac.id == studio.url.absoluteString)
+            #expect(Fleet.gable([mac], reachedAny: true).words == "Birch’s Mac mini: needs a look")
+        }
+        #expect(own[0].id == "birch-mini, Birch")
+    }
+
+    @Test func matchingCaptionsDoNotHideWhichMacIsWhich() {
+        let pair = Self.macs(#"[{"name":"a-mini","display_names":["The Workshop","Birch's Mac mini"],"agent":"Birch","word":"Up","tone":"good"},{"name":"b-mini","display_names":["The Workshop","Birchwood's Mac mini"],"agent":"Birchwood","word":"Up","tone":"good"}]"#)
+        #expect(pair[0].title == "The Workshop" && pair[0].whose == nil)
+        let both = Fleet.keep(pair, [], added: [], waiting: false)
+        #expect(both.map(\.title) == ["Birch’s Mac mini", "Birchwood’s Mac mini"])
+        #expect(both.map(\.id) == ["a-mini, Birch", "b-mini, Birchwood"])
     }
 
     /// Only a Mac on a KVM has a window, also when that KVM is silent, has no Mac yet, or was last seen before the app closed.
@@ -284,7 +321,19 @@ import Testing
         #expect(plainWords(answer) == "Done\nOn Studio I:\n1. Closed Update\n2. Left the files\n• one\n• under it\nls -la\nMac, Free\nStudio, 412 GB")
     }
 
+    @Test func anUnfinishedAnswerKeepsItsWords() {
+        #expect(plainWords("2 * 3 * 4, snake_case_name and **half a") == "2 * 3 * 4, snake_case_name and half a")
+        #expect(plainWords("Read [résumé](") == "Read résumé")
+        #expect(plainWords("Read [résumé](https://example.invalid/a_b") == "Read résumé https://example.invalid/a_b")
+        #expect(plainWords("**Déjà fini** and **café encore") == "Déjà fini and café encore")
+    }
+
     @Test func plainWordsStayAsTheyAre() {
-        for text in ["Studio froze at 9:16. It still has power.", "2 * 3 * 4, snake_case_name and **half a", ""] { #expect(plainWords(text) == text) }
+        for text in ["Studio froze at 9:16. It still has power.", "2 * 3 * 4, snake_case_name and **/*.log", "[1] [sic] (really!)", ""] {
+            #expect(plainWords(text) == text)
+        }
+        #expect(plainWords(#"\*\*literal and \_open \[partial]( here"#) == "**literal and _open [partial]( here")
+        #expect(plainWords("`**literal and _open`") == "**literal and _open")
+        #expect(plainWords("```swift\n**literal and _open [partial]( here") == "**literal and _open [partial]( here")
     }
 }

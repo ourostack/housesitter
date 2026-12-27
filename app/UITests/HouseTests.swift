@@ -74,6 +74,23 @@ import XCTest
         }
     }
 
+    func testExistingMacsHaveOneRecognizableCaptionEach() {
+        house(4184, ["-hour", "13", "-tailnet", "()"])
+        says("All is well")
+        let names = ["Birch’s Mac mini", "Birchwood’s Mac mini"]
+        same(names)
+        for name in names {
+            let window = button(name)
+            XCTAssertEqual(window.label, name)
+            print("Existing Mac: \(window.label) \(window.frame)")
+        }
+        XCTAssertEqual(button(names[0]).frame.height, button(names[1]).frame.height, accuracy: 1)
+        XCTAssertFalse(button("birch-mini").exists || button("birchwood-mini").exists)
+        picture("existing Macs after ordinary check-in")
+        button(names[0]).tap()
+        XCTAssertTrue(app.buttons["Control \(names[0])"].firstMatch.waitForExistence(timeout: 15))
+    }
+
     /// Without a window, a Mac in trouble is still named, with what is wrong, and opens.
     func testTroubleOnAMacWithoutAWindowIsStillTold() {
         house(4185, ["-hour", "13"])
@@ -84,6 +101,28 @@ import XCTest
         note.tap()
         XCTAssertTrue(app.staticTexts["Disk 3 GB free, below 20 GB."].firstMatch.waitForExistence(timeout: 20))
         picture("a Mac without a window")
+    }
+
+    /// What you would see at midnight on New Year's Eve with every Mac well: the show over the house, and it goes on.
+    func testFireworksAtMidnightWithEveryMacWell() {
+        house(4182, ["-date", "2027-01-01T00:00"])
+        says("All is well")
+        same(["Ada’s Mac mini", "Grace’s Mac mini"])
+        let fireworks = app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch
+        XCTAssertTrue(fireworks.waitForExistence(timeout: 10), "fireworks with every Mac well")
+        sleep(8)
+        XCTAssertTrue(fireworks.exists, "still there once every Mac has answered")
+        says("All is well")
+        picture("two at midnight on new year's eve")
+    }
+
+    /// Trouble is never dressed up, and a plug that is off is trouble too, even while its Mac says it is well.
+    func testNoFireworksWhileAPlugIsOff() {
+        house(4186, ["-date", "2027-01-01T00:00"])
+        says("Grace’s Mac mini: its plug is off", lines: "Look in on\nGrace’s Mac mini")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch.waitForNonExistence(timeout: 10), "fireworks over a Mac whose plug is off")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "Spent rockets").firstMatch.exists)
+        picture("a plug is off at midnight on new year's eve")
     }
 
     /// A phone kept dark by day has a dark sky, without a moon.

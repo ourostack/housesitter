@@ -220,6 +220,7 @@ test('housesitter peer send, flush and inbox from the shell; the queue outlives 
 const hmsg = (id, at, text) => [`${stamp(Date.parse(at))}-${id.padStart(8, '0')}.json`, JSON.stringify({ v: 1, id, at, from: 'housesitter@comet', text })];
 const fakeExec = (codes = []) => { const calls = []; return { calls, exec: async (file, argv) => { calls.push([file, ...argv]); const code = codes.shift() ?? 0; return { code, stdout: '', stderr: code ? 'daemon down' : '' }; } }; };
 const watchLog = (dir) => fs.readFileSync(path.join(dir, 'peer-watch.log'), 'utf8').trim().split('\n');
+const watchState = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'peer-watch.json'), 'utf8'));
 
 test('peer watch wakes the agent once per new message, marks nothing read and never writes', async () => {
   const { gists, gh, dir, time, p, patches } = await setup();
@@ -292,21 +293,213 @@ test('peer watch: a failed ouro msg backs off and retries; a rate-limited read w
   await gh.close();
 });
 
-test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlog, saying how long the wakes had failed', async () => {
+test('peer watch retries an unconfirmed batch with its original key, apart from later arrivals', async (t) => {
   const { gists, gh, dir, time, p } = await setup();
+  t.after(gh.close);
+  const keys = [], journal = new Set();
+  let later = false;
+  const watch = () => peerWatch({
+    p, dir, ouro: '/bin/ouro', bin: 'hs', clock: () => time.now, probe: async () => true,
+    exec: async () => ({ code: 1, stderr: 'ada runs on ouro-v2' }), has: (key) => journal.has(key),
+    turn: async ({ inboundKey, text }) => {
+      keys.push(inboundKey);
+      if (text.includes('id b3')) {
+        assert.doesNotMatch(text, /id b[12]/);
+        later = true;
+      } else if (keys.length > 1) {
+        await new Promise(setImmediate);
+        assert.ok(later, 'new arrivals do not wait for a missing receipt');
+      }
+      if (keys.length === 1) return { code: 0 }; // exit alone is not a receipt
+      journal.add(inboundKey);
+      return { code: 1, stderr: 'reply lost' };
+    },
+  });
+  const original = [hmsg('b1', '2026-11-09T11:58:00Z', 'one'), hmsg('b2', '2026-11-09T11:59:00Z', 'two')];
+  gists[H_TO_O] = Object.fromEntries(original);
+  await watch().tick();
+  assert.match(watchLog(dir).at(-1), /unconfirmed.*retry in 60 s/);
+  assert.equal(watchState(dir).etag, undefined);
+  assert.deepEqual(watchState(dir).woken ?? [], []);
+  time.now += 30000;
+  await watch().tick();
+  assert.equal(keys.length, 1);
+  gists[H_TO_O] = Object.fromEntries([...original, hmsg('b3', '2026-11-09T12:00:30Z', 'three')]);
+  time.now += 30000;
+  await watch().tick();
+  assert.ok(keys[0]);
+  assert.equal(keys.length, 3);
+  assert.equal(keys[1], keys[0]);
+  assert.notEqual(keys[2], keys[0]);
+  assert.deepEqual(watchState(dir).woken.sort(), ['b1', 'b2', 'b3']);
+  await watch().tick();
+  assert.ok(gh.requests.at(-1).etag);
+  assert.equal(journal.size, 2);
+  assert.deepEqual((await p.inbox()).messages.map((m) => m.id), ['b1', 'b2', 'b3']);
+});
+
+test('peer watch recovers a receipt after a crash between dispatch and saving the result', async (t) => {
+  const { gists, gh, dir, time, p } = await setup();
+  t.after(gh.close);
+  let taken;
+  const watch = () => peerWatch({
+    p, dir, ouro: '/bin/ouro', bin: 'hs', clock: () => time.now, probe: async () => true,
+    exec: async () => ({ code: 1, stderr: 'ada runs on ouro-v2' }), has: (key) => key === taken,
+    turn: async ({ inboundKey, text }) => {
+      if (!taken) {
+        assert.deepEqual(watchState(dir).waking[0].ids, ['c1'], 'saved before dispatch');
+        taken = inboundKey;
+        throw new Error('watch interrupted');
+      }
+      assert.doesNotMatch(text, /id c1/);
+      assert.match(text, /id c2/);
+      taken = inboundKey;
+      return { code: 0 };
+    },
+  });
+  const first = hmsg('c1', '2026-11-09T11:59:00Z', 'one');
+  gists[H_TO_O] = Object.fromEntries([first]);
+  await assert.rejects(watch().tick(), /watch interrupted/);
+  gists[H_TO_O] = Object.fromEntries([first, hmsg('c2', '2026-11-09T12:00:00Z', 'two')]);
+  await watch().tick();
+  assert.deepEqual(watchState(dir).woken, ['c1', 'c2']);
+});
+
+test('peer watch does not retry a partial download or acknowledge a message read separately', async (t) => {
+  const { gists, gh, dir, env, time } = await setup();
+  t.after(gh.close);
+  const second = hmsg('c4', '2026-11-09T11:59:00Z', 'two');
+  gists[H_TO_O] = Object.fromEntries([hmsg('c3', '2026-11-09T11:58:00Z', 'one'), second]);
+  gh.truncate.add(second[0]);
+  let offline = false;
+  const p = peer({ dir, env, fetchFn: (url, opts) => {
+    if (offline === 'listing') return Response.json({ truncated: true, files: {} });
+    if (offline && url.includes('/raw/')) return new Response('unavailable', { status: 503 });
+    return fetch(url, opts);
+  } });
+  const attempts = [], journal = new Set();
+  const w = peerWatch({
+    p, dir, ouro: '/bin/ouro', bin: 'hs', clock: () => time.now, probe: async () => true,
+    exec: async () => ({ code: 1, stderr: 'ada runs on ouro-v2' }), has: (key) => journal.has(key),
+    turn: async ({ inboundKey, text }) => {
+      attempts.push({ inboundKey, text });
+      if (attempts.length > 1) journal.add(inboundKey);
+      return { code: 0 };
+    },
+  });
+  await w.tick();
+  time.now += 60000;
+  offline = true;
+  await w.tick();
+  assert.match(watchLog(dir).at(-1), /read failed: .*503/);
+  offline = 'listing';
+  await w.tick();
+  assert.match(watchLog(dir).at(-1), /read failed: .*incomplete peer gist/);
+  assert.equal(attempts.length, 1);
+  offline = false;
+  fs.writeFileSync(path.join(dir, 'peer-seen.json'), JSON.stringify(['c4']));
+  await w.tick();
+  assert.equal(attempts[1].inboundKey, attempts[0].inboundKey);
+  assert.doesNotMatch(attempts[1].text, /id c4/);
+  assert.deepEqual(watchState(dir).woken, ['c3']);
+});
+
+test('peer watch survives a state file cut short, and says when a message went before its wake arrived', async (t) => {
+  const { gists, gh, dir, time, p } = await setup();
+  t.after(gh.close);
+  gists[H_TO_O] = Object.fromEntries([hmsg('e1', '2026-11-09T11:59:00Z', 'one')]);
+  fs.writeFileSync(path.join(dir, 'peer-watch.json'), '{"woken":["e');
+  const ok = fakeExec([1]);
+  const w = peerWatch({ p, dir, ouro: '/bin/ouro', bin: 'hs', clock: () => time.now, probe: async () => true, exec: ok.exec });
+  await w.tick();
+  assert.equal(ok.calls.length, 1);
+  assert.match(watchLog(dir)[0], /could not read peer-watch\.json: kept as peer-watch\.json\.unreadable/);
+  assert.equal(fs.readFileSync(path.join(dir, 'peer-watch.json.unreadable'), 'utf8'), '{"woken":["e');
+  gists[H_TO_O] = {};
+  await w.tick();
+  assert.match(watchLog(dir).join('\n'), /no longer waking ouroboros for e1/);
+  assert.deepEqual(watchState(dir).waking, []);
+});
+
+test('peer watch and --once cannot claim overlapping batches', async (t) => {
+  const { gists, gh, dir, p } = await setup();
+  t.after(gh.close);
+  const first = hmsg('c5', '2026-11-09T11:59:00Z', 'one');
+  gists[H_TO_O] = Object.fromEntries([first]);
+  const stale = path.join(dir, `peer-watch.${process.pid}.${crypto.randomUUID()}.lock`);
+  fs.writeFileSync(stale, '');
+  fs.utimesSync(stale, 1, 1); // a previous process with our PID
+  const calls = [];
+  const watch = () => peerWatch({
+    p, dir, ouro: '/bin/ouro', bin: 'hs', probe: async () => true,
+    exec: async (_, argv) => {
+      calls.push(argv.at(-1));
+      if (calls.length === 1) {
+        gists[H_TO_O] = Object.fromEntries([first, hmsg('c6', '2026-11-09T12:00:00Z', 'two')]);
+        await watch().tick();
+      }
+      return { code: 0 };
+    },
+  });
+  await watch().tick();
+  await watch().tick();
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(calls[1], /id c5/);
+  assert.match(calls[1], /id c6/);
+  assert.deepEqual(watchState(dir).woken, ['c5', 'c6']);
+});
+
+test('peer watch leaves an interrupted unkeyed send unconfirmed, without replaying it or hiding later messages', async (t) => {
+  const { gists, gh, dir, time, p } = await setup();
+  t.after(gh.close);
+  const calls = [];
+  const watch = () => peerWatch({
+    p, dir, ouro: '/bin/ouro', bin: 'hs', clock: () => time.now, probe: async () => true,
+    exec: async (_, argv) => {
+      calls.push(argv.at(-1));
+      return calls.length === 1 ? { code: 1, uncertain: true, stderr: 'timeout' } : { code: 0 };
+    },
+  });
+  const first = hmsg('d1', '2026-11-09T11:59:00Z', 'one');
+  gists[H_TO_O] = Object.fromEntries([first]);
+  await watch().tick();
+  assert.match(watchLog(dir).at(-1), /unconfirmed for d1.*peer inbox --peek/);
+  assert.deepEqual(watchState(dir).woken ?? [], []);
+  time.now += 180000;
+  gists[H_TO_O] = Object.fromEntries([first, hmsg('d2', '2026-11-09T12:03:00Z', 'two')]);
+  await watch().tick();
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(calls[1], /id d1/);
+  assert.deepEqual(watchState(dir).woken, ['d2']);
+  assert.deepEqual((await p.inbox()).messages.map((m) => m.id), ['d1', 'd2']);
+});
+
+test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlog, saying how long the wakes had failed', async (t) => {
+  const { gists, gh, dir, time, p } = await setup();
+  t.after(gh.close);
   const v2 = { code: 1, stdout: '', stderr: "ouroboros runs on ouro-v2, which doesn't read ouro msg's queue" };
   const turns = [];
   let ok = false;
-  const w = peerWatch({ p, dir, restartDir: path.join(scratchRoot, 'no-restart'), ouro: '/bin/ouro', bin: 'hs', every: 30, exec: async () => v2, turn: async (x) => { turns.push(x); return { code: ok ? 0 : 1, stderr: ok ? '' : 'no credential' }; }, clock: () => time.now, probe: async () => true });
+  const journal = new Set();
+  const w = peerWatch({
+    p, dir, restartDir: path.join(scratchRoot, 'no-restart'), ouro: '/bin/ouro', bin: 'hs', every: 30, exec: async () => v2,
+    has: (key) => journal.has(key), clock: () => time.now, probe: async () => true,
+    turn: async (x) => {
+      turns.push(x);
+      if (ok) journal.add(x.inboundKey);
+      return { code: ok ? 0 : 1, stderr: ok ? '' : 'no credential' };
+    },
+  });
   for (const id of ['c1', 'c2', 'c3']) { const [f, c] = hmsg(id, `2026-11-09T11:5${id[1]}:00Z`, `note ${id}`); gists[H_TO_O][f] = c; }
   const dead = new Date(time.now).toISOString().slice(0, 19);
   await w.tick();
-  assert.match(watchLog(dir).at(-1), /wake failed: exit 1: no credential/);
+  assert.match(watchLog(dir).at(-1), /wake unconfirmed: exit 1: no credential/);
   ok = true; time.now += 2 * 3600e3;
   await w.tick();
   assert.equal(turns.length, 2, 'one turn for all three');
   assert.match(turns[1].text, new RegExp(`^3 new messages [^]*id c1\\] note c1\\n[^]*id c3\\] note c3\\n[^]*had been failing since ${dead}Z.*in your own time`));
   assert.equal(turns[1].notice, null, 'a wake may be acted on');
+  assert.equal(turns[1].session, 'housesitter');
   time.now += 60e3;
   const [f4, c4] = hmsg('c4', '2026-11-09T14:01:00Z', 'fresh'); gists[H_TO_O][f4] = c4;
   await w.tick();
@@ -328,7 +521,6 @@ test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlo
   await w.tick();
   assert.match(turns.at(-1).text, /^12 new messages [^]*id d12\] n12\n[^]*y{2000}… \(cut; [^]*\n\n2 older not shown: '[^']+' 'hs' peer inbox\. To answer: /);
   assert.doesNotMatch(turns.at(-1).text, /id d11\]/);
-  await gh.close();
 });
 
 test('peer watch sends what GitHub\'s rate limit kept queued, once the wait is over', async () => {

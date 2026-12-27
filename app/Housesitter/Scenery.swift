@@ -1,3 +1,4 @@
+import HousesitterKit
 import SwiftUI
 
 extension Color {
@@ -66,20 +67,134 @@ struct Sun: Equatable {
     var gold: Double { max(0, 1 - abs(altitude - 3) / 9) }
 }
 
+/// What New Year's Eve brings outside, by the phone's own clock: from dark on 31 December a firework now and then, far off; at
+/// midnight a show that thins out and stops by one; and all of 1 January a few spent rockets on the lawn. Any other day, nothing.
+struct NewYear: Equatable {
+    /// Whether it is the evening before, when a small one goes up now and then, far off.
+    var evening = false
+    /// How many of the moments a firework of the midnight show could go up in one does: all of them at first, then fewer.
+    var sky = 0.0
+    /// Whether spent rockets lie on the lawn.
+    var lawn = false
+    static let ordinary = NewYear()
+
+    init() {}
+
+    /// By the sun itself, not as it is dimmed for a phone kept dark by day.
+    init(_ date: Date, _ calendar: Calendar = .current) {
+        let at = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
+        let minutes = Double((at.hour ?? 0) * 60 + (at.minute ?? 0))
+        switch (at.month ?? 0, at.day ?? 0) {
+        case (12, 31): evening = minutes >= 12 * 60 && Sun(date, calendar).altitude < -6 // the evening, not the night before
+        case (1, 1): (sky, lawn) = (min(1, max(0, (60 - minutes) / 50)), true)
+        default: break
+        }
+    }
+}
+
 /// Outside: the sky as it is now, and the hills the house stands among.
 struct Outdoors: View {
     let sun: Sun
+    var newYear = NewYear.ordinary
     /// How far the phone is turned from how you hold it, from -1 to 1. What is further away goes with it more.
     var lean = CGPoint.zero
+    /// VoiceOver says nothing of it. A UI test that sets the date finds what New Year brings by name.
+    private static let tested = UserDefaults.standard.string(forKey: "date") != nil
 
     var body: some View {
         ZStack {
             ForEach(Array([14.0, 9, 6, 3.5, 0].enumerated()), id: \.offset) { depth, far in
                 Distance(sun: sun, depth: depth).equatable().padding(-14).offset(x: lean.x * far, y: lean.y * far * 0.6)
+                // Fireworks between the sky and the hills, and what came down of them on the lawn.
+                if depth == 0, newYear.evening || newYear.sky > 0 { Fireworks(evening: newYear.evening, often: newYear.sky).padding(-14).offset(x: lean.x * 11, y: lean.y * 11 * 0.6).named("Fireworks") }
+                if depth == 4, newYear.lawn { SpentRockets(sun: sun).padding(-14).named("Spent rockets") }
             }
         }
         .ignoresSafeArea()
-        .accessibilityHidden(true)
+        .accessibilityHidden(!Self.tested)
+    }
+}
+
+private extension View {
+    func named(_ name: String) -> some View { accessibilityElement().accessibilityLabel(name).accessibilityIdentifier(name) }
+}
+
+/// Fireworks far off behind the hills. Each opens and fades softly, no more than three go up in a second, and with Reduce Motion
+/// one hangs still. Nothing moves while the app is out of sight.
+private struct Fireworks: View {
+    let evening: Bool
+    let often: Double
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.scenePhase) private var phase
+    /// One may go up every `beat` seconds, and each lasts `life`.
+    private let beat = 0.4, life = 2.6
+
+    var body: some View {
+        let still = still
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: still || phase != .active)) { time in
+            Canvas { c, s in
+                c.blendMode = .plusLighter
+                guard !still else { return burst(c, s, Dice(31), age: 0.4) }
+                let now = time.date.timeIntervalSinceReferenceDate, last = Int(now / beat)
+                for k in (last - Int(life / beat))...last {
+                    var dice = Dice(UInt64(max(0, k)))
+                    let chance = dice.roll()
+                    if evening ? NightSky.goesUp(at: k, { var turn = Dice(UInt64(max(0, $0))); return turn.roll() }) : chance < often { burst(c, s, dice, age: (now - Double(k) * beat) / life) }
+                }
+            }
+        }
+    }
+
+    /// One burst, from `age` 0 as it opens to 1 as the last of it fades.
+    private func burst(_ c: GraphicsContext, _ s: CGSize, _ dice: Dice, age: Double) {
+        guard age > 0.01, age < 1 else { return }
+        var dice = dice
+        // At midnight they are the show: larger, with longer and brighter sparks. In the evening one is small and far off.
+        let show = !evening && often >= 0.5, sparks = show ? 22 : 18, width = show ? 2.4 : evening ? 1.9 : 1.5, from = show ? 0.45 : evening ? 0.6 : 0.7
+        let at: CGPoint, size: Double
+        if evening {
+            (at, size) = NightSky.evening(in: s) { dice.roll($0) }
+        } else {
+            // High, where the roof leaves sky: lower down, the house hides most of each one.
+            at = CGPoint(x: s.width * dice.roll(0.10...0.90), y: s.height * 0.60 * dice.roll(0.18...0.38))
+            size = min(s.width, 460) * (show ? dice.roll(0.10...0.15) : dice.roll(0.04...0.06))
+        }
+        let color = Color.hex([0xFFD27A, 0xFF9AAE, 0x9EF0C9, 0xA9CCFF, 0xFFF1D6][Int(dice.roll() * 5)])
+        // It opens fast and slows, sinks a little, and comes and goes gently: never a flash.
+        let reach = size * (1 - pow(1 - age, 3)), light = min(1, age / 0.15) * pow(1 - age, evening ? 1.1 : 1.5)
+        let middle = CGPoint(x: at.x, y: at.y + size * NightSky.sinks * age * age), halo = reach * NightSky.light
+        c.fill(Path(ellipseIn: CGRect(x: middle.x - halo, y: middle.y - halo, width: halo * 2, height: halo * 2)),
+               with: .radialGradient(Gradient(colors: [color.opacity((show ? 0.32 : evening ? 0.30 : 0.18) * light), .clear]), center: middle, startRadius: 0, endRadius: halo))
+        for i in 0..<sparks {
+            let a = 2 * Double.pi * (Double(i) + dice.roll(-0.3...0.3)) / Double(sparks), r = reach * dice.roll(0.8...1)
+            let tip = CGPoint(x: middle.x + cos(a) * r, y: middle.y + sin(a) * r), tail = CGPoint(x: middle.x + cos(a) * r * from, y: middle.y + sin(a) * r * from)
+            var spark = Path()
+            spark.move(to: tail); spark.addLine(to: tip)
+            c.stroke(spark, with: .linearGradient(Gradient(colors: [color.opacity(0), color.opacity(light)]), startPoint: tail, endPoint: tip), style: StrokeStyle(lineWidth: width, lineCap: .round))
+            if show { c.fill(Path(ellipseIn: CGRect(x: tip.x - width, y: tip.y - width, width: width * 2, height: width * 2)), with: .color(color.opacity(light))) }
+        }
+    }
+}
+
+/// The morning after: a few spent rockets on the lawn, out at the sides where the house leaves grass.
+private struct SpentRockets: View {
+    let sun: Sun
+
+    var body: some View {
+        Canvas { c, s in
+            let dim = sun.isUp ? 0 : 0.55
+            // How far in from its side (from the right when less than 0), how far down, which way it lies, and its paper.
+            for (x, y, turn, paper) in [(29.0, 0.845, -0.35, 0xC8463C), (31.0, 0.885, 0.3, 0x3D6FB0), (-29.0, 0.86, 2.7, 0xD9A53A), (-31.0, 0.9, 3.4, 0xC8463C)] as [(Double, Double, Double, UInt32)] {
+                c.drawLayer { r in
+                    r.translateBy(x: x < 0 ? s.width + x : x, y: s.height * y)
+                    r.rotate(by: .radians(turn))
+                    // Its stick, its tube and the burnt end.
+                    r.fill(Path(CGRect(x: -13, y: -0.4, width: 16, height: 0.8)), with: .color(Color.hex(0x9A7B55).mix(with: .black, by: dim)))
+                    r.fill(Path(roundedRect: CGRect(x: 2, y: -1.6, width: 9, height: 3.2), cornerRadius: 1), with: .color(Color.hex(paper).mix(with: .black, by: dim)))
+                    r.fill(Path(CGRect(x: 10, y: -1.6, width: 2, height: 3.2)), with: .color(Color.hex(0x2A2522).mix(with: .black, by: dim)))
+                }
+            }
+        }
     }
 }
 
@@ -130,8 +245,8 @@ private struct Distance: View, @MainActor Equatable {
 
     /// Tonight's moon, as full as it is.
     private func moon(_ c: GraphicsContext, _ s: CGSize) {
-        let at = CGPoint(x: s.width * 0.18, y: s.height * 0.118), r = 14.0, lit = 0.5 - 0.5 * cos(2 * .pi * sun.moon)
-        c.fill(Path(ellipseIn: CGRect(x: at.x - 90, y: at.y - 90, width: 180, height: 180)), with: .radialGradient(Gradient(colors: [.hex(0xDDF1E6).opacity(0.34 * lit), .hex(0xDDF1E6).opacity(0.10 * lit), .hex(0xDDF1E6).opacity(0.02 * lit), .clear]), center: at, startRadius: 6, endRadius: 90))
+        let at = NightSky.moon(in: s), glow = NightSky.glow, r = 14.0, lit = 0.5 - 0.5 * cos(2 * .pi * sun.moon)
+        c.fill(Path(ellipseIn: CGRect(x: at.x - glow, y: at.y - glow, width: glow * 2, height: glow * 2)), with: .radialGradient(Gradient(colors: [.hex(0xDDF1E6).opacity(0.34 * lit), .hex(0xDDF1E6).opacity(0.10 * lit), .hex(0xDDF1E6).opacity(0.02 * lit), .clear]), center: at, startRadius: 6, endRadius: glow))
         c.fill(Path(ellipseIn: CGRect(x: at.x - r, y: at.y - r, width: 2 * r, height: 2 * r)), with: .color(.white.opacity(0.07)))
         let waxing = sun.moon < 0.5, bulge = r * cos(2 * .pi * sun.moon)
         var p = Path()
@@ -442,29 +557,6 @@ struct Room: View {
 /// Daylight caught by the glass.
 struct Glint: View {
     var body: some View { LinearGradient(stops: [.init(color: .white.opacity(0.20), location: 0), .init(color: .white.opacity(0.06), location: 0.30), .init(color: .clear, location: 0.31), .init(color: .clear, location: 0.40), .init(color: .white.opacity(0.07), location: 0.41), .init(color: .clear, location: 0.52)], startPoint: .topLeading, endPoint: .bottomTrailing) }
-}
-
-/// Blinds that gather at the top as they go up, with the room's light behind them.
-struct Blinds: View, @MainActor Animatable {
-    var raised: Double
-    let lit: Bool
-    var animatableData: Double { get { raised } set { raised = newValue } }
-
-    var body: some View {
-        Canvas { c, s in
-            let slats = max(8, Int(s.height / 9)), drop = s.height * (1 - raised), step = drop / Double(slats)
-            if raised == 0 { c.fill(Path(CGRect(origin: .zero, size: s)), with: .color(lit ? .hex(0xFFD27A) : .hex(0x0B1A1E))) }
-            for i in 0..<slats {
-                let r = CGRect(x: 0, y: Double(i) * step, width: s.width, height: step * 0.86)
-                c.fill(Path(r), with: .linearGradient(Gradient(colors: lit ? [.hex(0xF6E3BC), .hex(0xE2C48C), .hex(0xBD9558)] : [.hex(0x6D8780), .hex(0x4B645E), .hex(0x33484A)]), startPoint: r.origin, endPoint: CGPoint(x: 0, y: r.maxY)))
-            }
-            // The lamp shows through where it stands.
-            if lit { c.blendMode = .plusLighter; c.fill(Path(CGRect(x: 0, y: 0, width: s.width, height: drop)), with: .radialGradient(Gradient(colors: [.hex(0xFFC868).opacity(0.34), .clear]), center: CGPoint(x: s.width * 0.70, y: s.height * 0.5), startRadius: 0, endRadius: s.width * 0.48)); c.blendMode = .normal }
-            for x in [0.17, 0.83] { c.fill(Path(CGRect(x: s.width * x, y: 0, width: 1.5, height: drop)), with: .color(.hex(0x7C6840).opacity(0.65))) }
-            c.fill(Path(CGRect(x: 0, y: drop - 5, width: s.width, height: 5)), with: .color(lit ? .hex(0xF3E4C2) : .hex(0x5D7771)))
-        }
-        .opacity(raised >= 1 ? 0 : 1)
-    }
 }
 
 /// Ice that grows in from the corners of the glass and leaves the middle clear.
