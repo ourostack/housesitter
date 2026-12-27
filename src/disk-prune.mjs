@@ -875,7 +875,9 @@ const kids = (dir, skip) => {
 
 /** How big each top-level folder is, for the check-in's disk warning (disk-warning.mjs). Measures only directories, without following links,
  * crossing to another volume, opening session histories or updating the cleaner's index. `atLeast` names those with a part that
- * can't be read, and `missed` those that took too long. `onFolder` gets the result so far after each. */
+ * can't be read, and `missed` those that took too long. `onFolder` gets the result so far after each.
+ * `nice` alone, never `background`: on a Mac at 13 times its processors' load, taskpolicy -b held one 5 MB folder for six minutes,
+ * and a busy Mac is the one that fills. */
 export function measureFolders({ home = os.homedir(), budget, onFolder = () => {} }) {
   const sizes = {}, atLeast = [], missed = [], seen = new Set(), until = performance.now() + budget, device = fs.statSync(home).dev;
   const local = (dir) => {
@@ -902,7 +904,7 @@ export function measureFolders({ home = os.homedir(), budget, onFolder = () => {
   const slow = [];
   const look = (dir, name, cap) => {
     const timeout = Math.floor(Math.min(cap, until - performance.now()));
-    const r = timeout > 0 ? nice('/usr/bin/du', ['-skx', dir], { timeout, killSignal: 'SIGKILL' }) : null;
+    const r = timeout > 0 ? sh('/usr/bin/nice', ['-n', '10', '/usr/bin/du', '-skx', dir], { timeout, killSignal: 'SIGKILL' }) : null;
     const kb = /^(\d+)\s/.exec(r?.stdout)?.[1];
     if (!kb || r.error || r.signal) return false;
     sizes[name] = Number(kb) * 1024;
