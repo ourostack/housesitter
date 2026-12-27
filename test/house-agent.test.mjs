@@ -30,12 +30,22 @@ const loader = `
     if (!exists(p)) throw Object.assign(new Error('already moved'), { code: 'ENOENT' });
     note({ deleted: op }); throw new Error('no removal in a check-in');
   };
+  // The measuring process runs with the same made-up Mac, and is done by the next minute.
+  const { spawn, spawnSync } = child;
+  child.spawn = (file, args, opts) => {
+    if (!args[0]?.endsWith('disk-warning.mjs')) return spawn(file, args, opts);
+    note({ measuring: true });
+    if (!made.stuck) spawnSync(file, [...process.execArgv, ...args], { stdio: 'inherit' });
+    return { on() { return this; }, unref() {} };
+  };
   child.spawnSync = (file, args, opts) => {
     if (file === '/bin/launchctl' && args[0] === 'print') return { status: 0, stdout: '' };
     if (args.includes('/usr/bin/du') || file === '/usr/bin/du') {
       const folder = args.at(-1).replace(process.env.HOME, '~');
       note({ measured: folder, timeout: opts.timeout });
+      if (made.slow?.includes(folder)) return { status: null, signal: 'SIGKILL', error: new Error('ETIMEDOUT'), stdout: '' };
       const size = made.folders?.[folder];
+      if (made.partly?.includes(folder)) return { status: 1, stdout: size * 2 ** 20 + '\\t' + folder + '\\n' };
       return size == null ? { status: 1, stdout: '' } : { status: 0, stdout: size * 2 ** 20 + '\\t' + folder + '\\n' };
     }
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
@@ -85,7 +95,9 @@ function mac(t, fleet, configFields = {}) {
   fs.writeFileSync(ouro, `#!${process.execPath}
     const [cmd, to, agent, why, reason, text] = process.argv.slice(2);
     if (cmd !== 'msg' || to !== '--to' || why !== '--why' || !reason || !text) process.exit(2);
-    if (JSON.parse(process.env.MADE_UP).refuse) process.exit(1);
+    const made = JSON.parse(process.env.MADE_UP);
+    if (made.dies) process.kill(process.ppid, 'SIGKILL');
+    if (made.refuse || made.dies) process.exit(1);
     require('node:fs').appendFileSync(process.env.SEEN, JSON.stringify({ agent, text }) + '\\n');
   `, { mode: 0o700 });
   const run = (args, { job = false, launchd = job, ...made } = {}) => {
@@ -155,7 +167,7 @@ for (const disabled of [false, true]) test(`only this Mac's agent hears once per
   const cfg = disabled ? { agent: 'gull', launchd_disabled: ['bot.ouro.housesitter.disk-prune', 'bot.ouro.housesitter.build-sweep'], disk_prune: { floor_gib: 310 } } : {};
   const m = mac(t, disabled ? { ...on, agent: 'Gull' } : { ...on, tell: 'ferry' }, cfg);
   const floor = disabled ? 310 : 200;
-  const tick = (minute, free, growth, expected) => {
+  const tick = (minute, free, growth, { measures = false, tells = false } = {}) => {
     const folders = { '~/archive': 300, '~/other': 17, '~/tools': 16, '~/bundles': 1 + growth, '~/Documents': 5 };
     const r = m.job({ minute, free, folders });
     assert.equal(r.status, 0, r.stderr);
@@ -165,64 +177,91 @@ for (const disabled of [false, true]) test(`only this Mac's agent hears once per
     assert.deepEqual(diskSpace(r), []);
     assert.doesNotMatch(JSON.stringify(r.all.filter((x) => x.page || x.here)), /GiB|GB free|archive|bundles/i);
     assert.ok(!r.all.some((x) => x.deleted || x.unexpected || ['bootstrap', 'bootout', 'kickstart', 'enable'].includes(x.launchctl) || x.measured === '~/Documents'));
-    const walks = r.all.filter((x) => x.measured);
-    assert.equal(walks.length > 0, minute === 0 || expected);
-    assert.ok(walks.every((x) => x.timeout > 0 && x.timeout <= 2000));
+    assert.equal(r.all.some((x) => x.measuring), measures, `minute ${minute}`);
     const messages = r.all.filter((x) => x.agent);
-    assert.deepEqual(messages.map((x) => x.agent), expected ? [disabled ? 'gull' : 'ferry'] : []);
+    assert.deepEqual(messages.map((x) => x.agent), tells ? [disabled ? 'gull' : 'ferry'] : [], `minute ${minute}`);
     return messages[0]?.text;
   };
-  tick(0, 650, 0, false);
-  const fast = tick(60, 400, 12, true);
-  assert.match(fast, /400\.0 GiB free/);
-  assert.match(fast, /250\.0 GiB in 60 min/);
+  tick(0, 650, 0, { measures: true });
+  tick(1, 650, 0);
+  tick(60, 400, 12, { measures: true });
+  const fast = tick(61, 399, 12, { tells: true });
+  assert.match(fast, /399\.0 GiB free/);
+  assert.match(fast, /250\.0 GiB in 59 min/);
   assert.match(fast, /~\/archive.*300\.0 GiB/);
   assert.match(fast, /~\/bundles.*13\.0 GiB.*\+12\.0 GiB/);
-  tick(61, 395, 13, false);
-  tick(240, floor, 13, false);
-  const low = tick(241, floor - 1, 14, true);
+  assert.match(fast, /Never looked at: personal folders/);
+  tick(62, 395, 13);
+  tick(240, floor, 13);
+  tick(241, floor - 1, 14, { measures: true });
+  const low = tick(242, floor - 1, 14, { tells: true });
   assert.ok(low.includes(`below the ${floor}.0 GiB`), low);
   assert.match(low, /1\.0 GiB in 1 min/);
-  tick(242, floor - 2, 15, false);
-  tick(480, 12, 16, false);
+  for (const [i, free] of [floor + 1, floor - 1, floor + 40, floor - 1].entries()) tick(243 + i, free, 15);
+  tick(480, 25, 16, { measures: false });
+  assert.match(tick(481, 12, 16, { measures: true, tells: true }), /12\.0 GiB free, nearly full/);
+  tick(482, 2, 16);
   assert.doesNotMatch(fs.readFileSync(path.join(m.dir, 'Library/Caches/housesitter/restart-copilot/told.log'), 'utf8'), /archive|bundles/);
 });
 
-test('a rolling drop and crossing together retry once offline, then rearm after recovery', (t) => {
+test('a drop and a crossing go out as one message, offline too, and again only after recovery', (t) => {
   const m = mac(t, { ...on, tell: 'ferry' });
   const tick = (minute, free, refuse = false) => {
     const r = m.job({ minute, free, refuse, offline: true, folders: { '~/cache\n"old"': 90 } });
     assert.match(r.stderr, /Tailscale is not answering/);
-    if (refuse) assert.match(r.stderr, /will retry/);
-    if (minute === 3) assert.ok(!r.all.some((x) => x.measured), 'retry uses the recent measurements');
+    if (refuse) assert.match(r.stderr, /did not reach ferry/);
     return r.all.filter((x) => x.agent).map((x) => x.text);
   };
   assert.deepEqual(tick(0, 249), []);
   assert.deepEqual(tick(1, 220), []);
-  assert.deepEqual(tick(2, 199, true), []);
-  const retry = tick(3, 198);
-  assert.equal(retry.length, 1);
-  assert.match(retry[0], /below the 200\.0 GiB cleaning floor.*Lost 50\.0 GiB in 2 min/);
-  assert.ok(retry[0].includes('~/cache \\"old\\"'));
-  assert.match(retry[0], /Some folders could not be measured/);
-  assert.deepEqual(tick(4, 190), []);
-  assert.deepEqual(tick(5, 300), []);
-  assert.equal(tick(6, 190).length, 1);
+  assert.deepEqual(tick(2, 199), []);
+  assert.deepEqual(tick(3, 198, true), []);
+  assert.deepEqual(tick(4, 198), [], 'not every minute');
+  const [again, ...more] = tick(5, 198);
+  assert.deepEqual(more, []);
+  assert.match(again, /below the 200\.0 GiB cleaning floor.*Lost 50\.0 GiB in 2 min/);
+  assert.ok(again.includes('~/cache \\"old\\"'));
+  assert.deepEqual(tick(6, 190), []);
+  assert.deepEqual(tick(7, 300), []);
+  assert.deepEqual(tick(8, 190), []);
+  assert.equal(tick(9, 190).length, 1);
 });
 
-test('a delayed retry keeps the original growth and rate; a bad folder or linked parent cannot silence it', (t) => {
+test('a late message keeps the first growth and rate, through a second warning and a linked parent', (t) => {
   const m = mac(t, { ...on, tell: 'ferry' });
   fs.symlinkSync('Documents', path.join(m.dir, '.copilot'));
-  const run = (minute, free, refuse = false) => m.job({ minute, free, refuse, unreadable: true,
+  const run = (minute, free, refuse = false) => m.job({ minute, free, refuse, unreadable: true, partly: ['~/growing'],
     folders: { '~/Documents/private': 240, '~/archive': 200, '~/other': 50, '~/tools': 30, '~/growing': minute ? 21 : 1 } });
-  const before = run(0, 650), pending = run(60, 400, true), retry = run(66, 398);
-  assert.match(pending.stderr, /will retry/);
-  assert.ok(![before, pending, retry].some((r) => r.all.some((x) => /Documents|\.copilot/.test(x.measured))));
-  assert.ok(!retry.all.some((x) => x.measured));
-  const messages = retry.all.filter((x) => x.agent);
+  const all = [run(0, 650), run(59, 650), run(60, 400), run(61, 400, true), run(62, 199), run(63, 199)];
+  assert.ok(!all.some((r) => r.all.some((x) => /Documents|\.copilot/.test(x.measured))));
+  const messages = all.flatMap((r) => r.all.filter((x) => x.agent));
   assert.equal(messages.length, 1);
-  assert.match(messages[0].text, /398\.0 GiB free.*Lost 250\.0 GiB in 60 min.*~\/growing.*\+20\.0 GiB/);
-  assert.ok(!run(67, 395).all.some((x) => x.agent));
+  assert.match(messages[0].text, /199\.0 GiB free, below the 200\.0 GiB.*Lost 451\.0 GiB in 3 min.*~\/growing.*at least 21\.0 GiB \(\+20\.0 GiB/);
+});
+
+test('a folder too big to measure in time is named, with its size at the last look', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' }), folders = { '~/bundles': 280, '~/new': 0, '~/small': 3 };
+  m.job({ minute: 0, free: 650, folders });
+  m.job({ minute: 60, free: 400, folders, slow: ['~/bundles', '~/new'] });
+  const [{ text }] = m.job({ minute: 61, free: 400, folders }).all.filter((x) => x.agent);
+  assert.match(text, /Not measured in time, so look at these too: "~\/bundles" \(280\.0 GiB last time\),.*"~\/new"/);
+});
+
+test('measuring that never ends delays a warning by fifteen minutes at most', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' }), folders = { '~/bundles': 280 };
+  m.job({ minute: 0, free: 650, folders });
+  const told = [60, 61, 74, 75].map((minute) => m.job({ minute, free: 400, folders, stuck: true }).all.filter((x) => x.agent));
+  assert.deepEqual(told.map((x) => x.length), [0, 0, 0, 1]);
+  assert.match(told[3][0].text, /Folders as they were at .*before this.*~\/bundles.*280\.0 GiB/);
+});
+
+test('a check-in stopped while it sends a warning sends it again later', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  m.job({ minute: 0, free: 650 });
+  m.job({ minute: 1, free: 10, dies: true });
+  const next = m.job({ minute: 2, free: 10 });
+  assert.deepEqual(diskSpace(next), ['disk 11 GB free, below 20 GB']);
+  assert.equal(m.job({ minute: 3, free: 10 }).all.filter((x) => x.agent).length, 1);
 });
 
 test('a display name alone gets no private measurements; the usual low-space problem remains', (t) => {
@@ -237,25 +276,23 @@ test("the owner's page says the disk is nearly full only while the agent can't b
   const tick = (minute, free, refuse = false) => m.job({ minute, free, refuse });
   assert.deepEqual(diskSpace(tick(0, 650)), []);
   assert.deepEqual(diskSpace(tick(1, 10, true)), [], 'the agent is about to be told');
-  const again = tick(2, 10, true);
-  assert.deepEqual(diskSpace(again), ['disk 11 GB free, below 20 GB']);
-  assert.ok(!again.all.some((x) => x.agent));
+  assert.deepEqual(diskSpace(tick(2, 10, true)), ['disk 11 GB free, below 20 GB']);
   const told = tick(3, 10).all.filter((x) => x.agent);
   assert.equal(told.length, 1);
-  assert.match(told[0].text, /deleted nothing and hasn't told your owner/);
+  assert.match(told[0].text, /nearly full.*\n.*deleted nothing/);
   assert.deepEqual(diskSpace(tick(4, 9)), []);
   assert.deepEqual(diskSpace(tick(600, 9)), [], 'a Mac that slept has still told its agent');
 });
 
-test('a first reading under the floor waits for durable deduplication, even without folder sizes', (t) => {
+test('a warning that cannot be saved is not sent, and the page tells the owner meanwhile', (t) => {
   const m = mac(t, { ...on, tell: 'ferry' });
   const full = m.job({ minute: 0, free: 10, noSpace: true });
   assert.match(full.stderr, /disk full.*try again/);
   assert.ok(!full.all.some((x) => x.agent));
-  assert.deepEqual(diskSpace(full), ['disk 11 GB free, below 20 GB'], 'nobody else has said so yet');
+  assert.deepEqual(diskSpace(full), ['disk 11 GB free, below 20 GB']);
   const messages = m.job({ minute: 1, free: 10 }).all.filter((x) => x.agent);
   assert.equal(messages.length, 1);
-  assert.match(messages[0].text, /below the 200\.0 GiB.*No earlier reading.*Folder sizes were unavailable/);
+  assert.match(messages[0].text, /nearly full.*No earlier reading.*Folder sizes: none yet/);
   assert.ok(!m.job({ minute: 2, free: 9 }).all.some((x) => x.agent));
 });
 

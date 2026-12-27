@@ -873,15 +873,15 @@ const kids = (dir, skip) => {
   catch (e) { if (e.code !== 'ENOENT') console.error(`Could not list disk usage folders (${e.code}).`); return []; }
 };
 
-// A check-in has seconds, not the cleaner's fifteen minutes. Measure only directories, without following links,
-// crossing to another volume, opening session histories or updating the cleaner's index.
-export function checkInFolders(home = os.homedir()) {
-  const sizes = {}, seen = new Set(), until = performance.now() + 15000, device = fs.statSync(home).dev;
-  let partial = false;
+/** How big each top-level folder is, for the check-in's disk warning (disk-warning.mjs). Measures only directories, without following links,
+ * crossing to another volume, opening session histories or updating the cleaner's index. `atLeast` names those with a part that
+ * can't be read, and `missed` those that took too long. `onFolder` gets the result so far after each. */
+export function measureFolders({ home = os.homedir(), budget, onFolder = () => {} }) {
+  const sizes = {}, atLeast = [], missed = [], seen = new Set(), until = performance.now() + budget, device = fs.statSync(home).dev;
   const local = (dir) => {
     let st;
     try { st = fs.lstatSync(dir, { throwIfNoEntry: false }); }
-    catch { partial = true; return null; }
+    catch { return null; }
     return st?.isDirectory() && st.dev === device ? st : null;
   };
   const roots = [[os.tmpdir(), '$TMPDIR'], ['/private/tmp', '/private/tmp']];
@@ -900,17 +900,21 @@ export function checkInFolders(home = os.homedir()) {
   for (const [, n] of kids(home, [])) if (!skip.includes(n.toLowerCase())) add(n);
   roots.push(['/opt', '/opt'], ['/Applications', '/Applications']);
   for (const [dir, name] of roots) {
-    const timeout = Math.min(2000, Math.floor(until - performance.now()));
-    if (timeout <= 0) { partial = true; break; }
     const st = local(dir);
     if (!st || seen.has(st.ino)) continue;
     seen.add(st.ino);
-    const r = nice('/usr/bin/du', ['-skx', dir], { timeout, killSignal: 'SIGKILL' });
-    const kb = /^(\d+)\s/.exec(r.stdout)?.[1];
-    if (r.status === 0 && kb) sizes[name] = Number(kb) * 1024;
-    else partial = true;
+    // No one folder may use up the time of all the others.
+    const timeout = Math.floor(Math.min(budget / 3, until - performance.now()));
+    const r = timeout > 0 ? nice('/usr/bin/du', ['-skx', dir], { timeout, killSignal: 'SIGKILL' }) : null;
+    const kb = /^(\d+)\s/.exec(r?.stdout)?.[1];
+    if (!kb || r.error || r.signal) missed.push(name);
+    else {
+      sizes[name] = Number(kb) * 1024;
+      if (r.status !== 0) atLeast.push(name); // du leaves out what it may not read, and still gives the rest
+    }
+    onFolder({ sizes, atLeast, missed });
   }
-  return { sizes, partial };
+  return { sizes, atLeast, missed };
 }
 
 const sizeOf = (p, { device, until, clock } = {}) => {
