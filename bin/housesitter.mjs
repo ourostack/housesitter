@@ -584,8 +584,9 @@ async function controllerAdd(mac, host) {
   if (/^-|\s/.test(host)) throw new Refusal('input-invalid', `"${host}" is not a host ssh can name: give it as \`ssh <host>\` reaches it`);
   if (opt.receive) {
     if (process.stdin.isTTY) throw new Refusal('input-invalid', `--receive is the other Mac's half, run over SSH. On a Mac that administers ${mac}'s KVM, run: housesitter controller add ${mac} ${host}`);
-    const { entry, knownHosts, controllers } = JSON.parse((await new Promise((res) => { let b = ''; process.stdin.on('data', (d) => { b += d; }); process.stdin.on('end', () => res(b)); })) || '{}');
+    const { entry, knownHosts, controllers, peerKey } = JSON.parse((await new Promise((res) => { let b = ''; process.stdin.on('data', (d) => { b += d; }); process.stdin.on('end', () => res(b)); })) || '{}');
     const r = Controller.receive({ name: mac, entry, knownHosts, controllers, dryRun: !!opt['dry-run'], cfg: loadConfig(), save: (fn) => updateMac(mac, fn), keygen: Controller.keygen(spawnSync) });
+    if (peerKey && !opt['dry-run']) r.peer = await pushPeerTrust({ name: mac, configFile: configPath(), deps: realDeps(mac, { secrets: secretStore(), saveMac: (fn) => updateMac(mac, fn) }) }, { keyOnly: true });
     if (json) emit(r); else say(`${r.here}: ${r.filled.length ? `filled ${r.filled.join(', ')}` : 'entry complete'}; ${r.known_hosts} host key line(s) added; root key ${r.key}`);
     return 0;
   }

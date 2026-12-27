@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { adopt } from '../src/adopt.mjs';
+import { adopt, pushPeerTrust } from '../src/adopt.mjs';
+import { loadKey } from '../src/peer-sign.mjs';
 import { onHost, receive, steps } from '../src/controller.mjs';
 import { adminFacts } from '../src/doctor.mjs';
 import { knownHostsPath, sshKeyPath } from '../src/sitter.mjs';
@@ -18,7 +19,7 @@ const PIN = 'kvm.tail.ts.net ecdsa-sha2-nistp256 AAAApinned';
 const ENTRY = { kvm: { endpoints: [{ label: 'tailnet', url: 'https://kvm.tail.ts.net' }], tls_sha256: 'AB:CD', user: 'admin', admin_password: REF, ssh_key: '~/.ssh/mini-only' }, mac_password: 'keychain:housesitter/mini-mac-password', controllers: ['mini'] };
 
 // The other Mac ("laptop") runs housesitter for real in-process (receive, secret, doctor's admin facts) in its own home.
-function world({ hostEntry, reachable = true } = {}) {
+function world({ hostEntry, reachable = true, peer = async () => ({ ok: true, kid: 'mac-laptop', keys: ['mac-laptop', 'mac-mini'] }) } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-ctl-'));
   const host = { cfg: { macs: hostEntry ? { mini: structuredClone(hostEntry) } : {} }, vault: {}, home, calls: [] };
   const kvm = { keys: new Set(['ecdsa-sha2-nistp256 AAAAmini housesitter mini']), calls: [] };
@@ -30,6 +31,8 @@ function world({ hostEntry, reachable = true } = {}) {
     const a = args(cmd);
     if (a[0] === 'controller') {
       const r = receive({ name: a[2], ...JSON.parse(input || '{}'), dryRun: a.includes('--dry-run'), cfg: host.cfg, save: (fn) => fn(host.cfg.macs[a[2]] ??= {}), home, here: 'laptop', keygen: (k, n) => { fs.writeFileSync(k, 'PRIVATE KEY laptop'); fs.writeFileSync(`${k}.pub`, `ecdsa-sha2-nistp256 AAAAlaptop housesitter ${n} on laptop\n`); } });
+      // The bin's half: the other Mac seals its own signing key over its own root SSH.
+      if (JSON.parse(input || '{}').peerKey && peer) r.peer = await peer(home);
       return { status: 0, stdout: `${JSON.stringify(r)}\n`, stderr: '' };
     }
     if (a[0] === 'secret') { const ref = host.cfg.macs[a[1]].kvm.admin_password; host.vault[ref] = input; return { status: 0, stdout: `stored at ${ref}\n`, stderr: '' }; }
@@ -57,13 +60,14 @@ test('controller add: the other Mac gets the entry, the pinned host key, the pas
   const w = world();
   const results = await w.run();
   assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
-  assert.deepEqual(results.map((r) => r.id), ['here', 'receive', 'password', 'root-key', 'check', 'controllers']);
+  assert.deepEqual(results.map((r) => r.id), ['here', 'receive', 'password', 'root-key', 'check', 'peer-key', 'controllers']);
   assert.equal(w.host.vault[REF], PW, 'the password is in the other Mac\'s Keychain');
   assert.deepEqual(w.host.cfg.macs.mini.kvm.endpoints, ENTRY.kvm.endpoints);
   assert.equal(w.host.cfg.macs.mini.kvm.tls_sha256, 'AB:CD');
   assert.equal(w.host.cfg.macs.mini.kvm.ssh_key, undefined, 'a key path on the first Mac means nothing on the other');
   assert.equal(fs.readFileSync(knownHostsPath('mini', w.home), 'utf8'), `${PIN}\n`);
   assert.ok(w.kvm.keys.has('ecdsa-sha2-nistp256 AAAAlaptop housesitter mini on laptop'), 'the other Mac\'s own public key is on the KVM');
+  assert.match(results.find((r) => r.id === 'peer-key').detail, /key mac-laptop sealed; the KVM now trusts mac-laptop, mac-mini/);
   assert.deepEqual(w.here.entry.controllers, ['mini', 'laptop']);
   assert.deepEqual(w.host.cfg.macs.mini.controllers, ['mini', 'laptop']);
   assert.match(results.at(-1).detail, /mini, laptop; laptop's root key and admin password were checked above/);
@@ -139,4 +143,33 @@ test('controller add --receive, run as the other Mac runs it: stdin in, JSON out
   assert.match(out.pub, /^ecdsa-sha2-nistp256 /);
   assert.ok(fs.existsSync(path.join(home, '.ssh', 'housesitter-mini-ecdsa')), 'a stray "home" on stdin is ignored');
   assert.equal(JSON.parse(fs.readFileSync(env.HOUSESITTER_CONFIG, 'utf8')).macs.mini.kvm.tls_sha256, 'AB:CD');
+});
+
+test('controller add: the second Mac seals its own signing key, and leaves what the owner authorized alone (#1343)', async () => {
+  const sent = [];
+  const peer = async (home) => {
+    const configFile = path.join(home, 'config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ peer: { standing_auth: { by: 'Owner', ops: ['signin'] } } }));
+    return pushPeerTrust({ configFile, deps: { ssh: async (cmd, input) => { sent.push({ cmd, ...JSON.parse(input) }); return { status: 0, stdout: `${JSON.stringify({ kid: 'mac-laptop', keys: ['mac-laptop', 'mac-mini'] })}\n`, stderr: '' }; } } }, { keyOnly: true });
+  };
+  const w = world({ peer });
+  const results = await w.run();
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
+  const { key } = loadKey(w.home);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].key, key);
+  assert.ok(!('standing_auth' in sent[0]), 'only the key: the KVM keeps the authorization it has');
+  assert.ok(!sent[0].cmd.includes(key), 'on stdin, never in a command line');
+  assert.ok(!JSON.stringify([w.host.calls, w.kvm.calls, w.lines, results]).includes(key), 'the first Mac never sees it');
+});
+
+test('controller add says when the second Mac sealed no signing key, and still lists both Macs', async () => {
+  for (const [peer, why] of [[null, /laptop's housesitter is older than this one and sealed no signing key: update it there/], [async () => ({ ok: false, detail: 'peer-trust failed: no such file' }), /laptop could not seal its signing key: peer-trust failed: no such file/]]) {
+    const w = world({ peer });
+    const results = await w.run();
+    const step = results.find((r) => r.id === 'peer-key');
+    assert.equal(step.ok, false);
+    assert.match(step.detail, why);
+    assert.deepEqual(w.here.entry.controllers, ['mini', 'laptop']);
+  }
 });
