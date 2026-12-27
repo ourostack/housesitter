@@ -424,7 +424,9 @@ housesitter steer --peer "<Mac name>"   # can this Mac read another Mac's device
 housesitter steer --repair --install    # load bot.ouro.housesitter.steer: every 2 minutes, repair, tell the agent once if it does not hold
 ```
 
-`--repair` does one thing, the supported pair of commands: `agency hub stop`, then `agency hub autostart enable --track-all`, on the second consecutive bad sighting (a restart in flight looks bad for a moment). `restart-copilot` runs the same check, repairing at once, right after it relaunches the app. `--install-recovery` loads this job with the others.
+`--repair` runs `agency hub stop`, then `agency hub autostart enable --track-all`, on the second consecutive sign of a fault it can fix. A slow or incomplete `agency hub status` alone isn't one. `restart-copilot` checks right after relaunch and can repair on the first sighting. Both leave a new launchd process alone for ten minutes to connect.
+
+After a repair, checks continue but another repair waits at least ten minutes. If Hub stays unreachable, the wait doubles to 20, then 40, then 60 minutes between attempts. `housesitter steer` reports when another repair can run (`repairAfter` in `--json`); waiting doesn't count as success. The agent hears once after ten minutes of trouble, with the number of attempts, and once when Hub is reachable again. `--install-recovery` loads this job with the others.
 
 What each route gives another computer, as tested on the Mac mini on 15 November: **Hub** shows every app session (status, title, what it is waiting for) and reads its history, but cannot inject input into an app session (`queue.pendingItems` answers `not_routed` for all of them). **The app's Remote control** steers the sessions that have it on, and only those: a session on an enterprise account or without a GitHub repository answers "Failed to set up remote session". So steering any session goes through the Mac's own bus daemon or the app's local socket; neither opens a port.
 
