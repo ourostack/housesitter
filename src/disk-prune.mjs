@@ -55,6 +55,7 @@ import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mj
 import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
+import { sessionImages, sweepSessionImages } from './session-images.mjs';
 import { isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch, sweepIdleSimulators } from './idle-agents.mjs';
 
 export const DP = {
@@ -119,6 +120,8 @@ export const DP = {
   buildSweepEvery: 24 * 3600000,
   idleAgents: false, // opt-in: build-sweep also judges each build folder and each scratch folder of a session by itself, so an idle agent keeps neither (idle-agents.mjs)
   idleSimulators: false, // opt-in: build-sweep also deletes simulators somebody made that nobody used for `idleAgentQuiet`
+  sessionImages: false, // opt-in: build-sweep also removes disk images finished Copilot sessions left (session-images.mjs)
+  sessionImageQuiet: 6 * 3600000, // the image and its session's history must both be unchanged this long
   idleAgentQuiet: 24 * 3600000, // ... once nothing in that folder changed for this long
   buildSweepBudget: 30 * 60000,
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
@@ -135,7 +138,7 @@ export const DP = {
 const GIB = 1073741824;
 export const gib = (b) => `${(b / GIB).toFixed(1)} GiB`;
 
-// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, share_worktree_files, compress_idle_sessions, idle_agents, idle_simulators, hygiene }.
+// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, share_worktree_files, compress_idle_sessions, idle_agents, idle_simulators, session_images, hygiene }.
 // `disk_prune.repo_roots`: the folders whose repositories' worktrees the build-output stage searches; ~ is the home folder. Anything else keeps the default.
 export const repoRootsOf = (cfg = {}, home = os.homedir()) => (Array.isArray(cfg?.repo_roots) && cfg.repo_roots.every((d) => typeof d === 'string') ? { repoRoots: cfg.repo_roots.map((d) => d.replace(/^~(?=\/|$)/, home)) } : {});
 
@@ -155,6 +158,7 @@ export function diskPruneSettings(cfg = {}) {
     ...(c.compress_idle_sessions === true ? { compressIdleSessions: true } : {}),
     ...(c.idle_agents === true ? { idleAgents: true } : {}),
     ...(c.idle_simulators === true ? { idleSimulators: true } : {}),
+    ...(c.session_images === true ? { sessionImages: true } : {}),
     hygiene: hygieneSettings(c.hygiene),
   };
 }
@@ -1201,6 +1205,16 @@ export async function buildSweep(opts, deps, say = () => {}) {
       sims = null;
     }
   }
+  let images = null;
+  if (given.sessionImages && (t.sessionImages || opts.dry_run)) {
+    const on = t.sessionImages, kept = {};
+    images = { ...sweepSessionImages({ deps: { processes: given.idle().processes, ...given.sessionImages }, now, quiet: t.sessionImageQuiet, dry: opts.dry_run, held: (p) => HELD.test(p), late, until: stageEnd, keep: (why) => { kept[why] = (kept[why] || 0) + 1; }, out: on ? out : (m) => out(`with disk_prune.session_images on: ${m}`) }), kept };
+    if (on) {
+      r.removed.push(...images.removed); r.bytes += images.bytes;
+      for (const [k, v] of Object.entries(kept)) keeps[`disk image: ${k}`] = v;
+      images = null;
+    }
+  }
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
     const c = retainedColima(deps, stageEnd);
@@ -1211,7 +1225,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
       out(`${kept}${c.incomplete ? 'Colima check incomplete. ' : ''}${check}`);
     }
   }
-  if (opts.dry_run) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}) };
+  if (opts.dry_run) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}), ...(images?.removed.length ? { with_session_images: images } : {}) };
   deps.writeSweep({ at: now }); deps.sweepLog(row);
   return { action: 'swept', ...row };
 }
@@ -1237,15 +1251,19 @@ function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, out }) {
 export function buildSweepSummary(r) {
   if (r.action === 'not-due') return `build sweep: not due (${gib(r.free)} free; last run ${r.last})`;
   const preview = r.action === 'preview', kept = Object.entries(r.kept).map(([k, v]) => `${v} (${k})`).join(', ');
-  let text = `build sweep (${r.why}): ${preview ? 'would free' : 'freed'} ${gib(r.freed)} from ${r.removed.length} folder(s); ${gib(r.free_after)} free${kept ? `; kept ${kept}` : ''}`;
+  const sims = r.removed.filter((x) => x.simulator).length, images = r.removed.filter((x) => x.image).length, folders = r.removed.length - sims - images;
+  const took = [(folders || !(sims + images)) && `${folders} folder(s)`, sims && `${sims} simulator(s)`, images && `${images} disk image(s)`].filter(Boolean).join(', ');
+  let text = `build sweep (${r.why}): ${preview ? 'would free' : 'freed'} ${gib(r.freed)} from ${took}; ${gib(r.free_after)} free${kept ? `; kept ${kept}` : ''}`;
   if (preview) {
     text += '\nDry run; nothing was removed.';
     if (r.removed.some((x) => x.simulator)) text += ' Each simulator marked "would delete" goes with the apps and data in it.';
-    if (r.removed.some((x) => !x.simulator)) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
+    if (images) text += ' Only the disk images marked "would remove" go from a Copilot session.';
+    if (folders) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
     if (!r.removed.length) text += ' No agent on this Mac would see a change.';
     if (r.colima) text += ' Colima data stays.';
     if (r.with_idle_agents) text += ` With disk_prune.idle_agents on, it would also free ${gib(r.with_idle_agents.bytes)} from ${r.with_idle_agents.removed.length} folder(s) of idle agents.`;
     if (r.with_idle_simulators) text += ` With disk_prune.idle_simulators on, it would also free ${gib(r.with_idle_simulators.bytes)} from ${r.with_idle_simulators.removed.length} simulator(s).`;
+    if (r.with_session_images) text += ` With disk_prune.session_images on, it would also free ${gib(r.with_session_images.bytes)} from ${r.with_session_images.removed.length} disk image(s) of finished Copilot sessions.`;
   }
   return text;
 }
@@ -2294,6 +2312,17 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         } catch { return null; }
       },
       remove: (udid) => sh('/usr/bin/xcrun', ['simctl', 'delete', udid], { timeout: 300000 }).status === 0,
+    },
+    // The disk images in Copilot sessions' files folders, for `sweepSessionImages`. macOS can attach an image through a process of its own
+    // that lsof can't show, so hdiutil is asked too: `attached` is the text that names them, null when it didn't answer.
+    sessionImages: {
+      list: (until) => (fs.existsSync(sessions) ? sessionImages(canon(sessions), until) : []),
+      attached: () => {
+        if (process.platform !== 'darwin') return '';
+        const r = sh('/usr/bin/hdiutil', ['info', '-plist'], { timeout: 60000 });
+        return r.error || r.status !== 0 || !r.stdout.includes('</plist>') ? null : r.stdout.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+      },
+      openFresh: realOpenFresh, remove: (f) => fs.unlinkSync(f),
     },
     // What `sweepIdleScratch` asks: every folder in a session's scratchpad, and the git and process questions about one.
     idle() {
