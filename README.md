@@ -523,6 +523,8 @@ A stale heartbeat only ever counts against the Mac alongside a stopped clock: a 
 
 **A merged change reaches the Macs by itself.** Once every check `main` requires has passed on a commit, [Release](.github/workflows/release.yml) tags it with the next patch version if it changes something a Mac runs: `bin/`, `src/`, `lib/`, `device/` (the KVM's files), `plugins/`, `package.json` beyond its version, `.npmrc`, `assets/evening.json` or `docs/tailnet-policy.hujson`. Deploy installs the newest tag, so a Mac with `deploy --install` has it within the hour. A red `main` gets no tag, and the next green commit carries everything since the last tag. Leave the version alone in a pull request: the tag points to a copy of the tested commit with only the version changed, in `package.json`, the plugin manifest and the MCP server, and `main` keeps its old number. Don't push a `v*` tag by hand: deploy installs it as it is, and unless its commit carries that version in all three places, Release stops until the tag is deleted.
 
+[Dependabot](.github/dependabot.yml) checks once a day for a newer [hackamore tag](https://github.com/ourostack/hackamore/releases). It batches the day's releases into one pull request that updates just the hackamore pin in `package.json`. [Ouro Merge Keeper](https://github.com/ourostack/.github/blob/main/.github/workflows/rearm-merges.yml) merges the `merge-when-green` pull request when the checks pass. Release then checks `main` as usual.
+
 Any other change gets no tag of its own and goes out with the next one. That includes two kinds that merge often:
 
 - **The iPhone app alone** (`app/`): TestFlight delivers it, and no Mac runs it.
