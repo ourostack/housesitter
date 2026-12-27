@@ -1,0 +1,49 @@
+name: see 1555
+on:
+  push:
+    branches: ["slugger-mini-butler-118/see-1555"]
+permissions: { contents: read }
+jobs:
+  read:
+    name: "reads a drawn screen, ${{ matrix.v }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        v: ["v0.6.184", "newest"]
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Install it as the README says
+        run: |
+          sw_vers
+          # The only change for the old one is the tag. Without a tag this is what people get today.
+          npm install -g "github:ourostack/housesitter${{ matrix.v != 'newest' && format('#{0}', matrix.v) || '' }}"
+          P="$(npm root -g)/@ouro.bot/housesitter"
+          which housesitter; housesitter version || true
+          node -p "'WHICH COPY ' + require('$P/package.json').version"
+          npm ls -g --depth 0; shasum -a 256 "$P/bin/housesitter.mjs" "$P/src/screen-clear.mjs" "$P/src/set-up.mjs" "$P/src/hands.mjs"
+          git ls-remote https://github.com/ourostack/housesitter HEAD
+          echo "P=$P" >> "$GITHUB_ENV"
+      - run: node see1555/screens.mjs /tmp/screens
+      - name: Pretend KVM, sitter and GitHub on this machine
+        run: |
+          mkdir -p /tmp/see/out
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj /CN=pretend -addext "subjectAltName=DNS:api.github.com,DNS:gist.githubusercontent.com" -keyout /tmp/see/key.pem -out /tmp/see/cert.pem 2>/dev/null
+          ssh-keygen -q -t ecdsa -N '' -f /tmp/see/id; ssh-keygen -q -t ed25519 -N '' -f /tmp/see/host
+          printf '#!/bin/sh\nprintf %%s "$SSH_ORIGINAL_COMMAND" | /usr/bin/curl -sS --data-binary @- http://127.0.0.1:9000/\n' > /tmp/see/sitter.sh; chmod 755 /tmp/see/sitter.sh
+          printf 'Port 22\nListenAddress 127.0.0.1\nHostKey /tmp/see/host\nAuthorizedKeysFile /tmp/see/id.pub\nPermitRootLogin yes\nStrictModes no\nUsePAM no\nPidFile /tmp/see/sshd.pid\nForceCommand /tmp/see/sitter.sh\n' > /tmp/see/sshd_config
+          sudo launchctl bootout system/com.openssh.sshd 2>/dev/null || true
+          sudo /usr/sbin/sshd -f /tmp/see/sshd_config -E /tmp/see/sshd.log
+          echo '127.0.0.1 api.github.com gist.githubusercontent.com' | sudo tee -a /etc/hosts
+      - run: node see1555/try.mjs /tmp/screens "$P"
+      - if: always()
+        run: |
+          sudo sed -i '' '/gist.githubusercontent.com/d' /etc/hosts
+          sudo tail -5 /tmp/see/sshd.log || true
+          rm -f /tmp/see/*.pem /tmp/see/id /tmp/see/host; cp /tmp/screens/*.jpg /tmp/see/out/ || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "see-${{ matrix.v }}", path: /tmp/see/out }
