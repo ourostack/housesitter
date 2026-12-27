@@ -154,6 +154,8 @@ import Testing
         // Off is news, but not while Housesitter has it off for a restart.
         let off = Self.macs(#"[{"name":"A","word":"Off","tone":"bad","plug":{"on":false,"mac":true}},{"name":"A","word":"Off","tone":"bad","plug":{"on":false,"mac":true},"doing":"power_cycle"}]"#).map(\.plugOff)
         #expect(off == [true, false])
+        let trouble = Self.macs(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}},{"name":"A","word":"Up","tone":"good","plug":{"on":true,"mac":true}},{"name":"A","word":"Frozen","tone":"bad"}]"#).map(\.inTrouble)
+        #expect(trouble == [true, false, true], "a Mac that says it is well is in trouble while its plug is off")
     }
 
     @Test func readsWhatWasDoneAndByWhom() throws {

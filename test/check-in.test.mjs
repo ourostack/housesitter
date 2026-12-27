@@ -293,16 +293,17 @@ test('installing the page puts its server and every file it serves on the KVM', 
 });
 
 // A made-up ouro-v2 with a real journal: it writes the message's key before its turn, as the real one does, then does `then`.
+// Both rows come at once: a test that sees the key counts the turn too.
 function madeUpOuro(t, then = '') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mail-')), db = path.join(home, 'AgentBundles', 'ada.ouro', 'state', 'ouro.db'), bin = path.join(home, '.local', 'bin', 'ouro-v2');
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   assert.equal(takes('ada', home), false, 'no ouro-v2 here');
   for (const f of [db, bin]) fs.mkdirSync(path.dirname(f), { recursive: true });
-  spawnSync('/usr/bin/sqlite3', [db, 'create table inbound_journal (idempotency_key text primary key); create table turns (words text)']);
+  spawnSync('/usr/bin/sqlite3', [db, 'create table inbound_journal (idempotency_key text primary key); create table turns (words text); create trigger ran after insert on inbound_journal begin insert into turns values (new.idempotency_key); end']);
   fs.writeFileSync(bin, `#!/bin/bash
 while [ $# -gt 0 ]; do case $1 in --inbound-key) key=$2;; --message) words=$2;; esac; shift; done
 echo "$words" >> '${home}/given'
-/usr/bin/sqlite3 '${db}' '.timeout 3000' "insert into inbound_journal values ('$key')" && /usr/bin/sqlite3 '${db}' '.timeout 3000' "insert into turns values ('ran')" || exit 0
+/usr/bin/sqlite3 '${db}' '.timeout 3000' "insert into inbound_journal values ('$key')" || exit 0
 ${then}
 `, { mode: 0o755 });
   assert.deepEqual([takes('ada', home), takes(undefined, home)], [true, false]);

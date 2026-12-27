@@ -53,6 +53,7 @@ import { sessionIndex } from './session-index.mjs';
 import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mjs';
 import { maintainPacks } from './git-packs.mjs';
 import { shareWorktreeFiles } from './share-files.mjs';
+import { compressIdleSessions } from './compress-sessions.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -119,6 +120,7 @@ export const DP = {
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
   safeUserTempQuiet: 24 * 3600000, // in safe mode with pruneUserTemp, $TMPDIR scratch waits a full day untouched
   shareWorktreeFiles: false, // opt-in: identical files in idle linked worktrees share their disk blocks (share-files.mjs)
+  compressIdleSessions: false, // opt-in: macOS stores the event logs of idle Copilot sessions compressed, in place (compress-sessions.mjs)
   scratchBudget: 3 * 60000, // the scratch stage ends after this; the rest wait for the next pass
   passDeadline: 20 * 60000, // a pass records what it finished and ends after this, so launchd can start the next one
   breakdownBudget: 15 * 60000, // the breakdown's du walk stops after this; the roots it didn't reach are named, not counted as empty
@@ -128,7 +130,7 @@ export const DP = {
 const GIB = 1073741824;
 export const gib = (b) => `${(b / GIB).toFixed(1)} GiB`;
 
-// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, share_worktree_files, hygiene }.
+// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, share_worktree_files, compress_idle_sessions, hygiene }.
 // `disk_prune.repo_roots`: the folders whose repositories' worktrees the build-output stage searches; ~ is the home folder. Anything else keeps the default.
 export const repoRootsOf = (cfg = {}, home = os.homedir()) => (Array.isArray(cfg?.repo_roots) && cfg.repo_roots.every((d) => typeof d === 'string') ? { repoRoots: cfg.repo_roots.map((d) => d.replace(/^~(?=\/|$)/, home)) } : {});
 
@@ -145,6 +147,7 @@ export function diskPruneSettings(cfg = {}) {
     ...(c.prune_worktree_pools ? { pruneWorktreePools: true } : {}),
     ...(c.prune_user_temp ? { pruneUserTemp: true } : {}),
     ...(c.share_worktree_files === true ? { shareWorktreeFiles: true } : {}),
+    ...(c.compress_idle_sessions === true ? { compressIdleSessions: true } : {}),
     hygiene: hygieneSettings(c.hygiene),
   };
 }
@@ -295,7 +298,7 @@ export async function pass(opts, deps, say = () => {}) {
   }
   if (!opts.dry_run) stamp({ lastFree: before.free, ...(gitPackVolume ? { pendingGitPackVolume: null } : {}) });
   const retentionDue = Boolean(opts.force || opts.dry_run) || !(now - (st0.retentionAt || 0) < t.retainEvery);
-  let packs, shared;
+  let packs, shared, smaller;
   const finishRetention = async () => {
     if (needBreakdown && !bdRan) await runBreakdown('free space fell', { drop: dropped });
     // A large repack can outlast the ordinary pass. Never extend any other stage.
@@ -306,6 +309,10 @@ export async function pass(opts, deps, say = () => {}) {
         on: t.shareWorktreeFiles && !t.safeMode, dry: Boolean(opts.dry_run), until: startBy, previous: st0.sharedWorktrees, advance: (sharedWorktrees) => stamp({ sharedWorktrees }),
       }));
       if (shared) out(shared.message);
+    }
+    if (retentionDue && deps.compressSessions && !late() && Date.now() < startBy) {
+      smaller = await timed('session logs', () => deps.compressSessions({ on: t.compressIdleSessions && !t.safeMode, dry: Boolean(opts.dry_run), until: startBy }));
+      if (smaller) out(smaller.message);
     }
     if (retentionDue && !t.safeMode && deps.gitPacks && !late() && Date.now() < startBy) {
       if (pending && !gitPackVolume && !opts.dry_run) {
@@ -335,6 +342,7 @@ export async function pass(opts, deps, say = () => {}) {
       reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {}, ...(spotlight.length ? { spotlightJournals: spotlight } : {}),
       ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
       ...(shared ? { sharedFiles: shared } : {}),
+      ...(smaller ? { sessionLogs: smaller } : {}),
       ...(packs ? { gitPacks: packs, after: res.after ?? deps.usage().free } : {}),
       ...(gitPackVolume ? { gitPackVolume } : {}),
       ...(gt.length ? { gitTimeouts: gt } : {}), ...(deadlineAt ? { deadline: { seconds: Math.round(t.passDeadline / 1000), after: deadlineAt } } : {}) };
@@ -342,7 +350,7 @@ export async function pass(opts, deps, say = () => {}) {
     out(`pass took ${(ms / 1000).toFixed(1)} s (${res.action}${retentionDue ? ', with retention' : ', free-space check only'}${Object.keys(phases).length ? `: ${Object.entries(phases).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)} s`).join(', ')}` : ''})`);
     if (gt.length) out(`git did not answer within its timeout: ${gt.map((x) => `${x.cmd} (${x.seconds} s)`).join('; ')}`);
     if (deadlineAt) out(`pass deadline of ${Math.round(t.passDeadline / 60000)} min reached after ${deadlineAt}; what it finished is recorded, the rest waits for the next pass`);
-    return { ...res, ms, phases, ...(row.hygiene ? { hygiene: row.hygiene } : {}), ...(shared ? { sharedFiles: shared } : {}), ...(packs ? { gitPacks: packs } : {}), ...(gitPackVolume ? { gitPackVolume } : {}) };
+    return { ...res, ms, phases, ...(row.hygiene ? { hygiene: row.hygiene } : {}), ...(shared ? { sharedFiles: shared } : {}), ...(smaller ? { sessionLogs: smaller } : {}), ...(packs ? { gitPacks: packs } : {}), ...(gitPackVolume ? { gitPackVolume } : {}) };
   };
 
   if (!opts.dry_run) {
@@ -1435,6 +1443,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     shareFiles(options) {
       const dirs = () => [...new Set([...reposUnder(repoRoots), ...this.worktrees()])].map(gitCommonDir).filter(Boolean);
       return shareWorktreeFiles({ ...options, state, activity: gitActivity, commonDirs: dirs, held: (d) => isOffLimits(d, wt, { includePools: true }) || Boolean(this.protectedDirect(d)) });
+    },
+    compressSessions(options) {
+      return compressIdleSessions({ ...options, state, root: sessions });
     },
     freeOnDevice(device) {
       for (const dir of [volume, ...repoRoots]) {

@@ -52,32 +52,31 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 // A turn takes minutes and a launchd job has seconds, so the turn is left running on its own (its own process group, or
 // launchd ends it with the job) and its reply goes to told-replies.log. One still running after the wait counts as sent, and the log says so.
 // With a receipt (peer-watch.mjs or app-reply.mjs), wait only for ouro-v2 to take the message, not for a reply.
+// With `quiet`, nothing the turn prints is kept or given back: the agent may repeat what it was told.
 // A turn can act, so a notice ends by saying it asks for nothing; one that asks for work passes `notice: null`.
 export const NOTICE = 'This is a notice: reply in one line, take no action.';
 
 export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000,
-  session = 'housesitter', program = null, accepted = null, inboundKey, why, spawn = spawnChild }) {
+  session = 'housesitter', program = null, accepted = null, inboundKey, why, quiet = false, spawn = spawnChild }) {
   return new Promise((res) => {
     const log = path.join(state, 'told-replies.log');
     fs.mkdirSync(state, { recursive: true });
-    const fd = fs.openSync(log, 'a');
-    const from = fs.fstatSync(fd).size;
+    const fd = quiet ? null : fs.openSync(log, 'a');
+    const from = quiet ? 0 : fs.fstatSync(fd).size;
     const [cmd, ...args] = program ?? [bin, 'run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', session, '--message', notice ? `${text}\n\n${notice}` : text];
     if (inboundKey) args.push('--inbound-key', inboundKey);
     if (why) args.push('--why', why);
     let child;
-    try { child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd, fd] }); }
-    finally { fs.closeSync(fd); }
+    try { child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd ?? 'ignore', fd ?? 'ignore'] }); }
+    finally { if (fd !== null) fs.closeSync(fd); }
+    const said = () => (quiet ? '' : fs.readFileSync(log).subarray(from).toString().trim());
+    let over = false;
     function done(code, stderr = '', timedOut = false) {
+      over = true;
       clearTimeout(timer);
       clearInterval(look);
-      child.removeListener('exit', exited);
       child.unref();
       res({ code, stderr, ...(timedOut ? { timedOut } : {}) });
-    }
-    function exited(code) {
-      if (accepted?.()) return done(0);
-      done(code ?? 1, code === 0 ? '' : fs.readFileSync(log).subarray(from).toString().trim() || `ouro-v2 run-turn exited ${code}`);
     }
     const look = accepted ? setInterval(() => { if (accepted()) done(0); }, 500) : null;
     const timer = setTimeout(() => {
@@ -86,9 +85,16 @@ export function startTurn({ agent, text, state, notice = NOTICE, home = os.homed
       else done(1, inboundKey ? 'no receipt from ouro-v2' : 'ouro-v2 has not taken it yet', true);
     }, waitMs);
     child.on('error', (e) => done(1, e.message));
-    child.on('exit', exited);
+    child.on('exit', (code) => (over ? null : accepted?.() ? done(0) : done(code ?? 1, code === 0 ? '' : said() || `ouro-v2 run-turn exited ${code}`)));
   });
 }
+
+/** A process list without the messages on its command lines: one under way is an argument of `ouro msg` or a turn, and can be private. */
+export const withoutMessages = (ps) => {
+  let cut = false; // a message's own line breaks may start new lines
+  return String(ps).split('\n').filter((l) => { const row = /^\s*(?:\d+\s+\d+|PID)\s/.test(l); if (row) cut = /\s(?:msg --to|run-turn --bundle)\s/.test(l); return row || !cut; })
+    .map((l) => l.replace(/(\s(?:msg --to|run-turn --bundle)\s).*$/, '$1(not kept here)')).join('\n');
+};
 
 export const ON_V2 = (r) => r.code !== 0 && /runs on ouro-v2/.test(r.stderr);
 
@@ -98,14 +104,17 @@ function configuredAgent() {
 }
 
 export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice } = {}) {
-  // `logged` is what told.log keeps in place of a text with something private in it.
-  return async (text, { logged = text } = {}) => {
+  // `logged` is what told.log keeps in place of a text with something private in it. The answer to such a text, and an error
+  // that came with it, can repeat it, so neither is kept in any log: only whether it was sent, and the exit code. Its turn is
+  // a conversation of its own, or the reply to a later, ordinary message could repeat it too.
+  return async (text, { logged = text, quiet = logged !== text } = {}) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.
     if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000, env: { ...process.env, PATH: `${process.env.PATH || '/usr/bin:/bin'}:${path.dirname(process.execPath)}` } });
     // An agent on ouro-v2 does not read that queue, and the CLI says so. Its door is a turn.
-    if (ON_V2(r)) r = await startTurn({ agent, text, state, notice, home });
+    if (ON_V2(r)) r = await startTurn({ agent, text, state, notice, home, quiet, ...(quiet ? { session: 'housesitter-private' } : {}) });
+    else if (quiet && ouro) r.stderr = r.code === 0 ? '' : r.timedOut ? 'ouro msg took too long' : `ouro msg exited ${r.code}`;
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text: logged, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
     return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200) };
   };

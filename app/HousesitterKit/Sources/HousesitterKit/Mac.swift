@@ -86,6 +86,8 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     public var needsYou: Bool { tone == .bad || tone == .warn }
     /// Its plug is off, and not because it is being restarted or turned on right now.
     public var plugOff: Bool { plug?.on == false && doing == nil && !lost }
+    /// Something is wrong with it, whichever way: the house says so, and nothing outside is dressed up.
+    public var inTrouble: Bool { needsYou || lost || plugOff }
     public var address: KVM? { kvm.flatMap { KVM($0.absoluteString) } }
 
     enum CodingKeys: String, CodingKey {

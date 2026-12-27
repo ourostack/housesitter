@@ -631,6 +631,16 @@ class Push(PageCase):
         page.TALKING.clear()
         self.assertEqual(read_while(lambda: None), (False, ["me", "app"]), "one that nothing runs any more was cut off")
 
+    def test_a_turn_that_was_cut_off_still_says_so_after_the_next_message(self):
+        def row(kind, turn, **data):
+            return {"type": kind, "turnId": turn * 32, "occurredAt": "2026-12-25T00:00:00Z", "data": data}
+        events = [row("user_message", "a", text="check the Mac"), row("user_message", "a", text="and its disk", messageId="m"),
+                  row("user_message", "b", text="hello?"), row("assistant_delivery", "b", text="It is fine."), row("turn_completed", "b")]
+        with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", lambda line: {"events": events}):
+            said = page.conversation()["said"]
+        self.assertEqual([(r["from"], r["text"]) for r in said], [
+            ("me", "check the Mac"), ("me", "and its disk"), ("app", "It was stopped before it finished."), ("me", "hello?"), ("agent", "It is fine.")])
+
     def test_what_you_send_while_it_works_reaches_the_turn_or_starts_the_next(self):
         journal, line_of, new = [], {}, [True]
 
