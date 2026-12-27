@@ -1,0 +1,33 @@
+name: "Try #1669: an agent whose name is spelled another way"
+# Tries the released minute check-in on throwaway Macs, one for each release, with a made-up tailnet, KVM, Worker and agent.
+on:
+  push:
+    branches: [arimendelow/try-1669]
+permissions: {}
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [v0.6.198, v0.6.207]
+    name: ${{ matrix.release }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: try-1669
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Install the release as the README says
+        run: |
+          npm install -g "github:ourostack/housesitter#${{ matrix.release }}"
+          housesitter --version
+      - name: Made-up tailnet, KVM, Worker and agent
+        run: bash try-1669/setup.sh
+      - name: Try each spelling
+        run: node try-1669/drive.mjs
