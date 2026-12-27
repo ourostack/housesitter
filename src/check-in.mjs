@@ -272,13 +272,13 @@ export function letter({ id, text, about, at, by }, kvm, command) {
 ${text}
 --- end of the message ---
 
-Answer in the app, with this command. What you write in this turn reaches nobody:
+Your reply to this is what ${by} reads: Housesitter puts it in the app as yours, word for word, with a notification. If that fails, Housesitter tells you.
+
+To say more later, such as when a longer job is done, run this in a session whose shell has the network. This turn's has none:
 
 ${command} fleet answer ${id} --kvm ${kvm} <<'ANSWER'
-<your answer>
-ANSWER
-
-The answer shows in the app as yours, with a notification. Run it again with other words to say more, such as when a longer job is done. If the command fails twice, reach ${by} the way you usually do.`;
+<your words>
+ANSWER`;
 }
 
 /** Hands each message to the agent, then tells its KVM that the agent has it. One that fails stays on the KVM, which gives it again in a minute. */
@@ -286,7 +286,7 @@ export async function handOver(answers, { agent, give, has = (id) => hasIt(agent
   const all = answers.flatMap(({ kvm, mail }) => (Array.isArray(mail) ? mail : []).filter((m) => ID.test(m?.id) && typeof m.text === 'string').map((m) => ({ ...m, kvm })));
   return Promise.all(all.map(async ({ kvm, ...m }) => {
     try { // one that can't be given never keeps the others, or the rest of the check-in, from going on
-      const r = has(m.id) ? { code: 0 } : await give({ key: m.id, text: letter(m, kvm, command), accepted: () => has(m.id) });
+      const r = has(m.id) ? { code: 0 } : await give({ id: m.id, kvm, by: m.by, text: m.text, letter: letter(m, kvm, command), accepted: () => has(m.id) });
       if (r.code !== 0) return { kvm, id: m.id, ok: false, why: r.stderr };
       await post(kvm, { message: m.id }, fetchFn);
       return { kvm, id: m.id, ok: true };

@@ -42,6 +42,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import * as Reply from '../src/app-reply.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
@@ -321,7 +322,10 @@ async function fleetCheckIn(opt, json, password = null) {
     if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
   }
   // After the silence alerts, which must not wait for an agent that is slow to take a message.
-  const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give: (m) => Rec.startTurn({ ...m, agent: fleet.tell, state: Copilot.stateDir(), notice: null, session: 'housesitter-app', waitMs: 20000 }) });
+  const mailDir = path.join(Copilot.stateDir(), 'app-mail');
+  if (fleet.tell) Reply.goOn(mailDir, { has: (id) => CheckIn.hasIt(fleet.tell, id) });
+  const give = Reply.giver(mailDir, { agent: fleet.tell });
+  const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give });
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
