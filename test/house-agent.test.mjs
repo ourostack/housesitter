@@ -16,7 +16,7 @@ const loader = `
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
-  fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : String(f).endsWith('housesitter.spotlight.plist') || exists(f);
+  fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : f === '/usr/sbin/taskpolicy' || String(f).endsWith('housesitter.spotlight.plist') || exists(f);
   fs.statfsSync = () => ({ blocks: 1000, bavail: made.free ?? 650, bsize: 2 ** 30 });
   if (made.minute != null) Date.now = () => 1800000000000 + made.minute * 60000;
   if (made.noSpace) fs.renameSync = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
@@ -42,7 +42,7 @@ const loader = `
     if (file === '/bin/launchctl' && args[0] === 'print') return { status: 0, stdout: '' };
     if (args.includes('/usr/bin/du') || file === '/usr/bin/du') {
       const folder = args.at(-1).replace(process.env.HOME, '~');
-      note({ measured: folder, timeout: opts.timeout });
+      note({ measured: folder, timeout: opts.timeout, by: [file, ...args].join(' ') });
       if (made.slow?.includes(folder) || (made.slowAtFirst?.includes(folder) && opts.timeout <= 30000)) return { status: null, signal: 'SIGKILL', error: new Error('ETIMEDOUT'), stdout: '' };
       const size = made.folders?.[folder];
       if (made.partly?.includes(folder)) return { status: 1, stdout: size * 2 ** 20 + '\\t' + folder + '\\n' };
@@ -248,6 +248,12 @@ test('a folder too big to measure in time is named, with its size at the last lo
   m.job({ minute: 60, free: 400, folders, slow: ['~/bundles', '~/new'] });
   const [{ text }] = m.job({ minute: 61, free: 400, folders }).all.filter((x) => x.agent);
   assert.match(text, /Not measured in time, so look at these too: "~\/bundles" \(280\.0 GiB last time\),.*"~\/new"/);
+});
+
+test('folders are measured at low priority, never the background one a busy Mac can hold for minutes', (t) => {
+  const looks = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, free: 650, folders: { '~/bundles': 1 } }).all.filter((x) => x.measured);
+  assert.ok(looks.length);
+  for (const x of looks) assert.match(x.by, /^\/usr\/bin\/nice -n 10 \/usr\/bin\/du /);
 });
 
 test('measuring that never ends delays a warning by fifteen minutes at most', (t) => {
