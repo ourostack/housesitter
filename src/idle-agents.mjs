@@ -148,6 +148,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     const stay = (why) => { keep(why); if (!/changed within|no time left/.test(why)) out(`kept scratch ${dir}: ${why}`); };
     const busy = (p) => { const all = processes(); return !all ? 'the running processes could not be listed' : inPad(path.dirname(dir), all) || namedBy(dir, all) ? USED : deps.openFresh(p) ? OPEN : null; };
     if (dir.endsWith(EMPTYING)) { // everything in it was checked and copied out before the run that began this stopped
+      if (Date.now() > until) { stay('there was no time left to check it'); continue; }
       const size = deps.size(dir);
       if (deps.openFresh(dir)) { stay(OPEN); continue; }
       if (!dry) { try { empty(dir, deps.remove); } catch (e) { stay(`what is left of it could not be removed (${e.code || e.message})`); continue; } }

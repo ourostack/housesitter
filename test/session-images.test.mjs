@@ -24,9 +24,9 @@ function mac() {
     return { dir, put };
   };
   const deps = { ...realDiskDeps({ home, state: path.join(home, 'st'), sharedTmp: path.join(home, 'tmp'), claudeTmp: path.join(home, 'tmp'), repoRoots: [], laneRoots: [] }), now: () => now, usage: () => ({ free: 300 * GIB, size: 460 * GIB }), sweepLog: () => {} };
-  const sweep = (t = ON, opts = {}, more = {}) => buildSweep({ ...opts, t }, { ...deps, sessionImages: { ...deps.sessionImages, ...more } }, (l) => lines.push(l));
+  const sweep = (t = ON, opts = {}, more = {}, others = {}) => buildSweep({ ...opts, t }, { ...deps, ...others, sessionImages: { ...deps.sessionImages, ...more } }, (l) => lines.push(l));
   const left = () => fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => path.relative(root, path.join(e.parentPath, e.name))).sort();
-  return { home, now, lines, session, sweep, left, done: () => fs.rmSync(home, { recursive: true, force: true }) };
+  return { home, now, lines, deps, session, sweep, left, done: () => fs.rmSync(home, { recursive: true, force: true }) };
 }
 const holding = async (file, args = [], cwd = undefined) => {
   const p = spawn(process.execPath, ['-e', 'const f = process.env.HOLD; if (f) globalThis.h = require("fs").openSync(f, "r"); console.log("up"); setInterval(() => {}, 1000)', ...args], { cwd, env: { ...process.env, HOLD: file }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -63,6 +63,28 @@ test('a finished session loses its closed, old disk images and nothing else; one
     assert.equal(r.freed, 4 * 4096); assert.ok(fs.existsSync(outside));
     assert.deepEqual(r.kept, { 'disk image: it is in a Git checkout': 1, 'disk image: another name for it would keep the space': 1, 'disk image: it changed within 6 h': 1, 'disk image: a process has it open': 1, 'disk image: a running process uses its session\'s folder': 3, 'disk image: its session has not finished, or did within that time': 4 });
   } finally { for (const k of kids) k.kill(); m.done(); }
+});
+
+test('a stage that uses up the whole run\'s time leaves the ones after it theirs, in a real run and in a preview', async (t) => {
+  const m = mac(), real = Date.now, order = [];
+  let spent = 0;
+  t.mock.method(Date, 'now', () => real() + spent);
+  const idle = () => ({ ...m.deps.idle(), processes: () => [], folders: () => { order.push('idle agents'); spent += 40 * 60000; return []; } });
+  const simulators = { list: () => { order.push('simulators'); return [{ udid: 'U-1', name: 'made up', type: 'iPhone', state: 'Shutdown', used: 0, bytes: 1, dir: '/sims/U-1' }]; }, remove: () => true };
+  const attached = () => { order.push('disk images'); return ''; };
+  const how = [{ attached, openFresh: () => false }, { idle, simulators }];
+  try {
+    const old = m.session().put('files/old.img');
+    const off = await loses(m, [], {}, { dry_run: true }, ...how);
+    assert.deepEqual(off.with_session_images.removed.map((x) => x.dir), [old]);
+    const first = order.splice(0);
+    assert.ok(first.indexOf('idle agents') < first.indexOf('disk images'));
+    assert.equal((await loses(m, [], ON, { dry_run: true }, ...how)).removed.length, 1);
+    assert.equal(order.splice(0)[0], 'disk images', 'a preview does what is on first');
+    const r = await loses(m, [old], diskPruneSettings({ idle_agents: true, idle_simulators: true, session_images: true }), {}, ...how);
+    assert.deepEqual(r.removed.map((x) => x.dir), ['/sims/U-1', old]);
+    assert.deepEqual([...new Set(order)], ['idle agents', 'simulators', 'disk images']);
+  } finally { m.done(); }
 });
 
 test('an image another one is built on stays as long as that one does, in any session', async () => {
