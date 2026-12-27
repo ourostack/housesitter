@@ -191,10 +191,11 @@ function candidate(ctx, repo) {
       else active++;
     }
   }
-  // Git's fetch writes `fetch-pack <pid> on <host>` to lock its pack until its refs are updated, then removes it. After a
-  // restart that process is gone, so the marker protects nothing: its pack is repacked like the rest, with every object
-  // kept. (`git fetch-pack -k -k` leaves the same text as a lock its caller should remove; that ends at a restart too.) A tmp_pack_* from before the restart is a download nobody can finish; `git prune` removes those too. Any other
-  // text in a .keep is somebody's choice and stops the repack.
+  // Git's fetch writes `fetch-pack <pid> on <host>` to lock its pack until its refs are updated, then removes it. After
+  // a restart that process is gone, so the marker protects nothing: its pack is repacked like the rest, with every
+  // object kept. (`git fetch-pack -k -k` leaves the same text as a lock its caller should remove; that ends at a
+  // restart too.) A tmp_pack_* from before the restart is a download nobody can finish; `git prune` removes those too.
+  // Any other text in a .keep is somebody's choice and stops the repack.
   if (active || personal || busyTemp) return kept(`${preboot} preboot fetch, ${active} active or uncertain fetch, ${personal} personal or unknown keep, ${temp} temporary files`);
   for (const n of names) {
     check(ctx.clock() < ctx.startBy, 'pass deadline reached');
