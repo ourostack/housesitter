@@ -1554,7 +1554,13 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   // The session-state index (see session-index.mjs): read once per process, written when a pass changed it.
   const indexFile = path.join(state, 'session-index.json');
   let idx = null;
-  const index = () => (idx ||= sessionIndex({ data: readJson(indexFile, {}) }));
+  const index = () => {
+    if (!idx) {
+      const data = readJson(indexFile);
+      idx = sessionIndex({ data: data && typeof data === 'object' && !Array.isArray(data) ? data : {} });
+    }
+    return idx;
+  };
   const saveIndex = (ids) => {
     if (!idx) return;
     if (ids) idx.prune(ids);
@@ -2138,28 +2144,35 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const roots = { sessions, worktrees: wt, code: path.join(home, 'code'), caches: path.join(home, 'Library', 'Caches'), trash: path.join(home, '.Trash'), rescue: rescueRoot };
       // The walk has a budget: on a loaded Mac one du of ~/code took over an hour and held the pass. A root it didn't finish is
       // named in `unmeasured` and left out, so it isn't read as a root that emptied.
-      const until = Date.now() + budget;
-      const duOrNull = (p, cap = 3600000) => {
+      const until = Date.now() + budget, stalled = [], unmeasured = [];
+      const readDu = (p, cap) => {
         const timeout = Math.min(cap, until - Date.now());
-        if (timeout < 1000) return null;
+        if (timeout < 1000) return null; // Not attempted, so it didn't stall.
         // As in measureFolders, yield CPU but don't let taskpolicy hold the read past its deadline.
         const r = sh('/usr/bin/nice', ['-n', '10', '/usr/bin/du', '-sk', p], { timeout, killSignal: 'SIGKILL' });
-        if (r.error || r.signal) return null;
         const bytes = Number(/^(\d+)\s/.exec(r.stdout)?.[1]) * 1024;
-        return Number.isSafeInteger(bytes) ? bytes : null;
+        if (r.error || r.signal || !Number.isSafeInteger(bytes)) return { bytes: null };
+        return { bytes, complete: r.status === 0 };
+      };
+      const duOrNull = (p) => {
+        const r = readDu(p, 3600000);
+        return r?.complete ? r.bytes : null;
       };
       // One stalled child must not hide its siblings. Give it a minute next time, whatever held it up.
-      const stalled = [];
       const cachesBytes = (dir) => {
         let names;
         try { names = fs.readdirSync(dir); } catch { return null; }
-        let total = 0;
+        let total = 0, measured = 0;
         for (const n of names) {
-          const b = duOrNull(path.join(dir, n), (prev?.stalled || []).includes(`Caches/${n}`) ? 60000 : 600000);
-          if (b == null) { stalled.push(`Caches/${n}`); continue; }
-          total += b;
+          const name = `Caches/${n}`;
+          const r = readDu(path.join(dir, n), prev?.stalled?.includes(name) ? 60000 : 600000);
+          if (!r) { unmeasured.push(name); continue; }
+          if (r.bytes == null) { stalled.push(name); continue; }
+          if (!r.complete) unmeasured.push(name); // du printed only the part it could read.
+          total += r.bytes;
+          measured++;
         }
-        return names.length && stalled.length === names.length ? null : total;
+        return names.length && !measured ? null : total;
       };
       // The rest of the disk, by top-level child, so a fall that is not agent storage still has a name: ~/Library/Metadata (Spotlight),
       // every other ~/Library child, the rest of ~/.copilot and of home. The folders macOS asks the user's leave to read are left out.
@@ -2180,7 +2193,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         saveIndex(new Set(ids));
       }
       const sessionBytes = sessionsComplete ? Object.values(ses).reduce((a, b) => a + b, 0) : null;
-      const sizes = {}, unmeasured = [];
+      const sizes = {};
       for (const [k, p] of Object.entries(roots)) {
         const v = k === 'sessions' ? sessionBytes : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duOrNull(p);
         if (v == null) unmeasured.push(k); else sizes[k] = v;
@@ -2192,10 +2205,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       if (Number.isFinite(vm)) sizes['swap VM volume'] = vm * 1024;
       for (const v of siblingsNow()) sizes[`volume ${v.name}`] = v.used;
       // A partial cache sum is useful in state, but it can't tell us what grew or shrank.
+      const partialCaches = (b) => b?.stalled?.length || b?.unmeasured?.some((name) => name.startsWith('Caches/'));
       const list = [];
       for (const [name, size] of Object.entries(sizes)) {
-        if (name === 'caches' && stalled.length) continue;
-        const before = name === 'caches' && prev?.stalled?.length ? undefined : prev?.roots?.[name];
+        if (name === 'caches' && partialCaches({ stalled, unmeasured })) continue;
+        const before = name === 'caches' && partialCaches(prev) ? undefined : prev?.roots?.[name];
         list.push({ name, size, grew: before == null ? 0 : size - before });
       }
       const largest = Object.entries(ses).sort((a, b) => b[1] - a[1]);

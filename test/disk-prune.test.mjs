@@ -2043,7 +2043,7 @@ test('hang guard: a pass stuck past hangAfter records a hung row naming its phas
   assert.equal(typeof p.phases, 'object');
 });
 
-function breakdownFixture(t, folders, du) {
+function breakdownFixture(t, folders, du, state = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-state-'))) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-bd-'));
   for (const folder of folders) fs.mkdirSync(path.join(home, folder), { recursive: true });
   const exists = fs.existsSync;
@@ -2054,7 +2054,6 @@ function breakdownFixture(t, folders, du) {
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-state-'));
   return (prev, budget) => realDiskDeps({ home, state }).breakdown(prev, budget);
 }
 
@@ -2103,6 +2102,41 @@ test('a cache walk that times out within the remaining budget cannot report an e
   assert.deepEqual(b.stalled, ['Caches/slow']);
   assert.deepEqual(b.unmeasured, ['caches']);
   assert.equal('caches' in b.roots, false);
+});
+
+test('a cache the walk never reached keeps its full allowance next time', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/late'], (name, timeout) => {
+    assert.equal(timeout, 600000);
+    return { status: 0, stdout: `1024\t${name}\n` };
+  });
+  const skipped = breakdown(undefined, 0);
+  assert.equal(skipped.stalled, undefined);
+  assert.ok(skipped.unmeasured.includes('caches'));
+  assert.equal(breakdown(skipped, DP.breakdownBudget).roots.caches, 1048576);
+});
+
+test('a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
+  const folders = ['code', 'Library/Caches/partial', '.copilot/session-state/abc'];
+  let partial = true;
+  const breakdown = breakdownFixture(t, folders, (name) => ({
+    status: partial ? 1 : 0, stdout: `${partial ? 1024 : 5120}\t${name}\n`,
+  }));
+  const b = breakdown({ roots: { code: 5 * 1048576, caches: 5 * 1048576, sessions: 5 * 1048576 }, sessionSizes: { abc: 5 * 1048576 } });
+  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/partial']);
+  assert.equal(b.stalled, undefined);
+  assert.equal(b.roots.caches, 1048576);
+  assert.ok(b.top.every((x) => x.grew === 0));
+  partial = false;
+  const next = breakdown(b);
+  assert.equal(next.sessionSizes.abc, 5 * 1048576);
+  assert.ok(next.top.every((x) => x.grew === 0));
+});
+
+test('the breakdown rebuilds a null session index from the folders on disk', (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-state-'));
+  fs.writeFileSync(path.join(state, 'session-index.json'), 'null');
+  const breakdown = breakdownFixture(t, ['.copilot/session-state/abc'], () => ({ status: 0, stdout: '5120\tabc\n' }), state);
+  assert.equal(breakdown().roots.sessions, 5 * 1048576);
 });
 
 test('the breakdown retries an unanswered session instead of saving zero in its index', (t) => {
