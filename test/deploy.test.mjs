@@ -225,7 +225,7 @@ test('an unreadable setting or config is reported without quoting it, keeps all 
   writePlist(f, label, plist(label, ['/usr/bin/node', path.join(f.clone, 'bin', 'housesitter.mjs')], { keepAlive: true }));
   const lc = fakeLaunchctl(new Set([label]));
   const opts = { launchctl: lc.fn, sleep: () => {} };
-  for (const text of ['{"deploy":null}', '{"deploy":{"keep_releases":null}}', '{"deploy":{"keep_releases":"private-value"}}', '[]']) {
+  for (const text of ['{"deploy":null}', '{"deploy":{"keep_releases":null}}', '{"deploy":{"keep_releases":"private-value"}}', '{"deploy":{"keep_release":"all"}}', '[]']) {
     writeConfig(f, text);
     const plan = await run(f, { ...opts, dry: true });
     assert.deepEqual(plan.pruned, []);
@@ -234,11 +234,13 @@ test('an unreadable setting or config is reported without quoting it, keeps all 
   }
   const file = writeConfig(f, '{"private-value":');
   const r = await run(f, opts);
-  assert.ok(r.ok, JSON.stringify(r));
+  // The release is live, but its job wasn't moved: that must fail, or nobody hears of it.
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.failing.map((x) => x.label), [label]);
+  assert.match(renderDeploy(r), /cannot read .*config\.json \(invalid JSON\); keeping all/);
   assert.deepEqual(folders(f), [...shas, r.sha].sort());
   assert.equal(fs.readFileSync(file, 'utf8'), '{"private-value":');
   assert.doesNotMatch(JSON.stringify(r), /private-value/);
-  assert.match(renderDeploy(r), /cannot check launchd_disabled/);
   fs.renameSync(file, `${file}.bad`);
   fs.symlinkSync('missing', file);
   const broken = await run(f, opts);
@@ -247,7 +249,7 @@ test('an unreadable setting or config is reported without quoting it, keeps all 
   fs.renameSync(file, `${file}.broken`);
   fs.writeFileSync(file, JSON.stringify({ deploy: { keep_releases: false }, launchd_disabled: [label] }));
   const invalid = await run(f, opts);
-  assert.match(renderDeploy(invalid), /invalid deploy\.keep_releases/);
+  assert.match(renderDeploy(invalid), /cannot read "deploy" in/);
   assert.equal(invalid.jobs[0].action, 'off');
   assert.ok(lc.calls.every((c) => c.startsWith('print')));
   assert.deepEqual(folders(f), [...shas, r.sha].sort());
@@ -272,6 +274,47 @@ test('repair moves the invalid copy aside and a later build never sweeps it', as
   f.publish('0.10.0');
   assert.ok((await run(f)).ok);
   assert.equal(fs.readFileSync(path.join(saved, sha, bin), 'utf8'), 'broken copy');
+});
+
+test('with the setting on, a refused downgrade and an empty release folder are kept too', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  writeConfig(f, '{"deploy":{"keep_releases":"all"}}');
+  const live = f.publish('0.10.0');
+  fs.mkdirSync(path.join(f.root, live), { recursive: true });
+  assert.ok((await run(f)).ok);
+  const saved = folders(f).find((n) => n.startsWith('saved-'));
+  assert.deepEqual(fs.readdirSync(path.join(f.root, saved)), [live]);
+  // Its package.json has no version, so the refusal comes only once it is built and in place.
+  f.publish('0.1.0');
+  fs.writeFileSync(path.join(f.remote, 'package.json'), '{"name":"fixture","type":"module"}');
+  git(f.remote, ['-c', 'commit.gpgsign=false', 'commit', '-qam', 'no version']);
+  git(f.remote, ['tag', 'v0.11.0']);
+  const old = git(f.remote, ['rev-parse', 'HEAD']).slice(0, 12);
+  const r = await run(f);
+  assert.equal(r.failed, 'downgrade');
+  assert.doesNotMatch(renderDeploy(r), /removed/);
+  assert.deepEqual(folders(f), [old, live, saved].sort());
+});
+
+test('a dangling link where a release goes is replaced', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const sha = git(f.clone, ['rev-parse', 'v0.9.0']).slice(0, 12);
+  fs.mkdirSync(f.root, { recursive: true });
+  fs.symlinkSync('missing', path.join(f.root, sha));
+  assert.ok((await run(f)).ok);
+  assert.deepEqual(folders(f), [sha]);
+});
+
+test('a dry run that has the newest commit but not its tag does not say the hourly job would stop', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const label = updaterLabel('housesitter');
+  writePlist(f, label, plist(label, ['/usr/bin/true']));
+  f.publish('0.10.0');
+  git(f.clone, ['fetch', '-q', '--no-tags', 'origin']);
+  assert.doesNotMatch(renderDeploy(await run(f, { dry: true })), /would stop looking/);
 });
 
 test('a release is a plain folder no worktree cleanup knows of; one from before that, locked in git, still prunes', async (t) => {

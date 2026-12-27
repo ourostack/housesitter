@@ -51,9 +51,11 @@ function deploySettings(home) {
   }
   if (!object(cfg)) return { keepAll: true, unreadable: true, warning: `${file} must contain a JSON object; keeping all releases. Fix the file and deploy again` };
   const held = cfg.launchd_disabled;
-  if (cfg.deploy === undefined || (object(cfg.deploy) && cfg.deploy.keep_releases === undefined)) return { held };
-  if (cfg.deploy?.keep_releases === 'all') return { held, keepAll: true };
-  return { held, keepAll: true, warning: `invalid deploy.keep_releases in ${file}; keeping all releases. Set it to "all" or omit it to keep three` };
+  const keys = object(cfg.deploy) ? Object.keys(cfg.deploy) : null;
+  if (cfg.deploy === undefined || keys?.length === 0) return { held };
+  // A misspelled name counts as one it can't read: a wrong guess would remove releases for good.
+  if (keys?.join() === 'keep_releases' && cfg.deploy.keep_releases === 'all') return { held, keepAll: true };
+  return { held, keepAll: true, warning: `cannot read "deploy" in ${file}; keeping all releases. Make it { "keep_releases": "all" }, or remove it to keep three` };
 }
 
 // The bin an installer writes into a plist: the live release's when there is one, else the clone's (the path as today).
@@ -168,12 +170,13 @@ function place(built, dir, good, keepAll, step) {
     if (fs.existsSync(path.join(dir, MARK)) && good()) return false;
     if (keepAll) {
       // Outside .build-* so neither the finally block nor a later sweep can remove it.
-      const saved = path.join(fs.mkdtempSync(path.join(path.dirname(dir), 'saved-')), path.basename(dir));
-      fs.renameSync(dir, saved);
+      const aside = fs.mkdtempSync(path.join(path.dirname(dir), 'saved-')), saved = path.join(aside, path.basename(dir));
+      // Another deploy may have moved it just now.
+      try { fs.renameSync(dir, saved); } catch (e) { fs.rmdirSync(aside); if (e.code !== 'ENOENT') throw e; continue; }
       step('build', true, `moved the old copy aside to ${saved}`);
     } else {
       forget(dir);
-      if (fs.existsSync(dir)) fs.renameSync(dir, `${built}.old`);
+      if (fs.lstatSync(dir, { throwIfNoEntry: false })) fs.renameSync(dir, `${built}.old`);
     }
   }
 }
@@ -290,7 +293,8 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   const want = ref || newestTag(tags);
   if (!want) throw new Refusal('input-invalid', `${cloneDir} has no v* tag to deploy: pass --ref <tag|branch|sha>`);
   const resolve = (r) => git(cloneDir, ['rev-parse', '--verify', '--quiet', `origin/${r}^{commit}`]).out || git(cloneDir, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`]).out || null;
-  const full = resolve(remoteTags.get(want) || want);
+  const commitOf = (r) => resolve(remoteTags.get(r) || r);
+  const full = commitOf(want);
   if (!full && !dry) throw new Refusal('input-invalid', `no ref ${want} in ${cloneDir}`);
   // A new tag not fetched yet still takes one of the places in the dry run.
   const sha = (full || remoteTags.get(want))?.slice(0, SHA_LEN) || null;
@@ -360,7 +364,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   }
 
   // Anything but the newest release was picked by hand, and the hourly job would replace it within the hour.
-  if (fs.existsSync(updater) && full && full !== resolve(newestTag(tags) || want)) {
+  if (fs.existsSync(updater) && full && full !== commitOf(newestTag(tags) || want)) {
     if (!dry) { launchctl(['bootout', `gui/${uid}/${updaterLabel(name)}`]); fs.rmSync(updater, { force: true }); }
     step('updater', true, `${dry ? 'would stop' : 'stopped'} looking for newer releases every hour, so ${want} stays live. To start again: housesitter deploy ${name} --install`);
   }
@@ -394,6 +398,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   for (const label of ownedLabels(agents, name)) {
     if (settings.unreadable && held === undefined) {
       jobs.push({ label, action: 'left', detail: 'cannot check launchd_disabled; fix the config and deploy again' });
+      if (!dry && isLoaded(launchctl, uid, label)) failing.push({ label, why: `not moved to this release or checked, ${settings.warning}` });
       continue;
     }
     const file = path.join(agents, `${label}.plist`);
