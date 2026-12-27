@@ -82,7 +82,7 @@ function inspect(held) {
     return { state: 'covered', job, message: `${job} is scheduled to clean this Mac's disk` };
   };
   const full = status(FULL);
-  if (full?.state === 'covered') return { report: full, full };
+  if (full?.state === 'covered') return { report: full, full, sweepOff: off(SWEEP) };
   const sweep = status(SWEEP);
   // A disabled job is not an explanation for the other job failing.
   const report = sweep?.state === 'covered' || (full?.state === 'off' && sweep) ? sweep
@@ -113,7 +113,16 @@ export async function diskCleaner({ held, bin, action = 'check' } = {}) {
       await removeSweep();
       return { state: 'removed', job: 'build-sweep', message: 'removed the build-sweep job that check-in installed' };
     }
-    let { report: before, full, sweepOff } = inspect(held);
+    let { report: before, full, sweepOff, starting } = inspect(held);
+    if (action === 'held' && (sweepOff || full?.state === 'off')) {
+      // A held install didn't replace the old check-in. Its previous config could put the sweep right back.
+      if (fs.existsSync(agentPath(CHECK_IN))) {
+        const r = await uninstallAgent({ label: CHECK_IN, verify: true });
+        if (!r.ok) throw new Error(`could not unload the previous check-in: ${r.error}`);
+      }
+      if (fleetConfig()) await removeSweep();
+      return inspect(held).report;
+    }
     if (!['install', 'upgrade'].includes(action) || !fs.existsSync(agentPath(CHECK_IN))) return before;
     const saved = fleetConfig();
     if (full?.state === 'covered' && saved) {
@@ -123,7 +132,7 @@ export async function diskCleaner({ held, bin, action = 'check' } = {}) {
     // A loaded job keeps its old environment, even when check-in was installed again with another config.
     if (action === 'install' && saved && (sweepOff || full?.state === 'off' || saved !== path.resolve(configPath()))) {
       await removeSweep();
-      ({ report: before, full } = inspect(held));
+      ({ report: before, full, starting } = inspect(held));
     }
     // A failed bootstrap can leave our plist behind. Retry only the load, never boot out a concurrent install.
     if (!full && before.state === 'unloaded' && saved === path.resolve(configPath())) {
@@ -131,6 +140,7 @@ export async function diskCleaner({ held, bin, action = 'check' } = {}) {
       const report = await afterLoad(held);
       return r.code && report.state === 'unloaded' ? { ...report, error: r.stderr.trim() || `launchctl bootstrap exited ${r.code}` } : report;
     }
+    if (starting && saved) return await afterLoad(held);
     if (before.state !== 'missing') return before;
     const r = await installSweep(bin, { fleet: true });
     const after = await afterLoad(held);

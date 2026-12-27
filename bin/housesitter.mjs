@@ -282,7 +282,7 @@ async function fleetCheckIn(opt, json, password = null) {
     checkIn = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'fleet', 'check-in', '--quiet'], env: checkInEnv(), every: 60, logName: 'housesitter-check-in.launchd.log' });
     if (!checkIn.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${checkIn.error}`);
     say(checkIn.held ? `○ ${checkIn.skipped}` : '✓ this Mac now checks in every minute');
-    if (!checkIn.held) cleaner = await checkDisk('install');
+    cleaner = await checkDisk(checkIn.held ? 'held' : 'install');
   }
   if (!opt.uninstall) cleaner ??= await checkDisk('check');
   if (cleaner && !opt.uninstall && (opt.install || cleaner.error)) say(cleanerLine(cleaner));

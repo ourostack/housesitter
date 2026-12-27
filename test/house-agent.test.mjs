@@ -172,6 +172,12 @@ test('reinstalling with a different config moves only the fleet sweep and respec
   select('fresh & active.json', []);
   assert.equal(jobEnv(m.plist(SWEEP)).HOUSESITTER_CONFIG, path.join(m.dir, 'fresh & active.json'));
   assert.deepEqual(changed(select('fresh & active.json', []), SWEEP), []);
+  const held = select('both-off.json', [LABEL, SWEEP]);
+  assert.equal(held.body.disk_cleanup_off, true);
+  for (const label of [LABEL, SWEEP]) {
+    assert.deepEqual(changed(held, label).map((x) => x.launchctl), ['bootout']);
+    assert.ok(!fs.existsSync(m.plist(label)), 'the previous config must not bring the cleaner back');
+  }
 });
 
 test('a newly bootstrapped sweep has time to start before installation reports failure', (t) => {
@@ -180,6 +186,11 @@ test('a newly bootstrapped sweep has time to start before installation reports f
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.deepEqual(r.body.problems, []);
   assert.deepEqual(changed(r, SWEEP).map((x) => x.launchctl), ['bootstrap']);
+  for (const concurrent of [m.run(['--install'], { starting: SWEEP, startsLater: true }), m.job({ starting: SWEEP, startsLater: true })]) {
+    assert.equal(concurrent.status, 0, concurrent.stdout);
+    assert.deepEqual(concurrent.body.problems, []);
+    assert.deepEqual(changed(concurrent, SWEEP), []);
+  }
 });
 
 test('only the check-in launched at install sends and records an overdue prompt alert', (t) => {
