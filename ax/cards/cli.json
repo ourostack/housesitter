@@ -163,6 +163,15 @@
       ]
     },
     {
+      "id": "cli:fleet answer", "group": "fleet", "effect": "write",
+      "when": "To answer a message the owner sent you from the Housesitter app; the message itself gives this command with its id and KVM filled in.",
+      "errors": [
+        { "code": "input-missing", "means": "--kvm or the words of the answer are missing.", "fix": "Copy the whole command from the message, and put the answer on stdin or after the id." },
+        { "code": "input-invalid", "means": "--kvm names no KVM on this tailnet.", "fix": "Use the --kvm the message gives." },
+        { "code": "action-failed", "means": "Tailscale or the KVM didn't answer, or the message was sent to another Mac.", "fix": "Run the same command again: an answer sent twice shows once. If it fails twice, reach the owner the usual way." }
+      ]
+    },
+    {
       "id": "cli:fleet run", "group": "fleet", "effect": "write",
       "when": "To have a different Mac carry out one step on its allowlist and report the result back through the gist.",
       "errors": [

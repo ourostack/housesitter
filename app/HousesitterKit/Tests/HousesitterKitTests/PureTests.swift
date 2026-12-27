@@ -195,6 +195,13 @@ import Testing
         #expect(called("Mac mini", nil) == ["Mac mini", nil])
     }
 
+    /// Two Macs with one name are two cards, each under its own agent's name.
+    @Test func tellsTwoMacsWithOneNameApart() {
+        let twins = Self.macs(#"[{"name":"Mac mini","agent":"Grace","word":"Needs a look","tone":"warn"},{"name":"Mac mini","agent":"Ada","word":"Needs a look","tone":"warn"}]"#)
+        #expect(Set(twins.map(\.id)).count == 2)
+        #expect(twins.map(\.title) == ["Grace’s Mac mini", "Ada’s Mac mini"])
+    }
+
     /// Only a Mac on a KVM has a window, also when that KVM is silent, has no Mac yet, or was last seen before the app closed.
     @Test func knowsWhichMacsHaveAHousesitter() throws {
         let macs = Self.macs(#"[{"name":"A","word":"Up","tone":"good","here":true},{"name":"B","word":"Up","tone":"good","page":"https://b.example:8443/"},{"name":"C","word":"No news","tone":"bad","silent":null},{"name":"kvm-d","word":"No Mac yet","tone":"warn"},{"name":"Laptop","word":"Awake","tone":"good"}]"#)

@@ -669,12 +669,11 @@ class Push(PageCase):
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
         for about, says, never in ((None, "The only Mac you can see or touch is Mac mini, where Copilot lives.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),
-                                   ("Ada's [old] iMac", "do nothing to that for this", "The only Mac you"), ("One nobody knows", "to whoever looks after it", "The only Mac you")):
+                                   ("Ada's [old] iMac", "do nothing to it or to yours", "Ada's agent")):
             heard = page.asked("tidy it up\n\n[please]", about)
             self.assertIn(says, heard)
             self.assertNotIn(never, heard.split("]\n\n")[0])
             self.assertEqual(page.about_and_words(heard), (about, "tidy it up\n\n[please]"), "the app gets back only the owner's words")
-        self.assertIn("send these exact words to Copilot with peer_send, to pass on to Ada's agent", page.asked("tidy it up", "Ada's [old] iMac"))
         self.assertEqual(page.about_and_words("About Mac mini: tidy it up"), ("Mac mini", "tidy it up"), "the app's first builds wrote it so")
         self.assertEqual(page.about_and_words("About lunch: soup"), (None, "About lunch: soup"))
         told = []
@@ -683,47 +682,6 @@ class Push(PageCase):
                 self.assertEqual(page.say(dict(more, id="a" * 32))[0], 200)
             self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "about": "two\nlines"})[0], 400)
         self.assertEqual(told, [("hi", "Mac mini"), ("hi", "Mac mini"), ("hi", None)])
-
-    def test_it_says_passed_on_only_from_the_record_of_what_was_sent(self):
-        self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Studio", "kind": "personal", "agent": "Ada's agent", "problems": []}})
-        event = lambda kind, turn, at, **data: {"type": kind, "turnId": turn, "occurredAt": "2026-12-24T10:%s.500Z" % at, "data": data}
-        got = {"events": [event("user_message", "a", "00:00", text=page.asked("tidy  it\nup", "Studio")), event("assistant_delivery", "a", "01:00", text="I've passed it on."), event("turn_completed", "a", "01:01"),
-                          event("user_message", "b", "02:00", text=page.asked("and yours", "Mac mini")), event("turn_completed", "b", "02:30"),
-                          event("user_message", "c", "03:00", text=page.asked("still there?", "Studio"))]}
-        log = os.path.join(page.HOME, "peer-log.jsonl")
-        passed = lambda: [row.get("passed") for row in page.conversation()["said"] if row["from"] == "me"]
-        with patch.object(page, "Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), patch.object(page, "recent", lambda line: got), patch.object(page, "PEER_LOG", log):
-            self.assertEqual(passed(), ["Wasn't passed on", None, None], "whatever Housesitter said, nothing was sent; the last is still being worked on")
-            for at, text, says in (("09:59:59", "tidy it up", "Wasn't passed on"), ("10:00:30", "something else", "Wasn't passed on"), ("10:00:40", "For Ada's agent: tidy it up", "Left with Copilot for Ada's agent. This app can't see whether it arrived.")):
-                with open(log, "a") as f:
-                    f.write('cut off "sent"\n' + json.dumps({"dir": "sent", "logged": "2026-12-24T%sZ" % at, "msg": {"at": "2026-12-24T%sZ" % at, "text": text}}) + "\n")
-                self.assertEqual(passed(), [says, None, None])
-
-    def test_it_does_not_guess_whether_it_was_passed_on(self):
-        self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Studio", "kind": "personal", "agent": "Ada's agent", "problems": []}})
-        event = lambda kind, turn, at, **data: {"type": kind, "turnId": turn, "occurredAt": "2026-12-24T10:%s.500Z" % at, "data": data}
-        got = {"events": [e for turn, at in (("a", 0), ("b", 2)) for e in (event("user_message", turn, "0%d:00" % at, text=page.asked("restart it", "Studio")), event("turn_completed", turn, "0%d:00" % (at + 1)))]}
-        log, outbox = os.path.join(page.HOME, "peer-log.jsonl"), os.path.join(page.HOME, "peer-outbox")
-        line = lambda at, **more: json.dumps(dict({"dir": "sent", "msg": {"at": at, "text": "restart it"}, "logged": at}, **more)) + "\n"
-        passed = lambda: [row.get("passed") for row in page.conversation()["said"]]
-        with patch.object(page, "Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), patch.object(page, "recent", lambda line: got), patch.object(page, "PEER_LOG", log):
-            with open(log, "w") as f:
-                f.write(line("2026-12-24T10:02:30Z"))
-            self.assertEqual(passed(), ["Wasn't passed on", "Left with Copilot for Ada's agent. This app can't see whether it arrived."], "asked twice, passed on once")
-            os.mkdir(outbox)
-            with open(os.path.join(outbox, "1.json"), "w") as f:
-                json.dump({"at": "2026-12-24T10:00:30Z", "text": "restart it"}, f)
-            self.assertEqual(passed()[0], "Not sent to Copilot yet, to pass on to Ada's agent")
-            os.remove(os.path.join(outbox, "1.json"))
-            with open(log, "w") as f:
-                f.write(line("2026-12-24T10:00:30Z") + line("2026-12-24T10:01:30Z", dir="flush", much="x" * (1 << 18)) + line("2026-12-24T10:01:40Z"))
-            self.assertEqual(passed(), [None, "Wasn't passed on"], "the record no longer reaches back to the first")
-
-    def test_two_macs_with_one_name_are_asked_about(self):
-        with patch.object(page, "macs", lambda: [{"name": "Mac mini", "agent": "Copilot"}, {"name": "Mac mini", "agent": "Ada's agent"}]):
-            heard = page.asked("tidy it up", "Mac mini")
-        self.assertIn("Ask which one is meant", heard)
-        self.assertEqual(page.about_and_words(heard), ("Mac mini", "tidy it up"))
 
     def test_an_open_app_is_not_told_what_it_already_read(self):
         told = []
@@ -734,6 +692,102 @@ class Push(PageCase):
             page.READ[0] = 0.0
             page.tell_phones("leave", wait=0)
         self.assertEqual(told, ["leave"])
+
+
+class Mail(ServerCase):
+    """What the owner sends another Mac's own agent: kept here until that Mac has it, and never seen by the agent here."""
+    MAC, OTHER, ID = "100.64.0.9", "100.64.0.8", "11111111-2222-4333-8444-555555555555"
+
+    def setUp(self):
+        super().setUp()
+        heard, self.told, self.rang = {"events": []}, [], []
+        for name, value in (("Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), ("recent", lambda line: heard),
+                            ("tell", lambda *a: self.told.append(a) or True), ("tell_phones", lambda *a: self.rang.append(a)), ("may_control", lambda *a, **k: True)):
+            p = patch.object(page, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.check_in()
+
+    def post(self, path, device="100.64.0.2", **body):
+        code, out, _ = self.ask("POST", path, json.dumps(body), dict(ME, **{"X-Forwarded-For": device, "Tailscale-User-Name": "=?utf-8?q?Ad=C3=A1_Example?="}, **({"Origin": "https://kvm-a.home.ts.net:8443", "X-Forwarded-Host": "kvm-a.home.ts.net:8443"} if path == "/api/talk" else {})))
+        return code, json.loads(out)
+
+    def check_in(self, device=MAC, name="Studio", takes=True):
+        return self.post("/api/check-in", device, name=name, agent="Ada's agent", takes=takes)[1].get("mail")
+
+    def send(self, turn=ID, **more):
+        return self.post("/api/talk", **dict({"words": "It's slow.\nLook?", "about": "Studio", "id": turn}, **more))
+
+    def said(self):
+        return page.conversation()["said"]
+
+    def later(self, minutes):
+        self.put("macs.json", {k: dict(m, at=m["at"] - minutes * 60000) for k, m in page.load("macs.json", {}).items()})
+
+    def test_it_waits_for_its_mac_and_is_answered_there(self):
+        self.assertEqual(self.send(), (200, {"ok": True}))
+        self.assertEqual(self.send(), (200, {"ok": True}), "sent again after a lost reply")
+        self.assertEqual([row["passed"] for row in self.said()], ["Waiting for Studio to pick it up"])
+        self.assertEqual(self.check_in(self.OTHER, "Studio B"), [], "another Mac never gets it")
+        for _ in range(2):  # given again until that Mac says its agent has it
+            [got] = self.check_in()
+            self.assertEqual({k: got[k] for k in ("id", "text", "about", "by")}, {"id": self.ID, "text": "It's slow.\nLook?", "about": "Studio", "by": "Adá Example"})
+        self.assertEqual(self.said()[0]["passed"], "Waiting for Studio to pick it up", "handed over isn't had")
+        for wrong in (self.OTHER, "100.64.0.2"):
+            self.assertEqual(self.post("/api/mail", wrong, message=self.ID)[0], 404)
+            self.assertEqual(self.post("/api/mail", wrong, message=self.ID, id="b" * 32, text="Not me")[0], 404)
+        self.assertEqual(self.post("/api/mail", self.MAC, message=self.ID)[0], 200)
+        self.assertEqual((self.said()[0]["passed"], self.check_in()), ("Ada’s agent has it", []))
+        for answer, new in (("b", True), ("b", False), ("c", True)):
+            self.assertEqual(self.post("/api/mail", self.MAC, message=self.ID, id=answer * 32, text="Done " + answer), (200, {"ok": True, "new": new}))
+        self.assertEqual([(row["from"], row.get("who"), row["text"]) for row in self.said()], [("me", "Ada’s agent", "It's slow.\nLook?"), ("agent", "Ada’s agent", "Done b"), ("agent", "Ada’s agent", "Done c")])
+        self.assertEqual(self.rang, [("answer", "b" * 32), ("answer", "c" * 32)], "one notification for each")
+        self.assertEqual(self.told, [], "and the agent here never had any of it")
+        self.assertEqual(self.post("/api/mail", self.MAC, message=self.ID, id="nope", text="x")[0], 400)
+        self.assertEqual(self.ask("POST", "/api/mail", json.dumps({"message": self.ID}), dict(ME, Origin="https://evil.example", **{"X-Forwarded-For": self.MAC}))[0], 403)
+
+    def test_it_is_kept_while_the_kvm_restarts_and_the_mac_is_away(self):
+        self.send()
+        self.later(5)
+        row = self.said()[0]
+        self.assertEqual((row["passed"], row["quiet"]), ("Studio hasn’t checked in for 5 minutes. This waits here until it does.", True))
+        self.later(60 * 72)
+        self.assertIn("hasn’t checked in for days", self.said()[0]["passed"])
+        self.assertEqual([m["id"] for m in self.check_in()], [self.ID], "from the file, as after a restart")
+
+    def test_it_can_be_taken_back_and_says_when_it_may_have_been_seen(self):
+        self.send()
+        self.assertEqual(self.post("/api/talk", take_back=self.ID), (200, {"unseen": True}))
+        self.assertEqual((self.said()[0]["passed"], self.said()[0]["back"], self.check_in()), ("Taken back", False, []))
+        self.send("b" * 32)
+        self.check_in()
+        self.assertEqual(self.post("/api/talk", take_back="b" * 32), (200, {"unseen": False}))
+        self.assertEqual((self.said()[1]["passed"], self.check_in()), ("Taken back, but Ada’s agent may have seen it", []))
+        self.post("/api/mail", self.MAC, message="b" * 32)
+        self.assertEqual(self.said()[1]["passed"], "Taken back, but Ada’s agent has it")
+        self.send("c" * 32)
+        self.post("/api/mail", self.MAC, message="c" * 32)
+        self.assertEqual((self.post("/api/talk", take_back="c" * 32)[1], self.said()[2]["passed"]), ({"unseen": False}, "Ada’s agent has it"), "too late")
+        self.assertEqual(self.post("/api/talk", cancel="d" * 32), (200, {"sent": False}))
+        self.assertEqual(self.send("d" * 32)[0], 410, "one the phone gave up on never goes")
+        self.assertEqual(self.post("/api/talk", cancel="c" * 32), (200, {"sent": True}))
+
+    def test_two_macs_with_one_name_are_told_apart_by_you(self):
+        self.check_in(self.OTHER)
+        code, asked = self.send()
+        self.assertEqual((code, sorted(w["to"] for w in asked["which"])), (409, [self.OTHER, self.MAC]))
+        self.assertEqual((self.said(), self.told), ([], []), "nothing went to either")
+        self.assertEqual(self.send(to="100.64.0.77")[0], 409)
+        self.assertEqual(self.send(to=self.OTHER)[0], 200)
+        self.assertEqual((self.check_in(), [m["id"] for m in self.check_in(self.OTHER)]), ([], [self.ID]))
+
+    def test_a_mac_that_takes_none_says_so_and_this_kvms_own_goes_to_the_agent_here(self):
+        self.check_in(takes=False)
+        self.assertEqual(self.send()[0], 409)
+        self.assertIn("Studio can’t take messages from the app", self.send()[1]["error"])
+        self.check_in("100.64.0.7", "Mac mini")
+        self.assertEqual(self.send(about="Mac mini")[0], 200)
+        self.assertEqual(([t[0] for t in self.told], page.mail()), (["It's slow.\nLook?"], []))
 
 
 class Shared(unittest.TestCase):
