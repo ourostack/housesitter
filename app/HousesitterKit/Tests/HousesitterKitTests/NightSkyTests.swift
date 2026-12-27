@@ -15,8 +15,10 @@ struct NightSkyTests {
     @Test(arguments: [
         Phone(screen: CGSize(width: 402, height: 874), peak: CGPoint(x: 201, y: 129), drop: 0.70, chimney: 307), // an iPhone
         Phone(screen: CGSize(width: 440, height: 956), peak: CGPoint(x: 220, y: 129), drop: 0.60, chimney: 326), // a large one
+        Phone(screen: CGSize(width: 402, height: 874), peak: CGPoint(x: 201, y: 75), drop: 0.60, chimney: 307), // with larger text, which moves the house up
+        Phone(screen: CGSize(width: 375, height: 812), peak: CGPoint(x: 187, y: 66), drop: 0.60, chimney: 294), // a mini
         Phone(screen: CGSize(width: 375, height: 667), peak: CGPoint(x: 187, y: 36), drop: 0.60, chimney: 294), // the smallest
-        Phone(screen: CGSize(width: 466, height: 678), peak: CGPoint(x: 191, y: 24), drop: 0.58, chimney: 293), // a shut Duo
+        Phone(screen: CGSize(width: 466, height: 678), peak: CGPoint(x: 191, y: 24), drop: 0.58, chimney: 297), // a shut Duo
     ])
     func anEveningFireworkIsInOpenSky(phone: Phone) {
         let screen = phone.screen, scene = CGSize(width: screen.width + past, height: screen.height + past), moon = NightSky.moon(in: scene)
