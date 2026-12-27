@@ -1,6 +1,6 @@
 """Compress the event logs of idle Copilot sessions where they are, with macOS's own file compression (#1537).
 
-Reads one JSON job on stdin: {stage, root, until, quiet, min, dry}. Each session under `root` is a folder with an
+Reads one JSON job on stdin: {stage, root, until, quiet, min, dry, spare}. Each session under `root` is a folder with an
 events.jsonl. The log keeps its path, bytes, mode and dates, and programs read it and add to it as before; macOS stores what's
 added to uncompressed again. log_swap.py puts the compressed copy in place. Prints one JSON line. No `root`: only finish what
 an interrupted run left."""
@@ -22,6 +22,7 @@ import share_files as F  # noqa: E402
 UF_COMPRESSED = 0x20
 WORTH = 0.85  # a copy that still takes more than this share of the space isn't worth it
 BATCH, BATCH_BYTES = 32, 256 << 20
+SPARE = 10 << 30  # keep this much free besides
 LOCK = re.compile(r"inuse\.(\d+)\.")
 
 
@@ -37,15 +38,27 @@ def alive(pid):
 
 def busy(d, since):
     """Why this session is left alone, or None: a live lock, or anything in its folder changed lately."""
-    names = os.listdir(d)
-    if any(m and alive(int(m.group(1))) for m in map(LOCK.match, names)):
-        return "in use"
+    try:
+        if any(m and alive(int(m.group(1))) for m in map(LOCK.match, os.listdir(d))):
+            return "in use"
+        if os.lstat(d).st_mtime > since:
+            return "used lately"
+    except FileNotFoundError:
+        return "gone"
+    except OSError:
+        return "it can't be read"
     for top, ds, fs in os.walk(d):
         for x in fs + ds:
             s = S.lstat(os.path.join(top, x))
             if s is not None and s.st_mtime > since:
                 return "used lately"
     return None
+
+
+def room(d, spare):
+    """Free space beyond what a program needs to write to a compressed log again: macOS then stores all of it in full."""
+    v = os.statvfs(d)
+    return v.f_bavail * v.f_frsize - spare
 
 
 def compress(src, tmp, until):
@@ -79,28 +92,24 @@ def run(job, sw):
 
     def flush():
         nonlocal batch, held
-        ready = []
-        for d, size in batch:  # asked again: copies take a while
-            why = busy(d, since)
-            if why:
-                n[why] += 1
-            else:
-                ready.append((os.path.join(d, "events.jsonl"), size))
-        for (p, size), got in zip(ready, sw.replace([(p, lambda tmp, p=p: compress(p, tmp, until + 30)) for p, _ in ready]) if ready else []):
+        paths = [os.path.join(d, "events.jsonl") for d, _ in batch]
+        # Asked again just before the swap: copies take a while.
+        got = sw.replace([(p, lambda tmp, p=p: compress(p, tmp, until + 30)) for p in paths], lambda p: busy(os.path.dirname(p), since))
+        for p, (_, size), what in zip(paths, batch, got):
             s = S.lstat(p)
-            if got == "replaced" and s is not None:
+            if what == "replaced" and s is not None:
                 out["compressed"] += 1
                 out["bytes"] += max(0, size - s.st_blocks * 512)
-            elif got.startswith("kept: "):
-                out["kept"].append(got[6:])
+            elif what.startswith("kept: "):
+                out["kept"].append(what[6:])
             else:
-                n[got] += 1
+                n[what.replace("left alone: ", "")] += 1
         batch, held = [], 0
 
     for size, d in todo:
         if late() or (sw and sw.stuck):
             break
-        why = busy(d, since)
+        why = busy(d, since) or ("too little free space" if room(d, job.get("spare", SPARE)) < 2 * size else None)
         if why:
             n[why] += 1
         elif not S.plain(os.path.join(d, "events.jsonl"), S.lstat(os.path.join(d, "events.jsonl"))):

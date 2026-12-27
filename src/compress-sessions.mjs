@@ -25,9 +25,9 @@ export async function compressIdleSessions({ on, dry, state, root, until, clock 
   res.message = [
     dry ? `would compress the logs of ${res.compressed} idle sessions (they use ${gib(res.bytes)} now)` : `compressed the logs of ${res.compressed} idle sessions (${gib(res.bytes)} smaller)`,
     active && !res.done && !res.busy && !res.error && 'the rest wait for a later pass',
-    res.waits && `${res.waits} still open in another program, finished by a later pass`,
+    res.waits && `${res.waits} not finished yet, such as one still open in another program: a later pass looks again`,
     res.recovered && `finished ${res.recovered} files an interrupted run left`,
-    res.kept.length && `kept ${res.kept.length} files another program had rewritten or deleted: ${res.kept.join(', ')}`,
+    res.kept.length && `kept ${res.kept.length} files another program had rewritten, replaced or deleted: ${res.kept.join(', ')}`,
     res.busy, res.error && `stopped: ${res.error}`,
   ].filter(Boolean).join('; ');
   return res;

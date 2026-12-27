@@ -80,7 +80,7 @@ class Logs(unittest.TestCase):
     def staged(self):
         return sorted(x for x in os.listdir(self.stage) if x != "lock")
 
-    def go(self, p, during=None, make=None):
+    def go(self, p, during=None, make=None, blind=()):
         """Replace it. `during` runs once, when the names are swapped and nobody has asked yet who has the old file open."""
         real, calls = S.open_inodes, []
 
@@ -88,7 +88,7 @@ class Logs(unittest.TestCase):
             calls.append(1)
             if len(calls) == 2 and during:
                 during()
-            return real(*a, **k)
+            return None if len(calls) in blind else real(*a, **k)
         S.open_inodes = hook
         sw = L.LogSwapper(self.stage)
         try:
@@ -181,6 +181,132 @@ class Logs(unittest.TestCase):
         self.assertEqual(self.again().stuck, [])
         self.assertEqual((read(p), self.staged()), (LINES + b"theirs\nmine\n", []))
 
+    def test_lines_half_joined_when_stopped_are_finished_not_repeated(self):
+        for done, theirs in ((b"line-one\nli", b""), (b"", b""), (b"line-one\nline-two\n", b"after\n")):
+            self.setUp()
+            p = self.session()
+            r = subprocess.run([sys.executable, "-B", "-c", CRASH % (os.path.join(ROOT, "src"), self.stage, [p], "S", "open_inodes", 2)])
+            self.assertEqual(r.returncode, 9)
+            add(os.path.join(self.stage, "1.new"), b"line-one\nline-two\n")
+            with open(os.path.join(self.stage, "journal.json")) as f:
+                jobs = json.load(f)
+            jobs[0]["from"] = len(LINES)
+            put(os.path.join(self.stage, "journal.json"), json.dumps(jobs).encode())
+            add(p, done + theirs)
+            self.again()
+            self.assertEqual(read(p), LINES + b"line-one\nline-two\n" + theirs)
+
+    def test_the_same_line_added_to_both_copies_is_there_twice(self):
+        p, held = self.session(), []
+
+        def during():
+            held[0].write(b"tick\n")
+            held[0].close()
+            add(p, b"tick\n")
+        self.assertEqual(self.go_held(p, held, during), "replaced")
+        self.assertEqual(read(p), LINES + b"tick\ntick\n")
+
+    def go_held(self, p, held, during, mode="ab", **k):
+        """go(), with the old file opened by somebody just before the swap."""
+        real = S.swap
+
+        def swap(a, b):
+            if not held:
+                held.append(open(b, mode, buffering=0))
+            real(a, b)
+        S.swap = swap
+        try:
+            return self.go(p, during, **k)
+        finally:
+            S.swap = real
+
+    def test_when_lsof_fails_after_the_swap_the_file_in_use_is_at_the_path(self):
+        p, held = self.session(), []
+        got = self.go_held(p, held, lambda: held[0].write(b"one\n"), blind=range(2, 100))
+        held[0].write(b"two\n")
+        self.assertEqual((got, read(p)), ("in use", LINES + b"one\ntwo\n"))
+        held[0].close()
+        self.assertEqual((self.again().stuck, read(p), self.staged()), ([], LINES + b"one\ntwo\n", []))
+
+    def test_a_short_reader_of_the_old_file_does_not_hide_a_writer_of_the_new(self):
+        p, held, writer = self.session(), [], []
+        real, calls = L.LogSwapper._finish_log, []
+
+        def finish(*a):
+            calls.append(1)
+            if len(calls) == 2:
+                held[0].close()  # just after the names went back for it
+            return real(*a)
+        L.LogSwapper._finish_log = finish
+        try:
+            def during():
+                writer.append(open(p, "ab", buffering=0))
+                writer[0].write(b"one\n")
+                held[0].read(1)
+            got = self.go_held(p, held, during, "rb")
+        finally:
+            L.LogSwapper._finish_log = real
+        writer[0].write(b"two\n")
+        writer[0].close()
+        self.assertEqual((read(p), self.again().stuck, self.staged()), (LINES + b"one\ntwo\n", [], []), got)
+
+    def test_a_rewrite_at_the_path_stays_while_somebody_reads_the_old_file(self):
+        p, held = self.session(), []
+
+        def during():
+            with open(p, "wb") as f:
+                f.write(b"rewritten\n")
+        self.go_held(p, held, during, "rb")
+        self.assertEqual(read(p), b"rewritten\n")
+        held[0].close()
+        self.assertEqual((self.again().stuck, read(p), self.staged()), ([], b"rewritten\n", []))
+
+    def saves(self, p, *steps):
+        real, todo = S.swap, list(steps)
+
+        def swap(a, b):
+            if todo:
+                todo.pop(0)()
+            real(a, b)
+        S.swap = swap
+        try:
+            return self.go(p)
+        finally:
+            S.swap = real
+
+    def test_the_newest_of_two_saves_wins_and_it_settles(self):
+        p = self.session()
+        save = lambda x: lambda: os.replace(put(p + ".tmp", x), p)  # noqa: E731
+        got = self.saves(p, save(b"save-1"), save(b"save-2"))
+        self.assertEqual((read(p), read(got.split("kept: ")[1])), (b"save-2", b"save-1"))
+        self.assertEqual((self.again().stuck, self.staged()), ([], ["kept"]))
+
+    def test_a_save_and_then_a_deletion_settles(self):
+        p = self.session()
+        real = S.open_inodes
+        calls = []
+
+        def hook(*a, **k):
+            calls.append(1)
+            if len(calls) == 2:
+                os.unlink(p)
+            return real(*a, **k)
+        S.open_inodes = hook
+        self.addCleanup(setattr, S, "open_inodes", real)
+        real_swap, todo = S.swap, [1]
+
+        def swap(a, b):
+            if todo:
+                todo.pop()
+                os.replace(put(b + ".tmp", b"saved"), b)
+            real_swap(a, b)
+        S.swap = swap
+        self.addCleanup(setattr, S, "swap", real_swap)
+        sw = L.LogSwapper(self.stage)
+        got = sw.replace([(p, lambda t: S.clone(p, t))])[0]
+        sw.close()
+        self.assertEqual((read(got.split("kept: ")[1]), os.path.exists(p), sw.stuck), (b"saved", False, []))
+
     def test_a_save_over_the_path_wins_and_an_addition_to_the_old_file_is_kept(self):
         p = self.session()
         real, held = S.swap, []
@@ -247,10 +373,10 @@ class Logs(unittest.TestCase):
         p = self.session()
         ino = os.stat(p).st_ino
         with open(p, "rb"):
-            self.assertEqual(self.go(p), "in use")
+            self.assertEqual(self.go(p), "left alone: in use")
         lsof = put(os.path.join(self.d, "lsof"), b"#!/bin/sh\necho oops >&2; exit 1\n", 0o755)
         sw = L.LogSwapper(self.stage, lsof)
-        self.assertEqual(sw.replace([(p, None)]), ["the open files could not be read"])
+        self.assertEqual(sw.replace([(p, lambda t: S.clone(p, t))]), ["left alone: the open files could not be read"])
         sw.close()
         self.assertEqual(os.stat(p).st_ino, ino)
 
@@ -291,8 +417,37 @@ class Logs(unittest.TestCase):
         self.assertIn("replaced", got)
         self.assertFalse([x for x in got if x.startswith("kept")])
 
+    def test_a_session_that_wakes_or_goes_while_copies_are_made_is_left(self):
+        a, b, c = (self.session(x) for x in "abc")
+        real = C.compress
+
+        def slow(src, tmp, until):
+            if src == a:
+                put(os.path.dirname(a) + "/inuse.%d.lock" % os.getpid())
+            if src == b:
+                got = real(src, tmp, until)
+                os.unlink(b)
+                os.rmdir(os.path.dirname(b))
+                return got
+            return real(src, tmp, until)
+        C.compress = slow
+        self.addCleanup(setattr, C, "compress", real)
+        sw = L.LogSwapper(self.stage)
+        job = {"root": self.root, "until": time.time() + 60, "quiet": 5 * 86400, "min": 65536, "dry": False, "spare": 0}
+        out = C.run(job, sw)
+        sw.close()
+        self.assertEqual((out["compressed"], out["left"]["in use"]), (1, 1))
+        self.assertTrue(os.stat(c).st_flags & C.UF_COMPRESSED)
+        self.assertFalse(os.stat(a).st_flags & C.UF_COMPRESSED)
+        self.assertEqual((C.busy(os.path.dirname(b), 0), self.staged()), ("gone", []))
+
+    def test_nothing_is_compressed_when_the_disk_is_nearly_full(self):
+        p = self.session()
+        self.assertEqual(self.run_it(spare=1 << 60)["left"], {"too little free space": 1})
+        self.assertFalse(os.stat(p).st_flags & C.UF_COMPRESSED)
+
     def run_it(self, **k):
-        job = {"stage": self.stage, "root": self.root, "until": time.time() + 60, "quiet": 5 * 86400, "min": 65536, "dry": False, **k}
+        job = {"stage": self.stage, "root": self.root, "until": time.time() + 60, "quiet": 5 * 86400, "min": 65536, "dry": False, "spare": 0, **k}
         r = subprocess.run([sys.executable, "-I", "-B", os.path.join(ROOT, "src", "compress_sessions.py")], input=json.dumps(job), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)

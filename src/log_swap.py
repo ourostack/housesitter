@@ -6,14 +6,18 @@ and the rest follows from the file only ever growing:
 
 1. Make the copy in a private folder on the same volume, compare it byte for byte, give it the old one's mode and times, and
    have the disk store it for good.
-2. Swap the two names in one step. Whoever opens the path from then on adds to the new file. Only a program that already had
-   the old one open can still add to that.
-3. Ask lsof who has the old file open. If somebody does, swap back, so the file in use is the one at the path.
+2. Ask lsof who has the log open, and if nobody has, swap the two names in one step. Whoever opens the path from then on
+   gets the new file. Only a program that opened the old one in the moment between can still add to that.
+3. Ask lsof again. A file somebody has open belongs at the path, so if it's the old one, the names are swapped back.
 4. The other file is in our folder, where nobody can open it. Once it's closed, any lines added to it go to the end of the
-   one at the path, and it's deleted. If it was changed in another way, or the path is gone, it's kept and named.
+   one at the path, and it's deleted. If both were changed and one isn't just the other with more lines, or a program
+   saved a newer file over the path, the one that isn't at the path is kept and named.
 
 A journal is on disk before the first swap, so whatever stops this, the next run on the same folder finishes the job. Until
-then the path holds a whole file that can be read and written. It can't see files that root or another user has open."""
+then the path holds a file with every line from before the swap, and it can be read and written. If a program opened the old
+file in the moment before the swap and we were stopped before step 3, the lines it adds are joined by that next run.
+It can't see files that root or another user has open. macOS stores a compressed file in full again when a program opens it to
+write, so that needs the file's whole size free."""
 import ctypes
 import errno
 import fcntl
@@ -26,6 +30,7 @@ import safe_swap as S
 
 SYNC_VOLUME_FULLSYNC, SYNC_VOLUME_WAIT = 1, 2
 WAIT = 5  # how long to wait for a program to close a file before a later run finishes it
+ROUNDS = 40  # and how often to look at most
 
 
 def store(folder):
@@ -47,50 +52,55 @@ def starts_alike(a, b, n):
     return True
 
 
-def holds(fd, tail, start):
-    """Is this whole run of bytes already in the file, from `start` on?"""
-    size, step, at = os.fstat(fd).st_size, max(1 << 20, len(tail)), start
-    while at + len(tail) <= size:
-        if tail in os.pread(fd, step + len(tail), at):
-            return True
-        at += step
-    return False
+def landed(fd, tail, at):
+    """How much of `tail` an interrupted run already added to this file, after byte `at`."""
+    size, step, pos = os.fstat(fd).st_size, max(1 << 20, len(tail)), at
+    while pos + len(tail) <= size:
+        if tail in os.pread(fd, step + len(tail), pos):
+            return len(tail)
+        pos += step
+    end = os.pread(fd, len(tail), max(at, size - len(tail)))
+    return next((k for k in range(min(len(end), len(tail)), 0, -1) if end.endswith(tail[:k])), 0)
 
 
 class LogSwapper(S.Swapper):
-    def replace(self, items):
-        """As Swapper.replace, for files that only grow. `make` may set its own times and mode; the old file's are used."""
+    def replace(self, items, fit=lambda path: None):
+        """As Swapper.replace, for files that only grow. `fit` is asked just before each swap; a reason leaves the file alone."""
         if self.stuck:
             return ["failed: an earlier file isn't finished"] * len(items)
         out, ready = [], []
-        held = S.open_inodes([p for p, _ in items if os.path.lexists(p)] or [self.stage], self.lsof)
-        if held is None:
-            return ["the open files could not be read"] * len(items)
         for path, make in items:
-            s = S.lstat(path)
-            got = "in use" if s is not None and s.st_ino in held else self._prepare(path, make)
+            got = self._prepare(path, make)
             if isinstance(got, dict):
                 ready.append((len(out), got))
             out.append(got)
         if not ready:
             return out
-        jobs = [j for _, j in ready]
+        jobs, dirs = [j for _, j in ready], {}
         store(self.stage)
-        self._write([{k: v for k, v in j.items() if k != "key"} for j in jobs])
-        dirs = {}
-        for j in jobs:
+        self._note(jobs)
+        reasons = [fit(j["path"]) for j in jobs]
+        held = S.open_inodes([j["tmp"] for j in jobs] + [j["path"] for j in jobs if os.path.lexists(j["path"])], self.lsof)
+        for j, why in zip(jobs, reasons):
             now = S.lstat(j["path"])
-            if now is not None and S.key(now) == tuple(j["key"]):
+            if why or held is None or j["old"] in held:
+                j["why"] = why or ("the open files could not be read" if held is None else "in use")
+            elif now is None or S.key(now) != tuple(j["key"]):
+                j["why"] = "changed meanwhile"
+            else:
                 try:
                     self._swap(j, j["path"], dirs)
                 except OSError as e:
                     j["why"] = "it couldn't be swapped (%s)" % e.strerror
-            else:
-                j["why"] = "changed meanwhile"
+            if "why" in j:
+                os.unlink(j["tmp"])  # it never left our folder
         self._settle_logs(jobs, dirs)
         for i, j in ready:
-            out[i] = j["result"]
+            out[i] = "left alone: %s" % j["why"] if j["result"] == "done before" and "why" in j else j["result"]
         return out
+
+    def _note(self, jobs):
+        self._write([{k: v for k, v in j.items() if k not in ("key", "result")} for j in jobs])
 
     def _prepare(self, path, make):
         s = S.lstat(path)
@@ -128,48 +138,58 @@ class LogSwapper(S.Swapper):
                 os.unlink(tmp)
 
     def _settle_logs(self, jobs, dirs):
-        end = time.time() + WAIT
+        end, rounds = time.time() + WAIT, 0
         left = [j for j in jobs if os.path.lexists(j["tmp"])]
         for j in jobs:
             j["result"] = "done before"
         while left:
-            held = S.open_inodes([j["tmp"] for j in left], self.lsof)
+            rounds += 1
+            paths = [j["path"] for j in left if os.path.lexists(j["path"])]
+            held = S.open_inodes([j["tmp"] for j in left] + paths, self.lsof)
+            if held is None and rounds < ROUNDS and not all(map(os.path.lexists, paths)):
+                continue  # lsof gives no answer when one was deleted meanwhile
             for j in left:
                 try:
-                    j["result"] = self._finish_log(j, held, dirs)
+                    j["result"] = self._finish_log(j, held, dirs, left)
                 except OSError as e:
                     j["result"] = "failed: %s" % e.strerror  # both files stay where they are, and in the journal
-            left = [j for j in left if j["result"] == "in use" or j["result"].startswith("failed: ")]
-            if not left or time.time() >= end:
+            left = [j for j in left if j["result"] in ("again", "in use") or j["result"].startswith("failed: ")]
+            again = any(j["result"] == "again" for j in left)
+            if not left or rounds >= ROUNDS or (time.time() >= end and not again):
                 break
-            time.sleep(0.25)
+            if not again:
+                time.sleep(0.25)
         self._dates(dirs)
         self.stuck = [j["path"] for j in left]
         if left:
-            self._write([{k: v for k, v in j.items() if k not in ("key", "result")} for j in left])
+            self._note(left)
         else:
             os.unlink(self.journal)
 
-    def _finish_log(self, j, held, dirs):
+    def _finish_log(self, j, held, dirs, left):
+        """Settle one, or say "again" after a swap that needs another look, or "in use" to wait."""
         tmp, path, n = j["tmp"], j["path"], j["size"]
-        t = os.lstat(tmp)
-        if t.st_ino not in (j["old"], j["new"]):
-            # Somebody saved their own file over the path just before the swap. Theirs goes back.
+        ours = (j["old"], j["new"])
+        t, here = os.lstat(tmp), S.lstat(path)
+        if t.st_ino not in ours:
+            # Somebody saved their own file over the path just before a swap, so it came here. It goes back, unless a newer
+            # one is there by now, or it was deleted.
+            back = j.setdefault("back", [])
+            if here is None or t.st_ino in back or here.st_ino not in (*ours, *back):
+                return self._keep(j)
             j["why"] = "replaced by another program meanwhile"
+            back.append(t.st_ino)
             self._swap(j, path, dirs)
-            return "in use"  # what's here now is ours, or a newer save; look again
-        if held is None or t.st_ino in held:
-            if t.st_ino == j["old"] and held is not None:
-                j["why"] = "in use"
-                other = S.lstat(path)
-                if other is not None and other.st_ino == j["new"]:
-                    self._swap(j, path, dirs)
+            return "again"
+        mine = (t.st_size, t.st_mtime_ns) == (n, j["mtime"])  # nobody added to the one here
+        at_path = here is not None and here.st_ino in ours
+        if held is None:
+            # Nobody can say who has which. The old one was free just before the swap, and was there first.
+            if t.st_ino == j["old"] and at_path:
+                j["why"] = "the open files could not be read"
+                self._swap(j, path, dirs)
             return "in use"
-        same = t.st_size == n and t.st_mtime_ns == j["mtime"]
-        if t.st_ino == j["new"] and same:  # only a copy, and nobody added to it
-            os.unlink(tmp)
-            return "left alone: %s" % j.get("why", "it moved or was replaced meanwhile")
-        # The file at the path, by its number, so one whose folder was renamed since is found too.
+        # The other file, by its number, so one whose folder was renamed since is found too.
         other = "/.vol/%d/%d" % (self.dev, j["new"] if t.st_ino == j["old"] else j["old"])
         fd = os.open(tmp, os.O_RDONLY | os.O_NOFOLLOW)
         to = None
@@ -179,20 +199,29 @@ class LogSwapper(S.Swapper):
             except FileNotFoundError:
                 pass
             o = os.fstat(to) if to is not None else None
-            if o is None or not o.st_nlink:
-                # Deleted, or somebody saved over it. That would have ended the old file without us too, so only what was
-                # added to it since is worth keeping.
-                if not same:
-                    return self._keep(j)
-            elif t.st_size < n or o.st_size < n or not starts_alike(fd, to, n):
-                here = S.lstat(path)
-                if t.st_ino == j["old"] and here is not None and here.st_ino == j["new"] and (o.st_size, o.st_mtime_ns) == (n, j["mtime"]):
+            there = o is not None and o.st_nlink > 0
+            theirs = there and (o.st_size, o.st_mtime_ns) == (n, j["mtime"])  # nobody added to that one
+            alike = there and t.st_size >= n and o.st_size >= n and starts_alike(fd, to, n)
+            if t.st_ino in held:
+                if at_path and here.st_ino not in held and (alike or theirs):
+                    j["why"] = "in use"
+                    self._swap(j, path, dirs)  # the one somebody has open belongs at the path
+                    return "again"
+                return "in use"
+            if there and not alike and not mine:
+                if at_path and theirs:
                     j["why"] = "edited meanwhile"
                     self._swap(j, path, dirs)
-                    return "in use"
-                return self._keep(j)  # rewritten, not added to
-            elif t.st_size > n:
-                self._add(fd, to, other, n, t.st_size - n)
+                    return "again"
+                return self._keep(j)  # both were changed, and not only added to
+            if not there and not mine:
+                # Deleted, or somebody saved over it. That would have ended the old file without us too, so only what was
+                # added to it since is worth keeping.
+                return self._keep(j)
+            if there and alike and t.st_size > n:
+                self._add(fd, to, other, j, t.st_size - n, left)
+                if not os.fstat(to).st_nlink:  # saved over just now, perhaps without the lines
+                    return self._keep(j)
         finally:
             os.close(fd)
             if to is not None:
@@ -200,19 +229,22 @@ class LogSwapper(S.Swapper):
         os.unlink(tmp)
         return "replaced" if t.st_ino == j["old"] else "left alone: %s" % j.get("why", "it moved or was replaced meanwhile")
 
-    def _add(self, fd, to, other, n, extra):
+    def _add(self, fd, to, other, j, extra, left):
         """Lines that went to the file nobody can open any more, to the end of the other. Once, also after an interruption."""
-        tail = b""
+        n, tail = j["size"], b""
         while len(tail) < extra:
             more = os.pread(fd, extra - len(tail), n + len(tail))
             if not more:
                 raise OSError(errno.EIO, "it got shorter")
             tail += more
-        if holds(to, tail, n):
-            return
+        if "from" in j:
+            tail = tail[landed(to, tail, j["from"]):]
+        else:
+            j["from"] = os.fstat(to).st_size
+            self._note(left)
         with open(other, "ab", buffering=0) as f:
-            if f.write(tail) != len(tail):
-                raise OSError(errno.EIO, "only part of it was written")
+            while tail:
+                tail = tail[f.write(tail):]
             fcntl.fcntl(f, S.F_FULLFSYNC)
 
     def recover(self):
