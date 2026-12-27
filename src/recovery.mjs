@@ -195,6 +195,9 @@ export const AGENTS = {
   // By the clock, not every so often: launchd holds interval jobs until a login finishes, and this one checks for that (after-boot.mjs).
   calendar: { label: 'bot.ouro.housesitter.calendar-jobs', args: ['restart-copilot', '--calendar-jobs', '--quiet'], minutes: [2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57], logName: 'housesitter-calendar-jobs.launchd.log' },
 };
+export const SWEEP = 'bot.ouro.housesitter.build-sweep';
+/** Jobs that delete files. Somebody may have unloaded one to keep them, so only whoever looks after that Mac loads it again. */
+export const CLEANERS = [AGENTS.disk.label, SWEEP];
 
 // Jobs an older version installed and this one retired (the health watch is Shepherd's; load-shed is gone): unloaded and removed, so no
 // launchd job keeps calling a flag that is gone.

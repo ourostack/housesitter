@@ -29,6 +29,7 @@ import { describeStatus, knownHostsPath, kvmHost, pinnedSsh, sitterClient, sshKe
 import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
+import { agentKnows, warnOfDisk } from '../src/disk-warning.mjs';
 import * as Reap from '../src/orphan-reap.mjs';
 import * as Reins from '../src/reins-restart.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
@@ -42,6 +43,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import { diskCleaner, doctorCleaner } from '../src/disk-cleaner.mjs';
 import * as Reply from '../src/app-reply.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
@@ -296,15 +298,22 @@ async function fleetCheckIn(opt, json, password = null) {
   const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
   if (spotlight?.changed) say(opt.uninstall ? '✓ nothing adds to the folders Spotlight skips any more; those on its list stay' : "✓ Spotlight stays out of agents' folders, and is kept out");
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
+  // A fleet display name alone is not a destination for private folder names.
+  const diskAgent = fleet.tell || process.env.HOUSESITTER_AGENT || cfg.agent;
+  const checkDisk = async () => {
+    if (!job || opt.uninstall || !diskAgent) return;
+    try { await warnOfDisk({ state: Copilot.stateDir(), agent: diskAgent, name: fleet.name || os.hostname(), disk: cfg.disk_prune }); }
+    catch (e) { console.error(`Could not check disk space: ${e.message}. The next check-in will try again.`); }
+  };
   let kvms, net;
-  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`); }
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
   if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
-  const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts, freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner: opt.uninstall ? null : await diskCleaner(), spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
@@ -323,6 +332,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const give = Reply.giver(mailDir, { agent: fleet.tell });
   const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give });
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
+  await checkDisk();
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
@@ -771,7 +781,9 @@ async function main() {
       if (r.status === 0) lines.push(`agent host ${h}: ssh ✓`);
       else { unreachable++; lines.push(`agent host ${h}: ssh ✗ (${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').pop().slice(0, 140)}). Fix: turn on Tailscale SSH there, or install this Mac's agent key and add a ${h} host alias to ~/.ssh/config`); }
     }
-    if (json) emit({ lines }); else console.log(lines.join('\n'));
+    const cleaner = await doctorCleaner();
+    if (cleaner) lines.push(...cleaner.lines);
+    if (json) emit({ lines, ...(cleaner ? { disk_cleaner: cleaner.state } : {}) }); else console.log(lines.join('\n'));
     return unreachable || broken.length ? 1 : 0;
   }
 
@@ -843,7 +855,7 @@ async function main() {
       const bin = path.join(Deploy.currentLink('housesitter'), Deploy.TARGETS.housesitter.bin);
       // From a clone, the first update would rewrite and stop the very job that runs it.
       if (opt.install && !fs.existsSync(bin)) throw new Refusal('input-invalid', 'deploy --install runs the live housesitter release, and there is none yet: housesitter deploy housesitter');
-      const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'deploy', name, ...(opt.clone ? ['--clone', path.resolve(opt.clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(Watch.stableNode(process.execPath))}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir() }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log`, dry });
+      const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'deploy', name, ...(opt.clone ? ['--clone', path.resolve(opt.clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(Watch.stableNode(process.execPath))}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir(), ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(process.env.HOUSESITTER_CONFIG) } : {}) }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log`, dry });
       if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
       if (json) emit(r); else say(r.skipped || (r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: ${name} follows its newest release, looked for every hour`));
       if (!json && opt.install) {
@@ -855,7 +867,7 @@ async function main() {
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
     if (opt.quiet && r.failed === 'downgrade') return 0; // someone put a newer build here than the newest release
     if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', r.failing ? `deploy ${name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}` : r.unloaded ? `deploy ${name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}` : `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`); }
-    if (json) emit(r); else if (!opt.quiet || !r.already_live) say(Deploy.renderDeploy(r));
+    if (json) emit(r); else if (!opt.quiet || !r.already_live || r.steps.some((s) => s.step === 'config' && !s.ok)) say(Deploy.renderDeploy(r));
     return 0;
   }
   if (cmd === 'apple-account') return appleAccount();

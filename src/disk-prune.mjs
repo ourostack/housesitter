@@ -865,6 +865,65 @@ const background = (cmd, args) => (fs.existsSync('/usr/sbin/taskpolicy')
   ? ['/usr/sbin/taskpolicy', ['-b', '/usr/bin/nice', '-n', '10', cmd, ...args]]
   : ['/usr/bin/nice', ['-n', '10', cmd, ...args]]);
 const nice = (cmd, args, o) => sh(...background(cmd, args), o);
+
+// Both the daily breakdown and check-in leave the folders macOS asks the user's permission to read alone.
+const personal = ['Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public'];
+const kids = (dir, skip) => {
+  try { return fs.readdirSync(dir).filter((n) => !skip.includes(n)).map((n) => [path.join(dir, n), n]); }
+  catch (e) { if (e.code !== 'ENOENT') console.error(`Could not list disk usage folders (${e.code}).`); return []; }
+};
+
+/** How big each top-level folder is, for the check-in's disk warning (disk-warning.mjs). Measures only directories, without following links,
+ * crossing to another volume, opening session histories or updating the cleaner's index. `atLeast` names those with a part that
+ * can't be read, and `missed` those that took too long. `onFolder` gets the result so far after each. */
+export function measureFolders({ home = os.homedir(), budget, onFolder = () => {} }) {
+  const sizes = {}, atLeast = [], missed = [], seen = new Set(), until = performance.now() + budget, device = fs.statSync(home).dev;
+  const local = (dir) => {
+    let st;
+    try { st = fs.lstatSync(dir, { throwIfNoEntry: false }); }
+    catch { return null; }
+    return st?.isDirectory() && st.dev === device ? st : null;
+  };
+  const roots = [[os.tmpdir(), '$TMPDIR'], ['/private/tmp', '/private/tmp']];
+  const add = (name) => roots.push([path.join(home, name), `~/${name}`]);
+  add('AgentBundles');
+  add('code');
+  if (local(path.join(home, '.copilot'))) {
+    add('.copilot/session-state');
+    add('.copilot/copilot-worktrees');
+    for (const [, n] of kids(path.join(home, '.copilot'), ['session-state', 'copilot-worktrees'])) add(`.copilot/${n}`);
+  }
+  if (local(path.join(home, 'Library'))) {
+    for (const n of ['Caches', 'Developer', 'Metadata', 'pnpm']) add(`Library/${n}`);
+  }
+  const skip = [...personal, '.Trash', 'Library', '.copilot'].map((n) => n.toLowerCase());
+  for (const [, n] of kids(home, [])) if (!skip.includes(n.toLowerCase())) add(n);
+  roots.push(['/opt', '/opt'], ['/Applications', '/Applications']);
+  const slow = [];
+  const look = (dir, name, cap) => {
+    const timeout = Math.floor(Math.min(cap, until - performance.now()));
+    const r = timeout > 0 ? nice('/usr/bin/du', ['-skx', dir], { timeout, killSignal: 'SIGKILL' }) : null;
+    const kb = /^(\d+)\s/.exec(r?.stdout)?.[1];
+    if (!kb || r.error || r.signal) return false;
+    sizes[name] = Number(kb) * 1024;
+    if (r.status !== 0) atLeast.push(name); // du leaves out what it may not read, and still gives the rest
+    return true;
+  };
+  for (const [dir, name] of roots) {
+    const st = local(dir);
+    if (!st || seen.has(st.ino)) continue;
+    seen.add(st.ino);
+    // No one folder may use up the time of all the others: a slow one gets a second, longer look at the end.
+    if (!look(dir, name, budget / 20)) { slow.push([dir, name]); missed.push(name); }
+    onFolder({ sizes, atLeast, missed });
+  }
+  for (const [dir, name] of slow) {
+    if (look(dir, name, budget / 3)) missed.splice(missed.indexOf(name), 1);
+    onFolder({ sizes, atLeast, missed });
+  }
+  return { sizes, atLeast, missed };
+}
+
 const sizeOf = (p, { device, until, clock } = {}) => {
   const seen = new Set();
   let total = 0;
@@ -1923,10 +1982,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       };
       // The rest of the disk, by top-level child, so a fall that is not agent storage still has a name: ~/Library/Metadata (Spotlight),
       // every other ~/Library child, the rest of ~/.copilot and of home. The folders macOS asks the user's leave to read are left out.
-      const kids = (dir, skip) => { try { return fs.readdirSync(dir).filter((n) => !skip.includes(n)).map((n) => [path.join(dir, n), n]); } catch { return []; } };
       for (const [p, n] of kids(path.join(home, 'Library'), ['Caches'])) roots[`Library/${n}`] = p;
       for (const [p, n] of kids(copilotHome, [path.basename(sessions), path.basename(wt)])) roots[`.copilot/${n}`] = p;
-      const claimed = ['Library', 'code', '.copilot', '.Trash', 'Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public', path.relative(home, rescueRoot).split('/')[0]];
+      const claimed = ['Library', 'code', '.copilot', '.Trash', ...personal, path.relative(home, rescueRoot).split('/')[0]];
       for (const [p, n] of kids(home, claimed)) roots[`~/${n}`] = p;
       // The session folders are measured through the index, so only a folder that changed is walked; their root is their sum.
       const ses = {};

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
-import { iso, readJson, run, writeJson } from './recovery.mjs';
+import { CLEANERS, iso, readJson, run, writeJson } from './recovery.mjs';
 
 export const EVERY_MS = 5 * 60000;
 const OURS = /^bot\.ouro\.(housesitter|shepherd)/; // the jobs housesitter deploy moves between releases
@@ -67,7 +67,7 @@ export async function pass({ state, now = Date.now(), tell, check = checkAgents,
   writeJson(fileOf(state), next); // before the message, which can take a minute: the other job must not send it too
   const key = again.map((a) => a.label).join(',');
   let text = null;
-  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. See all of them: housesitter restart-copilot --status`;
+  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;
   else if (!bad.length && next.told) text = `Every Housesitter job on ${host} is healthy again.`;
   if (text && (await tell(text)).ok) writeJson(fileOf(state), { ...next, told: bad.length ? key : '' });
   return next;

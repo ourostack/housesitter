@@ -16,8 +16,38 @@ const loader = `
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
-  fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : exists(f);
-  child.spawnSync = (file, args) => {
+  fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : String(f).endsWith('housesitter.spotlight.plist') || exists(f);
+  fs.statfsSync = () => ({ blocks: 1000, bavail: made.free ?? 650, bsize: 2 ** 30 });
+  if (made.minute != null) Date.now = () => 1800000000000 + made.minute * 60000;
+  if (made.noSpace) fs.renameSync = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
+  const lstat = fs.lstatSync;
+  fs.lstatSync = (p, opts) => {
+    if (['/private/tmp', '/opt', '/Applications', process.env.TMPDIR].includes(p)) return undefined;
+    if (made.unreadable && p === process.env.HOME + '/code') throw Object.assign(new Error('unreadable'), { code: 'EIO' });
+    return lstat(p, opts);
+  };
+  if (made.minute != null && !made.noSpace) for (const op of ['rmSync', 'rmdirSync', 'unlinkSync']) fs[op] = (p) => {
+    if (!exists(p)) throw Object.assign(new Error('already moved'), { code: 'ENOENT' });
+    note({ deleted: op }); throw new Error('no removal in a check-in');
+  };
+  // The measuring process runs with the same made-up Mac, and is done by the next minute.
+  const { spawn, spawnSync } = child;
+  child.spawn = (file, args, opts) => {
+    if (!args[0]?.endsWith('disk-warning.mjs')) return spawn(file, args, opts);
+    note({ measuring: true });
+    if (!made.stuck) spawnSync(file, [...process.execArgv, ...args], { stdio: 'inherit' });
+    return { on() { return this; }, unref() {} };
+  };
+  child.spawnSync = (file, args, opts) => {
+    if (file === '/bin/launchctl' && args[0] === 'print') return { status: 0, stdout: '' };
+    if (args.includes('/usr/bin/du') || file === '/usr/bin/du') {
+      const folder = args.at(-1).replace(process.env.HOME, '~');
+      note({ measured: folder, timeout: opts.timeout });
+      if (made.slow?.includes(folder) || (made.slowAtFirst?.includes(folder) && opts.timeout <= 30000)) return { status: null, signal: 'SIGKILL', error: new Error('ETIMEDOUT'), stdout: '' };
+      const size = made.folders?.[folder];
+      if (made.partly?.includes(folder)) return { status: 1, stdout: size * 2 ** 20 + '\\t' + folder + '\\n' };
+      return size == null ? { status: 1, stdout: '' } : { status: 0, stdout: size * 2 ** 20 + '\\t' + folder + '\\n' };
+    }
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
     if (file.endsWith('/tailscale')) return made.offline ? { status: 1 } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
@@ -29,44 +59,57 @@ const loader = `
     const timeout = globalThis.setTimeout;
     globalThis.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 1000 ? 0 : ms, ...args); // skip the wait between launchd retries
   }
+  const exec = child.execFile;
   child.execFile = (file, args, opts, done) => {
+    if (file === process.env.HOUSESITTER_OURO) return exec(file, args, opts, done);
     if (file === '/usr/bin/osascript') return done(null, '[]', '');
-    note({ launchctl: args[0] });
+    note({ launchctl: args[0], what: args.at(-1) });
+    if (args[0] === 'print') return done(Object.assign(new Error('not found'), { code: 113 }), '', 'Could not find service');
     if (made.failLoad && args[0] === 'bootstrap') return done(new Error('refused'), '', 'bootstrap refused');
-    done(null, made.off ? '"${LABEL}" => disabled' : '', '');
+    done(null, args[0] === 'print-disabled' ? 'disabled services = {\\n' + (made.off ? '"${LABEL}" => disabled\\n' : '') + '}\\n' : '', '');
   };
   syncBuiltinESMExports();
   globalThis.fetch = async (url, opts) => {
     if (url.endsWith(':8443/api/macs')) return Response.json({ macs: [] });
     if (url.endsWith(':8443/api/check-in')) {
       const b = JSON.parse(opts.body);
-      note({ page: b.gone ? 'gone' : 'on' });
+      note({ page: b.gone ? 'gone' : 'on', record: b });
       return Response.json({ ok: true, house: b.house ? (made.noPhone ? [] : ['${KEY}']) : undefined });
     }
-    if (!url.includes('/here/')) throw new Error('unexpected request');
+    if (!url.includes('/here/')) { note({ unexpected: url }); throw new Error('unexpected request'); }
     note({ here: opts.body ? JSON.parse(opts.body) : null });
     return made.worker === 'down' ? Response.json({}, { status: 503 }) : Response.json({ watched: true });
   };`;
 
-function mac(t, fleet) {
+function mac(t, fleet, configFields = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-house-agent-')), seen = path.join(dir, 'seen');
   const settings = fleet ? dir : path.join(dir, '.config', 'housesitter');
   const config = path.join(settings, 'config.json'), phones = path.join(settings, 'house.json');
-  const set = (f) => fs.writeFileSync(config, JSON.stringify({ macs: {}, fleet: f }));
+  const set = (f) => fs.writeFileSync(config, JSON.stringify({ macs: {}, ...configFields, fleet: f }));
   if (fleet) {
     set(fleet);
     fs.writeFileSync(phones, JSON.stringify([KEY]));
   }
   for (const agent of ['ferry', 'gull']) fs.mkdirSync(path.join(dir, 'AgentBundles', `${agent}.ouro`), { recursive: true });
+  const ouro = path.join(dir, 'ouro.cjs');
+  fs.writeFileSync(ouro, `#!${process.execPath}
+    const [cmd, to, agent, why, reason, text] = process.argv.slice(2);
+    if (cmd !== 'msg' || to !== '--to' || why !== '--why' || !reason || !text) process.exit(2);
+    const made = JSON.parse(process.env.MADE_UP);
+    if (made.dies) process.kill(process.ppid, 'SIGKILL');
+    if (made.refuse || made.dies) process.exit(1);
+    require('node:fs').appendFileSync(process.env.SEEN, JSON.stringify({ agent, text }) + '\\n');
+  `, { mode: 0o700 });
   const run = (args, { job = false, launchd = job, ...made } = {}) => {
+    for (const folder of Object.keys(made.folders || {})) fs.mkdirSync(path.join(dir, folder.slice(2)), { recursive: true });
     fs.writeFileSync(seen, '');
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
-      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
+      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, HOUSESITTER_OURO: ouro, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
     });
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { ...r, all, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
   };
-  return { config, phones, plist: path.join(dir, 'Library', 'LaunchAgents', `${LABEL}.plist`), set, run, job: (made) => run(['--quiet'], { job: true, ...made }) };
+  return { dir, config, phones, plist: path.join(dir, 'Library', 'LaunchAgents', `${LABEL}.plist`), set, run, job: (made) => run(['--quiet'], { job: true, ...made }) };
 }
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 const installHouse = ['--install', '--kind', 'personal', '--house', 'on', '--agent', 'ferry'];
@@ -118,6 +161,157 @@ test('a failed or held minute job promises neither check-ins nor iPhone alerts',
   assert.match(held.stdout, /off on purpose/);
 });
 
+const diskSpace = (r) => r.all.find((x) => x.page).record.problems.filter((p) => p.startsWith('disk '));
+
+for (const disabled of [false, true]) test(`only this Mac's agent hears once per disk warning, cleaner ${disabled ? 'off' : 'absent'}`, (t) => {
+  const cfg = disabled ? { agent: 'gull', launchd_disabled: ['bot.ouro.housesitter.disk-prune', 'bot.ouro.housesitter.build-sweep'], disk_prune: { floor_gib: 310 } } : {};
+  const m = mac(t, disabled ? { ...on, agent: 'Gull' } : { ...on, tell: 'ferry' }, cfg);
+  const floor = disabled ? 310 : 200;
+  const tick = (minute, free, growth, { measures = false, tells = false } = {}) => {
+    const folders = { '~/archive': 300, '~/other': 17, '~/tools': 16, '~/bundles': 1 + growth, '~/Documents': 5 };
+    const r = m.job({ minute, free, folders });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    assert.deepEqual(r.said, ['ready=true']);
+    // The page may say that nothing cleans the disk (#1662). It never says how full it is or what is on it.
+    assert.deepEqual(diskSpace(r), []);
+    assert.doesNotMatch(JSON.stringify(r.all.filter((x) => x.page || x.here)), /GiB|GB free|archive|bundles/i);
+    assert.ok(!r.all.some((x) => x.deleted || x.unexpected || ['bootstrap', 'bootout', 'kickstart', 'enable'].includes(x.launchctl) || x.measured === '~/Documents'));
+    assert.equal(r.all.some((x) => x.measuring), measures, `minute ${minute}`);
+    const messages = r.all.filter((x) => x.agent);
+    assert.deepEqual(messages.map((x) => x.agent), tells ? [disabled ? 'gull' : 'ferry'] : [], `minute ${minute}`);
+    return messages[0]?.text;
+  };
+  tick(0, 650, 0, { measures: true });
+  tick(1, 650, 0);
+  tick(60, 400, 12, { measures: true });
+  const fast = tick(61, 399, 12, { tells: true });
+  assert.match(fast, /399\.0 GiB free/);
+  assert.match(fast, /250\.0 GiB in 59 min/);
+  assert.match(fast, /~\/archive.*300\.0 GiB/);
+  assert.match(fast, /~\/bundles.*13\.0 GiB.*\+12\.0 GiB/);
+  assert.match(fast, /Never looked at: personal folders/);
+  tick(62, 395, 13);
+  tick(240, floor, 13);
+  tick(241, floor - 1, 14, { measures: true });
+  const low = tick(242, floor - 1, 14, { tells: true });
+  assert.ok(low.includes(`below the ${floor}.0 GiB`), low);
+  assert.match(low, /1\.0 GiB in 1 min/);
+  for (const [i, free] of [floor + 1, floor - 1, floor + 40, floor - 1].entries()) tick(243 + i, free, 15);
+  tick(480, 25, 16, { measures: false });
+  assert.match(tick(481, 12, 16, { measures: true, tells: true }), /12\.0 GiB free, nearly full.*sizes follow/);
+  const filled = tick(482, 11, 16, { tells: true });
+  assert.match(filled, /nearly full.*~\/bundles.*17\.0 GiB \(\+2\.0 GiB\)/);
+  assert.doesNotMatch(filled, /sizes follow/);
+  tick(483, 2, 16);
+  assert.doesNotMatch(fs.readFileSync(path.join(m.dir, 'Library/Caches/housesitter/restart-copilot/told.log'), 'utf8'), /archive|bundles/);
+});
+
+test('a drop and a crossing go out as one message, offline too, and again only after recovery', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const tick = (minute, free, refuse = false) => {
+    const r = m.job({ minute, free, refuse, offline: true, folders: { '~/cache\n"old"': 90 } });
+    assert.match(r.stderr, /Tailscale is not answering/);
+    if (refuse) assert.match(r.stderr, /did not reach ferry/);
+    return r.all.filter((x) => x.agent).map((x) => x.text);
+  };
+  assert.deepEqual(tick(0, 249), []);
+  assert.deepEqual(tick(1, 220), []);
+  assert.deepEqual(tick(2, 199), []);
+  assert.deepEqual(tick(3, 198, true), []);
+  assert.deepEqual(tick(4, 198), [], 'not every minute');
+  const [again, ...more] = tick(5, 198);
+  assert.deepEqual(more, []);
+  assert.match(again, /below the 200\.0 GiB cleaning floor.*Lost 50\.0 GiB in 2 min/);
+  assert.ok(again.includes('~/cache \\"old\\"'));
+  assert.deepEqual(tick(6, 190), []);
+  assert.deepEqual(tick(7, 300), []);
+  assert.deepEqual(tick(8, 190), []);
+  assert.equal(tick(9, 190).length, 1);
+});
+
+test('a late message keeps the first growth and rate, through a second warning and a linked parent', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  fs.symlinkSync('Documents', path.join(m.dir, '.copilot'));
+  const run = (minute, free, refuse = false) => m.job({ minute, free, refuse, unreadable: true, partly: ['~/growing'],
+    folders: { '~/Documents/private': 240, '~/archive': 200, '~/other': 50, '~/tools': 30, '~/growing': minute ? 21 : 1 } });
+  const all = [run(0, 650), run(59, 650), run(60, 400), run(61, 400, true), run(62, 199), run(63, 199)];
+  assert.ok(!all.some((r) => r.all.some((x) => /Documents|\.copilot/.test(x.measured))));
+  const messages = all.flatMap((r) => r.all.filter((x) => x.agent));
+  assert.equal(messages.length, 1);
+  assert.match(messages[0].text, /199\.0 GiB free, below the 200\.0 GiB.*Lost 451\.0 GiB in 3 min.*~\/growing.*at least 21\.0 GiB \(\+20\.0 GiB/);
+});
+
+test('a folder too big to measure in time is named, with its size at the last look', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' }), folders = { '~/bundles': 280, '~/new': 0, '~/small': 3 };
+  m.job({ minute: 0, free: 650, folders, slowAtFirst: ['~/bundles'] });
+  m.job({ minute: 60, free: 400, folders, slow: ['~/bundles', '~/new'] });
+  const [{ text }] = m.job({ minute: 61, free: 400, folders }).all.filter((x) => x.agent);
+  assert.match(text, /Not measured in time, so look at these too: "~\/bundles" \(280\.0 GiB last time\),.*"~\/new"/);
+});
+
+test('measuring that never ends delays a warning by fifteen minutes at most', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' }), folders = { '~/bundles': 280 };
+  m.job({ minute: 0, free: 650, folders });
+  const told = [60, 61, 74, 75].map((minute) => m.job({ minute, free: 400, folders, stuck: true }).all.filter((x) => x.agent));
+  assert.deepEqual(told.map((x) => x.length), [0, 0, 0, 1]);
+  assert.match(told[3][0].text, /Folders as they were at .*before this.*~\/bundles.*280\.0 GiB/);
+});
+
+test('a small recovery that ends an unsent warning does not mute the bigger fall after it', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const told = [650, 598, 601, 500, 400].map((free, minute) => m.job({ minute, free, stuck: minute === 1 }).all.filter((x) => x.agent).map((x) => x.text));
+  assert.deepEqual(told.slice(0, 4), [[], [], [], []]);
+  assert.match(told[4][0], /Lost 150\.0 GiB in 3 min/);
+});
+
+test('a clock put back does not hold a warning', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  m.job({ minute: 5000, free: 199, refuse: true, stuck: true });
+  assert.equal([0, 1].flatMap((minute) => m.job({ minute, free: 199 }).all.filter((x) => x.agent)).length, 1);
+});
+
+test('a check-in stopped while it sends a warning sends it again later', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  m.job({ minute: 0, free: 650 });
+  m.job({ minute: 1, free: 10, dies: true });
+  const next = m.job({ minute: 2, free: 10 });
+  assert.deepEqual(diskSpace(next), ['disk 11 GB free, below 20 GB']);
+  assert.equal(m.job({ minute: 3, free: 10 }).all.filter((x) => x.agent).length, 1);
+});
+
+test('a display name alone gets no private measurements; the usual low-space problem remains', (t) => {
+  const m = mac(t, on);
+  const r = m.job({ minute: 0, free: 10 });
+  assert.ok(!r.all.some((x) => x.agent || x.measured));
+  assert.deepEqual(diskSpace(r), ['disk 11 GB free, below 20 GB']);
+});
+
+test("the owner's page says the disk is nearly full only while the agent can't be told", (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const tick = (minute, free, refuse = false) => m.job({ minute, free, refuse });
+  assert.deepEqual(diskSpace(tick(0, 650)), []);
+  assert.deepEqual(diskSpace(tick(1, 10, true)), [], 'the agent is about to be told');
+  assert.deepEqual(diskSpace(tick(2, 10, true)), ['disk 11 GB free, below 20 GB']);
+  const told = tick(3, 10).all.filter((x) => x.agent);
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /nearly full.*\n.*deleted nothing/);
+  assert.deepEqual(diskSpace(tick(4, 9)), []);
+  assert.deepEqual(diskSpace(tick(600, 9)), [], 'a Mac that slept has still told its agent');
+});
+
+test('a warning that cannot be saved is not sent, and the page tells the owner meanwhile', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const full = m.job({ minute: 0, free: 10, noSpace: true });
+  assert.match(full.stderr, /disk full.*try again/);
+  assert.ok(!full.all.some((x) => x.agent));
+  assert.deepEqual(diskSpace(full), ['disk 11 GB free, below 20 GB']);
+  const messages = m.job({ minute: 1, free: 10 }).all.filter((x) => x.agent);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0].text, /nearly full.*No earlier reading.*Folder sizes: none yet/);
+  assert.deepEqual([2, 3].map((minute) => m.job({ minute, free: 9, folders: { '~/bundles': 280 } }).all.filter((x) => x.agent).length), [1, 0], 'the sizes, once');
+});
+
 test('only the job that runs each minute reports the agent, never a run by hand', (t) => {
   const m = mac(t, on);
   assert.deepEqual(m.job().said, ['ready=true']);
@@ -163,4 +357,18 @@ test('uninstalling with the Worker down still takes this Mac off the page, says 
   const again = m.run(['--uninstall']);
   assert.deepEqual([again.said, again.status], [['gone'], 0], again.stdout + again.stderr);
   assert.deepEqual(m.run([]).said, [], 'and a check-in by hand does not bring it back');
+});
+
+test('no check-in starts a cleaner: a new Mac and one already joined only say that nothing cleans the disk', (t) => {
+  const SWEEP = 'bot.ouro.housesitter.build-sweep', none = "nothing cleans this Mac's disk by itself: run housesitter doctor on it";
+  const fresh = mac(t), joined = mac(t, { name: 'Studio' });
+  for (const [m, r] of [[fresh, fresh.run(['--install', '--kind', 'personal'])], [fresh, fresh.job()], [joined, joined.job()], [joined, joined.run(['--install'])], [joined, joined.job()]]) {
+    assert.ok(r.all.find((x) => x.page).record.problems.includes(none), r.stderr);
+    const changes = r.all.filter((x) => x.launchctl && !x.launchctl.startsWith('print'));
+    assert.ok(changes.every((x) => x.what.includes(LABEL)), JSON.stringify(changes));
+    const jobs = path.dirname(m.plist);
+    assert.deepEqual(fs.existsSync(jobs) ? fs.readdirSync(jobs).filter((f) => f !== `${LABEL}.plist`) : [], []);
+  }
+  fs.writeFileSync(joined.config, JSON.stringify({ macs: {}, fleet: { name: 'Studio' }, launchd_disabled: [SWEEP] }));
+  assert.ok(!joined.job().all.find((x) => x.page).record.problems.includes(none), 'switched off on purpose is not a fault');
 });
