@@ -3,7 +3,9 @@
 // next. Every line comes from a live read (the KVM's API, the sitter's status) or says that it couldn't read it.
 
 import { age, beside, clock, glimpse, painter, rows, wordmark } from './paint.mjs';
-import { alertFacts } from './kvm-alerts.mjs';
+import { peerKid } from './adopt.mjs';
+import { macHost } from './config.mjs';
+import { alertFacts, currentStatus } from './kvm-alerts.mjs';
 import { pluginItem } from './kvm-plugin.mjs';
 import { watchOnly } from './kvm-vault.mjs';
 import { replyItem, tailscaledItem } from './sitter.mjs';
@@ -26,6 +28,41 @@ const short = (r, n = 70) => { const t = String(r).replace(/ \([^)]*\)?.*$/, '')
 const MARK = { yes: '✓', no: '✗', none: 'none', unknown: '?' };
 const LABEL = { rootKey: 'root key', password: 'admin password' };
 export const accessLine = (homes) => Object.entries(LABEL).map(([k, label]) => `${label}: ${homes.map((h) => `${h.where} ${MARK[h[k]]}`).join(', ')}`).join(' · ');
+
+// Status reports whether each sealed key opens on the KVM, not who holds it or what the owner authorized.
+// Match the Mac's own name, not its SSH alias. Two names can collapse to the same shortened signing ID.
+export function signingFacts(mac, sit, access, now) {
+  if (!mac.controllers && !mac.kvm?.endpoints?.length) return null;
+  const listed = new Set((mac.controllers || []).map(macHost));
+  const homes = access.filter((h) => h.where !== 'vault' && (h.self || listed.has(macHost(h.where))));
+  const ids = homes.map((h) => h.self === null ? null : `peer-${peerKid(h.self || h.where)}`);
+  const flags = currentStatus(mac, sit, now) ? sit.status.secrets : null;
+  const reported = ids.some((id) => id && typeof flags?.[id] === 'boolean');
+  const controllers = homes.map(({ where }, i) => {
+    const id = ids[i];
+    if (!id) return { where, state: 'unknown' };
+    let state = 'unknown';
+    if (ids.indexOf(id) !== ids.lastIndexOf(id)) state = 'ambiguous';
+    else if (reported && !Object.hasOwn(flags, id)) state = 'missing';
+    else if (flags?.[id] === true) state = 'readable';
+    else if (flags?.[id] === false) state = 'unreadable';
+    return { where, state };
+  });
+  const incomplete = controllers.length < 2 || controllers.some((c) => c.state === 'missing' || c.state === 'unreadable');
+  const covered = controllers.every((c) => c.state === 'readable');
+  return { state: incomplete ? 'incomplete' : covered ? 'covered' : 'unknown', controllers };
+}
+
+export function signingItem(name, { state, controllers }) {
+  const details = controllers.map((c) => `${c.where} ${c.state === 'missing' ? 'not listed' : c.state}`).join(', ');
+  const text = `signing keys on the KVM: ${details || 'no controllers listed'}`;
+  if (state === 'covered') return { dot: 'ok', text };
+  if (controllers.length < 2) return { dot: 'bad', text: `${text}; need two controllers`, fix: { cmd: `housesitter controller add ${name} <host>`, why: 'from a Mac that administers the KVM, add a second Mac' } };
+  const missing = controllers.find((c) => c.state === 'missing' || c.state === 'unreadable');
+  if (missing) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${missing.where}`, why: `from another controller, have ${missing.where} seal its signing key` } };
+  const collision = controllers.some((c) => c.state === 'ambiguous');
+  return { dot: 'bad', text, fix: { cmd: `housesitter status ${name}`, why: collision ? 'check the controller names first: two map to the same signing ID' : 'check the controller names and get a fresh report from the sitter' } };
+}
 
 export function accessSection(name, homes, { watchOnly = false } = {}) {
   const items = [];
@@ -106,7 +143,7 @@ export function kvmAlertItems({ mac, external, external_configured, peers, plug,
   return items;
 }
 
-export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, plugin, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
+export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, signing = access && signingFacts(mac, sit, access, now), plugin, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
   const st = sit?.status || null;
   const todo = [];
   const sec = [];
@@ -184,8 +221,13 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   sec.push({ label: 'THE KVM', items: kItems });
 
   const adm = accessSection(name, access, { watchOnly: Boolean(access?.length) && watchOnly(mac, access[0].where) });
+  if (signing) {
+    const { fix, ...item } = signingItem(name, signing);
+    adm.items.push(item);
+    if (fix && !adm.todo.some((t) => t.cmd === fix.cmd)) adm.todo.push(fix);
+  }
   if (adm.items.length) { sec.push({ label: 'KVM ACCESS', items: adm.items }); todo.push(...adm.todo); }
-  const adminBlocked = adm.blocked;
+  const adminBlocked = adm.blocked || (signing !== null && signing.state !== 'covered');
 
   // the password gate
   const pItems = [];
@@ -298,7 +340,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     const beat = st.obs?.heartbeat_age_min;
     scr.push(['answers', st.obs?.answers === true ? (beat != null ? `yes: its heartbeat is ${beat} min old` : 'yes, on the network') : st.obs?.answers === false ? (beat != null ? `NO: its heartbeat is ${beat} min old` : 'NO') : probeless ? 'no probe set: "up" is a desktop whose clock moves' : 'the probe can\'t tell right now']);
   }
-  return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, adminBlocked, agentBlocked: replies?.dot === 'bad' };
+  return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, signing, adminBlocked, agentBlocked: replies?.dot === 'bad' };
 }
 
 export function renderDoctor(model, { color = false, now = Date.now(), hidePicture = false } = {}) {

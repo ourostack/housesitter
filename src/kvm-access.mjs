@@ -30,8 +30,8 @@ export async function there(name, host, { run }) {
   const r = await run('/usr/bin/ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, onHost(['doctor', name, '--json', '--local'])]);
   let got = null;
   try { got = JSON.parse(String(r.stdout).trim().split('\n').at(-1)).access?.[0]; } catch { /* said below */ }
-  if (got?.rootKey && got.password) return { ...got, where: host, self: got.where };
-  return { where: host, rootKey: 'unknown', password: 'unknown', why: r.status === 255 ? `did not answer over SSH (${clip(r.stderr)})` : 'its housesitter could not answer (older than 0.6.119?)' };
+  if (got?.rootKey && got.password) return { ...got, where: host, self: typeof got.where === 'string' && got.where ? got.where : null };
+  return { where: host, self: null, rootKey: 'unknown', password: 'unknown', why: r.status === 255 ? `did not answer over SSH (${clip(r.stderr)})` : 'its housesitter could not answer (older than 0.6.119?)' };
 }
 
 // The vault's copy, tried as it is stored. ssh reads a key only from a file, so the key is in a private temporary folder
@@ -76,9 +76,16 @@ export async function kvmAccess({ name, mac, mine, local = false, vaultOf, deps 
     ssh: deps.ssh || ((address, key, knownHosts, alias) => runAsync('/usr/bin/ssh', [...checkArgs(key, knownHosts, alias), `root@${address}`, 'true'])),
     login: deps.login || tryLogin,
   }).catch((e) => ({ where: 'vault', rootKey: 'unknown', password: 'unknown', why: clip(e.message) }));
-  const seen = new Set([mine.where.toLowerCase()]);
-  return [mine, ...(await Promise.all([...others, kept])).filter((h) => {
+  const localId = mine.where.toLowerCase();
+  const seen = new Set([localId]);
+  const homes = [{ ...mine }];
+  for (const h of await Promise.all([...others, kept])) {
     const id = (h.self || h.where).replace(/\.local$/i, '').toLowerCase();
-    return !seen.has(id) && seen.add(id);
-  }).map(({ self, ...h }) => h)];
+    // If this Mac is listed by an SSH alias, keep that identification even though it gets only one row.
+    if (h.self && id === localId) homes[0].self = h.self;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    homes.push(h);
+  }
+  return homes;
 }
