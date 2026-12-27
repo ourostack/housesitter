@@ -168,7 +168,7 @@ function candidate(ctx, repo) {
   check(!present(work), 'previous pack recovery needs inspection');
   const names = fs.readdirSync(packs);
   if (names.length < 4) return;
-  const groups = [[], []], files = new Map();
+  const groups = [[], []], files = new Map(), dead = [];
   let preboot = 0, active = 0, personal = 0, temp = 0, busyTemp = false;
   for (const n of names) {
     check(ctx.clock() < ctx.startBy, 'pass deadline reached');
@@ -176,6 +176,7 @@ function candidate(ctx, repo) {
       const p = path.join(packs, n), s = regular(p);
       files.set(n, s);
       temp++;
+      dead.push([p, s]);
       if (!(Math.max(s.ctimeMs, s.birthtimeMs, s.mtimeMs) < ctx.boot) ||
           ctx.openFresh(p, { checkedFile: true, until: ctx.startBy }) !== false || !unchanged(s, present(p))) busyTemp = true;
       continue;
@@ -190,9 +191,11 @@ function candidate(ctx, repo) {
       else active++;
     }
   }
-  // A signature and age don't transfer ownership. Even a preboot marker
-  // may have been intentionally retained; tmp_pack_* has no owner record.
-  if (preboot || active || personal || busyTemp) return kept(`${preboot} preboot fetch, ${active} active or uncertain fetch, ${personal} personal or unknown keep, ${temp} unowned temporary files`);
+  // Git's fetch writes `fetch-pack <pid> on <host>` to lock its pack until its refs are updated, then removes it. After a
+  // restart that process is gone, so the marker protects nothing: its pack is repacked like the rest, with every object
+  // kept. A tmp_pack_* from before the restart is a download nobody can finish; `git prune` removes those too. Any other
+  // text in a .keep is somebody's choice and stops the repack.
+  if (active || personal || busyTemp) return kept(`${preboot} preboot fetch, ${active} active or uncertain fetch, ${personal} personal or unknown keep, ${temp} temporary files`);
   for (const n of names) {
     check(ctx.clock() < ctx.startBy, 'pass deadline reached');
     if (n.startsWith('tmp_pack_')) continue;
@@ -219,7 +222,7 @@ function candidate(ctx, repo) {
     } finally { fs.closeSync(fd); }
   }
   if (group.some((base) => counts.get(base) * 2 > entries)) return;
-  return { common, objects, packs, work, checkPath, checkDirs, group, files, counts, entries, temp, promisor: group === groups[1], partial: groups[1].length > 0 };
+  return { common, objects, packs, work, checkPath, checkDirs, group, files, counts, entries, dead, promisor: group === groups[1], partial: groups[1].length > 0 };
 }
 
 function lock(dir) {
@@ -264,13 +267,22 @@ async function repack(ctx, c, count) {
     checkPath();
     const before = ctx.sizeOf(objects, { device, until: ctx.startBy, clock: ctx.clock }) - writer.bytes;
     const newPacks = await replace(ctx, c, { writer, idle, originals, count, maxPack, oldPacks, verifyBy, graph, time, enough });
+    let abandoned = 0, removed = 0;
+    for (const [p, s] of c.dead) {
+      if (ctx.clock() >= ctx.until || ctx.openFresh(p, { checkedFile: true, until: ctx.until }) !== false) continue;
+      checkPath();
+      if (!unchanged(s, present(p))) continue;
+      fs.unlinkSync(p);
+      abandoned += allocated(s);
+      removed++;
+    }
     const after = ctx.sizeOf(objects, { device, until: ctx.until, clock: ctx.clock }) - writer.bytes;
     checkPath();
     writer.verify();
-    const replacementBytes = oldPacks - newPacks, delta = before - after;
+    const replacementBytes = oldPacks - newPacks + abandoned, delta = before - after;
     const bytes = Math.max(0, Math.min(delta, replacementBytes));
     return { status: 'repacked', entries, objects: count, device, before, after, delta, replacementBytes, bytes,
-      message: `Git packs: ${entries} entries for ${count} local objects; object store ${before} -> ${after} allocated bytes; credited ${bytes} bytes${c.temp ? `; kept ${c.temp} temporary file(s)` : ''}` };
+      message: `Git packs: ${entries} entries for ${count} local objects; object store ${before} -> ${after} allocated bytes; credited ${bytes} bytes${removed ? `; removed ${removed} unfinished download${removed === 1 ? '' : 's'} from before the restart` : ''}` };
   } finally { writer.release(); }
 }
 
@@ -361,11 +373,13 @@ async function replace(ctx, c, { writer, idle, originals, count, maxPack, oldPac
       time(ctx.until);
     };
     // Keep every old file recoverable, including sidecars, through the last comparison.
-    for (const [n, s] of originals.sort(([a], [b]) => Number(b.endsWith('.idx')) - Number(a.endsWith('.idx')))) {
+    // A dead fetch's marker goes first, then the indexes, so no pack is ever without its index's protection.
+    const turn = (n) => (n.endsWith('.keep') ? 0 : n.endsWith('.idx') ? 1 : 2);
+    for (const [n, s] of originals.sort(([a], [b]) => turn(a) - turn(b))) {
       pinned();
       const live = path.join(packs, n), old = path.join(retired, n);
       const keep = path.join(packs, `${n.split('.')[0]}.keep`);
-      check(unchanged(s, present(live)) && !present(keep) && !present(old), 'original pack changed or became kept');
+      check(unchanged(s, present(live)) && (live === keep || !present(keep)) && !present(old), 'original pack changed or became kept');
       time(ctx.until);
       fs.renameSync(live, old);
       if (!unchanged(s, present(old)) || present(keep)) {

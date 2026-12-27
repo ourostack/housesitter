@@ -195,7 +195,7 @@ test('a bare mirror previews without writes, and safe mode and existing locks le
   assert.deepEqual(f.files(), before);
 });
 
-test('a closed preboot fetch marker is distinct from live, personal and unowned temporary files; none are deleted', async () => {
+test('a closed preboot fetch marker is told from a live and a personal one, and while either is there nothing is deleted', async () => {
   const f = fixture();
   const stale = `${f.promised[0]}.keep`, live = `${f.promised[1]}.keep`, personal = `${f.promised[2]}.keep`;
   const tmp = path.join(f.packs, 'tmp_pack_ABC123');
@@ -207,7 +207,7 @@ test('a closed preboot fetch marker is distinct from live, personal and unowned 
   fs.utimesSync(live, new Date(boot + 1000), new Date(boot + 1000));
   const files = f.files();
   await f.run({}, { boot });
-  assert.match(JSON.stringify(f.rows[0]), /1 preboot.*1 active.*1 personal.*1 unowned/);
+  assert.match(JSON.stringify(f.rows[0]), /1 preboot.*1 active.*1 personal.*1 temporary/);
   assert.deepEqual(f.files(), files);
   assert.equal(fs.readFileSync(personal, 'utf8'), 'keep this\n');
   assert.equal(fs.readFileSync(tmp, 'utf8'), 'unknown');
@@ -566,7 +566,7 @@ test('final review: a preboot open check using the entire budget gives the next 
   assert.equal(fs.readFileSync(keep, 'utf8'), 'fetch-pack 123 on fixture\n');
 });
 
-test('review: an inert temporary pack remains byte-for-byte intact while duplicate packs shrink', async () => {
+test('an unfinished download from before the restart goes with the repack, and a recent or uncertain one stops it', async () => {
   const f = fixture(), tmp = path.join(f.packs, 'tmp_pack_a1B2c3');
   fs.writeFileSync(tmp, 'unknown owner');
   const old = fs.statSync(tmp), before = f.bytes();
@@ -575,9 +575,37 @@ test('review: an inert temporary pack remains byte-for-byte intact while duplica
   const r = await f.run({}, { boot: old.ctimeMs + 1000 });
   assert.ok(r.reclaimedBytes > 0);
   assert.equal(r.reclaimedBytes, before - f.bytes());
-  assert.equal(fs.statSync(tmp).ino, old.ino);
+  assert.ok(!fs.existsSync(tmp));
+  assert.match(r.gitPacks.message, /removed 1 unfinished download from before the restart/);
+});
+
+test('a download opened again during the repack is left alone', async () => {
+  const f = fixture(), tmp = path.join(f.packs, 'tmp_pack_a1B2c3');
+  fs.writeFileSync(tmp, 'unknown owner');
+  let asked = 0;
+  const r = await f.run({}, { boot: fs.statSync(tmp).ctimeMs + 1000, openFresh: (p) => p === tmp && ++asked > 1 });
+  assert.equal(asked, 2);
+  assert.ok(r.reclaimedBytes > 0);
   assert.equal(fs.readFileSync(tmp, 'utf8'), 'unknown owner');
-  assert.match(r.gitPacks.message, /temporary/);
+});
+
+test('markers left by fetches killed before the restart no longer stop the repack, and no object is lost (#1531)', async () => {
+  const f = fixture(), ids = f.ids(), before = f.bytes();
+  const markers = f.promised.slice(0, 3).map((b) => `${b}.keep`);
+  // Git itself writes the text, so a change of its wording fails here.
+  const source = path.join(f.root, 'source'), into = path.join(f.root, 'into');
+  for (const args of [['init', '-q', source], ['-C', source, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'one'], ['init', '-q', into], ['-C', into, 'fetch-pack', '-q', '-k', '-k', source, 'HEAD']]) execFileSync('/usr/bin/git', args, { env: { ...env, GIT_ALLOW_PROTOCOL: 'file' }, stdio: ['ignore', 'ignore', 'pipe'], timeout: 5000 });
+  const packs = path.join(into, '.git/objects/pack');
+  const text = fs.readFileSync(path.join(packs, fs.readdirSync(packs).find((n) => n.endsWith('.keep'))), 'utf8');
+  const hostname = /^fetch-pack \d+ on (\S+)\n$/.exec(text)[1];
+  for (const m of markers) fs.writeFileSync(m, text);
+  const boot = Math.max(...markers.map((m) => fs.statSync(m).ctimeMs)) + 1;
+  assert.equal((await f.run({}, { hostname, boot: boot - 60000 })).reclaimedBytes, 0, 'written since the restart: its fetch may still be running');
+  const r = await f.run({}, { hostname, boot });
+  assert.ok(r.reclaimedBytes > 0 && f.bytes() < before, f.lines.join('; '));
+  assert.deepEqual(f.ids(), ids);
+  assert.ok(!f.files().some((n) => n.endsWith('.keep')), f.files().join());
+  for (const idx of f.files().filter((n) => n.endsWith('.idx'))) f.git(['verify-pack', path.join(f.packs, idx)]);
 });
 
 test('a failed pack write releases only its own scratch and locks, so the next due pass can finish', async (t) => {
