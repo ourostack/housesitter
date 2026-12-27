@@ -6,6 +6,7 @@ With --config '<json>', the sitter's config, its controls work a KVM (test/page-
 import base64
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import socketserver
@@ -258,6 +259,7 @@ def chat(rows):
 
 
 answer, BUSY, ASKED = page.Handler.do_GET, [0.0], [None]
+checks = itertools.count(1)
 
 
 def get(self):
@@ -266,6 +268,13 @@ def get(self):
     if self.path in ("/sample/chat/long", "/sample/chat/new"):
         chat(LONG if self.path.endswith("long") else ())
         return self.answer(200, {"ok": True})
+    if self.path in ("/sample/chat/8", "/sample/chat/264"):
+        # 33 copies use 396 of the 400 events the page reads. Even two visits to the same size must
+        # end differently: the phone can show the last 60 saved messages while the rest are coming.
+        rows = LONG * (33 if self.path.endswith("/264") else 1)
+        latest = "Studio answered check number %d." % next(checks)
+        chat(rows[:-1] + ((None, latest),))
+        return self.answer(200, {"latest": latest})
     if self.path == "/sample/hands":
         return self.answer(200, {"took": TOOK[0]})
     if self.path == "/sample/asked":

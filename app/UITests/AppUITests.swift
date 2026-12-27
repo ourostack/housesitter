@@ -222,6 +222,67 @@ import XCTest
 
     func testUsesALongConversationAfterDark() throws { try useALongConversation(hour: "23") }
 
+    /// A reader reaches the newest answer without waiting for the whole day's conversation.
+    func testReadingTheLatestAnswerInALongChat() throws {
+        XCUIDevice.shared.orientation = .portrait
+        launch(["-looked", "YES", "-hour", "13"])
+        _ = see("Studio")
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
+
+        func times(_ screen: String, lookingFor label: String) throws -> (tree: Double, find: Double) {
+            let query = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label))
+            XCTAssertTrue(query.firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 30), label)
+            var nodes = 0, matches = 0
+            func read(_ node: XCUIElementSnapshot) {
+                nodes += 1
+                if node.label.contains(label) { matches += 1 }
+                for child in node.children { read(child) }
+            }
+            var trees = [Double](), finds = [Double]()
+            for i in 0..<3 {
+                func find() {
+                    let start = ProcessInfo.processInfo.systemUptime
+                    let found = query.firstMatch.exists
+                    finds.append(ProcessInfo.processInfo.systemUptime - start)
+                    XCTAssertTrue(found, label)
+                }
+                if i == 1 { find() }
+                let start = ProcessInfo.processInfo.systemUptime
+                let tree = try app.snapshot()
+                trees.append(ProcessInfo.processInfo.systemUptime - start)
+                nodes = 0
+                matches = 0
+                read(tree)
+                XCTAssertGreaterThan(matches, 0, label)
+                if i != 1 { find() }
+            }
+            print("Chat AX \(screen) (\(nodes) nodes): tree \(trees) s, find \(finds) s")
+            return (trees.sorted()[1], finds.sorted()[1])
+        }
+
+        let ask = "Ask Housesitter"
+        var short = [(tree: Double, find: Double)](), long = short
+        for pair in 0..<4 {
+            _ = try times("house", lookingFor: ask)
+            for count in pair.isMultiple(of: 2) ? [8, 264] : [264, 8] {
+                let data = try Data(contentsOf: URL(string: sample + "/sample/chat/\(count)")!)
+                let latest = try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: String])?["latest"])
+                app.buttons[ask].firstMatch.tap()
+                let reading = try times("\(count) messages", lookingFor: latest)
+                if count == 8 { short.append(reading) } else { long.append(reading) }
+                app.buttons["Close"].firstMatch.tap()
+                XCTAssertTrue(app.buttons[ask].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 20))
+            }
+        }
+        // A single slow simulator sample isn't a regression. Look for a noticeable, repeated delay in the longer chat.
+        func compare(_ what: String, _ small: [Double], _ large: [Double]) {
+            let slow = zip(small, large).filter { s, l in l > 2 * s && l - s > 0.1 }
+            XCTAssertLessThan(slow.count, 3, "\(what) in seconds: 8 messages \(small), 264 messages \(large)")
+        }
+        compare("Reading the screen", short.map(\.tree), long.map(\.tree))
+        compare("Finding the latest answer", short.map(\.find), long.map(\.find))
+    }
+
     private func useALongConversation(hour: String) throws {
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }

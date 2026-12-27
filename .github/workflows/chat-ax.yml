@@ -1,0 +1,65 @@
+name: Chat AX comparison (probe only)
+on: { push: { branches: ["probe/chat-ax-1623"] } }
+permissions: { contents: read }
+jobs:
+  read:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - name: Prepare an isolated iPhone
+        run: |
+          mkdir "$RUNNER_TEMP/proof"
+          xcodebuild -version
+          sysctl hw.logicalcpu
+          xcrun simctl list runtimes
+          device=$(xcrun simctl list -j devices available | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0]')
+          echo "$device"
+          phone=$(jq -r .udid <<<"$device")
+          echo "phone=$phone" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$phone" -b
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+      - name: Build before measuring
+        working-directory: app
+        run: |
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" -q
+          xcodebuild build-for-testing -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -quiet
+      - name: Check the sample, let the runner settle, then time only the accessibility test
+        working-directory: app
+        run: |
+          proof="$RUNNER_TEMP/proof"
+          python3 -B ../scripts/page-sample.py 4173 >"$proof/sample.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"; wait "$server" || true' EXIT
+          base=http://127.0.0.1:4173
+          curl -sfS --retry 10 --retry-connrefused "$base/sample/asked"
+          for count in 8 264 264 8; do
+            latest=$(curl -fsS "$base/sample/chat/$count" | jq -er .latest)
+            curl -fsS "$base/api/talk" | jq -e --arg last "$latest" --argjson size "$count" '
+              .said | {rows:length, latest:.[-1].text, matches:map(select(.text==$last))|length}
+              | select(.rows==$size and .latest==$last and .matches==1)'
+          done
+          for attempt in {1..24}; do
+            stats=$(iostat -c 2 -w 5 -n 0)
+            echo "$stats"
+            idle=$(tail -1 <<<"$stats" | awk '{print $(NF-3)}')
+            if (( idle >= 80 )); then break; fi
+          done
+          (( idle >= 80 ))
+          uptime
+          iostat -w 5 -n 0 >"$proof/load.log" &
+          monitor=$!
+          trap 'kill "$server" "$monitor"; wait "$server" "$monitor" || true; cat "$proof/load.log"; uptime' EXIT
+          xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" \
+            -parallel-testing-enabled NO -only-testing:HousesitterUITests/AppUITests/testReadingTheLatestAnswerInALongChat \
+            -resultBundlePath "$proof/chat.xcresult" | tee "$proof/test.log" | grep -E 'Chat AX|error:|^Test Case|^Executed|^\*\*'
+          test "$(grep -c 'Chat AX ' "$proof/test.log")" -eq 12
+          grep -E 'Test Case.*testReadingTheLatestAnswerInALongChat.*passed' "$proof/test.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: chat-ax, path: "${{ runner.temp }}/proof", if-no-files-found: error }
