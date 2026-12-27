@@ -1,10 +1,11 @@
-// Does anything clean this Mac's disk by itself (#1662)? This only asks launchd and reads the config. It never installs, loads
-// or starts a cleaner: that deletes files, so somebody has to ask for it on that Mac.
+// Does anything clean this Mac's disk by itself (#1662)? A Mac that checks in and never had a cleaner gets build-sweep, once. One
+// that somebody switched off, unloaded or removed stays that way: a cleaner deletes files, so that choice is theirs.
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { configPath, loadConfig } from './config.mjs';
-import { AGENTS, SWEEP, agentPath, run } from './recovery.mjs';
+import { AGENTS, SWEEP, agentPath, installAgent, readJson, run, uninstallAgent } from './recovery.mjs';
 
 export const CHECK_IN = 'bot.ouro.housesitter.check-in';
 const JOBS = [[AGENTS.disk.label, 'disk-prune'], [SWEEP, 'build-sweep']];
@@ -44,6 +45,38 @@ export async function diskCleaner({ home = os.homedir(), uid = process.getuid?.(
   } catch (e) {
     return { state: 'unknown', text: `couldn't tell whether anything cleans this Mac's disk: ${e.message}` };
   }
+}
+
+// Who last added or removed build-sweep here: 'check-in' or 'hand'. No note: nobody has. It sits beside the config, since losing it
+// with a cleared cache would bring back a cleaner somebody removed.
+const noteFile = (state) => path.join(state, 'build-sweep-job.json');
+const noteBy = (state, by) => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(noteFile(state), JSON.stringify({ by })); };
+
+/** `build-sweep --install` and `--uninstall`: `job` is what installAgent takes. */
+export async function sweepByHand({ state, job, remove = false, install = installAgent, uninstall = uninstallAgent }) {
+  if (job.dry) return remove ? { ok: true, dry_run: true, label: SWEEP, plist: agentPath(SWEEP, job.home) } : install(job);
+  // Noted first, so that a check-in in the same second doesn't put back what is being removed.
+  if (remove) { noteBy(state, 'hand'); return uninstall({ label: SWEEP, home: job.home }); }
+  return install({ ...job, before: async () => noteBy(state, 'hand') });
+}
+
+/** The cleaner of a Mac that checks in, added if it has none. `asked`: somebody ran --install, so one removed earlier comes back too. */
+export async function keepCleaner({ state, job, asked = false, look = diskCleaner, install = installAgent }) {
+  const c = await look();
+  if (c?.state !== 'missing' || (!asked && fs.existsSync(noteFile(state)))) return c;
+  try {
+    const r = await install({ ...job, before: async () => noteBy(state, 'check-in') });
+    if (r.ok && !r.held) return { state: 'on', text: "build-sweep now cleans this Mac's disk by itself", added: true };
+    return { ...await look(), failed: r.error };
+  } catch (e) { return { ...c, failed: e.message }; }
+}
+
+/** `fleet check-in --uninstall` takes out only the cleaner that a check-in added. */
+export async function dropCleaner({ state, uninstall = uninstallAgent }) {
+  if (readJson(noteFile(state))?.by !== 'check-in') return false;
+  await uninstall({ label: SWEEP });
+  fs.rmSync(noteFile(state), { force: true });
+  return true;
 }
 
 /** The same for `housesitter doctor`, only on a Mac that checks in: any other computer never said it is one of the house's. */

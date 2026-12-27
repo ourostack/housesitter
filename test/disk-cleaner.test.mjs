@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { record } from '../src/check-in.mjs';
-import { CHECK_IN, diskCleaner, doctorCleaner } from '../src/disk-cleaner.mjs';
+import { CHECK_IN, diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import { SWEEP } from '../src/recovery.mjs';
 
 const FULL = 'bot.ouro.housesitter.disk-prune';
@@ -74,4 +74,22 @@ test('doctor says it only on a Mac that checks in', async () => {
   assert.match(r.lines.join('\n'), /^disk: ✗ nothing cleans .*\n  A cleaner deletes files, so whoever looks after this Mac decides. If it's off on purpose, add "bot.ouro.housesitter.build-sweep" .*build-sweep --dry-run/);
   const full = await mac({ plists: [FULL] }).look();
   assert.match(full.fix, /add "bot.ouro.housesitter.disk-prune" to .*launchctl bootstrap gui\/501 .*disk-prune.plist/, 'it names the job that was found');
+});
+
+test('one added or removed by hand stays as that person left it', async () => {
+  const { home, look } = mac(), state = path.join(home, 'state'), did = [];
+  const install = async (j) => { await j.before(); did.push('install'); return { ok: true }; }, uninstall = async () => { did.push('uninstall'); return { ok: true }; };
+  const checkIn = (o) => keepCleaner({ state, job: {}, look, install, ...o });
+  await sweepByHand({ state, job: { home }, remove: true, install, uninstall });
+  assert.equal((await checkIn()).state, 'missing');
+  await sweepByHand({ state, job: { home }, install, uninstall });
+  assert.equal(await dropCleaner({ state, uninstall }), false, 'leaving keeps it');
+  assert.deepEqual(did, ['uninstall', 'install']);
+  assert.equal((await checkIn({ asked: true })).added, true);
+  assert.equal(await dropCleaner({ state, uninstall }), true);
+  // Any cleaner that is there already, in whatever state, is left alone.
+  for (const state_ of ['on', 'failing', 'off', 'unloaded', 'unknown']) assert.equal((await checkIn({ asked: true, look: async () => ({ state: state_ }) })).added, undefined, state_);
+  assert.equal(did.length, 4);
+  const dry = await sweepByHand({ state, job: { home, dry: true }, remove: true, uninstall });
+  assert.deepEqual([dry.dry_run, did.length], [true, 4]);
 });
