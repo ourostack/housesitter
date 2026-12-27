@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { secretStore } from './config.mjs';
 import * as O from './outbox.mjs';
-import { replyState } from './watchdog.mjs';
+import { oomResponse, replyState } from './watchdog.mjs';
 
 export const DIR = '/etc/kvmd/user/housesitter';
 
@@ -129,15 +129,18 @@ export function sitterClient(mac, { deps = {} } = {}) {
           let via = r.via;
           const s = await r.status((route) => { via = route; });
           if (!s) { errors.push(`${via}: no status yet`); continue; }
+          const now = (deps.now || Date.now)();
+          const status = { ...s };
           if (s.agent) {
-            const now = (deps.now || Date.now)();
             const at = s.agent.at ?? s.at;
             const maxAge = r.via.startsWith('outbox') ? ((mac.outbox.beat_min || 10) + 1) * 60000 : 3 * (s.interval_sec || 60) * 1000;
             // A delayed copy cannot establish either a recovery or a new stall.
             const state = Number.isSafeInteger(at) && at <= now && now - at <= maxAge ? replyState(s.agent, now) : 'stale';
-            return { via, status: { ...s, agent: { ...s.agent, state } } };
+            status.agent = { ...s.agent, state };
           }
-          return { via, status: s };
+          const last = s.oom?.kills?.at(-1);
+          if (last) status.oom = { ...s.oom, agent_response: oomResponse(status.agent, last.at, now) };
+          return { via, status };
         } catch (e) { errors.push(`${r.via}: ${e.message}`); }
       }
       return { via: null, status: null, errors };
@@ -169,6 +172,29 @@ export function tailscaledItem(service, now) {
   return { dot, text: `tailscaled: ${state} · ${age}${last ? ` · ${last.result} ${ageText(now - last.at)} ago` : ''}` };
 }
 
+export function oomItems(st, now) {
+  const items = [];
+  const oom = st?.oom;
+  if (oom?.error) items.push({ dot: 'warn', text: 'KVM memory: kernel log unavailable' });
+  if (!oom?.kills?.length) return items;
+  for (const { process, pid, at, uptime_ms } of oom.kills) {
+    const when = Number.isSafeInteger(at) && at > 0 && at <= now
+      ? `around ${new Date(at).toISOString().slice(0, 19).replace('T', ' ')} UTC`
+      : `${Math.round(uptime_ms / 1000)} s after boot`;
+    items.push({ dot: 'warn', text: `KVM: out of memory · kernel killed ${process} (PID ${pid}) ${when} · service unknown` });
+  }
+  const response = oomResponse(st.agent, oom.kills.at(-1).at, now);
+  const { last_reply_created_at: created, last_reply_at: delivered } = st.agent || {};
+  if (response === 'replied') items.push({ dot: 'ok', text: `Housesitter replied ${ageText(now - created)} ago, after the last recorded kill` });
+  else if (response === 'stalled') items.push({ dot: 'bad', text: 'Housesitter has overdue replies' });
+  else {
+    const last = Number.isSafeInteger(created) && Number.isSafeInteger(delivered) && created > 0 && created <= delivered && delivered <= now
+      ? `last reply ${ageText(now - created)} ago` : 'no recent reply confirmed';
+    items.push({ dot: 'off', text: `Housesitter: current response unknown · ${last}` });
+  }
+  return items;
+}
+
 export function replyItem(agent, now) {
   if (!agent) return null;
   const { state, pending, oldest_at, last_wake_at } = agent;
@@ -193,6 +219,6 @@ export function describeStatus(name, st, now = Date.now()) {
   const signs = Object.entries(o).filter(([k, v]) => v != null && !k.endsWith('_error')).map(([k, v]) => `${k}=${v}`).join(' ');
   const can = Object.entries(st.can || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || 'nothing';
   const ts = st.tailnet?.name ? `\n  tailnet: ${st.tailnet.name} (${st.tailnet.state})` : '';
-  const details = [tailscaledItem(st.tailscaled, now), replyItem(st.agent, now)].filter(Boolean).map((item) => `\n  ${item.text}`).join('');
+  const details = [tailscaledItem(st.tailscaled, now), ...oomItems(st, now), replyItem(st.agent, now)].filter(Boolean).map((item) => `\n  ${item.text}`).join('');
   return `${name} is ${st.state}${st.since ? ` since ${new Date(st.since).toLocaleString()}` : ''} (seen by its sitter ${ageText(now - st.at)} ago)\n  signs: ${signs || 'none'}\n  it can: ${can}${ts}${details}`;
 }

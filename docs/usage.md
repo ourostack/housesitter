@@ -46,6 +46,7 @@ housesitter plug <mac> adopt <ip>|status|prove|watch --kvm   a plug on the KVM's
 housesitter status <mac> [--plain|--private|--json] [--local]
                                          ALERTS says who watches this KVM and who can hear if it goes silent.
                                          --local skips other controllers and KVMs. --json includes kvm_alerts and kvm_plugin.
+                                         sitter.oom lists the KVM kernel's memory kills and Housesitter's reply status.
                                          The plugin version is the installed copy, compared with this CLI's release.
                                          Without KVM admin access its version is unknown, not necessarily absent.
 housesitter doctor <mac> [--private]     everything in one screen: what the KVM sees, the Mac, the budgets

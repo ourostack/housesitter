@@ -39,14 +39,27 @@ export const DEFAULTS = {
 
 const minutes = (ms) => ms / 60000;
 
+const REPLY_FRESH_MS = 180000;
+
 // A stale inbox cannot tell us whether any replies are still due.
 export function replyState(sample, now) {
   const { checked_at, pending, oldest_at } = sample;
-  if (!Number.isSafeInteger(checked_at) || checked_at > now || now - checked_at > 180000) return 'stale';
+  if (!Number.isSafeInteger(checked_at) || checked_at > now || now - checked_at > REPLY_FRESH_MS) return 'stale';
   if (!Number.isSafeInteger(pending) || pending < 0) return 'unknown';
   if (!pending) return 'idle';
   if (!Number.isSafeInteger(oldest_at) || oldest_at < 0 || oldest_at > checked_at) return 'unknown';
   return now - oldest_at >= 600000 ? 'stalled' : 'waiting';
+}
+
+// A running process, a completed turn or an empty inbox is not a delivered reply.
+export function oomResponse(agent, killedAt, now) {
+  if (!agent || agent.state === 'stale' || !Number.isSafeInteger(killedAt) || killedAt <= 0) return 'unknown';
+  const state = replyState(agent, now);
+  if (state === 'stale' || state === 'unknown' || agent.checked_at <= killedAt) return 'unknown';
+  if (state === 'stalled') return 'stalled';
+  const { last_reply_created_at: created, last_reply_at: delivered } = agent;
+  return Number.isSafeInteger(created) && Number.isSafeInteger(delivered)
+    && killedAt < created && created <= delivered && delivered <= agent.checked_at && now - created <= REPLY_FRESH_MS ? 'replied' : 'unknown';
 }
 
 // What the signs say right now, before any persistence.

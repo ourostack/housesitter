@@ -17,4 +17,8 @@ These are the files [docs/agent-setup.md](../../docs/agent-setup.md) puts on the
 
 The watcher records when it first saw each incoming message without `re`, except labelled drills. Only a delivered reply with that ID in `re` clears it. A wake, a read, a queued reply and a successful turn are separate events. The sitter publishes `agent` in its normal status at each change of reply state. `sitter.agent` in `status --json` includes the number pending, the oldest arrival and the last observed wake, settled turn and delivered reply. Times are Unix milliseconds. A missing `engine.turn_summary` in the recent agent logs leaves the last successful turn unknown until the watcher sees one.
 
+`sitter.oom.kills` retains the last three out-of-memory kills the sitter found in `dmesg` this boot, oldest first. `uptime_ms` is the kernel time since boot. `at` estimates UTC from the KVM's clock and uptime, or is null until both are available. If the read fails, `error` appears beside the last successful `checked_at` and any known kills. The outbox gets changes without waiting for the next heartbeat.
+
+After a kill, `sitter.oom.agent_response` is `stalled` if a fresh inbox check after the kill shows an overdue reply. `replied` requires a reply written after the latest kill (`agent.last_reply_created_at`), delivered (`agent.last_reply_at`) and observed in a fresh check, all within three minutes. Otherwise it's `unknown`, including with older watchers that record only delivery.
+
 `/etc/init.d/S99ouro` isn't here: `ouro service install --init sysv …` writes it. No secret is in any of these files. Tokens live in `/userdata/ouro/secrets/` (root-only, 0600) and in the agent's vault.

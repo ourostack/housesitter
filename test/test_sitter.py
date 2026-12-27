@@ -61,6 +61,10 @@ class Scenarios(unittest.TestCase):
         for row in CASES["reply_health"]:
             self.assertEqual(W.reply_state(row["sample"], row["now"]), row["state"], row["name"])
 
+    def test_reply_since_last_memory_kill(self):
+        for row in CASES["oom_response"]:
+            self.assertEqual(W.oom_response(row["agent"], row["killed_at"], row["now"]), row["response"], row["name"])
+
     def test_shared_scenarios(self):
         for sc in CASES["scenarios"]:
             got = play(sc)
@@ -483,7 +487,7 @@ class TailnetRecovery(unittest.TestCase):
         self.calls.clear()
         with patch.object(W, "HOME", self.root), patch.object(W, "TAILSCALE_CONFIG", self.config), \
                 patch.object(W.os, "access", return_value=script), patch.object(W.subprocess, "run", side_effect=self.service), \
-                patch.multiple(W, tailnet_self=lambda: None, boot_status=lambda: None, agent_status=lambda now: None,
+                patch.multiple(W, tailnet_self=lambda: None, boot_status=lambda: None, agent_status=lambda now: None, check_oom=lambda *_: None,
                                ustreamer_pids=lambda: [], streamer_forever_set=lambda: False), \
                 patch.object(W, "observe", return_value={"awaited": True} if awaited else {"answers": True}):
             cfg = {"name": "studio", "dry_run": dry, "outbox": {"gist": "fake"} if gh else {}}
@@ -636,6 +640,126 @@ class TailnetRecoveryWithRealProcesses(unittest.TestCase):
             self.assertEqual(logs, ["tailscaled: started; running"])
 
 
+class MemoryKills(unittest.TestCase):
+    NOW = 1_800_000_000_000
+    KERNEL = """[   98.001000] worker invoked oom-killer: private arguments
+[   99.003000] oom-kill:constraint=CONSTRAINT_NONE,task=node,pid=42,uid=0
+[  100.125000] Out of memory: Killed process 42 (node) total-vm:559000kB, anon-rss:143000kB, oom_score_adj:900
+[  100.150000] oom_reaper: reaped process 42 (node), now anon-rss:0kB
+[  760.000000] Memory cgroup out of memory: Killed process 81 (node) total-vm:880000kB, anon-rss:237000kB, oom_score_adj:900
+[  764.000000] Out of memory: Kill process 90 (other) score 900 or sacrifice child
+[  765.000000] test: Killed process 91 (worker) total-vm:800kB
+"""
+
+    def setUp(self):
+        root = scratch()
+        patches = [
+            patch.dict(os.environ, HOUSESITTER_STATE_DIR=root),
+            patch.multiple(W, HOME=root, TAILSCALE_CONFIG=os.path.join(root, "tailscale.json"), boot_status=lambda: None,
+                           observe=lambda *args: {"answers": True}, tailnet_self=lambda: None, stops_idle=lambda: True,
+                           ustreamer_pids=lambda: [], streamer_forever_set=lambda: True),
+            patch.object(W, "kvm_boot_id", return_value="synthetic-boot"),
+            patch.object(W, "kvm_uptime_s", return_value=800.0),
+            patch.object(W.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, self.KERNEL, "")),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.posts = []
+        self.gh = types.SimpleNamespace(seen=None, put=lambda _, files: self.posts.append(json.loads(files["studio.sitter.json"])))
+
+    def tick(self, seconds, resident=True):
+        W.kvm_uptime_s.return_value = 800.0 + seconds
+        cfg = {"name": "studio", "outbox": {"gist": "fake"}}
+        return W.once(cfg, None, None, self.fail, now=self.NOW + seconds * 1000, resident=resident, gh=self.gh)
+
+    def test_two_kills_and_independent_reply_evidence_reach_status_and_outbox(self):
+        W.subprocess.run.return_value.stdout = ""
+        W.save("agent-processes.json", {"at": self.NOW, "daemon": True, "watcher": True})
+        sample = {"checked_at": self.NOW, "pending": 0, "last_reply_created_at": self.NOW - 51000, "last_reply_at": self.NOW - 50000}
+        W.save("watch-state.json", {"agent": sample})
+        self.tick(0)
+        W.subprocess.run.return_value.stdout = self.KERNEL
+        seen = self.tick(1)
+        self.assertEqual((seen["state"], seen["actions"]), ("healthy", []))
+        kills = [{"uptime_ms": 100125, "at": self.NOW - 699875, "pid": 42, "process": "node"},
+                 {"uptime_ms": 760000, "at": self.NOW - 40000, "pid": 81, "process": "node"}]
+        self.assertEqual(seen["oom"]["kills"], kills)
+        self.assertEqual(seen["oom"]["agent_response"], "unknown")
+        self.assertEqual(self.posts[-1]["oom"], seen["oom"])
+        self.assertEqual(self.tick(60)["oom"]["kills"], kills)
+        self.assertEqual(len(self.posts), 2, "rereading the ring is not another kill")
+        W.subprocess.run.return_value.stdout = "[  875.000] unrelated private text\n"
+        W.save("watch-state.json", {"agent": dict(sample, checked_at=self.NOW + 85000, last_reply_created_at=self.NOW + 79000, last_reply_at=self.NOW + 80000)})
+        self.assertEqual(self.tick(90)["oom"]["kills"], kills, "retain evidence after the ring rolls over")
+        self.assertEqual(len(self.posts), 3)
+        self.assertEqual(self.posts[-1]["oom"]["agent_response"], "replied")
+        saved = W.load("status.json", {})
+        self.assertEqual(saved["oom"], self.posts[-1]["oom"])
+        stale = W.handle({"op": "status"}, {}, None, None, self.fail, self.NOW + 300000, W.load("state.json", {}))["result"]
+        self.assertEqual(stale["oom"]["agent_response"], "unknown")
+        for private in ("private", "oom_score_adj", "synthetic-boot"):
+            self.assertNotIn(private, json.dumps(self.posts))
+        W.kvm_boot_id.return_value = "next-boot"
+        self.assertEqual(self.tick(120)["oom"]["kills"], [])
+
+    def test_new_reply_reaches_outbox_even_when_the_inbox_stays_idle(self):
+        for seconds in (30, 150):
+            now = self.NOW + seconds * 1000
+            W.save("watch-state.json", {"agent": {"checked_at": now, "pending": 0,
+                                                   "last_reply_created_at": now - 5000, "last_reply_at": now - 1000}})
+            self.tick(seconds)
+            self.assertEqual(self.posts[-1]["agent"]["last_reply_created_at"], now - 5000)
+            self.assertEqual(self.posts[-1]["oom"]["agent_response"], "replied")
+        self.tick(210)
+        self.assertEqual(len(self.posts), 2, "the same reply does not need another post")
+
+    def test_cached_reads_after_reboot_do_not_present_kills_from_last_boot(self):
+        self.tick(0)
+        W.kvm_boot_id.return_value = "another-boot"
+        result = W.handle({"op": "status"}, {}, None, None, self.fail, self.NOW + 5000, W.load("state.json", {}))["result"]
+        self.assertNotIn("oom", result)
+        self.assertNotIn("oom", self.tick(10, resident=False))
+
+    def test_read_failure_cannot_erase_a_kill_or_refresh_the_check(self):
+        first = self.tick(0)["oom"]
+        W.subprocess.run.side_effect = subprocess.TimeoutExpired("dmesg", 3)
+        missed = self.tick(60)["oom"]
+        self.assertEqual(missed["kills"], first["kills"])
+        self.assertEqual(missed["checked_at"], self.NOW)
+        self.assertIn("error", missed)
+        self.assertEqual(self.tick(120, resident=False)["oom"], missed)
+        W.subprocess.run.side_effect = None
+        W.subprocess.run.return_value = subprocess.CompletedProcess([], 1, self.KERNEL, "private")
+        W.kvm_boot_id.return_value = "next-boot"
+        failed = self.tick(130)["oom"]
+        self.assertIn("error", failed)
+        self.assertFalse(failed.get("kills"))
+        self.assertNotIn("private", json.dumps(failed))
+
+    def test_only_kernel_victims_and_no_control_characters_or_trailing_data(self):
+        W.subprocess.run.return_value.stdout = (
+            "[  4] Out of memory: Kill process 55 (node) score 900 or sacrifice child\n"
+            "[  5] oom-kill:task=node,pid=55,uid=0\n"
+            "[  6] worker: Killed process 56 (node) total-vm:100kB\n"
+            "[  7] Out of memory:\nKilled process 57 (node) private\n"
+            "[  7.5] Out of memory: Killed process 59 (job(2)) total-vm:42kB, private\n"
+            "<3>[  8.000000] [  T123] Out of memory: Killed process 58 (job\x1b) total-vm:42kB, private\n")
+        self.assertEqual(self.tick(0)["oom"]["kills"], [
+            {"pid": 59, "process": "job(2)", "uptime_ms": 7500, "at": self.NOW - 792500},
+            {"pid": 58, "process": "job?", "uptime_ms": 8000, "at": self.NOW - 792000}])
+
+    def test_boot_relative_time_when_the_clock_is_unset_and_bounded_kill_history(self):
+        W.subprocess.run.return_value.stdout = "".join(
+            "[ %d.000] Killed process %d (worker) total-vm:1800kB, anon-rss:100kB\n" % (n, n) for n in range(1, 30))
+        self.NOW = 800000
+        kills = self.tick(0)["oom"]["kills"]
+        self.assertEqual([k["pid"] for k in kills], [27, 28, 29])
+        self.assertEqual((kills[-1]["uptime_ms"], kills[-1]["at"]), (29000, None))
+        self.NOW = 1_800_000_000_000
+        self.assertEqual(self.tick(60)["oom"]["kills"][-1]["at"], self.NOW - 771000)
+
+
 class AgentReplies(unittest.TestCase):
     def test_the_start_script_says_whether_an_idle_agent_leaves_memory(self):
         script = os.path.join(scratch(), "S99ouro")
@@ -681,6 +805,7 @@ class AgentReplies(unittest.TestCase):
 
         with patch.object(W, "HOME", root), patch.dict(os.environ, HOUSESITTER_STATE_DIR=root), \
                 patch.object(W, "TAILSCALE_CONFIG", os.path.join(root, "tailscale.json")), \
+                patch.object(W, "check_oom", return_value=None), \
                 patch.object(W, "observe", return_value={"answers": True}), patch.object(W, "tailnet_self", return_value=None), \
                 patch.object(W, "notify", side_effect=lambda _, subject, body, **kw: alerts.append((subject, body)) or "posted 200"):
             W.save("agent-processes.json", {"at": t, "daemon": True, "watcher": True})
@@ -830,6 +955,7 @@ class Inbox(unittest.TestCase):
                 clock.return_value += 2
                 return {"screen": "login", "eyes": "frame", "prompt": {"visible": True, "kind": "lock"}}
             with patch.object(W, "TAILSCALE_CONFIG", os.path.join(W.HOME, "tailscale.json")), \
+                    patch.object(W, "check_oom", return_value=None), \
                     patch.object(W, "observe", delayed), patch.object(W, "unlock_steps", return_value="unexpected") as attempt:
                 W.once(cfg, None, None, self.logs.append, resident=True)
                 self.assertFalse(attempt.called)

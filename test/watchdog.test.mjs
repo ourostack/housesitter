@@ -11,6 +11,10 @@ test('watchdog: KVM agent reply health is separate from the Mac', () => {
   for (const row of CASES.reply_health) assert.equal(W.replyState(row.sample, row.now), row.state, row.name);
 });
 
+test('watchdog: evidence of a reply since the last KVM memory kill', () => {
+  for (const row of CASES.oom_response) assert.equal(W.oomResponse(row.agent, row.killed_at, row.now), row.response, row.name);
+});
+
 export function play(sc) {
   let mem = null;
   const ledger = [];
