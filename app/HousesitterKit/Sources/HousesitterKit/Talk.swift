@@ -24,6 +24,9 @@ import Observation
         /// For one sent while it worked: "waiting", then "read" once the job under way has it.
         public var state: String?
         public var waiting: Bool { state == "waiting" }
+        /// The same message in the phone's copy and in the record, whatever has become of it since.
+        public struct Key: Hashable, Sendable { var from: From, id: String?, text: String }
+        public var key: Key { Key(from: from, id: id, text: text) }
         public var date: Date? { at.flatMap { try? Date($0, strategy: .iso8601) } }
     }
 
@@ -49,6 +52,30 @@ import Observation
         var said: [Said] = []
         var working = false
         var asks: [Ask] = []
+    }
+
+    /// How much of a long conversation is open: from which message, and how many that was. A place in the record won't do. The
+    /// phone's copy starts later than the record, and the record drops its oldest messages as new ones come.
+    public struct Opened: Equatable, Sendable {
+        /// The chat lays out every message it is given, and with hundreds the phone takes seconds to read it out.
+        public static let few = 12
+        let key: Said.Key
+        let count: Int
+
+        public init?(_ said: [Said], from start: Int) {
+            guard said.indices.contains(start) else { return nil }
+            (key, count) = (said[start].key, said.count - start)
+        }
+
+        /// Where the conversation starts on screen. What is open stays open as answers come, unless more came at once than
+        /// a person was reading: then as many as before are open. A turn keeps its question, and what still waits is shown.
+        public static func start(_ said: [Said], _ opened: Opened?) -> Int {
+            let few = max(0, said.count - max(few, opened?.count ?? 0))
+            let kept = opened.flatMap { opened in said.indices.first { $0 >= few - Self.few && said[$0].key == opened.key } } ?? few
+            let edge = min(kept, max(0, said.count - Self.few), said.firstIndex(where: \.waiting) ?? kept)
+            guard edge > 0, let turn = said[edge].id else { return edge }
+            return said[..<edge].lastIndex { $0.from == .me && $0.id == turn } ?? edge
+        }
     }
 
     /// What was said: as the phone last read it, until it is read again.

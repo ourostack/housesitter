@@ -229,7 +229,7 @@ import XCTest
         _ = see("Studio")
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
 
-        typealias Reading = (tree: Double, find: Double, ready: Double)
+        typealias Reading = (tree: Double, find: Double, ready: Double, nodes: Int)
         func times(_ screen: String, lookingFor label: String, open: () -> Void = {}) throws -> Reading {
             func target() -> XCUIElement {
                 app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
@@ -262,7 +262,7 @@ import XCTest
                 XCTAssertTrue(found, label)
             }
             print("Chat AX \(screen) (\(nodes) nodes): tree \(trees) s, find \(finds) s, ready \(ready) s")
-            return (trees.sorted()[1], finds.sorted()[1], ready)
+            return (trees.sorted()[1], finds.sorted()[1], ready, nodes)
         }
 
         let ask = "Ask Housesitter"
@@ -301,8 +301,8 @@ import XCTest
                     XCTAssertTrue(latest.wait(for: \.isHittable, toEqual: true, timeout: 10))
                     words.tap()
                     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-                    XCTAssertLessThanOrEqual(latest.frame.maxY, words.frame.minY)
-                    XCTAssertFalse(jump.exists)
+                    let above = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in latest.frame.maxY <= self.words.frame.minY && !jump.exists }, object: nil)
+                    XCTAssertEqual(XCTWaiter().wait(for: [above], timeout: 10), .completed, "The latest answer above the keyboard")
                     picture("Back at the latest answer, typing")
                     app.buttons["Hide keyboard"].firstMatch.tap()
                 }
@@ -319,6 +319,8 @@ import XCTest
             }
             XCTAssertLessThan(slow.count, 3, "\(what) in seconds: 8 messages \(small), 264 messages \(large)")
         }
+        // However busy the simulator is: the chat opens with a few messages, not all of them.
+        XCTAssertLessThan(long[0].nodes, 2 * short[0].nodes)
         compare("Reading the screen", \.tree)
         compare("Finding the latest answer", \.find)
         compare("Opening to the latest answer", \.ready, allowance: 1)
