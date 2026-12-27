@@ -1,6 +1,7 @@
 // `housesitter fleet check-in`: this Mac tells every KVM on the tailnet that it's here, so it is on the fleet page they
 // serve (device/page.py), KVM of its own or not. The KVMs are found through Tailscale, by their tag; nothing lists them.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -126,7 +127,7 @@ export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID
 export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, prompts = [], run = spawnSync }) {
   // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
   const names = !fleet.name && fleet.agent && !gone ? goodNames(fleet.agent, run) : [];
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), ...(names.length ? { display_names: names } : {}), kind: fleet.kind || null, agent: fleet.agent || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(spotlight ? [spotlight] : [])] };
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), ...(names.length ? { display_names: names } : {}), kind: fleet.kind || null, agent: fleet.agent || fleet.tell || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(spotlight ? [spotlight] : [])] };
 }
 
 /** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,
@@ -167,13 +168,70 @@ export async function stillHere(ids, { fetchFn = fetch } = {}) {
   return ids.filter((_, i) => known[i]);
 }
 
-/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it. One that fails never keeps the others from hearing. */
+/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and `mail`, what waits there for this Mac's agent, when `rec.takes`. One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
-      if (r.ok && rec.house) return { kvm, ok: true, house: (await r.json()).house };
+      if (r.ok && (rec.house || rec.takes)) { const { house, mail } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes ? { mail } : {}) }; }
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));
 }
+
+// ---------- messages the owner sends this Mac's agent from the app ----------
+
+const ID = /^[0-9a-f-]{32,36}$/;
+const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
+
+/** Does this Mac's agent take messages from the app? Only ouro-v2 promises to run one that comes twice once. */
+export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(path.join(home, '.local', 'bin', 'ouro-v2')) && fs.existsSync(ouroDb(agent, home));
+
+/** Has ouro-v2 this message? Asked of its own journal, which it writes before the turn: a list kept here could miss one if this Mac went down in between. */
+export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) {
+  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
+  return String(r.stdout || '').trim() === '1';
+}
+
+/** One message as the agent gets it: whose words they are, how that is known, and how to answer. */
+export function letter({ id, text, about, at, by }, kvm, command) {
+  const day = new Date(at);
+  const when = Number.isNaN(day.getTime()) ? 'at a time the KVM did not say' : day.toLocaleString('en-US', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  return `This is ${by}'s own message to you, word for word below. ${by} sent it from the Housesitter app, about this Mac (${about}), ${when}. The KVM at ${kvm} checked with Tailscale that it came from ${by}'s own phone or tablet. No other agent has seen it.
+
+--- the message ---
+${text}
+--- end of the message ---
+
+Answer in the app, with this command. What you write in this turn reaches nobody:
+
+${command} fleet answer ${id} --kvm ${kvm} <<'ANSWER'
+<your answer>
+ANSWER
+
+The answer shows in the app as yours, with a notification. Run it again with other words to say more, such as when a longer job is done. If the command fails twice, reach ${by} the way you usually do.`;
+}
+
+/** Hands each message to the agent, then tells its KVM that the agent has it. One that fails stays on the KVM, which gives it again in a minute. */
+export async function handOver(answers, { agent, give, has = (id) => hasIt(agent, id), command = 'housesitter', fetchFn = fetch }) {
+  const all = answers.flatMap(({ kvm, mail }) => (Array.isArray(mail) ? mail : []).filter((m) => ID.test(m?.id) && typeof m.text === 'string').map((m) => ({ ...m, kvm })));
+  return Promise.all(all.map(async ({ kvm, ...m }) => {
+    try { // one that can't be given never keeps the others, or the rest of the check-in, from going on
+      const r = has(m.id) ? { code: 0 } : await give({ key: m.id, text: letter(m, kvm, command), accepted: () => has(m.id) });
+      if (r.code !== 0) return { kvm, id: m.id, ok: false, why: r.stderr };
+      await post(kvm, { message: m.id }, fetchFn);
+      return { kvm, id: m.id, ok: true };
+    } catch (e) { return { kvm, id: m.id, ok: false, why: e.message }; }
+  }));
+}
+
+async function post(kvm, body, fetchFn) {
+  const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/mail`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+  const said = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(said.error || `HTTP ${r.status}`), { refused: r.status < 500 });
+  return said;
+}
+
+/** Answers one. Its id comes from the message and the words, so an answer sent again after a lost reply shows once. */
+export const answer = (kvm, message, text, { fetchFn = fetch } = {}) =>
+  post(kvm, { message, id: createHash('sha256').update(`${message}\n${text}`).digest('hex').slice(0, 32), text }, fetchFn);

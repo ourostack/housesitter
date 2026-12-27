@@ -264,8 +264,8 @@ async function fleetCheckIn(opt, json, password = null) {
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
   const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
-  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house } : {}) }, kvms, net);
-  const told = answers.map(({ house: _, ...t }) => t);
+  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
+  const told = answers.map(({ house: _, mail: __, ...t }) => t);
   if (house) {
     const all = [...new Set([...known, ...answers.flatMap((a) => a.house ?? [])])];
     if (opt.house && !json) {
@@ -282,6 +282,9 @@ async function fleetCheckIn(opt, json, password = null) {
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
     if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
   }
+  // After the silence alerts, which must not wait for an agent that is slow to take a message.
+  const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give: (m) => Rec.startTurn({ ...m, agent: fleet.tell, state: Copilot.stateDir(), notice: null, session: 'housesitter-app', waitMs: 20000 }) });
+  for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
@@ -292,6 +295,20 @@ async function fleetCheckIn(opt, json, password = null) {
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
   return told.every((t) => t.ok) && spotlight?.ok !== false ? 0 : 1;
+}
+
+// `fleet answer`: this Mac's agent answers a message the owner sent it from the app.
+async function fleetAnswer() {
+  const [id, ...words] = rest, text = (words.join(' ') || (process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8'))).trim();
+  if (!opt.kvm) throw new Refusal('input-missing', 'fleet answer needs --kvm <the KVM the message came from>, as the message itself gives it');
+  if (!text) throw new Refusal('input-missing', 'fleet answer needs the words: after the id, or on stdin');
+  let net;
+  try { net = CheckIn.tailnet(); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  if (!CheckIn.kvmsOf(net.status).some((k) => k.kvm === opt.kvm)) throw new Refusal('input-invalid', `${opt.kvm} is not a KVM on this tailnet; nothing was sent`);
+  let sent;
+  try { sent = await CheckIn.answer(opt.kvm, id, text, net); } catch (e) { if (e.refused) throw new Refusal('input-invalid', `the KVM did not take the answer: ${e.message}`); throw new Refusal('action-failed', `the answer may not have arrived: ${e.message}. Run the same command again; an answer sent twice shows once`); }
+  if (json) emit({ sent: true, already: !sent.new }); else say(sent.new ? '✓ your answer is in the app' : '○ that same answer was already in the app');
+  return 0;
 }
 
 // `build-sweep`: only disk-prune's build-output stage (src/disk-prune.mjs `buildSweep`), over the worktrees of every repository
@@ -653,6 +670,8 @@ async function main() {
   if (cmd === 'fleet' && name === 'run') return fleetRun();
 
   if (cmd === 'fleet' && name === 'check-in') return fleetCheckIn(opt, json);
+
+  if (cmd === 'fleet' && name === 'answer') return fleetAnswer();
 
   if (cmd === 'fleet') {
     let beats;

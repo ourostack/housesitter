@@ -299,7 +299,8 @@ function talk(m) {
       if (s.about) rows.push(el('p', `About ${s.about}`, 'ouro-message-note'));
       const row = el('p', '', s.from === 'app' ? 'ouro-message-note' : 'ouro-message');
       if (s.from === 'me') row.dataset.from = 'me';
-      if (s.from !== 'app') row.append(el('span', s.from === 'me' ? 'You: ' : 'Housesitter: ', 'ouro-sr-only'));
+      if (s.from === 'agent' && s.who) rows.push(el('p', s.who, 'ouro-message-note'));
+      else if (s.from !== 'app') row.append(el('span', s.from === 'me' ? 'You: ' : 'Housesitter: ', 'ouro-sr-only'));
       row.append(s.text);
       rows.push(row);
       if (s.state) rows.push(el('p', s.state === 'waiting' ? 'Not read yet' : 'Read', 'ouro-message-note'));

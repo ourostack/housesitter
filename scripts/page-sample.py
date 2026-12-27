@@ -46,8 +46,9 @@ page.JOURNAL = os.path.join(page.HOME, "action-journal.jsonl")
 with open(page.JOURNAL, "w") as f:
     for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
         f.write(json.dumps({"ts": ago(minutes) / 1000, "started_ts": ago(minutes) / 1000 - 2, "tool": "sitter_click", "ok": True, "note": why}) + "\n")
-page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
-frozen = {"name": "Garage mini", "kind": "personal", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
+page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True, "takes": True}, "3", now - 9 * 3600000)
+page.check_in({"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "takes": True}, "4", now - 40 * 60000)
+frozen = {"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
 
 
 def report():
@@ -55,8 +56,8 @@ def report():
     while True:
         now = frozen["at"] = int(time.time() * 1000)
         page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6, "plug_on": True}, "can": {"plug": True}})
-        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
-        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent", "takes": True}, "1", now)
+        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "takes": True, "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
         page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
         reported.set()
         time.sleep(30)
@@ -65,6 +66,18 @@ def report():
 reported = threading.Event()
 threading.Thread(target=report, daemon=True).start()
 reported.wait()
+
+
+def collect():
+    """The Macs' own agents: each picks up what waits for it at its next check-in, here a few seconds on, and answers."""
+    while True:
+        time.sleep(1)
+        for device in ("1", "2"):
+            for m in page.due(device):
+                time.sleep(4)
+                page.from_mac({"message": m["id"]}, device)
+                time.sleep(3)
+                page.from_mac({"message": m["id"], "id": page.uuid.uuid4().hex, "text": "It's tidy: **7 windows** closed, and nothing deleted."}, device)
 
 
 def listen(name, handler):
@@ -154,11 +167,6 @@ class Daemon(socketserver.StreamRequestHandler):
                     continue
                 time.sleep(2)
                 answer = "Studio froze at 9:16. It still has power, so I'm checking the network before I restart it."
-                if "That isn't your Mac" in p["message"]:
-                    sent = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    with open(page.PEER_LOG, "a") as f:
-                        f.write(json.dumps({"logged": sent, "dir": "sent", "msg": {"at": sent, "text": p["message"].partition("]\n\n")[2]}}) + "\n")
-                    answer = "I can't reach that Mac. I've asked Ada's agent to pass this on."
                 if "in full" in p["message"]:
                     answer = LONG[3][1] + " That is all of it."  # words no older answer has, so a test can find this one
                 self.note("assistant_delivery", p["turnId"], text=answer)
@@ -168,7 +176,6 @@ class Daemon(socketserver.StreamRequestHandler):
 page.VIDEO = listen("video", Video)
 page.AGENT_SOCKET = listen("agent", Daemon)
 page.AGENTS = tempfile.mkdtemp(prefix="page-agents-")
-page.PEER_LOG = os.path.join(page.AGENTS, "peer-log.jsonl")
 os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro"))
 with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f:
     json.dump({"enabled": True}, f)
@@ -261,16 +268,21 @@ LONG = (  # as agents write: long, and in Markdown
     (None, "and **exactly** what you did to me"),
     (None, "Nothing: I only touched the Mac."),
     ("Mac mini", "hello! is the build stuck? it's been a while :)"),
-    (None, "I can't reach Mac mini from here, so I can't check the build myself. I've asked Ada's agent to pass this on. I can't see whether it gets there or what comes of it."),
+    (None, "The build isn't stuck: it has done 28 of its 40 steps, and the slowest one is behind it. I'll write here when it's done, or if it stops, and say what it stopped on."),
 )
 
 
 def chat(rows):
     """Puts a conversation there, as if it had been going on all day."""
     del SAID[:], SAYS[:]
+    page.save("mail.json", [])
     for i, (about, text) in enumerate(rows):
         me, turn = i % 2 == 0, "sample-%d" % (i // 2)
         at = stamp((len(rows) - i // 2 * 2) * 47 - i % 2)
+        if about not in (None, "Studio"):
+            page.mail(lambda kept: kept + [{"id": page.uuid.uuid4().hex, "to": "1", "about": about, "agent": "Build agent", "text": text, "by": "Ada", "at": at, "out": at, "got": at, "back": None,
+                                            "answers": [{"id": page.uuid.uuid4().hex, "text": rows[i + 1][1], "at": stamp(46)}]}])
+            break  # the last one
         SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "user_message" if me else "assistant_delivery", "occurredAt": at, "data": {"text": page.asked(text, about) if me else text}})
         if not me:
             SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
@@ -300,6 +312,7 @@ def get(self):
 
 
 page.Handler.do_GET = get
+threading.Thread(target=collect, daemon=True).start()
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)

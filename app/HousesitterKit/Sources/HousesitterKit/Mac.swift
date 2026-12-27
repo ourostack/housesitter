@@ -54,7 +54,8 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     /// It hasn't answered for long enough to say so. Until then, not answering is only connecting.
     public var lost = false
 
-    public var id: String { kvm?.absoluteString ?? name }
+    /// Two Macs without a KVM may have one name, and then their agents tell them apart.
+    public var id: String { kvm?.absoluteString ?? agent.map { "\(name), \($0)" } ?? name }
 
     /// Whether a Housesitter looks after it, which is what gives it a window. One that only checks in by itself has none.
     public var hasHousesitter: Bool { kvm != nil || page != nil || onKVM }
