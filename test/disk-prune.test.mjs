@@ -1760,7 +1760,7 @@ function idleMac(t) {
     if (!e && opts?.throwIfNoEntry !== false) throw Object.assign(new Error(p), { code: 'ENOENT' });
     return e;
   };
-  t.mock.method(Date, 'now', () => NOW);
+  t.mock.method(Date, 'now', () => mac.now ?? NOW);
   t.mock.method(fs, 'existsSync', (p) => entries.has(p));
   t.mock.method(fs, 'realpathSync', (p) => { stat(p); return p; });
   for (const fn of ['lstatSync', 'statSync']) t.mock.method(fs, fn, stat);
@@ -1785,7 +1785,10 @@ function idleMac(t) {
   });
   t.mock.method(fs, 'linkSync', (p, dest) => {
     if (entries.has(dest)) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
-    entries.set(dest, { ...stat(p), name: path.basename(dest) });
+    const st = stat(p);
+    st.nlink++;
+    st.ctimeMs = Date.now();
+    entries.set(dest, { ...st, name: path.basename(dest) });
   });
   t.mock.method(fs, 'writeFileSync', (p, body, opts) => {
     assert.equal(opts.flag, 'wx');
@@ -1898,6 +1901,44 @@ test('idle Mac: replacing an inventoried pathname at the removal boundary preser
   assert.deepEqual(result.removed, []);
   assert.equal(result.freed, 0);
   assert.ok(!effects.some(([op]) => op === 'unlink' || op === 'recursive'));
+});
+
+for (const failure of ['unlink refused', 'open after isolation']) test(`idle Mac: ${failure} preserves the original without multiplying rescues on a later pass`, async (t) => {
+  const { run, put, d, scratch, home, entries, mac, effects } = idleMac(t);
+  const note = put(`${scratch}/job/note`, 'only copy');
+  const staging = `${home}/AgentBundles/disk-rescue/sweep-`;
+  if (failure === 'unlink refused') mac.beforeEntry = (p) => { if (p.startsWith(staging)) throw new Error('busy'); };
+  else d.openFresh = (p) => p.startsWith(staging) ? [73] : false;
+  assert.deepEqual((await run()).removed, []);
+  assert.equal(entries.get(note)?.body, 'only copy');
+  assert.equal(entries.get(note)?.nlink, 2);
+  const held = [...entries.keys()].filter((p) => p.startsWith(`${home}/AgentBundles/`));
+  mac.now = NOW + 2 * DAY;
+  assert.deepEqual((await run()).removed, []);
+  assert.deepEqual([...entries.keys()].filter((p) => p.startsWith(`${home}/AgentBundles/`)), held);
+  assert.equal(effects.filter(([op]) => op === 'save').length, 1);
+});
+
+test('idle Mac: preview does not credit a build needing isolation on a different volume', async (t) => {
+  const { run, put, home, effects } = idleMac(t);
+  const repo = `${home}/code/project`;
+  put(`${repo}/.git`); put(`${repo}/dd`, null, { dev: 2 });
+  put(`${repo}/dd/Build`, null, { dev: 2 }); put(`${repo}/dd/info.plist`, 'plist', { dev: 2 });
+  for (const dry_run of [true, false]) {
+    const result = await run({ dry_run });
+    assert.deepEqual(result.removed, []); assert.equal(result.freed, 0);
+    assert.equal(result.kept['cannot isolate files on this volume'], 1);
+  }
+  assert.deepEqual(effects, [['stamp'], ['log']]);
+});
+
+test('idle Mac: an unclassified binary in a standalone Cargo directory stays without savings', async (t) => {
+  const { run, put, home, effects } = idleMac(t);
+  put(`${home}/code/target-shared/CACHEDIR.TAG`, 'tag');
+  put(`${home}/code/target-shared/debug/app`, 'unknown provenance');
+  const result = await run();
+  assert.deepEqual(result.removed, []); assert.equal(result.freed, 0);
+  assert.deepEqual(effects, [['stamp'], ['log']]);
 });
 
 test('idle Mac: a standalone Cargo target stays during a relative build or a builder starting during the probe', async (t) => {

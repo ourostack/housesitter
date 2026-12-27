@@ -883,9 +883,9 @@ const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino && a.ctimeMs === 
 
 // A clean Git snapshot cannot authorize removing an entire checkout: a writer may add
 // ignored files before Git removes the tree. Only inspect trees we can remove entry by entry.
-function sweepFiles(dir, until, scratch) {
+function sweepFiles(dir, until, scratch, rescueRoot) {
   const root = ownedFolder(dir), stack = [{ p: dir }], files = [], entries = new Map();
-  let bytes = 0, xcode = false, marker;
+  let bytes = 0, xcode = false, marker, needsIsolation = false;
   while (stack.length) {
     const { p, build } = stack.pop();
     if (Date.now() >= until) throw new Error('the sweep time limit was reached');
@@ -894,6 +894,12 @@ function sweepFiles(dir, until, scratch) {
     if (st.dev !== root.dev || st.uid !== root.uid) throw new Error('it contains an unknown owner or mount');
     if (path.basename(p).toLowerCase() === '.git') throw new Error('it contains a Git checkout');
     entries.set(p, st);
+    if (!st.isDirectory()) {
+      // A failed isolated unlink restores the original with a hard link. Leave both
+      // names alone on later passes rather than creating a new rescue each time.
+      if (st.nlink !== 1) throw new Error('a file has another link or its link count is unknown');
+      needsIsolation = true;
+    }
     // SwiftPM links debug and release into its build products. Never follow a link.
     if (!scratch && !xcode && st.isSymbolicLink() && path.basename(dir) === '.build' && path.dirname(p) === dir && /^(debug|release)$/.test(path.basename(p))) continue;
     if (!(st.isFile() || st.isDirectory())) throw new Error('it contains a link or special file');
@@ -920,13 +926,19 @@ function sweepFiles(dir, until, scratch) {
       if (p !== marker && !intermediate) throw new Error('it contains a file not known to be rebuildable');
     }
   }
+  if (needsIsolation) {
+    // Preview must not create the rescue directory just to learn its volume.
+    const parent = [rescueRoot, path.dirname(rescueRoot), path.dirname(path.dirname(rescueRoot))]
+      .find((p) => fs.lstatSync(p, { throwIfNoEntry: false }));
+    if (!parent || ownedFolder(parent).dev !== root.dev) throw new Error('cannot isolate files on this volume');
+  }
   return { files, bytes, entries, scratch };
 }
 
 // The last open-file probe can itself take minutes. Re-inventory afterwards, then only
 // unlink the checked entries. A new sibling makes rmdir fail; never retry recursively.
-function removeInventoried(dir, plan, until, rescueRoot) {
-  const current = sweepFiles(dir, until, plan.scratch).entries;
+function removeInventoried(dir, plan, until, rescueRoot, openFresh) {
+  const current = sweepFiles(dir, until, plan.scratch, rescueRoot).entries;
   const changed = () => { throw new Error('the folder changed during the sweep'); };
   if (current.size !== plan.entries.size) changed();
   for (const [p, before] of plan.entries) {
@@ -954,6 +966,8 @@ function removeInventoried(dir, plan, until, rescueRoot) {
         const moved = fs.lstatSync(isolated);
         if (moved.dev !== before.dev || moved.ino !== before.ino || moved.birthtimeMs !== before.birthtimeMs ||
             moved.size !== before.size || moved.mtimeMs !== before.mtimeMs || moved.mode !== before.mode) changed();
+        if (moved.isFile() && openFresh(isolated, { until, strict: true }) !== false) throw new Error('the isolated file may be in use');
+        if (Date.now() >= until || !sameEntry(moved, fs.lstatSync(isolated))) changed();
         fs.unlinkSync(isolated);
         pending = null;
       } catch (e) {
@@ -1645,7 +1659,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       custom: (env.COLIMA_HOME && env.COLIMA_HOME !== colimaRoot) || (env.LIMA_HOME && env.LIMA_HOME !== path.join(colimaRoot, '_lima')),
     },
     size: sizeOf,
-    removeInventoried: (dir, plan, until) => removeInventoried(dir, plan, until, rescueRoot),
+    removeInventoried(dir, plan, until) { removeInventoried(dir, plan, until, rescueRoot, this.openFresh); },
     buildFiles: (dir, until, standalone) => {
       if (standalone) {
         if (!fs.lstatSync(path.join(dir, 'CACHEDIR.TAG')).isFile()) throw new Error('missing Cargo marker');
@@ -1654,7 +1668,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         const tracked = git(path.dirname(dir), ['--literal-pathspecs', 'ls-files', '-z', '--', path.basename(dir)]);
         if (tracked.error || tracked.status !== 0 || tracked.stdout !== '') throw new Error('it may contain tracked files');
       }
-      return sweepFiles(dir, until, false);
+      return sweepFiles(dir, until, false, rescueRoot);
     },
     // rmSync can lose a race with a process still writing into the folder (ENOTEMPTY); retry, then let rm have a go.
     remove: (p) => {
@@ -2238,7 +2252,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       if (entries.some((e) => e.name === '.git') || ['HEAD', 'objects', 'refs'].every((n) => entries.some((e) => e.name === n))) throw new Error('the session folder is itself a repository');
       return entries.filter((e) => e.isDirectory()).map((e) => path.join(session, e.name));
     },
-    scratchFiles: (dir, until) => sweepFiles(dir, until, true),
+    scratchFiles: (dir, until) => sweepFiles(dir, until, true, rescueRoot),
     saveScratch: (dir, files, until) => {
       ensureRescueRoot(rescueRoot);
       // An interrupted save or a refused worktree removal must not buy another copy on every pass.
