@@ -248,7 +248,7 @@ async function fleetCheckIn(opt, json, password = null) {
     if (cleaner?.error) teardownErrors.push(`${cleaner.message}: ${cleaner.error}. Run ${cleaner.fix} again`);
     else if (cleaner) say(cleanerLine(cleaner));
   }
-  const cfg = opt.install || job ? cleanupConfig() : loadConfig();
+  let cfg = opt.install || job ? cleanupConfig() : loadConfig();
   // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
   const as = opt.as || (opt.install && !cfg.fleet?.name && !cfg._generated ? CheckIn.goodName(opt.agent || cfg.fleet?.agent) : null);
   const said = Object.fromEntries(Object.entries({ name: as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
@@ -262,6 +262,8 @@ async function fleetCheckIn(opt, json, password = null) {
   // First, and from what it already knows: it must get out when Tailscale or every KVM is down.
   const house = fleet.house === 'on' && !opt.uninstall && !notHouse, phones = path.join(path.dirname(configPath()), 'house.json');
   const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
+  const retirePrevious = (file) => CheckIn.retireWatches(path.dirname(phones), file, { agent: house ? fleet.agent?.trim().toLowerCase() : null, phones: saved });
+  if (job && !opt.uninstall && !await retirePrevious()) console.error("the Worker hasn't confirmed the previous agent watch is gone; the next check-in will retry");
   // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
   // would go on saying it, and five minutes later the phone would hear that the agent can't answer.
   const retired = opt.uninstall ? await CheckIn.retireWatches(path.dirname(phones), previous?.file ?? path.resolve(configPath()))
@@ -280,7 +282,8 @@ async function fleetCheckIn(opt, json, password = null) {
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', [...teardownErrors, `${e.message}, then run this again`].join('\n')); }
   let checkIn;
   if (opt.install) {
-    if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
+    cfg = cleanupConfig();
+    if (Object.keys(said).length) saveConfig({ ...cfg, fleet });
     checkIn = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'fleet', 'check-in', '--quiet'], env: checkInEnv(), every: 60, logName: 'housesitter-check-in.launchd.log' });
     if (!checkIn.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${checkIn.error}`);
     say(checkIn.held ? `○ ${checkIn.skipped}` : '✓ this Mac now checks in every minute');
@@ -290,6 +293,8 @@ async function fleetCheckIn(opt, json, password = null) {
         if (!stopped.ok) throw new Refusal('action-failed', `could not unload the previous check-in: ${stopped.error}`);
       }
       if (!await CheckIn.retireWatches(path.dirname(phones), previous?.file)) teardownErrors.push("the Worker did not confirm the previous agent watch is gone. Run housesitter fleet check-in --install again when it is online");
+    } else if (!await retirePrevious(previous?.file)) {
+      teardownErrors.push("the Worker did not confirm the previous agent watch is gone; the next check-in will retry");
     }
     cleaner = await checkDisk(checkIn.held ? 'held' : 'install');
   }
@@ -521,7 +526,11 @@ async function restartCopilot() {
     const reins = await Reins.pass(opts, Reins.realReinsDeps({ state: stateDir, cfgLoad }), log);
     let r;
     try { r = await Disk.pass({ ...opts, progress, force: !!opt.now, t }, dd, (l) => { if (!json && !opt.quiet) console.log(l); }); } finally { unguard(); }
-    if (!opts.dry_run && launchdJob === Rec.AGENTS.disk.label) await fullCleanerStarted({ completed: true });
+    if (!opts.dry_run && launchdJob === Rec.AGENTS.disk.label) {
+      // The pass succeeded. A separate handoff failure must not make the other timer run the same cleanup.
+      try { await fullCleanerStarted({ completed: true }); }
+      catch (e) { console.error(`disk-prune finished, but could not retire the fleet sweep: ${e.message}. The next pass will retry`); }
+    }
     if (json) emit({ ...r, orphans, reins_restart: reins }); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
     return 0;
   }

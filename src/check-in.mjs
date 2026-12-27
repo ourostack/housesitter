@@ -229,25 +229,32 @@ async function retireCopies(pending, fetchFn) {
 
 /** Notes in `file` which agent this Mac now reports, or none, and tells the Worker that the one it reported before is gone
  *  from here. It is noted before it is sent, so a Mac that goes down in between still does it. False while some wait. */
-export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
+export async function watching(file, name, phones, { fetchFn = fetch, active } = {}) {
   const was = readJson(file, {}), on = name?.trim().toLowerCase() || null;
   const keep = (retiring) => { const now = { on, retiring }; if (JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
   const ended = was.on && was.on !== on ? [{ agent: was.on, phones: phones.filter((key) => key.includes('.')) }] : [];
-  const retiring = keep([...(was.retiring ?? []).filter((p) => p.agent !== was.on), ...ended].filter((p) => p.agent !== on && p.phones.length));
+  const pending = [...(was.retiring ?? []).filter((p) => p.agent !== was.on), ...ended];
+  // Two config directories on this Mac can refer to the same live copy.
+  if (active) {
+    const copies = new Set(active.phones.map((key) => key.split('.', 2).join('.')));
+    for (const p of pending) if (p.agent === active.agent) p.phones = p.phones.filter((key) => !copies.has(key.split('.', 2).join('.')));
+  }
+  const retiring = keep(pending.filter((p) => p.agent !== on && p.phones.length));
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
 // A held reinstall may have selected another config directory. Remember where the old watch is until
 // the Worker confirms retirement, without copying its phone keys into the new configuration.
-export async function retireWatches(dir, previous) {
+export async function retireWatches(dir, previous, active = null) {
   const file = path.join(dir, 'retiring-watches.json');
   const pending = readJson(file, []);
   const dirs = new Set(pending);
   if (previous) dirs.add(path.dirname(previous));
+  if (active) dirs.delete(path.resolve(dir));
   const left = [];
   for (const old of dirs) {
     const watch = path.join(old, 'house-agent.json');
-    if (fs.existsSync(watch) && !await watching(watch, null, readJson(path.join(old, 'house.json'), []))) left.push(old);
+    if (fs.existsSync(watch) && !await watching(watch, null, readJson(path.join(old, 'house.json'), []), { active })) left.push(old);
   }
   if (left.length || pending.length) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

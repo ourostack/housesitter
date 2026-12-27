@@ -78,11 +78,14 @@ function inspect(held, waitingFor = SWEEP) {
   const gui = `gui/${process.getuid()}`;
   const disabled = disabledMap(read('print-disabled', gui));
   const off = (label) => held?.includes(label) || disabled.get(label);
-  let starting = false;
+  let starting = false, fullStarted = false;
   const status = (label) => {
     const job = jobName(label);
-    if (off(label)) return { state: 'off', job, message: 'automatic disk cleanup is off on purpose' };
     const text = read('print', `${gui}/${label}`);
+    if (off(label)) {
+      if (text !== null) return { state: 'failed', job, message: 'a disabled disk cleanup job is still loaded', fix: 'housesitter hold --dry-run' };
+      return { state: 'off', job, message: 'automatic disk cleanup is off on purpose' };
+    }
     if (text === null) {
       if (!fs.existsSync(agentPath(label))) return null;
       const fix = label === FULL ? 'housesitter restart-copilot --install-recovery --disk-prune --why "<who asked and why>"'
@@ -92,6 +95,7 @@ function inspect(held, waitingFor = SWEEP) {
     const a = parseAgent(text);
     if (!a.loaded) throw new Error(`launchctl did not report the state of ${job}`);
     const health = judgeAgent({ label, a });
+    if (label === FULL) fullStarted = health.state === 'ok' || !!health.bad_run;
     if (health.state !== 'ok') {
       if (label === waitingFor && (health.no_answer || !a.runs)) starting = true;
       return { state: 'failed', job, message: health.bad_run ? 'the last disk cleanup failed' : 'disk cleanup has not started', fix: 'housesitter restart-copilot --status' };
@@ -99,12 +103,14 @@ function inspect(held, waitingFor = SWEEP) {
     return { state: 'covered', job, message: `${job} is scheduled to clean this Mac's disk` };
   };
   const full = status(FULL);
-  if (full?.state === 'covered') return { report: full, full, sweepOff: off(SWEEP) };
+  // A full pass that failed may already have cleaned files. Only a job that never started can use the fallback.
+  const jobs = { full, fullOff: off(FULL), sweepOff: off(SWEEP), blocksSweep: fullStarted || off(FULL) };
+  if (full?.state === 'covered' || (jobs.blocksSweep && fleetConfig())) return { ...jobs, report: full, starting };
   const sweep = status(SWEEP);
   // A disabled job is not an explanation for the other job failing.
   const report = sweep?.state === 'covered' || (full?.state === 'off' && sweep) ? sweep
     : full ?? sweep ?? { state: 'missing', message: missing, fix: FIX };
-  return { report, full, starting, sweepOff: off(SWEEP) };
+  return { ...jobs, report, starting };
 }
 
 // bootstrap returns before the first process has necessarily made it through xpcproxy.
@@ -137,8 +143,8 @@ export async function fullCleanerStarted({ completed = false } = {}) {
 export function fleetSweepAllowed() {
   const installed = installedCheckIn();
   if (!installed || installed.file !== path.resolve(configPath())) throw new Error('build-sweep has no matching check-in config; run housesitter doctor');
-  const { full, sweepOff } = inspect(cleanupConfig(installed.file, installed.required).launchd_disabled);
-  return !sweepOff && full?.state !== 'off' && full?.state !== 'covered';
+  const { blocksSweep, sweepOff } = inspect(cleanupConfig(installed.file, installed.required).launchd_disabled);
+  return !sweepOff && !blocksSweep;
 }
 
 export async function diskCleaner({ held, bin, action = 'check' } = {}) {
@@ -155,10 +161,10 @@ export async function diskCleaner({ held, bin, action = 'check' } = {}) {
     if (installed && checking) {
       held = cleanupConfig(installed.file, installed.required).launchd_disabled;
     }
-    let { report: before, full, sweepOff, starting } = inspect(held);
+    let { report: before, full, fullOff, sweepOff, starting } = inspect(held);
     const saved = fleetConfig();
     const stale = saved && saved !== (installed?.file ?? path.resolve(configPath()));
-    const disabled = sweepOff || full?.state === 'off';
+    const disabled = sweepOff || fullOff;
     const pendingStop = saved && (stale || disabled) && read('print', `gui/${process.getuid()}/${SWEEP}`) !== null;
     if (checking && pendingStop) return pendingRemoval;
     if (action === 'held') {

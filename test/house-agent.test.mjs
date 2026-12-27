@@ -45,6 +45,10 @@ const loader = `
   };
   child.spawnSync = (file, args) => {
     if (file === '/bin/launchctl') return launchctl(args);
+    if (made.vanish && file.endsWith('/tailscale')) {
+      made.vanish = false;
+      fs.renameSync(process.env.HOUSESITTER_CONFIG, process.env.HOUSESITTER_CONFIG + '.kept');
+    }
     if (file === '/usr/bin/sudo') note({ spotlight: args.at(-2) ? 'install' : 'remove' });
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
@@ -168,6 +172,12 @@ test('a missing selected config cannot start cleanup or fall back to defaults', 
   const again = m.run(['--install']);
   assert.equal(again.status, 1);
   assert.deepEqual(changed(again, SWEEP), []);
+  const later = mac(t, work);
+  later.set(work, [SWEEP]);
+  const vanished = later.run(['--install', '--as', 'Studio'], { vanish: true });
+  assert.equal(vanished.status, 1);
+  assert.ok(!fs.existsSync(path.join(later.dir, 'config.json')), 'do not replace a missing policy with the new fleet settings');
+  assert.ok(!fs.existsSync(later.plist(SWEEP)));
 });
 
 test('full recovery retires only the fleet fallback even when check-in is held', (t) => {
@@ -179,6 +189,9 @@ test('full recovery retires only the fleet fallback even when check-in is held',
   assert.ok(fs.existsSync(m.plist(SWEEP)), pending.stderr);
   const skipped = m.command(['--version'], { scheduledEnv: jobEnv(m.plist(SWEEP)) }, SWEEP);
   assert.match(skipped.stdout, /build-sweep skipped/);
+  assert.equal(m.command(install, { stuck: SWEEP }).status, 1);
+  const handoff = m.command(['--version'], { scheduledEnv: jobEnv(m.plist(SWEEP)), badRun: FULL }, SWEEP);
+  assert.match(handoff.stdout, /build-sweep skipped/, 'a full run with a failed retirement cannot allow two passes');
   const ready = m.command(install);
   assert.equal(ready.status, 0, ready.stderr);
   assert.ok(fs.existsSync(m.plist(FULL)));
@@ -204,6 +217,47 @@ test('a held reinstall retires the watched copy from the previous config and ret
   const retry = m.run(['--install'], { scheduledEnv });
   assert.deepEqual([retry.status, retry.said, retry.tags], [0, ['gone'], [tag]]);
   assert.deepEqual(m.run(['--install'], { scheduledEnv }).said, []);
+});
+
+test('active check-in finishes a previous watch retirement after the hold is lifted', (t) => {
+  const m = mac(t, on);
+  const [tag] = m.run(['--install']).tags;
+  const dir = path.join(m.dir, 'next');
+  fs.mkdirSync(dir);
+  const config = path.join(dir, 'config.json');
+  const scheduledEnv = { HOUSESITTER_CONFIG: config };
+  fs.writeFileSync(config, JSON.stringify({ fleet: work, launchd_disabled: [LABEL, SWEEP] }));
+  assert.equal(m.run(['--install'], { scheduledEnv, worker: 'down' }).status, 1);
+  fs.writeFileSync(config, JSON.stringify({ fleet: work }));
+  assert.deepEqual(m.run(['--install'], { scheduledEnv, worker: 'down' }).tags, [tag]);
+  const retry = m.job({ scheduledEnv });
+  assert.deepEqual([retry.said, retry.tags], [['gone'], [tag]]);
+  assert.deepEqual(m.job({ scheduledEnv }).said, []);
+});
+
+test('changing config directories never retires the same answering copy', (t) => {
+  const m = mac(t, on);
+  const [tag] = m.run(['--install']).tags;
+  const dir = path.join(m.dir, 'other');
+  fs.mkdirSync(dir);
+  const config = path.join(dir, 'config.json');
+  fs.writeFileSync(config, JSON.stringify({ fleet: on }));
+  fs.writeFileSync(path.join(dir, 'house.json'), JSON.stringify([KEY]));
+  const next = m.run(['--install'], { scheduledEnv: { HOUSESITTER_CONFIG: config } });
+  assert.deepEqual([next.said, next.tags], [['ready=true'], [tag]]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(m.dir, 'house-agent.json'))).on, null);
+});
+
+test('a disabled but still-loaded independent cleaner is not a confirmed opt-out', (t) => {
+  for (const label of [FULL, SWEEP]) {
+    const m = mac(t, work);
+    m.enrolled();
+    fs.writeFileSync(m.plist(label), 'independent');
+    const r = m.job({ off: label });
+    assert.match(r.body.problems.join(), /still loaded/);
+    assert.deepEqual(changed(r, label), []);
+    assert.equal(m.job({ off: label, unloaded: label }).body.disk_cleanup_off, true);
+  }
 });
 
 test('doctor in a normal shell reads the config selected by the installed check-in', (t) => {
@@ -239,7 +293,10 @@ test('a later scheduled check-in retries an incomplete fleet bootstrap without o
   m.set(work, [SWEEP]);
   assert.deepEqual(changed(m.job({ unloaded: SWEEP }), SWEEP), []);
   m.set(work, [FULL]);
-  assert.deepEqual(changed(m.job({ unloaded: SWEEP }), SWEEP), []);
+  const held = m.job({ unloaded: SWEEP });
+  assert.deepEqual(changed(held, SWEEP), []);
+  assert.equal(held.body.disk_cleanup_off, true);
+  assert.deepEqual(held.body.problems, []);
   m.set(work, []);
   assert.deepEqual(changed(m.job({ unloaded: SWEEP, off: SWEEP }), SWEEP), []);
   const retry = m.job({ unloaded: SWEEP });
