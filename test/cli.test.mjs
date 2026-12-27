@@ -304,6 +304,54 @@ test('outbox: timing out does not give a delayed command a new lifetime', async 
   assert.equal(command.at + command.ttl_ms, start + 300000);
 });
 
+// As a real gist answered on 2026-12-27: about 900 KB for all its files together, so the small file after a big picture came back empty.
+test('outbox: a picture, and the status after it, arrive whole when GitHub cuts the gist off', async () => {
+  const { gistClient, readStatus, send } = await import('../src/outbox.mjs');
+  const { passivePicture } = await import('../src/hands.mjs');
+  const o = { gist: 'g', inbox: 'i' }, picture = 'mock.screen.jpg.b64', none = async () => {};
+  const jpg = fakeJpeg(3840, 2160);
+  const image = Buffer.concat([jpg.subarray(0, -2), Buffer.alloc(940000, 7), jpg.subarray(-2)]);
+  const raws = [];
+  let texts, refuse;
+  const fetchFn = async (url, { method, headers, body } = {}) => {
+    if (method === 'PATCH') {
+      const { id } = JSON.parse(JSON.parse(body).files['mock.cmd.json'].content);
+      texts = { 'mock.reply.json': JSON.stringify({ re: id, ok: true, result: { file: picture, frame: 'f2.123.cells.live.tag' } }), [picture]: image.toString('base64'), 'mock.sitter.json': '{"at":5}' };
+      return new Response('{}');
+    }
+    const file = Object.keys(texts || {}).find((n) => url === `https://raw.test/${n}`);
+    if (file) {
+      raws.push(file);
+      assert.equal(headers.Authorization, undefined, 'the token goes only to the API');
+      const answer = refuse?.(file, raws.filter((n) => n === file).length);
+      return answer || new Response(texts[file]);
+    }
+    let left = 921592;
+    const files = Object.fromEntries(Object.entries(texts).map(([n, t]) => {
+      const content = t.slice(0, left);
+      left -= content.length;
+      return [n, { content, size: t.length, truncated: content.length < t.length, raw_url: `https://raw.test/${n}` }];
+    }));
+    return new Response(JSON.stringify({ files }), { headers: { etag: '"1"' } });
+  };
+  const gh = gistClient({ token: 't', fetchFn });
+  const look = async () => passivePicture(await send('mock', o, gh, 'observe_screen', {}, { sleep: none }), 'mock');
+
+  assert.deepEqual((await look()).image, image);
+  assert.deepEqual(raws, [picture], 'nothing else is fetched');
+  assert.deepEqual(await readStatus('mock', o, gh), { at: 5 });
+
+  raws.length = 0;
+  refuse = (file, n) => n === 1 && new Response('busy', { status: 503 });
+  assert.deepEqual((await look()).image, image, 'one failed fetch is tried again');
+
+  for (const [answer, why] of [[() => new Response('', { status: 503 }), /HTTP 503/], [() => new Response('half'), /4 of \d+ bytes came/]]) {
+    refuse = answer;
+    await assert.rejects(look(), (e) => /did not arrive whole.*cut mock.screen.jpg.b64 off.*video is not the problem/.test(e.message) && why.test(e.message) && !/check video/.test(e.message));
+    await assert.rejects(readStatus('mock', o, gh, { sleep: none }), /cut mock.sitter.json off/);
+  }
+});
+
 test('outbox client: records the token expiry GitHub reports, and a refusal', async () => {
   const { gistClient } = await import('../src/outbox.mjs');
   const res = (status, headers = {}) => ({ status, headers: new Headers(headers), json: async () => ({ message: 'Bad credentials' }) });
