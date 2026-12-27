@@ -1,0 +1,16 @@
+name: Try 1665
+on: { push: { branches: [arimendelow/try-1665] } }
+permissions: { contents: read }
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { tag: [v0.6.197, v0.6.222] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: "${{ matrix.tag }}", path: released }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: git -C released log -1 --format='%H %D' && sha256sum released/push/worker.mjs && cd try && npm init -y > /dev/null && npm install --no-audit --no-fund miniflare
+      - run: node try/worker.mjs "$PWD/released/push/worker.mjs"
