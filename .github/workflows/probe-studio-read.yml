@@ -1,0 +1,22 @@
+name: "Probe: read the phone's log for the start without Studio (#1635)"
+on: { push: { branches: [probe/studio-read] } }
+permissions: { contents: read, actions: read }
+jobs:
+  read:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { artifact-ids: "17958371245", run-id: "52058317890", github-token: "${{ github.token }}", path: got }
+      - run: |
+          r=$(find got -name feel.xcresult -maxdepth 3 | head -1); xcrun xcresulttool export diagnostics --path "$r" --output-path d > /dev/null
+          find d -type f -size +200k | head -40; a=$(find d -name '*.logarchive' | head -1); echo "ARCHIVE $a"
+          show() { log show --archive "$a" --start "2026-12-27 05:$1" --end "2026-12-27 05:$2" --info --debug --style compact "${@:3}" 2>/dev/null; }
+          show 26:20 28:50 > all.txt; wc -l all.txt
+          echo "== lines every 2 s: all, Housesitter"
+          awk '/^2026/{s=substr($2,1,8); split(s,q,":"); k=q[1]*3600+q[2]*60+int(q[3]/2)*2; n[k]++; if(/Housesitter\[/)h[k]++; if(!lo||k<lo)lo=k; if(k>hi)hi=k} END{for(k=lo;k<=hi;k+=2)printf "%02d:%02d:%02d %d %d\n",k/3600,(k%3600)/60,k%60,n[k],h[k]}' all.txt
+          echo "== longest silences of the whole phone"
+          awk '/^2026/{split(substr($2,1,12),q,":"); t=q[1]*3600+q[2]*60+q[3]; if(p&&t-p>1)printf "%.1f s until %s\n",t-p,$2; p=t}' all.txt | sort -rn | head -15
+          echo "== busiest processes"; awk '/^2026/{print $4}' all.txt | sed 's/\[.*//' | sort | uniq -c | sort -rn | head -15
+          echo "== the app's requests"; grep -E ' Housesitter\[' all.txt | grep -iE "Task <|tcp_|nw_|connection|timed out|error|hang|4173" | cut -c1-260 | head -160
+          echo "== watchdogs and hangs"; grep -iE "hang|watchdog|unresponsive|stall|jetsam|memorystatus|0x8badf00d" all.txt | cut -c1-240 | head -40
