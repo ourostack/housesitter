@@ -23,7 +23,7 @@
 //
 // Top level: "agent": "slugger" names the agent that owns this Mac and hears what Housesitter finds on it (without it: ouroboros).
 // Top level: "keep_app_open": true keeps the Copilot app open on this Mac: the heartbeat opens it whenever it is not running, at login included.
-// Top level, beside "macs": "disk_prune": { "floor_gib": 310, "keep_unsaved": true, "safe_mode": true, "unlisted_session_quiet_hours": 48, "prune_worktree_pools": false, "prune_user_temp": false }, this host's disk-prune floor and whether a worktree with
+// Top level, beside "macs": "disk_prune": { "floor_gib": 310, "keep_unsaved": true, "safe_mode": true, "unlisted_session_quiet_hours": 48, "prune_worktree_pools": false, "prune_user_temp": false, "share_worktree_files": false }, this host's disk-prune floor and whether a worktree with
 // unsaved work (and "safe_mode": only regenerable caches, compressed histories and logs, and verified landed worktrees; ignored files such as .env or notes included) is kept instead of saved under ~/AgentBundles (other hosts keep the defaults); and "launchd_disabled": ["<label>", …], the launchd jobs `housesitter hold` keeps off.
 // "disk_prune": { "hygiene": { "enabled": true, "quiet_hours": 2, "session_idle_hours": 6, "gh_lookups": 10, "branch_gh_lookups": 25, "worktrees_per_pass": 100, "branches_per_pass": 500,
 // "archives_per_pass": 20, "flag_only": false, "budget_minutes": 5 } } tunes the worktree-hygiene stage every disk-prune pass runs (safe mode included); see worktree-hygiene.mjs.
