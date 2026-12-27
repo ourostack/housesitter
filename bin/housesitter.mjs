@@ -256,7 +256,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
   // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
   // would go on saying it, and five minutes later the phone would hear that the agent can't answer.
-  const job = process.env.XPC_SERVICE_NAME === label;
+  const job = launchdJob === label;
   const retired = opt.uninstall || (job && notHouse !== CheckIn.UNSAID) ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
   const { known } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
   // The rest can take minutes when an agent is slow to take a message, and launchd starts no second run meanwhile.

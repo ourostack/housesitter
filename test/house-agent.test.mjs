@@ -15,6 +15,7 @@ const loader = `
   import { syncBuiltinESMExports } from 'node:module';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
   Object.defineProperty(process, 'platform', { value: 'darwin' });
+  Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
   fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : exists(f);
   child.spawnSync = (file, args) => {
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
@@ -39,10 +40,10 @@ function mac(t, fleet) {
   const set = (f) => fs.writeFileSync(config, JSON.stringify({ macs: {}, fleet: f }));
   set(fleet);
   fs.writeFileSync(path.join(dir, 'house.json'), JSON.stringify([KEY]));
-  const run = (args, { job = false, ...made } = {}) => {
+  const run = (args, { job = false, launchd = job, ...made } = {}) => {
     fs.writeFileSync(seen, '');
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
-      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify(made), NO_COLOR: '1' },
+      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
     });
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { ...r, all, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
@@ -58,6 +59,7 @@ test('only the job that runs each minute reports the agent, never a run by hand'
     const r = m.run(args);
     assert.deepEqual([r.said, r.all.some((x) => x.page === 'on')], [[], true], args.join(' ') || 'a plain check-in');
   }
+  assert.deepEqual(m.run(['--agent', 'Gull'], { job: true, launchd: false }).said, [], 'nor one by an agent the job started');
 });
 
 test('an install reports the copy once its job is loaded, and not when that failed or the job is off', (t) => {
