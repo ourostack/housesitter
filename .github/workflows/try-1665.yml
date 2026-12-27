@@ -12,5 +12,5 @@ jobs:
         with: { ref: "${{ matrix.tag }}", path: released }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: git -C released log -1 --format='%H %D' && sha256sum released/push/worker.mjs && cd try && npm init -y > /dev/null && npm install --no-audit --no-fund miniflare
+      - run: git -C released log -1 --format='%H %D' && sha256sum released/push/worker.mjs && cd try && npm init -y > /dev/null && npm install --no-audit --no-fund miniflare@4
       - run: node try/worker.mjs "$PWD/released/push/worker.mjs"

@@ -5,7 +5,7 @@ const [scriptPath] = process.argv.slice(2), T0 = Date.now(), min = () => ((Date.
 const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const heard = {}; // device token -> what Apple's stand-in was sent
 const mf = new Miniflare({
-  modules: true, scriptPath, modulesRoot: '/', compatibilityDate: '2026-12-01',
+  modules: true, scriptPath, modulesRoot: '/', compatibilityDate: '2026-08-01',
   bindings: { SEAL: 'made up', APNS_KEY_ID: 'K', APNS_TEAM_ID: 'T', APNS_KEY_P8: privateKey.export({ type: 'pkcs8', format: 'pem' }) },
   durableObjects: { HOUSES: { className: 'House', useSQLite: true } },
   outboundService: async (req) => {
