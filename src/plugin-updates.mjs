@@ -182,7 +182,7 @@ export async function changesFor(newest, loaded) {
     if (typeof fixed !== 'boolean') return diff();
     if (!fixed) return [];
     const files = diff(name === 'desk' ? live : undefined);
-    return files.length ? files : [`${name}: a change Desk counts as fixed at a process's start`];
+    return files.length ? files : ["a change Desk counts as fixed at a process's start"];
   };
 }
 
