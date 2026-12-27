@@ -49,6 +49,7 @@ for (const [title, name, folders] of cases) {
   for (const f of folders) fs.mkdirSync(path.join(bundles, `${f}.ouro`));
   agent(true);
   install(name);
+  if (title.startsWith('1.')) console.log('  the job runs:', sh('/bin/launchctl', 'print', `gui/${process.getuid()}/${label}`).out.split('\n').filter((l) => /housesitter\.mjs/.test(l)).join('').trim());
   await minute("launchd's own minute, agent ready");
   if (!title.startsWith('1.')) continue;
   agent(false); await minute('agent running, not ready');

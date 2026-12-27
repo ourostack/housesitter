@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: [v0.6.198, v0.6.207]
+        release: [v0.6.198, v0.6.208]
     name: ${{ matrix.release }}
     runs-on: macos-26
     timeout-minutes: 45
@@ -23,10 +23,16 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - name: Install the release as the README says
+      - name: Install the release the way a Mac gets one, with housesitter deploy
         run: |
-          npm install -g "github:ourostack/housesitter#${{ matrix.release }}"
-          housesitter --version
+          git clone -q https://github.com/ourostack/housesitter "$HOME/code/housesitter"
+          cd "$HOME/code/housesitter"
+          git checkout -q "${{ matrix.release }}"
+          npm install --omit=dev --no-audit --no-fund
+          node bin/housesitter.mjs deploy housesitter --ref "${{ matrix.release }}" --clone "$HOME/code/housesitter" --why "trying this release"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/housesitter" --version
+          readlink "$HOME/Library/Application Support/housesitter/releases/housesitter/current"
       - name: Made-up tailnet, KVM, Worker and agent
         run: bash try-1669/setup.sh
       - name: Try each spelling
