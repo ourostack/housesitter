@@ -289,7 +289,8 @@ async function fleetCheckIn(opt, json, password = null) {
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
-  keepPrompts(up, seen);
+  // RunAtLoad starts the scheduled check-in immediately. Only that copy should record and deliver alerts.
+  if (!opt.install) keepPrompts(up, seen);
   const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem(), cleaner });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
@@ -301,7 +302,7 @@ async function fleetCheckIn(opt, json, password = null) {
     }
     if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
   }
-  if (fleet.tell && !opt.uninstall) {
+  if (fleet.tell && !opt.uninstall && !opt.install) {
     const own = macName(os.hostname(), cfg);
     if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), up);
     const f = silentKvmsPath();

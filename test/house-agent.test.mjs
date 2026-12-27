@@ -21,6 +21,7 @@ const loader = `
     delete process.env.HOUSESITTER_CONFIG;
     Object.assign(process.env, made.scheduledEnv);
   }
+  if (made.prompt) process.env.HOUSESITTER_OURO = '/fake/ouro';
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
   fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale'
@@ -36,7 +37,10 @@ const loader = `
     if (op === 'bootout') loaded.delete(label);
     if (op === 'bootstrap' && made.failed !== label) loaded.add(label);
     if (op === 'print' && !loaded.has(label)) return { status: 113, stdout: '' };
-    if (op === 'print' && made.starting === label) return { status: 0, stdout: '\\tstate = xpcproxy\\n\\truns = 1\\n\\tlast exit code = (never exited)\\n' };
+    if (op === 'print' && made.starting === label) {
+      if (made.startsLater) made.starting = null;
+      return { status: 0, stdout: '\\tstate = xpcproxy\\n\\truns = 1\\n\\tlast exit code = (never exited)\\n' };
+    }
     return { status: 0, stdout: '\\tstate = not running\\n\\truns = 3\\n\\tlast exit code = ' + (label === made.badRun ? 1 : 0) + '\\n' };
   };
   child.spawnSync = (file, args) => {
@@ -50,6 +54,8 @@ const loader = `
     return { status: 1, stdout: '', stderr: 'made up' };
   };
   child.execFile = (file, args, opts, done) => {
+    if (made.prompt && file === '/usr/bin/osascript') return done(null, JSON.stringify([{ owner: 'CoreServicesUIAgent', id: 7, width: 400 }]), '');
+    if (file === '/fake/ouro') note({ alerted: args[0] });
     const r = file === '/bin/launchctl' ? launchctl(args) : { status: 0, stdout: '[]' };
     done(r.status ? { code: r.status } : null, r.stdout || '', r.stderr || '');
   };
@@ -148,6 +154,42 @@ test('a later scheduled check-in retries an incomplete fleet bootstrap without o
   assert.deepEqual(changed(retry, SWEEP).map((x) => x.launchctl), ['bootstrap']);
   assert.deepEqual(retry.body.problems, []);
   assert.deepEqual(changed(m.job(), SWEEP), []);
+});
+
+test('reinstalling with a different config moves only the fleet sweep and respects the new opt-out', (t) => {
+  const m = mac(t, work);
+  const select = (file, held) => {
+    const config = path.join(m.dir, file);
+    fs.writeFileSync(config, JSON.stringify({ fleet: work, launchd_disabled: held }));
+    return m.run(['--install'], { scheduledEnv: { HOUSESITTER_CONFIG: config } });
+  };
+  m.run(['--install']);
+  const off = select('off.json', [SWEEP]);
+  assert.equal(off.body.disk_cleanup_off, true);
+  assert.deepEqual(changed(off, SWEEP).map((x) => x.launchctl), ['bootout']);
+  assert.ok(!fs.existsSync(m.plist(SWEEP)));
+  select('other.json', []);
+  select('fresh & active.json', []);
+  assert.equal(jobEnv(m.plist(SWEEP)).HOUSESITTER_CONFIG, path.join(m.dir, 'fresh & active.json'));
+  assert.deepEqual(changed(select('fresh & active.json', []), SWEEP), []);
+});
+
+test('a newly bootstrapped sweep has time to start before installation reports failure', (t) => {
+  const m = mac(t, work);
+  const r = m.run(['--install'], { starting: SWEEP, startsLater: true });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.body.problems, []);
+  assert.deepEqual(changed(r, SWEEP).map((x) => x.launchctl), ['bootstrap']);
+});
+
+test('only the check-in launched at install sends and records an overdue prompt alert', (t) => {
+  const m = mac(t, { ...work, tell: 'Ferry' });
+  const file = path.join(m.dir, 'check-in-prompts.json');
+  fs.writeFileSync(file, JSON.stringify([{ key: 'CoreServicesUIAgent 7', owner: 'CoreServicesUIAgent', at: new Date(Date.now() - 600000).toISOString() }]));
+  const alerts = (r) => r.all.filter((x) => x.alerted === 'msg').length;
+  assert.equal(alerts(m.run(['--install'], { prompt: true })), 0);
+  assert.equal(alerts(m.job({ prompt: true })), 1);
+  assert.equal(alerts(m.job({ prompt: true })), 0);
 });
 
 test('a full cleaner still in xpcproxy cannot retire the working fallback', (t) => {
