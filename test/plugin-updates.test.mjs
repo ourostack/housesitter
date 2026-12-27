@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { changedFixed, cmpVersion, decide, findUpdates, installPluginAgent, loadedPlugins, newestReleases, pass, PLUGIN_LABEL, reasonFor } from '../src/plugin-updates.mjs';
+import { changedFixed, cmpVersion, decide, findUpdates, installPluginAgent, loadedPlugins, newestReleases, pass, PLUGIN_LABEL, realPluginDeps, reasonFor, renderPass } from '../src/plugin-updates.mjs';
 
 const SCRATCH = process.env.TMPDIR; // the sandbox setup.mjs removes
 const created = [];
@@ -76,7 +76,9 @@ const procs = [
 
 function mac(ag, { running = true, state = {}, reach = true } = {}) {
   const m = { told: [], saved: [], logs: [], state, reach };
+  const { claim, sending } = realPluginDeps({ home: path.dirname(ag.cacheDir) });
   m.deps = {
+    claim, sending,
     now: () => Date.parse('2026-11-15T16:00:00Z'), appDir: () => BUNDLE, ps: async () => (running ? procs : []), appExe: async () => 'fake', startedAt: async () => 5,
     sessionsDir: ag.sessionsDir, cacheDir: ag.cacheDir,
     readState: () => m.state, writeState: (o) => { m.state = o; m.saved.push(o); },
@@ -126,16 +128,17 @@ test('findUpdates: the oldest loaded copy is the from, a newer copy is no update
   assert.equal(reasonFor(u), 'a plugin update (desk 3.2.154 → 3.2.167)');
 });
 
-test('decide: tells about a waiting release once, and says why when there is nothing to tell', () => {
+test('decide: an older notice still covers a waiting update until the app picks it up', () => {
   const base = { appRunning: true, updates: [{ name: 'desk', from: '1', to: '2' }] };
   assert.equal(decide(base).action, 'tell');
   assert.equal(decide({ ...base, appRunning: false }).code, 'app-not-running');
   assert.equal(decide({ ...base, updates: [] }).code, 'current');
   assert.equal(decide({ ...base, told: { desk: '2' } }).code, 'told');
-  assert.equal(decide({ ...base, told: { desk: '1.9' } }).action, 'tell', 'a newer release than the one told');
+  assert.equal(decide({ ...base, told: { desk: '1.9' } }).code, 'told');
+  assert.equal(decide({ ...base, told: { desk: '1' } }).action, 'tell');
 });
 
-test('pass: tells the agent once per release, restarts nothing, and tries again when the notice did not arrive', async () => {
+test('pass: tells the agent once, restarts nothing, and tries again when the notice did not arrive', async () => {
   const ag = fakePluginCache({ 101: { desk: '3.2.154' }, 102: { desk: '3.2.167' }, 900: { desk: '1.0.0' } }, [{ spec: spec('desk', 'release'), name: 'desk', version: '3.2.167' }]);
   const m = mac(ag, { reach: false });
   const lost = await pass({ app: 'Fake Copilot' }, m.deps);
@@ -146,9 +149,199 @@ test('pass: tells the agent once per release, restarts nothing, and tries again 
   assert.equal(r.told, true);
   assert.equal(r.loaded_processes, 2, 'the terminal CLI (pid 900) is not the app and is not counted');
   assert.match(m.told[1], /desk 3\.2\.154 → 3\.2\.167.*Changed: desk: skills\/s\/SKILL\.md\. Nothing was restarted/);
-  assert.deepEqual(m.state, { told: { desk: '3.2.167' } });
+  assert.equal(m.state.told.desk.to, '3.2.167');
   assert.equal((await pass({ app: 'Fake Copilot' }, m.deps)).decision.code, 'told');
   assert.equal(m.told.length, 2);
+});
+
+const check = { app: 'Fake Copilot' };
+const until = '2026-11-15T19:00:00Z';
+
+function patches(options) {
+  const ag = fakePluginCache({ 101: { desk: '3.2.100' } }, [{ spec: spec('desk'), name: 'desk', version: '3.2.101' }]);
+  const m = mac(ag, options);
+  const start = m.deps.now();
+  m.deps.now = () => m.time;
+  m.time = start;
+  m.release = (patch, files = {}) => {
+    const dir = `patch-${patch}`;
+    plugin(path.join(ag.cacheDir, 'entries', dir), 'desk', `3.2.${patch}`, { files: { 'skills/s/SKILL.md': 'pending', ...files } });
+    fs.writeFileSync(path.join(ag.cacheDir, 'cache_index.json'), JSON.stringify({ entries: { desk: { spec: spec('desk'), dir_name: dir, fetched_at: patch } } }));
+  };
+  return m;
+}
+
+test('one notice across consecutive patches without an answer; a caught-up app gets a fresh decision', async () => {
+  const m = patches();
+  for (let patch = 101; patch <= 128; patch++) {
+    m.release(patch, { 'skills/s/SKILL.md': `revision ${patch}`, [`skills/${patch}/SKILL.md`]: 'added', 'hooks/start.js': 'same hook' });
+    await pass(check, m.deps);
+    m.time += 300000;
+  }
+  assert.equal(m.told.length, 1);
+  assert.match(m.told[0], /housesitter restart-copilot --plugin-updates --defer-until/);
+  plugin(path.join(m.deps.sessionsDir, 'agency-plugin-X101.p101/root-0/desk'), 'desk', '3.2.128');
+  m.release(129);
+  assert.equal((await pass(check, m.deps)).told, true);
+  assert.match(m.told[1], /desk 3\.2\.128 → 3\.2\.129/);
+});
+
+test('a deferral answered during delivery survives; overlapping checks send one reminder at the deadline', async () => {
+  const m = patches();
+  const send = m.deps.tell;
+  m.deps.tell = async (text) => {
+    m.deps.tell = send;
+    await pass({ ...check, defer_until: '2026-11-15T20:00:00+01:00' }, m.deps);
+    return send(text);
+  };
+  await pass(check, m.deps);
+  m.time = Date.parse(until) - 1;
+  assert.match(renderPass(await pass({ ...check, dry_run: true }, m.deps)), /deferred.*19:00:00/);
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 1);
+  m.time++;
+  m.deps.tell = async (text) => {
+    m.deps.tell = send;
+    assert.equal((await pass(check, m.deps)).decision.code, 'busy');
+    return send(text);
+  };
+  await pass(check, m.deps);
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 2);
+  assert.match(m.told[1], /reminder.*nothing new/i);
+});
+
+test('deferring a later patch during delivery survives a session exiting and does not hide an unseen plugin', async () => {
+  const ag = fakePluginCache({ 101: { desk: '1' }, 102: { desk: '2', cit: '1' } }, [
+    { spec: spec('desk'), name: 'desk', version: '2' }, { spec: spec('cit'), name: 'cit', version: '1' },
+  ]);
+  const m = mac(ag);
+  const send = m.deps.tell;
+  m.deps.tell = async (text) => {
+    m.deps.tell = send;
+    plugin(path.join(ag.cacheDir, 'entries/entry-0'), 'desk', '3', { files: { 'skills/extra.md': 'new' } });
+    plugin(path.join(ag.cacheDir, 'entries/entry-1'), 'cit', '2', { files: { 'hooks/start.js': 'new' } });
+    const r = await pass({ ...check, defer_until: until }, m.deps);
+    assert.deepEqual(r.decision.plugins, ['desk']);
+    return send(text);
+  };
+  await pass(check, m.deps);
+  m.deps.ps = async () => procs.filter((p) => p.pid !== 101);
+  await pass(check, m.deps);
+  assert.match(m.told[1], /cit.*hooks\/start\.js/);
+  assert.doesNotMatch(m.told[1], /desk/);
+  m.deps.now = () => Date.parse(until);
+  await pass(check, m.deps);
+  assert.match(m.told[2], /desk.*skills\/extra\.md/);
+  assert.doesNotMatch(m.told[2], /cit/);
+});
+
+test('only material changes break through; a repeat names the exact delta since successful delivery', async () => {
+  const m = patches();
+  const first = { 'hooks/start.js': 'first', 'skills/kept.md': 'same', 'skills/dropped.md': 'gone later' };
+  m.release(101, first);
+  await pass(check, m.deps);
+  const extra = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`skills/add-${i}.md`, 'new']));
+  m.release(102, { ...first, ...extra });
+  await pass({ ...check, defer_until: until }, m.deps);
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 1);
+  const next = { ...extra, 'hooks/start.js': 'second', 'skills/kept.md': 'same' };
+  m.release(103, next);
+  m.reach = false;
+  assert.equal((await pass(check, m.deps)).told, false);
+  m.reach = true;
+  await pass(check, m.deps);
+  assert.equal(m.told[2], m.told[1]);
+  assert.match(m.told[2], /since.*notice.*hooks\/start\.js/i);
+  assert.match(m.told[2], /no longer pending: skills\/dropped\.md/i);
+  assert.deepEqual(m.told[2].match(/skills\/add-\d+\.md/g), Object.keys(extra).sort());
+  assert.doesNotMatch(m.told[2], /skills\/kept\.md|skills\/s\/SKILL\.md|\+\d+ more/);
+  m.release(104, next);
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 3);
+  m.release(105, { ...next, 'skills/security-fix/SKILL.md': 'fix' });
+  await pass(check, m.deps);
+  assert.match(m.told[3], /security-fix\/SKILL\.md/);
+  assert.doesNotMatch(m.told[3], /hooks\/start|add-\d/);
+  m.release(106, { ...next, 'skills/security-fix/SKILL.md': 'fix', 'skills/new.md': 'later' });
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 4);
+  m.time = Date.parse(until);
+  await pass(check, m.deps);
+  assert.match(m.told[4], /reminder.*skills\/new\.md/i);
+  assert.doesNotMatch(m.told[4], /security-fix|hooks\/start/);
+});
+
+test('a legacy notice migrates quietly, but a newly declared security fix matters even on the same path', async () => {
+  const m = patches({ state: { told: { desk: '3.2.101' } } });
+  m.release(102);
+  await pass({ ...check, dry_run: true }, m.deps);
+  assert.equal(m.saved.length, 0);
+  await pass(check, m.deps);
+  await pass({ ...check, defer_until: until }, m.deps);
+  for (const patch of [103, 104]) {
+    m.release(patch, { 'plugin.json': JSON.stringify({ name: 'desk', version: `3.2.${patch}`, security_fix: 'advisory-1' }) });
+    await pass(check, m.deps);
+  }
+  assert.equal(m.told.length, 1);
+  assert.match(m.told[0], /security fix.*advisory-1/i);
+});
+
+test('migration does not silently acknowledge a security fix in a newer patch', async () => {
+  const m = patches({ state: { told: { desk: '3.2.101' } } });
+  m.release(102, { 'plugin.json': JSON.stringify({ name: 'desk', version: '3.2.102', security_fix: 'advisory-2' }) });
+  await pass(check, m.deps);
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 1);
+  assert.match(m.told[0], /did not record paths.*advisory-2/);
+});
+
+test("one plugin breaking through does not report or consume another plugin's unseen changes", async () => {
+  const ag = fakePluginCache({ 101: { desk: '1', cit: '1' } }, ['desk', 'cit'].map((name) => ({ spec: spec(name), name, version: '2' })));
+  const m = mac(ag);
+  await pass(check, m.deps);
+  await pass({ ...check, defer_until: until }, m.deps);
+  const update = (i, name, files) => plugin(path.join(ag.cacheDir, 'entries', `entry-${i}`), name, '3', { files });
+  update(0, 'desk', { 'skills/new.md': 'later' });
+  update(1, 'cit', { 'hooks/new.js': 'now' });
+  await pass(check, m.deps);
+  assert.match(m.told[1], /cit.*hooks\/new\.js/);
+  assert.doesNotMatch(m.told[1], /desk|skills\/new/);
+  m.deps.now = () => Date.parse(until);
+  await pass(check, m.deps);
+  assert.match(m.told[2], /desk.*skills\/new\.md/);
+});
+
+test('live Desk scripts and security skill bodies do not break through; a changed hook registration does', async () => {
+  const ag = deskCase({ next: { 'skills/s/SKILL.md': SKILL('new'), 'skills/security/SKILL.md': SKILL('fix') }, module: 'stub' });
+  const m = mac(ag);
+  await pass(check, m.deps);
+  const entry = path.join(ag.cacheDir, 'entries', 'entry-0');
+  plugin(entry, 'desk', '3.2.168', { files: { 'hooks/lib/helper.cjs': 'live', 'skills/security/SKILL.md': SKILL('fix', 'live text') } });
+  await pass(check, m.deps);
+  assert.equal(m.told.length, 1);
+  plugin(entry, 'desk', '3.2.169', { files: { 'hooks/copilot-hooks.json': '{"changed":true}' } });
+  await pass(check, m.deps);
+  assert.match(m.told[1], /hooks\/copilot-hooks\.json/);
+  assert.doesNotMatch(m.told[1], /helper\.cjs|security\/SKILL/);
+});
+
+test('deferral is local, validates the instant and respects dry run', async () => {
+  const m = patches({ state: { told: { desk: '3.2.101' } } });
+  m.release(101, { 'hooks/start.js': 'already notified' });
+  for (const date of ['', '2026-12-01T10:00', '2027-02-30T10:00Z', '2026-11-15T16:00:00Z', 'not a date']) {
+    await assert.rejects(pass({ ...check, defer_until: date }, m.deps), /--defer-until/);
+  }
+  const r = await pass({ ...check, defer_until: until, dry_run: true }, m.deps);
+  assert.match(renderPass(r), /would defer.*19:00:00/);
+  assert.deepEqual([m.told, m.saved, m.logs], [[], [], []]);
+  await pass({ ...check, defer_until: '2026-11-15T17:00Z' }, m.deps);
+  await pass({ ...check, defer_until: until }, m.deps);
+  m.release(102, { 'hooks/start.js': 'already notified', 'skills/extra.md': 'later' });
+  m.time = Date.parse('2026-11-15T17:00Z');
+  assert.equal((await pass(check, m.deps)).decision.code, 'deferred');
+  assert.equal(m.told.length, 0);
 });
 
 test('pass --dry-run previews the notice, and changes and logs nothing', async () => {

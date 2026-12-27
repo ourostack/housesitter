@@ -547,7 +547,7 @@ async function restartCopilot() {
   }
   if (opt['plugin-updates']) {
     const pd = Plugins.realPluginDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir });
-    const r = await Plugins.pass(opts, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
+    const r = await Plugins.pass({ ...opts, defer_until: opt['defer-until'] }, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
     if (json) emit(r); else if (opts.dry_run) say(Plugins.renderPass(r));
     return r.decision.action === 'tell' && !r.told && !opts.dry_run ? 1 : 0;
   }
@@ -676,6 +676,9 @@ async function main() {
   opt = call.input;
   json = call.json;
   const words = call.command.name.split(' ');
+  if (opt['defer-until'] != null && (!opt['plugin-updates'] || Object.keys(opt).some((k) => !['plugin-updates', 'defer-until', 'dry-run', 'json', 'quiet', 'why'].includes(k)))) {
+    throw new Refusal('input-invalid', 'Nothing was deferred. Use housesitter restart-copilot --plugin-updates --defer-until <ISO time with zone> without other restart options.');
+  }
   if (call.command.name === 'laptop-arrival' && opt.status && (opt.install || opt.uninstall)) {
     throw new Refusal('input-invalid', 'laptop-arrival: --status cannot be combined with --install or --uninstall; nothing was changed.');
   }

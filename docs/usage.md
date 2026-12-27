@@ -127,9 +127,11 @@ housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start 
 housesitter restart-copilot --cancel   call off the restart that is running (before the quit it touches nothing and tells the sessions it asked to carry on)
 housesitter restart-copilot --install-keeper [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.copilot-resume)
                                          that runs --resume-only --watch --open-at-login at login and keeps it running
-housesitter restart-copilot --plugin-updates [--dry-run]   one pass: when a plugin the app loaded is older than the
+housesitter restart-copilot --plugin-updates [--defer-until <ISO time>] [--dry-run]   one pass: when a plugin the app loaded is older than the
                                          newest release in the app's plugin cache and that release changes a skill, hook, agent or Desk's MCP tool list,
-                                         tell the agent once; restarts nothing; logs the decision
+                                         tell the agent once while it waits, not once per patch; restarts nothing; logs the decision
+    [--defer-until 2027-01-15T18:00:00Z]  ask for one reminder at or after this time (Z or UTC offset) if still waiting; a hook change or security fix
+                                         can notify the agent sooner. Repeats name what changed since the last notice.
 housesitter restart-copilot --install-plugin-updates [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.plugin-update-restart)
                                          that runs --plugin-updates every 5 minutes; --uninstall-plugin-updates removes it
     [--why "a Desk runtime upgrade"] [--also <session id>]... [--skip <session id>]... [--sigterm] [--hackamore "<command>"] [--app "<name>"]
