@@ -9,8 +9,12 @@ const NOTICES = {
   mac: ['One of your Macs needs you', 'Open Housesitter to see which one.'],
   quiet: ['Your house has gone quiet', 'Nothing in it has checked in for 15 minutes. Its power or internet is probably out.'],
   back: ['Your house is back', 'Housesitter hears from it again.'],
+  unavailable: ["Your agent can't answer", 'The house is online, but none of its Macs has reported your agent ready for five minutes.'],
+  available: ['Your agent can answer again', 'One of its Macs reports it ready.'],
 };
 const QUIET_MS = 15 * 60000;
+const AGENT_MS = 5 * 60000;
+const FRESH_MS = 2 * 60000; // Macs and KVMs check in every minute. One missed beat needn't mean power is out.
 const TOPIC = 'bot.ouro.housesitter';
 const text = new TextEncoder();
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -41,14 +45,15 @@ async function signature(env) {
 
 const say = (status, body = {}) => Response.json(body, { status });
 
-async function wake(env, address, kind, turn) {
+async function wake(env, address, kind, turn, agent) {
   const [title, body] = NOTICES[kind] ?? NOTICES.answer;
-  const house = kind === 'quiet' || kind === 'back'; // shown as it is, since no KVM may be there to ask for words; a tap opens the list of Macs
+  const house = agent || kind === 'quiet' || kind === 'back'; // shown as it is; a tap opens the list of Macs
+  const collapse = agent ? `${kind}-${agent}` : turn && kind === 'answer' ? turn : kind;
   let token;
   try { token = await unseal(env, address); } catch { return say(410); } // sealed with a SEAL since replaced
   const sent = await fetch(`https://api.push.apple.com/3/device/${token}`, {
     method: 'POST',
-    headers: { authorization: `bearer ${await signature(env)}`, 'apns-topic': TOPIC, 'apns-push-type': 'alert', 'apns-priority': '10', 'apns-expiration': String(Math.floor(Date.now() / 1000) + 86400), 'apns-collapse-id': `housesitter-${turn && kind === 'answer' ? turn : kind}` },
+    headers: { authorization: `bearer ${await signature(env)}`, 'apns-topic': TOPIC, 'apns-push-type': 'alert', 'apns-priority': '10', 'apns-expiration': String(Math.floor(Date.now() / 1000) + 86400), 'apns-collapse-id': `housesitter-${collapse}` },
     body: JSON.stringify({ aps: { alert: { title, body }, sound: 'default', 'thread-id': 'housesitter', 'mutable-content': house ? undefined : 1 }, kind: house ? 'mac' : kind, turn }),
   });
   if (sent.ok) return say(201);
@@ -57,41 +62,128 @@ async function wake(env, address, kind, turn) {
   return say(sent.status === 410 || reason === 'BadDeviceToken' ? 410 : 502, { error: reason }); // 410: the phone is forgotten
 }
 
-/** One for each phone address: when anything in its house last checked in, and what the phone was last told. Check-ins only
- *  note the time and set the alarm. The alarm alone sends, by comparing the two, so repeats and any order come out the same. */
-export class House {
-  constructor({ storage }, env) { Object.assign(this, { storage, env }); }
+// A plain check-in hash is available to the tailnet. Only a KVM with the sealed
+// address can grant an owner's Mac permission to report a copy (device/page.py).
+async function permitted(address, { copy, proof }) {
+  const key = await crypto.subtle.importKey('raw', text.encode(address), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const signature = Uint8Array.from(proof.match(/../g), (pair) => parseInt(pair, 16));
+  return crypto.subtle.verify('HMAC', key, signature, text.encode(`agent:${copy}`));
+}
 
-  async wakeIn(ms) {
-    await this.storage.put('due', Date.now() + ms);
-    await this.storage.setAlarm(Date.now() + ms);
+// The one alarm belongs to the earliest change. If the whole house stopped checking in,
+// wait for the house alarm, not a cascade of notices about agents that lost power with it.
+function nextNotice({ seen, told, resumed = 0, agents = {} }, now) {
+  if (told === 'quiet') return now - seen < QUIET_MS ? { kind: 'back', at: now } : null;
+  let next = { kind: 'quiet', at: seen + QUIET_MS };
+  for (const [agent, { copies, alerted, retry = 0, retired = 0 }] of Object.entries(agents)) {
+    const reports = Object.values(copies);
+    const deadline = Math.max(resumed, retired, ...reports.map((r) => r.at)) + AGENT_MS;
+    if (alerted) {
+      if (!reports.some((r) => r.ready && now - r.at < FRESH_MS)) continue;
+    } else if (deadline <= now && now - seen >= FRESH_MS) continue;
+    const at = Math.max(retry, alerted ? now : deadline);
+    if (at < next.at) next = { kind: alerted ? 'available' : 'unavailable', agent, at };
+  }
+  return next;
+}
+
+/** One for each phone. Only the alarm sends, never the Macs or KVMs checking in. */
+export class House {
+  constructor(ctx, env) { Object.assign(this, { ctx, storage: ctx.storage, env }); }
+
+  async read() {
+    return Object.fromEntries(await this.storage.get(['address', 'seen', 'resumed', 'due', 'told', 'agents']));
+  }
+
+  async schedule(next) {
+    if (!next) return;
+    await this.storage.put('due', next.at);
+    await this.storage.setAlarm(next.at);
   }
 
   async fetch(request) {
     if (request.method === 'DELETE') { await this.storage.deleteAll(); return say(200); }
-    const { address } = await request.json();
+    const { address, report } = await request.json();
+    if (report) {
+      const phone = await this.storage.get('address');
+      if (!phone) return say(404);
+      if (!await permitted(phone, report)) return say(403);
+    }
+    return this.ctx.blockConcurrencyWhile(() => this.record(address, report));
+  }
+
+  async record(address, report) {
+    const state = await this.read(), now = Date.now();
     if (address) await this.storage.put('address', address);
-    else if (!await this.storage.get('address')) return say(404); // a Mac's check-in, for a phone no KVM has named
-    await this.storage.put('seen', Date.now());
-    await this.wakeIn(await this.storage.get('told') === 'quiet' ? 0 : QUIET_MS);
-    return say(200);
+    else if (!state.address) return say(404); // a Mac's check-in, for a phone no KVM has named
+    const agents = state.agents ??= {};
+    if (report?.gone) {
+      const a = agents[report.agent];
+      const last = a?.copies[report.copy];
+      if (last) {
+        // Retiring today's only answering copy doesn't mean nobody answered yesterday.
+        a.retired = Math.max(a.retired ?? 0, last.ready && now - last.at < FRESH_MS ? now : last.at);
+        delete a.copies[report.copy];
+        if (!Object.keys(a.copies).length) delete agents[report.agent];
+        await this.storage.put('agents', agents);
+        await this.schedule(nextNotice(state, now));
+      }
+      return say(200);
+    }
+    // The KVM may come back before the Macs after a power or network outage.
+    if (now - state.seen >= FRESH_MS) {
+      state.resumed = now;
+      await this.storage.put('resumed', now);
+    }
+    state.seen = now;
+    await this.storage.put('seen', now);
+    if (report) {
+      const { agent, copy, ready } = report;
+      if ((!agents[agent] && Object.keys(agents).length >= 16) ||
+          (agents[agent] && !agents[agent].copies[copy] && Object.keys(agents[agent].copies).length >= 16)) {
+        await this.schedule(nextNotice(state, now));
+        return say(429);
+      }
+      const a = agents[agent] ??= { copies: {} };
+      const last = a.copies[copy];
+      // A missing Mac counts from its last good check-in. An explicit failure starts
+      // a full five minutes then; repeating the failure must not restart that clock.
+      const at = ready || !last || (last.ready && now - last.at < FRESH_MS) ? now : last.at;
+      a.copies[copy] = { at, ready };
+      await this.storage.put('agents', agents);
+      if (last?.ready !== ready || (ready && now - last.at >= FRESH_MS)) console.log(`agent ${agent.slice(0, 8)} copy ${copy.slice(0, 8)} ready=${ready}`);
+    }
+    await this.schedule(nextNotice(state, now));
+    return say(200, report ? { watched: true } : {});
   }
 
   async alarm() {
-    const { address, seen, due, told = 'back' } = Object.fromEntries(await this.storage.get(['address', 'seen', 'due', 'told']));
-    if (!address) return;
-    const now = Date.now(), news = now - seen >= QUIET_MS ? 'quiet' : 'back';
-    if (news !== told) {
-      // An alarm this late means Cloudflare was down, and check-ins couldn't arrive either: give the house its 15 minutes again.
-      if (news === 'quiet' && now - due > 5 * 60000) return this.wakeIn(QUIET_MS);
-      const sent = await wake(this.env, address, news).catch((e) => { console.error(`house: ${e.message}`); return say(502); });
-      if (sent.status === 410) return this.storage.deleteAll();
-      if (!sent.ok) return this.wakeIn(60000);
-      await this.storage.put('told', news);
+    const state = await this.read(), now = Date.now();
+    if (!state.address) return;
+    const next = nextNotice(state, now);
+    if (!next || next.at > now) return this.schedule(next);
+    // Only a late *house* deadline is evidence of a Worker outage, not an earlier agent alarm.
+    if (next.kind === 'quiet' && now - Math.max(state.due, next.at) > 5 * 60000) return this.schedule({ at: now + QUIET_MS });
+    const sent = await wake(this.env, state.address, next.kind, undefined, next.agent).catch((e) => { console.error(`house: ${e.message}`); return say(502); });
+    if (sent.status === 410) return this.storage.deleteAll();
+    return this.ctx.blockConcurrencyWhile(() => this.afterSend(next, sent));
+  }
+
+  async afterSend(next, sent) {
+    const latest = await this.read(); // a Mac may have checked in while Apple answered
+    if (!latest.address) return;
+    if (next.agent) {
+      const a = latest.agents?.[next.agent];
+      if (!a) return; // deliberately retired during the send
+      if (sent.ok) a.alerted = next.kind === 'unavailable';
+      a.retry = sent.ok ? 0 : Date.now() + 60000;
+      await this.storage.put('agents', latest.agents);
+    } else {
+      if (!sent.ok) return this.schedule({ at: Date.now() + 60000 });
+      latest.told = next.kind;
+      await this.storage.put('told', latest.told);
     }
-    const last = await this.storage.get('seen'); // it may have checked in while Apple answered
-    if (news === 'back') await this.wakeIn(Math.max(0, last + QUIET_MS - Date.now()));
-    else if (last !== seen) await this.wakeIn(0);
+    await this.schedule(nextNotice(latest, Date.now()));
   }
 }
 
@@ -110,9 +202,20 @@ export default {
     if (!mac) try { await unseal(env, to); } catch { return say(404); }
     const id = mac ? to : [...new Uint8Array(await crypto.subtle.digest('SHA-256', text.encode(to)))].map((b) => b.toString(16).padStart(2, '0')).join('');
     const house = env.HOUSES.get(env.HOUSES.idFromName(id));
-    if (here) return house.fetch('https://house/', { method: 'POST', body: JSON.stringify(mac ? {} : { address: to }) });
+    if (here) {
+      const body = mac ? {} : { address: to };
+      if (mac && request.headers.get('content-type') === 'application/json') {
+        const { agent, copy, proof, ready, gone } = await request.json().catch(() => null) ?? {};
+        const tag = (s) => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s);
+        if (!tag(agent) || !tag(copy) || typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof) ||
+            !(gone === true ? ready === undefined : gone === undefined && typeof ready === 'boolean')) return say(400);
+        body.report = { agent, copy, proof, ready, gone };
+      }
+      return house.fetch('https://house/', { method: 'POST', body: JSON.stringify(body) });
+    }
     const turn = /^[0-9a-f-]{32,36}$/.exec(request.headers.get('X-Turn') ?? '')?.[0]; // which message it answers: a random number, so the phone can fetch the words
-    const sent = await wake(env, to, request.headers.get('Topic'), turn);
+    const topic = request.headers.get('Topic');
+    const sent = await wake(env, to, ['answer', 'leave', 'mac'].includes(topic) ? topic : 'answer', turn);
     if (sent.status === 410) await house.fetch('https://house/', { method: 'DELETE' });
     return sent;
   },

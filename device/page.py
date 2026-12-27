@@ -19,6 +19,7 @@ import functools
 import getpass
 import glob
 import hashlib
+import hmac
 import http.server
 import json
 import math
@@ -505,10 +506,22 @@ def app_registered():
     return None
 
 
-def houses():
-    """What lets a Mac say the house is there (`/here/` in push/worker.mjs): each app address's SHA-256, which wakes no phone."""
+def houses(device=None):
+    """The address hash alone can only check in. For an owner's Mac, vouch for an
+    opaque copy tag too, without giving the Mac the phone's address."""
     at = "https://%s/" % APP
-    return [hashlib.sha256(p[len(at):].encode("ascii")).hexdigest() for p in load("push.json", []) if p.startswith(at)]
+    out = []
+    for phone in load("push.json", []):
+        if not phone.startswith(at):
+            continue
+        address = phone[len(at):].encode("ascii")
+        key = hashlib.sha256(address).hexdigest()
+        if device:
+            copy = hmac.digest(address, ("mac:" + device).encode(), "sha256").hex()[:32]
+            proof = hmac.digest(address, ("agent:" + copy).encode(), "sha256").hex()
+            key += "." + copy + "." + proof
+        out.append(key)
+    return out
 
 
 def b64(data):
@@ -964,9 +977,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size), parse_constant=not_json) if 0 <= size <= 65536 else None
             if self.path == "/api/check-in":
                 # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
-                wrong = check_in(body, self.headers.get("X-Forwarded-For", ""), here=self.here())
+                device = self.headers.get("X-Forwarded-For", "")
+                wrong = check_in(body, device, here=self.here())
                 if not wrong and body.get("house") is True:
-                    return self.answer(200, {"ok": True, "house": houses()})
+                    watch = body.get("watch_agent") is True and self.headers.get("Tailscale-User-Login") == load("config.json", {}).get("owner")
+                    return self.answer(200, {"ok": True, "house": houses(device if watch else None)})
             elif not isinstance(body, dict):
                 wrong = "the body must be an object"
             elif self.path == "/api/do":

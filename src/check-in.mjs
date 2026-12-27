@@ -1,6 +1,7 @@
 // `housesitter fleet check-in`: this Mac tells every KVM on the tailnet that it's here, so it is on the fleet page they
 // serve (device/page.py), KVM of its own or not. The KVMs are found through Tailscale, by their tag; nothing lists them.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -152,11 +153,62 @@ export function notForHouse({ kind } = {}, run = spawnSync) {
   return maySleep(run) ? 'this Mac sleeps, or goes elsewhere, where it would hide an outage' : null;
 }
 
-/** Tells the Worker outside the house (push/worker.mjs) that this Mac is there, for each phone in `ids`. A phone it doesn't
- *  know is left out of what this returns; after any other failure it stays, to be tried again next time. */
-export async function stillHere(ids, { fetchFn = fetch } = {}) {
-  const known = await Promise.all(ids.map((id) => fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers: { 'user-agent': 'housesitter-mac' }, signal: AbortSignal.timeout(20000) }).then((r) => r.status !== 404, () => true)));
-  return ids.filter((_, i) => known[i]);
+// A display name alone doesn't enroll an agent. A matching Ouro v2 status does, even
+// when the daemon is down: status can report a ready bundle with no running daemon.
+export function agentReport(name, { run = spawnSync, home = os.homedir() } = {}) {
+  if (!name) return null;
+  const agent = name.trim().toLowerCase();
+  const r = run(path.join(home, '.local', 'bin', 'ouro-v2'), ['status', '--agent', name, '--json'], { encoding: 'utf8', timeout: 10000 });
+  let data;
+  if (r.status === 0) {
+    try { data = JSON.parse(r.stdout)?.data; } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+  }
+  if (typeof data?.agent !== 'string' || data.agent.toLowerCase() !== agent) {
+    console.error(`No matching agent status. A watched copy will count as unavailable. Check ouro-v2 status --agent ${name} --json.`);
+    return null; // absence still counts for a copy the Worker already knows
+  }
+  return { agent, ready: data.daemon_running === true && data.ready === true && data.paused !== true };
+}
+
+// Upgrade a hash from an older KVM once. Keep the same copy even if its tailnet address changes.
+export function housePhones(known, answers) {
+  const phones = new Map();
+  for (const key of [...known, ...answers.flatMap((a) => a.house ?? [])]) {
+    const [id, copy] = key.split('.');
+    if (!phones.has(id) || (copy && phones.get(id) === id)) phones.set(id, key);
+  }
+  return [...phones.values()];
+}
+
+/** Keep phones through transient failures, but only confirm what the Worker actually accepted. */
+export async function stillHere(ids, { fetchFn = fetch, report } = {}) {
+  const results = await Promise.all(ids.map(async (key) => {
+    const [id, copy, proof] = key.split('.');
+    const headers = { 'user-agent': 'housesitter-mac' };
+    let body;
+    if (report && proof) {
+      const agent = createHash('sha256').update(JSON.stringify([id, report.agent])).digest('hex').slice(0, 32);
+      headers['content-type'] = 'application/json';
+      body = JSON.stringify({ agent, copy, proof, ready: report.ready, gone: report.gone });
+    }
+    const r = await fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(20000) }).catch(() => null);
+    if (r?.status === 404 || (report?.gone && r?.status === 200)) return { known: false };
+    if (body && r?.status !== 200) console.error(`Agent check-in failed (${r ? `HTTP ${r.status}` : 'no connection'}). ${report.gone ? 'The phone may still warn about this copy.' : 'The next check-in will try again.'}`);
+    const watched = body && !report.gone && r?.status === 200 && (await r.json()).watched === true;
+    return { known: true, received: r?.status === 200, watched };
+  }));
+  return { known: ids.filter((_, i) => results[i].known), received: results.some((r) => r.received), watched: results.some((r) => r.watched) };
+}
+
+// Retirement isn't a check-in: it doesn't say the house is online, even if the Mac now sleeps.
+export async function retireCopies(pending, active, fetchFn = fetch) {
+  const left = [];
+  for (const { agent, phones } of pending) {
+    if (agent === active) continue;
+    const { known } = await stillHere(phones, { fetchFn, report: { agent, gone: true } });
+    if (known.length) left.push({ agent, phones: known });
+  }
+  return left;
 }
 
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it. One that fails never keeps the others from hearing. */

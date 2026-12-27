@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { checkIn, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
+import { agentReport, checkIn, fetchThrough, goodName, heardFrom, housePhones, kvmsOf, maySleep, notForHouse, record, retireCopies, stillHere, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 
 test('the KVMs are the tailnet\'s online devices with the KVM tag, and nothing else', () => {
@@ -174,10 +174,66 @@ test('every KVM is told, and one that fails says why', async () => {
 test('a Mac says the house is there for each phone, and drops only one the Worker does not know', async () => {
   const seen = [];
   const fetchFn = async (url, o) => { seen.push([o.method, new URL(url).pathname]); if (url.endsWith('c')) throw new Error('offline'); return { status: url.endsWith('b') ? 404 : url.endsWith('d') ? 500 : 200 }; };
-  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), ['a', 'c', 'd']);
+  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), { known: ['a', 'c', 'd'], received: true, watched: false });
+  assert.equal((await stillHere(['c', 'd'], { fetchFn })).received, false);
   assert.deepEqual(seen[0], ['POST', '/here/a']);
   const page = async (_, o) => ({ ok: true, json: async () => (JSON.parse(o.body).house ? { house: ['a'] } : {}) });
   assert.deepEqual(await checkIn({ name: 'Studio', house: true }, [{ kvm: 'up', online: true }], { fetchFn: page }), [{ kvm: 'up', ok: true, house: ['a'] }]);
+});
+
+test('only a matching, answering daemon counts, not a live Mac, a paused agent or an offline bundle', (t) => {
+  const logs = t.mock.method(console, 'error', () => {});
+  const ask = (data, status = 0) => agentReport('Ferry', { home: '/fixture', run: (bin, args, opts) => {
+    assert.equal(bin, '/fixture/.local/bin/ouro-v2');
+    assert.deepEqual(args, ['status', '--agent', 'Ferry', '--json']);
+    assert.ok(opts.timeout > 0 && opts.timeout < 60000);
+    return { status, stdout: data ? JSON.stringify({ data }) : 'not JSON' };
+  } });
+  const up = { agent: 'ferry', ready: true, daemon_running: true, paused: false };
+  assert.equal(ask(up).ready, true);
+  for (const patch of [{ ready: false }, { daemon_running: false }, { paused: true }, { daemon_running: 'true' }]) {
+    assert.equal(ask({ ...up, ...patch }).ready, false);
+  }
+  for (const report of [ask({ ...up, agent: 'other' }), ask(up, null), ask(null)]) assert.equal(report, null);
+  assert.equal(logs.mock.callCount(), 3);
+  assert.equal(agentReport(null, { run: () => assert.fail('no agent configured') }), null);
+});
+
+test('the Worker gets only per-phone tags and readiness, never the local names or status details', async () => {
+  const payloads = [];
+  const fetchFn = async (_, opts) => { payloads.push(opts.body && JSON.parse(opts.body)); return Response.json({}); };
+  const data = { agent: 'ferry', ready: true, daemon_running: true, chats: ['private'], message: 'private' };
+  const run = () => ({ status: 0, stdout: JSON.stringify({ data }) });
+  const key = (id, n) => `${id}.${n.repeat(32)}.${n.repeat(64)}`;
+  const phones = housePhones(['one'], [{ house: [key('one', '1'), key('two', '2')] }, { house: ['one'] }]);
+  assert.deepEqual(phones, [key('one', '1'), key('two', '2')]);
+  assert.deepEqual(housePhones(phones, [{ house: [key('one', '4')] }]), phones, 'a new tailnet address is not a new Mac');
+  assert.equal((await stillHere(phones, { fetchFn, report: agentReport('Ferry', { run }) })).watched, false, 'old Worker');
+  await stillHere([key('one', '3'), 'one'], { fetchFn, report: agentReport('ferry', { run }) });
+  const [first, second, copy, legacy] = payloads;
+  for (const p of [first, second, copy]) {
+    assert.deepEqual(Object.keys(p).sort(), ['agent', 'copy', 'proof', 'ready']);
+    assert.match(p.agent, /^[0-9a-f]{32}$/);
+    assert.match(p.copy, /^[0-9a-f]{32}$/);
+    assert.equal(p.ready, true);
+  }
+  assert.notEqual(first.agent, second.agent);
+  assert.notEqual(first.copy, second.copy);
+  assert.equal(first.agent, copy.agent);
+  assert.notEqual(first.copy, copy.copy);
+  assert.equal(legacy, undefined);
+});
+
+test('only unconfirmed retirements need another attempt, and a re-enabled agent is left alone', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const pending = [{ agent: 'ferry', phones: ['one.a.b', 'two.c.d', 'three.e.f'] }];
+  const left = await retireCopies(pending, null, async (url, opts) => {
+    assert.equal(JSON.parse(opts.body).gone, true);
+    return { status: url.endsWith('one') ? 200 : url.endsWith('two') ? 404 : 503 };
+  });
+  assert.deepEqual(left, [{ agent: 'ferry', phones: ['three.e.f'] }]);
+  assert.deepEqual(await retireCopies(left, 'ferry', () => assert.fail('re-enabled')), []);
+  assert.deepEqual(await retireCopies(left, null, async () => ({ status: 200 })), []);
 });
 
 test('only a personal Mac that is not managed and never sleeps speaks for the house', () => {
