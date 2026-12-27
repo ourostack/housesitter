@@ -326,6 +326,8 @@ import XCTest
         picture("the note on the house")
         note.tap()
         _ = see("Setting up the kitchen iMac")
+        let speakers = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Housesitter' AND label CONTAINS 'assistant that looks after your Macs'"))
+        XCTAssertEqual(speakers.count, 1, "VoiceOver says once whose notes these are")
         _ = see("Its power cord has to go in the smart plug")
         _ = see("Found out why the clock was wrong after a restart")
         picture("its own work")

@@ -39,6 +39,7 @@ struct DeskView: View {
     @Environment(Fleet.self) private var fleet
     @Environment(\.ouroFoldSheetClose) private var close
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         // What it was doing when last heard from is not what it is doing now.
@@ -47,6 +48,7 @@ struct DeskView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     if gone { Entry(text: "Can’t reach Housesitter right now", why: "This is the last it said.", alarm: true) }
+                    speaker
                     if let now = fleet.desk?.now { Entry(text: now.text, why: now.why, when: gone ? now.start?.short.capitalizedFirst : "Now", current: !gone) }
                     ForEach(Array((fleet.desk?.held ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, needs: $1.needs, when: "On hold") }
                     ForEach(Array((fleet.desk?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst) }
@@ -60,5 +62,20 @@ struct DeskView: View {
             .toolbarBackground(Paint(scheme).wall, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar) // or the list shows through behind the title
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
+    }
+
+    /// Who "I" and "my" are in the entries, once for the whole list.
+    private var speaker: some View {
+        let house = Paint(scheme)
+        let line = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        return line {
+            OuroAvatar(name: "Housesitter", url: TalkView.face, alt: "", size: .lg).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Housesitter").font(.headline).foregroundStyle(house.ink)
+                Text("The AI assistant that looks after your Macs. These are its own notes.").font(.subheadline).foregroundStyle(house.soft)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 }
