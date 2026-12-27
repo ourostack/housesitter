@@ -6,7 +6,7 @@ import { age, beside, clock, glimpse, painter, rows, wordmark } from './paint.mj
 import { alertFacts } from './kvm-alerts.mjs';
 import { pluginItem } from './kvm-plugin.mjs';
 import { watchOnly } from './kvm-vault.mjs';
-import { replyItem, tailscaledItem } from './sitter.mjs';
+import { oomItems, replyItem, tailscaledItem } from './sitter.mjs';
 
 const STATE = {
   healthy: ['ok', 'up, at its desktop'], degraded: ['warn', 'up, but something is off'], filevault: ['warn', 'waiting to be unlocked, or still starting up'],
@@ -133,6 +133,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   }
   if (mac.kvm && !mac.kvm.tls_sha256) kItems.push({ dot: 'warn', text: 'its certificate is not pinned' });
   if (st?.tailscaled) kItems.push(tailscaledItem(st.tailscaled, now));
+  kItems.push(...oomItems(st, now));
   const ing = st?.ingress;
   if (ing?.ok) kItems.push({ dot: 'ok', text: `reached by ${ing.mode === 'tailnet' ? 'the tailnet only' : 'the LAN\'s private addresses and the tailnet'} (SSH, HTTP, HTTPS) · read back ${age(now - (ing.checked_at || ing.at))} ago` });
   else if (ing) {

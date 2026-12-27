@@ -233,6 +233,9 @@ class Watcher:
                         if msg["re"] in requests or (ts is not None and ts * 1000 >= st["peer_checked_at"] - 1000):
                             requests[msg["re"]] = None
                         if ts is not None:
+                            # The watcher can deliver a queued reply long after the agent that wrote it stopped.
+                            created = peer.parse_iso(msg.get("at"))
+                            sample["last_reply_created_at"] = int(created * 1000) if created is not None else None
                             sample["last_reply_at"] = int(ts * 1000)
                     except (AttributeError, TypeError, ValueError, OverflowError):
                         continue

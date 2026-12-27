@@ -75,9 +75,12 @@ DEFAULTS = {
 
 # ---------- the rules (a port of src/watchdog.mjs; both run spec/watchdog-cases.json) ----------
 
+REPLY_FRESH_MS = 180000
+
+
 def reply_state(sample, now):
     checked, pending, oldest = (sample.get(k) for k in ("checked_at", "pending", "oldest_at"))
-    if type(checked) is not int or not 0 <= now - checked <= 180000:
+    if type(checked) is not int or not 0 <= now - checked <= REPLY_FRESH_MS:
         return "stale"
     if type(pending) is not int or pending < 0:
         return "unknown"
@@ -86,6 +89,21 @@ def reply_state(sample, now):
     if type(oldest) is not int or not 0 <= oldest <= checked:
         return "unknown"
     return "stalled" if now - oldest >= 600000 else "waiting"
+
+
+def oom_response(agent, killed_at, now):
+    if not agent or agent.get("state") == "stale" or type(killed_at) is not int or killed_at <= 0:
+        return "unknown"
+    state = reply_state(agent, now)
+    if state in ("stale", "unknown") or agent["checked_at"] <= killed_at:
+        return "unknown"
+    if state == "stalled":
+        return "stalled"
+    created, delivered = agent.get("last_reply_created_at"), agent.get("last_reply_at")
+    if (type(created) is int and type(delivered) is int
+            and killed_at < created <= delivered <= agent["checked_at"] and now - created <= REPLY_FRESH_MS):
+        return "replied"
+    return "unknown"
 
 
 def raw_state(o, cfg=DEFAULTS):
@@ -2360,6 +2378,47 @@ def usb_last_enum(dmesg=None, run=subprocess.run):
     return last
 
 
+# Older kernels print "Killed process ... total-vm:" separately from the OOM decision. The candidate in
+# "Kill process ... or sacrifice child" and the process that invoked the killer need not be the victim.
+OOM_KILL = re.compile(
+    r"^(?:<\d+>)?\[ *(\d{1,10}(?:\.\d{1,9})?)\] *(?:\[ *[TC]\d+\] *)?"
+    r"(?:(?:Memory cgroup )?[Oo]ut of memory(?: \(oom_kill_allocating_task\))?: *|(?=Killed process .{1,50} total-vm:\d))"
+    r"Killed process ([1-9]\d{0,7}) \(([^()\r\n]{1,15})\)(?:\s|$)", re.M)
+
+
+def check_oom(previous, now):
+    """Keep only confirmed victims from this boot, even if their lines have left the ring."""
+    boot_id = kvm_boot_id()
+    if not boot_id or not previous or previous.get("boot_id") != boot_id:
+        previous = {"boot_id": boot_id, "kills": []}
+    up = kvm_uptime_s()
+    try:
+        result = subprocess.run(["dmesg", "-s", "262144"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, errors="replace", timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return dict(previous, error="kernel log unavailable")
+    if result.returncode:
+        return dict(previous, error="kernel log unavailable")
+    kills = {(k["uptime_ms"], k["pid"]): k for k in previous["kills"]}
+    for m in OOM_KILL.finditer(result.stdout):
+        ms, pid = round(float(m[1]) * 1000), int(m[2])
+        process = re.sub(r"[^a-zA-Z0-9 ._:/+-]", "?", m[3])
+        kills.setdefault((ms, pid), {"uptime_ms": ms, "pid": pid, "process": process, "at": None})
+    recent = [kills[key] for key in sorted(kills)[-3:]]
+    if up is not None and math.isfinite(up) and now >= CLOCK_SET:
+        for kill in recent:
+            # Estimate UTC once. Re-reading dmesg must not move an event or republish it every minute.
+            if kill["at"] is None and kill["uptime_ms"] <= up * 1000:
+                kill["at"] = now - round(up * 1000) + kill["uptime_ms"]
+    return {"boot_id": boot_id, "kills": recent, "checked_at": now}
+
+
+def update_oom_response(status, now):
+    oom = status.get("oom")
+    if oom and oom["kills"]:
+        oom["agent_response"] = oom_response(status.get("agent"), oom["kills"][-1]["at"], now)
+
+
 def nudge_pointer(kvmd):
     """Jog the mouse a little, best effort. A static screen (a lock or login prompt, nothing moving) can leave the H.264
     encoder with no fresh keyframe, so a --key-required dump finds nothing and the sitter goes blind. A pointer move is a
@@ -3979,9 +4038,13 @@ def should_publish(st, status, now, beat_min=10):
         service = record.get("tailscaled") or {}
         return service.get("state"), service.get("last_start")
 
+    def oom_event(record):
+        oom = record.get("oom") or {}
+        return oom.get("kills", []), oom.get("error"), oom.get("agent_response")
+
     last = st.get("published") or {}
     return (status["state"] != last.get("state") or (status.get("agent") or {}).get("state") != last.get("replies")
-            or service_event(status) != service_event(last)
+            or service_event(status) != service_event(last) or oom_event(status) != oom_event(last)
             or bool(status.get("actions")) or now - last.get("at", 0) >= beat_min * 60000)
 
 
@@ -4306,6 +4369,7 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
     st.setdefault("ledger", [])
     if op == "status":
         res = dict(load("status.json", {}) or {}, setup=setup_mode(now, log))
+        update_oom_response(res, now)
         if cfg.get("name"):
             res["name"] = cfg["name"]
         bs = boot_status()
@@ -4792,7 +4856,7 @@ def agent_status(now):
     sample = watch.get("agent") if isinstance(watch, dict) else None
     sample = sample if isinstance(sample, dict) else {}
     agent = {k: sample.get(k) if type(sample.get(k)) is int else None
-             for k in ("checked_at", "pending", "oldest_at", "last_wake_at", "last_turn_at", "last_reply_at")}
+             for k in ("checked_at", "pending", "oldest_at", "last_wake_at", "last_turn_at", "last_reply_created_at", "last_reply_at")}
     agent.update(at=now, state=reply_state(agent, now))
     if isinstance(processes, dict) and type(processes.get("at")) is int and 0 <= now - processes["at"] <= 75 * 60000:
         agent["processes_at"] = processes["at"]
@@ -4946,6 +5010,8 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
                                "told_you": open_incident.get("notified_at") is not None}
     bs = boot_status()
     checked = fixed_now if fixed_now is not None else int(time.time() * 1000)
+    if resident and not cfg.get("dry_run"):
+        st["oom"] = check_oom(st.get("oom"), checked)
     agent = agent_status(checked)
     if resident:
         report_replies(cfg, st, agent, checked, log)
@@ -4961,6 +5027,9 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
               **({"tailscaled": st["tailscaled"]} if st.get("tailscaled") else {}),
               **({"agent": agent} if agent is not None else {}),
               **{k: v for k, v in seen.items() if v}}
+    if st.get("oom"):
+        status["oom"] = {k: v for k, v in st["oom"].items() if k != "boot_id"}
+        update_oom_response(status, checked)
     o = cfg.get("outbox") or {}
     if gh and o.get("gist"):
         status["tailnet"] = tailnet_self()
@@ -4969,10 +5038,11 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if gh and o.get("gist") and should_publish(st, status, now, o.get("beat_min", 10)):
         try:
             gh.put(o["gist"], {"%s.sitter.json" % cfg.get("name", "mac"): json.dumps(status, indent=1)})
-            st["published"] = {"at": now, "state": status["state"], "replies": (agent or {}).get("state"), "tailscaled": st.get("tailscaled")}
+            st["published"] = {"at": now, "state": status["state"], "replies": (agent or {}).get("state"),
+                               "tailscaled": st.get("tailscaled"), "oom": status.get("oom")}
         except Exception as e:  # noqa: BLE001
             log("outbox publish failed: %s" % str(e)[:160])
-    save_state(st, ("mem", "plug_feeds", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer") + (("tailscaled",) if resident else ()))
+    save_state(st, ("mem", "plug_feeds", "desktop_at", "published", "last_incident", "lock_read_at", "ustreamer") + (("tailscaled", "oom") if resident else ()))
     save("status.json", status)
     heartbeat(cfg, status)
     return status
