@@ -211,27 +211,30 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   return { removed, bytes };
 }
 
-/** Deletes simulators somebody made and left: shut down, not used for `quiet`, and named by no running command. Xcode names its own
- * after their device type, so one with that name stays, whoever made it. A name is all that tells them apart: one a person made and
- * named goes too, with everything in it. `sims.list()`: [{ udid, name, type, state, used, bytes }], or null. */
-export function sweepIdleSimulators({ sims, processes, now, quiet, dry, keep, out, late = () => false }) {
-  const removed = [], why = (d) => {
-    if (d.name === d.type || !d.type) return 'it may be one of Xcode\'s own';
+/** Deletes simulators somebody made and left: shut down, not used for `quiet`, and named by no running command. The ones
+ * macOS made itself stay (`own`; deleted, they don't come back), and so does any that still has its device type's name. Nothing says
+ * whether a person or an agent made the rest, so one a person made and named goes too, with everything in it. `sims.list()`:
+ * [{ udid, name, type, own, state, used, bytes }], or null. */
+export function sweepIdleSimulators({ sims, processes, now, quiet, dry, keep, out, until, late = () => false }) {
+  const removed = [], why = (d, all) => {
+    if (d.own || d.name === d.type || !d.type) return 'it may be one of Xcode\'s own';
     if (d.state !== 'Shutdown') return 'it is not shut down';
     if (!(d.used < now - quiet)) return 'it was used within 24 h';
-    const all = processes();
-    return !all ? 'the running processes could not be listed' : all.some(({ command }) => command.includes(d.udid) || command.includes(d.name)) ? 'a running process names it' : null;
+    const named = ({ command }) => [d.udid, d.name].some((n) => command.toLowerCase().includes(n.toLowerCase()));
+    return !all ? 'the running processes could not be listed' : all.some(named) ? 'a running process names it' : null;
   };
   let bytes = 0;
   const found = sims.list();
-  if (!found) { keep('simctl did not answer'); return { removed, bytes }; }
+  if (!found) { keep('they could not be listed'); out('kept all simulators: they could not be listed'); return { removed, bytes }; }
   for (let d of found) {
     if (late()) break;
     const { udid } = d;
-    let kept = why(d);
-    if (!kept && !dry) { // asked again last thing: somebody may have started it since
+    if (Date.now() > until) { keep('there was no time left to check it'); continue; }
+    let kept = why(d, []), all;
+    if (!kept) kept = why(d, all = processes());
+    if (!kept && !dry) { // listed again last thing: somebody may have started it since
       d = (sims.list() || []).find((x) => x.udid === udid);
-      kept = d ? why(d) : 'it could not be listed again';
+      kept = d ? why(d, all) : 'it could not be listed again';
     }
     if (kept) { keep(kept); continue; }
     if (!dry && !sims.remove(udid)) { keep('simctl would not delete it'); out(`simctl would not delete simulator ${d.name} (${udid})`); continue; }

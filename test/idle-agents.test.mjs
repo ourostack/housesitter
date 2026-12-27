@@ -150,10 +150,10 @@ test('Xcode output is known by what it holds, and never when anything else lies 
 
 test('only a simulator somebody made, shut down and unused for a day, is deleted, and only when asked to', async () => {
   const m = mac(), old = m.now - 48 * HOUR, gone = [], sim = (name, more = {}) => ({ udid: `U-${name}`, dir: `/d/${name}`, name, type: 'iPhone 17', state: 'Shutdown', used: old, bytes: GIB, ...more });
-  const all = [sim('left'), sim('iPhone 17'), sim('no-type', { type: undefined }), sim('booted', { state: 'Booted' }), sim('recent', { used: m.now - HOUR }), sim('undated', { used: NaN }), sim('named'), sim('started-since')];
+  const all = [sim('left'), sim('iPhone 17'), sim('no-type', { type: undefined }), sim('renamed', { own: true }), sim('booted', { state: 'Booted' }), sim('recent', { used: m.now - HOUR }), sim('undated', { used: NaN }), sim('named'), sim('started-since')];
   let asked = 0;
   const simulators = { list: () => { asked++; return all.map((d) => (d.name === 'started-since' && asked > 1 ? { ...d, state: 'Booted' } : d)); }, remove: (u) => { gone.push(u); return true; } };
-  const more = { simulators, idle: () => ({ ...m.deps.idle(), processes: () => [{ command: 'xcodebuild test -destination id=U-named' }] }) }, SIMS = diskPruneSettings({ idle_simulators: true });
+  const more = { simulators, idle: () => ({ ...m.deps.idle(), processes: () => [{ command: 'xcodebuild test -destination id=u-NAMED' }] }) }, SIMS = diskPruneSettings({ idle_simulators: true });
   try {
     await m.sweep({}, {}, more); await m.sweep(ON, {}, more); assert.deepEqual(gone, [], 'off unless its own setting is on'); assert.equal(asked, 0);
     const p = await m.sweep({}, { dry_run: true }, more); assert.deepEqual(gone, []); assert.match(buildSweepSummary(p), /idle_simulators on, it would also free 2\.0 GiB from 2 simulator/);
@@ -169,16 +169,17 @@ test('a real Mac: simctl deletes an unused simulator somebody made, and Xcode\'s
   const m = mac(), made = [], { simulators } = realDiskDeps({ home: user, state: path.join(m.home, 'st') }), list = () => simulators.list(), get = (u) => list().find((d) => d.udid === u);
   const type = JSON.parse(simctl('list', '-j', 'devicetypes')).devicetypes.filter((t) => t.name.startsWith('iPhone')).at(-1), make = (name) => { const u = simctl('create', name, type.identifier); made.push(u); return u; };
   try {
-    const own = list().filter((d) => d.name === d.type).map((d) => d.udid); assert.ok(own.length > 0, 'the runner has Xcode\'s own');
-    const [left, on, typed] = [make('left-over'), make('in-use'), make(type.name)], before = get(on).used;
+    const own = list().filter((d) => d.name === d.type).map((d) => d.udid); assert.ok(own.length > 0, 'the runner has Xcode\'s own'); console.log(`${own.length} named after their type, ${list().filter((d) => d.own).length} recorded as macOS's own`);
+    const [left, on, typed] = [make('left-over'), make('in-use'), make(type.name)], first = list().find((d) => d.own), before = get(on).used;
+    assert.ok(first, 'macOS records its own'); assert.ok(![left, on, typed].some((u) => get(u).own)); simctl('rename', first.udid, 'renamed'); // recorded, so it stays under any name
     simctl('boot', on); console.log('starting it moved its last use:', get(on).used > before);
     const sweep = (now) => m.sweep(diskPruneSettings({ idle_simulators: true }), {}, { simulators, now: () => now });
     await sweep(Date.now()); assert.ok(get(left) && get(on) && get(typed), 'just made, so all stay');
-    await sweep(m.now); assert.equal(get(left), undefined); assert.equal(get(on).state, 'Booted'); assert.ok(get(typed)); assert.ok(own.every(get));
+    await sweep(m.now); assert.equal(get(left), undefined); assert.equal(get(on).state, 'Booted'); assert.ok(get(typed)); assert.ok(own.every(get)); assert.equal(get(first.udid).name, 'renamed');
     assert.equal(fs.existsSync(path.join(user, 'Library', 'Developer', 'CoreSimulator', 'Devices', left)), false);
     simctl('shutdown', on); await sweep(Date.now()); assert.equal(get(on).state, 'Shutdown', 'it was used just now');
     console.log(m.lines.filter((l) => /simulator/.test(l)).join('\n'));
-  } finally { try { simctl('shutdown', made[1]); } catch { /* already */ } for (const u of made) { try { simctl('delete', u); } catch { /* deleted */ } } m.done(); }
+  } finally { try { const f = list().find((d) => d.name === 'renamed'); if (f) simctl('rename', f.udid, f.type); } catch { /* a runner */ } try { simctl('shutdown', made[1]); } catch { /* already */ } for (const u of made) { try { simctl('delete', u); } catch { /* deleted */ } } m.done(); }
 });
 
 test('real output of Xcode, SwiftPM and Cargo goes whole, and nothing of it is copied out', { skip: !process.env.REAL_BUILDS && 'set REAL_BUILDS=1 on a Mac with Xcode and Cargo' }, async () => {
