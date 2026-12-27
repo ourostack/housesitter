@@ -246,7 +246,7 @@ async function holdCmd() {
   if (labels === null && !dry && !quiet) throw new Refusal('input-invalid', Hold.NO_LIST);
   const rows = labels ? Hold.holdDisabled(labels, { dry }) : [];
   const failed = rows.some((r) => r.error);
-  const text = labels === null ? Hold.NO_LIST : Hold.acted(rows).length ? Hold.renderHold(rows) : Hold.ALL_OFF(rows.length);
+  const text = labels === null ? Hold.NO_LIST : Hold.renderHold(rows) || Hold.ALL_OFF(rows.length);
   if (dry) {
     if (json) emit({ ok: !failed, ...(failed ? { code: 'action-failed', message: 'launchctl would not turn some jobs off: see the rows' } : {}), dry_run: true, nothing_done: true, rows, message: `${text}\n${Hold.PREVIEW}` });
     else console.log(`${text}\n${Hold.PREVIEW}`);

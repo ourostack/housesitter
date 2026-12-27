@@ -135,7 +135,7 @@ test('a refused Apple job must be seen stopped, and stay disabled', () => {
     } });
     assert.ok(rows[0].error, name);
     assert.notEqual(rows[0].still_loaded, true, name);
-    if (name === 'still running') assert.match(rows[0].error, /still running after SIGTERM/);
+    if (name === 'still running') assert.match(rows[0].error, /still running as pid 77 after 5 seconds; sent SIGTERM to pid 77/);
   }
 });
 
@@ -183,6 +183,26 @@ test('an Apple job that had come back on, or is gone once stopped, is reported a
     assert.deepEqual([rows[0].unloaded, rows[0].still_loaded], [gone, !gone]);
     assert.match(renderHold(rows), gone ? /disable it again.*unload it.*stop it \(pid 77\)/ : /disabled again \(it had come back on\) and stopped/);
   }
+});
+
+test('an Apple job that ends by itself while hold works on it is held, not a failure', () => {
+  const apple = 'com.apple.mediaanalysisd', gone = Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+  const jobs = { [apple]: running(77) };
+  const lc = fakeLaunchctl({ disabledList: { [apple]: true }, jobs, refuse: apple });
+  const first = holdDisabled([apple], { uid: UID, run: lc.run, sleep: () => {}, kill: () => { jobs[apple] = stopped; throw gone; } })[0];
+  assert.deepEqual([first.error, first.still_loaded, first.stopped, first.pid], [undefined, true, false, null], 'before the signal');
+  jobs[apple] = running(78);
+  const run = (file, args) => { const out = lc.run(file, args); if (args[0] === 'bootout') delete jobs[apple]; return out; };
+  const second = holdDisabled([apple], { uid: UID, run, kill: assert.fail })[0];
+  assert.deepEqual([second.error, second.unloaded, second.still_loaded], [undefined, true, false], 'right after the refusal');
+});
+
+test('an Apple job already off is no news to the hourly run, and a person who asks still hears it is loaded', () => {
+  const label = 'com.apple.mediaanalysisd', launchd = { disabledList: { [label]: true }, jobs: { [label]: stopped }, refuse: label };
+  const hourly = cli(['--quiet'], launchd, { label });
+  assert.deepEqual([hourly.status, hourly.stdout], [0, ''], hourly.stderr);
+  assert.match(cli(['--why', 'test'], launchd, { label }).stdout, /disabled and not running, but still loaded/);
+  assert.match(cli(['--dry-run'], launchd, { label }).stdout, /would try to unload it \(macOS may refuse\)/);
 });
 
 test('an unrelated Apple bootout error remains a failure after the job stops', () => {

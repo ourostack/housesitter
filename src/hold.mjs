@@ -63,17 +63,18 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
             signalled = true;
             row.stopped = true;
           } catch (e) {
-            errors.push(`could not stop pid ${left.pid}: ${e.code || e.message}`);
+            if (e.code === 'ESRCH') row.pid = null; // it ended by itself first
+            else errors.push(`could not stop pid ${left.pid}: ${e.code || e.message}`);
           }
         }
         // macOS lets nobody unload its own agents, so disabled and seen stopped is as far off as one goes.
-        if (left && refusal?.appleRefusal && label.startsWith('com.apple.') && signalled === Boolean(row.pid)) {
-          for (let tries = 0; signalled && left && !left.stopped && tries < STOP_TRIES; tries++) {
+        if (refusal?.appleRefusal && label.startsWith('com.apple.') && signalled === Boolean(row.pid)) {
+          for (let tries = 0; left && !left.stopped && tries < STOP_TRIES; tries++) {
             sleep(100);
             left = inspect(target);
           }
           if (!left || left.stopped) held = { still_loaded: Boolean(left), unloaded: !left };
-          else errors.push(left.state === 'running' ? `still running${signalled ? ' after SIGTERM' : ''}` : 'stop not verified');
+          else errors.push(left.state === 'running' ? `still running${left.pid ? ` as pid ${left.pid}` : ''} after 5 seconds` : 'stop not verified');
         }
       }
       if (job && !errors.length) {
@@ -98,15 +99,16 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
   });
 }
 
-export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.still_loaded || r.error);
+/** What this run did, or couldn't. An Apple job that was already off, and that macOS keeps loaded, is no news each hour. */
+export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.error);
 
 export function renderHold(rows) {
-  return acted(rows).map((r) => {
+  return rows.filter((r) => r.still_loaded || acted([r]).length).map((r) => {
     if (r.error) return `✗ ${r.label}: ${r.error}`;
     const verb = r.dry_run ? 'would ' : '';
     if (r.still_loaded) return `${r.label}: disabled ${r.disabled_again ? 'again (it had come back on) ' : ''}and ${r.stopped ? `stopped (pid ${r.pid})` : 'not running'}, but still loaded: macOS won't unload its own agents, so it can start again`;
     const steps = [r.disabled_again ? `${verb}disable it again (it had come back on)` : null,
-      r.unloaded ? `${verb}unload it` : null, r.stopped ? `${verb}stop it (pid ${r.pid})` : null].filter(Boolean);
+      r.unloaded ? `${verb}${r.dry_run && r.label.startsWith('com.apple.') ? 'try to unload it (macOS may refuse)' : 'unload it'}` : null, r.stopped ? `${verb}stop it (pid ${r.pid})` : null].filter(Boolean);
     return `${r.label}: ${new Intl.ListFormat('en').format(steps)}`;
   }).join('\n');
 }
