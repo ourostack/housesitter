@@ -167,7 +167,9 @@ test('only a simulator somebody made, shut down and unused for a day, is deleted
 test('a real Mac: simctl deletes an unused simulator somebody made, and Xcode\'s own and a started one stay', { skip: !process.env.REAL_BUILDS && 'set REAL_BUILDS=1 on a Mac with Xcode' }, async () => {
   const simctl = (...a) => execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8', maxBuffer: 1 << 26 }).trim(), user = path.join(os.userInfo().homedir);
   const m = mac(), made = [], { simulators } = realDiskDeps({ home: user, state: path.join(m.home, 'st') }), list = () => simulators.list(), get = (u) => list().find((d) => d.udid === u);
-  const type = JSON.parse(simctl('list', '-j', 'devicetypes')).devicetypes.filter((t) => t.name.startsWith('iPhone')).at(-1), make = (name) => { const u = simctl('create', name, type.identifier); made.push(u); return u; };
+  // The type and iOS of one that is there: Xcode also lists types that no installed iOS runs.
+  const [runtime, type] = Object.entries(JSON.parse(simctl('list', '-j', 'devices')).devices).flatMap(([r, ds]) => ds.filter((d) => d.isAvailable && d.name.startsWith('iPhone')).map((d) => [r, { identifier: d.deviceTypeIdentifier, name: d.name }])).at(-1);
+  const make = (name) => { const u = simctl('create', name, type.identifier, runtime); made.push(u); return u; };
   try {
     const own = list().filter((d) => d.name === d.type).map((d) => d.udid); assert.ok(own.length > 0, 'the runner has Xcode\'s own'); console.log(`${own.length} named after their type, ${list().filter((d) => d.own).length} recorded as macOS's own`);
     const [left, on, typed] = [make('left-over'), make('in-use'), make(type.name)], first = list().find((d) => d.own), before = get(on).used;
