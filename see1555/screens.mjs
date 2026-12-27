@@ -33,3 +33,7 @@ shot('blurred', S.prompt, 2560, 1440, 1, 5)
 shot('prompt-1080', S.prompt, 1920, 1080); shot('clear-1080', S.clear, 1920, 1080)
 shot('prompt-4k', S.prompt, 3840, 2160); shot('clear-4k', S.clear, 3840, 2160); shot('prompt-4k-large', S.prompt, 1920, 1080, 2)
 shot('prompt-photo', noise + S.prompt, 2560, 1440); shot('clear-photo', noise + S.clear, 2560, 1440)
+
+// The same prompt a pixel or two away: the KVM keeps every second pixel, so where the text falls decides how it reads.
+for (const [i, [x, y]] of [[0, 0], [1, 0], [0, 1], [1, 1], [101, 60], [102, 61], [-203, 90], [-302, 31]].entries()) { const at = (dx) => `left:${1280 + x + dx}px;top:${640 + y + dx}px`; shot(`place-${i + 1}`, work + network(at(15)) + network(at(0)), 2560, 1440) }
+shot('photo-4k', noise + S.prompt, 3840, 2160); shot('photo-4k-clear', noise + S.clear, 3840, 2160)

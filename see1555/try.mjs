@@ -6,11 +6,9 @@ const [screens, pkg] = process.argv.slice(2), W = '/tmp/see', KEY = 'fake-admin-
 if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('only on a GitHub machine')
 const dims = (f) => execFileSync('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', f], { encoding: 'utf8' }).match(/\d+$/gm).join('x')
 const st = { screen: 'clear', cap: 0, old: false, name: '', log: [] }, small = new Map()
-const picture = (width) => { // what the KVM has, at most as wide as asked, and never wider than its cap
-  const file = `${screens}/${st.screen}.jpg`, real = Number(dims(file).split('x')[0]), w = Math.min(width, real, st.cap || 1e9)
-  if (w === real) return fs.readFileSync(file)
-  const k = `${st.screen}-${w}`
-  if (!small.has(k)) { const o = `${W}/${k}.jpg`; execFileSync('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '--resampleWidth', String(w), file, '--out', o], { stdio: 'ignore' }); small.set(k, fs.readFileSync(o)) }
+const picture = (width) => { // what the KVM's own sitter makes: at most as wide as asked and as its cap, by its own shrinking code
+  const k = `${st.screen}-${Math.min(width, st.cap || 1e9)}`
+  if (!small.has(k)) { const o = `${W}/${k}.jpg`; execFileSync('python3', ['see1555/comet.py', `${screens}/${st.screen}.jpg`, String(Math.min(width, st.cap || 1e9)), o]); small.set(k, fs.readFileSync(o)) }
   return small.get(k)
 }
 const real = () => { const [width, height] = dims(`${screens}/${st.screen}.jpg`).split('x').map(Number); return { width, height } }
@@ -49,7 +47,7 @@ const kvmd = (jpeg) => https.createServer(tls, (q, r) => {
   if (p === '/api/info') return ok({ hw: { platform: { model: 'pretend' } }, system: { kvmd: { version: '4' } } })
   if (p === '/api/hid') return ok({ keyboard: { online: true }, mouse: { online: true } })
   if (p === '/api/streamer') return ok({ streamer: { source: { online: true, resolution: real() } } })
-  if (p === '/api/streamer/snapshot') { st.log.push('snapshot'); return r.end(jpeg ? picture(1e9) : Buffer.from([0, 0, 0, 1, 0x67, 0x64, 0, 0x33])) }
+  if (p === '/api/streamer/snapshot') { st.log.push('snapshot'); return r.end(jpeg ? fs.readFileSync(`${screens}/${st.screen}.jpg`) : Buffer.from([0, 0, 0, 1, 0x67, 0x64, 0, 0x33])) }
   if (p === '/api/auth/login') { r.setHeader('set-cookie', 'auth_token=x'); return ok({}) }
   st.log.push(`404 ${p}`); r.statusCode = 404; r.end('{}')
 })
@@ -63,7 +61,7 @@ const run = (args) => new Promise((done) => { const c = spawn('housesitter', arg
 const version = JSON.parse(fs.readFileSync(`${pkg}/package.json`)).version, all = []
 async function one(cmd, name, screen, more = {}) {
   Object.assign(st, { screen, cap: 0, old: false, name, log: [] }, more); gists.out = {}; gists.in = {}
-  const r = await run([cmd, name, '--json']); let j = null; try { j = JSON.parse(r.o) } catch { try { j = JSON.parse(r.o.trim().split('\n').at(-1)) } catch { /* said below */ } }
+  const r = await run([cmd, name, '--json', ...(cmd === 'set-up' ? ['--why', 'a test on a pretend KVM'] : [])]); let j = null; try { j = JSON.parse(r.o) } catch { try { j = JSON.parse(r.o.trim().split('\n').at(-1)) } catch { /* said below */ } }
   const file = j?.file && fs.existsSync(j.file) ? j.file : null, asked = [...new Set(st.log)].join(', ')
   const said = cmd === 'screen-clear' ? (j ? `${j.clear === true ? 'CLEAR' : j.clear === false ? 'NOT CLEAR' : 'UNKNOWN'} | ${(j.reasons ?? []).join('; ')} | ${(j.dialogs ?? []).map((d) => d.text).join(' / ')}` : '') : (j ? `${j.ok ? 'AT A DESKTOP' : 'STOPPED'} | ${j.at ?? ''} | ${j.why ?? ''}` : '')
   const row = { version, cmd, name, screen, ...more, mac: Object.values(real()).join('x'), asked, got: file ? dims(file) : 'no picture', code: r.code, said: said || `no answer: ${(r.e || r.o).trim().slice(0, 300)}`, full: j, err: r.e.slice(0, 2000) }; all.push(row)
@@ -77,6 +75,10 @@ for (let i = 0; i < 3; i++) await sc('kvm', 'prompt')
 await sc('direct', 'prompt')
 for (const s of ['keychain', 'admin', 'note', 'clear', 'black', 'blurred', 'prompt-1080', 'clear-1080', 'prompt-4k', 'clear-4k', 'prompt-4k-large']) { await sc('gist', s); await sc('kvm', s) }
 for (const n of ['gist', 'kvm']) { await sc(n, 'prompt', { cap: 1280 }); await sc(n, 'clear', { cap: 1280 }); await sc(n, 'prompt', { old: true }) }
+for (let i = 1; i <= 8; i++) { await sc('gist', `place-${i}`); await sc('kvm', `place-${i}`) }
+for (let i = 0; i < 2; i++) for (const p of ['place-5', 'place-7']) { await sc('gist', p); await sc('kvm', p) }
+for (const p of ['place-5', 'place-7']) await sc('direct', p)
+for (const s of ['photo-4k', 'photo-4k-clear']) { await sc('gist', s); await sc('kvm', s) }
 await sc('gist', 'prompt-photo'); await sc('kvm', 'prompt-photo'); await sc('gist', 'clear-photo'); await sc('kvm', 'clear-photo')
 await su('kvm', 'clear'); await su('kvm', 'prompt'); await su('kvm', 'account'); await su('kvm', 'clear', { cap: 1280 }); await su('kvm', 'prompt', { cap: 1280 }); await su('kvm', 'account', { cap: 1280 }); await su('kvm', 'blurred'); await su('kvm', 'black')
 process.exit(0)

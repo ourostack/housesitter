@@ -19,8 +19,11 @@ jobs:
       - name: Install it as the README says
         run: |
           sw_vers
-          # The only change for the old one is the tag. Without a tag this is what people get today.
-          npm install -g "github:ourostack/housesitter${{ matrix.v != 'newest' && format('#{0}', matrix.v) || '' }}"
+          brew install ffmpeg >/dev/null 2>&1; ffmpeg -version | head -1
+          # The newest the way the README says. v0.6.184 can't start from there (issue 1666), so it is a clone of its tag
+          # with its packages, as `housesitter deploy` builds a release, and linked as the command.
+          if [ "${{ matrix.v }}" = newest ]; then npm install -g github:ourostack/housesitter
+          else git clone -q --depth 1 --branch "${{ matrix.v }}" https://github.com/ourostack/housesitter "$HOME/release"; (cd "$HOME/release" && npm install --omit=dev --no-audit --no-fund && npm link); fi
           P="$(npm root -g)/@ouro.bot/housesitter"
           which housesitter; housesitter version || true
           node -p "'WHICH COPY ' + require('$P/package.json').version"
