@@ -128,31 +128,34 @@ def save_screen(b64, label):
     return path, len(jpg)
 
 
-def jpeg_has_scan(jpg):
+def jpeg_size(jpg):
+    """(width, height) of a JPEG that holds a whole picture, else None."""
     if len(jpg) < 4 or not jpg.startswith(b"\xff\xd8") or not jpg.endswith(b"\xff\xd9"):
-        return False
-    i, frame = 2, False
+        return None
+    i, size = 2, None
     while i + 3 < len(jpg) - 2 and jpg[i] == 0xff:
         while i < len(jpg) and jpg[i] == 0xff:
             i += 1
         if i >= len(jpg):
-            return False
+            return None
         marker, i = jpg[i], i + 1
         if marker == 1 or 0xd0 <= marker <= 0xd7:
             continue
         if i + 2 > len(jpg) - 2:
-            return False
+            return None
         length = (jpg[i] << 8) | jpg[i + 1]
         if length < 2 or i + length > len(jpg) - 2:
-            return False
+            return None
         if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
-            if length < 8 or not ((jpg[i + 3] << 8) | jpg[i + 4]) or not ((jpg[i + 5] << 8) | jpg[i + 6]):
-                return False
-            frame = True
+            if length < 8:
+                return None
+            size = ((jpg[i + 5] << 8) | jpg[i + 6], (jpg[i + 3] << 8) | jpg[i + 4])
+            if not all(size):
+                return None
         if marker == 0xda:
-            return frame and i + length < len(jpg) - 2
+            return size if i + length < len(jpg) - 2 else None
         i += length
-    return False
+    return None
 
 
 def screenshot(width=None, label="screenshot"):
@@ -172,13 +175,14 @@ def screenshot(width=None, label="screenshot"):
         jpg = base64.b64decode(b64, validate=True)
     except (ValueError, TypeError):
         jpg = b""
+    picture = jpeg_size(jpg)
     parts = frame.split(".") if isinstance(frame, str) else []
     if (len(parts) != 5 or parts[0] != "f2" or not parts[1].isdigit() or int(parts[1]) <= 0
             or not parts[2] or parts[3] != "live" or not parts[4]
-            or not jpeg_has_scan(jpg)):
+            or not picture):
         return {"ok": False, "code": "action-failed", "result": "the sitter returned an invalid picture or no live frame id; check video and try again"}, None
     path, size = save_screen(b64, label)
-    rep["image"] = {"path": path, "bytes": size, "mimeType": "image/jpeg"}
+    rep["image"] = {"path": path, "width": picture[0], "height": picture[1], "bytes": size, "mimeType": "image/jpeg"}
     return rep, {"type": "image", "data": b64, "mimeType": "image/jpeg"}
 
 
@@ -594,15 +598,18 @@ def schema(props=None, required=None):
     return s
 
 
+PASS_SIZE = "pass the picture's size as w and h (image.width and image.height in a sitter_screenshot's answer, screenshot.image.width and screenshot.image.height in a sitter_look's)"
 NUM = {"type": "number"}
 WIDTH = {"type": "integer", "minimum": 320, "maximum": 1920}
+PICTURE_W = {"type": "number", "description": "The width of the picture x and y were read in: image.width in a sitter_screenshot's answer, screenshot.image.width in a sitter_look's."}
+PICTURE_H = {"type": "number", "description": "The height of the picture x and y were read in: image.height in a sitter_screenshot's answer, screenshot.image.height in a sitter_look's."}
 NOTE = {"type": "string", "maxLength": NOTE_MAX, "description": "Optional short non-secret label for the action journal naming the window, app or command this opens or drives."}
 TOOLS = [
     ("sitter_status", "The sitter's last-pass status (state, screen, age and staleness when known, budgets, last incident), the Mac's own fleet heartbeat from the fleet gist (when it was written, its age, whether it's stale over 15 min, what it says), host HID presence (idle, agent-only, person-active or unknown, comparing Mac HID idle time against this agent's recent KVM input), and recent_actions from the action journal. simulate \"stale-heartbeat\" is for drills: the same answer with the Mac's heartbeat marked stale and simulated: true; it changes nothing anywhere.",
      schema({"simulate": {"type": "string", "enum": ["stale-heartbeat"]}}), 60000, True),
-    ("sitter_look", "A passive look at the Mac's screen through the KVM: a fresh classification and a separately captured picture, host HID presence, and recent_actions from the action journal. The classification can be unknown; the frame id identifies the picture. The picture is attached as an image and saved as a JPEG; its path is in the answer. An older sitter must be updated before it can provide a passive picture.",
+    ("sitter_look", "A passive look at the Mac's screen through the KVM: a fresh classification and a separately captured picture, host HID presence, and recent_actions from the action journal. The classification can be unknown; the frame id identifies the picture. The picture is attached as an image and saved as a JPEG; its path and size are in the answer, under screenshot.image. An older sitter must be updated before it can provide a passive picture.",
      schema({"width": WIDTH}), 100000, True),
-    ("sitter_screenshot", "A passive picture of the Mac's screen through the KVM (default 1280 px wide). Attached as an image and saved as a JPEG; its path is in the answer. Refuses when live video or a decodable, identifiable picture is unavailable, or the sitter is too old for passive capture. Click coordinates are in this picture's pixels with w and h set to its size.",
+    ("sitter_screenshot", "A passive picture of the Mac's screen through the KVM (default 1280 px wide). Attached as an image and saved as a JPEG; its path is in the answer. Refuses when live video or a decodable, identifiable picture is unavailable, or the sitter is too old for passive capture. image.width and image.height are its size: a point read in it goes to sitter_click or sitter_scroll with those as w and h.",
      schema({"width": WIDTH}), 100000, True),
     ("sitter_unlock", "Ask the sitter to unlock the Mac: FileVault or the lock screen, typing its own sealed copy of the password at a field it can see. Its reply comes back as it is, refusals included.",
      schema({"note": NOTE}), 130000, False),
@@ -610,8 +617,8 @@ TOOLS = [
      schema({"minutes": NUM, "note": NOTE}), 130000, False),
     ("sitter_power_cycle", "Ask the sitter to power-cycle the Mac through its smart plug (it keeps its own checks).", schema({"note": NOTE}), 130000, False),
     ("sitter_power_on", "Ask the sitter to power the Mac on (it keeps its own checks).", schema({"note": NOTE}), 130000, False),
-    ("sitter_click", "Click on the Mac's screen. x, y are in the pixels of a picture w by h (default 1920x1080: pass the screenshot's own size). button left, right or middle; double for a double click.",
-     schema({"x": NUM, "y": NUM, "w": NUM, "h": NUM, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}, "note": NOTE}, ["x", "y"]), 40000, False),
+    ("sitter_click", "Click on the Mac's screen. x, y are a point in the picture it was read in, and w, h are that picture's size (image.width and image.height in a sitter_screenshot's answer, screenshot.image.width and screenshot.image.height in a sitter_look's). Refuses without w and h, and sends nothing. button left, right or middle; double for a double click.",
+     schema({"x": NUM, "y": NUM, "w": PICTURE_W, "h": PICTURE_H, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}, "note": NOTE}, ["x", "y", "w", "h"]), 40000, False),
     ("sitter_type", "Type text on the Mac through the KVM's keyboard (up to 2000 characters). Not for a password: sitter_type_secret types those. The action journal records character count and optional note, without storing the typed text.",
      schema({"text": {"type": "string"}, "note": NOTE}, ["text"]), 130000, False),
     ("sitter_type_secret", "Have the sitter type its own sealed copy of a named secret (like setup-password, apple-account or mac) into the Mac now, then Return if enter is true. Use it whenever a password prompt for a secret the sitter holds (sitter_status lists their names under secrets) is on the screen and focused; the secret is not shown to you. prompt is one line saying which prompt you see and where; it goes in the sitter's audit log. seen is the frame id (result.frame) of the sitter_screenshot or sitter_look in which you saw the password field focused (a caret in it, a highlighted field, the prompt's words): the sitter types only if a fresh picture still matches it and it is under 30 s old. region (optional): a box around the prompt in that screenshot's pixels (left, top, right, bottom, and width, height: the screenshot's size), at least about an eighth of the screen's width by a quarter of its height; then only the picture inside it must match, so an animated wallpaper around a lock-screen dialog doesn't stop it. 20 an hour; it refuses the KVM's own credentials; the Mac's password at FileVault or a lock screen is sitter_unlock's.",
@@ -622,8 +629,8 @@ TOOLS = [
     ("sitter_notify", "Tell the owner now, straight to their phone through the sitter's own notify (ntfy push, its email, or a webhook), without the peer link: for what only a person can do right now (a passkey or QR code, an MFA number to match, Okta Verify, a click on the Mac itself). text is one line, at most 300 characters: the ask, and the number to match if there is one. screenshot true attaches a small picture of the screen as the KVM sees it (use it for a QR code or a number). Not for a password or any secret: the sitter refuses text that holds one it keeps. 12 an hour.",
      schema({"text": {"type": "string", "maxLength": 300}, "screenshot": {"type": "boolean"}}, ["text"]), 130000, False),
     ("sitter_key", "Press a key or combination on the Mac, like \"cmd+space\", \"return\" or \"ctrl+alt+delete\".", schema({"combo": {"type": "string"}, "note": NOTE}, ["combo"]), 40000, False),
-    ("sitter_scroll", "Scroll on the Mac: dx, dy wheel steps (negative dy is up), optionally at x, y first (same pixels as sitter_click).",
-     schema({"dx": NUM, "dy": NUM, "x": NUM, "y": NUM, "w": NUM, "h": NUM, "note": NOTE}, ["dx", "dy"]), 40000, False),
+    ("sitter_scroll", "Scroll on the Mac: dx, dy wheel steps (negative dy is up), optionally at a point: x, y in the picture it was read in, with w, h that picture's size, as for sitter_click. Refuses a point without all four, and sends nothing.",
+     schema({"dx": NUM, "dy": NUM, "x": NUM, "y": NUM, "w": PICTURE_W, "h": PICTURE_H, "note": NOTE}, ["dx", "dy"]), 40000, False),
     ("peer_send", "Send Ouroboros (the agent on the Mac) a message: free text, anything you want to say or ask. re is the id of the message you're answering. It goes out at once (status sent); only GitHub's rate limit can make it wait (status queued, with retry_at), and then it goes when GitHub allows.",
      schema({"text": {"type": "string"}, "to": {"type": "string"}, "re": {"type": "string"},
              "now": {"type": "boolean", "description": "no longer needed: every message goes at once"}}, ["text"]), 45000, False),
@@ -744,6 +751,9 @@ def call(name, a):
     if name == "sitter_key":
         return acted(name, a, lambda: sitter("key", pick(a, ["combo"]))), []
     if name == "sitter_scroll":
+        missing = [k for k in ("x", "y", "w", "h") if k not in a]
+        if missing and ("x" in a or "y" in a):
+            raise ValueError("a point to scroll at also needs %s; %s, or leave the point out" % (", ".join(missing), PASS_SIZE))
         return acted(name, a, lambda: sitter("scroll", pick(a, ["dx", "dy", "x", "y", "w", "h"]))), []
     if name == "peer_send":
         return peer.send(a.get("text"), to=a.get("to") or "ouroboros", re_id=a.get("re"), now=a.get("now") is True), []
@@ -776,7 +786,7 @@ def check_args(label, spec, value):
         props = spec.get("properties", {})
         missing = [k for k in spec.get("required", ()) if k not in value]
         if missing:
-            raise ValueError("%s: missing required argument %s" % (label, ", ".join(missing)))
+            raise ValueError("%s: missing required argument %s%s" % (label, ", ".join(missing), "; " + PASS_SIZE if {"w", "h"} & set(missing) else ""))
         unknown = set(value) - set(props)
         if unknown and spec.get("additionalProperties") is False:
             hint = "; this server's KVM is on one Mac" if "mac" in unknown else ""

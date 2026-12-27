@@ -4450,10 +4450,12 @@ def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadlin
         if expired and expired():
             return {"ok": False, "code": "action-unavailable", "result": "request expired while checking the screen; no input sent"}
     if op in ("click", "scroll"):
+        point = op == "click" or a.get("x") is not None or a.get("y") is not None
+        if point and (a.get("w") is None or a.get("h") is None):
+            return {"ok": False, "code": "input-invalid", "result": "args.w and args.h: pass the size of the picture x and y were read in; nothing was sent"}
         try:
-            w, h = int(a.get("w", 1920)), int(a.get("h", 1080))
-            if op == "click" or a.get("x") is not None:
-                tx, ty = abs_point(int(a["x"]), int(a["y"]), w, h)
+            if point:
+                tx, ty = abs_point(int(a["x"]), int(a["y"]), int(a["w"]), int(a["h"]))
                 kvmd.post("/hid/events/send_mouse_move?to_x=%d&to_y=%d" % (tx, ty))
         except (KeyError, ValueError, TypeError) as e:
             return {"ok": False, "code": "input-invalid", "result": "args: %s" % e}

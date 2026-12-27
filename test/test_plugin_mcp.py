@@ -84,7 +84,6 @@ class McpTest(PluginCase):
     def test_each_hand_maps_to_its_sitter_op_with_its_args(self):
         cases = [
             ("sitter_click", {"x": 10, "y": 20, "w": 1280, "h": 720, "button": "right", "double": True}, "click", {"x": 10, "y": 20, "w": 1280, "h": 720, "button": "right", "double": True}),
-            ("sitter_click", {"x": 5, "y": 6}, "click", {"x": 5, "y": 6}),
             ("sitter_type", {"text": "Activity Monitor"}, "type", {"text": "Activity Monitor"}),
             ("sitter_type_secret", {"name": "setup-password", "prompt": "sudo password prompt in Terminal", "enter": True, "seen": "f1.1.x.y"}, "type_secret",
              {"name": "setup-password", "prompt": "sudo password prompt in Terminal", "enter": True, "seen": "f1.1.x.y", "by": "housesitter"}),
@@ -93,7 +92,8 @@ class McpTest(PluginCase):
             ("sitter_notify", {"text": "On your phone: approve the sign-in, number 47", "screenshot": True}, "notify",
              {"text": "On your phone: approve the sign-in, number 47", "screenshot": True, "by": "housesitter"}),
             ("sitter_key", {"combo": "cmd+space"}, "key", {"combo": "cmd+space"}),
-            ("sitter_scroll", {"dx": 0, "dy": -3, "x": 100, "y": 200}, "scroll", {"dx": 0, "dy": -3, "x": 100, "y": 200}),
+            ("sitter_scroll", {"dx": 0, "dy": -3}, "scroll", {"dx": 0, "dy": -3}),
+            ("sitter_scroll", {"dx": 0, "dy": -3, "x": 100, "y": 200, "w": 1280, "h": 720}, "scroll", {"dx": 0, "dy": -3, "x": 100, "y": 200, "w": 1280, "h": 720}),
             ("sitter_unlock", {}, "unlock", {}),
             ("sitter_want_desktop", {"minutes": 5}, "want_desktop", {"minutes": 5, "by": "housesitter"}),
             ("sitter_power_cycle", {}, "power_cycle", {}),
@@ -153,6 +153,24 @@ class McpTest(PluginCase):
         self.assertEqual(slurp(got["image"]["path"], "rb"), JPEG)
         self.assertTrue(got["image"]["path"].startswith(os.path.join(self.state, "screens")))
 
+    def test_a_point_without_its_pictures_size_is_refused_and_nothing_is_sent(self):
+        shot, _ = self.call("sitter_screenshot")
+        size = {"w": shot["image"]["width"], "h": shot["image"]["height"]}
+        self.assertEqual(size, {"w": 16, "h": 16})
+        for tool, args in (("sitter_click", {}), ("sitter_scroll", {"dx": 0, "dy": -3})):
+            point = dict(args, x=5, y=6)
+            for bad in (point, dict(point, w=16), dict(point, h=16)):
+                with self.subTest(tool=tool, args=bad):
+                    got, rep = self.call(tool, bad)
+                    self.assertTrue(rep["isError"])
+                    self.assertEqual(got["code"], "input-invalid")
+                    self.assertIn("pass the picture's size", got["error"])
+            self.assertEqual([c["op"] for c in self.sitter_calls()], ["observe_screen"])
+        self.assertTrue(self.call("sitter_scroll", dict(size, dx=0, dy=-3, y=6))[1]["isError"])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "action-journal.jsonl")))
+        self.call("sitter_click", dict(size, x=5, y=6))
+        self.assertEqual(self.sitter_calls()[-1]["args"], {"x": 5, "y": 6, "w": 16, "h": 16})
+
     def test_screenshot_failure_is_an_mcp_error_with_the_sitter_details(self):
         os.environ["FAKE_SITTER_FAIL"] = "observe_screen"
         try:
@@ -177,6 +195,7 @@ class McpTest(PluginCase):
         self.assertEqual(got["label"], "look")
         self.assertEqual(got["look"]["result"]["obs"]["screen"], "desktop")
         self.assertEqual(base64.b64decode(rep["content"][1]["data"]), JPEG)
+        self.assertEqual((got["screenshot"]["image"]["width"], got["screenshot"]["image"]["height"]), (16, 16))
 
     def test_last_pass_status_is_not_presented_as_the_fresh_look(self):
         os.environ["FAKE_SITTER_STATUS"] = json.dumps({"state": "degraded", "obs": {"screen": "login"}, "at": 1})
@@ -194,8 +213,8 @@ class McpTest(PluginCase):
         for tool, args in [("sitter_look", {"mac": "other"}), ("sitter_look", {"width": "wide"}),
                            ("sitter_look", {"width": True}), ("sitter_look", {"width": 800.5}),
                            ("sitter_look", {"width": float("inf")}), ("sitter_screenshot", {"width": 0}),
-                           ("sitter_click", {"x": 1, "y": 2, "double": "false"}),
-                           ("sitter_click", {"x": 1, "y": 2, "button": "centre"}),
+                           ("sitter_click", {"x": 1, "y": 2, "w": 1280, "h": 720, "double": "false"}),
+                           ("sitter_click", {"x": 1, "y": 2, "w": 1280, "h": 720, "button": "centre"}),
                            ("sitter_click", {"x": 1}),
                            ("sitter_type_secret", {"name": "a", "prompt": "b", "seen": "c", "region": {"left": 1}}),
                            ("sitter_type_secret", {"name": "a", "prompt": "b", "seen": "c", "region": {"left": 1, "top": 2, "right": 3, "bottom": 4, "width": 5, "height": 6, "extra": 7}})]:
@@ -437,7 +456,7 @@ class McpTest(PluginCase):
         self.assertEqual(got["result"]["args"], {"text": secret_text})
         self.call("sitter_type_secret", {"name": "mac", "prompt": "sudo Password: in Terminal", "enter": True, "seen": "f1.1.x.y"})
         self.call("sitter_key", {"combo": "cmd+space", "note": "opened Spotlight"})
-        self.call("sitter_scroll", {"dx": 0, "dy": -3, "x": 100, "y": 200})
+        self.call("sitter_scroll", {"dx": 0, "dy": -3, "x": 100, "y": 200, "w": 1280, "h": 720})
         self.call("sitter_unlock", {"note": "unlocked for setup"})
         self.call("sitter_want_desktop", {"minutes": 10})
         self.call("sitter_power_on", {})
@@ -452,7 +471,7 @@ class McpTest(PluginCase):
 
         # Invalid note fails with input-invalid before invoking the sitter and records nothing.
         before_calls = len(self.sitter_calls())
-        bad, bad_rep = self.call("sitter_click", {"x": 10, "y": 10, "note": 123})
+        bad, bad_rep = self.call("sitter_click", {"x": 10, "y": 10, "w": 1280, "h": 720, "note": 123})
         self.assertTrue(bad_rep["isError"])
         self.assertEqual(bad["code"], "input-invalid")
         self.assertEqual(len(self.sitter_calls()), before_calls)
@@ -627,7 +646,7 @@ class McpTest(PluginCase):
         os.environ["HOUSESITTER_IDLE_CMD"] = self.write_idle_script('    |   "HIDIdleTime" = 1000000000\n')
         lk, _ = self.call("sitter_look")
         self.assertEqual(lk["presence"]["state"], "person-active")
-        self.call("sitter_click", {"x": 50, "y": 50, "note": "clicked Continue"})
+        self.call("sitter_click", {"x": 50, "y": 50, "w": 1280, "h": 720, "note": "clicked Continue"})
         lk, _ = self.call("sitter_look")
         self.assertEqual(lk["presence"]["state"], "agent-only")
         self.assertIn("clicked Continue", lk["presence"]["reason"])

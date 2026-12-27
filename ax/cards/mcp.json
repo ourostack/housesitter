@@ -71,7 +71,7 @@
       "when": "To press on a button, menu or field picked from the latest screenshot, while a desktop is showing.",
       "errors": [
         { "code": "action-unavailable", "means": "The screen isn't a desktop right now (a password screen, or the menu bar is hidden), so the sitter sends no click.", "fix": "Unlock with sitter_unlock first, or show the menu bar of a full-screen app, then look and click again." },
-        { "code": "input-invalid", "means": "x or y is missing or isn't a number, or w and h aren't numbers.", "fix": "Pass x and y in the screenshot's pixels, with w and h set to that screenshot's size." },
+        { "code": "input-invalid", "means": "x, y, w or h is missing or isn't a number, or the point is off a picture of that size.", "fix": "Pass x and y in the screenshot's pixels, with w and h set to its image.width and image.height." },
         { "code": "action-failed", "means": "kvmd didn't take the mouse event.", "fix": "Check kvm_health and sitter_status, then click again." }
       ]
     },
@@ -123,7 +123,7 @@
       "id": "mcp:sitter_scroll", "group": "mac-hands", "effect": "write",
       "when": "To bring hidden rows of a list or page into view, by wheel steps, at a point picked from the screenshot.",
       "errors": [
-        { "code": "input-invalid", "means": "x or y is given but isn't a number, or w and h aren't numbers.", "fix": "Pass x and y in the screenshot's pixels with w and h set to its size, or leave them all out." },
+        { "code": "input-invalid", "means": "A point came without all of x, y, w and h, one isn't a number, or the point is off a picture of that size.", "fix": "Pass x and y in the screenshot's pixels with w and h set to its image.width and image.height, or leave them all out." },
         { "code": "action-failed", "means": "kvmd didn't take the wheel event, or dx or dy isn't a number.", "fix": "Pass dx and dy as numbers of wheel steps, then check kvm_health if it fails again." }
       ]
     },
