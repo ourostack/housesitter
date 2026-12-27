@@ -21,6 +21,8 @@ Every Mac with its real screen, what Housesitter is doing there and why, your ha
 
 **Who may do what.** The KVM decides, not the app: only the owner's own iPhone or iPad, by its Tailscale identity, sees a screen, sends a key or reads the conversation (`may_control` in `device/page.py`). There is no password or key in the app.
 
+**What the window calls a Mac.** A name you chose stays. An existing Mac with an agent but no saved fleet name suggests its name in Settings at check-in. If that is only a hostname or two Macs share it, the app tries the agent and model, like “Birch’s Mac mini”. It keeps the original name for matching warnings and asking about the Mac.
+
 **Looking never touches the Mac.** The live picture is its own connection. The one that carries the pointer and keys opens when you ask for control, and closes when you stop.
 
 **A message is sent once.** It has an ID, saved with its words before the first try, and the KVM ignores a repeat. When the phone loses touch midway, the app says it may not have been sent and asks the KVM, which either has the message or makes sure it can never arrive. Only then can you send it again.
@@ -28,7 +30,7 @@ Every Mac with its real screen, what Housesitter is doing there and why, your ha
 ## Run it
 
 ```sh
-python3 scripts/page-sample.py 4173   # made-up Macs
+python3 scripts/page-sample.py 4173   # made-up Macs, including ordinary check-ins from Node
 cd app && xcodegen && open Housesitter.xcodeproj   # then run it with the arguments -tailnet '("http://127.0.0.1:4173")'
 ```
 

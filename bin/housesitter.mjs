@@ -263,7 +263,8 @@ async function fleetCheckIn(opt, json, password = null) {
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
-  const answers = await CheckIn.checkIn({ ...CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), ...(house ? { house } : {}) }, kvms, net);
+  const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house } : {}) }, kvms, net);
   const told = answers.map(({ house: _, ...t }) => t);
   if (house) {
     const all = [...new Set([...known, ...answers.flatMap((a) => a.house ?? [])])];
@@ -274,8 +275,7 @@ async function fleetCheckIn(opt, json, password = null) {
     if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
   }
   if (fleet.tell && !opt.uninstall) {
-    const name = CheckIn.record({ fleet }).name;
-    if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name }), up);
+    if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name }), up);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
