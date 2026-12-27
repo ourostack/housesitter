@@ -457,6 +457,21 @@ export function pendingRestart(deps, app) {
     (s.state === 'running' && deps.now() - Date.parse(s.updated) > 600000) ? p : null;
 }
 
+export function hubWait(problems) {
+  if (problems.includes('steer-busy')) return 'Another Agency Hub check is in progress';
+  if (problems.includes('hub-restarting')) return 'Agency Hub keeps restarting';
+  if (problems.includes('hub-starting')) return 'Agency Hub is still starting';
+  if (problems.includes('repair-wait')) return 'Agency Hub is waiting for the next repair check';
+  if (problems.length === 1 && problems[0] === 'service-unread') return 'Agency Hub has not confirmed this Mac is back online';
+  return null;
+}
+
+export function steeringStep({ ok, why }) {
+  if (ok) return 'Agency Hub still tracks every session (the laptop can see and drive them)';
+  const wait = typeof why === 'string' && hubWait(why.split(', '));
+  return wait ? `${wait}; check again with housesitter steer` : `Agency Hub's route is not intact: ${why}`;
+}
+
 // Runs the sequence and keeps status.json current (state running|done|failed, the step, when), which the Mac's peer
 // watch reads: a job that dies mid-way leaves "running" with an old time, and that is how someone learns of it.
 // `run` is filled in as the job goes (who it asked, whether it has sent the quit) so that a job stopped from outside can say
@@ -778,7 +793,7 @@ async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, main
   if (deps.steering) {
     const sr = await deps.steering().catch((e) => ({ ok: false, why: String(e.message || e).slice(0, 120) }));
     report.steering = sr;
-    step(sr.ok ? 'Agency Hub still tracks every session (the laptop can see and drive them)' : `Agency Hub's route is not intact: ${sr.why}`);
+    step(steeringStep(sr));
   }
   return finishResumes({ opts, deps, log, report, step, t, before, lanes, startedAt });
 }
