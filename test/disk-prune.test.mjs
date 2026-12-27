@@ -1740,6 +1740,7 @@ function idleMac(t) {
   const home = '/fixture', state = `${home}/state`, tmp = '/private/tmp/claude-501', id = '11111111-1111-4111-8111-111111111111';
   const scratch = `${tmp}/-project/${id}`;
   const entries = new Map(), effects = [], opens = new Map(), commands = [], lines = [];
+  const mac = { cwd: home, duringGit: () => {}, locked: false, gitFails: false };
   const old = NOW - 2 * DAY, recent = NOW - 3600000;
   function put(p, body = null, extra = {}) {
     if (p !== '/' && !entries.has(path.dirname(p))) put(path.dirname(p));
@@ -1765,7 +1766,9 @@ function idleMac(t) {
   for (const fn of ['lstatSync', 'statSync']) t.mock.method(fs, fn, stat);
   t.mock.method(fs, 'readdirSync', (p, opts) => {
     assert.ok(stat(p).isDirectory());
-    return [...entries.keys()].filter((k) => k !== p && path.dirname(k) === p).map((k) => opts?.withFileTypes ? entries.get(k) : path.basename(k));
+    const children = [...entries.keys()].filter((k) => k !== p && path.dirname(k) === p);
+    if (mac.reverse) children.reverse();
+    return children.map((k) => opts?.withFileTypes ? entries.get(k) : path.basename(k));
   });
   t.mock.method(fs, 'readFileSync', (p, enc) => {
     const body = stat(p).body;
@@ -1782,7 +1785,12 @@ function idleMac(t) {
   t.mock.method(fs, 'rmSync', assert.fail);
   t.mock.method(childProcess, 'spawnSync', (cmd, args) => {
     const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
-    if (cmd === '/bin/ps') return ok(args.includes('pid=,comm=') ? ' 42 claude\n' : `claude\n${commands.join('\n')}`);
+    if (cmd === '/bin/ps') {
+      if (args.includes('pid=,comm=')) return ok(' 42 claude\n');
+      if (args.includes('pid=,command=')) return ok([' 42 claude', ...commands.map((c, i) => ` ${100 + i} ${c}`)].join('\n') + '\n');
+      return ok(`claude\n${commands.join('\n')}`);
+    }
+    if (cmd === LSOF && args.includes('cwd')) return mac.cwd ? ok(`p${args[args.indexOf('-p') + 1]}\nfcwd\nn${mac.cwd}\n`) : { status: 1 };
     if (cmd === '/usr/bin/git') {
       const p = args[args.indexOf('-C') + 1];
       if (args.includes('rev-parse')) {
@@ -1790,10 +1798,23 @@ function idleMac(t) {
         if (p.includes('/linked/')) return ok('/origin/.git/worktrees/test\n/origin/.git\n');
         return ok(`${p}/.git\n${p}/.git\n`);
       }
-      if (args.includes('worktree') && args.includes('remove')) { effects.push(['git', args.at(-1)]); return ok(); }
+      if (args.includes('worktree') && args.includes('remove')) {
+        const dir = args.at(-1);
+        effects.push(['git', dir]);
+        if (mac.gitFails || mac.locked) return { status: 1 };
+        for (const k of entries.keys()) if (k === dir || k.startsWith(`${dir}/`)) entries.delete(k);
+        const parent = path.dirname(dir);
+        entries.set(parent, { ...entries.get(parent), mtimeMs: NOW, ctimeMs: NOW });
+        mac.duringGit(dir);
+        return ok();
+      }
       if (args.includes('status') && p.includes('/dirty/')) return ok(' M work');
       if (args.includes('log') && p.includes('/ahead/')) return ok('commit');
-      if (args.includes('worktree') && args.includes('list')) return ok(`worktree ${p}\n`);
+      if (args.includes('worktree') && args.includes('list')) {
+        const sep = args.includes('-z') ? '\0' : '\n';
+        const worktree = (dir, locked) => [`worktree ${dir}`, `HEAD ${'a'.repeat(40)}`, 'detached', ...(locked ? ['locked offline'] : []), '', ''].join(sep);
+        return ok(worktree(p, mac.locked) + (p.includes('/offline/') ? worktree('/Volumes/offline/away', true) : ''));
+      }
       if (args.includes('check-ignore') && p.endsWith('/tracked')) return { status: 1 };
       if (args.includes('ls-files')) return ok(p.endsWith('/forced') ? 'out/keep\0' : '');
       if (args.some((a) => ['status', 'log', 'stash', 'check-ignore'].includes(a))) return ok();
@@ -1806,11 +1827,122 @@ function idleMac(t) {
     ...realDiskDeps({ home, state, claudeTmp: tmp, laneRoots: [], repoRoots: [] }),
     usage: () => ({ free: 150 * GIB, size: 500 * GIB }), readSweep: () => ({}), colima: null,
     writeSweep: () => effects.push(['stamp']), sweepLog: () => effects.push(['log']),
-    openFresh: (p) => opens.has(p) ? opens.get(p) : false, remove: (p) => effects.push(['remove', p]),
+    openFresh: (p) => {
+      for (const [file, by] of opens) if (file === p || file.startsWith(`${p}/`)) return by;
+      return false;
+    },
+    remove: (p) => effects.push(['remove', p]),
   };
   const run = (opts = {}) => buildSweep(opts, d, (s) => lines.push(s));
-  return { d, run, put, scratch, home, entries, effects, opens, commands, lines, recent, session };
+  return { d, run, put, scratch, home, entries, effects, opens, commands, lines, recent, session, mac };
 }
+
+test('idle Mac: a new sibling during Git removal survives, as does a newly opened parent', async (t) => {
+  const { run, put, scratch, effects, entries, mac, opens } = idleMac(t);
+  const dir = `${scratch}/linked`, file = `${dir}/result.json`;
+  put(`${dir}/checkout/.git`, 'gitdir: /origin/.git/worktrees/test');
+  mac.duringGit = () => put(file, 'brand new', { ctimeMs: NOW, mtimeMs: NOW });
+  assert.deepEqual((await run()).removed, []);
+  assert.equal(entries.get(file).body, 'brand new');
+  assert.ok(effects.some(([op]) => op === 'git'));
+  assert.ok(!effects.some(([op]) => op === 'remove'));
+  const second = `${scratch}/next/linked`;
+  put(`${second}/checkout/.git`, 'gitdir: /origin/.git/worktrees/test');
+  mac.duringGit = () => opens.set(second, [70]);
+  assert.deepEqual((await run()).removed, []);
+  assert.equal(effects.filter(([op]) => op === 'git').length, 2);
+});
+
+test('idle Mac: offline registrations and locked worktrees protect the originals before copying', async (t) => {
+  const { run, put, scratch, effects, mac } = idleMac(t);
+  put(`${scratch}/offline/repo/.git`); put(`${scratch}/offline/notes`, 'stay');
+  assert.deepEqual((await run()).removed, []);
+  mac.locked = true;
+  put(`${scratch}/linked/wt/.git`, 'gitdir: /origin/.git/worktrees/test'); put(`${scratch}/linked/note`, 'stay');
+  assert.deepEqual((await run()).removed, []);
+  assert.ok(effects.every(([op]) => ['stamp', 'log'].includes(op)));
+});
+
+test('idle Mac: a restored tree with old mtimes and large loose results never qualify as stale build artifacts', async (t) => {
+  const { run, put, scratch, home, recent, effects } = idleMac(t);
+  put(`${scratch}/restored/note`, 'edited', { ctimeMs: recent });
+  put(`${scratch}/unknown/dir`, null, { ctimeMs: undefined });
+  put(`${scratch}/unique/output.bin`, 'unique', { size: GIB });
+  put(`${scratch}/dd/info.plist`, 'x'); put(`${scratch}/dd/Build/only-copy.zip`, 'unique', { size: GIB });
+  put(`${home}/code/repo/.git`); put(`${home}/code/repo/dd/ModuleCache.noindex`, null, { ctimeMs: recent });
+  assert.deepEqual((await run()).removed, []);
+  assert.deepEqual(effects, [['stamp'], ['log']]);
+});
+
+test('idle Mac: malformed but readable session registration cannot authorize a whole-session sweep', async (t) => {
+  const { run, d, put, session, home, scratch, effects } = idleMac(t);
+  d.usage = () => ({ free: 60 * GIB, size: 500 * GIB });
+  put(`${home}/.claude/projects/-project/${path.basename(scratch)}.jsonl`, 'stay');
+  put(`${scratch}/important`, 'stay');
+  for (const sessionId of ['invalid', [path.basename(scratch)], 42]) {
+    put(session, JSON.stringify({ pid: 42, sessionId }));
+    assert.deepEqual((await run()).removed, []);
+  }
+  assert.ok(effects.every(([op]) => ['stamp', 'log'].includes(op)));
+});
+
+test('idle Mac: relative builds, uncertain builder cwd and a build starting during the open check keep output', async (t) => {
+  const { run, d, put, home, commands, mac, effects } = idleMac(t);
+  const repo = `${home}/code/repo`, dd = `${repo}/dd-main`;
+  put(`${repo}/.git`); put(`${dd}/ModuleCache.noindex`);
+  mac.cwd = repo;
+  commands.push('xcodebuild -derivedDataPath dd-main');
+  assert.deepEqual((await run()).removed, []);
+  mac.cwd = path.dirname(repo);
+  commands[0] = 'xcodebuild -derivedDataPath repo/dd-main';
+  assert.deepEqual((await run()).removed, []);
+  mac.cwd = null;
+  assert.deepEqual((await run()).removed, []);
+  mac.cwd = repo;
+  commands.length = 0;
+  d.openFresh = () => { if (!commands.length) commands.push('swift build'); return false; };
+  assert.deepEqual((await run()).removed, []);
+  assert.ok(!effects.some(([op]) => op === 'remove'));
+});
+
+test('idle Mac: repeated failed rescues and failed Git removals do not multiply saved copies', async (t) => {
+  const { run, put, scratch, home, effects, entries, mac } = idleMac(t);
+  put(`${scratch}/linked/checkout/.git`, 'gitdir: /origin/.git/worktrees/test');
+  put(`${scratch}/linked/one`, 'one'); put(`${scratch}/linked/two`, 'two');
+  const files = () => [...entries.keys()].filter((p) => p.startsWith(`${home}/AgentBundles/`));
+  const write = fs.writeFileSync;
+  fs.writeFileSync = (p, ...args) => { if (p.endsWith('/one')) throw new Error('disk full'); write(p, ...args); };
+  assert.deepEqual((await run()).removed, []);
+  const partial = files();
+  assert.ok(partial.some((p) => p.endsWith('/two')));
+  assert.deepEqual((await run()).removed, []);
+  assert.deepEqual(files(), partial);
+  fs.writeFileSync = write;
+  mac.gitFails = true;
+  assert.deepEqual((await run()).removed, []);
+  const saved = files();
+  mac.reverse = true;
+  assert.deepEqual((await run()).removed, []);
+  assert.deepEqual(files(), saved);
+  assert.equal(effects.filter(([op]) => op === 'save').length, 2);
+  assert.equal(effects.filter(([op]) => op === 'git').length, 2);
+  entries.get(saved.find((p) => p.endsWith('/one'))).body = 'bad';
+  mac.gitFails = false;
+  assert.deepEqual((await run()).removed, [], 'reused copies must still match before removal');
+  assert.equal(effects.filter(([op]) => op === 'git').length, 2);
+  assert.ok(!effects.some(([op]) => op === 'remove'));
+});
+
+test('idle Mac: Xcode markers work even in a directory named target without a Cargo marker', async (t) => {
+  const { home, put, run, effects } = idleMac(t);
+  const repo = `${home}/code/repo`;
+  put(`${repo}/.git`);
+  put(`${repo}/target/info.plist`, 'x'); put(`${repo}/target/Build`);
+  put(`${repo}/source/target/main.rs`, 'stay');
+  assert.deepEqual(buildOutputsIn(repo), [`${repo}/target`]);
+  await run();
+  assert.deepEqual(effects, [['remove', `${repo}/target`], ['stamp'], ['log']]);
+});
 
 test('idle Mac: preview finds a running session’s old dd, not the rest of the session', async (t) => {
   const { run, put, scratch, opens, recent, effects, lines } = idleMac(t);
@@ -1885,34 +2017,35 @@ test('idle Mac: unknown state, session records, protected data and nested checko
   assert.ok(effects.every(([op]) => ['stamp', 'log'].includes(op)));
 });
 
-test('idle Mac: save and verify every loose file before Git or cleanup; a failure or renewed use keeps the original', async (t) => {
-  const { d, run, put, scratch, effects, entries, opens } = idleMac(t);
+for (const failure of ['full', 'corrupt', 'open', 'changed']) test(`idle Mac: ${failure} during rescue keeps the original before Git or cleanup`, async (t) => {
+  const { run, put, scratch, effects, opens } = idleMac(t);
   const dir = `${scratch}/linked`, wt = put(`${dir}/checkout`);
   put(`${wt}/.git`, 'gitdir: /origin/.git/worktrees/test');
   put(`${dir}/one/note`, 'first'); put(`${dir}/two/note`, 'second');
   const write = fs.writeFileSync;
-  for (const failure of ['full', 'corrupt', 'open', 'changed']) {
-    let n = 0;
-    fs.writeFileSync = (p, body, opts) => {
-      if (++n === 2) {
-        if (failure === 'full') throw new Error('disk full');
-        if (failure === 'corrupt') body = 'bad copy';
-        if (failure === 'open') opens.set(dir, [104]);
-        if (failure === 'changed') put(`${dir}/new`, 'fresh', { mtimeMs: NOW });
-      }
-      write(p, body, opts);
-    };
-    const r = await run();
-    assert.equal(n, 2);
-    assert.deepEqual(r.removed, []);
-    assert.equal(r.freed, 0);
-    assert.ok(r.scratch_kept.some((x) => x.dir === dir));
-    assert.ok(!effects.some(([op]) => op === 'git' || op === 'remove'));
-    opens.clear();
-  }
-  entries.get(`${dir}/new`).mtimeMs = NOW - DAY * 2;
-  fs.writeFileSync = write;
-  effects.length = 0;
+  let n = 0;
+  fs.writeFileSync = (p, body, opts) => {
+    if (++n === 2) {
+      if (failure === 'full') throw new Error('disk full');
+      if (failure === 'corrupt') body = 'bad copy';
+      if (failure === 'open') opens.set(dir, [104]);
+      if (failure === 'changed') put(`${dir}/new`, 'fresh', { mtimeMs: NOW });
+    }
+    write(p, body, opts);
+  };
+  const r = await run();
+  assert.equal(n, 2);
+  assert.deepEqual(r.removed, []);
+  assert.equal(r.freed, 0);
+  assert.ok(r.scratch_kept.some((x) => x.dir === dir));
+  assert.ok(!effects.some(([op]) => op === 'git' || op === 'remove'));
+});
+
+test('idle Mac: verified loose files precede Git cleanup and a fresh check of the remaining parent', async (t) => {
+  const { run, put, scratch, effects, entries } = idleMac(t);
+  const dir = `${scratch}/linked`, wt = put(`${dir}/checkout`);
+  put(`${wt}/.git`, 'gitdir: /origin/.git/worktrees/test');
+  put(`${dir}/one/note`, 'first'); put(`${dir}/two/note`, 'second'); put(`${dir}/new`, 'work');
   const r = await run();
   assert.deepEqual(effects.map(([op]) => op), ['save', 'save', 'save', 'git', 'remove', 'stamp', 'log']);
   assert.deepEqual(effects[3], ['git', wt]);
@@ -1940,7 +2073,7 @@ test('idle Mac: a day-old child can go below the floor; an ended session still n
   assert.equal(String(entries.get(`${r.removed[0].saved}/notes.txt`).body), 'one copy');
 });
 
-test('under the floor, only quiet scratch of an ended session with its git work saved goes, and a linked worktree goes through git', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
+test('under the floor, only quiet scratch of an ended session with its git work saved goes, and a linked worktree goes through git', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async (t) => {
   const { buildSweep } = await import('../src/disk-prune.mjs');
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-ses-'))), tmp = path.join(home, 'tmp'), reg = path.join(home, '.claude', 'sessions'), ids = {};
   const g = (d, ...a) => execFileSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' }).toString();
@@ -1966,7 +2099,11 @@ test('under the floor, only quiet scratch of an ended session with its git work 
     execFileSync('git', ['clone', '-q', '-b', 'x', origin, path.join(dirs.parent, 'c')], { stdio: 'pipe' }); g(path.join(dirs.parent, 'c'), 'worktree', 'add', '-q', '--detach', path.join(home, 'outside'));
     fs.mkdirSync(path.join(log('agent'), 'subagents'), { recursive: true });
     age(tmp); age(path.join(home, '.claude', 'projects'));
-    fs.writeFileSync(path.join(log('agent'), 'subagents', 'a.jsonl'), '{}'); fs.writeFileSync(`${log('talking')}.jsonl`, '{}'); fs.rmSync(`${log('nolog')}.jsonl`); fs.writeFileSync(path.join(dirs.fresh, 'f'), 'y');
+    // lutimes cannot backdate ctime. Advance the observation clock and timestamp only the active entries there.
+    const now = Date.now() + DAY;
+    t.mock.method(Date, 'now', () => now);
+    const fresh = (p, body) => { fs.writeFileSync(p, body); fs.utimesSync(p, new Date(now), new Date(now)); };
+    fresh(path.join(log('agent'), 'subagents', 'a.jsonl'), '{}'); fresh(`${log('talking')}.jsonl`, '{}'); fs.rmSync(`${log('nolog')}.jsonl`); fresh(path.join(dirs.fresh, 'f'), 'y');
     fs.writeFileSync(path.join(reg, 'me.json'), JSON.stringify({ pid: process.pid, sessionId: ids.running }));
     fs.symlinkSync(process.execPath, path.join(home, 'claude'));
     claude = spawn(path.join(home, 'claude'), ['-e', "console.log('up'); setInterval(() => {}, 1e6)"], { cwd: home, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -1981,7 +2118,7 @@ test('under the floor, only quiet scratch of an ended session with its git work 
     assert.deepEqual(left(), all.filter((n) => !['ended', 'linked'].includes(n)));
     assert.doesNotMatch(g(main, 'worktree', 'list'), new RegExp(ids.linked), 'git no longer lists the worktree');
     const why = Object.fromEntries(rows.at(-1).scratch_kept.map((x) => [Object.keys(dirs).find((n) => dirs[n] === x.dir), x.why]));
-    assert.deepEqual(why, { locked: 'git would not remove a worktree in it', unsaved: 'a git checkout in it has uncommitted or untracked changes', bare: 'a git checkout in it could not be read', parent: 'a git repository in it has a worktree elsewhere', running: `its session is running (pid ${process.pid})`, nolog: 'its transcript could not be found', unlisted: `an unlisted Claude session is running in its project (pid ${claude.pid})` });
+    assert.deepEqual(why, { locked: 'a worktree in it is locked or unavailable', unsaved: 'a git checkout in it has uncommitted or untracked changes', bare: 'a git checkout in it could not be read', parent: 'a git repository in it has a worktree elsewhere', running: `its session is running (pid ${process.pid})`, nolog: 'its transcript could not be found', unlisted: `an unlisted Claude session is running in its project (pid ${claude.pid})` });
     assert.equal(rows.at(-1).kept['session scratch: its transcript changed within 6 h'], 2);
     assert.equal(rows.at(-1).kept['session scratch: it changed within 6 h'], 1);
   } finally { claude?.kill(); fs.rmSync(home, { recursive: true, force: true }); }

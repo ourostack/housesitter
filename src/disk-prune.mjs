@@ -45,6 +45,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { archive, compressHistory, deps as shepherdDeps, readTail } from '@ouro.bot/shepherd';
 import { realDeps, snapshot, stateDir } from './copilot-app.mjs';
 import { iso, readJson, realTell, writeJson } from './recovery.mjs';
@@ -878,19 +879,20 @@ function ownedFolder(dir) {
   return st;
 }
 
-const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino && a.ctimeMs === b.ctimeMs && a.size === b.size;
+const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino && a.ctimeMs === b.ctimeMs && a.mtimeMs === b.mtimeMs && a.size === b.size;
 
 // A build marker never authorizes removing an embedded checkout. Scratch has its own Git checks and
 // saves small files regardless of their suffix, including ignored notes inside a clean checkout.
 function sweepFiles(dir, until, scratch) {
-  const root = ownedFolder(dir), stack = [dir], files = [];
+  const root = ownedFolder(dir), stack = [{ p: dir, products: false }], files = [], entries = new Map();
   let bytes = 0;
   while (stack.length) {
-    const p = stack.pop();
+    const { p, products } = stack.pop();
     if (Date.now() >= until) throw new Error('the sweep time limit was reached');
     if (HELD.test(p) || SWEEP_PROTECTED.test(p)) throw new Error('it contains protected files or session records');
     const st = fs.lstatSync(p);
     if (st.dev !== root.dev || st.uid !== root.uid) throw new Error('it contains an unknown owner or mount');
+    if (scratch) entries.set(p, st);
     // SwiftPM links debug and release into its build products. Never follow a link.
     if (!scratch && st.isSymbolicLink() && path.basename(p) !== '.git') continue;
     if (!(st.isFile() || st.isDirectory())) throw new Error('it contains a link or special file');
@@ -899,15 +901,23 @@ function sweepFiles(dir, until, scratch) {
       continue;
     }
     if (st.isDirectory()) {
-      const names = fs.readdirSync(p);
-      if (['HEAD', 'objects', 'refs'].every((n) => names.includes(n))) throw new Error('it contains a bare repository');
-      for (const n of names) stack.push(path.join(p, n));
-    } else if (scratch && st.size <= 1024 * 1024) {
-      files.push({ p, st });
-      bytes += st.blocks * 512;
+      const children = fs.readdirSync(p, { withFileTypes: true });
+      if (['HEAD', 'objects', 'refs'].every((n) => children.some((e) => e.name === n))) throw new Error('it contains a bare repository');
+      const plist = children.some((e) => e.name === 'info.plist' && e.isFile());
+      for (const e of children) {
+        const generated = e.isDirectory() && (e.name === 'ModuleCache.noindex' || (e.name === 'Build' && plist));
+        stack.push({ p: path.join(p, e.name), products: products || generated });
+      }
+    } else if (scratch) {
+      if (st.size <= 1024 * 1024) {
+        files.push({ p, st });
+        bytes += st.blocks * 512;
+      } else if (!products || !/\.(?:o|pcm|pch|swiftmodule|a|dylib)$/.test(p)) {
+        throw new Error('it contains a large file not known to be rebuildable');
+      }
     }
   }
-  return { files, bytes, root };
+  return { files, bytes, entries };
 }
 
 // Run folders of the lane pool: each holds one run's checkouts, and `<laneHome>/runs/<run>/copilot.pid` names its live process.
@@ -954,29 +964,29 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, sweep = fals
   }
   const outputs = deps.buildOutputs?.({ until: stageEnd, sweep }) || [];
   const sessions = sweep && !late() && Date.now() < stageEnd ? deps.sessionScratch?.() || [] : [];
-  const cmds = outputs.length || sessions.length ? deps.buildCommands?.() : [];
+  const commands = () => deps.buildCommands?.({ until: stageEnd, sweep });
+  const cmds = outputs.length || sessions.length ? commands() : [];
   const building = (root, list) => !list || list.some((c) => c.includes(`${root}/`) || c.endsWith(root) || c.includes(`${root} `));
-  if (!cmds) keep(K, 'ps did not answer');
+  if (!cmds) keep(K, 'build activity could not be checked');
   for (const x of cmds ? outputs : []) {
     if (late()) break;
     const root = x.standalone ? x.dir : x.checkout;
     const why = held(x.dir) || (building(root, cmds) ? `a build is running in ${x.standalone ? 'it' : 'its checkout'}` : null);
     if (why) { keep(K, why); continue; }
     if (Date.now() > stageEnd) { waiting++; continue; }
-    const independent = sweep && !x.standalone && !t.folderOnly && deps.quietSince?.(x.dir, t.buildSweepIdle, { until: stageEnd, inclusive: true }) === true;
+    const independent = sweep && !x.standalone && !t.folderOnly && deps.quietSince?.(x.dir, t.buildSweepIdle, { until: stageEnd, inclusive: true, changes: true }) === true;
     const scope = t.folderOnly || independent ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
     const quietMs = independent ? t.buildSweepIdle : x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
-    if (!quiet.has(scope)) quiet.set(scope, independent || (deps.quietSince ? deps.quietSince(scope, quietMs) : deps.quietFor(scope, quietMs) >= quietMs));
+    if (!quiet.has(scope)) quiet.set(scope, independent || (deps.quietSince ? deps.quietSince(scope, quietMs, { until: stageEnd, changes: sweep && !x.standalone }) : deps.quietFor(scope, quietMs) >= quietMs));
     if (!quiet.get(scope)) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
     if (!x.standalone && deps.ignored?.(x.dir) !== true) { keep(K, 'git does not ignore it'); continue; }
     if (sweep && !x.standalone && deps.checkBuild) {
       const unsafe = deps.checkBuild(x.dir, stageEnd);
       if (unsafe) { keep(K, unsafe); continue; }
     }
-    const remove = independent ? (dir) => {
-      if (building(root, deps.buildCommands()) || deps.ignored(dir) !== true ||
-          deps.quietSince(dir, t.buildSweepIdle, { until: stageEnd, inclusive: true }) !== true ||
-          isOpen(dir, { until: stageEnd, strict: true }) !== false || late() || Date.now() >= stageEnd) throw new Error('build activity could not be ruled out');
+    const remove = sweep && !x.standalone ? (dir) => {
+      if (deps.ignored(dir) !== true || deps.quietSince(dir, quietMs, { until: stageEnd, inclusive: independent, changes: true }) !== true ||
+          isOpen(scope, { until: stageEnd, strict: true }) !== false || building(root, commands()) || late() || Date.now() >= stageEnd) throw new Error('build activity could not be ruled out');
       deps.remove(dir);
     } : deps.remove;
     take(x.dir, 'idle build output', { scope, remove });
@@ -998,10 +1008,10 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, sweep = fals
     try { folders = status.pid ? deps.scratchFolders(session) : [session]; } catch (e) { keepScratch(session, e.message); continue; }
     for (const dir of folders) {
       if (late() || Date.now() >= stageEnd) break;
-      const check = (commands) => {
-        if (building(dir, commands)) return 'a build may be running in it';
-        if (!status.pid) return deps.sessionKeep(dir, ms);
-        if (deps.quietSince(dir, ms, { until: stageEnd, inclusive: true }) !== true) return 'it changed within 24 h or could not be checked';
+      const check = (list, afterGit = false) => {
+        if (building(dir, list)) return 'a build may be running in it';
+        if (!status.pid) return deps.sessionKeep(dir, ms, afterGit);
+        if (!afterGit && deps.quietSince(dir, ms, { until: stageEnd, inclusive: true, changes: true }) !== true) return 'it changed within 24 h or could not be checked';
         const saved = deps.scratchSaved(dir);
         return saved === true ? null : saved || 'its git checkouts could not be checked';
       };
@@ -1009,13 +1019,11 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, sweep = fals
       if (why) { keepScratch(dir, why); continue; }
       try {
         const scratch = deps.scratchFiles(dir, stageEnd);
-        const remove = () => {
-          const changed = check(deps.buildCommands());
+        const ready = (afterGit) => {
           const current = deps.sessionState(session);
-          if (changed || current.pid !== status.pid || (!current.pid && current.why)) throw new Error('activity changed while saving');
-          deps.removeScratch(dir, scratch, stageEnd, () => isOpen(dir, { until: stageEnd, strict: true }) === false && !late() && Date.now() < stageEnd);
+          return current.pid === status.pid && (current.pid || !current.why) && !check(commands(), afterGit) && !late() && Date.now() < stageEnd;
         };
-        const error = take(dir, 'quiet session scratch', { scratch, remove });
+        const error = take(dir, 'quiet session scratch', { scratch, remove: () => deps.removeScratch(dir, scratch, stageEnd, ready) });
         if (error) keepScratch(dir, error);
       } catch (e) { keepScratch(dir, e.message); }
     }
@@ -1236,8 +1244,15 @@ export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infin
       if (!e.isDirectory() || e.isSymbolicLink() || e.name === '.git' || e.name === 'session-state') continue;
       const p = path.join(dir, e.name);
       if (skip?.(p)) continue;
-      if (e.name === 'node_modules') { if (!lane && has(p, '.cache')) found.push(path.join(p, '.cache')); continue; }
-      if (e.name === 'target') { if (has(p, 'CACHEDIR.TAG') && (lane || has(dir, 'Cargo.toml')) || (lane && path.basename(dir) === 'engine')) found.push(p); continue; }
+      if (e.name === 'node_modules' || e.name === 'target') {
+        if (e.name === 'target' && ((has(p, 'CACHEDIR.TAG') && (lane || has(dir, 'Cargo.toml'))) || (lane && path.basename(dir) === 'engine'))) found.push(p);
+        else if (!lane) {
+          // Recognize an Xcode folder even under a reserved name, without walking its dependencies.
+          if (byContents) walk(p, maxDepth + 1);
+          if (e.name === 'node_modules' && found.at(-1) !== p && has(p, '.cache')) found.push(path.join(p, '.cache'));
+        }
+        continue;
+      }
       if (lane ? LANE_SCRATCH.test(e.name) && !holdsCheckout(p) : (e.name === '.build' && has(dir, 'Package.swift')) || (!byContents && e.name === 'DerivedData')) { found.push(p); continue; }
       if (depth < maxDepth || (!lane && byContents)) walk(p, depth + 1);
     }
@@ -1455,16 +1470,17 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     if (r.error || r.status !== 0 || !r.stdout?.trim() || r.stdout.trimEnd().split('\n').some((line) => !/^ *\d+ +\S/.test(line))) return unknown;
     try {
       for (const f of fs.readdirSync(reg)) if (f.endsWith('.json')) {
-        const x = JSON.parse(fs.readFileSync(path.join(reg, f), 'utf8')), pid = Number(x.pid);
-        if (!Number.isSafeInteger(pid) || pid < 1 || !x.sessionId || known.has(pid)) return unknown;
-        known.set(pid, x.sessionId);
+        const x = JSON.parse(fs.readFileSync(path.join(reg, f), 'utf8')), pid = x.pid;
+        if (!Number.isSafeInteger(pid) || pid < 1 || known.has(pid) || (/^\d+\.json$/.test(f) && f !== `${pid}.json`)) return unknown;
+        if (typeof x.sessionId !== 'string' || !UUID.test(x.sessionId)) return unknown;
+        known.set(pid, x.sessionId.toLowerCase());
       }
     } catch { return unknown; }
     for (const [, id, comm] of r.stdout.matchAll(/^ *(\d+) (.*)$/gm)) {
       const pid = Number(id);
       const claude = path.basename(comm.trim()) === 'claude' || comm.includes('/claude/versions/');
       if (known.has(pid)) {
-        if (known.get(pid) === path.basename(d)) return { ...(claude ? { pid } : {}), why: `its session is running (pid ${pid})` };
+        if (known.get(pid) === path.basename(d).toLowerCase()) return { ...(claude ? { pid } : {}), why: `its session is running (pid ${pid})` };
         continue;
       }
       if (!claude) continue;
@@ -1606,10 +1622,36 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     tandemCacheTemps: () => tandemCacheTempsIn(path.join(home, '.cache', 'tandem-engine-target')),
     // A build can be between writes, with no files open.
-    buildCommands: () => {
-      const r = sh('/bin/ps', ['-axww', '-o', 'command='], { timeout: 60000 });
-      if (r.error || r.status !== 0 || !r.stdout?.trim()) return null;
-      return r.stdout.split('\n').filter((l) => /(^|\/|\s)(cargo|rustc|xcodebuild|swift|swift-build|swiftc)(\s|$)/.test(l));
+    buildCommands: ({ until = Infinity, sweep = false } = {}) => {
+      const timeout = () => Math.max(1, Math.min(60000, until - Date.now()));
+      const r = sh('/bin/ps', ['-axww', '-o', 'pid=,command='], { timeout: timeout() });
+      if (r.error || r.status !== 0 || r.stderr?.trim() || !r.stdout?.trim()) return null;
+      const commands = [];
+      for (const line of r.stdout.trimEnd().split('\n')) {
+        const match = /^ *(\d+) +(.+)$/.exec(line);
+        if (!match) return null;
+        const [, pid, cmd] = match;
+        if (!/(^|\/|\s)(cargo|rustc|xcodebuild|swift|swift-build|swiftc)(\s|$)/.test(cmd)) continue;
+        commands.push(cmd);
+        if (!sweep) continue;
+        // A builder can use only relative arguments, or none at all. Its cwd is evidence
+        // of use even when the checkout's other open handles belong to an idle agent.
+        if (Date.now() >= until) return null;
+        const cwd = sh(LSOF, ['-nP', '-a', '-p', pid, '-d', 'cwd', '-Fn'], { timeout: timeout() });
+        const dirs = cwd.stdout?.match(/^n\/.*$/gm);
+        if (cwd.error || cwd.status !== 0 || cwd.stderr?.trim() || dirs?.length !== 1 || !cwd.stdout.startsWith(`p${pid}\n`)) return null;
+        let base;
+        try {
+          base = fs.realpathSync(dirs[0].slice(1));
+          if (!fs.lstatSync(base).isDirectory()) return null;
+        } catch { return null; }
+        commands.push(base);
+        for (const arg of cmd.split(/\s+/).slice(1)) {
+          const value = arg.replace(/^[^=]*=/, '');
+          if (value && !value.startsWith('-')) commands.push(path.resolve(base, value));
+        }
+      }
+      return commands;
     },
     ignored: (d) => git(path.dirname(d), ['check-ignore', '-q', '--', path.basename(d)]).status === 0,
     // Checkouts of the lane pool (linked worktrees, one per run) with whether the run is live.
@@ -2043,11 +2085,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
     // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.
-    quietSince: (d, ms, { until = Infinity, inclusive = false } = {}) => {
+    quietSince: (d, ms, { until = Infinity, inclusive = false, changes = false } = {}) => {
       const cutoff = Date.now() - ms;
       const active = (at) => !Number.isFinite(at) || (inclusive ? at > cutoff : at >= cutoff);
+      const recent = (st) => active(st.mtimeMs) || (changes && active(st.ctimeMs));
       let st; try { st = fs.lstatSync(d); } catch { return false; }
-      if (active(Math.max(st.mtimeMs, gitActivity(d)))) return false;
+      if (recent(st) || active(gitActivity(d))) return false;
       if (!st.isDirectory()) return true;
       const stack = [d];
       while (stack.length) {
@@ -2057,7 +2100,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         for (const e of ents) {
           const p = path.join(cur, e.name);
           let est; try { est = fs.lstatSync(p); } catch { return false; }
-          if (active(est.mtimeMs)) return false;
+          if (recent(est)) return false;
           if (est.isDirectory()) stack.push(p);
         }
       }
@@ -2108,15 +2151,28 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const gits = gitsIn(d);
       if (!gits) return 'its git checkouts could not be listed';
       for (const { dir: c, own } of gits) {
-        const bad = 'a git checkout in it could not be read', ask = (...a) => { const r = git(c, ['--no-optional-locks', ...a]); return r.status !== 0 || hung.has(c) ? null : r.stdout.trim(); };
+        const bad = 'a git checkout in it could not be read', ask = (...a) => { const r = git(c, ['--no-optional-locks', ...a]); return r.error || r.status !== 0 || hung.has(c) ? null : r.stdout.trim(); };
         if (own == null) return bad;
         const st = ask('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'), lg = ask('log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches', '--tags'] : []), '--not', '--remotes');
         if (st) return 'a git checkout in it has uncommitted or untracked changes';
         if (lg) return 'a git checkout in it has commits that are not on a remote';
-        const sl = own ? ask('stash', 'list') : '', wl = own ? ask('worktree', 'list', '--porcelain') : '';
+        const sl = own ? ask('stash', 'list') : '', wl = ask('worktree', 'list', '--porcelain', '-z');
         if (sl) return 'a git checkout in it has a stash';
-        if ([st, lg, sl, wl].includes(null) || (own && !wl.startsWith('worktree '))) return bad;
-        if ([...wl.matchAll(/^worktree (.+)$/gm)].some((m) => fs.existsSync(m[1]) && !`${canon(m[1])}/`.startsWith(`${canon(d)}/`))) return 'a git repository in it has a worktree elsewhere';
+        if ([st, lg, sl, wl].includes(null) || !wl.endsWith('\0\0')) return bad;
+        let registered = false;
+        for (const record of wl.slice(0, -2).split('\0\0')) {
+          const [first, ...attrs] = record.split('\0');
+          if (!first.startsWith('worktree /')) return bad;
+          const tree = path.resolve(first.slice('worktree '.length));
+          // Registration outlives a mount. The common repository may hold the only copy
+          // of a detached HEAD, even when the registered path is currently inaccessible.
+          if (own && !`${tree}/`.startsWith(`${canon(d)}/`)) return 'a git repository in it has a worktree elsewhere';
+          if (tree === canon(c)) registered = true;
+          if (!own && tree !== canon(c)) continue;
+          if (attrs.some((a) => /^(?:locked|prunable)(?: |$)/.test(a))) return 'a worktree in it is locked or unavailable';
+          if (own && !gits.some((g) => canon(g.dir) === tree)) return bad;
+        }
+        if (!registered) return bad;
       }
       return true;
     },
@@ -2143,23 +2199,36 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
         ownedFolder(parent);
       }
-      const dest = fs.mkdtempSync(path.join(rescueRoot, 'scratch-'));
+      // An interrupted save or a refused worktree removal must not buy another copy on every pass.
+      const key = createHash('sha256').update(dir);
+      const inventory = files.map(({ p, st }) => JSON.stringify([p, st.dev, st.ino, st.ctimeMs, st.size]));
+      for (const item of inventory.sort()) key.update(item);
+      const dest = path.join(rescueRoot, `scratch-${key.digest('hex')}`);
+      fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
+      if (ownedFolder(dest).mode & 0o077) throw new Error('scratch rescue is not private');
       for (const { p, st } of files) {
         const current = fs.lstatSync(p);
         if (Date.now() >= until || !current.isFile() || !sameEntry(st, current) || fs.realpathSync(p) !== p) throw new Error('could not confirm loose files were unchanged');
         const file = path.join(dest, path.relative(dir, p)), data = fs.readFileSync(p);
-        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(file, data, { flag: 'wx', mode: 0o600 | (st.mode & 0o100), flush: true });
+        let parent = dest;
+        for (const part of path.relative(dir, p).split(path.sep).slice(0, -1)) {
+          parent = path.join(parent, part);
+          fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+          if (ownedFolder(parent).mode & 0o077) throw new Error('scratch rescue is not private');
+        }
+        const copy = fs.lstatSync(file, { throwIfNoEntry: false });
+        if (!copy) fs.writeFileSync(file, data, { flag: 'wx', mode: 0o600 | (st.mode & 0o100), flush: true });
+        else if (!copy.isFile() || copy.nlink !== 1 || copy.uid !== st.uid || copy.size !== st.size || (copy.mode & 0o077)) throw new Error('existing rescue cannot be verified');
         if (data.length !== st.size || !fs.readFileSync(file).equals(data)) throw new Error('saved copy could not be verified');
       }
       return dest;
     },
     // Why a session's scratch stays, or null: the session (its transcript too) must be quiet and ended, and its git work saved.
-    sessionKeep(d, ms) {
+    sessionKeep(d, ms, afterGit = false) {
       const log = path.join(home, '.claude', 'projects', path.basename(path.dirname(d)), path.basename(d)), h = `${ms / 3600000} h`;
       if (!fs.existsSync(`${log}.jsonl`)) return 'its transcript could not be found';
-      if ([`${log}.jsonl`, log].some((p) => fs.existsSync(p) && !this.quietSince(p, ms))) return `its transcript changed within ${h}`;
-      if (!this.quietSince(d, ms)) return `it changed within ${h}`;
+      if ([`${log}.jsonl`, log].some((p) => fs.existsSync(p) && !this.quietSince(p, ms, { changes: true }))) return `its transcript changed within ${h}`;
+      if (!afterGit && !this.quietSince(d, ms, { changes: true })) return `it changed within ${h}`;
       const saved = sessionState(d).why || this.scratchSaved(d);
       return saved === true ? null : saved;
     },
@@ -2167,12 +2236,28 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     removeScratch(d, saved, until, ready) {
       const gits = gitsIn(d);
       if (!gits || gits.some((g) => g.own == null)) throw new Error('its git checkouts could not be listed');
-      const current = this.scratchFiles(d, until);
-      if (!sameEntry(current.root, saved.root) || current.files.length !== saved.files.length ||
-          current.files.some(({ p, st }, i) => p !== saved.files[i].p || !sameEntry(st, saved.files[i].st)) || !ready()) throw new Error('scratch changed or is in use');
+      let expected = saved.entries;
+      const verify = (removed) => {
+        if (!ready(Boolean(removed))) throw new Error('scratch changed or is in use');
+        const { entries } = this.scratchFiles(d, until);
+        // Git changes just the checkout and its direct parent. Do not recursively
+        // remove a sibling written while Git was running, even if it has an old mtime.
+        if (removed) for (const p of expected.keys()) if (p === removed || p.startsWith(`${removed}/`)) expected.delete(p);
+        if (entries.size !== expected.size) throw new Error('scratch contents changed');
+        for (const [p, st] of entries) {
+          const before = expected.get(p);
+          const parent = removed && p === path.dirname(removed);
+          if (!before || st.dev !== before.dev || st.ino !== before.ino) throw new Error('scratch contents changed');
+          if (parent ? !st.isDirectory() : !sameEntry(st, before)) throw new Error('scratch contents changed');
+        }
+        if (this.openFresh(d, { until, strict: true }) !== false || !sameEntry(entries.get(d), ownedFolder(d)) || Date.now() >= until) throw new Error('scratch changed or is in use');
+        expected = entries;
+      };
+      verify();
       for (const g of gits.filter((x) => !x.own && !`${canon(x.common)}/`.startsWith(`${canon(d)}/`)).sort((a, b) => b.dir.length - a.dir.length)) {
         if (gitAt(g.common, ['worktree', 'remove', g.dir], { timeout: removeMs }).status !== 0) throw new Error('git would not remove a worktree in it');
         if (g.dir === d) return;
+        verify(g.dir);
       }
       this.remove(d);
     },
