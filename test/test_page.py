@@ -732,7 +732,7 @@ class Mail(ServerCase):
         for _ in range(2):  # given again until that Mac says its agent has it
             [got] = self.check_in()
             self.assertEqual({k: got[k] for k in ("id", "text", "about", "by")}, {"id": self.ID, "text": "It's slow.\nLook?", "about": "Studio", "by": "Adá Example"})
-        self.assertEqual(self.said()[0]["passed"], "Studio picked it up, but Ada’s agent doesn’t have it yet", "handed over isn't had")
+        self.assertEqual(self.said()[0]["passed"], "Studio picked it up, but hasn’t said that Ada’s agent has it", "handed over isn't had")
         for wrong in (self.OTHER, "100.64.0.2"):
             self.assertEqual(self.post("/api/mail", wrong, message=self.ID)[0], 404)
             self.assertEqual(self.post("/api/mail", wrong, message=self.ID, id="b" * 32, text="Not me")[0], 404)
@@ -812,7 +812,17 @@ class Mail(ServerCase):
     def test_twins_that_nothing_tells_apart_get_nothing_and_a_new_address_is_no_twin(self):
         self.check_in(self.OTHER)
         self.assertIn("can’t be told apart", self.send()[1]["error"])
-        self.later(10)
+        self.later(60 * 23)
+        self.check_in(self.OTHER)
+        self.assertIn("can’t be told apart", self.send()[1]["error"], "it may be off for the night")
+        self.later(60 * 25)
+        self.check_in(self.OTHER)
+        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True, sleeps=True)
+        self.later(60 * 25)
+        self.check_in(self.OTHER)
+        self.assertIn("can’t be told apart", self.send()[1]["error"], "a laptop may be away for days")
+        self.check_in()
+        self.later(60 * 25)
         self.check_in(self.OTHER)
         self.assertEqual(self.send()[0], 200)
         self.assertEqual([m["to"] for m in page.mail()], [self.OTHER])
@@ -822,6 +832,9 @@ class Mail(ServerCase):
         for turn in ids[:120]:
             self.send(turn)
             self.post("/api/mail", self.MAC, message=turn)
+        self.assertEqual(len(page.mail()), 120, "each may still be answered")
+        for turn in ids[:120]:
+            self.assertEqual(self.post("/api/mail", self.MAC, message=turn, id=turn, text="Done")[0], 200)
         self.assertEqual([m["id"] for m in page.mail()], ids[20:120])
         self.assertEqual({self.send(turn)[0] for turn in ids[120:]}, {200})
         self.assertEqual([self.send("%032x" % (200 + i))[0] for i in range(11)], [200] * 10 + [409])
@@ -836,11 +849,11 @@ class Mail(ServerCase):
     def test_answers_from_other_macs_are_read_while_the_agent_here_is_down(self):
         self.send()
         self.post("/api/mail", self.MAC, message=self.ID, id="b" * 32, text="Done")
-        def down(line):
-            raise OSError("no agent")
-        with patch.object(page, "recent", down):
-            self.assertEqual([row["text"] for row in self.said()], ["It's slow.\nLook?", "Done", "Housesitter isn’t answering just now, so its newest messages may be missing."])
-            page.mail(lambda kept: [])
+        for error in (OSError("no agent"), ValueError("it said no")):
+            with patch.object(page, "recent", side_effect=error):
+                self.assertEqual([row["text"] for row in self.said()], ["It's slow.\nLook?", "Done", "Housesitter isn’t answering just now, so some of its messages may be missing here."])
+        page.mail(lambda kept: [])
+        with patch.object(page, "recent", side_effect=OSError("no agent")):
             self.assertRaises(OSError, page.conversation)
 
     def test_a_message_sent_again_stays_with_the_agent_it_was_for(self):

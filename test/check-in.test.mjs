@@ -261,6 +261,11 @@ test('ouro-v2 that ends well without recording it, or cannot be started, costs n
   assert.deepEqual(bad.map((r) => r.ok), [false, true]);
 });
 
+test('a Mac that takes messages always says for whom', () => {
+  assert.equal(record({ fleet: { tell: 'ada' }, freeGb: 100 }).agent, 'ada');
+  assert.equal(record({ fleet: { tell: 'ada', agent: 'Ada' }, freeGb: 100 }).agent, 'Ada');
+});
+
 test('what a KVM sends never names another address, nor becomes part of the command', async (t) => {
   const o = madeUpOuro(t), heard = [];
   await hand(o, async (url) => { heard.push(url); return Response.json({ ok: true }); }, [{ kvm: KVM, mail: [{ ...MAIL, kvm: 'x; touch /tmp/no #' }] }]);

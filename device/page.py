@@ -583,9 +583,10 @@ def waiting(change=None, name="waiting.json"):
 def mail(change=None):
     """What the owner sent to another Mac's own agent, and its answers. That Mac collects them when it checks in, so the agent
     here never has them. `out`: when they were first handed over; `got`: when that agent had it; `back`: when they were taken back.
-    The oldest go once there are over 100, but never one that still waits."""
+    The oldest go once there are over 100, but never one that still waits, nor in its first month one still to be answered."""
     def fewer(kept):
-        old = [m["id"] for m in kept if m["got"] or m["back"]][:max(0, len(kept) - 100)]
+        month = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30 * 86400))
+        old = [m["id"] for m in kept if m["answers"] or m["back"] or m["got"] and m["got"] < month][:max(0, len(kept) - 100)]
         return [m for m in kept if m["id"] not in old]
     with MAILING:
         return waiting(change and (lambda kept: fewer(change(kept))), "mail.json")
@@ -635,8 +636,8 @@ def which(about, to=None):
     tells of goes by that KVM. Where more than one has the name and `to` doesn't say which, all of them to choose from.
     A KVM's Mac and one that checks in are the same only if name and agent are: a wrong guess hands the message to another agent."""
     left = {device: m for device, m in load("macs.json", {}).items() if m["name"] == about}
-    # A Mac that joined Tailscale again has a new address, and the old one stays listed for weeks.
-    left = {device: m for device, m in left.items() if not any(o.get("agent") == m.get("agent") and o["at"] - m["at"] > QUIET_MS for o in left.values())}
+    # A Mac that joined Tailscale again has a new address, and the old one stays listed for weeks. One that sleeps may only be away.
+    left = {device: m for device, m in left.items() if m.get("sleeps") or not any(o.get("agent") == m.get("agent") and o["at"] - m["at"] > 86400000 for o in left.values())}
     found = {}
     for key, m in [("own", own_mac(0))] + [(kvm, k["mac"]) for kvm, k in load("kvms.json", {}).items() if k["mac"]]:
         if m["name"] == about:
@@ -663,7 +664,7 @@ def with_mail(said):
                 else "%s no longer takes messages from the app, so nobody has this." % mac if to and not to.get("takes") and not m["out"]
                 else "%s no longer takes messages from the app." % mac if to and not to.get("takes")
                 else "%s hasn’t checked in for %s. This waits here until it does." % (mac, "%d minutes" % quiet if quiet < 120 else "%d hours" % (quiet // 60) if quiet < 2880 else "days") if quiet >= 3
-                else "%s picked it up, but %s doesn’t have it yet" % (mac, whose if m["agent"] else "its agent") if m["out"]
+                else "%s picked it up, but hasn’t said that %s has it" % (mac, whose if m["agent"] else "its agent") if m["out"]
                 else "Waiting for %s to pick it up" % mac)
         rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word, "back": not m["got"] and not m["back"], "quiet": quiet >= 3 and not m["got"] and not m["back"]}]
         for row in rows + [{"from": "agent", "who": whose, **a} for a in m["answers"]]:
@@ -856,10 +857,10 @@ def conversation():
     try:
         with_agent = own_conversation()
         LAST[:] = with_agent["said"]
-    except OSError:
+    except (OSError, ValueError, KeyError):
         if not mail():
             raise
-        note = {"from": "app", "text": "Housesitter isn’t answering just now, so its newest messages may be missing.", "at": None, "id": "away"}
+        note = {"from": "app", "text": "Housesitter isn’t answering just now, so some of its messages may be missing here.", "at": None, "id": "away"}
         with_agent = {"said": LAST + [note], "working": False, "asks": []}
     return dict(with_agent, said=with_mail(list(with_agent["said"])))
 

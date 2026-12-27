@@ -167,8 +167,8 @@
       "when": "To answer a message the owner sent you from the Housesitter app; the message itself gives this command with its id and KVM filled in.",
       "errors": [
         { "code": "input-missing", "means": "--kvm or the words of the answer are missing.", "fix": "Copy the whole command from the message, and put the answer on stdin or after the id." },
-        { "code": "input-invalid", "means": "--kvm names no KVM on this tailnet.", "fix": "Use the --kvm the message gives." },
-        { "code": "action-failed", "means": "Tailscale or the KVM didn't answer, or the message was sent to another Mac.", "fix": "Run the same command again: an answer sent twice shows once. If it fails twice, reach the owner the usual way." }
+        { "code": "input-invalid", "means": "--kvm names no KVM on this tailnet, or the KVM won't take the answer: the message was sent to another Mac, or the answer is over 8,000 characters. The error says which.", "fix": "Don't send the same again. Use the id and --kvm the message gives, and split a long answer." },
+        { "code": "action-failed", "means": "Tailscale or the KVM didn't answer.", "fix": "Run the same command again: an answer sent twice shows once. If it fails twice, reach the owner the usual way." }
       ]
     },
     {
