@@ -35,8 +35,10 @@ public func plainWords(_ markdown: String) -> String {
 
 // Foundation keeps unmatched openers as text. A partial destination is still part of the answer.
 private func unfinishedProse(_ words: String) -> String {
+    guard words.contains("](") || words.contains("**") || words.contains("__") else { return words }
     let prose = words.replacing(/(^|\s)\[([^\[\]\n]+)\]\((?![^)\n]*\))/) { match in
-        let space = words[match.range.upperBound...].first?.isWhitespace == false ? " " : ""
+        // Foundation can put the destination in the next run as an automatic link.
+        let space = words[match.range.upperBound...].first?.isWhitespace == true ? "" : " "
         return "\(match.1)\(match.2)\(space)"
     }
     // A lone * or _ can be part of a name. Only treat it as emphasis alongside another unfinished construct.

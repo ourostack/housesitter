@@ -286,6 +286,7 @@ import Testing
 
     @Test func anUnfinishedAnswerKeepsItsWords() {
         #expect(plainWords("2 * 3 * 4, snake_case_name and **half a") == "2 * 3 * 4, snake_case_name and half a")
+        #expect(plainWords("Read [résumé](") == "Read résumé")
         #expect(plainWords("Read [résumé](https://example.invalid/a_b") == "Read résumé https://example.invalid/a_b")
         #expect(plainWords("**Déjà fini** and **café encore") == "Déjà fini and café encore")
     }
