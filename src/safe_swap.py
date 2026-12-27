@@ -254,6 +254,10 @@ class Swapper:
                 j["result"] = self._finish(j, held, dirs)
             except OSError as e:
                 j["result"] = "failed: %s" % e.strerror  # both files stay where they are, and in the journal
+        self._dates(dirs)
+
+    def _dates(self, dirs):
+        """Give the folders their own modified times back, unless somebody else changed them too."""
         for d, (first, ours) in dirs.items():
             now = lstat(d)
             if first and now and now.st_mtime_ns == ours:
