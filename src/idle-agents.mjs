@@ -211,6 +211,36 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   return { removed, bytes };
 }
 
+/** Deletes simulators somebody made and left: shut down, not used for `quiet`, and named by no running command. Xcode names its own
+ * after their device type, so one with that name stays, whoever made it. A name is all that tells them apart: one a person made and
+ * named goes too, with everything in it. `sims.list()`: [{ udid, name, type, state, used, bytes }], or null. */
+export function sweepIdleSimulators({ sims, processes, now, quiet, dry, keep, out, late = () => false }) {
+  const removed = [], why = (d) => {
+    if (d.name === d.type || !d.type) return 'it may be one of Xcode\'s own';
+    if (d.state !== 'Shutdown') return 'it is not shut down';
+    if (!(d.used < now - quiet)) return 'it was used within 24 h';
+    const all = processes();
+    return !all ? 'the running processes could not be listed' : all.some(({ command }) => command.includes(d.udid) || command.includes(d.name)) ? 'a running process names it' : null;
+  };
+  let bytes = 0;
+  const found = sims.list();
+  if (!found) { keep('simctl did not answer'); return { removed, bytes }; }
+  for (let d of found) {
+    if (late()) break;
+    const { udid } = d;
+    let kept = why(d);
+    if (!kept && !dry) { // asked again last thing: somebody may have started it since
+      d = (sims.list() || []).find((x) => x.udid === udid);
+      kept = d ? why(d) : 'it could not be listed again';
+    }
+    if (kept) { keep(kept); continue; }
+    if (!dry && !sims.remove(udid)) { keep('simctl would not delete it'); out(`simctl would not delete simulator ${d.name} (${udid})`); continue; }
+    bytes += d.bytes; removed.push({ dir: d.dir, simulator: d.name, bytes: d.bytes });
+    out(`${dry ? 'would delete' : 'deleted'} idle simulator ${d.name} (${udid}): ${(d.bytes / 1073741824).toFixed(1)} GiB`);
+  }
+  return { removed, bytes };
+}
+
 /** Runs `work` unless another run is at it: two would undo each other's renames. A lock whose process is gone, or 6 hours old, is taken
  * over. Null when it could not have the lock. */
 export function oneAtATime(file, alive, work) {

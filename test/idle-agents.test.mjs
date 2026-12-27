@@ -148,6 +148,39 @@ test('Xcode output is known by what it holds, and never when anything else lies 
   } finally { m.done(); }
 });
 
+test('only a simulator somebody made, shut down and unused for a day, is deleted, and only when asked to', async () => {
+  const m = mac(), old = m.now - 48 * HOUR, gone = [], sim = (name, more = {}) => ({ udid: `U-${name}`, dir: `/d/${name}`, name, type: 'iPhone 17', state: 'Shutdown', used: old, bytes: GIB, ...more });
+  const all = [sim('left'), sim('iPhone 17'), sim('no-type', { type: undefined }), sim('booted', { state: 'Booted' }), sim('recent', { used: m.now - HOUR }), sim('undated', { used: NaN }), sim('named'), sim('started-since')];
+  let asked = 0;
+  const simulators = { list: () => { asked++; return all.map((d) => (d.name === 'started-since' && asked > 1 ? { ...d, state: 'Booted' } : d)); }, remove: (u) => { gone.push(u); return true; } };
+  const more = { simulators, idle: () => ({ ...m.deps.idle(), processes: () => [{ command: 'xcodebuild test -destination id=U-named' }] }) }, SIMS = diskPruneSettings({ idle_simulators: true });
+  try {
+    await m.sweep({}, {}, more); await m.sweep(ON, {}, more); assert.deepEqual(gone, [], 'off unless its own setting is on'); assert.equal(asked, 0);
+    const p = await m.sweep({}, { dry_run: true }, more); assert.deepEqual(gone, []); assert.match(buildSweepSummary(p), /idle_simulators on, it would also free 2\.0 GiB from 2 simulator/);
+    asked = 0; const r = await m.sweep(SIMS, {}, more);
+    assert.deepEqual(gone, ['U-left']); assert.equal(r.freed, GIB);
+    await m.sweep(SIMS, {}, { ...more, simulators: { ...simulators, list: () => null } }); await m.sweep(SIMS, {}, { simulators, idle: () => ({ ...m.deps.idle(), processes: () => null }) });
+    assert.deepEqual(gone, ['U-left'], 'no answer from simctl or ps keeps them all');
+  } finally { m.done(); }
+});
+
+test('a real Mac: simctl deletes an unused simulator somebody made, and Xcode\'s own and a started one stay', { skip: !process.env.REAL_BUILDS && 'set REAL_BUILDS=1 on a Mac with Xcode' }, async () => {
+  const simctl = (...a) => execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8', maxBuffer: 1 << 26 }).trim(), user = path.join(os.userInfo().homedir);
+  const m = mac(), made = [], { simulators } = realDiskDeps({ home: user, state: path.join(m.home, 'st') }), list = () => simulators.list(), get = (u) => list().find((d) => d.udid === u);
+  const type = JSON.parse(simctl('list', '-j', 'devicetypes')).devicetypes.filter((t) => t.name.startsWith('iPhone')).at(-1), make = (name) => { const u = simctl('create', name, type.identifier); made.push(u); return u; };
+  try {
+    const own = list().filter((d) => d.name === d.type).map((d) => d.udid); assert.ok(own.length > 0, 'the runner has Xcode\'s own');
+    const [left, on, typed] = [make('left-over'), make('in-use'), make(type.name)], before = get(on).used;
+    simctl('boot', on); console.log('starting it moved its last use:', get(on).used > before);
+    const sweep = (now) => m.sweep(diskPruneSettings({ idle_simulators: true }), {}, { simulators, now: () => now });
+    await sweep(Date.now()); assert.ok(get(left) && get(on) && get(typed), 'just made, so all stay');
+    await sweep(m.now); assert.equal(get(left), undefined); assert.equal(get(on).state, 'Booted'); assert.ok(get(typed)); assert.ok(own.every(get));
+    assert.equal(fs.existsSync(path.join(user, 'Library', 'Developer', 'CoreSimulator', 'Devices', left)), false);
+    simctl('shutdown', on); await sweep(Date.now()); assert.equal(get(on).state, 'Shutdown', 'it was used just now');
+    console.log(m.lines.filter((l) => /simulator/.test(l)).join('\n'));
+  } finally { try { simctl('shutdown', made[1]); } catch { /* already */ } for (const u of made) { try { simctl('delete', u); } catch { /* deleted */ } } m.done(); }
+});
+
 test('real output of Xcode, SwiftPM and Cargo goes whole, and nothing of it is copied out', { skip: !process.env.REAL_BUILDS && 'set REAL_BUILDS=1 on a Mac with Xcode and Cargo' }, async () => {
   const m = mac(), pkg = path.join(m.pad, 'pkg'), dep = path.join(m.home, 'dep'), run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1 << 28 });
   try {
