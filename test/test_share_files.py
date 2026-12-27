@@ -1,4 +1,5 @@
 """Sharing identical files between worktrees (src/safe_swap.py, src/share_files.py), on made-up folders. macOS only."""
+from hermetic import tearDownModule, ROOT, TMP  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import json
 import mmap
 import os
@@ -9,7 +10,6 @@ import threading
 import time
 import unittest
 
-from hermetic import ROOT, TMP, tearDownModule  # noqa: F401
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 DARWIN = sys.platform == "darwin"
