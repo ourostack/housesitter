@@ -865,6 +865,54 @@ const background = (cmd, args) => (fs.existsSync('/usr/sbin/taskpolicy')
   ? ['/usr/sbin/taskpolicy', ['-b', '/usr/bin/nice', '-n', '10', cmd, ...args]]
   : ['/usr/bin/nice', ['-n', '10', cmd, ...args]]);
 const nice = (cmd, args, o) => sh(...background(cmd, args), o);
+
+// Both the daily breakdown and check-in leave the folders macOS asks the user's permission to read alone.
+const personal = ['Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public'];
+const kids = (dir, skip) => {
+  try { return fs.readdirSync(dir).filter((n) => !skip.includes(n)).map((n) => [path.join(dir, n), n]); }
+  catch (e) { if (e.code !== 'ENOENT') console.error(`Could not list disk usage folders (${e.code}).`); return []; }
+};
+
+// A check-in has seconds, not the cleaner's fifteen minutes. Measure only directories, without following links,
+// crossing to another volume, opening session histories or updating the cleaner's index.
+export function checkInFolders(home = os.homedir()) {
+  const sizes = {}, seen = new Set(), until = performance.now() + 15000, device = fs.statSync(home).dev;
+  let partial = false;
+  const local = (dir) => {
+    let st;
+    try { st = fs.lstatSync(dir, { throwIfNoEntry: false }); }
+    catch { partial = true; return null; }
+    return st?.isDirectory() && st.dev === device ? st : null;
+  };
+  const roots = [[os.tmpdir(), '$TMPDIR'], ['/private/tmp', '/private/tmp']];
+  const add = (name) => roots.push([path.join(home, name), `~/${name}`]);
+  add('AgentBundles');
+  add('code');
+  if (local(path.join(home, '.copilot'))) {
+    add('.copilot/session-state');
+    add('.copilot/copilot-worktrees');
+    for (const [, n] of kids(path.join(home, '.copilot'), ['session-state', 'copilot-worktrees'])) add(`.copilot/${n}`);
+  }
+  if (local(path.join(home, 'Library'))) {
+    for (const n of ['Caches', 'Developer', 'Metadata', 'pnpm']) add(`Library/${n}`);
+  }
+  const skip = [...personal, '.Trash', 'Library', '.copilot'].map((n) => n.toLowerCase());
+  for (const [, n] of kids(home, [])) if (!skip.includes(n.toLowerCase())) add(n);
+  roots.push(['/opt', '/opt'], ['/Applications', '/Applications']);
+  for (const [dir, name] of roots) {
+    const timeout = Math.min(2000, Math.floor(until - performance.now()));
+    if (timeout <= 0) { partial = true; break; }
+    const st = local(dir);
+    if (!st || seen.has(st.ino)) continue;
+    seen.add(st.ino);
+    const r = nice('/usr/bin/du', ['-skx', dir], { timeout, killSignal: 'SIGKILL' });
+    const kb = /^(\d+)\s/.exec(r.stdout)?.[1];
+    if (r.status === 0 && kb) sizes[name] = Number(kb) * 1024;
+    else partial = true;
+  }
+  return { sizes, partial };
+}
+
 const sizeOf = (p, { device, until, clock } = {}) => {
   const seen = new Set();
   let total = 0;
@@ -1923,10 +1971,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       };
       // The rest of the disk, by top-level child, so a fall that is not agent storage still has a name: ~/Library/Metadata (Spotlight),
       // every other ~/Library child, the rest of ~/.copilot and of home. The folders macOS asks the user's leave to read are left out.
-      const kids = (dir, skip) => { try { return fs.readdirSync(dir).filter((n) => !skip.includes(n)).map((n) => [path.join(dir, n), n]); } catch { return []; } };
       for (const [p, n] of kids(path.join(home, 'Library'), ['Caches'])) roots[`Library/${n}`] = p;
       for (const [p, n] of kids(copilotHome, [path.basename(sessions), path.basename(wt)])) roots[`.copilot/${n}`] = p;
-      const claimed = ['Library', 'code', '.copilot', '.Trash', 'Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public', path.relative(home, rescueRoot).split('/')[0]];
+      const claimed = ['Library', 'code', '.copilot', '.Trash', ...personal, path.relative(home, rescueRoot).split('/')[0]];
       for (const [p, n] of kids(home, claimed)) roots[`~/${n}`] = p;
       // The session folders are measured through the index, so only a folder that changed is walked; their root is their sum.
       const ses = {};
