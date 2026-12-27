@@ -123,7 +123,8 @@ export const DP = {
   sessionImages: false, // opt-in: build-sweep also removes disk images finished Copilot sessions left (session-images.mjs)
   sessionImageQuiet: 6 * 3600000, // the image and its session's history must both be unchanged this long
   idleAgentQuiet: 24 * 3600000, // ... once nothing in that folder changed for this long
-  buildSweepBudget: 30 * 60000,
+  buildSweepBudget: 30 * 60000, // one build-sweep, all its stages together
+  buildSweepStage: 5 * 60000, // ... of which each stage after the build output is left at least this much, so a slow one can't use up the time of those after it
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
   safeUserTempQuiet: 24 * 3600000, // in safe mode with pruneUserTemp, $TMPDIR scratch waits a full day untouched
@@ -1046,7 +1047,7 @@ const sizeOf = (p, { device, until, clock } = {}) => {
 // the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
 // Returns { removed, bytes, open, scratchKept }: `open` names the processes that kept a folder, `scratchKept` why quiet scratch stayed.
 export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false, stageEnd = Date.now() + t.buildOutputBudget }) {
-  const K = 'idle build output', removed = [], open = [], scratchKept = [], quiet = new Map();
+  const K = 'idle build output', removed = [], open = [], scratchKept = [], quiet = new Map(), began = Date.now();
   let bytes = 0, waiting = 0;
   const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
   // Sized first, so the open-file check is the last thing before the removal.
@@ -1088,7 +1089,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     if (!/ changed within /.test(why)) { scratchKept.push({ dir, why }); out(`kept session scratch ${dir}: ${why}`); }
   }
   if (removed.length) out(`${dry ? 'would reclaim' : 'reclaimed'} ${gib(bytes)} from ${removed.length} idle folder(s)`);
-  if (waiting) out(`build output stage ended after ${Math.round(t.buildOutputBudget / 60000)} min; ${waiting} folder(s) wait for the next run`);
+  if (waiting) out(`build output stage ended after ${Math.max(0, Math.round((stageEnd - began) / 60000))} min; ${waiting} folder(s) wait for the next run`);
   return { removed, bytes, open, scratchKept };
 }
 
@@ -1184,40 +1185,27 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const late = () => low && opts.if_due && deps.usage().free >= floor + marginOf(t, before.size);
   const keeps = {};
   const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
-  const stageEnd = Date.now() + t.buildOutputBudget, out = (m) => say(`${iso(now)} build-sweep: ${m}`);
-  const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out, keep, isOpen: deps.openFresh, late, stageEnd });
-  let idle = null;
-  if (given.idle && (t.idleAgents || opts.dry_run)) {
-    idle = sweepIdleAgents({ t, deps: given, now, dry: opts.dry_run, late, stageEnd, done: r.removed, out: t.idleAgents ? out : (m) => out(`with disk_prune.idle_agents on: ${m}`) });
-    if (t.idleAgents) {
-      r.removed.push(...idle.removed); r.bytes += idle.bytes; r.open.push(...idle.open);
-      for (const [k, v] of Object.entries(idle.kept)) keeps[`idle agents: ${k}`] = v;
-      idle = null;
-    }
-  }
-  let sims = null;
-  if (given.simulators && (t.idleSimulators || opts.dry_run)) {
-    const on = t.idleSimulators, kept = {};
-    sims = { ...sweepIdleSimulators({ sims: given.simulators, processes: given.idle().processes, now, quiet: t.idleAgentQuiet, dry: opts.dry_run, late, until: stageEnd, keep: (why) => { kept[why] = (kept[why] || 0) + 1; }, out: on ? out : (m) => out(`with disk_prune.idle_simulators on: ${m}`) }), kept };
-    if (on) {
-      r.removed.push(...sims.removed); r.bytes += sims.bytes;
-      for (const [k, v] of Object.entries(kept)) keeps[`simulator: ${k}`] = v;
-      sims = null;
-    }
-  }
-  let images = null;
-  if (given.sessionImages && (t.sessionImages || opts.dry_run)) {
-    const on = t.sessionImages, kept = {};
-    images = { ...sweepSessionImages({ deps: { processes: given.idle().processes, ...given.sessionImages }, now, quiet: t.sessionImageQuiet, dry: opts.dry_run, held: (p) => HELD.test(p), late, until: stageEnd, keep: (why) => { kept[why] = (kept[why] || 0) + 1; }, out: on ? out : (m) => out(`with disk_prune.session_images on: ${m}`) }), kept };
-    if (on) {
-      r.removed.push(...images.removed); r.bytes += images.bytes;
-      for (const [k, v] of Object.entries(kept)) keeps[`disk image: ${k}`] = v;
-      images = null;
-    }
+  const out = (m) => say(`${iso(now)} build-sweep: ${m}`), dry = opts.dry_run, preview = {};
+  const counter = (kept) => (why) => { kept[why] = (kept[why] || 0) + 1; };
+  // What a stage removed counts when its setting is on; a preview keeps the others' apart, to say what they would remove.
+  const stages = [
+    { name: 'idle_agents', label: 'idle agents', on: t.idleAgents, has: given.idle, run: (until, say) => sweepIdleAgents({ t, deps: given, now, dry, late, stageEnd: until, done: r.removed, out: say }) },
+    { name: 'idle_simulators', label: 'simulator', on: t.idleSimulators, has: given.simulators, run: (until, say, kept) => sweepIdleSimulators({ sims: given.simulators, processes: given.idle().processes, now, quiet: t.idleAgentQuiet, dry, late, until, keep: counter(kept), out: say }) },
+    { name: 'session_images', label: 'disk image', on: t.sessionImages, has: given.sessionImages, run: (until, say, kept) => sweepSessionImages({ deps: { processes: given.idle().processes, ...given.sessionImages }, now, quiet: t.sessionImageQuiet, dry, held: (p) => HELD.test(p), late, until, keep: counter(kept), out: say }) },
+  ].filter((s) => s.has && (s.on || dry)).sort((a, b) => Number(b.on) - Number(a.on)); // a preview does what is on first: nobody waits for the rest to see it
+  // Every stage leaves the ones after it their share, and has its own from when it starts, however long a slow call before it took.
+  const end = Date.now() + t.buildOutputBudget, share = Math.min(t.buildSweepStage, t.buildOutputBudget / (stages.length + 1));
+  const until = (after) => Math.max(end - after * share, Date.now() + share);
+  const r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length) });
+  for (const [i, s] of stages.entries()) {
+    const kept = {}, x = { kept, ...s.run(until(stages.length - 1 - i), s.on ? out : (m) => out(`with disk_prune.${s.name} on: ${m}`), kept) };
+    if (!s.on) { preview[s.name] = x; continue; }
+    r.removed.push(...x.removed); r.bytes += x.bytes; r.open.push(...(x.open || []));
+    for (const [k, v] of Object.entries(x.kept)) keeps[`${s.label}: ${k}`] = v;
   }
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
-    const c = retainedColima(deps, stageEnd);
+    const c = retainedColima(deps, end);
     if (c?.retained_disks || c?.incomplete) {
       row.colima = c;
       const kept = c.retained_disks ? `kept ${c.retained_disks} Colima data disk${c.retained_disks === 1 ? '' : 's'} without a matching instance folder (${gib(c.allocated_bytes)} allocated; APFS blocks may be shared). No visible open handle was found. ` : '';
@@ -1225,7 +1213,8 @@ export async function buildSweep(opts, deps, say = () => {}) {
       out(`${kept}${c.incomplete ? 'Colima check incomplete. ' : ''}${check}`);
     }
   }
-  if (opts.dry_run) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}), ...(images?.removed.length ? { with_session_images: images } : {}) };
+  const { idle_agents: idle, idle_simulators: sims, session_images: images } = preview;
+  if (dry) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}), ...(images?.removed.length ? { with_session_images: images } : {}) };
   deps.writeSweep({ at: now }); deps.sweepLog(row);
   return { action: 'swept', ...row };
 }
