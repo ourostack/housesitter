@@ -29,11 +29,24 @@ jobs:
           xcodegen -q
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           mkdir -p "$RUNNER_TEMP/app"
+          for script in ci-quiet-watch.sh ci-stalls.py; do
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/$script" "https://raw.githubusercontent.com/ourostack/ouro-ui-apple/9f4f4d1229ff967ab4dd484e20e13df4e447e255/scripts/$script"
+          done
+          # When the tests go quiet, Ouro UI's watch records what the app's main thread is doing, as <recording>-look-<time>.txt
+          # in app-tests: a stall is over long before anyone can look (#1608). They lasted 19 to 43 s, so it looks after 10.
           tests() { # <recording> [-only-testing:...]
-            xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app/$1.xcresult" "${@:2}" | grep -E "error:|Test Case.*(passed|failed)|\*\* "
-            return "${PIPESTATUS[0]}"
+            local log="$RUNNER_TEMP/app/$1.log" ended=0 looks
+            OURO_QUIET_WATCH_LOOK=10 OURO_RUN_LIMIT=3300 sh "$RUNNER_TEMP/ci-quiet-watch.sh" 900 "$log" \
+              xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app/$1.xcresult" "${@:2}" || ended=$?
+            grep -E "error:|Test Case.*(passed|failed)|\*\* |^ci-quiet-watch:" "$log" || true
+            python3 -I "$RUNNER_TEMP/ci-stalls.py" report "The $1 try" "$log" "$RUNNER_TEMP/app/$1.xcresult" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            looks=$(find "$RUNNER_TEMP/app" -name "$1-look-[0-9]*.txt" | wc -l | tr -d ' ')
+            test "$looks" = 0 || echo "::notice title=The app's tests went quiet::Looked at the app's main thread $looks times in the $1 try: $1-look-*.txt in app-tests (#1608)."
+            return "$ended"
           }
-          tests first -skip-testing:HousesitterUITests/FeelTests && exit # the feel and duo jobs below run every one of those
+          tests first -skip-testing:HousesitterUITests/FeelTests && exit || ended=$? # the feel and duo jobs below run every one of those
+          # A stopped run doesn't know which tests it never reached, so trying only its failures again could pass without them.
+          if [ "$ended" = 124 ]; then echo "::error::The tests hung or ran too long, so they were stopped: see first.log and first-look-*.txt in app-tests"; exit 1; fi
           # A busy simulator can lose a tap: it registers its touch screen twice and cancels the touch. So what failed gets one
           # more try, here because xcodebuild's own -retry-tests-on-failure forgets it when the runner restarts after a failure.
           failed=$(xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/app/first.xcresult" | jq -r '..|objects|select(.nodeType=="Test Case" and .result=="Failed")|"-only-testing:HousesitterUITests/"+(.nodeIdentifier|rtrimstr("()"))')
