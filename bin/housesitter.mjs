@@ -2,6 +2,7 @@
 // housesitter: keep an always-on Mac that hosts your agents alive and drivable, hands-off, through a cheap IP-KVM.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { registerHooks, stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
@@ -54,8 +55,19 @@ import * as KvmVault from '../src/kvm-vault.mjs';
 import * as Access from '../src/kvm-access.mjs';
 import * as ScreenClear from '../src/screen-clear.mjs';
 import * as SetUp from '../src/set-up.mjs';
-import { isCommand, parseCall, previewOf, refusalOf, runHelp, needsWhy } from '../src/cli-table.mjs';
-import { quietPipes } from '../lib/ouro-ui/registry/ouro/ax/cli.ts';
+
+// Node won't strip types under node_modules. Load only our copy of the AX kit this way, before the table imports it.
+const kit = new URL('../lib/ouro-ui/registry/ouro/ax/', import.meta.url).href;
+const hook = kit.includes('/node_modules/') ? registerHooks({
+  load(url, context, nextLoad) {
+    if (!url.startsWith(kit) || !url.endsWith('.ts')) return nextLoad(url, context);
+    const source = stripTypeScriptTypes(fs.readFileSync(new URL(url), 'utf8'));
+    return { format: 'module', source, shortCircuit: true };
+  },
+}) : null;
+const { isCommand, parseCall, previewOf, refusalOf, runHelp, needsWhy } = await import('../src/cli-table.mjs');
+const { quietPipes } = await import('#ouro-ax/cli.ts');
+hook?.deregister();
 
 quietPipes(process);
 const kitIo = { stdout: process.stdout, stderr: process.stderr };

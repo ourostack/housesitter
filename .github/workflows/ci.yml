@@ -22,6 +22,16 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
+      - name: Start the npm-installed command
+        run: |
+          expected=$(node -p "require('./package.json').version")
+          prefix=$(mktemp -d "$RUNNER_TEMP/housesitter.XXXXXX")
+          cd "$prefix"
+          # Install the checked-out Git commit, including a PR's merge commit, not the tip of main.
+          npm install -g --prefix "$prefix" "git+file://$GITHUB_WORKSPACE#$GITHUB_SHA"
+          "$prefix/bin/housesitter" --version > version
+          echo "$expected" | diff -u - version
+          "$prefix/bin/housesitter" --help > /dev/null
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
