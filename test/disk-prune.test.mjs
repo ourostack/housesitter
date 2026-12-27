@@ -1589,6 +1589,81 @@ test('keepIgnored accepts exact install outputs from the default branch, includi
   assert.equal(fs.existsSync(path.join(wt, 'ran-postinstall')), false);
 });
 
+function olderInstall() {
+  const f = installOutputs();
+  const { wt, git, declare, sums } = f;
+  git(wt, 'merge', '-q', '--ff-only', 'trunk');
+  const hash = (s) => createHash('sha256').update(s).digest('hex');
+  const newer = sums.replace(hash('{}\n'), hash('[]\n')).replace(hash('generated\n'), hash('updated\n'));
+  declare(newer);
+  return { ...f, newer, hash };
+}
+
+test('keepIgnored verifies old output against the published branch point as a single set', () => {
+  const { wt, repo, git, write, deps, manifest, newer } = olderInstall();
+  const keep = () => whyKeepTip(deps.hygieneDeps().tip(repo, { dir: wt, sha: git(wt, 'rev-parse', 'HEAD'), branch: 'topic', prs: [] }));
+  assert.equal(keep(), null, 'unchanged files are still reproducible after the default branch advances');
+  fs.unlinkSync(path.join(wt, 'docs/quick start.md'));
+  assert.equal(deps.git(wt).dirty, false, 'a subset of published outputs is sufficient');
+  write('docs/quick start.md', 'generated\n');
+  write('registry.json', '[]\n');
+  assert.match(keep(), /unsaved ignored/, 'do not mix old and new checksums');
+  write('registry.json', '{}\n');
+  git(wt, 'commit', '-qm', 'topic work', '--allow-empty');
+  assert.equal(deps.dirty(wt), false, 'a topic can use its published fork point');
+  write('docs/quick start.md', 'updated\n');
+  write('registry.json', '[]\n');
+  write(manifest, newer);
+  git(wt, 'commit', '-qam', 'topic declarations cannot authorize edits');
+  assert.equal(deps.dirty(wt), true);
+  write('docs/quick start.md', 'generated\n');
+  write('registry.json', '{}\n');
+  write('test/generated/notes', 'draft');
+  assert.equal(deps.dirty(wt), true);
+});
+
+test('keepIgnored never uses a merged side branch as default-branch history', () => {
+  const { repo, wt, git, write, manifest, sums, deps, hash } = olderInstall();
+  const edited = sums.replace(hash('{}\n'), hash('edit'));
+  write('registry.json', 'edit');
+  write(manifest, edited);
+  git(wt, 'commit', '-qam', 'side declaration');
+  git(repo, 'merge', '-q', '--no-ff', '-s', 'ours', 'topic', '-m', 'merge without adopting the declaration');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  assert.equal(deps.dirty(wt), true);
+  const tip = git(repo, 'rev-parse', 'HEAD'), side = git(wt, 'rev-parse', 'HEAD');
+  git(repo, 'replace', '--graft', tip, side);
+  assert.equal(deps.dirty(wt), true, 'local replacement commits cannot rewrite the default branch');
+  fs.writeFileSync(path.join(repo, '.git/info/grafts'), `${tip} ${side}\n`);
+  assert.equal(deps.dirty(wt), true, 'local grafts cannot promote a side declaration');
+});
+
+test('keepIgnored does not use historical checksums after the default branch withdraws the declaration', () => {
+  const { wt, repo, git, manifest, deps, declare } = olderInstall();
+  assert.equal(deps.dirty(wt), false);
+  declare('invalid\n');
+  assert.equal(deps.dirty(wt), true);
+  git(repo, 'rm', '-q', manifest);
+  git(repo, 'commit', '-qm', 'withdraw declaration');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  assert.equal(deps.dirty(wt), true);
+});
+
+test('keepIgnored refuses ambiguous common ancestors and incomplete default history', () => {
+  const { wt, repo, git, deps } = olderInstall();
+  const old = git(wt, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(repo, '.git/shallow'), `${old}\n`);
+  assert.equal(deps.dirty(wt), true);
+  fs.unlinkSync(path.join(repo, '.git/shallow'));
+  git(wt, 'commit', '--allow-empty', '-qm', 'topic change');
+  const topic = git(wt, 'rev-parse', 'HEAD'), trunk = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'merge', '-q', '--no-ff', '-s', 'ours', topic, '-m', 'merge topic');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  git(wt, 'merge', '-q', '--no-ff', '-s', 'ours', trunk, '-m', 'merge default independently');
+  assert.equal(git(repo, 'merge-base', '--all', 'topic', 'trunk').split('\n').length, 2);
+  assert.equal(deps.dirty(wt), true);
+});
+
 test('keepIgnored refuses a checkout that can run a clean filter during status', () => {
   const { home, wt, git, write, deps } = installOutputs();
   fs.writeFileSync(path.join(home, 'ignore'), '.DS_Store\n');

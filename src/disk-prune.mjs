@@ -182,14 +182,34 @@ export const TEMP_CWD = /^(\/private)?\/(tmp|var\/folders)(\/|$)/;
 export const CACHES = ['.npm/_cacache', '.cache/gh', 'Library/Caches/ms-playwright', 'Library/Caches/pip', 'Library/Caches/go-build', 'Library/Caches/pnpm'];
 const POOL_RESERVED = /^(keeper-|copilot-prewarm-)/;
 
-// Only a regular file in the commit named by origin's symbolic HEAD can vouch for install output.
-// Read raw Git objects, never the checkout's copy, filters or install script.
+// Read raw Git objects from the default branch, never the checkout's copy, filters or install script.
 const originHead = (read) => read('for-each-ref', '--format=%(refname) %(symref) %(objecttype) %(objectname)', 'refs/remotes/origin/HEAD');
-function installChecksums(read) {
+function installChecksums(read, checkout) {
   const head = originHead(read);
   const tip = head?.match(/^refs\/remotes\/origin\/HEAD refs\/remotes\/origin\/\S+ commit ([0-9a-f]{40,64})\n$/)?.[1];
   if (!tip) return null;
-  const entry = read('ls-tree', '--full-name', tip, '--', '.housesitter-generated.sha256');
+  const entryAt = (commit) => read('ls-tree', '--full-name', commit, '--', '.housesitter-generated.sha256');
+  const current = checksumFiles(read, entryAt(tip));
+  if (!current) return null;
+  if (checkout === tip) return { files: current, head };
+
+  // A merge can make a topic's own declaration reachable. Only a unique fork point on
+  // the default branch's first-parent chain can supply a historical declaration.
+  if (read('rev-parse', '--is-shallow-repository') !== 'false\n') return null;
+  const base = read('merge-base', '--all', tip, checkout)?.match(/^([0-9a-f]{40,64})\n$/)?.[1];
+  if (!base) return null;
+  if (base === tip) return { files: current, head };
+  // Exclude the parents of the fork point so a recent checkout needs only a short walk.
+  const history = read('rev-list', '--first-parent', tip, '--not', `${base}^@`);
+  if (!history?.endsWith(`\n${base}\n`)) return null;
+  const entry = entryAt(base);
+  // An older checkout may predate the repository's first published list. A malformed list
+  // is not absence, and two versions of the list must never be combined.
+  const files = entry === '' ? current : checksumFiles(read, entry);
+  return files && { files, head };
+}
+
+function checksumFiles(read, entry) {
   const blob = entry?.match(/^100644 blob ([0-9a-f]{40,64})\t\.housesitter-generated\.sha256\n$/)?.[1];
   if (!blob) return null;
   const text = read('cat-file', 'blob', blob);
@@ -206,7 +226,7 @@ function installChecksums(read) {
       files.set(dir, null);
     }
   }
-  return { files, head };
+  return files;
 }
 
 // Git collapses a whole ignored directory into one entry. Check every child, so one extra
@@ -1507,11 +1527,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   // A clean result carries the same Git settings into the final check Git does during removal.
   const cleanWithIgnored = (d, allowInstall = true) => {
     // Keep the host's ignore list without loading its command filters during status.
-    const local = { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
+    const local = { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
     const excludes = git(d, ['config', '-z', '--path', '--get', 'core.excludesFile'], { env: local });
     if (excludes.error || excludes.stderr || ![0, 1].includes(excludes.status)) return null;
     const ignore = excludes.status === 0 ? ['-c', `core.excludesFile=${excludes.stdout.slice(0, -1)}`] : [];
-    const config = ['-c', 'core.hooksPath=/dev/null', '--no-optional-locks', ...ignore];
+    const config = ['-c', 'core.hooksPath=/dev/null', '-c', 'advice.graftFileDeprecated=false', '--no-optional-locks', ...ignore];
     const isolated = { ...local, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
     const inspect = (...args) => git(d, [...config, ...args], { env: isolated });
     const read = (...args) => {
@@ -1539,7 +1559,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     const head = checkout();
     if (!head || !/^[0-9a-f]{40,64}\n(?:HEAD|refs\/heads\/\S+)\n$/.test(head)) return null;
     if (names.length) {
-      const declared = allowInstall && installChecksums(read);
+      const declared = allowInstall && installChecksums(read, head.split('\n')[0]);
       if (!declared) return null;
       const unchanged = () => originHead(read) === declared.head && snapshot() === status && checkout() === head;
       if (!matchesInstallOutputs(d, names, declared.files, unchanged)) return null;
