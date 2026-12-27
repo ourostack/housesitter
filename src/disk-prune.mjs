@@ -308,7 +308,7 @@ export function whyKeepSession(s, t = DP) {
   return null;
 }
 
-const top = (b) => (b?.top || []).slice(0, 3).map((x) => `${x.name} ${gib(x.size)}${x.grew > 0 ? ` (+${gib(x.grew)} in a day)` : ''}`).join('; ');
+const top = (b) => (b?.top || []).slice(0, 3).map((x) => `${x.name} ${gib(x.size)}${x.grew > 0 ? ` (+${gib(x.grew)} since ${b.since || 'an earlier breakdown, time unknown'})` : ''}`).join('; ');
 
 // One pass. deps are real (realDiskDeps) or fakes.
 // The deadline is checked between items, so a call that never returns (an app or git call that hangs) holds the pass, and
@@ -352,8 +352,9 @@ export async function pass(opts, deps, say = () => {}) {
   let bdInfo = null, bdRan = false, deadlineAt = null, hyg = null;
   const runBreakdown = (why, extra = {}) => timed(why === 'daily' ? 'breakdown' : 'breakdown (free space fell)', async () => {
     const b = deps.breakdown?.(st0.breakdown, t.breakdownBudget); if (!b) return;
-    stamp({ breakdown: { ...b, at: now, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
-    bdInfo = { why, since: st0.breakdown?.at ? iso(st0.breakdown.at) : null, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), ...(b.unmeasured?.length ? { unmeasured: b.unmeasured } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
+    const since = st0.breakdown?.at ? iso(st0.breakdown.at) : null;
+    stamp({ breakdown: { ...b, at: now, since, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
+    bdInfo = { why, since, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), ...(b.unmeasured?.length ? { unmeasured: b.unmeasured } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
   });
   // The fall is measured from the highest free space seen since the last breakdown (the breakdown's own free space to begin with), so a
   // fall after a recovery counts; a state from before that was recorded falls back to the previous pass.
