@@ -2,7 +2,7 @@
 // and the launchd agents that run them. No model turns are spent here: each job is a plain program that launchd runs on a
 // timer, and the agent hears only when there is something to say.
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn as spawnChild } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,24 +51,42 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 
 // A turn takes minutes and a launchd job has seconds, so the turn is left running on its own (its own process group, or
 // launchd ends it with the job) and its reply goes to told-replies.log. One still running after the wait counts as sent, and the log says so.
-// With a `program`, that runs the turn instead (app-reply.mjs), and it counts as sent once `accepted()` says ouro-v2 has it, whatever becomes of the turn.
+// With a receipt (peer-watch.mjs or app-reply.mjs), wait only for ouro-v2 to take the message, not for a reply.
 // A turn can act, so a notice ends by saying it asks for nothing; one that asks for work passes `notice: null`.
 export const NOTICE = 'This is a notice: reply in one line, take no action.';
 
-export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000, session = 'housesitter', program = null, accepted = () => false }) {
+export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000,
+  session = 'housesitter', program = null, accepted = null, inboundKey, why, spawn = spawnChild }) {
   return new Promise((res) => {
     const log = path.join(state, 'told-replies.log');
     fs.mkdirSync(state, { recursive: true });
     const fd = fs.openSync(log, 'a');
     const from = fs.fstatSync(fd).size;
     const [cmd, ...args] = program ?? [bin, 'run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', session, '--message', notice ? `${text}\n\n${notice}` : text];
-    const child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd, fd] });
-    fs.closeSync(fd);
-    const done = (code, stderr = '') => { clearTimeout(timer); clearInterval(look); child.unref(); res({ code, stderr }); };
-    const look = program ? setInterval(() => { if (accepted()) done(0); }, 500) : null;
-    const timer = setTimeout(() => (program ? done(1, 'ouro-v2 has not taken it yet') : done(0, 'the turn was still running')), waitMs);
+    if (inboundKey) args.push('--inbound-key', inboundKey);
+    if (why) args.push('--why', why);
+    let child;
+    try { child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd, fd] }); }
+    finally { fs.closeSync(fd); }
+    function done(code, stderr = '', timedOut = false) {
+      clearTimeout(timer);
+      clearInterval(look);
+      child.removeListener('exit', exited);
+      child.unref();
+      res({ code, stderr, ...(timedOut ? { timedOut } : {}) });
+    }
+    function exited(code) {
+      if (accepted?.()) return done(0);
+      done(code ?? 1, code === 0 ? '' : fs.readFileSync(log).subarray(from).toString().trim() || `ouro-v2 run-turn exited ${code}`);
+    }
+    const look = accepted ? setInterval(() => { if (accepted()) done(0); }, 500) : null;
+    const timer = setTimeout(() => {
+      if (!accepted) done(0, 'the turn was still running');
+      else if (accepted()) done(0);
+      else done(1, inboundKey ? 'no receipt from ouro-v2' : 'ouro-v2 has not taken it yet', true);
+    }, waitMs);
     child.on('error', (e) => done(1, e.message));
-    child.on('exit', (code) => (program && accepted() ? done(0) : done(code ?? 1, code === 0 ? '' : fs.readFileSync(log).subarray(from).toString().trim() || `ouro-v2 run-turn exited ${code}`)));
+    child.on('exit', exited);
   });
 }
 

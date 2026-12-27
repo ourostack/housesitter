@@ -251,7 +251,7 @@ export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
 // ---------- messages the owner sends this Mac's agent from the app ----------
 
 const ID = /^[0-9a-f-]{32,36}$/;
-const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
+export const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
 
 /** Does this Mac's agent take messages from the app? Only ouro-v2 promises to run one that comes twice once. */
 export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(path.join(home, '.local', 'bin', 'ouro-v2')) && fs.existsSync(ouroDb(agent, home));
