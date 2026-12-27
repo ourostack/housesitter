@@ -253,7 +253,14 @@ async function fleetCheckIn(opt, json, password = null) {
   if (notHouse && !opt.quiet && !json) say(`○ not checking in for the house: ${notHouse}`);
   // First, and from what it already knows: it must get out when Tailscale or every KVM is down.
   const house = fleet.house === 'on' && !opt.uninstall && !notHouse, phones = path.join(path.dirname(configPath()), 'house.json');
-  const saved = house ? Rec.readJson(phones) ?? [] : [], known = await CheckIn.stillHere(saved);
+  const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
+  // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
+  // would go on saying it, and five minutes later the phone would hear that the agent can't answer.
+  const job = launchdJob === label;
+  const retired = opt.uninstall || (job && notHouse !== CheckIn.UNSAID) ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
+  const { known } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
+  // The rest can take minutes when an agent is slow to take a message, and launchd starts no second run meanwhile.
+  if (job && house && fleet.agent) setInterval(() => CheckIn.stillHere(Rec.readJson(phones) ?? [], { report: CheckIn.agentReport(fleet.agent) }), 60000).unref();
   const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
   if (spotlight?.changed) say(opt.uninstall ? '✓ nothing adds to the folders Spotlight skips any more; those on its list stay' : "✓ Spotlight stays out of agents' folders, and is kept out");
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
@@ -264,13 +271,13 @@ async function fleetCheckIn(opt, json, password = null) {
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
   const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
-  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
+  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   if (house) {
-    const all = [...new Set([...known, ...answers.flatMap((a) => a.house ?? [])])];
+    const all = CheckIn.housePhones(known, answers);
     if (opt.house && !json) {
-      say((await CheckIn.stillHere(all)).length ? '✓ your iPhone hears once if the whole house goes quiet, and once when it is back'
-        : `○ this Mac will check in for the house each minute, but ${all.length ? 'the Worker outside it does not know your iPhone yet: a KVM names it within five minutes' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
+      say((await CheckIn.stillHere(all)).received ? '✓ your iPhone hears once if the whole house goes quiet, and once when it is back'
+        : `○ this Mac will check in for the house each minute, but ${all.length ? 'the Worker has not confirmed your iPhone yet; a KVM names it each minute' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
     }
     if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
   }
@@ -290,10 +297,15 @@ async function fleetCheckIn(opt, json, password = null) {
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
     say('✓ this Mac now checks in every minute');
+    const report = house && !r.held ? CheckIn.agentReport(fleet.agent) : null; // the job goes on saying it from here
+    if (report) say((await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
+      : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
   }
   if (json) emit({ told, ...(spotlight ? { spotlight } : {}) });
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
+  // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
+  if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
   return told.every((t) => t.ok) && spotlight?.ok !== false ? 0 : 1;
 }
 

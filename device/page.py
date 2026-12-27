@@ -20,6 +20,7 @@ import getpass
 import email.header
 import glob
 import hashlib
+import hmac
 import http.server
 import json
 import math
@@ -519,10 +520,22 @@ def app_registered():
     return None
 
 
-def houses():
-    """What lets a Mac say the house is there (`/here/` in push/worker.mjs): each app address's SHA-256, which wakes no phone."""
+def houses(device=None):
+    """The address hash alone can only check in. For an owner's Mac, vouch for an
+    opaque copy tag too, without giving the Mac the phone's address."""
     at = "https://%s/" % APP
-    return [hashlib.sha256(p[len(at):].encode("ascii")).hexdigest() for p in load("push.json", []) if p.startswith(at)]
+    out = []
+    for phone in load("push.json", []):
+        if not phone.startswith(at):
+            continue
+        address = phone[len(at):].encode("ascii")
+        key = hashlib.sha256(address).hexdigest()
+        if device:
+            copy = hmac.digest(address, ("mac:" + device).encode(), "sha256").hex()[:32]
+            proof = hmac.digest(address, ("agent:" + copy).encode(), "sha256").hex()
+            key += "." + copy + "." + proof
+        out.append(key)
+    return out
 
 
 def b64(data):
@@ -1063,7 +1076,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 device = self.headers.get("X-Forwarded-For", "")
                 wrong = check_in(body, device, here=self.here())
                 if not wrong:
-                    return self.answer(200, dict({"ok": True}, **({"house": houses()} if body.get("house") is True else {}), **({"mail": due(device)} if body.get("takes") is True else {})))
+                    said = {"ok": True}
+                    if body.get("house") is True:
+                        watch = body.get("watch_agent") is True and self.headers.get("Tailscale-User-Login") == load("config.json", {}).get("owner")
+                        said["house"] = houses(device if watch else None)
+                    if body.get("takes") is True:
+                        said["mail"] = due(device)
+                    return self.answer(200, said)
             elif not isinstance(body, dict):
                 wrong = "the body must be an object"
             elif self.path == "/api/mail":

@@ -3603,6 +3603,32 @@ class TheAppRingsToo(unittest.TestCase):
             W.ring_app(opener=lambda req, timeout: 1 / 0, to="here/")  # no internet costs the sitter nothing
         self.assertEqual(sent, [W.APP_PUSH + "here/sealed"])
 
+    def test_the_house_checks_in_each_minute_even_when_looks_are_far_apart(self):
+        now, sent = [0], []
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] > 300:
+                raise StopIteration
+
+        def post(to):
+            self.assertEqual(to, "here/")
+            sent.append(now[0])
+            now[0] += 7  # a slow post doesn't shift each subsequent deadline
+
+        def thread(target, daemon):
+            self.assertIs(target, W.check_in_house)
+            return types.SimpleNamespace(start=target)
+
+        cfg = {"name": "studio", "interval_sec": 600, "boot_watch": False}
+        with patch.multiple(W, load=lambda *_: cfg, load_secret=lambda *_: None, has_secret=lambda *_: False,
+                            record_boot_start=lambda: None, make_logger=lambda: lambda *_: None, make_power=lambda _: None,
+                            ring_app=post, time=types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep),
+                            threading=types.SimpleNamespace(Thread=thread)):
+            with self.assertRaises(StopIteration):
+                W.main(["run"])
+        self.assertEqual(sent, [0, 60, 120, 180, 240, 300])
+
 
 class FrameGridWithoutFilters(unittest.TestCase):
     """The Comet's ffmpeg has no filters at all, not even scale (22:33Z, 2026-11-19): every frame id was null."""

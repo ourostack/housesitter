@@ -164,7 +164,7 @@ const COMMANDS = [
   cmd({ name: 'fleet check-in', summary: 'put this Mac on the fleet page every KVM serves to your phone, or take it off with --uninstall', effect: 'private', flags: {
     kind: { type: 'string', description: 'personal or work' },
     as: { type: 'string', description: 'name shown on the fleet page; without one, --install gives it the name in this Mac\'s settings, or its agent\'s and what kind of Mac it is' },
-    agent: { type: 'string', description: 'agent name shown on the fleet page' },
+    agent: { type: 'string', description: 'agent name shown on the fleet page; with --house on, use the same Ouro v2 name on each copy to hear when none can answer for five minutes' },
     tell: { type: 'string', description: 'agent on this Mac to message once about each prompt that waits on its screen for five minutes, and when a KVM goes silent and when it is back' },
     house: { type: 'string', description: 'on or off (default): also tell housesitter-push, outside the house, that this Mac is there, so your iPhone hears once when the whole house goes quiet and once when it is back; for a personal Mac that never leaves the house' },
     install: { type: 'boolean', description: 'save the supplied details, check in every minute, and keep Spotlight out of agents\' folders (asks for an administrator\'s password once)' },
