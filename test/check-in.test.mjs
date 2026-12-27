@@ -201,6 +201,14 @@ test('a Mac says the house is there for each phone, and drops only one the Worke
   assert.deepEqual(await checkIn({ name: 'Studio', house: true }, [{ kvm: 'up', online: true }], { fetchFn: page }), [{ kvm: 'up', ok: true, house: ['a'] }]);
 });
 
+test('the agent is asked for by its own folder, however the fleet spells it', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-spelling-'));
+  for (const f of ['Tern.ouro', 'ferry.ouro', 'ferry-old.ouro']) fs.mkdirSync(path.join(home, 'AgentBundles', f), { recursive: true });
+  t.mock.method(console, 'error', () => {});
+  const asked = (name) => { let as; agentReport(name, { home, run: (_, args) => { as = args[2]; return { status: 1 }; } }); return as; };
+  assert.deepEqual(['Ferry', ' ferry ', 'tern', 'Gull'].map(asked), ['ferry', 'ferry', 'Tern', 'Gull']);
+});
+
 test('only a matching, answering daemon counts, not a live Mac or an offline bundle; a pause stops no reply', (t) => {
   const logs = t.mock.method(console, 'error', () => {});
   const ask = (data, status = 0) => agentReport('Ferry', { home: '/fixture', run: (bin, args, opts) => {
