@@ -45,6 +45,9 @@ test('the agent hears once about each prompt that stays up, with where, how long
   assert.match(sent[0], /^Ada's Mac mini: a prompt is waiting on this Mac's screen/);
   assert.match(sent[0], /a password or keychain prompt \(SecurityAgent\), up for 5 minutes, since \d\d:\d\d on .*2026\. Asked for by Foo\./);
   assert.match(sent[0], /cancel it, then fix that program so it stops asking/);
+  assert.match(sent[0], /never copy them into GitHub/);
+  assert.match(sent[0], /1\. This Mac's config has no KVM for it/);
+  assert.doesNotMatch(sent[0], /housesitter (?:look|screenshot|click)/, 'no command that cannot work here');
   assert.deepEqual(ranges, [{ from: T0 - 2 * MIN, to: T0 + 5000 }], 'only the log from when it came');
 
   // Another one is told on its own, and one that could not be sent is tried again five minutes later.
@@ -94,9 +97,10 @@ test('a notice that a program quit is not a prompt', async () => {
   assert.deepEqual(second.up.map((w) => w.notice), [true, false]);
   assert.deepEqual(third.say, ['a system prompt is waiting on its screen'], 'the other one is a question');
   assert.deepEqual((await look(third.up, [both[0]])).say, []);
-  await tellOfPrompts(third.up, tell, { name: 'mini', deps: { words }, now: T0 + 10 * MIN });
+  await tellOfPrompts(third.up, tell, { name: 'mini', kvm: 'mini', deps: { words }, now: T0 + 10 * MIN });
   assert.equal(sent.length, 1);
   assert.match(sent[0], /a prompt is waiting[^]*local network/);
+  assert.match(sent[0], /housesitter screenshot mini --out prompt\.jpg, then housesitter click mini <x> <y> --why /);
   assert.doesNotMatch(sent[0], /Chrome/);
 
   // Where the first read failed it counts as a prompt until the next one.
