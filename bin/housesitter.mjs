@@ -867,7 +867,7 @@ async function main() {
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
     if (opt.quiet && r.failed === 'downgrade') return 0; // someone put a newer build here than the newest release
     if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', r.failing ? `deploy ${name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}` : r.unloaded ? `deploy ${name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}` : `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`); }
-    if (json) emit(r); else if (!opt.quiet || !r.already_live) say(Deploy.renderDeploy(r));
+    if (json) emit(r); else if (!opt.quiet || !r.already_live || r.steps.some((s) => s.step === 'config' && !s.ok)) say(Deploy.renderDeploy(r));
     return 0;
   }
   if (cmd === 'apple-account') return appleAccount();
