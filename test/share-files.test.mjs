@@ -119,6 +119,18 @@ test('a helper error stops the stage and is said', async () => {
   assert.deepEqual(Disk.previewErrors({ sharedFiles: dry }), ['identical files: boom']);
 });
 
+test('a preview that runs out of time says so; one that finds a worktree in use has still finished', async () => {
+  const f = fixture();
+  f.dirs.forEach(f.age);
+  const late = (await plan(f, { dry: true, run: async () => ({ done: false, late: true, shared: 1, bytes: 1 }) })).res;
+  assert.match(late.message, /^the preview is incomplete, it stopped early: time ran out with 2 worktrees/);
+  assert.equal(Disk.previewErrors({ sharedFiles: late }).length, 1);
+  const never = (await plan(f, { dry: true, until: Date.now() - 1 })).res;
+  assert.equal(never.outOfTime, 2);
+  const busy = (await plan(f, { dry: true, run: async () => ({ done: false, busy: 'a running process uses it' }) })).res;
+  assert.deepEqual([busy.waiting, Disk.previewErrors({ sharedFiles: busy })], [2, []]);
+});
+
 test('the disk pass shares them for real, and leaves Git and the files as they were', { skip: process.platform !== 'darwin' }, async () => {
   const f = fixture();
   f.dirs.forEach(f.age);

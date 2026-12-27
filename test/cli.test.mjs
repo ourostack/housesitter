@@ -196,6 +196,10 @@ test('a click in one command lands where the point was read in the screenshot an
   good(as('two', 'computer', 'mock', '{"action":"left_click","coordinate":[640,360]}', '--why', 'a test'));
   assert.deepEqual(clicks(), [[1457, 881, 2560, 1440], [1280, 720, 2560, 1440], [640, 360, 2560, 1440]]);
 
+  assert.notEqual(as('two', 'screenshot', 'mock', '--out', path.join(home, 'no-such-folder', 'x.jpg')).status, 0);
+  good(click('two', '2000', '1000')); // the picture that wasn't saved was 1280 wide: nobody read a point in it
+  assert.deepEqual(clicks().at(-1), [2000, 1000, 2560, 1440]);
+
   good(as('one', 'screenshot', 'mock'));
   const off = click('one', '1457', '881');
   assert.equal(off.status, 2);
@@ -203,7 +207,7 @@ test('a click in one command lands where the point was read in the screenshot an
   const none = click('three', '10', '10');
   assert.equal(none.status, 2);
   assert.match(none.stdout + none.stderr, /taken no screenshot of mock/);
-  assert.equal(clicks().length, 3, 'a refused click is never sent');
+  assert.equal(clicks().length, 4, 'a refused click is never sent');
 });
 
 test('Reins: the schema check is hackamore\'s, so the two answer a bad input alike', async () => {

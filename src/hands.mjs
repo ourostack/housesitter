@@ -11,7 +11,7 @@
 //
 // Coordinates are always in the picture you last saw: a screenshot shrunk to 1280 px wide maps back to the Mac's
 // real resolution, so an agent never does the scaling arithmetic itself. The command line starts a process per command, so
-// it hands in `last` (lastPicture in shots.mjs), which carries that picture's size from one command to the next.
+// it hands in `last` (lastPicture in shots.mjs): the size of the picture an earlier command took.
 //
 // Transports (pluggable: registerTransport(kind, factory)):
 //   direct  kvmd's HTTPS API at a configured endpoint (LAN, or the tailnet): ~0.2-1 s an action. Pinned certificate.
@@ -180,12 +180,12 @@ export function driver(t, { mac = null, log = recordAction, last = null } = {}) 
   };
   const api = {
     get via() { return t.via; },
-    // `remember: false` is for a picture nobody will read a point in.
-    async screenshot({ maxWidth, remember = true } = {}) {
+    // The size of the picture coordinates are in now, for whoever carries it to another process.
+    get picture() { return seen && { ...seen, real: real || seen }; },
+    async screenshot({ maxWidth } = {}) {
       const s = await t.screenshot({ maxWidth });
       seen = { width: s.width, height: s.height };
       real = s.real || seen;
-      if (remember) last?.write({ ...seen, real });
       return { image: s.image, mime: s.image[0] === 0x89 ? 'image/png' : 'image/jpeg', width: s.width, height: s.height, real, via: t.via, frame: s.frame || null, ...(s.older_sitter ? { older_sitter: true } : {}) };
     },
     async click(x, y, { button = 'left', double = false, count = double ? 2 : 1 } = {}) {

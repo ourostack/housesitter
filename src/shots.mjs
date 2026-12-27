@@ -38,12 +38,10 @@ export function lastPicture(mac, { dir = path.join(shotsDir(), 'last-picture'), 
       try { const p = JSON.parse(fs.readFileSync(file, 'utf8')); return size(p) && size(p.real) ? p : null; } catch { return null; }
     },
     write({ width, height, real }) {
-      fs.rmSync(file, { force: true }); // first, and allowed to throw: an older size left behind would send the next click astray
-      try {
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        for (const f of fs.readdirSync(dir)) try { if (now() - fs.statSync(path.join(dir, f)).mtimeMs > LAST_KEEP_MS) fs.rmSync(path.join(dir, f), { force: true }); } catch { /* gone */ }
-        fs.writeFileSync(file, JSON.stringify({ width, height, real: { width: real.width, height: real.height } }), { mode: 0o600 });
-      } catch { /* the next click then asks for a screenshot */ }
+      fs.rmSync(file, { force: true }); // first: an older size left behind would send the next click astray
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      for (const f of fs.readdirSync(dir)) try { if (now() - fs.statSync(path.join(dir, f)).mtimeMs > LAST_KEEP_MS) fs.rmSync(path.join(dir, f), { force: true }); } catch { /* gone */ }
+      fs.writeFileSync(file, JSON.stringify({ width, height, real: { width: real.width, height: real.height } }), { mode: 0o600 });
     },
   };
 }

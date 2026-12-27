@@ -124,6 +124,11 @@ async function hands(mac) {
   return open(mac.name, { deps: { mac, sitter: sitterClient(mac), last: lastPicture(mac.name) } });
 }
 
+// Once a picture is saved, a later command's click is read in it. A picture nobody got never counts.
+function remember(mac, h) {
+  try { lastPicture(mac.name).write(h.picture); } catch (e) { console.error(`housesitter: could not remember this picture's size, so don't click in it from another command: ${e.message}`); }
+}
+
 async function kvmLook(mac) {
   const store = secretStore();
   const { client, endpoint } = await connect({ endpoints: mac.kvm.endpoints, pin: mac.kvm.tls_sha256, user: mac.kvm.user, password: () => store.get(mac.kvm.admin_password) || '' });
@@ -1021,8 +1026,12 @@ async function main() {
     if (cmd === 'ls') { console.log(JSON.stringify(scr, null, json ? 0 : 2)); return 0; }
     const action = rest[0];
     const input = rest[1] ? JSON.parse(rest[1]) : {};
-    const out = await R.run(name, action, input, { scr, hands: () => hands(mac), sitter: sitterClient(mac) });
-    if (out.result?.type === 'image') out.result = { ...out.result, source: { ...out.result.source, data: `<${out.result.source.data.length} base64 characters>` }, file: saveShot(name, Buffer.from(out.result.source.data, 'base64')) };
+    let h;
+    const out = await R.run(name, action, input, { scr, hands: async () => (h = await hands(mac)), sitter: sitterClient(mac) });
+    if (out.result?.type === 'image') {
+      out.result = { ...out.result, source: { ...out.result.source, data: `<${out.result.source.data.length} base64 characters>` }, file: saveShot(name, Buffer.from(out.result.source.data, 'base64')) };
+      remember(mac, h);
+    }
     emit(out);
     return 0;
   }
@@ -1030,7 +1039,7 @@ async function main() {
   if (['click', 'type', 'key', 'scroll', 'computer'].includes(cmd)) othersActing(mac);
   const h = await hands(mac);
   if (cmd === 'screen-clear') {
-    const s = await h.screenshot({ maxWidth: 3840, remember: false }); // run between a screenshot and a click, it must not move the click
+    const s = await h.screenshot({ maxWidth: 3840 }); // not remembered: run between a screenshot and a click, it must not move the click
     const f = opt.out || saveShot(name, s.image);
     if (opt.out) fs.writeFileSync(f, s.image);
     const lines = ScreenClear.visionText(f);
@@ -1043,6 +1052,7 @@ async function main() {
     const s = await h.screenshot({ maxWidth: Number(opt['max-width']) || undefined });
     const f = opt.out || saveShot(name, s.image);
     if (opt.out) fs.writeFileSync(f, s.image);
+    remember(mac, h);
     const src = frameSource(s.frame);
     // A frame the sitter marked "offline" was taken without kvmd confirming live video, so it may be a stale buffered
     // frame or a placeholder, not the Mac's screen now. Never present it as a live picture.
@@ -1057,7 +1067,7 @@ async function main() {
   if (cmd === 'scroll') { const r = await h.scroll(null, null, { direction: rest[0] || 'down', amount: Number(rest[1]) || 3 }); json ? emit(r) : say(`scrolled via ${r.via}`); return 0; }
   if (cmd === 'computer') {
     const out = await h.computer(JSON.parse(rest[0] || '{}'));
-    if (out.type === 'image') { const f = saveShot(name, Buffer.from(out.source.data, 'base64')); emit(opt.base64 ? out : { ...out, source: { ...out.source, data: `<${out.source.data.length} base64 characters>` }, file: f }); } else emit(out);
+    if (out.type === 'image') { const f = saveShot(name, Buffer.from(out.source.data, 'base64')); remember(mac, h); emit(opt.base64 ? out : { ...out, source: { ...out.source, data: `<${out.source.data.length} base64 characters>` }, file: f }); } else emit(out);
     return 0;
   }
   throw new Refusal('action-unavailable', `unknown command ${cmd} (housesitter help)`);

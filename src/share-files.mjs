@@ -47,13 +47,16 @@ export function helper(job, timeout, script = HELPER) {
   });
 }
 
+// Why a dry run's count is only part of the answer; empty when it isn't. A worktree in use is part of the answer.
+export const previewStopped = (r) => r.error || (r.outOfTime ? `time ran out with ${r.outOfTime} worktrees not fully checked` : '');
+
 // `ctx`: { on, dry, state, until, previous, advance, commonDirs(), activity(dir), held(dir), clock }.
 // Null when it's off and has nothing to finish.
 export async function shareWorktreeFiles({ on, dry, state, until, previous = {}, advance, commonDirs, activity, held, clock = Date.now, t = SHARE, platform = process.platform, run = helper }) {
   if (platform !== 'darwin') return null;
   const stage = path.join(state, 'share-files'), end = Math.min(until, clock() + t.budget);
   const go = (job) => run({ stage, until: end / 1000, quiet: t.quiet / 1000, min: t.min, dry, ...job }, Math.max(1000, end - clock() + 60000));
-  const res = { worktrees: 0, files: 0, sharedUpTo: 0, waiting: 0, busy: {}, left: {}, kept: [], recovered: 0 };
+  const res = { worktrees: 0, files: 0, sharedUpTo: 0, waiting: 0, outOfTime: 0, busy: {}, left: {}, kept: [], recovered: 0 };
   const add = (r) => {
     if (r.error) res.error = r.error;
     res.recovered += r.recovered || 0;
@@ -80,18 +83,20 @@ export async function shareWorktreeFiles({ on, dry, state, until, previous = {},
     }
     todo.sort((a, b) => a.at - b.at); // the one tried longest ago first, so a busy one can't hold up the rest
     for (const w of todo) {
-      if (clock() >= end || res.error) { res.waiting += 1; continue; }
+      if (clock() >= end || res.error) { res.waiting += 1; if (!res.error) res.outOfTime += 1; continue; }
       const r = await go({ dir: w.dir, refs: w.refs, refresh: w.refresh });
       add(r);
       if (r.shared) res.worktrees += 1;
       if (!r.done) res.waiting += 1;
+      if (r.late) res.outOfTime += 1;
       if (!dry) { seen[w.dir] = { at: clock(), done: Boolean(r.done), ...(!r.done && (r.shared || w.refresh) ? { refresh: true } : {}) }; advance({ ...seen }); }
     }
   }
+  const stopped = dry && previewStopped(res);
   // Up to: a file may have shared its blocks with another copy already, and only the disk's free space shows that.
   res.message = [
-    dry && res.error && `the preview is incomplete, it stopped early: ${res.error}`,
-    `${dry ? (res.error ? 'before that it counted' : 'would share') : 'shared'} ${res.files} identical files in ${res.worktrees} idle worktrees (up to ${gib(res.sharedUpTo)})`,
+    stopped && `the preview is incomplete, it stopped early: ${stopped}`,
+    `${dry ? (stopped ? 'before that it counted' : 'would share') : 'shared'} ${res.files} identical files in ${res.worktrees} idle worktrees (up to ${gib(res.sharedUpTo)})`,
     res.waiting && `${res.waiting} wait for a later pass`,
     res.recovered && `finished ${res.recovered} files an interrupted run left`,
     res.kept.length && `kept ${res.kept.length} files another program had deleted or replaced: ${res.kept.join(', ')}`,

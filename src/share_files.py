@@ -98,6 +98,7 @@ def share(job, sw):
         watch.check()
         for p in files(top):
             if late():
+                out["late"] = True
                 return out
             s = S.lstat(p)
             if s is None or not stat.S_ISREG(s.st_mode):
@@ -124,6 +125,7 @@ def share(job, sw):
 
         for p, s in found:
             if late():
+                out["late"] = True
                 break
             if s.st_dev != disk:
                 n["on another volume"] += 1
