@@ -262,8 +262,6 @@ async function fleetCheckIn(opt, json, password = null) {
   // First, and from what it already knows: it must get out when Tailscale or every KVM is down.
   const house = fleet.house === 'on' && !opt.uninstall && !notHouse, phones = path.join(path.dirname(configPath()), 'house.json');
   const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
-  const retirePrevious = (file) => CheckIn.retireWatches(path.dirname(phones), file, { agent: house ? fleet.agent?.trim().toLowerCase() : null, phones: saved });
-  if (job && !opt.uninstall && !await retirePrevious()) console.error("the Worker hasn't confirmed the previous agent watch is gone; the next check-in will retry");
   // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
   // would go on saying it, and five minutes later the phone would hear that the agent can't answer.
   const retired = opt.uninstall ? await CheckIn.retireWatches(path.dirname(phones), previous?.file ?? path.resolve(configPath()))
@@ -293,8 +291,6 @@ async function fleetCheckIn(opt, json, password = null) {
         if (!stopped.ok) throw new Refusal('action-failed', `could not unload the previous check-in: ${stopped.error}`);
       }
       if (!await CheckIn.retireWatches(path.dirname(phones), previous?.file)) teardownErrors.push("the Worker did not confirm the previous agent watch is gone. Run housesitter fleet check-in --install again when it is online");
-    } else if (!await retirePrevious(previous?.file)) {
-      teardownErrors.push("the Worker did not confirm the previous agent watch is gone; the next check-in will retry");
     }
     cleaner = await checkDisk(checkIn.held ? 'held' : 'install');
   }
@@ -308,13 +304,22 @@ async function fleetCheckIn(opt, json, password = null) {
   const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem(), cleaner });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
+  const all = house ? CheckIn.housePhones(known, answers) : [];
   if (house) {
-    const all = CheckIn.housePhones(known, answers);
     if (opt.house && !json) {
       say((await CheckIn.stillHere(all)).received ? '✓ your iPhone hears once if the whole house goes quiet, and once when it is back'
         : `○ this Mac will check in for the house each minute, but ${all.length ? 'the Worker has not confirmed your iPhone yet; a KVM names it each minute' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
     }
     if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
+  }
+  // A fresh config directory learns the current copy from the KVM, even when its daemon can't answer.
+  if ((job || opt.install) && !opt.uninstall && !checkIn?.held) {
+    const active = { agent: house ? fleet.agent?.trim().toLowerCase() : null, phones: all };
+    if (opt.install && active.agent) await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), active.agent, all);
+    if (!await CheckIn.retireWatches(path.dirname(phones), previous?.file, active)) {
+      const message = 'the Worker did not confirm the previous agent watch is gone; the next check-in will retry';
+      if (job) console.error(message); else teardownErrors.push(message);
+    }
   }
   if (fleet.tell && !opt.uninstall && !opt.install) {
     const own = macName(os.hostname(), cfg);
@@ -329,12 +334,8 @@ async function fleetCheckIn(opt, json, password = null) {
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   if (opt.install) {
     const report = house && !checkIn.held ? CheckIn.agentReport(fleet.agent) : null; // the job goes on saying it from here
-    if (report) {
-      const watching = Rec.readJson(phones) ?? [];
-      await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), fleet.agent, watching);
-      say((await CheckIn.stillHere(watching, { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
-        : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
-    }
+    if (report) say((await CheckIn.stillHere(all, { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
+      : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
   }
   if (json) emit({ told, ...(spotlight ? { spotlight } : {}), ...(cleaner ? { disk_cleaner: cleaner } : {}),
     ...(teardownErrors.length ? { ok: false, code: 'action-failed', message: teardownErrors.join('\n') } : {}) });

@@ -45,6 +45,7 @@ const loader = `
   };
   child.spawnSync = (file, args) => {
     if (file === '/bin/launchctl') return launchctl(args);
+    if (made.unavailable && file.endsWith('/ouro-v2')) return { status: 1, stdout: '' };
     if (made.vanish && file.endsWith('/tailscale')) {
       made.vanish = false;
       fs.renameSync(process.env.HOUSESITTER_CONFIG, process.env.HOUSESITTER_CONFIG + '.kept');
@@ -235,17 +236,34 @@ test('active check-in finishes a previous watch retirement after the hold is lif
   assert.deepEqual(m.job({ scheduledEnv }).said, []);
 });
 
-test('changing config directories never retires the same answering copy', (t) => {
+test('changing to a fresh config directory keeps the same watched copy even if status is unavailable', (t) => {
   const m = mac(t, on);
   const [tag] = m.run(['--install']).tags;
   const dir = path.join(m.dir, 'other');
   fs.mkdirSync(dir);
   const config = path.join(dir, 'config.json');
   fs.writeFileSync(config, JSON.stringify({ fleet: on }));
-  fs.writeFileSync(path.join(dir, 'house.json'), JSON.stringify([KEY]));
-  const next = m.run(['--install'], { scheduledEnv: { HOUSESITTER_CONFIG: config } });
-  assert.deepEqual([next.said, next.tags], [['ready=true'], [tag]]);
+  const scheduledEnv = { HOUSESITTER_CONFIG: config };
+  const next = m.run(['--install'], { scheduledEnv, unavailable: true });
+  assert.deepEqual(next.said, [], 'the KVM returned the same copy; never retire it when it cannot answer');
   assert.equal(JSON.parse(fs.readFileSync(path.join(m.dir, 'house-agent.json'))).on, null);
+  assert.deepEqual(m.run(['--uninstall'], { scheduledEnv }).tags, [tag], 'the new directory now owns the watch');
+});
+
+test('a pending retirement survives a second config switch with no prior check-in plist', (t) => {
+  const m = mac(t, on);
+  const [tag] = m.run(['--install']).tags;
+  const move = (name, held, worker) => {
+    const dir = path.join(m.dir, name);
+    fs.mkdirSync(dir);
+    const config = path.join(dir, 'config.json');
+    fs.writeFileSync(config, JSON.stringify({ fleet: work, launchd_disabled: held }));
+    return m.run(['--install'], { scheduledEnv: { HOUSESITTER_CONFIG: config }, worker });
+  };
+  assert.equal(move('second', [LABEL, SWEEP], 'down').status, 1);
+  assert.ok(!fs.existsSync(m.plist(LABEL)));
+  const later = move('third', [], 'up');
+  assert.deepEqual([later.status, later.said, later.tags], [0, ['gone'], [tag]]);
 });
 
 test('a disabled but still-loaded independent cleaner is not a confirmed opt-out', (t) => {

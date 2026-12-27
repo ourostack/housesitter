@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Duplex, Writable } from 'node:stream';
 import tls from 'node:tls';
+import { configPath } from './config.mjs';
 import { problems } from './fleet.mjs';
 import { readJson } from './recovery.mjs';
 
@@ -237,16 +238,17 @@ export async function watching(file, name, phones, { fetchFn = fetch, active } =
   // Two config directories on this Mac can refer to the same live copy.
   if (active) {
     const copies = new Set(active.phones.map((key) => key.split('.', 2).join('.')));
+    if (!copies.size && pending.some((p) => p.agent === active.agent && p.phones.length)) return false;
     for (const p of pending) if (p.agent === active.agent) p.phones = p.phones.filter((key) => !copies.has(key.split('.', 2).join('.')));
   }
   const retiring = keep(pending.filter((p) => p.agent !== on && p.phones.length));
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
-// A held reinstall may have selected another config directory. Remember where the old watch is until
-// the Worker confirms retirement, without copying its phone keys into the new configuration.
+// One check-in per account. Keep outstanding directories in one place across config switches;
+// the phone keys themselves stay with the watch that received them.
 export async function retireWatches(dir, previous, active = null) {
-  const file = path.join(dir, 'retiring-watches.json');
+  const file = path.join(path.dirname(configPath({})), 'retiring-watches.json');
   const pending = readJson(file, []);
   const dirs = new Set(pending);
   if (previous) dirs.add(path.dirname(previous));
@@ -257,7 +259,7 @@ export async function retireWatches(dir, previous, active = null) {
     if (fs.existsSync(watch) && !await watching(watch, null, readJson(path.join(old, 'house.json'), []), { active })) left.push(old);
   }
   if (left.length || pending.length) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, JSON.stringify(left), { mode: 0o600 });
   }
   return !left.length;
