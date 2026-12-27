@@ -119,6 +119,7 @@ export function passivePicture(r, name) {
     throw new Refusal(r?.code || 'action-failed', `passive picture failed: ${typeof r?.result === 'string' ? r.result : 'the sitter did not return a valid reply'}`);
   }
   const file = r.files?.[`${name}.screen.jpg.b64`];
+  if (file?.cutOff) throw new Refusal('action-failed', `the KVM sent the picture, but it did not arrive whole. ${file.cutOff}. The video is not the problem; try again`);
   const b64 = typeof file === 'string' ? file : file?.content;
   const source = frameSource(r.result?.frame);
   const frame = typeof r.result?.frame === 'string' ? r.result.frame.split('.') : [];
