@@ -48,6 +48,24 @@ function fakeLaunchctl({ disabledList, jobs, refuse, stayLoaded, printError }) {
 
 const running = (pid) => `\tstate = running\n\tpid = ${pid}`;
 const stopped = '\tstate = not running';
+// As macOS prints an Apple agent: work the system schedules, in nested blocks that open with "=> {", some with a state of their own.
+const scheduled = `\tevent triggers = {
+\t\tcom.apple.example.maintenance => {
+\t\t\tkeepalive = 0
+\t\t\tstream = com.apple.bg.system.task
+\t\t\tdescriptor = {
+\t\t\t\t"NonRepeatingTask" => {
+\t\t\t\t\t"ScheduleAfter" => 10
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+\tevent channels = {
+\t\t"com.apple.example.channel" = {
+\t\t\tstate = active
+\t\t}
+\t}
+\tjob state = running`;
 const idle = '\tstate = not running\n\trun interval = 15 seconds';
 const timer = 'com.example.timer';
 
@@ -64,7 +82,7 @@ function cli(args, launchd, { label = timer, labels = [label], stopOnSignal = fa
     process.kill = (pid) => {
       if (!${stopOnSignal}) assert.fail('unexpected signal');
       assert.equal(pid, 77);
-      launchd.jobs[${JSON.stringify(label)}] = ${JSON.stringify(stopped)};
+      launchd.jobs[${JSON.stringify(label)}] = ${JSON.stringify(`${stopped}\n${scheduled}`)};
     };
     childProcess.spawnSync = (${fakeLaunchctl})(launchd).run;
     syncBuiltinESMExports();
@@ -75,11 +93,11 @@ function cli(args, launchd, { label = timer, labels = [label], stopOnSignal = fa
 
 test('quiet hold reports a verified stopped Apple job and deploy sees a successful run', () => {
   const label = 'com.apple.mediaanalysisd';
-  const launchd = { disabledList: { [label]: true }, jobs: { [label]: running(77) }, refuse: label };
+  const launchd = { disabledList: { [label]: true }, jobs: { [label]: `${running(77)}\n${scheduled}` }, refuse: label };
   const opts = { label, stopOnSignal: true };
   const result = cli(['--quiet'], launchd, opts);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /still loaded.*disabled.*stopped/i);
+  assert.match(result.stdout, /disabled and stopped \(pid 77\), but still loaded/);
   const json = cli(['--quiet', '--json'], launchd, opts);
   assert.equal(json.status, 0, json.stderr);
   const parsed = JSON.parse(json.stdout);
@@ -90,12 +108,10 @@ test('quiet hold reports a verified stopped Apple job and deploy sees a successf
   assert.equal(health.state, 'ok');
 });
 
-test('a refused Apple job must be verified stopped and disabled, with no known timer', () => {
+test('a refused Apple job must be seen stopped, and stay disabled', () => {
   const apple = 'com.apple.mediaanalysisd';
   for (const [name, before, after, label, disabledAfter, stopFails] of [
     ['still running', running(77), running(77), apple, true, false],
-    ['idle timer', idle, idle, apple, true, false],
-    ['calendar trigger', `${stopped}\n\tevent triggers = {\n\t\tstream = com.apple.launchd.calendarinterval\n\t}`, stopped, apple, true, false],
     ['unknown state', running(77), '\tstate = xpcproxy', apple, true, false],
     ['stopped with pid', running(77), `${idle}\n\tpid = 77`, apple, true, false],
     ['malformed pid', running(77), `${idle}\n\tpid = unknown`, apple, true, false],
@@ -123,7 +139,7 @@ test('a refused Apple job must be verified stopped and disabled, with no known t
   }
 });
 
-test('incomplete Apple print output cannot verify a stop', () => {
+test('print output cut short cannot show that an Apple job stopped', () => {
   const apple = 'com.apple.mediaanalysisd';
   const lc = fakeLaunchctl({ disabledList: { [apple]: true }, jobs: { [apple]: running(77) }, refuse: apple });
   let printed = 0;
@@ -131,7 +147,7 @@ test('incomplete Apple print output cannot verify a stop', () => {
     ? { status: 0, stdout: `gui/${UID}/${apple} = {\n\tstate = not running\n` }
     : lc.run(file, args);
   const rows = holdDisabled([apple], { uid: UID, run, kill: assert.fail });
-  assert.match(rows[0].error, /unrecognized launchctl print output/);
+  assert.match(rows[0].error, /stop not verified/);
 });
 
 test('a refused Apple stop may finish after a retry, but a failed verification remains an error', () => {
@@ -152,8 +168,20 @@ test('a refused Apple stop may finish after a retry, but a failed verification r
     else {
       assert.equal(rows[0].error, undefined);
       assert.equal(rows[0].still_loaded, true);
-      assert.match(renderHold(rows), /still loaded, disabled and stopped.*timer may still fire/);
+      assert.match(renderHold(rows), /disabled and stopped \(pid 77\), but still loaded.*can start again/);
     }
+  }
+});
+
+test('an Apple job that had come back on, or is gone once stopped, is reported as it is', () => {
+  const apple = 'com.apple.mediaanalysisd';
+  for (const gone of [false, true]) {
+    const jobs = { [apple]: running(77) };
+    const lc = fakeLaunchctl({ disabledList: {}, jobs, refuse: apple });
+    const rows = holdDisabled([apple], { uid: UID, run: lc.run, sleep: () => {}, kill: () => { if (gone) delete jobs[apple]; else jobs[apple] = stopped; } });
+    assert.equal(rows[0].error, undefined);
+    assert.deepEqual([rows[0].unloaded, rows[0].still_loaded], [gone, !gone]);
+    assert.match(renderHold(rows), gone ? /disable it again.*unload it.*stop it \(pid 77\)/ : /disabled again \(it had come back on\) and stopped/);
   }
 });
 
@@ -173,7 +201,7 @@ test('a stopped Apple job is still checked and reported on a later hold', () => 
   const rows = holdDisabled([apple], { uid: UID, run: lc.run, kill: assert.fail });
   assert.equal(rows[0].error, undefined);
   assert.equal(rows[0].still_loaded, true);
-  assert.match(renderHold(rows), /still loaded, disabled and stopped/);
+  assert.match(renderHold(rows), /disabled and not running, but still loaded/);
   assert.ok(lc.calls.includes(`bootout gui/${UID}/${apple}`));
 });
 
@@ -196,7 +224,7 @@ test('quiet and JSON still fail when another held job fails', () => {
   const opts = { label: apple, labels: [apple, timer], stopOnSignal: true };
   const result = cli(['--quiet'], launchd, opts);
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /com\.apple\.mediaanalysisd: still loaded, disabled and stopped/);
+  assert.match(result.stdout, /com\.apple\.mediaanalysisd: disabled and stopped \(pid 77\), but still loaded/);
   assert.match(result.stdout, /com\.example\.timer: .*still loaded/);
   const json = cli(['--quiet', '--json'], launchd, opts);
   assert.equal(json.status, 1);

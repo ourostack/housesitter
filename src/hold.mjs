@@ -12,6 +12,7 @@ import { configPath } from './config.mjs';
 // space is safe; this still guards against obviously-wrong input.
 const LABEL = /^[A-Za-z0-9 ._-]{3,128}$/;
 const NOT_LOADED = 113; // launchctl print: "Could not find service"
+const STOP_TRIES = 50; // 5 seconds, the exit timeout launchd itself gives an agent such as mediaanalysisd
 
 export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, kill = (pid) => process.kill(pid, 'SIGTERM'), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), dry = false } = {}) {
   const domain = `gui/${uid}`;
@@ -30,19 +31,11 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     if (text === null) return null;
     // Only the target's top-level fields, never a nested spawn or a partial PID, can authorize a signal.
     const state = text.match(/^\tstate = (.+)$/m)?.[1];
-    let depth = 0;
-    let complete = true;
-    for (const line of text.split('\n')) {
-      if (/ = \{\s*$/.test(line)) depth++;
-      else if (/^\s*\}\s*;?\s*$/.test(line) && --depth < 0) complete = false;
-    }
-    if (!state || !text.startsWith(`${target} = {\n`) || !/\n\}\s*$/.test(text) || !complete || depth !== 0) throw new Error('unrecognized launchctl print output');
+    if (!state || !text.startsWith(`${target} = {`)) throw new Error('unrecognized launchctl print output');
     const pid = Number(text.match(/^\tpid = (\d+)$/m)?.[1]);
-    const stopped = state === 'not running' && !/^\tpid\s*=/m.test(text) &&
-      [...text.matchAll(/^\tstate = /gm)].length === 1;
-    const timer = /^\t(?:run interval|run calendar interval|start interval|start calendar interval|event triggers) = /mi.test(text) ||
-      /^\s*stream = com\.apple\.launchd\.calendarinterval\s*$/mi.test(text);
-    return { state, pid: state === 'running' && pid > 1 && pid <= 0x7fffffff ? pid : null, stopped, timer };
+    // Text cut short could hide a pid, so it can't show that a job stopped.
+    const stopped = state === 'not running' && !/^\tpid\s*=/m.test(text) && /\n\}\s*$/.test(text);
+    return { state, pid: state === 'running' && pid > 1 && pid <= 0x7fffffff ? pid : null, stopped };
   };
 
   return (Array.isArray(labels) ? labels : []).map((label) => {
@@ -52,7 +45,7 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     const row = { label, disabled_again: false, unloaded: false, stopped: false, pid: null, ...(dry ? { dry_run: true } : {}) };
     const errors = [];
     let signalled = false;
-    let appleStopped = false;
+    let held = null; // an Apple agent macOS won't unload, once it is seen stopped
     try {
       const was = disabled();
       if (!was && !dry) lc('disable', target);
@@ -73,31 +66,25 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
             errors.push(`could not stop pid ${left.pid}: ${e.code || e.message}`);
           }
         }
-        if (refusal?.appleRefusal && label.startsWith('com.apple.') && !job.timer && left && errors.length === 2) {
-          if (row.stopped) {
-            for (let attempt = 0; attempt < 10; attempt++) {
-              sleep(100);
-              left = inspect(target);
-              if (!left || left.stopped) break;
-            }
+        // macOS lets nobody unload its own agents, so disabled and seen stopped is as far off as one goes.
+        if (left && refusal?.appleRefusal && label.startsWith('com.apple.') && signalled === Boolean(row.pid)) {
+          for (let tries = 0; signalled && left && !left.stopped && tries < STOP_TRIES; tries++) {
+            sleep(100);
+            left = inspect(target);
           }
-          if (left?.stopped && !left.timer) {
-            appleStopped = true;
-          } else if (row.stopped && left && !left.stopped) {
-            errors.push(left.state === 'running' ? 'still running after SIGTERM' : 'stop not verified');
-          }
+          if (!left || left.stopped) held = { still_loaded: Boolean(left), unloaded: !left };
+          else errors.push(left.state === 'running' ? `still running${signalled ? ' after SIGTERM' : ''}` : 'stop not verified');
         }
       }
-      if (job && !errors.length && !row.still_loaded) {
+      if (job && !errors.length) {
         row.unloaded = true;
         row.stopped = job.pid !== null;
         row.pid = job.pid;
       }
       if (!dry && (!was || job) && !disabled()) throw new Error('launchctl did not keep it disabled');
-      if (appleStopped) {
+      if (held) {
         errors.length = 0;
-        row.still_loaded = true;
-        row.stopped = true;
+        Object.assign(row, held);
       }
       row.disabled_again = !was;
     } catch (e) {
@@ -111,13 +98,13 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
   });
 }
 
-export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.error);
+export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.still_loaded || r.error);
 
 export function renderHold(rows) {
   return acted(rows).map((r) => {
     if (r.error) return `✗ ${r.label}: ${r.error}`;
     const verb = r.dry_run ? 'would ' : '';
-    if (r.still_loaded) return `${r.label}: still loaded, disabled and stopped; macOS refused to unload it, so a loaded timer may still fire`;
+    if (r.still_loaded) return `${r.label}: disabled ${r.disabled_again ? 'again (it had come back on) ' : ''}and ${r.stopped ? `stopped (pid ${r.pid})` : 'not running'}, but still loaded: macOS won't unload its own agents, so it can start again`;
     const steps = [r.disabled_again ? `${verb}disable it again (it had come back on)` : null,
       r.unloaded ? `${verb}unload it` : null, r.stopped ? `${verb}stop it (pid ${r.pid})` : null].filter(Boolean);
     return `${r.label}: ${new Intl.ListFormat('en').format(steps)}`;
