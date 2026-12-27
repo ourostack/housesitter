@@ -18,6 +18,39 @@ import XCTest
     /// By day and after dark, whatever time it is: the house changes colour with the hour.
     private let hours = [("by day", "13"), ("after dark", "22")]
 
+    /// PROBE for #1635, never to merge: starts the app over and over, some with a long chat left open, and says how long
+    /// Studio took each time and what was on screen when it was slow.
+    func testManyStarts() async throws {
+        let end = Date().addingTimeInterval(25 * 60)
+        var times: [Double] = []
+        while Date() < end, times.count < 120 {
+            let hour = times.count % 2 == 0 ? "13" : "22"
+            if times.count % 3 == 2 {
+                _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
+                let ask = app.buttons["Ask Housesitter"].firstMatch
+                if ask.isHittable { ask.tap(); sleep(3) }
+            }
+            app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"\(sample)\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+            starts += 1
+            let began = Date()
+            app.launch()
+            let launched = Date()
+            let studio = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Studio")).firstMatch
+            let came = studio.waitForExistence(timeout: 40)
+            let waited = Date().timeIntervalSince(launched)
+            times.append(waited)
+            print("PROBE start \(starts): launch \(String(format: "%.1f", launched.timeIntervalSince(began))) s, Studio \(came ? "came" : "MISSING") after \(String(format: "%.1f", waited)) s")
+            if !came || waited > 12 {
+                add(XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+                print("PROBE slow start \(starts): \(why("Studio", isMissing: studio, after: waited))")
+                print("PROBE screen: \(app.debugDescription.prefix(6000))")
+                if !came { XCTFail("Studio missing on start \(starts)") }
+            }
+        }
+        let sorted = times.sorted()
+        print("PROBE \(times.count) starts: median \(sorted[sorted.count / 2]) s, slowest \(sorted.last ?? 0) s")
+    }
+
     func testEveryScreen() async throws { for (light, hour) in hours { try await walk("shut, \(light)", hour: hour) } }
 
     /// The house's clock as you come and go: when the app opens, back from a Mac, and with Housesitter's work open and

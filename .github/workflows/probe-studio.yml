@@ -1,0 +1,15 @@
+name: "Probe: does Studio always show? (#1635)"
+on: { push: { branches: [probe/studio-many-starts] } }
+permissions: { contents: read }
+jobs:
+  feel:
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
+    with:
+      name: Housesitter starts
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testManyStarts
+      phones: '["iPhone Duo"]'
+      runner: xcode-27
+      prepare: cd app && xcodegen -q
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
