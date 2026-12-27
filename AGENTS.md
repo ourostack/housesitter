@@ -11,6 +11,7 @@
 - **Captures are generic before the first commit.** Replace everything in a real machine's log, screen or output that identifies it, its owner or its settings before you commit it: a public pull request keeps every commit.
 - **Honest status.** Move a row of the README's "What's verified" table only with evidence (a `housesitter proof` recording, a log). Never show fake footage as real.
 - **Deploy through `housesitter deploy`.** Never `git pull` in a live clone: `housesitter deploy <housesitter|shepherd>` builds and checks a release, then swaps `current` in one rename, and the jobs run from `current`.
+- **Leave the version alone in a pull request, and push no `v*` tag by hand.** Once `main` passes, Release tags it with the next patch if something a Mac runs changed; the app alone and automatic Ouro UI updates wait for the next tag ([README, Updating](README.md#updating)).
 - **Commit email:** `16390116+arimendelow@users.noreply.github.com`.
 
 <!-- ouro-ui:bar -->
