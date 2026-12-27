@@ -25,33 +25,98 @@ const loader = `
     if (file === '/usr/bin/sudo') return { status: 0 };
     return { status: 1, stdout: '', stderr: 'made up' };
   };
-  child.execFile = (file, args, opts, done) => { note({ launchctl: args[0] }); done(null, made.off ? '"${LABEL}" => disabled' : '', ''); };
+  if (made.failLoad) {
+    const timeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 1000 ? 0 : ms, ...args); // skip the wait between launchd retries
+  }
+  child.execFile = (file, args, opts, done) => {
+    if (file === '/usr/bin/osascript') return done(null, '[]', '');
+    note({ launchctl: args[0] });
+    if (made.failLoad && args[0] === 'bootstrap') return done(new Error('refused'), '', 'bootstrap refused');
+    done(null, made.off ? '"${LABEL}" => disabled' : '', '');
+  };
   syncBuiltinESMExports();
   globalThis.fetch = async (url, opts) => {
     if (url.endsWith(':8443/api/macs')) return Response.json({ macs: [] });
-    if (url.endsWith(':8443/api/check-in')) { const b = JSON.parse(opts.body); note({ page: b.gone ? 'gone' : 'on' }); return Response.json({ ok: true, house: b.house ? ['${KEY}'] : undefined }); }
+    if (url.endsWith(':8443/api/check-in')) {
+      const b = JSON.parse(opts.body);
+      note({ page: b.gone ? 'gone' : 'on' });
+      return Response.json({ ok: true, house: b.house ? (made.noPhone ? [] : ['${KEY}']) : undefined });
+    }
     if (!url.includes('/here/')) throw new Error('unexpected request');
     note({ here: opts.body ? JSON.parse(opts.body) : null });
     return made.worker === 'down' ? Response.json({}, { status: 503 }) : Response.json({ watched: true });
   };`;
 
 function mac(t, fleet) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-house-agent-')), config = path.join(dir, 'config.json'), seen = path.join(dir, 'seen');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-house-agent-')), seen = path.join(dir, 'seen');
+  const settings = fleet ? dir : path.join(dir, '.config', 'housesitter');
+  const config = path.join(settings, 'config.json'), phones = path.join(settings, 'house.json');
   const set = (f) => fs.writeFileSync(config, JSON.stringify({ macs: {}, fleet: f }));
-  set(fleet);
-  fs.writeFileSync(path.join(dir, 'house.json'), JSON.stringify([KEY]));
+  if (fleet) {
+    set(fleet);
+    fs.writeFileSync(phones, JSON.stringify([KEY]));
+  }
   for (const agent of ['ferry', 'gull']) fs.mkdirSync(path.join(dir, 'AgentBundles', `${agent}.ouro`), { recursive: true });
   const run = (args, { job = false, launchd = job, ...made } = {}) => {
     fs.writeFileSync(seen, '');
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
-      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
+      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
     });
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { ...r, all, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
   };
-  return { set, run, job: (made) => run(['--quiet'], { job: true, ...made }) };
+  return { config, phones, plist: path.join(dir, 'Library', 'LaunchAgents', `${LABEL}.plist`), set, run, job: (made) => run(['--quiet'], { job: true, ...made }) };
 }
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
+const installHouse = ['--install', '--kind', 'personal', '--house', 'on', '--agent', 'ferry'];
+
+test('on a new Mac the minute job is installed before the iPhone is promised an alert', (t) => {
+  const m = mac(t);
+  assert.ok(!fs.existsSync(path.dirname(m.config)));
+  const r = m.run(installHouse);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /now checks in every minute\n✓ your iPhone hears once if the whole house goes quiet/);
+  assert.ok(r.all.some((x) => x.launchctl === 'bootstrap'));
+  assert.match(fs.readFileSync(m.plist, 'utf8'), /<key>StartInterval<\/key><integer>60<\/integer>/);
+  assert.equal(fs.statSync(path.dirname(m.config)).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(m.phones).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(m.phones)), [KEY]);
+  assert.deepEqual(m.job({ offline: true }).said, ['ready=true'], 'the next check-in knows the phone even without the KVM');
+});
+
+test('on a new Mac without a paired phone the job runs and setup says how to add one', (t) => {
+  const m = mac(t), r = m.run(installHouse, { noPhone: true });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(r.all.some((x) => x.launchctl === 'bootstrap'));
+  assert.match(r.stdout, /no KVM has your iPhone yet: .*allow notifications/);
+  assert.doesNotMatch(r.stdout, /your iPhone hears/);
+  assert.equal(JSON.parse(fs.readFileSync(m.config)).fleet.house, 'on');
+  assert.deepEqual(r.said, []);
+  m.job();
+  assert.deepEqual(m.job({ offline: true }).said, ['ready=true'], 'a phone added later is saved without reinstalling');
+});
+
+test('reinstalling keeps the chosen name and upgrades a phone saved by an older KVM', (t) => {
+  const m = mac(t, { name: 'Studio' });
+  fs.writeFileSync(m.phones, JSON.stringify([KEY.split('.')[0]]));
+  const r = m.run(installHouse);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(m.config)).fleet, { ...on, agent: 'ferry' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(m.phones)), [KEY]);
+  assert.deepEqual(r.said, ['ready=true']);
+});
+
+test('a failed or held minute job promises neither check-ins nor iPhone alerts', (t) => {
+  const failed = mac(t).run(installHouse, { failLoad: true }), held = mac(t, on).run(installHouse, { off: true });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /launchctl would not load .*bootstrap refused/);
+  for (const r of [failed, held]) {
+    assert.doesNotMatch(r.stdout, /checks in every minute|will check in for the house|your iPhone hears/);
+    assert.deepEqual(r.said, []);
+  }
+  assert.match(held.stdout, /off on purpose/);
+});
 
 test('only the job that runs each minute reports the agent, never a run by hand', (t) => {
   const m = mac(t, on);
