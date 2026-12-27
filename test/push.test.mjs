@@ -60,7 +60,7 @@ function houses(t) {
       let gate = Promise.resolve();
       o.house = new House({ blockConcurrencyWhile: (fn) => (gate = gate.then(fn)), storage: {
         get: async (k) => structuredClone(Array.isArray(k) ? new Map(k.filter((f) => kept.has(f)).map((f) => [f, kept.get(f)])) : kept.get(k)),
-        put: async (k, v) => { kept.set(k, v); }, setAlarm: async (at) => { o.at = at; }, deleteAll: async () => { kept.clear(); o.at = null; },
+        put: async (k, v) => { for (const [f, w] of typeof k === 'string' ? [[k, v]] : Object.entries(k)) kept.set(f, w); }, setAlarm: async (at) => { o.at = at; }, deleteAll: async () => { kept.clear(); o.at = null; },
       } }, env);
       all.set(id, o);
     }
@@ -131,6 +131,83 @@ test('both Macs check in but neither agent answers: five minutes from the last c
   await report(address, '2', false);
   await due();
   assert.deepEqual(kinds(calls), ['unavailable', 'available']);
+});
+
+for (const lost of [3, 4, 5]) {
+  test(`one lost KVM check-in, at minute ${lost}, does not put off the alert`, async (t) => {
+    const { pass } = houses(t), calls = apple(t, () => new Response());
+    const address = await register();
+    await post(here(address));
+    await report(address, '1', true);
+    for (let i = 1; i <= 7; i++) {
+      await pass(1);
+      assert.equal(calls.length, i < 5 ? 0 : 1, `minute ${i}`);
+      if (i !== lost) await post(here(address));
+    }
+  });
+}
+
+test('rolling the Worker back and forward again is a gap, not an outage', async (t) => {
+  const { all, pass, due } = houses(t), calls = apple(t, () => new Response());
+  const address = await register();
+  await post(here(address));
+  await report(address, '1', true);
+  // The Worker from before this check keeps `seen` and its alarm, and hears no agent.
+  for (let i = 0; i < 30; i++) { const o = [...all.values()][0]; o.at = null; await pass(1); o.kept.set('seen', Date.now()); }
+  await post(here(address));
+  await due();
+  await pass(1);
+  await report(address, '1', true);
+  await due();
+  assert.deepEqual(kinds(calls), []);
+});
+
+test("when Apple's answer is lost, the phone ends up told what is true", async (t) => {
+  const { pass, due } = houses(t);
+  let lost = true;
+  const calls = apple(t, () => { if (lost) throw new Error('cut off'); return new Response(); });
+  const address = await register();
+  const minutes = async (n, ready) => { for (let i = 0; i < n; i++) { await post(here(address)); await report(address, '1', ready); await due(); await pass(1); } };
+  await minutes(5, false);
+  assert.deepEqual(kinds(calls), ['unavailable']);
+  lost = false;
+  await minutes(3, true);
+  assert.deepEqual(kinds(calls), ['unavailable', 'available'], 'it may have shown the first, so it hears the second');
+  await minutes(5, false);
+  lost = true;
+  await report(address, '1', true);
+  await due();
+  lost = false;
+  assert.deepEqual(kinds(calls).slice(2), ['unavailable', 'available']);
+  await minutes(10, false);
+  assert.deepEqual(kinds(calls).slice(4), ['unavailable'], 'the return it may have shown is over, so it hears that, once');
+});
+
+test('two agents get a notice each, a KVM can send neither, and 16 is the most a phone keeps', async (t) => {
+  const { all, pass } = houses(t), calls = apple(t, () => new Response());
+  const address = await register();
+  for (const kind of ['unavailable', 'available', 'quiet', 'back']) await post(address, undefined, { Topic: kind });
+  assert.deepEqual(new Set(kinds(calls.splice(0))), new Set(['answer']));
+  await post(here(address));
+  for (const agent of '0123456789abcdef') assert.equal((await report(address, '1', agent > '1', agent)).status, 200);
+  const copy = '1'.repeat(32), proof = createHmac('sha256', new URL(address).pathname.slice(1)).update(`agent:${copy}`).digest('hex');
+  assert.equal((await post(macs(address), { agent: '01'.repeat(16), copy, proof, ready: true }, json)).status, 429);
+  assert.equal(Object.keys([...all.values()][0].kept.get('agents')).length, 16);
+  for (let i = 0; i < 5; i++) { await post(here(address)); for (const agent of '23456789abcdef') await report(address, '1', true, agent); await pass(1); }
+  assert.equal(new Set(calls.map((c) => c.headers['apns-collapse-id'])).size, 2);
+  assert.ok(calls.every((c) => c.headers['apns-collapse-id'].length <= 64), "Apple's limit");
+});
+
+test('retiring a copy does not say that the house is there', async (t) => {
+  const { pass } = houses(t), calls = apple(t, () => new Response());
+  const address = await register(), copy = '1'.repeat(32);
+  await post(here(address));
+  await report(address, '1', true);
+  await pass(10);
+  const proof = createHmac('sha256', new URL(address).pathname.slice(1)).update(`agent:${copy}`).digest('hex');
+  assert.equal((await post(macs(address), { agent: 'a'.repeat(32), copy, proof, gone: true }, json)).status, 200);
+  await pass(5);
+  assert.deepEqual(kinds(calls), ['quiet']);
 });
 
 test('a short whole-house interruption does not turn into an agent outage as the KVM reconnects first', async (t) => {

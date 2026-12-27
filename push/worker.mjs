@@ -14,7 +14,7 @@ const NOTICES = {
 };
 const QUIET_MS = 15 * 60000;
 const AGENT_MS = 5 * 60000;
-const FRESH_MS = 2 * 60000; // Macs and KVMs check in every minute. One missed beat needn't mean power is out.
+const FRESH_MS = 2.5 * 60000; // Macs and KVMs check in every minute, so one lost check-in leaves two and is no outage
 const TOPIC = 'bot.ouro.housesitter';
 const text = new TextEncoder();
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -75,14 +75,13 @@ async function permitted(address, { copy, proof }) {
 function nextNotice({ seen, told, resumed = 0, agents = {} }, now) {
   if (told === 'quiet') return now - seen < QUIET_MS ? { kind: 'back', at: now } : null;
   let next = { kind: 'quiet', at: seen + QUIET_MS };
-  for (const [agent, { copies, alerted, retry = 0, retired = 0 }] of Object.entries(agents)) {
+  for (const [agent, { copies, alerted, unsure, retry = 0, retired = 0 }] of Object.entries(agents)) {
     const reports = Object.values(copies);
     const deadline = Math.max(resumed, retired, ...reports.map((r) => r.at)) + AGENT_MS;
-    if (alerted) {
-      if (!reports.some((r) => r.ready && now - r.at < FRESH_MS)) continue;
-    } else if (deadline <= now && now - seen >= FRESH_MS) continue;
-    const at = Math.max(retry, alerted ? now : deadline);
-    if (at < next.at) next = { kind: alerted ? 'available' : 'unavailable', agent, at };
+    const back = alerted && reports.some((r) => r.ready && now - r.at < FRESH_MS);
+    if (!back && ((alerted && !unsure) || (deadline <= now && now - seen >= FRESH_MS))) continue;
+    const at = Math.max(retry, back ? now : deadline);
+    if (at < next.at) next = { kind: back ? 'available' : 'unavailable', agent, at };
   }
   return next;
 }
@@ -92,7 +91,7 @@ export class House {
   constructor(ctx, env) { Object.assign(this, { ctx, storage: ctx.storage, env }); }
 
   async read() {
-    return Object.fromEntries(await this.storage.get(['address', 'seen', 'resumed', 'due', 'told', 'agents']));
+    return Object.fromEntries(await this.storage.get(['address', 'seen', 'heard', 'resumed', 'due', 'told', 'agents']));
   }
 
   async schedule(next) {
@@ -131,12 +130,13 @@ export class House {
       return say(200);
     }
     // The KVM may come back before the Macs after a power or network outage.
-    if (now - state.seen >= FRESH_MS) {
+    // `heard` is this check's own: a Worker from before it keeps `seen` but hears no agent, so a rollback is a gap too.
+    if (now - state.heard >= FRESH_MS) {
       state.resumed = now;
       await this.storage.put('resumed', now);
     }
     state.seen = now;
-    await this.storage.put('seen', now);
+    await this.storage.put({ seen: now, heard: now });
     if (report) {
       const { agent, copy, ready } = report;
       if ((!agents[agent] && Object.keys(agents).length >= 16) ||
@@ -164,18 +164,20 @@ export class House {
     if (!next || next.at > now) return this.schedule(next);
     // Only a late *house* deadline is evidence of a Worker outage, not an earlier agent alarm.
     if (next.kind === 'quiet' && now - Math.max(state.due, next.at) > 5 * 60000) return this.schedule({ at: now + QUIET_MS });
-    const sent = await wake(this.env, state.address, next.kind, undefined, next.agent).catch((e) => { console.error(`house: ${e.message}`); return say(502); });
+    let lost = false; // Apple may have delivered it, though its answer never came
+    const sent = await wake(this.env, state.address, next.kind, undefined, next.agent).catch((e) => { console.error(`house: ${e.message}`); lost = true; return say(502); });
     if (sent.status === 410) return this.storage.deleteAll();
-    return this.ctx.blockConcurrencyWhile(() => this.afterSend(next, sent));
+    return this.ctx.blockConcurrencyWhile(() => this.afterSend(next, sent, lost));
   }
 
-  async afterSend(next, sent) {
+  async afterSend(next, sent, lost) {
     const latest = await this.read(); // a Mac may have checked in while Apple answered
     if (!latest.address) return;
     if (next.agent) {
       const a = latest.agents?.[next.agent];
       if (!a) return; // deliberately retired during the send
-      if (sent.ok) a.alerted = next.kind === 'unavailable';
+      // Unsure what the phone last showed, it is told whichever is true by then.
+      if (sent.ok || lost) Object.assign(a, { alerted: lost || next.kind === 'unavailable', unsure: lost });
       a.retry = sent.ok ? 0 : Date.now() + 60000;
       await this.storage.put('agents', latest.agents);
     } else {

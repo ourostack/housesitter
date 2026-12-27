@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { agentReport, alsoRetire, answer, checkIn, handOver, hasIt, housePhones, letter, retireCopies, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
+import { agentReport, answer, checkIn, handOver, hasIt, housePhones, letter, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, UNSAID, watching, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 import { startTurn } from '../src/recovery.mjs';
 
@@ -245,18 +245,24 @@ test('the Worker gets only per-phone tags and readiness, never the local names o
   assert.equal(legacy, undefined);
 });
 
-test('only unconfirmed retirements need another attempt, and a re-enabled agent is left alone', async (t) => {
+test('the copy this Mac reported before is retired until the Worker confirms it, and one it reports again is left alone', async (t) => {
   t.mock.method(console, 'error', () => {});
-  const pending = [{ agent: 'ferry', phones: ['one.a.b', 'two.c.d', 'three.e.f'] }];
-  const left = await retireCopies(pending, null, async (url, opts) => {
-    assert.equal(JSON.parse(opts.body).gone, true);
-    return { status: url.endsWith('one') ? 200 : url.endsWith('two') ? 404 : 503 };
-  });
-  assert.deepEqual(left, [{ agent: 'ferry', phones: ['three.e.f'] }]);
-  assert.deepEqual(await retireCopies(left, 'ferry', () => assert.fail('re-enabled')), []);
-  assert.deepEqual(await retireCopies(left, null, async () => ({ status: 200 })), []);
-  const again = alsoRetire(alsoRetire([{ agent: 'gull', phones: ['one.a.b'] }], 'ferry', ['one.a.b', 'old']), 'ferry', ['one.a.b', 'two.c.d']);
-  assert.deepEqual(again, [{ agent: 'gull', phones: ['one.a.b'] }, { agent: 'ferry', phones: ['one.a.b', 'two.c.d'] }], 'tried again, each copy is asked for once');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-watching-')), 'house-agent.json');
+  const keys = ['one.a.b', 'two.c.d', 'three.e.f', 'old'], none = () => assert.fail('nothing to retire');
+  let gone = [];
+  const answers = (codes) => async (url, opts) => { assert.equal(JSON.parse(opts.body).gone, true); const id = url.split('/').at(-1); gone.push(id); return { status: codes[id] ?? 200 }; };
+  assert.equal(await watching(file, null, keys, { fetchFn: none }), true, 'a Mac that never reported one');
+  assert.equal(await watching(file, 'Ferry', keys, { fetchFn: none }), true);
+  assert.equal(await watching(file, 'ferry ', keys, { fetchFn: none }), true, 'the same agent');
+  assert.equal(await watching(file, 'Gull', keys, { fetchFn: answers({ two: 404, three: 503 }) }), false);
+  assert.deepEqual(gone.splice(0), ['one', 'two', 'three']);
+  assert.equal(await watching(file, 'Gull', keys, { fetchFn: answers({ three: 503 }) }), false);
+  assert.deepEqual(gone.splice(0), ['three'], 'only what the Worker did not confirm');
+  assert.equal(await watching(file, null, ['one.a.b'], { fetchFn: answers({}) }), true);
+  assert.deepEqual(gone.splice(0), ['three', 'one'], 'both agents are done with');
+  await watching(file, 'Ferry', keys, { fetchFn: none });
+  assert.equal(await watching(file, null, keys, { fetchFn: answers({ one: 503 }) }), false);
+  assert.equal(await watching(file, 'Ferry', keys, { fetchFn: none }), true, 'it is reported again');
 });
 
 test('only a personal Mac that is not managed and never sleeps speaks for the house', () => {
@@ -264,6 +270,7 @@ test('only a personal Mac that is not managed and never sleeps speaks for the ho
   const no = 'Enrolled via DEP: No\nMDM enrollment: No\n';
   assert.equal(notForHouse({ kind: 'personal' }, mac(no)), null);
   for (const [fleet, run] of [[{}, mac(no)], [{ kind: 'work' }, mac(no)], [{ kind: 'personal' }, mac('MDM enrollment: Yes (User Approved)')], [{ kind: 'personal' }, mac(undefined)], [{ kind: 'personal' }, mac(no, 'InternalBattery-0')]]) assert.ok(notForHouse(fleet, run));
+  assert.equal(notForHouse({ kind: 'personal' }, mac(undefined)), UNSAID, 'one unanswered question is not a managed Mac');
 });
 
 test('installing the page puts its server and every file it serves on the KVM', async () => {

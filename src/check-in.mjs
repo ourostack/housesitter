@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Duplex, Writable } from 'node:stream';
 import tls from 'node:tls';
 import { problems } from './fleet.mjs';
+import { readJson } from './recovery.mjs';
 
 export const PAGE_PORT = 8443; // HTTPS_PORT in device/page.py; the KVM's own web page keeps 443
 export const TAG = 'tag:kvm';
@@ -154,10 +155,13 @@ export function maySleep(run = spawnSync) {
 
 export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir); return Math.round((s.bavail * s.bsize) / 1e9); };
 
+export const UNSAID = 'macOS would not say whether this Mac is managed';
+
 /** Why this Mac may not say the house is there, or null. Asked every time: a Mac can be enrolled, or start to sleep, later. */
 export function notForHouse({ kind } = {}, run = spawnSync) {
   if (kind !== 'personal') return 'it takes a Mac marked --kind personal';
-  if (!/^MDM enrollment: No/m.test(run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 5000 }).stdout || '')) return 'this Mac is managed, or macOS would not say';
+  const [, managed] = /^MDM enrollment: (\w+)/m.exec(run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 5000 }).stdout || '') ?? [];
+  if (managed !== 'No') return managed ? 'this Mac is managed' : UNSAID;
   return maySleep(run) ? 'this Mac sleeps, or goes elsewhere, where it would hide an outage' : null;
 }
 
@@ -203,27 +207,30 @@ export async function stillHere(ids, { fetchFn = fetch, report } = {}) {
     const r = await fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(20000) }).catch(() => null);
     if (r?.status === 404 || (report?.gone && r?.status === 200)) return { known: false };
     if (body && r?.status !== 200) console.error(`Agent check-in failed (${r ? `HTTP ${r.status}` : 'no connection'}). ${report.gone ? 'The phone may still warn about this copy.' : 'The next check-in will try again.'}`);
-    const watched = body && !report.gone && r?.status === 200 && (await r.json()).watched === true;
+    const watched = body && !report.gone && r?.status === 200 && (await r.json().catch(() => ({}))).watched === true;
     return { known: true, received: r?.status === 200, watched };
   }));
   return { known: ids.filter((_, i) => results[i].known), received: results.some((r) => r.received), watched: results.some((r) => r.watched) };
 }
 
-/** What still has to be retired once this copy of `agent` is too: once for each agent, however often it is asked. */
-export function alsoRetire(pending, agent, phones) {
-  const had = pending.filter((p) => p.agent === agent).flatMap((p) => p.phones);
-  return [...pending.filter((p) => p.agent !== agent), { agent, phones: [...new Set([...had, ...phones.filter((key) => key.includes('.'))])] }];
-}
-
 // Retirement isn't a check-in: it doesn't say the house is online, even if the Mac now sleeps.
-export async function retireCopies(pending, active, fetchFn = fetch) {
+async function retireCopies(pending, fetchFn) {
   const left = [];
   for (const { agent, phones } of pending) {
-    if (agent === active) continue;
     const { known } = await stillHere(phones, { fetchFn, report: { agent, gone: true } });
     if (known.length) left.push({ agent, phones: known });
   }
   return left;
+}
+
+/** Notes in `file` which agent this Mac now reports, or none, and tells the Worker that the one it reported before is gone
+ *  from here. It is noted before it is sent, so a Mac that goes down in between still does it. False while some wait. */
+export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
+  const was = readJson(file, {}), on = name?.trim().toLowerCase() || null;
+  const keep = (retiring) => { const now = { on, retiring }; if (JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
+  const ended = was.on && was.on !== on ? [{ agent: was.on, phones: phones.filter((key) => key.includes('.')) }] : [];
+  const retiring = keep([...(was.retiring ?? []).filter((p) => p.agent !== was.on), ...ended].filter((p) => p.agent !== on && p.phones.length));
+  return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and `mail`, what waits there for this Mac's agent, when `rec.takes`. One that fails never keeps the others from hearing. */
