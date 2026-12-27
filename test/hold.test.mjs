@@ -15,31 +15,33 @@ const UID = 501;
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'housesitter.mjs');
 
 // Disabling prevents a later load, but only bootout removes a timer that's already loaded.
-function fakeLaunchctl({ disabledList, jobs, refuse, stayLoaded, printError }) {
+// `jobs` are in the desktop session's domain (gui) and `userJobs` in the user's. As on a real Mac, both share one disabled list.
+function fakeLaunchctl({ disabledList, jobs, userJobs = {}, refuse, stayLoaded, printError }) {
   const calls = [];
   const run = (file, args) => {
     assert.equal(file, '/bin/launchctl');
     assert.equal(args.length, 2);
     calls.push(args.join(' '));
     if (args[0] === 'print-disabled') {
-      assert.equal(args[1], `gui/${UID}`);
+      assert.ok([`gui/${UID}`, `user/${UID}`].includes(args[1]), args[1]);
       const body = Object.entries(disabledList).map(([l, d]) => `\t"${l}" => ${d}`).join('\n');
       return { status: 0, stdout: `disabled services = {\n${body}\n}\n`, stderr: '' };
     }
     const label = args[1].split('/').pop();
-    assert.equal(args[1], `gui/${UID}/${label}`);
+    assert.ok([`gui/${UID}/${label}`, `user/${UID}/${label}`].includes(args[1]), args[1]);
+    const loaded = args[1].startsWith('user/') ? userJobs : jobs;
     if (args[0] === 'disable') {
       disabledList[label] = 'disabled';
       return { status: 0 };
     }
     if (args[0] === 'bootout') {
       if (refuse === label || (Array.isArray(refuse) && refuse.includes(label))) return { status: 5, stderr: 'Boot-out failed: 150: Operation not permitted while System Integrity Protection is engaged' };
-      if (stayLoaded !== label) delete jobs[label];
+      if (stayLoaded !== label) delete loaded[label];
       return { status: 0 };
     }
     if (args[0] === 'print') {
       if (printError) return printError;
-      return jobs[label] ? { status: 0, stdout: `${args[1]} = {\n${jobs[label]}\n}\n` } : { status: 113 };
+      return loaded[label] ? { status: 0, stdout: `${args[1]} = {\n${loaded[label]}\n}\n` } : { status: 113 };
     }
     throw new Error(`unexpected launchctl ${args.join(' ')}`);
   };
@@ -253,6 +255,45 @@ test('quiet and JSON still fail when another held job fails', () => {
   assert.equal(judgeAgent({ label: 'bot.ouro.housesitter.hold', a }).state, 'failing');
 });
 
+test('a job in the user domain is held there, and is off only when neither domain has it', () => {
+  const label = 'com.apple.geod', off = { [label]: 'disabled' };
+  const hold = (o, opts = {}) => {
+    const lc = fakeLaunchctl({ disabledList: { ...off }, jobs: {}, ...o }), killed = [];
+    const [row] = holdDisabled([label], { uid: UID, run: lc.run, sleep: () => {}, kill: (pid) => { killed.push(pid); o.onKill?.(); }, ...opts });
+    return { ...row, killed, calls: lc.calls, text: renderHold([row]) };
+  };
+  const alone = hold({ userJobs: { [label]: running(77) } });
+  assert.deepEqual([alone.error, alone.unloaded, alone.stopped, alone.pid], [undefined, true, true, 77]);
+  assert.ok(alone.calls.includes(`bootout user/${UID}/${label}`) && !alone.calls.includes(`bootout gui/${UID}/${label}`));
+
+  const both = hold({ jobs: { [label]: running(76) }, userJobs: { [label]: running(77) } });
+  assert.deepEqual([both.error, both.unloaded, both.calls.filter((c) => c.startsWith('bootout')).length], [undefined, true, 2]);
+
+  const userJobs = { [label]: running(77) };
+  const refused = hold({ userJobs, refuse: label, onKill: () => { userJobs[label] = stopped; } });
+  assert.deepEqual([refused.error, refused.still_loaded, refused.killed], [undefined, true, [77]]);
+  const stuck = hold({ jobs: { [label]: stopped }, userJobs: { [label]: running(77) }, refuse: label });
+  assert.match(stuck.error, /still running as pid 77 after 5 seconds; sent SIGTERM to pid 77\. Check with/);
+
+  const back = hold({ disabledList: {}, userJobs: { [label]: running(77) } }, { dry: true });
+  assert.match(back.text, /would disable it again.*would try to unload it.*would stop it \(pid 77\)/);
+  assert.ok(back.calls.every((c) => c.startsWith('print')) && !back.killed.length, 'a preview changes nothing');
+  assert.equal(hold({}).text, '', 'in neither domain: off already');
+
+  const lc = fakeLaunchctl({ disabledList: { ...off }, jobs: {} });
+  const run = (file, args) => args[1].startsWith('user/') ? { status: 1, stderr: 'denied' } : lc.run(file, args);
+  assert.match(holdDisabled([label], { uid: UID, run })[0].error, /print failed: denied/, 'an unread domain is not an empty one');
+});
+
+test('the command finds a job in the user domain, and says so in JSON and in a quiet run', () => {
+  const label = 'com.apple.geod', launchd = { disabledList: { [label]: true }, jobs: {}, userJobs: { [label]: running(77) } };
+  assert.match(cli(['--why', 'test'], launchd, { label }).stdout, /com\.apple\.geod: unload it and stop it \(pid 77\)/);
+  assert.match(cli(['--quiet'], launchd, { label }).stdout, /unload it/);
+  assert.equal(JSON.parse(cli(['--quiet', '--json'], launchd, { label }).stdout).rows[0].unloaded, true);
+  const failed = cli(['--quiet'], { ...launchd, stayLoaded: label }, { label, stopOnSignal: true });
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+});
+
 test('hold reports unloading a disabled but idle timer, not "off already"', () => {
   const r = cli(['--why', 'test'], { disabledList: { [timer]: 'disabled' }, jobs: { [timer]: idle } });
   assert.equal(r.status, 0, r.stderr);
@@ -268,11 +309,11 @@ test('only the listed idle timer is unloaded, verified absent and left alone nex
   assert.deepEqual(acted(rows), [{ label: timer, disabled_again: false, unloaded: true, stopped: false, pid: null }]);
   assert.deepEqual(jobs, { 'com.example.timer.helper': running(50) });
   assert.deepEqual(lc.calls.filter((c) => !c.startsWith('print-disabled')), [
-    `print gui/${UID}/${timer}`, `bootout gui/${UID}/${timer}`, `print gui/${UID}/${timer}`,
+    `print gui/${UID}/${timer}`, `bootout gui/${UID}/${timer}`, `print gui/${UID}/${timer}`, `print user/${UID}/${timer}`,
   ]);
   lc.calls.length = 0;
   assert.deepEqual(acted(hold()), []);
-  assert.deepEqual(lc.calls, [`print-disabled gui/${UID}`, `print gui/${UID}/${timer}`]);
+  assert.deepEqual(lc.calls, [`print-disabled gui/${UID}`, `print gui/${UID}/${timer}`, `print user/${UID}/${timer}`]);
   assert.deepEqual(killed, []);
 });
 

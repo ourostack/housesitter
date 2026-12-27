@@ -15,7 +15,6 @@ const NOT_LOADED = 113; // launchctl print: "Could not find service"
 const STOP_TRIES = 50; // 5 seconds, the exit timeout launchd itself gives an agent such as mediaanalysisd
 
 export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, kill = (pid) => process.kill(pid, 'SIGTERM'), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), dry = false } = {}) {
-  const domain = `gui/${uid}`;
   const lc = (op, target) => {
     const { status, stdout, stderr, signal, error } = run('/bin/launchctl', [op, target], { encoding: 'utf8', timeout: 10000 });
     if (!error && !signal && status === 0) return stdout || '';
@@ -38,8 +37,8 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     return { state, pid: state === 'running' && pid > 1 && pid <= 0x7fffffff ? pid : null, stopped };
   };
 
-  return (Array.isArray(labels) ? labels : []).map((label) => {
-    if (typeof label !== 'string' || !LABEL.test(label)) return { label, error: 'not a launchd label' };
+  // One label in one domain. With `loadedOnly`, a job that isn't loaded there is none of this domain's business: null.
+  const holdIn = (domain, label, loadedOnly) => {
     const target = `${domain}/${label}`;
     const disabled = () => disabledMap(lc('print-disabled', domain)).get(label);
     const row = { label, disabled_again: false, unloaded: false, stopped: false, pid: null, ...(dry ? { dry_run: true } : {}) };
@@ -47,6 +46,7 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     let signalled = false;
     let held = null; // an Apple agent macOS won't unload, once it is seen stopped
     try {
+      if (loadedOnly && inspect(target) === null) return null;
       const was = disabled();
       if (!was && !dry) lc('disable', target);
       const job = inspect(target);
@@ -93,8 +93,19 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     }
     if (errors.length) {
       const sent = signalled && !row.unloaded ? `; sent SIGTERM to pid ${row.pid}` : '';
-      row.error = `${errors.join('; ')}${sent}. Check with housesitter hold --dry-run`;
+      row.error = `${errors.join('; ')}${sent}`;
     }
+    return row;
+  };
+
+  return (Array.isArray(labels) ? labels : []).map((label) => {
+    if (typeof label !== 'string' || !LABEL.test(label)) return { label, error: 'not a launchd label' };
+    // Most agents load into the desktop session's domain, and some of Apple's (com.apple.geod) into the user's.
+    const gui = holdIn(`gui/${uid}`, label), user = holdIn(`user/${uid}`, label, true);
+    const row = user ? { ...gui, pid: user.pid ?? gui.pid } : gui;
+    for (const k of user ? ['disabled_again', 'unloaded', 'stopped', 'still_loaded'] : []) if (user[k]) row[k] = true;
+    const why = [...new Set([gui.error, user?.error].filter(Boolean))].join('; ');
+    if (why) row.error = `${why}. Check with housesitter hold --dry-run`;
     return row;
   });
 }
