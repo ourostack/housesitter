@@ -47,35 +47,44 @@ export async function diskCleaner({ home = os.homedir(), uid = process.getuid?.(
   }
 }
 
-// Who last added or removed build-sweep here: 'check-in' or 'hand'. No note: nobody has. It sits beside the config, since losing it
-// with a cleared cache would bring back a cleaner somebody removed.
-const noteFile = (state) => path.join(state, 'build-sweep-job.json');
-const noteBy = (state, by) => { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(noteFile(state), JSON.stringify({ by })); };
+// Whose build-sweep it is: 'check-in' added it, or 'hand' for one a person added, removed or already had. 'left' once a check-in took
+// its own out. No note means that no cleaner was ever here, unless launchd left a job's log. The note sits in the config folder, since
+// losing it with a cleared cache would bring back a cleaner somebody removed, and never where HOUSESITTER_CONFIG points: jobs don't see that.
+const noteFile = (home) => path.join(home, '.config', 'housesitter', 'build-sweep-job.json');
+const noteBy = (home, by) => { fs.mkdirSync(path.dirname(noteFile(home)), { recursive: true, mode: 0o700 }); fs.writeFileSync(noteFile(home), JSON.stringify({ by })); };
+const hadOne = (home) => {
+  if (fs.existsSync(noteFile(home))) return readJson(noteFile(home))?.by !== 'left';
+  return JOBS.some(([, name]) => fs.existsSync(path.join(home, 'Library', 'Logs', `housesitter-${name}.launchd.log`)));
+};
 
 /** `build-sweep --install` and `--uninstall`: `job` is what installAgent takes. */
-export async function sweepByHand({ state, job, remove = false, install = installAgent, uninstall = uninstallAgent }) {
-  if (job.dry) return remove ? { ok: true, dry_run: true, label: SWEEP, plist: agentPath(SWEEP, job.home) } : install(job);
-  // Noted first, so that a check-in in the same second doesn't put back what is being removed.
-  if (remove) { noteBy(state, 'hand'); return uninstall({ label: SWEEP, home: job.home }); }
-  return install({ ...job, before: async () => noteBy(state, 'hand') });
+export async function sweepByHand({ job, home = os.homedir(), remove = false, install = installAgent, uninstall = uninstallAgent }) {
+  if (job.dry) return remove ? { ok: true, dry_run: true, label: SWEEP, plist: agentPath(SWEEP, home) } : install(job);
+  if (!remove) return install({ ...job, before: async () => noteBy(home, 'hand') });
+  // Noted first, so that a check-in in the same second doesn't put back what is being removed. It is removed even if that fails.
+  try { noteBy(home, 'hand'); } finally { await uninstall({ label: SWEEP, home }); }
+  return { ok: true, label: SWEEP, plist: agentPath(SWEEP, home) };
 }
 
-/** The cleaner of a Mac that checks in, added if it has none. `asked`: somebody ran --install, so one removed earlier comes back too. */
-export async function keepCleaner({ state, job, asked = false, look = diskCleaner, install = installAgent }) {
+/** The cleaner of a Mac that checks in. One that never had any gets build-sweep. */
+export async function keepCleaner({ job, home = os.homedir(), look = diskCleaner, install = installAgent }) {
   const c = await look();
-  if (c?.state !== 'missing' || (!asked && fs.existsSync(noteFile(state)))) return c;
   try {
-    const r = await install({ ...job, before: async () => noteBy(state, 'check-in') });
+    // Seen here, so if it goes, somebody took it out.
+    if (['on', 'failing', 'unloaded'].includes(c?.state) && !hadOne(home)) noteBy(home, 'hand');
+    if (c?.state !== 'missing' || hadOne(home)) return c;
+    noteBy(home, 'check-in');
+    const r = await install(job);
     if (r.ok && !r.held) return { state: 'on', text: "build-sweep now cleans this Mac's disk by itself", added: true };
-    return { ...await look(), failed: r.error };
-  } catch (e) { return { ...c, failed: e.message }; }
+    return { ...await look(), failed: r.error || r.skipped };
+  } catch (e) { return { ...c, failed: c?.state === 'missing' ? e.message : undefined }; }
 }
 
 /** `fleet check-in --uninstall` takes out only the cleaner that a check-in added. */
-export async function dropCleaner({ state, uninstall = uninstallAgent }) {
-  if (readJson(noteFile(state))?.by !== 'check-in') return false;
-  await uninstall({ label: SWEEP });
-  fs.rmSync(noteFile(state), { force: true });
+export async function dropCleaner({ home = os.homedir(), uninstall = uninstallAgent } = {}) {
+  if (readJson(noteFile(home))?.by !== 'check-in') return false;
+  await uninstall({ label: SWEEP, home });
+  noteBy(home, 'left');
   return true;
 }
 

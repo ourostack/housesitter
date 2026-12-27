@@ -166,6 +166,7 @@ const diskSpace = (r) => r.all.find((x) => x.page).record.problems.filter((p) =>
 for (const disabled of [false, true]) test(`only this Mac's agent hears once per disk warning, cleaner ${disabled ? 'off' : 'absent'}`, (t) => {
   const cfg = disabled ? { agent: 'gull', launchd_disabled: ['bot.ouro.housesitter.disk-prune', 'bot.ouro.housesitter.build-sweep'], disk_prune: { floor_gib: 310 } } : {};
   const m = mac(t, disabled ? { ...on, agent: 'Gull' } : { ...on, tell: 'ferry' }, cfg);
+  if (!disabled) { fs.mkdirSync(path.join(m.dir, '.config', 'housesitter'), { recursive: true }); fs.writeFileSync(path.join(m.dir, '.config', 'housesitter', 'build-sweep-job.json'), '{"by":"hand"}'); } // somebody removed it
   const floor = disabled ? 310 : 200;
   const tick = (minute, free, growth, { measures = false, tells = false } = {}) => {
     const folders = { '~/archive': 300, '~/other': 17, '~/tools': 16, '~/bundles': 1 + growth, '~/Documents': 5 };
@@ -382,16 +383,16 @@ test('a check-in adds build-sweep to a Mac with no cleaner, and to none where so
   assert.deepEqual([has(joined), loads(updated), problems(updated).includes(none)], [true, 1, false], updated.stderr);
   assert.equal(loads(joined.job()), 0, 'once');
 
-  // Removed by hand, in whatever way: only --install brings it back.
+  // Removed by hand, in whatever way: no check-in brings it back.
   fs.rmSync(sweep(joined));
   const removed = joined.job();
   assert.deepEqual([has(joined), problems(removed).includes(none)], [false, true]);
   joined.run(['--install']);
-  assert.ok(has(joined));
-  joined.run(['--uninstall']);
-  assert.ok(!has(joined), 'leaving takes out what the check-in added');
-  joined.job();
-  assert.ok(has(joined), 'and joining again starts afresh');
+  assert.ok(!has(joined));
+  fresh.run(['--uninstall']);
+  assert.ok(!has(fresh), 'leaving takes out what the check-in added');
+  fresh.run(['--install']);
+  assert.ok(has(fresh), 'and joining again adds it again');
 
   const off = mac(t, { name: 'Studio' }, { launchd_disabled: [SWEEP] });
   for (const r of [off.job(), off.run(['--install'])]) assert.deepEqual([has(off), loads(r), problems(r).includes(none)], [false, 0, false], r.stderr);

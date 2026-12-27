@@ -273,7 +273,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
-    if (await dropCleaner({ state: path.dirname(configPath()) })) say("✓ removed build-sweep, which cleaned this Mac's disk: a check-in had added it");
+    if (await dropCleaner()) say("✓ removed build-sweep, which cleaned this Mac's disk: a check-in had added it");
   }
   const cfg = loadConfig();
   // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
@@ -315,7 +315,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
   // Only --install and the job add a cleaner: a check-in by hand changes nothing on this Mac.
-  const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ state: path.dirname(configPath()), job: sweepJob(), asked: !!opt.install }) : diskCleaner());
+  const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
   const rec = CheckIn.record({ fleet, prompts, freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
@@ -382,7 +382,7 @@ const sweepJob = () => ({ label: Rec.SWEEP, program: [Watch.stableNode(process.e
 // under `disk_prune.repo_roots`. --install writes its launchd job, which runs it with --if-due every ten minutes.
 async function buildSweepCmd() {
   if (opt.install || opt.uninstall) {
-    const r = await sweepByHand({ state: path.dirname(configPath()), job: { ...sweepJob(), dry: !!opt['dry-run'] }, remove: !!opt.uninstall });
+    const r = await sweepByHand({ job: { ...sweepJob(), dry: !!opt['dry-run'] }, remove: !!opt.uninstall });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${r.label}: ${r.error}`);
     if (json) emit(r); else say(r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: a run each day, and every 10 min under the disk floor`);
     return 0;

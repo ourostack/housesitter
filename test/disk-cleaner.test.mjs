@@ -76,20 +76,42 @@ test('doctor says it only on a Mac that checks in', async () => {
   assert.match(full.fix, /add "bot.ouro.housesitter.disk-prune" to .*launchctl bootstrap gui\/501 .*disk-prune.plist/, 'it names the job that was found');
 });
 
-test('one added or removed by hand stays as that person left it', async () => {
-  const { home, look } = mac(), state = path.join(home, 'state'), did = [];
-  const install = async (j) => { await j.before(); did.push('install'); return { ok: true }; }, uninstall = async () => { did.push('uninstall'); return { ok: true }; };
-  const checkIn = (o) => keepCleaner({ state, job: {}, look, install, ...o });
-  await sweepByHand({ state, job: { home }, remove: true, install, uninstall });
-  assert.equal((await checkIn()).state, 'missing');
-  await sweepByHand({ state, job: { home }, install, uninstall });
-  assert.equal(await dropCleaner({ state, uninstall }), false, 'leaving keeps it');
-  assert.deepEqual(did, ['uninstall', 'install']);
-  assert.equal((await checkIn({ asked: true })).added, true);
-  assert.equal(await dropCleaner({ state, uninstall }), true);
-  // Any cleaner that is there already, in whatever state, is left alone.
-  for (const state_ of ['on', 'failing', 'off', 'unloaded', 'unknown']) assert.equal((await checkIn({ asked: true, look: async () => ({ state: state_ }) })).added, undefined, state_);
-  assert.equal(did.length, 4);
-  const dry = await sweepByHand({ state, job: { home, dry: true }, remove: true, uninstall });
-  assert.deepEqual([dry.dry_run, did.length], [true, 4]);
+test('a cleaner somebody added, had or removed stays as they left it', async () => {
+  const made = (m) => {
+    const it = mac(m), did = [], { home } = it;
+    const install = async (j) => { await j.before?.(); did.push('install'); return { ok: true }; }, uninstall = async () => { did.push('uninstall'); return { ok: true }; };
+    return { ...it, did, checkIn: (look = it.look) => keepCleaner({ home, job: {}, look, install }), byHand: (o) => sweepByHand({ home, job: {}, install, uninstall, ...o }), leave: () => dropCleaner({ home, uninstall }) };
+  };
+  const never = made();
+  assert.equal((await never.checkIn()).added, true);
+  assert.equal((await never.checkIn()).state, 'missing', 'once, whoever took it out');
+  assert.equal(await never.leave(), true);
+  assert.equal((await never.checkIn()).added, true, 'a Mac that left and joined again');
+
+  const removed = made();
+  await removed.byHand({ remove: true });
+  assert.equal((await removed.checkIn()).state, 'missing');
+  await removed.byHand();
+  assert.equal(await removed.leave(), false, 'leaving keeps it');
+  assert.deepEqual(removed.did, ['uninstall', 'install']);
+  assert.deepEqual([(await removed.byHand({ job: { dry: true }, remove: true })).dry_run, removed.did.length], [true, 2]);
+
+  // One from before there were notes: running at a check-in and then taken out, or gone already with only its log left.
+  for (const label of [SWEEP, FULL]) {
+    const seen = made({ jobs: { [label]: ran() } });
+    await seen.checkIn();
+    assert.equal((await seen.checkIn(mac().look)).state, 'missing');
+    const gone = made();
+    fs.mkdirSync(path.join(gone.home, 'Library', 'Logs'));
+    fs.writeFileSync(path.join(gone.home, 'Library', 'Logs', `housesitter-${label.split('.').pop()}.launchd.log`), '');
+    assert.equal((await gone.checkIn()).state, 'missing');
+    assert.deepEqual([...seen.did, ...gone.did], []);
+  }
+
+  // A note that can't be written: nothing is added without one, and a removal still removes.
+  const full = made();
+  fs.writeFileSync(path.join(full.home, '.config'), '');
+  assert.ok((await full.checkIn()).failed);
+  await assert.rejects(full.byHand({ remove: true }));
+  assert.deepEqual(full.did, ['uninstall']);
 });
