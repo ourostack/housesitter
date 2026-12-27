@@ -54,6 +54,7 @@ import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mj
 import { maintainPacks } from './git-packs.mjs';
 import { shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
+import { isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch } from './idle-agents.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -115,6 +116,8 @@ export const DP = {
   buildSweepLowQuiet: 30 * 60000,
   sessionScratchQuiet: 6 * 3600000, // under the floor, a Claude session's scratch goes once it and the transcript were untouched this long
   buildSweepEvery: 24 * 3600000,
+  idleAgents: false, // opt-in: build-sweep also judges each build folder and each scratch folder of a session by itself, so an idle agent keeps neither (idle-agents.mjs)
+  idleAgentQuiet: 24 * 3600000, // ... once nothing in that folder changed for this long
   buildSweepBudget: 30 * 60000,
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
@@ -130,7 +133,7 @@ export const DP = {
 const GIB = 1073741824;
 export const gib = (b) => `${(b / GIB).toFixed(1)} GiB`;
 
-// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, share_worktree_files, compress_idle_sessions, hygiene }.
+// `disk_prune` in the host config: { floor_gib, keep_unsaved, safe_mode, unlisted_session_quiet_hours, prune_worktree_pools, prune_user_temp, share_worktree_files, compress_idle_sessions, idle_agents, hygiene }.
 // `disk_prune.repo_roots`: the folders whose repositories' worktrees the build-output stage searches; ~ is the home folder. Anything else keeps the default.
 export const repoRootsOf = (cfg = {}, home = os.homedir()) => (Array.isArray(cfg?.repo_roots) && cfg.repo_roots.every((d) => typeof d === 'string') ? { repoRoots: cfg.repo_roots.map((d) => d.replace(/^~(?=\/|$)/, home)) } : {});
 
@@ -148,6 +151,7 @@ export function diskPruneSettings(cfg = {}) {
     ...(c.prune_user_temp ? { pruneUserTemp: true } : {}),
     ...(c.share_worktree_files === true ? { shareWorktreeFiles: true } : {}),
     ...(c.compress_idle_sessions === true ? { compressIdleSessions: true } : {}),
+    ...(c.idle_agents === true ? { idleAgents: true } : {}),
     hygiene: hygieneSettings(c.hygiene),
   };
 }
@@ -1086,7 +1090,7 @@ function retainedColima(deps, until) {
 // back at floor + margin; quiet scratch of ended Claude sessions goes last. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
-  const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0, floor = floorOf(t, before.size), sources = deps.buildOutputs;
+  const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0, floor = floorOf(t, before.size), given = deps, sources = deps.buildOutputs;
   const low = before.free < floor, due = low ? `free space ${gib(before.free)} is under ${gib(floor)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
   if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
   if (low) {
@@ -1099,6 +1103,15 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
   const stageEnd = Date.now() + t.buildOutputBudget, out = (m) => say(`${iso(now)} build-sweep: ${m}`);
   const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out, keep, isOpen: deps.openFresh, late, stageEnd });
+  let idle = null;
+  if (given.idle && (t.idleAgents || opts.dry_run)) {
+    idle = sweepIdleAgents({ t, deps: given, now, dry: opts.dry_run, late, stageEnd, done: r.removed, out: t.idleAgents ? out : (m) => out(`with disk_prune.idle_agents on: ${m}`) });
+    if (t.idleAgents) {
+      r.removed.push(...idle.removed); r.bytes += idle.bytes; r.open.push(...idle.open);
+      for (const [k, v] of Object.entries(idle.kept)) keeps[`idle agents: ${k}`] = v;
+      idle = null;
+    }
+  }
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
     const c = retainedColima(deps, stageEnd);
@@ -1109,9 +1122,27 @@ export async function buildSweep(opts, deps, say = () => {}) {
       out(`${kept}${c.incomplete ? 'Colima check incomplete. ' : ''}${check}`);
     }
   }
-  if (opts.dry_run) return { action: 'preview', ...row };
+  if (opts.dry_run) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}) };
   deps.writeSweep({ at: now }); deps.sweepLog(row);
   return { action: 'swept', ...row };
+}
+
+// The `disk_prune.idle_agents` part of a sweep: an agent that sits idle for days keeps its session running and its checkout open, so
+// here a scratch folder or a build folder is judged by itself.
+function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, out }) {
+  const kept = {}, keep = (why) => { kept[why] = (kept[why] || 0) + 1; }, idle = deps.idle(), gone = done.map((x) => x.dir);
+  const listed = (dir) => gone.some((g) => dir === g || dir.startsWith(`${g}/`));
+  const held = (dir) => (HELD.test(dir) ? 'it is under AgentBundles or a vault' : deps.protectedDirect(dir) ? 'launchd or Housesitter runs from it' : null);
+  // Scratch first: taking a build out of a checkout in it would count as a change today.
+  const scratch = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders: () => idle.folders().filter((d) => !listed(d)) } }, now, quiet: t.idleAgentQuiet, dry, held, keep: (why) => keep(`scratch: ${why}`), out, until: stageEnd, late });
+  let s = dry ? scratch() : oneAtATime(idle.lock, pidNumAlive, scratch);
+  if (!s) { s = { removed: [], bytes: 0 }; keep('scratch: another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); }
+  gone.push(...s.removed.map((x) => x.dir));
+  const buildOutputs = (o) => deps.buildOutputs({ ...o, xcode: true }).filter((x) => !x.standalone && !listed(x.dir));
+  // Xcode's output is known by what it holds, so it may go without a .gitignore line as long as nothing in it is committed.
+  const ignored = (d) => deps.ignored(d) || (isXcodeOutput(d) && idle.untracked(d));
+  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, tandemCacheTemps: null, sessionScratch: null }, dry, out, keep: (_, why) => keep(why), isOpen: (d) => { const all = idle.processes(); return !all || namedBy(d, all) || deps.openFresh(d); }, late, stageEnd });
+  return { removed: [...s.removed, ...b.removed], bytes: s.bytes + b.bytes, open: b.open, kept };
 }
 
 export function buildSweepSummary(r) {
@@ -1123,6 +1154,7 @@ export function buildSweepSummary(r) {
     if (r.removed.length) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
     else text += ' No agent on this Mac would see a change.';
     if (r.colima) text += ' Colima data stays.';
+    if (r.with_idle_agents) text += ` With disk_prune.idle_agents on, it would also free ${gib(r.with_idle_agents.bytes)} from ${r.with_idle_agents.removed.length} folder(s) of idle agents.`;
   }
   return text;
 }
@@ -1199,8 +1231,8 @@ export function standaloneCargoTargetsIn(codeDir) {
 // Build output under a folder, nested checkouts included: a `target` holding Cargo's CACHEDIR.TAG beside a Cargo.toml (so
 // `engine/target`), `node_modules/.cache`, a SwiftPM `.build` beside a Package.swift, and Xcode's `DerivedData`. Never descends
 // into `.git`, session folders, symlinks or the folders it returns. `lane` matches what the lane stage takes instead: any
-// `engine/target` or CACHEDIR.TAG `target`, and lane scratch (`LANE_SCRATCH`) that holds no checkout.
-export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity } = {}) {
+// `engine/target` or CACHEDIR.TAG `target`, and lane scratch (`LANE_SCRATCH`) that holds no checkout. `xcode` also takes Xcode's output under any other name.
+export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false } = {}) {
   const found = [];
   const has = (...p) => fs.existsSync(path.join(...p));
   const walk = (dir, depth) => {
@@ -1210,7 +1242,7 @@ export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infin
       const p = path.join(dir, e.name);
       if (e.name === 'node_modules') { if (!lane && has(p, '.cache')) found.push(path.join(p, '.cache')); continue; }
       if (e.name === 'target') { if (has(p, 'CACHEDIR.TAG') && (lane || has(dir, 'Cargo.toml')) || (lane && path.basename(dir) === 'engine')) found.push(p); continue; }
-      if (lane ? LANE_SCRATCH.test(e.name) && !holdsCheckout(p) : (e.name === '.build' && has(dir, 'Package.swift')) || e.name === 'DerivedData') { found.push(p); continue; }
+      if (lane ? LANE_SCRATCH.test(e.name) && !holdsCheckout(p) : (e.name === '.build' && has(dir, 'Package.swift')) || e.name === 'DerivedData' || (xcode && isXcodeOutput(p))) { found.push(p); continue; }
       if (depth < maxDepth) walk(p, depth + 1);
     }
   };
@@ -1350,7 +1382,7 @@ const realSessionProbe = {
   alive: pidNumAlive,
 };
 
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, claudeTmp = `/private/tmp/claude-${process.getuid?.()}`, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -1411,21 +1443,24 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const gitCommon = (d) => { if (!commons.has(d)) commons.set(d, gitCommonDir(d)); return commons.get(d); };
   // Every git repository and worktree inside a folder: { dir, common, own } (own: its history lives here, not in another checkout; null
   // when git did not say). Null when a folder could not be read. A bare repository is found by its HEAD, objects and refs.
-  const gitsIn = (d) => {
+  // `skip` names folders not to look into: SwiftPM keeps clones of packages in its build output.
+  const gitsIn = (d, skip = () => false) => {
     try { if (!fs.lstatSync(d).isDirectory()) return []; } catch { return null; }
     const found = [], stack = [d];
     while (stack.length) {
       const cur = stack.pop();
+      if (skip(cur)) continue;
       let ents; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return null; }
       const names = new Set(ents.map((e) => e.name));
       if (names.has('.git') || ['HEAD', 'objects', 'refs'].every((n) => names.has(n))) {
         const r = git(cur, ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir']), [dir, common] = r.stdout?.trim().split('\n') || [];
-        found.push({ dir: cur, common, own: r.status === 0 && common ? dir === common : null });
+        found.push({ dir: cur, gitDir: dir, common, own: r.status === 0 && common ? dir === common : null });
       }
       for (const e of ents) if (e.isDirectory() && e.name !== '.git') stack.push(path.join(cur, e.name));
     }
     return found;
   };
+  const untracked = (d) => { const r = git(path.dirname(d), ['ls-files', '--', path.basename(d)]); return r.status === 0 && !r.stdout; };
   // Why a session counts as running, or null. Claude Code names each session it runs in ~/.claude/sessions/<pid>.json, but not every
   // one: a `claude` process missing there protects every session of the project it works in. No answer counts as running.
   const sessionRunning = (d) => {
@@ -1561,12 +1596,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
     // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
     // each with its checkout; plus standalone Cargo target folders directly under ~/code.
-    buildOutputs: ({ until } = {}) => {
+    buildOutputs: ({ until, xcode } = {}) => {
       const seen = new Set(), out = [];
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      for (const w of worktreesOf(reposUnder(repoRoots))) for (const dir of buildOutputsIn(w.dir, { until })) add({ dir, checkout: w.dir });
-      for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, '/private/tmp']) {
-        for (const dir of buildOutputsIn(root, { maxDepth: 7, until })) {
+      for (const w of worktreesOf(reposUnder(repoRoots))) for (const dir of buildOutputsIn(w.dir, { until, xcode })) add({ dir, checkout: w.dir });
+      for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp]) {
+        for (const dir of buildOutputsIn(root, { maxDepth: 7, until, xcode })) {
           let checkout = path.dirname(dir); while (checkout !== '/' && !fs.existsSync(path.join(checkout, '.git'))) checkout = path.dirname(checkout);
           if (checkout !== '/') add({ dir, checkout });
         }
@@ -1581,7 +1616,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       if (r.error || r.status !== 0) return null;
       return String(r.stdout).split('\n').filter((l) => /(^|\/)(cargo|rustc)( |$)/.test(l.split(' ')[0]) || /\/(cargo|rustc) /.test(l));
     },
-    ignored: (d) => git(path.dirname(d), ['check-ignore', '-q', path.basename(d)]).status === 0,
+    // A folder can match .gitignore and still hold files somebody committed.
+    ignored: (d) => untracked(d) && git(path.dirname(d), ['check-ignore', '-q', path.basename(d)]).status === 0,
     // Checkouts of the lane pool (linked worktrees, one per run) with whether the run is live.
     laneCheckouts: () => {
       const out = [];
@@ -2071,13 +2107,13 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // True when every git checkout inside a scratch folder is clean (nothing uncommitted, nothing untracked that is not ignored) and
     // pushed (HEAD on a remote; for a repository of its own, also every local branch, no stash, and no worktree of it elsewhere);
     // otherwise why it is kept.
-    scratchSaved: (d) => {
-      const gits = gitsIn(d);
+    scratchSaved: (d, skip) => {
+      const gits = gitsIn(d, skip);
       if (!gits) return 'its git checkouts could not be listed';
       for (const { dir: c, own } of gits) {
         const bad = 'a git checkout in it could not be read', ask = (...a) => { const r = git(c, ['--no-optional-locks', ...a]); return r.status !== 0 || hung.has(c) ? null : r.stdout.trim(); };
         if (own == null) return bad;
-        const st = ask('status', '--porcelain'), lg = ask('log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes');
+        const st = ask('status', '--porcelain', '--untracked-files=normal'), lg = ask('log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes');
         if (st) return 'a git checkout in it has uncommitted or untracked changes';
         if (lg) return 'a git checkout in it has commits that are not on a remote';
         const sl = own ? ask('stash', 'list') : '', wl = own ? ask('worktree', 'list', '--porcelain') : '';
@@ -2091,6 +2127,24 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     sessionScratch: () => {
       const dirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
       return dirs(claudeTmp).flatMap(dirs).filter((d) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(path.basename(d)));
+    },
+    // What `sweepIdleScratch` asks: every folder in a session's scratchpad, and the git and process questions about one.
+    idle() {
+      const dirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
+      return {
+        // A scratchpad that is a link leads out of the session, so it is left alone.
+        folders: () => this.sessionScratch().map((d) => path.join(canon(d), 'scratchpad')).filter((d) => fs.lstatSync(d, { throwIfNoEntry: false })?.isDirectory()).flatMap(dirs),
+        saved: (d, skip) => this.scratchSaved(d, skip), gitsIn, git, gitAt, untracked, rescueRoot, lock: path.join(state, 'idle-agents.lock'),
+        // Every running process's command line and working folder; null when either could not be listed.
+        processes: () => {
+          const ps = sh('/bin/ps', ['-axww', '-o', 'pid=,command='], { timeout: 60000 }), cwd = sh(LSOF, ['-nP', '-w', '-a', '-d', 'cwd', '-F', 'pn'], { timeout: 60000 });
+          if (ps.error || ps.status !== 0 || cwd.error || !cwd.stdout) return null;
+          const at = new Map([...cwd.stdout.matchAll(/^p(\d+)\n(?:f.*\n)?n(\/.*)$/gm)].map((m) => [m[1], m[2]]));
+          return ps.stdout.split('\n').map((l) => l.match(/^\s*(\d+)\s(.*)$/)).filter(Boolean).map((m) => ({ command: m[2], cwd: at.get(m[1]) }));
+        },
+        // A file marked unchangeable would stop the removal half way.
+        locked: (d) => { if (process.platform !== 'darwin') return false; const r = sh('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: 120000 }); return Boolean(r.error || r.status !== 0 || r.stdout); },
+      };
     },
     // Why a session's scratch stays, or null: the session (its transcript too) must be quiet and ended, and its git work saved.
     sessionKeep(d, ms) {
