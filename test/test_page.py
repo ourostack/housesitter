@@ -93,6 +93,17 @@ class CheckIn(PageCase):
         first = page.macs(NOW)[0]
         self.assertEqual((first["name"], first["word"], first["note"]), ("Studio", "Needs a look", "Disk 3 GB free, below 20 GB."))
 
+    def test_an_intentional_opt_out_is_a_note_not_an_alarm_and_never_hides_low_space(self):
+        body = {"name": "Mac mini", "disk_cleanup_off": True}
+        page.check_in(body, "m", NOW)
+        mac, = page.macs(NOW)
+        self.assertEqual((mac["tone"], mac["note"]), ("good", "Automatic disk cleanup is off on purpose."))
+        page.check_in(dict(body, problems=["disk 3 GB free"]), "m", NOW)
+        mac, = page.macs(NOW)
+        self.assertEqual((mac["tone"], mac["note"]), ("warn", "Disk 3 GB free. Automatic disk cleanup is off on purpose."))
+        page.check_in({"name": "Mac mini"}, "m", NOW)
+        self.assertIsNone(page.macs(NOW)[0]["note"])
+
     def test_a_mac_gone_for_a_month_leaves(self):
         page.check_in({"name": "Old"}, "o", NOW)
         page.check_in({"name": "New"}, "n", NOW + page.GONE_MS)

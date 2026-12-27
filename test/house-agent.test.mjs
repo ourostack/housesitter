@@ -7,8 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { agentPlist } from '../src/recovery.mjs';
+import { currentLink, programArgs } from '../src/deploy.mjs';
 
 const LABEL = 'bot.ouro.housesitter.check-in', KEY = `${'a'.repeat(64)}.${'b'.repeat(32)}.${'c'.repeat(64)}`;
+const SWEEP = 'bot.ouro.housesitter.build-sweep', FULL = 'bot.ouro.housesitter.disk-prune';
 const loader = `
   import child from 'node:child_process';
   import fs from 'node:fs';
@@ -17,7 +20,21 @@ const loader = `
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
   fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : exists(f);
+  fs.statfsSync = () => ({ bavail: 100000000, bsize: 4096 });
+  const loaded = new Set(fs.readdirSync(process.env.HOME + '/Library/LaunchAgents').map(f => f.slice(0, -6)));
+  if (made.unloaded) loaded.delete(made.unloaded);
+  const launchctl = ([op, target, file]) => {
+    const label = file ? file.split('/').pop().slice(0, -6) : target.split('/').pop();
+    note({ launchctl: op, label });
+    if (op === 'print-disabled') return { status: made.unknown ? 1 : 0, stdout: 'disabled services = {\\n' + (made.off ? '"' + made.off + '" => disabled' : '') + '\\n}' };
+    if (op === 'bootout' && made.stuck === label) return { status: 5, stderr: 'still running' };
+    if (op === 'bootout') loaded.delete(label);
+    if (op === 'bootstrap' && made.failed !== label) loaded.add(label);
+    if (op === 'print' && !loaded.has(label)) return { status: 113, stdout: '' };
+    return { status: 0, stdout: '\\tstate = not running\\n\\truns = 3\\n\\tlast exit code = ' + (label === made.badRun ? 1 : 0) + '\\n' };
+  };
   child.spawnSync = (file, args) => {
+    if (file === '/bin/launchctl') return launchctl(args);
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
     if (file.endsWith('/tailscale')) return made.offline ? { status: 1 } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
@@ -25,11 +42,14 @@ const loader = `
     if (file === '/usr/bin/sudo') return { status: 0 };
     return { status: 1, stdout: '', stderr: 'made up' };
   };
-  child.execFile = (file, args, opts, done) => { note({ launchctl: args[0] }); done(null, made.off ? '"${LABEL}" => disabled' : '', ''); };
+  child.execFile = (file, args, opts, done) => {
+    const r = file === '/bin/launchctl' ? launchctl(args) : { status: 0, stdout: '[]' };
+    done(r.status ? { code: r.status } : null, r.stdout || '', r.stderr || '');
+  };
   syncBuiltinESMExports();
   globalThis.fetch = async (url, opts) => {
     if (url.endsWith(':8443/api/macs')) return Response.json({ macs: [] });
-    if (url.endsWith(':8443/api/check-in')) { const b = JSON.parse(opts.body); note({ page: b.gone ? 'gone' : 'on' }); return Response.json({ ok: true, house: b.house ? ['${KEY}'] : undefined }); }
+    if (url.endsWith(':8443/api/check-in')) { const b = JSON.parse(opts.body); note({ page: b.gone ? 'gone' : 'on', body: b }); return Response.json({ ok: true, house: b.house ? ['${KEY}'] : undefined }); }
     if (!url.includes('/here/')) throw new Error('unexpected request');
     note({ here: opts.body ? JSON.parse(opts.body) : null });
     return made.worker === 'down' ? Response.json({}, { status: 503 }) : Response.json({ watched: true });
@@ -37,18 +57,29 @@ const loader = `
 
 function mac(t, fleet) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-house-agent-')), config = path.join(dir, 'config.json'), seen = path.join(dir, 'seen');
-  const set = (f) => fs.writeFileSync(config, JSON.stringify({ macs: {}, fleet: f }));
+  const agents = path.join(dir, 'Library', 'LaunchAgents'), plist = (label) => path.join(agents, `${label}.plist`);
+  fs.mkdirSync(agents, { recursive: true });
+  const set = (f, launchd_disabled) => fs.writeFileSync(config, JSON.stringify({ macs: {}, fleet: f, launchd_disabled }));
   set(fleet);
   fs.writeFileSync(path.join(dir, 'house.json'), JSON.stringify([KEY]));
   const run = (args, { job = false, launchd = job, ...made } = {}) => {
     fs.writeFileSync(seen, '');
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
-      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
+      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
     });
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-    return { ...r, all, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
+    return { ...r, all, body: all.find((x) => x.page)?.body, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
   };
-  return { set, run, job: (made) => run(['--quiet'], { job: true, ...made }) };
+  const doctor = (...args) => spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'doctor', ...args], {
+    encoding: 'utf8', timeout: 10000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: config, SEEN: seen, MADE_UP: '{}', NO_COLOR: '1' },
+  });
+  const live = currentLink('housesitter', dir);
+  const enrolled = () => {
+    fs.mkdirSync(path.dirname(live), { recursive: true });
+    fs.writeFileSync(plist(LABEL), agentPlist({ label: LABEL, program: [process.execPath, path.join(live, 'bin/housesitter.mjs'), 'fleet', 'check-in', '--quiet'], every: 60, log: 'check-in.log' }));
+    fs.symlinkSync(path.resolve(import.meta.dirname, '..'), live);
+  };
+  return { set, run, dir, plist, live, enrolled, doctor, job: (made) => run(['--quiet'], { job: true, ...made }) };
 }
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 
@@ -68,7 +99,114 @@ test('an install reports the copy once its job is loaded, and not when that fail
   assert.deepEqual(r.said, ['ready=true'], r.stderr);
   assert.ok(r.all.findIndex((x) => x.launchctl === 'bootstrap') < r.all.findIndex((x) => x.here) && r.all.some((x) => x.launchctl === 'bootstrap'));
   assert.match(r.stdout, /hears if Gull can't answer on any of its Macs/);
-  assert.deepEqual([m.run(install, { offline: true }).said, m.run(install, { off: true }).said], [[], []]);
+  assert.deepEqual([m.run(install, { offline: true }).said, m.run(install, { off: LABEL }).said], [[], []]);
+});
+
+const work = { name: 'Studio', kind: 'work' };
+const changed = (r, label) => r.all.filter((x) => x.label === label && ['bootout', 'bootstrap'].includes(x.launchctl));
+
+test('before the disk fills, local doctor and the Mac page tell a missing cleaner from a deliberate opt-out', (t) => {
+  const m = mac(t, work);
+  m.enrolled();
+  for (const off of [false, true]) {
+    m.set(work, off ? [SWEEP] : []);
+    const r = m.run([]), plain = m.doctor(), json = m.doctor('--json');
+    assert.equal(plain.status, off ? 0 : 1, plain.stdout + plain.stderr);
+    assert.equal(json.status, plain.status);
+    const report = JSON.parse(json.stdout);
+    assert.equal(report.disk_cleaner.state, off ? 'off' : 'missing');
+    assert.match(plain.stdout, off ? /off on purpose/ : /nothing cleans.*disk.*fleet check-in --install/i);
+    if (off) assert.doesNotMatch(plain.stdout, /--install/);
+    assert.deepEqual(report.lines, plain.stdout.trim().split('\n'));
+    assert.ok(!fs.existsSync(m.plist(SWEEP)), 'reading status never installs a job');
+    const page = spawnSync('python3', ['-B', '-c', `
+import json, page, sys
+assert page.check_in(json.load(sys.stdin), "studio") is None
+print(json.dumps(next(m for m in page.macs() if m["name"] == "Studio")))`], {
+      cwd: path.resolve(import.meta.dirname, '../device'), env: { ...process.env, HOUSESITTER_HOME: m.dir }, input: JSON.stringify(r.body), encoding: 'utf8',
+    });
+    assert.equal(page.status, 0, page.stderr);
+    const row = JSON.parse(page.stdout);
+    assert.equal(row.note.toLowerCase(), `${report.disk_cleaner.message.toLowerCase()}.`);
+    assert.doesNotMatch(row.note, /bot\.ouro|launchd|undefined|\.\.|`/);
+    assert.equal(row.tone, off ? 'good' : 'warn');
+  }
+});
+
+test('the first scheduled check-in on the updated release adds the missing job even offline, just once', (t) => {
+  const m = mac(t, work);
+  m.enrolled();
+  const first = m.job({ offline: true });
+  assert.ok(fs.existsSync(m.plist(SWEEP)), first.stderr);
+  const text = fs.readFileSync(m.plist(SWEEP), 'utf8');
+  assert.deepEqual(programArgs(text).slice(1), [path.join(m.live, 'bin/housesitter.mjs'), 'build-sweep', '--if-due', '--quiet']);
+  assert.match(text, /StartInterval<\/key><integer>600/);
+  assert.equal(changed(first, SWEEP).filter((x) => x.launchctl === 'bootstrap').length, 1);
+  const again = m.job();
+  assert.deepEqual([again.body.problems, changed(again, SWEEP)], [[], []]);
+  assert.equal(m.doctor().status, 0);
+});
+
+test('joining installs just one cleaner and leaving removes only the fleet copy, even offline', (t) => {
+  const m = mac(t, work);
+  const joined = m.run(['--install']);
+  assert.equal(joined.status, 0, joined.stderr);
+  assert.ok(fs.existsSync(m.plist(SWEEP)));
+  assert.deepEqual(joined.body.problems, []);
+  assert.deepEqual(changed(m.run(['--install']), SWEEP), []);
+  const stuck = m.run(['--uninstall'], { stuck: SWEEP });
+  assert.equal(stuck.status, 1);
+  assert.match(stuck.stderr, /could not unload build-sweep/);
+  assert.ok(fs.existsSync(m.plist(SWEEP)), 'keep the ownership mark so removal can be retried');
+  m.run(['--uninstall'], { offline: true });
+  assert.ok(!fs.existsSync(m.plist(SWEEP)) && !fs.existsSync(m.plist(LABEL)));
+  for (const label of [FULL, SWEEP]) {
+    const own = mac(t, work);
+    fs.writeFileSync(own.plist(label), 'independent');
+    for (const args of [['--install'], ['--uninstall']]) {
+      const r = own.run(args);
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual(changed(r, label), []);
+      assert.equal(fs.readFileSync(own.plist(label), 'utf8'), 'independent');
+      if (label === FULL) assert.ok(!fs.existsSync(own.plist(SWEEP)));
+    }
+  }
+});
+
+test('updating and reinstalling respect config and launchctl holds, and an unreadable list is not permission', (t) => {
+  for (const label of [SWEEP, FULL]) {
+    const m = mac(t, work);
+    m.enrolled();
+    m.set(work, [label]);
+    for (const r of [m.job(), m.run(['--install'])]) {
+      assert.equal(r.body.disk_cleanup_off, true);
+      assert.deepEqual(r.body.problems, []);
+      assert.ok(!fs.existsSync(m.plist(SWEEP)));
+      assert.deepEqual(changed(r, SWEEP), []);
+    }
+  }
+  const m = mac(t, work);
+  m.enrolled();
+  assert.equal(m.job({ off: SWEEP }).body.disk_cleanup_off, true);
+  assert.match(m.job({ unknown: true }).body.problems.join(), /couldn't verify disk cleanup/);
+  assert.ok(!fs.existsSync(m.plist(SWEEP)));
+});
+
+test('a loaded job matters, not just a plist; a full cleaner takes over from the fleet job', (t) => {
+  const m = mac(t, work);
+  const failed = m.run(['--install'], { failed: SWEEP });
+  assert.equal(failed.status, 1);
+  assert.match(failed.body.problems.join(), /not loaded|could not start/);
+  const retry = m.run(['--install'], { unloaded: SWEEP });
+  assert.equal(retry.status, 0);
+  assert.ok(changed(retry, SWEEP).some((x) => x.launchctl === 'bootstrap'));
+  assert.match(m.job({ badRun: SWEEP }).body.problems.join(), /failed/);
+  fs.writeFileSync(m.plist(FULL), 'independent');
+  const full = m.job();
+  assert.deepEqual(full.body.problems, []);
+  assert.ok(!fs.existsSync(m.plist(SWEEP)));
+  assert.match(m.job({ unloaded: FULL }).body.problems.join(), /not loaded/);
+  assert.ok(!fs.existsSync(m.plist(SWEEP)));
 });
 
 test('the job retires the copy when the agent, the house or the Mac changes, and only then', (t) => {

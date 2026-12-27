@@ -13,7 +13,7 @@
     },
     {
       "id": "cli:doctor", "group": "mac-screen", "effect": "write",
-      "when": "When setting up or debugging: the whole picture in one screen, with who can administer the KVM. Puts back KVM keys this Mac lacks from the agent vault; replaces nothing.",
+      "when": "Without a name, check this computer's setup, including disk cleanup on a Mac that checks in. With a name, see who can administer the KVM and put back KVM keys this Mac lacks from the agent vault; replaces nothing.",
       "errors": [
         { "code": "input-invalid", "means": "The config has no Mac by the name doctor was given; the message lists the known ones.", "fix": "Name one of the configured Macs, or run doctor with no name for this computer's own setup." }
       ]
@@ -156,7 +156,7 @@
     },
     {
       "id": "cli:fleet check-in", "group": "fleet", "effect": "write",
-      "when": "To put this Mac on the fleet page the person opens on their phone; --install keeps it there, checking in every minute, and keeps Spotlight out of the folders agents fill.",
+      "when": "To put this Mac on the fleet page the person opens on their phone; --install checks in every minute, keeps Spotlight out of the folders agents fill and adds build-sweep unless disk-prune is installed or cleanup is off. --uninstall removes only the cleaner check-in added.",
       "errors": [
         { "code": "input-invalid", "means": "--kind is neither personal nor work.", "fix": "Pass --kind personal or --kind work." },
         { "code": "action-failed", "means": "Tailscale isn't answering on this Mac, or launchctl wouldn't load the job.", "fix": "Open Tailscale and sign in, then run the command again." }

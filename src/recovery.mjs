@@ -127,12 +127,13 @@ export const agentLoaded = async (label, launchctl = (a) => run('/bin/launchctl'
 // Is a job switched off on purpose? In the config's launchd_disabled list, or with launchctl.
 export async function jobOff(label, { launchctl, uid, held = loadConfig().launchd_disabled }) {
   if (Array.isArray(held) && held.includes(label)) return 'config';
-  return String((await launchctl(['print-disabled', `gui/${uid}`])).stdout || '').includes(`"${label}" => disabled`) ? 'launchctl' : null;
+  const list = String((await launchctl(['print-disabled', `gui/${uid}`])).stdout || '');
+  return list.includes(`"${label}" => disabled`) || list.includes(`"${label}" => true`) ? 'launchctl' : null;
 }
 
 // Write (and, unless dry, load) one agent. Loading replaces a running copy of the same label. Every installer comes through here,
 // so none loads a job that is off on purpose. `before` runs once the agent is written and before it loads.
-export async function installAgent({ label, program, env, every, minutes, keepAlive, interactive, logName, before = async () => {}, home = os.homedir(), dry = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), held, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export async function installAgent({ label, program, env, every, minutes, keepAlive, interactive, logName, before = async () => {}, home = os.homedir(), dry = false, onlyMissing = false, launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), held, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const off = await jobOff(label, { launchctl, uid, held });
   if (off) return { ok: true, held: true, label, plist: agentPath(label, home), skipped: `${label} is off on purpose (${off === 'config' ? 'launchd_disabled' : 'launchctl disable'})` };
   const file = agentPath(label, home);
@@ -141,17 +142,26 @@ export async function installAgent({ label, program, env, every, minutes, keepAl
   if (dry) return { ok: true, dry_run: true, label, plist: file, log, text };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.mkdirSync(path.dirname(log), { recursive: true });
-  fs.writeFileSync(file, text);
+  // An install and the check-in it starts at load can both see the same missing job.
+  try { fs.writeFileSync(file, text, { flag: onlyMissing ? 'wx' : 'w' }); }
+  catch (e) {
+    if (onlyMissing && e.code === 'EEXIST') return { ok: true, existing: true, label, plist: file };
+    throw e;
+  }
   await before();
-  await launchctl(['bootout', `gui/${uid}/${label}`]);
+  if (!onlyMissing) await launchctl(['bootout', `gui/${uid}/${label}`]);
   // One that was mid-run is let go only once it has ended, and until then launchd refuses to load it again.
   let r;
   for (let i = 0; i < 15 && (r = await launchctl(['bootstrap', `gui/${uid}`, file])).code !== 0; i++) await sleep(1000);
   return { ok: r.code === 0, label, plist: file, log, error: r.stderr.trim() };
 }
 
-export async function uninstallAgent({ label, home = os.homedir(), launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid() }) {
-  await launchctl(['bootout', `gui/${uid}/${label}`]);
+export async function uninstallAgent({ label, home = os.homedir(), launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), verify = false }) {
+  const target = `gui/${uid}/${label}`;
+  const r = await launchctl(['bootout', target]);
+  if (verify && r.code !== 0 && (await launchctl(['print', target])).code !== 113) {
+    return { ok: false, label, plist: agentPath(label, home), error: r.stderr.trim() || `launchctl bootout exited ${r.code}` };
+  }
   fs.rmSync(agentPath(label, home), { force: true });
   return { ok: true, label, plist: agentPath(label, home) };
 }

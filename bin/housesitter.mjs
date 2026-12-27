@@ -42,6 +42,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import { CHECK_IN, SWEEP, cleanerLine, diskCleaner, installSweep, needsAttention } from '../src/disk-cleaner.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
@@ -235,10 +236,14 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'fleet check-in: choose --install or --uninstall, not both.');
   if (opt.house != null && !['on', 'off'].includes(opt.house)) throw new Refusal('input-invalid', `--house is on or off; got ${opt.house}`);
   if (opt.house && !opt.install) throw new Refusal('input-invalid', `--house ${opt.house} is saved for the job that checks in every minute, so give it with --install`);
-  const label = 'bot.ouro.housesitter.check-in';
+  const label = CHECK_IN;
+  let cleaner;
   if (opt.uninstall) {
-    const r = await Rec.uninstallAgent({ label });
+    const r = await Rec.uninstallAgent({ label, verify: true });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
+    cleaner = await diskCleaner({ action: 'remove' });
+    if (cleaner?.error) throw new Refusal('action-failed', `could not remove the disk cleaner: ${cleaner.error}. Run housesitter fleet check-in --uninstall again`);
+    if (cleaner) say(cleanerLine(cleaner));
   }
   const cfg = loadConfig();
   // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
@@ -264,13 +269,26 @@ async function fleetCheckIn(opt, json, password = null) {
   const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
   if (spotlight?.changed) say(opt.uninstall ? '✓ nothing adds to the folders Spotlight skips any more; those on its list stay' : "✓ Spotlight stays out of agents' folders, and is kept out");
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
+  const bin = Deploy.liveBin(fileURLToPath(import.meta.url));
+  const checkDisk = (action) => diskCleaner({ held: cfg.launchd_disabled, bin, action });
+  if (job && !opt.uninstall) cleaner = await checkDisk('upgrade');
   let kvms, net;
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  let checkIn;
+  if (opt.install) {
+    if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
+    checkIn = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
+    if (!checkIn.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${checkIn.error}`);
+    say(checkIn.held ? `○ ${checkIn.skipped}` : '✓ this Mac now checks in every minute');
+    if (!checkIn.held) cleaner = await checkDisk('install');
+  }
+  if (!opt.uninstall) cleaner ??= await checkDisk('check');
+  if (cleaner && (opt.install || cleaner.error)) say(cleanerLine(cleaner));
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
-  const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem(), cleaner });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   if (house) {
@@ -293,20 +311,16 @@ async function fleetCheckIn(opt, json, password = null) {
   const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give: (m) => Rec.startTurn({ ...m, agent: fleet.tell, state: Copilot.stateDir(), notice: null, session: 'housesitter-app', waitMs: 20000 }) });
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   if (opt.install) {
-    if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
-    const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
-    if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
-    say('✓ this Mac now checks in every minute');
-    const report = house && !r.held ? CheckIn.agentReport(fleet.agent) : null; // the job goes on saying it from here
+    const report = house && !checkIn.held ? CheckIn.agentReport(fleet.agent) : null; // the job goes on saying it from here
     if (report) say((await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
       : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
   }
-  if (json) emit({ told, ...(spotlight ? { spotlight } : {}) });
+  if (json) emit({ told, ...(spotlight ? { spotlight } : {}), ...(cleaner ? { disk_cleaner: cleaner } : {}) });
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
   // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
   if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
-  return told.every((t) => t.ok) && spotlight?.ok !== false ? 0 : 1;
+  return told.every((t) => t.ok) && spotlight?.ok !== false && !(opt.install && needsAttention(cleaner)) ? 0 : 1;
 }
 
 // `fleet answer`: this Mac's agent answers a message the owner sent it from the app.
@@ -327,11 +341,12 @@ async function fleetAnswer() {
 // under `disk_prune.repo_roots`. --install writes its launchd job, which runs it with --if-due every ten minutes.
 async function buildSweepCmd() {
   if (opt.install || opt.uninstall) {
-    const label = 'bot.ouro.housesitter.build-sweep';
+    const label = SWEEP;
     const dry = !!opt['dry-run'];
-    const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'build-sweep', '--if-due', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 600, logName: 'housesitter-build-sweep.launchd.log', dry });
+    const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label })) : await installSweep(Deploy.liveBin(fileURLToPath(import.meta.url)), { dry });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
-    if (json) emit(r); else say(r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: a run each day, and every 10 min under the disk floor`);
+    if (opt.uninstall && fs.existsSync(Rec.agentPath(CHECK_IN))) r.note = `check-in can put it back. To keep it off, list ${label} in launchd_disabled`;
+    if (json) emit(r); else say(r.held ? r.skipped : r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}${r.note ? `; ${r.note}` : ''}` : `installed ${r.plist} and loaded it: a run each day, and every 10 min under the disk floor`);
     return 0;
   }
   if (!opt.now && !opt['if-due'] && !opt['dry-run']) throw new Refusal('input-invalid', 'build-sweep removes files, so say when: --now runs it now, --dry-run lists what it would remove, --install runs it daily, and every 10 min under the disk floor (disk_prune.floor_gib).');
@@ -723,14 +738,16 @@ async function main() {
     }
     const broken = Deploy.brokenReleases();
     lines.push(...broken);
+    const cleaner = fs.existsSync(Rec.agentPath(CHECK_IN)) ? await diskCleaner({ held: cfg.launchd_disabled }) : null;
+    if (cleaner) lines.push(cleanerLine(cleaner));
     let unreachable = 0;
     for (const h of Array.isArray(cfg.agent_hosts) ? cfg.agent_hosts : []) {
       const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', String(h), 'true'], { encoding: 'utf8' });
       if (r.status === 0) lines.push(`agent host ${h}: ssh ✓`);
       else { unreachable++; lines.push(`agent host ${h}: ssh ✗ (${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').pop().slice(0, 140)}). Fix: turn on Tailscale SSH there, or install this Mac's agent key and add a ${h} host alias to ~/.ssh/config`); }
     }
-    if (json) emit({ lines }); else console.log(lines.join('\n'));
-    return unreachable || broken.length ? 1 : 0;
+    if (json) emit({ lines, ...(cleaner ? { disk_cleaner: cleaner } : {}) }); else console.log(lines.join('\n'));
+    return unreachable || broken.length || needsAttention(cleaner) ? 1 : 0;
   }
 
   if (cmd === 'adopt') {

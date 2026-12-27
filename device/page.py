@@ -127,6 +127,8 @@ def other_macs(now):
             word, tone, note = "Needs a look", "warn", sentences(problems)
         else:
             word, tone, note = "Awake", "good", None
+        if not quiet and m.get("disk_cleanup_off"):
+            note = (note + " " if note else "") + "Automatic disk cleanup is off on purpose."
         out.append({"name": m["name"], "kind": m.get("kind"), "agent": m.get("agent"), "word": word, "tone": tone, "note": note, "at": m["at"], "problems": [] if quiet else problems})
         if "display_names" in m:
             out[-1]["display_names"] = m["display_names"]
@@ -176,9 +178,11 @@ def macs(now=None):
         if kvm.get("silent"):
             kvm["silent"]["checked_in"] = m["at"]
         if problems and kvm["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
-            kvm.update(word="Needs a look", tone="warn", note=sentences(problems))
+            kvm.update(word="Needs a look", tone="warn", note=m["note"])
+        elif m["word"] == "Awake" and m["note"] and kvm["tone"] == "good":
+            kvm["note"] = m["note"]
         elif kvm["note"] == NO_KVM and m["word"] in ("Awake", "Needs a look"):  # the Mac is fine without its KVM
-            kvm.update(word=m["word"], tone="warn", at=m["at"], note=sentences(problems + [NO_KVM[:-1]]))
+            kvm.update(word=m["word"], tone="warn", at=m["at"], note=(m["note"] + " " if m["note"] else "") + NO_KVM)
     return sorted(out, key=lambda m: (order[m["tone"]], m["name"].lower()))
 
 
@@ -247,6 +251,8 @@ def check_in(body, device, now=None, here=""):
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
         known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "problems": problems}
+        if body.get("disk_cleanup_off") is True:
+            known[device]["disk_cleanup_off"] = True
         names = body.get("display_names")
         if isinstance(names, list):
             valid = [n for n in names[:2] if line(n, 64) and n.strip()]
