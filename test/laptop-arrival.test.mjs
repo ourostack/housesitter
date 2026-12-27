@@ -4,6 +4,7 @@ import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { jobUsable, realArrivalDeps, SCRIPTS, appNeed, parseRestartRuns, restartHistory, cmpVersion, describePlan, detect, loadConfig, parseGate, parseKv, pass, pickCoordinators, renderPass, reportText } from '../src/laptop-arrival.mjs';
+import { pass as steer } from '../src/steer.mjs';
 
 const CFG = { peer: 'laptop', route: ['mac'], hub_device_id: 'dev', mini_device_name: 'Aris-Mac-Mini', target_app: 'mini', min_desk: '3.2.154', housesitter_git: 'https://example.invalid/housesitter.git', retire: [{ label: 'x.arrival-post' }, { label: 'bot.ouro.daemon', requires_local_job: 'bot.ouro.daemon' }], macd_update: false, macd_poll_ms: 0, macd_poll_tries: 3, probe_every_ms: 300000, down_gap_ms: 600000, blocked_tell_ms: 1200000, app_fallback_ms: 2700000, restart_max: 2, restart_per_day: 2, idle_min_ms: 600000, step_tries: 6 };
 
@@ -126,6 +127,57 @@ test('a laptop already current is not restarted, and a second arrival pass is a 
   assert.equal(r.told.length, 1);
   assert.equal((await r.tick()).action, 'idle');
   assert.equal(r.told.length, 1);
+});
+
+test('a returning laptop stays in verification long enough to repair a young Hub and reports ready only then', async () => {
+  const r = rig({ app: '1.4.2', desk: '3.2.163' });
+  const started = r.deps.now(), sh = r.deps.sh;
+  const changes = [];
+  let state = {};
+  const hub = {
+    now: r.deps.now, agency: 'agency', uid: 501, sql: async () => [],
+    readState: () => state, writeState: (s) => { state = s; },
+    ageMs: async () => r.deps.now() - started,
+    launchctl: async () => ({ stdout: 'state = running\npid = 42' }),
+    hubGet: async () => ({ status: 200, body: [{ deviceName: CFG.mini_device_name, online: true, activeSessionCount: 3 }] }),
+    agencyRun: async (args) => {
+      if (args[1] !== 'status') { changes.push(args.join(' ')); return { code: 0 }; }
+      return { code: 0, stdout: `hub daemon (PID 42)\nConnection: connected\nTracking: ${changes.length ? 'track-all' : 'some'}\nAuto-shutdown: disabled` };
+    },
+  };
+  r.deps.sh = async (cmd) => {
+    if (cmd !== SCRIPTS.verify(CFG.mini_device_name)) return sh(cmd);
+    const { bad, facts } = await steer({ repair: true, sessions: false, peer: CFG.mini_device_name }, hub);
+    return { ok: true, out: JSON.stringify({ ok: !bad.length, problems: bad.map((b) => b.code), ...facts }) };
+  };
+  for (let i = 0; i < 10; i++) await r.tick(i ? 60000 : 0);
+  assert.deepEqual([changes, r.told], [[], []]);
+  assert.equal((await r.tick()).action, 'complete');
+  assert.deepEqual(changes, ['hub stop', 'hub autostart enable --track-all']);
+  assert.equal(r.state.epoch.steps.verify.tries, 0);
+  assert.equal(r.told.length, 1);
+  assert.match(r.told[0], /you can steer the mini/);
+});
+
+test('a busy check or a pending Hub repair spends no verify tries, but real failures still reach the limit', async () => {
+  const r = rig({ app: '1.4.2', desk: '3.2.163' });
+  const sh = r.deps.sh;
+  let problems, checks = 0;
+  r.deps.sh = async (cmd) => {
+    if (!cmd.includes('steer --repair')) return sh(cmd);
+    checks++;
+    return { ok: true, out: JSON.stringify({ ok: false, problems }) };
+  };
+  for (problems of [['steer-busy'], ['repair-wait', 'hub-disconnected'], ['service-unread']]) {
+    const { steps } = await r.tick();
+    assert.equal(steps.verify.status, 'wait');
+    assert.equal(steps.verify.tries, 0);
+  }
+  problems = ['no-agency'];
+  for (let i = 0; i <= CFG.step_tries; i++) await r.tick();
+  assert.equal(checks, 3 + CFG.step_tries);
+  assert.equal(r.state.epoch.steps.verify.status, 'fail');
+  assert.deepEqual(r.told, []);
 });
 
 test('a person using the laptop defers the restart; a locked screen restarts it by signal', async () => {

@@ -25,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { hhmm, iso, readJson, realTell, writeJson } from './recovery.mjs';
-import { stateDir } from './copilot-app.mjs';
+import { hubWait, stateDir } from './copilot-app.mjs';
 import { HUB_BASE, HUB_RESOURCE } from './steer.mjs';
 
 export const DEFAULTS = {
@@ -344,7 +344,9 @@ async function stepVerify({ cfg, deps, facts }) {
   const r = await deps.sh(SCRIPTS.verify(cfg.mini_device_name), 120);
   const j = parseJsonLine(r.out);
   if (!r.ok || !j) return { status: 'fail', detail: `the laptop's steering check gave no answer: ${r.err || r.out.trim().slice(-120)}` };
-  const bad = (j.problems || []).filter((p) => p !== 'service-unread');
+  const bad = j.problems || [];
+  const wait = hubWait(bad);
+  if (wait) return { status: 'wait', detail: `${wait}${j.repairAfter ? `; no repair before ${j.repairAfter}` : ''}` };
   const seen = j.peer ? (j.peer.online ? `it reads this Mac's device online with ${j.peer.activeSessionCount} sessions` : 'it reads this Mac as OFFLINE in Hub') : 'it cannot read Hub\'s service (az sign-in?), so the sight of this Mac is not proven from there';
   const remote = j.remote ? `new sessions start with Remote control ${j.remote.default}` : 'Remote control state unread';
   const hub = `Hub ${bad.length ? `NOT OK (${bad.join(', ')})` : 'connected, tracking every session, under launchd'}`;
