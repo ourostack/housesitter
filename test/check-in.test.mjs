@@ -28,14 +28,33 @@ test('a Mac goes by its config\'s name, else its own, and says when its disk is 
   assert.deepEqual([r.name, r.kind, r.agent, r.problems.length], ['Studio', 'personal', 'Slugger', 1]);
 });
 
+const mac = (own, model) => (cmd) => ({ stdout: cmd.endsWith('scutil') ? `${own}\n` : model ? `      Model Name: ${model}\n      Chip: Apple M5\n` : '' });
+
 test('a Mac given no name gets one a person would call it', () => {
-  const mac = (own, model) => (cmd) => ({ stdout: cmd.endsWith('scutil') ? `${own}\n` : model ? `      Model Name: ${model}\n      Chip: Apple M5\n` : '' });
   assert.equal(goodName('Grace', mac("Ada's Mac mini", 'Mac mini')), "Ada's Mac mini", 'the name in its settings');
   assert.equal(goodName('Grace', mac('grace-mini', 'Mac mini')), "Grace's Mac mini", 'a hostname is no name');
   assert.equal(goodName('Grace', mac('Mac mini', 'Mac mini')), "Grace's Mac mini", 'nor is what every Mac mini is called');
   assert.equal(goodName('Grace', mac('Mac mini (2)', 'Mac mini')), "Grace's Mac mini", 'numbered by macOS');
   assert.equal(goodName(null, mac('grace-mini', 'Mac mini')), null, 'no name rather than one that others have');
   assert.equal(goodName('Grace', mac('grace-mini', null)), null, 'macOS would not say');
+});
+
+test('an existing Mac shows the same name as at setup without changing how it checks in', () => {
+  const fleet = Object.freeze({ agent: 'Birch', kind: 'personal' });
+  const input = { fleet, hostname: 'birch-mini.local', freeGb: 200 };
+  for (const own of ['birch-mini', 'Mac mini (2)', 'The Workshop']) {
+    const run = mac(own, 'Mac mini');
+    const ordinary = record({ ...input, run });
+    const setup = record({ ...input, fleet: { ...fleet, name: goodName(fleet.agent, run) } });
+    assert.equal(ordinary.name, 'birch-mini');
+    assert.equal(ordinary.display_names[0], setup.name);
+    assert.equal(setup.display_names, undefined);
+  }
+  assert.deepEqual(record({ ...input, run: mac('The Workshop (2)', 'Mac mini') }).display_names, ['The Workshop', "Birch's Mac mini"]);
+  const chosen = record({ ...input, fleet: { ...fleet, name: 'Studio' }, run: () => assert.fail('already named') });
+  assert.deepEqual([chosen.name, chosen.display_names], ['Studio', undefined]);
+  const unknown = record({ ...input, run: mac('birch-mini', null) });
+  assert.deepEqual([unknown.name, unknown.display_names], ['birch-mini', undefined]);
 });
 
 test('a prompt that waits on the screen is one of its problems', () => {

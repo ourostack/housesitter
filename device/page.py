@@ -125,6 +125,8 @@ def other_macs(now):
         else:
             word, tone, note = "Awake", "good", None
         out.append({"name": m["name"], "kind": m.get("kind"), "agent": m.get("agent"), "word": word, "tone": tone, "note": note, "at": m["at"], "problems": [] if quiet else problems})
+        if "display_names" in m:
+            out[-1]["display_names"] = m["display_names"]
     return out
 
 
@@ -158,13 +160,16 @@ def macs(now=None):
     order = {"bad": 0, "warn": 1, "good": 2, "quiet": 3}
     out = [own_mac(now)] + kvm_macs(now)
     seen = list(out)
-    for m in other_macs(now):
+    checked = other_macs(now)
+    for m in checked:
         problems = m.pop("problems")
         same = [k for k in seen if k["name"] == m["name"]]
         kvm = same[0] if len(same) == 1 else None
         if not kvm:
             out.append(m)
             continue
+        if "display_names" in m and (not kvm.get("agent") or kvm["agent"] == m.get("agent")) and sum(c["name"] == m["name"] for c in checked) == 1:
+            kvm["display_names"] = m["display_names"]
         if kvm.get("silent"):
             kvm["silent"]["checked_in"] = m["at"]
         if problems and kvm["tone"] == "good":  # its KVM sees it awake; the Mac itself says what is wrong inside
@@ -239,6 +244,11 @@ def check_in(body, device, now=None, here=""):
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
         known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "problems": problems}
+        names = body.get("display_names")
+        if isinstance(names, list):
+            valid = [n for n in names[:2] if line(n, 64) and n.strip()]
+            if valid:
+                known[device]["display_names"] = valid
         if body.get("gone") is True:
             del known[device]
         save("macs.json", known)
