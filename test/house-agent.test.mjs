@@ -43,7 +43,7 @@ const loader = `
     if (args.includes('/usr/bin/du') || file === '/usr/bin/du') {
       const folder = args.at(-1).replace(process.env.HOME, '~');
       note({ measured: folder, timeout: opts.timeout });
-      if (made.slow?.includes(folder)) return { status: null, signal: 'SIGKILL', error: new Error('ETIMEDOUT'), stdout: '' };
+      if (made.slow?.includes(folder) || (made.slowAtFirst?.includes(folder) && opts.timeout <= 30000)) return { status: null, signal: 'SIGKILL', error: new Error('ETIMEDOUT'), stdout: '' };
       const size = made.folders?.[folder];
       if (made.partly?.includes(folder)) return { status: 1, stdout: size * 2 ** 20 + '\\t' + folder + '\\n' };
       return size == null ? { status: 1, stdout: '' } : { status: 0, stdout: size * 2 ** 20 + '\\t' + folder + '\\n' };
@@ -199,8 +199,11 @@ for (const disabled of [false, true]) test(`only this Mac's agent hears once per
   assert.match(low, /1\.0 GiB in 1 min/);
   for (const [i, free] of [floor + 1, floor - 1, floor + 40, floor - 1].entries()) tick(243 + i, free, 15);
   tick(480, 25, 16, { measures: false });
-  assert.match(tick(481, 12, 16, { measures: true, tells: true }), /12\.0 GiB free, nearly full/);
-  tick(482, 2, 16);
+  assert.match(tick(481, 12, 16, { measures: true, tells: true }), /12\.0 GiB free, nearly full.*sizes follow/);
+  const filled = tick(482, 11, 16, { tells: true });
+  assert.match(filled, /nearly full.*~\/bundles.*17\.0 GiB \(\+2\.0 GiB\)/);
+  assert.doesNotMatch(filled, /sizes follow/);
+  tick(483, 2, 16);
   assert.doesNotMatch(fs.readFileSync(path.join(m.dir, 'Library/Caches/housesitter/restart-copilot/told.log'), 'utf8'), /archive|bundles/);
 });
 
@@ -241,7 +244,7 @@ test('a late message keeps the first growth and rate, through a second warning a
 
 test('a folder too big to measure in time is named, with its size at the last look', (t) => {
   const m = mac(t, { ...on, tell: 'ferry' }), folders = { '~/bundles': 280, '~/new': 0, '~/small': 3 };
-  m.job({ minute: 0, free: 650, folders });
+  m.job({ minute: 0, free: 650, folders, slowAtFirst: ['~/bundles'] });
   m.job({ minute: 60, free: 400, folders, slow: ['~/bundles', '~/new'] });
   const [{ text }] = m.job({ minute: 61, free: 400, folders }).all.filter((x) => x.agent);
   assert.match(text, /Not measured in time, so look at these too: "~\/bundles" \(280\.0 GiB last time\),.*"~\/new"/);
@@ -253,6 +256,19 @@ test('measuring that never ends delays a warning by fifteen minutes at most', (t
   const told = [60, 61, 74, 75].map((minute) => m.job({ minute, free: 400, folders, stuck: true }).all.filter((x) => x.agent));
   assert.deepEqual(told.map((x) => x.length), [0, 0, 0, 1]);
   assert.match(told[3][0].text, /Folders as they were at .*before this.*~\/bundles.*280\.0 GiB/);
+});
+
+test('a small recovery that ends an unsent warning does not mute the bigger fall after it', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const told = [650, 598, 601, 500, 400].map((free, minute) => m.job({ minute, free, stuck: minute === 1 }).all.filter((x) => x.agent).map((x) => x.text));
+  assert.deepEqual(told.slice(0, 4), [[], [], [], []]);
+  assert.match(told[4][0], /Lost 150\.0 GiB in 3 min/);
+});
+
+test('a clock put back does not hold a warning', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  m.job({ minute: 5000, free: 199, refuse: true, stuck: true });
+  assert.equal([0, 1].flatMap((minute) => m.job({ minute, free: 199 }).all.filter((x) => x.agent)).length, 1);
 });
 
 test('a check-in stopped while it sends a warning sends it again later', (t) => {
@@ -293,7 +309,7 @@ test('a warning that cannot be saved is not sent, and the page tells the owner m
   const messages = m.job({ minute: 1, free: 10 }).all.filter((x) => x.agent);
   assert.equal(messages.length, 1);
   assert.match(messages[0].text, /nearly full.*No earlier reading.*Folder sizes: none yet/);
-  assert.ok(!m.job({ minute: 2, free: 9 }).all.some((x) => x.agent));
+  assert.deepEqual([2, 3].map((minute) => m.job({ minute, free: 9, folders: { '~/bundles': 280 } }).all.filter((x) => x.agent).length), [1, 0], 'the sizes, once');
 });
 
 test('only the job that runs each minute reports the agent, never a run by hand', (t) => {

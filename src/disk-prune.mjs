@@ -899,19 +899,26 @@ export function measureFolders({ home = os.homedir(), budget, onFolder = () => {
   const skip = [...personal, '.Trash', 'Library', '.copilot'].map((n) => n.toLowerCase());
   for (const [, n] of kids(home, [])) if (!skip.includes(n.toLowerCase())) add(n);
   roots.push(['/opt', '/opt'], ['/Applications', '/Applications']);
+  const slow = [];
+  const look = (dir, name, cap) => {
+    const timeout = Math.floor(Math.min(cap, until - performance.now()));
+    const r = timeout > 0 ? nice('/usr/bin/du', ['-skx', dir], { timeout, killSignal: 'SIGKILL' }) : null;
+    const kb = /^(\d+)\s/.exec(r?.stdout)?.[1];
+    if (!kb || r.error || r.signal) return false;
+    sizes[name] = Number(kb) * 1024;
+    if (r.status !== 0) atLeast.push(name); // du leaves out what it may not read, and still gives the rest
+    return true;
+  };
   for (const [dir, name] of roots) {
     const st = local(dir);
     if (!st || seen.has(st.ino)) continue;
     seen.add(st.ino);
-    // No one folder may use up the time of all the others.
-    const timeout = Math.floor(Math.min(budget / 3, until - performance.now()));
-    const r = timeout > 0 ? nice('/usr/bin/du', ['-skx', dir], { timeout, killSignal: 'SIGKILL' }) : null;
-    const kb = /^(\d+)\s/.exec(r?.stdout)?.[1];
-    if (!kb || r.error || r.signal) missed.push(name);
-    else {
-      sizes[name] = Number(kb) * 1024;
-      if (r.status !== 0) atLeast.push(name); // du leaves out what it may not read, and still gives the rest
-    }
+    // No one folder may use up the time of all the others: a slow one gets a second, longer look at the end.
+    if (!look(dir, name, budget / 20)) { slow.push([dir, name]); missed.push(name); }
+    onFolder({ sizes, atLeast, missed });
+  }
+  for (const [dir, name] of slow) {
+    if (look(dir, name, budget / 3)) missed.splice(missed.indexOf(name), 1);
     onFolder({ sizes, atLeast, missed });
   }
   return { sizes, atLeast, missed };
