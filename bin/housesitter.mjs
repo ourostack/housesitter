@@ -257,16 +257,14 @@ async function fleetCheckIn(opt, json, password = null) {
   const active = !opt.uninstall && fleet.house === 'on' && fleet.agent?.trim().toLowerCase();
   const retireFile = path.join(path.dirname(phones), 'house-retiring.json');
   const retire = async () => {
-    const pending = Rec.readJson(retireFile, []);
-    if ((opt.uninstall || opt.install) && previous && previous !== active) {
-      pending.push({ agent: previous, phones: (Rec.readJson(phones) ?? []).filter((key) => key.includes('.')) });
-    }
-    if (!pending.length) return;
+    let pending = Rec.readJson(retireFile, []);
+    if ((opt.uninstall || opt.install) && previous && previous !== active) pending = CheckIn.alsoRetire(pending, previous, Rec.readJson(phones) ?? []);
+    if (!pending.length) return true;
     const left = await CheckIn.retireCopies(pending, active);
     fs.writeFileSync(retireFile, JSON.stringify(left), { mode: 0o600 });
-    if (left.length && opt.uninstall) throw new Refusal('action-failed', 'The job stopped but the Worker did not confirm retirement. Retry housesitter fleet check-in --uninstall when online.');
+    return !left.length;
   };
-  if (!opt.install) await retire();
+  const retired = opt.install || await retire();
   const report = house ? CheckIn.agentReport(fleet.agent) : null;
   const saved = house ? Rec.readJson(phones) ?? [] : [], { known } = await CheckIn.stillHere(saved, { report });
   const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
@@ -313,6 +311,8 @@ async function fleetCheckIn(opt, json, password = null) {
   if (json) emit({ told, ...(spotlight ? { spotlight } : {}) });
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
+  // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
+  if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
   return told.every((t) => t.ok) && spotlight?.ok !== false ? 0 : 1;
 }
 

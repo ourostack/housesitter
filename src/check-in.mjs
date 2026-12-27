@@ -175,7 +175,8 @@ export function agentReport(name, { run = spawnSync, home = os.homedir() } = {})
     console.error(`No matching agent status. A watched copy will count as unavailable. Check ouro-v2 status --agent ${name} --json.`);
     return null; // absence still counts for a copy the Worker already knows
   }
-  return { agent, ready: data.daemon_running === true && data.ready === true && data.paused !== true };
+  // A pause is the person's own choice, and stops only what the agent sends unprompted, never its replies.
+  return { agent, ready: data.daemon_running === true && data.ready === true };
 }
 
 // Upgrade a hash from an older KVM once. Keep the same copy even if its tailnet address changes.
@@ -206,6 +207,12 @@ export async function stillHere(ids, { fetchFn = fetch, report } = {}) {
     return { known: true, received: r?.status === 200, watched };
   }));
   return { known: ids.filter((_, i) => results[i].known), received: results.some((r) => r.received), watched: results.some((r) => r.watched) };
+}
+
+/** What still has to be retired once this copy of `agent` is too: once for each agent, however often it is asked. */
+export function alsoRetire(pending, agent, phones) {
+  const had = pending.filter((p) => p.agent === agent).flatMap((p) => p.phones);
+  return [...pending.filter((p) => p.agent !== agent), { agent, phones: [...new Set([...had, ...phones.filter((key) => key.includes('.'))])] }];
 }
 
 // Retirement isn't a check-in: it doesn't say the house is online, even if the Mac now sleeps.

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { agentReport, answer, checkIn, handOver, hasIt, housePhones, letter, retireCopies, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
+import { agentReport, alsoRetire, answer, checkIn, handOver, hasIt, housePhones, letter, retireCopies, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 import { startTurn } from '../src/recovery.mjs';
 
@@ -201,7 +201,7 @@ test('a Mac says the house is there for each phone, and drops only one the Worke
   assert.deepEqual(await checkIn({ name: 'Studio', house: true }, [{ kvm: 'up', online: true }], { fetchFn: page }), [{ kvm: 'up', ok: true, house: ['a'] }]);
 });
 
-test('only a matching, answering daemon counts, not a live Mac, a paused agent or an offline bundle', (t) => {
+test('only a matching, answering daemon counts, not a live Mac or an offline bundle; a pause stops no reply', (t) => {
   const logs = t.mock.method(console, 'error', () => {});
   const ask = (data, status = 0) => agentReport('Ferry', { home: '/fixture', run: (bin, args, opts) => {
     assert.equal(bin, '/fixture/.local/bin/ouro-v2');
@@ -211,7 +211,8 @@ test('only a matching, answering daemon counts, not a live Mac, a paused agent o
   } });
   const up = { agent: 'ferry', ready: true, daemon_running: true, paused: false };
   assert.equal(ask(up).ready, true);
-  for (const patch of [{ ready: false }, { daemon_running: false }, { paused: true }, { daemon_running: 'true' }]) {
+  assert.equal(ask({ ...up, paused: true }).ready, true, 'the person paused its notes, and it still answers');
+  for (const patch of [{ ready: false }, { daemon_running: false }, { daemon_running: false, paused: true }, { daemon_running: 'true' }]) {
     assert.equal(ask({ ...up, ...patch }).ready, false);
   }
   for (const report of [ask({ ...up, agent: 'other' }), ask(up, null), ask(null)]) assert.equal(report, null);
@@ -254,6 +255,8 @@ test('only unconfirmed retirements need another attempt, and a re-enabled agent 
   assert.deepEqual(left, [{ agent: 'ferry', phones: ['three.e.f'] }]);
   assert.deepEqual(await retireCopies(left, 'ferry', () => assert.fail('re-enabled')), []);
   assert.deepEqual(await retireCopies(left, null, async () => ({ status: 200 })), []);
+  const again = alsoRetire(alsoRetire([{ agent: 'gull', phones: ['one.a.b'] }], 'ferry', ['one.a.b', 'old']), 'ferry', ['one.a.b', 'two.c.d']);
+  assert.deepEqual(again, [{ agent: 'gull', phones: ['one.a.b'] }, { agent: 'ferry', phones: ['one.a.b', 'two.c.d'] }], 'tried again, each copy is asked for once');
 });
 
 test('only a personal Mac that is not managed and never sleeps speaks for the house', () => {
