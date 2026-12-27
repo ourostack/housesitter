@@ -228,6 +228,97 @@ class Logs(unittest.TestCase):
         held[0].close()
         self.assertEqual((self.again().stuck, read(p), self.staged()), ([], LINES + b"one\ntwo\n", []))
 
+    def test_when_lsof_fails_after_the_swap_a_new_line_stays_at_the_path(self):
+        p = self.session()
+        self.assertEqual(self.go(p, lambda: add(p, b"one\n"), blind=range(2, 100)), "in use")
+        self.assertEqual(read(p), LINES + b"one\n")
+        self.assertEqual((self.again().stuck, read(p), self.staged()), ([], LINES + b"one\n", []))
+
+    def test_joined_lines_are_not_joined_again_when_lsof_fails_next(self):
+        p = self.session()
+        subprocess.run([sys.executable, "-B", "-c", CRASH % (os.path.join(ROOT, "src"), self.stage, [p], "S", "open_inodes", 2)])
+        add(os.path.join(self.stage, "1.new"), b"mine\n")
+        add(p, b"theirs\n")
+        unlink, ask = os.unlink, S.open_inodes
+        self.addCleanup(setattr, os, "unlink", unlink)
+        self.addCleanup(setattr, S, "open_inodes", ask)
+
+        def fail(x, *a, **k):
+            if x.endswith("1.new"):
+                raise OSError(5, "stopped here")
+            unlink(x, *a, **k)
+        os.unlink = fail
+        self.again()
+        os.unlink = unlink
+        S.open_inodes = lambda *a, **k: None
+        self.again()
+        S.open_inodes = ask
+        self.assertEqual((self.again().stuck, read(p)), ([], LINES + b"theirs\nmine\n"))
+
+    def test_an_added_line_survives_a_log_made_read_only(self):
+        for both in (False, True):
+            self.setUp()
+            p, held = self.session(), []
+
+            def during():
+                held[0].write(b"old\n")
+                held[0].close()
+                if both:
+                    add(p, b"new\n")
+                os.chmod(p, 0o444)
+            got = self.go_held(p, held, during)
+            if both:
+                self.assertEqual((read(p), read(got.split("kept: ")[1])), (LINES + b"new\n", LINES + b"old\n"))
+            else:
+                self.assertEqual((read(p), self.staged()), (LINES + b"old\n", []))
+
+    def test_a_dangling_link_at_the_path_settles(self):
+        p = self.session()
+
+        def during():
+            os.unlink(p)
+            os.symlink("nowhere", p)
+        self.assertEqual((self.go(p, during), os.readlink(p), self.staged()), ("replaced", "nowhere", []))
+
+    def test_an_error_after_the_names_changed_never_deletes_the_original(self):
+        p, held = self.session(), []
+        real = S.Swapper._swap
+
+        def swap(sw, *a):
+            if not held:
+                held.append(open(p, "ab", buffering=0))
+                real(sw, *a)
+                raise PermissionError(13, "asked too late")
+            real(sw, *a)
+        S.Swapper._swap = swap
+        try:
+            self.go(p)
+        finally:
+            S.Swapper._swap = real
+        held[0].write(b"one\n")
+        held[0].close()
+        self.again()
+        self.assertEqual((read(p), self.staged()), (LINES + b"one\n", []))
+
+    def test_a_save_while_lines_are_joined_keeps_them(self):
+        p, held = self.session(), []
+        real = L.LogSwapper._add
+
+        def slow(*a):
+            real(*a)
+            os.replace(put(p + ".tmp", b"saved"), p)
+
+        def during():
+            held[0].write(b"old\n")
+            held[0].close()
+            add(p, b"new\n")
+        L.LogSwapper._add = slow
+        try:
+            got = self.go_held(p, held, during)
+        finally:
+            L.LogSwapper._add = real
+        self.assertEqual((read(p), read(got.split("kept: ")[1])), (b"saved", LINES + b"old\n"))
+
     def test_a_short_reader_of_the_old_file_does_not_hide_a_writer_of_the_new(self):
         p, held, writer = self.session(), [], []
         real, calls = L.LogSwapper._finish_log, []
@@ -372,8 +463,13 @@ class Logs(unittest.TestCase):
     def test_an_open_file_and_an_lsof_that_cannot_say_are_left_alone(self):
         p = self.session()
         ino = os.stat(p).st_ino
-        with open(p, "rb"):
-            self.assertEqual(self.go(p), "left alone: in use")
+        real = S.swap
+        S.swap = lambda a, b: self.fail("it was swapped while open")
+        try:
+            with open(p, "rb"):
+                self.assertEqual(self.go(p), "left alone: in use")
+        finally:
+            S.swap = real
         lsof = put(os.path.join(self.d, "lsof"), b"#!/bin/sh\necho oops >&2; exit 1\n", 0o755)
         sw = L.LogSwapper(self.stage, lsof)
         self.assertEqual(sw.replace([(p, lambda t: S.clone(p, t))]), ["left alone: the open files could not be read"])

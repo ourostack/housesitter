@@ -8,9 +8,10 @@ and the rest follows from the file only ever growing:
    have the disk store it for good.
 2. Ask lsof who has the log open, and if nobody has, swap the two names in one step. Whoever opens the path from then on
    gets the new file. Only a program that opened the old one in the moment between can still add to that.
-3. Ask lsof again. A file somebody has open belongs at the path, so if it's the old one, the names are swapped back.
-4. The other file is in our folder, where nobody can open it. Once it's closed, any lines added to it go to the end of the
-   one at the path, and it's deleted. If both were changed and one isn't just the other with more lines, or a program
+3. Ask lsof again. A file somebody has open belongs at the path, so if it's the old one, the names are swapped back. So does
+   the only one that grew. If lsof can't say, that alone decides.
+4. The other file is in our folder, where nobody can open it. Once it's closed it's deleted. If both grew, its new lines
+   go to the end of the one at the path first. If both were changed and one isn't just the other with more lines, or a program
    saved a newer file over the path, the one that isn't at the path is kept and named.
 
 A journal is on disk before the first swap, so whatever stops this, the next run on the same folder finishes the job. Until
@@ -92,7 +93,8 @@ class LogSwapper(S.Swapper):
                     self._swap(j, j["path"], dirs)
                 except OSError as e:
                     j["why"] = "it couldn't be swapped (%s)" % e.strerror
-            if "why" in j:
+            t = S.lstat(j["tmp"])
+            if "why" in j and t is not None and t.st_ino == j["new"]:
                 os.unlink(j["tmp"])  # it never left our folder
         self._settle_logs(jobs, dirs)
         for i, j in ready:
@@ -144,7 +146,8 @@ class LogSwapper(S.Swapper):
             j["result"] = "done before"
         while left:
             rounds += 1
-            paths = [j["path"] for j in left if os.path.lexists(j["path"])]
+            here = [(j, S.lstat(j["path"])) for j in left]
+            paths = [j["path"] for j, x in here if x is not None and x.st_ino in (j["old"], j["new"])]
             held = S.open_inodes([j["tmp"] for j in left] + paths, self.lsof)
             if held is None and rounds < ROUNDS and not all(map(os.path.lexists, paths)):
                 continue  # lsof gives no answer when one was deleted meanwhile
@@ -183,12 +186,6 @@ class LogSwapper(S.Swapper):
             return "again"
         mine = (t.st_size, t.st_mtime_ns) == (n, j["mtime"])  # nobody added to the one here
         at_path = here is not None and here.st_ino in ours
-        if held is None:
-            # Nobody can say who has which. The old one was free just before the swap, and was there first.
-            if t.st_ino == j["old"] and at_path:
-                j["why"] = "the open files could not be read"
-                self._swap(j, path, dirs)
-            return "in use"
         # The other file, by its number, so one whose folder was renamed since is found too.
         other = "/.vol/%d/%d" % (self.dev, j["new"] if t.st_ino == j["old"] else j["old"])
         fd = os.open(tmp, os.O_RDONLY | os.O_NOFOLLOW)
@@ -202,12 +199,22 @@ class LogSwapper(S.Swapper):
             there = o is not None and o.st_nlink > 0
             theirs = there and (o.st_size, o.st_mtime_ns) == (n, j["mtime"])  # nobody added to that one
             alike = there and t.st_size >= n and o.st_size >= n and starts_alike(fd, to, n)
+            grew = alike and theirs and not mine and at_path and "from" not in j  # only the one here did
+            if held is None:
+                if grew:
+                    j["why"] = "edited meanwhile"
+                    self._swap(j, path, dirs)
+                return "in use"
             if t.st_ino in held:
                 if at_path and here.st_ino not in held and (alike or theirs):
                     j["why"] = "in use"
                     self._swap(j, path, dirs)  # the one somebody has open belongs at the path
                     return "again"
                 return "in use"
+            if grew:
+                j["why"] = "edited meanwhile"
+                self._swap(j, path, dirs)
+                return "again"
             if there and not alike and not mine:
                 if at_path and theirs:
                     j["why"] = "edited meanwhile"
@@ -219,7 +226,10 @@ class LogSwapper(S.Swapper):
                 # added to it since is worth keeping.
                 return self._keep(j)
             if there and alike and t.st_size > n:
-                self._add(fd, to, other, j, t.st_size - n, left)
+                try:
+                    self._add(fd, to, other, j, t.st_size - n, left)
+                except PermissionError:  # the one at the path was made read-only
+                    return self._keep(j)
                 if not os.fstat(to).st_nlink:  # saved over just now, perhaps without the lines
                     return self._keep(j)
         finally:
