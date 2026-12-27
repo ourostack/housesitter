@@ -68,7 +68,7 @@ struct TalkView: View {
                             if alerts.allowed == nil, talk.outgoing?.state != .failed { await alerts.ask() }
                         }
                     } actions: { EmptyView() } attachments: {
-                        if let about = talk.about {
+                        if let about = talk.about.map({ fleet.macs.title(of: $0) }) {
                             HStack(spacing: 0) {
                                 OuroBadge(about, systemImage: "desktopcomputer").accessibilityLabel("About \(about)")
                                 Button { talk.about = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Paint(scheme).soft).frame(width: 44, height: 44).contentShape(Rectangle()) }
@@ -175,7 +175,7 @@ struct TalkView: View {
 
     /// Which Mac a message was about, under it and apart from its words.
     @ViewBuilder private func about(_ mac: String?, _ passed: String? = nil) -> some View {
-        if let mac {
+        if let mac = mac.map({ fleet.macs.title(of: $0) }) {
             VStack(alignment: .trailing, spacing: 6) {
                 OuroBadge(mac, systemImage: "desktopcomputer").accessibilityLabel("About \(mac)")
                 if let passed { Text(passed).multilineTextAlignment(.trailing).font(.footnote).foregroundStyle(Paint(scheme).soft) }

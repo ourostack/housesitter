@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { askers, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, renderPrompts, signIn } from '../src/prompts.mjs';
+import { askers, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, renderPrompts, savedPrompts, signIn, tellOfPrompts } from '../src/prompts.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-23T17:00:00Z');
 const AUTH = '/Users/a/.azureauth/0.9.5/azureauth aad --client 11111111-2222 --tenant organizations --output token --mode web --scope api://secret-app-id/WorkIQAgent.Ask';
@@ -21,12 +21,54 @@ function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null,
 const win = (id, owner, width = 460) => ({ id, owner, width });
 
 test('the check-in tells of a prompt that waits, not of one that comes and goes', async () => {
-  const look = (before, ...now) => openPrompts(before, async () => now);
+  const look = (before, ...now) => openPrompts(before, async () => now, T0);
   const first = await look([], win(1, 'SecurityAgent'), win(2, 'SecurityAgent'), win(3, 'Problem Reporter'), win(4, 'Finder'));
-  assert.deepEqual(first, { up: ['SecurityAgent 1', 'SecurityAgent 2'], say: [] }, 'a person may be typing in it');
+  assert.deepEqual([first.up.map((w) => w.key), first.say], [['SecurityAgent 1', 'SecurityAgent 2'], []], 'a person may be typing in it');
   assert.deepEqual((await look(first.up, win(1, 'SecurityAgent'), win(2, 'SecurityAgent'))).say, ['a password or keychain prompt is waiting on its screen']);
   assert.deepEqual((await look(first.up, win(5, 'SecurityAgent'))).say, [], 'another one, just opened');
   assert.deepEqual(await look(first.up), { up: [], say: [] });
+});
+
+test('the agent hears once about each prompt that stays up, with where, how long, what asked and what to do', async () => {
+  const m = mac({ log: 'securityd[1] displaying keychain prompt for /Applications/Foo.app/Contents/MacOS/foo(43844)' }), sent = [], ranges = [];
+  const deps = { ps: async () => '', jobs: async () => new Map(), log: async (range) => { ranges.push(range); return m.log; } };
+  let up = [], ok = true;
+  const beat = async (min, ...windows) => {
+    ({ up } = await openPrompts(up, async () => windows, T0 + min * MIN));
+    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t) => { sent.push(t); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
+  };
+  for (let i = 0; i < 5; i += 1) await beat(i, win(1, 'SecurityAgent'));
+  assert.equal(sent.length, 0, 'a person may still be answering it');
+  for (let i = 5; i < 20; i += 1) await beat(i, win(1, 'SecurityAgent'));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /^Ada's Mac mini: a prompt is waiting on this Mac's screen/);
+  assert.match(sent[0], /a password or keychain prompt \(SecurityAgent\), up for 5 minutes, since \d\d:\d\d on .*2026\. Asked for by Foo\./);
+  assert.match(sent[0], /cancel it, then fix that program so it stops asking/);
+  assert.deepEqual(ranges, [{ from: T0 - 2 * MIN, to: T0 + 5000 }], 'only the log from when it came');
+
+  // Another one is told on its own, and one that could not be sent is tried again five minutes later.
+  ok = false;
+  for (let i = 20; i < 27; i += 1) await beat(i, win(1, 'SecurityAgent'), win(2, 'CoreServicesUIAgent'));
+  assert.equal(sent.length, 2);
+  assert.doesNotMatch(sent[1], /SecurityAgent/);
+  assert.match(sent[1], /What asked for it isn't known, so read the prompt\./);
+  ok = true;
+  for (let i = 27; i < 40; i += 1) await beat(i, win(1, 'SecurityAgent'), win(2, 'CoreServicesUIAgent'));
+  assert.equal(sent.length, 3);
+
+  // One an older release had already seen: nobody knows since when, or what asked.
+  const file = path.join(m.state, 'old.json');
+  fs.writeFileSync(file, '["SecurityAgent 7"]');
+  fs.utimesSync(file, T0 / 1000, (T0 - 150 * MIN) / 1000);
+  up = savedPrompts(file);
+  for (let i = 40; i < 50; i += 1) await beat(i, win(7, 'SecurityAgent'));
+  assert.equal(sent.length, 4);
+  assert.match(sent[3], /up for at least 3 hours, since before .*What asked for it isn't known/);
+  assert.equal(ranges.length, 1);
+
+  deps.ps = async () => { throw new Error('ps failed'); };
+  for (let i = 50; i < 60; i += 1) await beat(i, win(8, 'SecurityAgent'));
+  assert.equal(sent.length, 5, 'it is told even when who asked cannot be looked up');
 });
 
 test('sign-ins that one app keeps opening are told once, with what opens them and why they cannot finish', async () => {

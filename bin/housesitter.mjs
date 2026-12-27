@@ -259,9 +259,10 @@ async function fleetCheckIn(opt, json, password = null) {
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   let kvms, net;
   try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Rec.readJson(promptsFile, []);
-  const { up, say: prompts } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: [], say: [] }; });
-  if (JSON.stringify(up) !== JSON.stringify(seen)) fs.writeFileSync(promptsFile, JSON.stringify(up));
+  const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
+  const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
+  const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
+  keepPrompts(up, seen);
   const answers = await CheckIn.checkIn({ ...CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() }), ...(house ? { house } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   if (house) {
@@ -273,6 +274,8 @@ async function fleetCheckIn(opt, json, password = null) {
     if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
   }
   if (fleet.tell && !opt.uninstall) {
+    const name = CheckIn.record({ fleet }).name;
+    if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name }), up);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));

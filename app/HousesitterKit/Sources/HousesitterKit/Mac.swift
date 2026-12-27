@@ -129,3 +129,11 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
         if onKVM { try c.encodeNil(forKey: .silent) }
     }
 }
+
+extension [Mac] {
+    /// What a person would call the Mac the KVMs know as `name`. Two can have one name, and then nobody can say which is meant.
+    public func title(of name: String) -> String {
+        let named = filter { $0.name == name }
+        return named.count == 1 ? named[0].title : name
+    }
+}
