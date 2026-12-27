@@ -167,16 +167,20 @@ export function notForHouse({ kind } = {}, run = spawnSync) {
 
 // A display name alone doesn't enroll an agent. A matching Ouro v2 status does, even
 // when the daemon is down: status can report a ready bundle with no running daemon.
+// Ouroboros takes only its own spelling, the agent's folder: "slugger", where the fleet's name for it may be "Slugger".
 export function agentReport(name, { run = spawnSync, home = os.homedir() } = {}) {
   if (!name) return null;
   const agent = name.trim().toLowerCase();
-  const r = run(path.join(home, '.local', 'bin', 'ouro-v2'), ['status', '--agent', name, '--json'], { encoding: 'utf8', timeout: 10000 });
+  let folders = [];
+  try { folders = fs.readdirSync(path.join(home, 'AgentBundles')); } catch { /* none here: ouro-v2 says so below */ }
+  const own = folders.find((f) => f.toLowerCase() === `${agent}.ouro`)?.slice(0, -'.ouro'.length) ?? name;
+  const r = run(path.join(home, '.local', 'bin', 'ouro-v2'), ['status', '--agent', own, '--json'], { encoding: 'utf8', timeout: 10000 });
   let data;
   if (r.status === 0) {
     try { data = JSON.parse(r.stdout)?.data; } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
   }
   if (typeof data?.agent !== 'string' || data.agent.toLowerCase() !== agent) {
-    console.error(`No matching agent status. A watched copy will count as unavailable. Check ouro-v2 status --agent ${name} --json.`);
+    console.error(`No matching agent status. A watched copy will count as unavailable. Check ouro-v2 status --agent ${own} --json.`);
     return null; // absence still counts for a copy the Worker already knows
   }
   // A pause is the person's own choice, and stops only what the agent sends unprompted, never its replies.
