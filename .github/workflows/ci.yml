@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, arimendelow/try-1663]
     tags: ["v*"]
   pull_request:
 permissions:

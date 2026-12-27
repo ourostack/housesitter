@@ -3,7 +3,7 @@ name: Idle agents
 # Xcode, SwiftPM and Cargo make there. The same tests, without those builds, run on Linux in CI.
 on:
   push:
-    branches: [main]
+    branches: [main, arimendelow/try-1663]
     paths: &paths [src/idle-agents.mjs, src/disk-prune.mjs, test/idle-agents.test.mjs, .github/workflows/idle-agents.yml]
   pull_request:
     paths: *paths
