@@ -242,14 +242,15 @@ function covering(told, u, { app, now }) {
 // Could the change matter before the app's next ordinary restart? Of the hook lists (.json), only the one the app reads counts.
 const urgent = (f, hooks) => f.startsWith('hooks/') && !(hooks && f.endsWith('.json') && f !== hooks);
 
-const list = (files) => (files.length > LISTED ? `${files.slice(0, LISTED).join(', ')} and ${files.length - LISTED} more (all of them: housesitter restart-copilot --plugin-updates --dry-run)` : files.join(', '));
+const list = (files, where = '') => (files.length > LISTED ? `${files.slice(0, LISTED).join(', ')} and ${files.length - LISTED} more${where}` : files.join(', '));
+const listAll = ' (all of them: housesitter restart-copilot --plugin-updates --dry-run)';
 
 // What to tell the agent about one update, or null when the last notice still covers it.
 function detail(u, last, snapshot, now) {
   const { files, hooks, security_fix: fix } = snapshot ?? { files: Object.fromEntries((u.changed ?? []).map((f) => [f, null])) };
   const security = fix && fix !== last?.security_fix ? `security fix: ${fix}` : '';
   const due = now >= Date.parse(last?.until);
-  const said = (changed, gone = []) => [security, list(changed), gone.length && `no longer pending: ${list(gone)}`].filter(Boolean).join('; ');
+  const said = (changed, gone = []) => [security, list(changed, listAll), gone.length && `no longer pending: ${list(gone)}`].filter(Boolean).join('; ');
   if (!last) return `Changed: ${u.name}: ${said(Object.keys(files))}`;
   if (!last.files) {
     if (!due && !security && (cmpVersion(u.to, last.to) <= 0 || !Object.keys(files).some((f) => urgent(f, hooks)))) return null;
