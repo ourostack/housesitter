@@ -1,0 +1,15 @@
+name: "Probe: Feel without a new iPhone's first-day work"
+on: { push: { branches: ["probe/feel-first-day"] } }
+permissions: { contents: read }
+jobs:
+  feel:
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@arimendelow/feel-skips-the-first-day-on-main
+    with:
+      name: Housesitter
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testEveryScreen HousesitterUITests/FeelTests/testTheClockOnTheHouse HousesitterUITests/FeelTests/testUsesALongChat
+      phones: '["iPhone Duo"]'
+      runner: xcode-27
+      prepare: cd app && xcodegen -q
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
