@@ -1,5 +1,13 @@
 import XCTest
 
+private extension XCUIElementQuery {
+    // Looking for the firstMatch took many seconds in stalled runs, with the app answering each step (#1608).
+    // Take the first result of the label query instead: a retry can leave two copies of a message.
+    func firstLabel(containing text: String) -> XCUIElement {
+        matching(NSPredicate(format: "label CONTAINS %@", text)).element(boundBy: 0)
+    }
+}
+
 /// The app against the page's made-up Macs (`python3 scripts/page-sample.py 4173`, started before the tests).
 @MainActor final class AppUITests: XCTestCase {
     private let sample = "http://127.0.0.1:4173"
@@ -13,7 +21,7 @@ import XCTest
     }
 
     private func see(_ label: String, _ wait: TimeInterval = 20) -> XCUIElement {
-        let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+        let found = app.descendants(matching: .any).firstLabel(containing: label)
         XCTAssertTrue(found.waitForExistence(timeout: wait), "no \(label)")
         return found
     }
@@ -427,7 +435,7 @@ import XCTest
         // About another Mac, it goes straight to that Mac's own agent, and says when that agent has it.
         app.navigationBars.buttons.firstMatch.tap()
         // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
-        let mini = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Kitchen iMac")).firstMatch
+        let mini = app.buttons.firstLabel(containing: "Kitchen iMac")
         for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }
         mini.tap()
         see("Ask about it").tap()
@@ -447,7 +455,7 @@ import XCTest
         // Opened again while the KVM is too busy to answer: the conversation is there, and it says what is wrong.
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
         see("Ask about it").tap()
-        XCTAssertTrue(see("Studio froze at 9:16", 3).exists)
+        _ = see("Studio froze at 9:16", 3)
         _ = see("Housesitter is slow to answer right now", 12)
         picture("slow")
         app.buttons["Close"].firstMatch.tap()
@@ -488,7 +496,7 @@ extension XCUIApplication {
     }
 
     /// The end of the sample's answer to "in full": no older answer has these words.
-    var newAnswer: XCUIElement { staticTexts.matching(NSPredicate(format: "label CONTAINS 'That is all of it'")).firstMatch }
+    var newAnswer: XCUIElement { staticTexts.firstLabel(containing: "That is all of it") }
 
     /// After a send, the long answer that came: it can be taller than the room, so its end is what shows above the message box.
     func seesNewAnswer(over box: XCUIElement, line: UInt = #line) {
