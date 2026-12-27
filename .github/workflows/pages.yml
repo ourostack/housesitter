@@ -1,6 +1,7 @@
 name: Pages
-# Saves every page of an iPhone build that's out, with made-up Macs, and compares them with the last ones saved: pages, buttons, and
+# Saves the main pages of an iPhone build that's out, with made-up Macs, and compares them with the last ones saved: pages, buttons, and
 # taps to control a Mac. What grew goes in the run's summary (ouro-ui-apple#578). TestFlight starts it, and no build waits for it.
+# When builds come faster than this runs, only the newest waits, so one can be left out and the next shows what grew in both.
 on:
   workflow_dispatch:
     inputs:
