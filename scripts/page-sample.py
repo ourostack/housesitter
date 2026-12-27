@@ -130,6 +130,8 @@ class Video(Socket):
 
 
 SAID, SAYS = [], []
+READS = threading.Event()  # cleared while a test keeps the agent from reading what is said during a long job
+READS.set()
 
 
 class Daemon(socketserver.StreamRequestHandler):
@@ -155,15 +157,18 @@ class Daemon(socketserver.StreamRequestHandler):
             if q["method"] == "turn.start":
                 self.note("user_message", p["turnId"], text=p["message"])
                 if "one by one" in p["message"]:  # a long job: ten Macs, a few seconds each, and it hears you before each
-                    for done in range(10):
+                    done, began = 0, time.time()
+                    while not SAYS and time.time() - began < (40 if READS.is_set() else 300):
                         time.sleep(4)
-                        if SAYS:
-                            time.sleep(4)  # or one said just before it looks is read before a test can see it unread
-                            break
+                        done += 1
+                    if SAYS and not READS.is_set():
+                        READS.wait(300)  # until the test has seen it unread
+                    elif SAYS:
+                        time.sleep(4)  # or one said just before it looks is read before a person can see it unread
                     for said in SAYS:
                         self.note("user_message", p["turnId"], text=said["message"], messageId=said["messageId"])
                     del SAYS[:]
-                    self.note("assistant_delivery", p["turnId"], text="Stopped. I had looked at %d of 10." % (done + 1))
+                    self.note("assistant_delivery", p["turnId"], text="Stopped. I had looked at %d of 10." % min(done, 10))
                     self.note("turn_completed", p["turnId"])
                     continue
                 time.sleep(2)
@@ -296,7 +301,11 @@ checks = itertools.count(1)
 
 def get(self):
     """Addresses for tests: how often a Mac's hands were reached for, how many seconds ago the Macs were asked for, a KVM too
-    busy to give its conversation for 15 s, and a conversation that is long, or not begun."""
+    busy to give its conversation for 15 s, a conversation that is long, or not begun, and an agent that reads what is said
+    during its next long job only once `/sample/reads` is asked for."""
+    if self.path in ("/sample/unread", "/sample/reads"):
+        (READS.set if self.path.endswith("reads") else READS.clear)()
+        return self.answer(200, {"ok": True})
     if self.path in ("/sample/chat/long", "/sample/chat/new"):
         chat(LONG if self.path.endswith("long") else ())
         return self.answer(200, {"ok": True})

@@ -459,7 +459,11 @@ private extension XCUIElementQuery {
     }
 
     /// You can say something more, or stop it, while it works, and see that it has read it.
-    func testHearsYouWhileItWorks() {
+    func testHearsYouWhileItWorks() throws {
+        // It reads the second message only once it was seen unread: one step can take half a minute on a busy simulator (#1608).
+        let reads = URL(string: sample + "/sample/reads")!
+        addTeardownBlock { _ = try? Data(contentsOf: reads) } // a failure here would skip a defer, and hold up the next test's answer
+        _ = try Data(contentsOf: URL(string: sample + "/sample/unread")!)
         launch()
         see("Ask Housesitter").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
@@ -474,10 +478,11 @@ private extension XCUIElementQuery {
         let send = app.buttons["Send"].firstMatch
         XCTAssertTrue(send.isEnabled, "it is still working, and you can send")
         send.tap()
-        _ = see("Not read yet", 10)
+        _ = see("Not read yet", 60)
         picture("not read yet")
-        _ = see("Stopped. I had looked at", 20)
-        XCTAssertTrue(see("Read", 5).exists)
+        _ = try Data(contentsOf: reads)
+        _ = see("Stopped. I had looked at", 60)
+        XCTAssertTrue(see("Read", 60).exists)
         picture("stopped")
     }
 

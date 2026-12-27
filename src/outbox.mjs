@@ -38,7 +38,7 @@ export function gistClient({ token, fetchFn = globalThis.fetch, userAgent = 'hou
     const headers = { Authorization: `Bearer ${tok}`, Accept: 'application/vnd.github+json', 'User-Agent': userAgent, 'X-GitHub-Api-Version': '2022-11-28' };
     if (etag) headers['If-None-Match'] = etag;
     if (body) headers['Content-Type'] = 'application/json';
-    const r = await fetchFn(`${API}${p}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10000) });
+    const r = await fetchFn(`${API}${p}`, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
     if (r.status === 304) return { status: 304, etag };
     if (r.status === 401) client.seen = { expires: null, rejected: 401 };
     else if (r.status < 300) client.seen = { expires: r.headers.get('github-authentication-token-expiration'), rejected: null };
@@ -46,24 +46,49 @@ export function gistClient({ token, fetchFn = globalThis.fetch, userAgent = 'hou
     if (r.status >= 300) throw new Error(`GitHub ${method} ${p.split('?')[0]} -> HTTP ${r.status}${j?.message ? `: ${j.message}` : ''}`);
     return { status: r.status, etag: r.headers.get('etag'), body: j };
   };
+  // A file GitHub cut off, whole. Its link holds the secret gist's id and one version of the file, so it needs no token,
+  // spends none of the API's allowance, and can't return a newer picture.
+  const raw = async (url) => {
+    const r = await fetchFn(url, { headers: { 'User-Agent': userAgent }, signal: AbortSignal.timeout(20000) });
+    if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+    return r.text();
+  };
   const files = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v === null ? null : { content: v }]));
   return Object.assign(client, {
+    raw,
     get: (id, etag) => req('GET', `/gists/${id}`, null, etag),
     put: (id, f) => req('PATCH', `/gists/${id}`, { files: files(f) }),
     create: (description, f) => req('POST', '/gists', { description, public: false, files: files(f) }),
   });
 }
 
-const fileOf = (g, name) => g?.files?.[name]?.content ?? null;
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function readStatus(name, o, gh) {
+// One file of a gist, whole. GitHub sends about 900 KB of a gist, all its files together (921,592 of a 1,253,336-character
+// picture on 2026-12-27, and nothing of the small file after it), and marks each file it cut `truncated`.
+async function fileOf(gh, g, name, sleep = pause) {
+  const f = g?.files?.[name];
+  if (!f?.truncated) return f?.content ?? null;
+  for (let tries = 1; ; tries++) {
+    try {
+      const t = await gh.raw(f.raw_url);
+      if (Buffer.byteLength(t) !== f.size) throw new Error(`${Buffer.byteLength(t)} of ${f.size} bytes came`);
+      return t;
+    } catch (e) {
+      if (tries === 3) throw new Error(`GitHub cut ${name} off, and fetching the whole file failed: ${e.message}`);
+      await sleep(1000);
+    }
+  }
+}
+
+export async function readStatus(name, o, gh, { sleep } = {}) {
   const r = await gh.get(o.gist);
-  const t = fileOf(r.body, `${name}.sitter.json`);
+  const t = await fileOf(gh, r.body, `${name}.sitter.json`, sleep);
   return t ? JSON.parse(t) : null;
 }
 
 // One request through the inbox, then wait for its reply in the outbox.
-export async function send(name, o, gh, op, args = {}, { timeoutMs = 15000, pollMs = 600, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), id = crypto.randomUUID() } = {}) {
+export async function send(name, o, gh, op, args = {}, { timeoutMs = 15000, pollMs = 600, now = Date.now, sleep = pause, id = crypto.randomUUID() } = {}) {
   if (!o?.gist || !o?.inbox) throw new Error(`${name} has no outbox (housesitter outbox ${name} --create sets one up)`);
   const t0 = now();
   const cmd = { v: 1, id, op: op.replace(/-/g, '_'), args, at: t0, ttl_ms: 300000, from: os.hostname() };
@@ -73,10 +98,16 @@ export async function send(name, o, gh, op, args = {}, { timeoutMs = 15000, poll
     await sleep(pollMs);
     const r = await gh.get(o.gist, etag).catch(() => null);
     if (!r || r.status === 304) continue;
+    let text, rep = null;
+    try { text = await fileOf(gh, r.body, `${name}.reply.json`, sleep); } catch { continue; } // the same version again: no etag yet
     etag = r.etag;
-    let rep = null;
-    try { rep = JSON.parse(fileOf(r.body, `${name}.reply.json`) || 'null'); } catch { /* half-written: next poll */ }
-    if (rep?.re === id) return { ...rep, files: r.body.files, roundTripMs: now() - t0 };
+    try { rep = JSON.parse(text || 'null'); } catch { /* half-written: next poll */ }
+    if (rep?.re !== id) continue;
+    const files = { ...r.body.files }, sent = rep.result?.file;
+    if (files[sent]?.truncated) {
+      try { files[sent] = { content: await fileOf(gh, r.body, sent, sleep) }; } catch (e) { files[sent] = { cutOff: e.message }; }
+    }
+    return { ...rep, files, roundTripMs: now() - t0 };
   }
   return { ok: false, code: 'timeout', result: `no reply from the sitter within ${Math.round(timeoutMs / 1000)} s (it polls every few seconds: is it on, and is its internet up? the request is marked seen when it runs, so check status before retrying)`, roundTripMs: now() - t0 };
 }

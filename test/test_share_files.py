@@ -547,6 +547,13 @@ class Share(Base):
             F.STOP.clear()
             sw.close()
 
+    def test_a_preview_counts_before_any_state_folder_exists_and_makes_none(self):
+        self.pair("one")
+        nowhere = os.path.join(self.d, "Caches", "housesitter", "restart-copilot", "share-files")
+        got = self.run_job(dry=True, stage=nowhere)
+        self.assertEqual((got["done"], got["shared"]), (True, 1))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "Caches")))
+
     def test_a_stop_signal_ends_it_after_the_batch_under_way(self):
         was = signal.getsignal(signal.SIGTERM)
         F.catch_signals()
@@ -574,7 +581,7 @@ class Share(Base):
     def test_out_of_time_and_a_stop_leave_it_for_later(self):
         self.pair("one")
         got = self.run_job(until=time.time() - 1)
-        self.assertEqual((got["done"], got["shared"]), (False, 0))
+        self.assertEqual((got["done"], got["shared"], got["late"]), (False, 0, True))
         F.STOP.append(signal.SIGTERM)
         try:
             sw = S.Swapper(self.stage)

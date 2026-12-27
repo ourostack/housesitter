@@ -58,7 +58,11 @@ housesitter look <mac>                   one read-only look at the screen   (--p
 housesitter screenshot <mac> [--out f.jpg] [--max-width 1280]
 housesitter screen-clear <mac> [--json]              before reading the screen: any sheet, dialog or notification
                                                      on it, and who clicked or typed on it in the last 5 minutes
-housesitter click <mac> <x> <y> [--right|--double]    in the last screenshot's pixels
+housesitter click <mac> <x> <y> [--right|--double]    in the pixels of the last picture this session took of the Mac
+                                         with screenshot, computer or do, whatever its --max-width. The pictures from
+                                         look, screen-clear and set-up don't count. With none taken, it refuses.
+                                         Helpers sharing a session, and SSH logins from one computer, share
+                                         the last picture: give each its own HOUSESITTER_ACTOR
 housesitter type <mac> <text>            housesitter key <mac> <combo>     housesitter scroll <mac> <up|down> [n]
 housesitter computer <mac> '<json>'      an Anthropic computer-use action, as-is
 housesitter unlock|power-cycle|power-on <mac>     ask the sitter (it keeps its own limits and checks)

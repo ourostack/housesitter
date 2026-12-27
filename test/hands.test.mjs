@@ -50,6 +50,17 @@ test('a shrunk screenshot maps clicks back to the real resolution', async () => 
   await assert.rejects(mac.click(1280, 10), (e) => e instanceof Refusal && e.code === 'input-invalid');
 });
 
+test('with a size carried over from another process, a click maps from it, and with none it is refused', async () => {
+  const w = fakeWorld({ resolution: [2560, 1440] });
+  const c = makeClient({ base: w.url, pin: w.pin, password: w.st.adminPassword, request: w.request, warm: false });
+  const command = (kept) => driver(directTransport(c, { shrink: fakeShrink }), { last: { read: () => kept } });
+  await assert.rejects(command(null).click(1, 1), (e) => e.code === 'input-invalid' && /taken no screenshot/.test(e.message));
+  const first = command(null);
+  await first.screenshot({ maxWidth: 1280 });
+  await command(first.picture).click(640, 360);
+  assert.deepEqual(w.st.clicks.map((x) => x.at), [absPoint(1280, 720, 2560, 1440)]);
+});
+
 test('type refuses secrets; keys take xdotool-style names', async () => {
   const { w, mac } = kvm();
   await mac.type('hello world');

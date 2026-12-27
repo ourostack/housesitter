@@ -1052,7 +1052,7 @@ class Inbox(unittest.TestCase):
         self.assertEqual(kvmd.posts[-1], ("/hid/print?limit=0&slow=1", b"hello"))
         rep = W.poll_inbox(cfg, self.gh({"v": 1, "id": "r4", "op": "reboot", "at": now}), kvmd, None, self.logs.append, now=now)
         self.assertEqual(rep["code"], "action-unavailable")
-        rep = W.poll_inbox(cfg, self.gh({"v": 1, "id": "r5", "op": "click", "args": {"x": 5000, "y": 1}, "at": now}), kvmd, None, self.logs.append, now=now)
+        rep = W.poll_inbox(cfg, self.gh({"v": 1, "id": "r5", "op": "click", "args": {"x": 5000, "y": 1, "w": 1920, "h": 1080}, "at": now}), kvmd, None, self.logs.append, now=now)
         self.assertEqual(rep["code"], "input-invalid")
         self.assertIsNone(W.poll_inbox(cfg, self.gh({"v": 1, "id": "r6", "op": "status", "at": now - 3600000}), kvmd, None, self.logs.append, now=now), "stale requests are dropped")
 
@@ -1773,8 +1773,15 @@ class Do(unittest.TestCase):
         W.handle({"op": "scroll", "args": {"dy": -3}}, {}, K(), None, print, 0, {})
         self.assertEqual(K.posts[-1], "/hid/events/send_mouse_wheel?delta_x=0&delta_y=-3")
         K.posts = []
-        W.handle({"op": "click", "args": {"x": 0, "y": 0, "count": 3}}, {}, K(), None, print, 0, {})
+        W.handle({"op": "click", "args": {"x": 0, "y": 0, "w": 1280, "h": 720, "count": 3}}, {}, K(), None, print, 0, {})
         self.assertEqual(len([p for p in K.posts if "state=true" in p]), 3)
+        # A point without its picture's size is never read in a guessed one (#1753).
+        K.posts = []
+        for op, args in (("click", {"x": 5, "y": 6}), ("click", {"x": 5, "y": 6, "w": 1280}), ("scroll", {"dy": -3, "x": 5, "y": 6}), ("scroll", {"dy": -3, "y": 6})):
+            r = W.handle({"op": op, "args": args}, {}, K(), None, print, 0, {})
+            self.assertEqual((r["ok"], r["code"]), (False, "input-invalid"), args)
+            self.assertIn("pass the size of the picture", r["result"])
+        self.assertEqual(K.posts, [])
 
 
 class MutualWatch(unittest.TestCase):
@@ -3697,11 +3704,11 @@ class SetupMode(unittest.TestCase):
 
     def test_hands_on_any_screen_over_ssh_never_through_the_outbox_and_no_escape_off_a_desktop(self):
         k = FakeKvmd(text="Welcome Continue")
-        for op, args in (("click", {"x": 10, "y": 10}), ("key", {"combo": "tab"}), ("type", {"text": "Ada"}), ("scroll", {"dy": -1})):
+        for op, args in (("click", {"x": 10, "y": 10, "w": 1280, "h": 720}), ("key", {"combo": "tab"}), ("type", {"text": "Ada"}), ("scroll", {"dy": -1})):
             self.assertTrue(self.do(op, args, k=k)["ok"], op)
         n = len(k.posts)
         self.assertEqual(self.do("type", {"text": "Ada"}, via="outbox", k=k)["code"], "action-unavailable")
-        self.assertEqual(self.do("click", {"x": 10, "y": 10}, via="outbox", k=k)["code"], "action-unavailable")
+        self.assertEqual(self.do("click", {"x": 10, "y": 10, "w": 1280, "h": 720}, via="outbox", k=k)["code"], "action-unavailable")
         r = self.do("key", {"combo": "esc"}, k=k)
         self.assertEqual(r["code"], "action-unavailable")
         self.assertIn("never Escape there", r["result"])
