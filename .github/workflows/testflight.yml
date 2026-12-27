@@ -103,5 +103,8 @@ jobs:
       # GitHub starts nothing from what a workflow marks, so the list of fixes to try is asked for by name.
       - if: needs.publish.result == 'success'
         run: gh workflow run see-it-working.yml
+      - if: "!cancelled() && needs.publish.result == 'success'"
+        continue-on-error: true
+        run: gh workflow run pages.yml -f "sha=${{ needs.pick.outputs.sha }}"
       - if: needs.publish.result != 'success'
         run: node app/testflight.mjs failed "${{ needs.pick.outputs.sha }}" "${{ needs.publish.outputs.build }}"

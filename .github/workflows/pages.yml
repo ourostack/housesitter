@@ -1,0 +1,23 @@
+name: Pages
+# Saves every page of an iPhone build that's out, with made-up Macs, and compares them with the last build's: pages, buttons, and
+# taps to control a Mac. What grew goes in the run's summary (ouro-ui-apple#578). TestFlight starts it, and it holds nothing back.
+on:
+  workflow_dispatch:
+    inputs:
+      sha: { description: "The commit that went out (default the newest)", type: string }
+permissions: {}
+concurrency: pages
+jobs:
+  pages:
+    permissions: { contents: read, issues: write, actions: read }
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
+    with:
+      name: Housesitter pages
+      pages-only: true
+      app-ref: ${{ inputs.sha }}
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/PagesTests
+      phones: '["iPhone 17"]'
+      prepare: cd app && xcodegen -q
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
