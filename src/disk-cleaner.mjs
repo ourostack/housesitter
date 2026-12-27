@@ -1,10 +1,11 @@
-// Does anything clean this Mac's disk by itself (#1662)? This only asks launchd and reads the config. It never installs, loads
-// or starts a cleaner: that deletes files, so somebody has to ask for it on that Mac.
+// Does anything clean this Mac's disk by itself (#1662)? A Mac that checks in and never had a cleaner gets build-sweep, once. One
+// that somebody switched off, unloaded or removed stays that way: a cleaner deletes files, so that choice is theirs.
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { configPath, loadConfig } from './config.mjs';
-import { AGENTS, SWEEP, agentPath, run } from './recovery.mjs';
+import { AGENTS, SWEEP, agentPath, installAgent, readJson, run, uninstallAgent } from './recovery.mjs';
 
 export const CHECK_IN = 'bot.ouro.housesitter.check-in';
 const JOBS = [[AGENTS.disk.label, 'disk-prune'], [SWEEP, 'build-sweep']];
@@ -44,6 +45,50 @@ export async function diskCleaner({ home = os.homedir(), uid = process.getuid?.(
   } catch (e) {
     return { state: 'unknown', text: `couldn't tell whether anything cleans this Mac's disk: ${e.message}` };
   }
+}
+
+// Whose build-sweep it is: 'check-in' added it, or 'hand' for one a person added, removed or already had. 'left' once a check-in took
+// its own out. No note means that no cleaner was ever here, unless launchd left a job's log. The note sits in the config folder, since
+// losing it with a cleared cache would bring back a cleaner somebody removed, and never where HOUSESITTER_CONFIG points: jobs don't see that.
+const noteFile = (home) => path.join(home, '.config', 'housesitter', 'build-sweep-job.json');
+const noteBy = (home, by) => { fs.mkdirSync(path.dirname(noteFile(home)), { recursive: true, mode: 0o700 }); fs.writeFileSync(noteFile(home), JSON.stringify({ by })); };
+const hadOne = (home) => {
+  if (fs.existsSync(noteFile(home))) return readJson(noteFile(home))?.by !== 'left';
+  return JOBS.some(([, name]) => fs.existsSync(path.join(home, 'Library', 'Logs', `housesitter-${name}.launchd.log`)));
+};
+
+/** `build-sweep --install` and `--uninstall`: `job` is what installAgent takes. */
+export async function sweepByHand({ job, home = os.homedir(), remove = false, install = installAgent, uninstall = uninstallAgent }) {
+  if (job.dry) return remove ? { ok: true, dry_run: true, label: SWEEP, plist: agentPath(SWEEP, home) } : install(job);
+  if (!remove) return install({ ...job, before: async () => noteBy(home, 'hand') });
+  // Noted first, so that a check-in in the same second doesn't put back what is being removed. It is removed even if that fails.
+  let why;
+  try { noteBy(home, 'hand'); } catch (e) { why = e.message; }
+  await uninstall({ label: SWEEP, home });
+  if (why) throw new Error(`build-sweep is removed, but a check-in may add it again, because that could not be noted: ${why}. To keep it off, list ${SWEEP} in launchd_disabled in ${configPath()}`);
+  return { ok: true, label: SWEEP, plist: agentPath(SWEEP, home) };
+}
+
+/** The cleaner of a Mac that checks in. One that never had any gets build-sweep. */
+export async function keepCleaner({ job, home = os.homedir(), look = diskCleaner, install = installAgent }) {
+  const c = await look();
+  try {
+    // Seen here, so if it goes, somebody took it out.
+    if (['on', 'failing', 'unloaded'].includes(c?.state) && !hadOne(home)) noteBy(home, 'hand');
+    if (c?.state !== 'missing' || hadOne(home)) return c;
+    noteBy(home, 'check-in');
+    const r = await install(job);
+    if (r.ok && !r.held) return { state: 'on', text: "build-sweep now cleans this Mac's disk by itself", added: true };
+    return { ...await look(), failed: r.error || r.skipped };
+  } catch (e) { return { ...c, failed: c?.state === 'missing' ? e.message : undefined }; }
+}
+
+/** `fleet check-in --uninstall` takes out only the cleaner that a check-in added. */
+export async function dropCleaner({ home = os.homedir(), uninstall = uninstallAgent } = {}) {
+  if (readJson(noteFile(home))?.by !== 'check-in' || !fs.existsSync(agentPath(SWEEP, home))) return false; // gone already: somebody removed it
+  await uninstall({ label: SWEEP, home });
+  noteBy(home, 'left');
+  return true;
 }
 
 /** The same for `housesitter doctor`, only on a Mac that checks in: any other computer never said it is one of the house's. */

@@ -166,6 +166,7 @@ const diskSpace = (r) => r.all.find((x) => x.page).record.problems.filter((p) =>
 for (const disabled of [false, true]) test(`only this Mac's agent hears once per disk warning, cleaner ${disabled ? 'off' : 'absent'}`, (t) => {
   const cfg = disabled ? { agent: 'gull', launchd_disabled: ['bot.ouro.housesitter.disk-prune', 'bot.ouro.housesitter.build-sweep'], disk_prune: { floor_gib: 310 } } : {};
   const m = mac(t, disabled ? { ...on, agent: 'Gull' } : { ...on, tell: 'ferry' }, cfg);
+  if (!disabled) { fs.mkdirSync(path.join(m.dir, '.config', 'housesitter'), { recursive: true }); fs.writeFileSync(path.join(m.dir, '.config', 'housesitter', 'build-sweep-job.json'), '{"by":"hand"}'); } // somebody removed it
   const floor = disabled ? 310 : 200;
   const tick = (minute, free, growth, { measures = false, tells = false } = {}) => {
     const folders = { '~/archive': 300, '~/other': 17, '~/tools': 16, '~/bundles': 1 + growth, '~/Documents': 5 };
@@ -365,16 +366,41 @@ test('uninstalling with the Worker down still takes this Mac off the page, says 
   assert.deepEqual(m.run([]).said, [], 'and a check-in by hand does not bring it back');
 });
 
-test('no check-in starts a cleaner: a new Mac and one already joined only say that nothing cleans the disk', (t) => {
+test('a check-in adds build-sweep to a Mac with no cleaner, and to none where somebody switched it off or removed it', (t) => {
   const SWEEP = 'bot.ouro.housesitter.build-sweep', none = "nothing cleans this Mac's disk by itself: run housesitter doctor on it";
-  const fresh = mac(t), joined = mac(t, { name: 'Studio' });
-  for (const [m, r] of [[fresh, fresh.run(['--install', '--kind', 'personal'])], [fresh, fresh.job()], [joined, joined.job()], [joined, joined.run(['--install'])], [joined, joined.job()]]) {
-    assert.ok(r.all.find((x) => x.page).record.problems.includes(none), r.stderr);
-    const changes = r.all.filter((x) => x.launchctl && !x.launchctl.startsWith('print'));
-    assert.ok(changes.every((x) => x.what.includes(LABEL)), JSON.stringify(changes));
-    const jobs = path.dirname(m.plist);
-    assert.deepEqual(fs.existsSync(jobs) ? fs.readdirSync(jobs).filter((f) => f !== `${LABEL}.plist`) : [], []);
-  }
-  fs.writeFileSync(joined.config, JSON.stringify({ macs: {}, fleet: { name: 'Studio' }, launchd_disabled: [SWEEP] }));
-  assert.ok(!joined.job().all.find((x) => x.page).record.problems.includes(none), 'switched off on purpose is not a fault');
+  const sweep = (m) => path.join(path.dirname(m.plist), `${SWEEP}.plist`), has = (m) => fs.existsSync(sweep(m));
+  const problems = (r) => r.all.find((x) => x.page).record.problems, loads = (r) => r.all.filter((x) => x.launchctl === 'bootstrap' && x.what.includes(SWEEP)).length;
+
+  const fresh = mac(t), first = fresh.run(['--install', '--kind', 'personal']);
+  assert.deepEqual([first.status, has(fresh), loads(first), problems(first).includes(none)], [0, true, 1, false], first.stdout + first.stderr);
+  assert.match(first.stdout, /build-sweep now cleans idle build output/);
+  assert.match(fs.readFileSync(sweep(fresh), 'utf8'), /<string>build-sweep<\/string>\s*<string>--if-due<\/string>/);
+
+  // One that already checked in, on its first run after the update. A check-in by hand adds nothing.
+  const joined = mac(t, { name: 'Studio' }), byHand = joined.run([]);
+  assert.deepEqual([has(joined), problems(byHand).includes(none)], [false, true]);
+  const updated = joined.job();
+  assert.deepEqual([has(joined), loads(updated), problems(updated).includes(none)], [true, 1, false], updated.stderr);
+  assert.equal(loads(joined.job()), 0, 'once');
+
+  // Removed by hand, in whatever way: no check-in brings it back.
+  fs.rmSync(sweep(joined));
+  const removed = joined.job();
+  assert.deepEqual([has(joined), problems(removed).includes(none)], [false, true]);
+  joined.run(['--install']);
+  assert.ok(!has(joined));
+  fresh.run(['--uninstall']);
+  assert.ok(!has(fresh), 'leaving takes out what the check-in added');
+  fresh.run(['--install']);
+  assert.ok(has(fresh), 'and joining again adds it again');
+
+  const off = mac(t, { name: 'Studio' }, { launchd_disabled: [SWEEP] });
+  for (const r of [off.job(), off.run(['--install'])]) assert.deepEqual([has(off), loads(r), problems(r).includes(none)], [false, 0, false], r.stderr);
+});
+
+test('a cleaner launchd refuses is said on the page, and is not tried again each minute', (t) => {
+  const m = mac(t, { name: 'Studio' }), r = m.job({ failLoad: true });
+  assert.match(r.stderr, /was not added: bootstrap refused/);
+  assert.ok(r.all.find((x) => x.page).record.problems.some((p) => p.startsWith('nothing cleans')));
+  assert.equal(m.job().all.filter((x) => x.launchctl === 'bootstrap').length, 0);
 });
