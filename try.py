@@ -6,8 +6,9 @@ IDLE = ["a", "b", "c"]; ALL = IDLE + ["dirty", "late-writer", "in-use", "recent"
 BIG = [f"big/f{i}.bin" for i in range(8)]
 
 def run(*a, **k): return subprocess.run(a, capture_output=True, text=True, **k)
-def git(d, *a):
-    r = run("git", "-C", d, *a)
+OLD = {**os.environ, "GIT_AUTHOR_DATE": f"{int(time.time()) - 5*86400} +0000", "GIT_COMMITTER_DATE": f"{int(time.time()) - 5*86400} +0000"}
+def git(d, *a, env=None):
+    r = run("git", "-C", d, *a, env=env)
     if r.returncode: sys.exit(f"git {a}: {r.stderr}")
     return r.stdout
 def free():
@@ -34,7 +35,7 @@ def cover(runs):
     for s, n in sorted(runs):
         total += max(0, s + n - max(s, end)); end = max(end, s + n)
     return total
-def distinct(trees): return cover([x for t in trees for f in BIG for x in blocks(f"{POOL}/{t}/{f}")])
+def distinct(trees): return cover([x for t in trees for f in BIG for x in blocks((REPO if t == "main" else f"{POOL}/{t}") + "/" + f)])
 def shot(t):
     """Everything a person could notice about each file, except its inode."""
     out = {}; root = f"{POOL}/{t}"
@@ -54,12 +55,12 @@ def age(root, days=5):
 print("macOS", run("sw_vers", "-productVersion").stdout.strip(), "snapshots:", run("tmutil", "listlocalsnapshots", "/").stdout.strip())
 os.makedirs(f"{REPO}/big"); git(REPO, "init", "-q", "-b", "main")
 git(REPO, "config", "user.name", "Made Up"); git(REPO, "config", "user.email", "made-up@example.com")
-for f in BIG: open(f"{REPO}/{f}", "wb").write(os.urandom(64 * MIB))
+for f in BIG: open(f"{REPO}/{f}", "wb").write(os.urandom(128 * MIB))
 open(f"{REPO}/small.txt", "w").write("small\n" * 100)
 open(f"{REPO}/tool.sh", "w").write("#!/bin/sh\n" + "# filler\n" * 5000); os.chmod(f"{REPO}/tool.sh", 0o755)
 open(f"{REPO}/log.txt", "w").write("start\n" * 5000)
-os.symlink("small.txt", f"{REPO}/link"); git(REPO, "add", "-A"); git(REPO, "commit", "-qm", "made up")
-for t in ALL: git(REPO, "worktree", "add", "-q", "-b", t, f"{POOL}/{t}")
+os.symlink("small.txt", f"{REPO}/link"); git(REPO, "add", "-A"); git(REPO, "commit", "-qm", "made up", env=OLD)
+for t in ALL: git(REPO, "worktree", "add", "-q", "-b", t, f"{POOL}/{t}", env=None if t == "recent" else OLD)
 with open(f"{POOL}/dirty/{BIG[0]}", "r+b") as f: f.write(b"unsaved edit")
 for t in ALL: git(f"{POOL}/{t}", "status", "--porcelain")
 for t in ALL:
@@ -71,17 +72,20 @@ os.makedirs(f"{HOME}/.config/housesitter", exist_ok=True)
 json.dump(conf, open(f"{HOME}/.config/housesitter/config.json", "w")); print("config", json.dumps(conf))
 before = {t: shot(t) for t in ALL}; inode = lambda t: {f: os.stat(f"{POOL}/{t}/{f}").st_ino for f in BIG}
 inodes = {t: inode(t) for t in ALL}
-print(f"BLOCKS before: a+b+c hold {distinct(IDLE)/MIB:.0f} MiB of distinct blocks; all seven {distinct(ALL)/MIB:.0f}")
+print(f"BLOCKS before: a+b+c hold {distinct(IDLE)/MIB:.0f} MiB of distinct blocks; main and all seven {distinct(ALL + ['main'])/MIB:.0f}")
 
 def prune(*extra):
     t = time.time(); r = run("housesitter", "restart-copilot", "--disk-prune", "--now", *extra)
     print(f"\n$ housesitter restart-copilot --disk-prune --now {' '.join(extra)}\nexit {r.returncode} in {time.time()-t:.0f}s\n{(r.stdout + r.stderr)[-6000:]}", flush=True); return r
-prune("--dry-run")
+r = prune("--dry-run")
+if "stopped:" in r.stdout + r.stderr:
+    print("!! the preview stopped; making the state folder and asking again")
+    os.makedirs(f"{HOME}/Library/Caches/housesitter/restart-copilot", exist_ok=True); prune("--dry-run")
 print("after the preview, all trees as they were:", {t: shot(t) for t in ALL} == before, "same inodes:", {t: inode(t) for t in ALL} == inodes)
 cache = f"{HOME}/Library/Caches/housesitter/restart-copilot"
 print("state folder exists after a preview on a fresh Mac:", os.path.isdir(cache))
 
-free0 = settle("before the pass")
+settle("while the machine settles", 24); free0 = settle("before the pass", 12)
 # A program that starts saving to a worktree once the pass has begun to swap files in it.
 writer = subprocess.Popen([sys.executable, "-I", "-c", """
 import os,sys,time
@@ -98,9 +102,9 @@ print(n,ref)""", f"{POOL}/late-writer/{BIG[0]}", f"{POOL}/late-writer/log.txt", 
 prune("--why", "trying the release on a throwaway machine")
 stop = f"{POOL}/late-writer/log.txt.stop"; open(stop, "w").close(); wrote = writer.communicate()[0].split(); os.rename(stop, f"{HOME}/stop-marker")
 
-free1 = settle("after the pass", 12)
+free1 = settle("after the pass", 18)
 print(f"\nRESULT free space changed by {(free1-free0)/MIB:+.0f} MiB")
-print(f"BLOCKS after: a+b+c hold {distinct(IDLE)/MIB:.0f} MiB of distinct blocks; all seven {distinct(ALL)/MIB:.0f}")
+print(f"BLOCKS after: a+b+c hold {distinct(IDLE)/MIB:.0f} MiB of distinct blocks; main and all seven {distinct(ALL + ['main'])/MIB:.0f}")
 for t in ALL:
     now = shot(t); diff = [k for k in sorted(set(now) | set(before[t])) if now.get(k) != before[t].get(k)]
     swapped = sum(inode(t)[f] != inodes[t][f] for f in BIG)
