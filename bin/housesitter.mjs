@@ -42,7 +42,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
-import { CHECK_IN, SWEEP, checkInEnv, cleanerLine, diskCleaner, installSweep, needsAttention } from '../src/disk-cleaner.mjs';
+import { CHECK_IN, SWEEP, checkInEnv, cleanerLine, cleanupConfig, diskCleaner, fleetSweepAllowed, fullCleanerStarted, installedCheckIn, installSweep, needsAttention } from '../src/disk-cleaner.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
@@ -237,6 +237,8 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.house != null && !['on', 'off'].includes(opt.house)) throw new Refusal('input-invalid', `--house is on or off; got ${opt.house}`);
   if (opt.house && !opt.install) throw new Refusal('input-invalid', `--house ${opt.house} is saved for the job that checks in every minute, so give it with --install`);
   const label = CHECK_IN;
+  const job = launchdJob === label;
+  const previous = opt.install || opt.uninstall ? installedCheckIn() : null;
   let cleaner;
   const teardownErrors = [];
   if (opt.uninstall) {
@@ -246,7 +248,7 @@ async function fleetCheckIn(opt, json, password = null) {
     if (cleaner?.error) teardownErrors.push(`${cleaner.message}: ${cleaner.error}. Run ${cleaner.fix} again`);
     else if (cleaner) say(cleanerLine(cleaner));
   }
-  const cfg = loadConfig();
+  const cfg = opt.install || job ? cleanupConfig() : loadConfig();
   // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
   const as = opt.as || (opt.install && !cfg.fleet?.name && !cfg._generated ? CheckIn.goodName(opt.agent || cfg.fleet?.agent) : null);
   const said = Object.fromEntries(Object.entries({ name: as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
@@ -262,8 +264,8 @@ async function fleetCheckIn(opt, json, password = null) {
   const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
   // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
   // would go on saying it, and five minutes later the phone would hear that the agent can't answer.
-  const job = launchdJob === label;
-  const retired = opt.uninstall || (job && notHouse !== CheckIn.UNSAID) ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
+  const retired = opt.uninstall ? await CheckIn.retireWatches(path.dirname(phones), previous?.file ?? path.resolve(configPath()))
+    : job && notHouse !== CheckIn.UNSAID ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
   if (opt.uninstall && !retired) teardownErrors.push("this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
   const { known } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
   // The rest can take minutes when an agent is slow to take a message, and launchd starts no second run meanwhile.
@@ -282,6 +284,13 @@ async function fleetCheckIn(opt, json, password = null) {
     checkIn = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'fleet', 'check-in', '--quiet'], env: checkInEnv(), every: 60, logName: 'housesitter-check-in.launchd.log' });
     if (!checkIn.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${checkIn.error}`);
     say(checkIn.held ? `○ ${checkIn.skipped}` : '✓ this Mac now checks in every minute');
+    if (checkIn.held) {
+      if (previous) {
+        const stopped = await Rec.uninstallAgent({ label, verify: true });
+        if (!stopped.ok) throw new Refusal('action-failed', `could not unload the previous check-in: ${stopped.error}`);
+      }
+      if (!await CheckIn.retireWatches(path.dirname(phones), previous?.file)) teardownErrors.push("the Worker did not confirm the previous agent watch is gone. Run housesitter fleet check-in --install again when it is online");
+    }
     cleaner = await checkDisk(checkIn.held ? 'held' : 'install');
   }
   if (!opt.uninstall) cleaner ??= await checkDisk('check');
@@ -315,8 +324,12 @@ async function fleetCheckIn(opt, json, password = null) {
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   if (opt.install) {
     const report = house && !checkIn.held ? CheckIn.agentReport(fleet.agent) : null; // the job goes on saying it from here
-    if (report) say((await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
-      : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
+    if (report) {
+      const watching = Rec.readJson(phones) ?? [];
+      await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), fleet.agent, watching);
+      say((await CheckIn.stillHere(watching, { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
+        : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
+    }
   }
   if (json) emit({ told, ...(spotlight ? { spotlight } : {}), ...(cleaner ? { disk_cleaner: cleaner } : {}),
     ...(teardownErrors.length ? { ok: false, code: 'action-failed', message: teardownErrors.join('\n') } : {}) });
@@ -354,7 +367,7 @@ async function buildSweepCmd() {
     return 0;
   }
   if (!opt.now && !opt['if-due'] && !opt['dry-run']) throw new Refusal('input-invalid', 'build-sweep removes files, so say when: --now runs it now, --dry-run lists what it would remove, --install runs it daily, and every 10 min under the disk floor (disk_prune.floor_gib).');
-  const hostDisk = loadConfig().disk_prune || {};
+  const hostDisk = cleanupConfig().disk_prune || {};
   const dd = Disk.realDiskDeps({ state: Copilot.stateDir(), ...Disk.repoRootsOf(hostDisk) });
   const r = await Disk.buildSweep({ dry_run: !!opt['dry-run'], if_due: !!opt['if-due'], t: Disk.diskPruneSettings(hostDisk) }, dd, (l) => { if (!json && !opt.quiet) console.log(l); });
   if (json) emit(r);
@@ -445,11 +458,21 @@ async function restartCopilot() {
     const rs = [];
     // Naming jobs by their own flag (--install-recovery --calendar-jobs) installs only those.
     const named = Object.values(Rec.AGENTS).filter((a) => a.args[0] === 'restart-copilot' && opt[a.args[1].slice(2)]);
-    for (const a of named.length ? named : Object.values(Rec.AGENTS)) rs.push(opt['uninstall-recovery'] ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [node, bin, ...a.args], env, every: a.every, minutes: a.minutes, logName: a.logName, dry: !!opt['dry-run'] }));
+    const jobs = named.length ? named : Object.values(Rec.AGENTS);
+    if (opt['install-recovery'] && !opts.dry_run && jobs.includes(Rec.AGENTS.disk)) cleanupConfig();
+    for (const a of jobs) {
+      const jobEnv = a === Rec.AGENTS.disk ? { ...checkInEnv(), ...env } : env;
+      rs.push(opt['uninstall-recovery'] ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [node, bin, ...a.args], env: jobEnv, every: a.every, minutes: a.minutes, logName: a.logName, dry: opts.dry_run }));
+    }
     const retired = named.length ? [] : await Rec.retireAgents({ dry: !!opt['dry-run'] });
     // The Apple Account prompt after a coordinated reboot is filled by its own agent; it is part of the same setup.
     if (!opt['uninstall-recovery'] && opt.mac) { const r = await Apple.installAgent({ node, bin, mac: opt.mac, env, dry: !!opt['dry-run'] }); rs.push({ ...r, ok: r.ok, label: Apple.LABEL }); }
     if (!opt['uninstall-recovery'] && !named.length) rs.push(await Rec.installAgent({ ...Rec.KEEP_AWAKE, env: { PATH: '/usr/bin:/bin', HOME: os.homedir() }, dry: !!opt['dry-run'] }));
+    const full = rs.find((r) => r.label === Rec.AGENTS.disk.label);
+    if (opt['install-recovery'] && !opts.dry_run && full?.ok && !full.held) {
+      const sweep = await fullCleanerStarted();
+      if (sweep) retired.push(sweep);
+    }
     if (json) emit({ agents: rs, retired }); else {
       for (const r of retired) say(r.dry_run ? `would unload and remove ${r.plist}: retired (the health watch is Shepherd's now)` : `retired ${r.label}: unloaded and removed ${r.plist}`);
       for (const r of rs) say(Rec.recoveryLine(r, { uninstall: !!opt['uninstall-recovery'] }));
@@ -485,7 +508,7 @@ async function restartCopilot() {
   }
   if (opt['disk-prune']) {
     // This host's own floor and rescue rule live in its config (`disk_prune`); --floor-gib wins, and a host without either keeps the defaults.
-    const hostDisk = loadConfig().disk_prune || {};
+    const hostDisk = cleanupConfig().disk_prune || {};
     const floorGib = opt['floor-gib'] ?? hostDisk.floor_gib;
     const floor = floorGib == null ? undefined : Number(floorGib) * 1073741824;
     const t = { ...Disk.diskPruneSettings(hostDisk), ...(floor == null ? {} : { floor }) };
@@ -498,6 +521,7 @@ async function restartCopilot() {
     const reins = await Reins.pass(opts, Reins.realReinsDeps({ state: stateDir, cfgLoad }), log);
     let r;
     try { r = await Disk.pass({ ...opts, progress, force: !!opt.now, t }, dd, (l) => { if (!json && !opt.quiet) console.log(l); }); } finally { unguard(); }
+    if (!opts.dry_run && launchdJob === Rec.AGENTS.disk.label) await fullCleanerStarted({ completed: true });
     if (json) emit({ ...r, orphans, reins_restart: reins }); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
     return 0;
   }
@@ -742,7 +766,7 @@ async function main() {
     }
     const broken = Deploy.brokenReleases();
     lines.push(...broken);
-    const cleaner = fs.existsSync(Rec.agentPath(CHECK_IN)) ? await diskCleaner({ held: cfg.launchd_disabled }) : null;
+    const cleaner = await diskCleaner({ action: 'doctor' });
     if (cleaner) lines.push(cleanerLine(cleaner));
     let unreachable = 0;
     for (const h of Array.isArray(cfg.agent_hosts) ? cfg.agent_hosts : []) {
@@ -1371,6 +1395,13 @@ const launchdJob = process.ppid === 1 && /^bot\.ouro\.housesitter/.test(process.
 // be read stops nothing here, so the jobs that report trouble still do.
 const listedOff = () => { try { return loadConfig().launchd_disabled.includes(launchdJob); } catch { return false; } };
 async function run() {
+  if (launchdJob === SWEEP || launchdJob === Rec.AGENTS.disk.label) {
+    cleanupConfig();
+    if (launchdJob === SWEEP && process.env.HOUSESITTER_FLEET_CLEANER === '1' && !fleetSweepAllowed()) {
+      console.log('fleet build-sweep skipped: cleanup is off or disk-prune is already running');
+      return 0;
+    }
+  }
   if (!launchdJob || !listedOff()) return main();
   console.log(`${new Date().toISOString()} ${launchdJob} is listed under launchd_disabled in ${configPath()}, so it did nothing`);
   return 0;

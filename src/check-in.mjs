@@ -237,6 +237,25 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
+// A held reinstall may have selected another config directory. Remember where the old watch is until
+// the Worker confirms retirement, without copying its phone keys into the new configuration.
+export async function retireWatches(dir, previous) {
+  const file = path.join(dir, 'retiring-watches.json');
+  const pending = readJson(file, []);
+  const dirs = new Set(pending);
+  if (previous) dirs.add(path.dirname(previous));
+  const left = [];
+  for (const old of dirs) {
+    const watch = path.join(old, 'house-agent.json');
+    if (fs.existsSync(watch) && !await watching(watch, null, readJson(path.join(old, 'house.json'), []))) left.push(old);
+  }
+  if (left.length || pending.length) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify(left), { mode: 0o600 });
+  }
+  return !left.length;
+}
+
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and `mail`, what waits there for this Mac's agent, when `rec.takes`. One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {

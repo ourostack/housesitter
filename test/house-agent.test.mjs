@@ -83,16 +83,17 @@ function mac(t, fleet) {
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { ...r, all, body: all.find((x) => x.page)?.body, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
   };
-  const doctor = (...args) => spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'doctor', ...args], {
-    encoding: 'utf8', timeout: 10000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: config, SEEN: seen, MADE_UP: '{}', NO_COLOR: '1' },
+  const command = (args, made = {}, service = '0') => spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), ...args], {
+    encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: service, SEEN: seen, MADE_UP: JSON.stringify({ launchd: service !== '0', ...made }), NO_COLOR: '1' },
   });
+  const doctor = (...args) => command(['doctor', ...args]);
   const live = currentLink('housesitter', dir);
   const enrolled = () => {
     fs.mkdirSync(path.dirname(live), { recursive: true });
-    fs.writeFileSync(plist(LABEL), agentPlist({ label: LABEL, program: [process.execPath, path.join(live, 'bin/housesitter.mjs'), 'fleet', 'check-in', '--quiet'], every: 60, log: 'check-in.log' }));
+    fs.writeFileSync(plist(LABEL), agentPlist({ label: LABEL, program: [process.execPath, path.join(live, 'bin/housesitter.mjs'), 'fleet', 'check-in', '--quiet'], env: { HOUSESITTER_CONFIG: config }, every: 60, log: 'check-in.log' }));
     fs.symlinkSync(path.resolve(import.meta.dirname, '..'), live);
   };
-  return { set, run, dir, plist, live, enrolled, doctor, job: (made) => run(['--quiet'], { job: true, ...made }) };
+  return { set, run, dir, plist, live, enrolled, command, doctor, job: (made) => run(['--quiet'], { job: true, ...made }) };
 }
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 
@@ -112,7 +113,10 @@ test('an install reports the copy once its job is loaded, and not when that fail
   assert.deepEqual(r.said, ['ready=true'], r.stderr);
   assert.ok(r.all.findIndex((x) => x.launchctl === 'bootstrap') < r.all.findIndex((x) => x.here) && r.all.some((x) => x.launchctl === 'bootstrap'));
   assert.match(r.stdout, /hears if Gull can't answer on any of its Macs/);
-  assert.deepEqual([m.run(install, { offline: true }).said, m.run(install, { off: LABEL }).said], [[], []]);
+  assert.deepEqual(m.run(install, { offline: true }).said, []);
+  const held = m.run(install, { off: LABEL });
+  assert.deepEqual(held.said, ['gone'], 'even a copy reported before the scheduled job first ran must retire');
+  assert.deepEqual(held.tags, r.tags);
 });
 
 const work = { name: 'Studio', kind: 'work' };
@@ -123,6 +127,94 @@ const jobEnv = (file) => {
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
 };
+
+test('scheduled check-in retries a failed opt-out and never calls a stale sweep off', (t) => {
+  const m = mac(t, work);
+  m.run(['--install']);
+  const old = jobEnv(m.plist(SWEEP));
+  const file = path.join(m.dir, 'new.json');
+  fs.writeFileSync(file, JSON.stringify({ fleet: work, launchd_disabled: [SWEEP] }));
+  const failed = m.run(['--install'], { scheduledEnv: { HOUSESITTER_CONFIG: file }, stuck: SWEEP });
+  assert.equal(failed.status, 1);
+  const scheduledEnv = jobEnv(m.plist(LABEL));
+  const stuck = m.job({ scheduledEnv, stuck: SWEEP });
+  assert.match(stuck.body.problems.join(), /cleanup/);
+  assert.equal(stuck.body.disk_cleanup_off, undefined);
+  const doctor = JSON.parse(m.command(['doctor', '--json'], { scheduledEnv: {} }).stdout).disk_cleaner;
+  assert.equal(stuck.body.problems[0], doctor.message);
+  assert.notEqual(m.command(['--version'], { scheduledEnv: old }, SWEEP).status, 0, 'a harmless stand-in must not reach dispatch with the old config');
+  const retry = m.job({ scheduledEnv });
+  assert.deepEqual(changed(retry, SWEEP).map((x) => x.launchctl), ['bootout']);
+  assert.equal(retry.body.disk_cleanup_off, true);
+  assert.ok(!fs.existsSync(m.plist(SWEEP)));
+});
+
+test('a missing selected config cannot start cleanup or fall back to defaults', (t) => {
+  const m = mac(t, work);
+  m.set(work, [SWEEP]);
+  m.run(['--install']);
+  const scheduledEnv = jobEnv(m.plist(LABEL));
+  fs.renameSync(scheduledEnv.HOUSESITTER_CONFIG, path.join(m.dir, 'kept.json'));
+  const scheduled = m.job({ scheduledEnv });
+  assert.ok(!fs.existsSync(m.plist(SWEEP)));
+  assert.deepEqual(changed(scheduled, SWEEP), []);
+  const doctor = m.command(['doctor', '--json'], { scheduledEnv: {} });
+  assert.equal(JSON.parse(doctor.stdout).disk_cleaner.state, 'unknown');
+  for (const label of [SWEEP, FULL]) {
+    const blocked = m.command(['--version'], { scheduledEnv }, label);
+    assert.equal(blocked.status, 1, blocked.stdout);
+    assert.match(blocked.stderr, /config/i);
+  }
+  const again = m.run(['--install']);
+  assert.equal(again.status, 1);
+  assert.deepEqual(changed(again, SWEEP), []);
+});
+
+test('full recovery retires only the fleet fallback even when check-in is held', (t) => {
+  const install = ['restart-copilot', '--install-recovery', '--disk-prune', '--why', 'test: install the full cleaner', '--json'];
+  const m = mac(t, work);
+  m.run(['--install']);
+  m.set(work, [LABEL]);
+  const pending = m.command(install, { starting: FULL });
+  assert.ok(fs.existsSync(m.plist(SWEEP)), pending.stderr);
+  const skipped = m.command(['--version'], { scheduledEnv: jobEnv(m.plist(SWEEP)) }, SWEEP);
+  assert.match(skipped.stdout, /build-sweep skipped/);
+  const ready = m.command(install);
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.ok(fs.existsSync(m.plist(FULL)));
+  assert.ok(!fs.existsSync(m.plist(SWEEP)));
+  const other = mac(t, work);
+  fs.writeFileSync(other.plist(SWEEP), 'independent');
+  assert.equal(other.command(install).status, 0);
+  assert.equal(fs.readFileSync(other.plist(SWEEP), 'utf8'), 'independent');
+});
+
+test('a held reinstall retires the watched copy from the previous config and retries if offline', (t) => {
+  const m = mac(t, on);
+  m.run(['--install']);
+  const [tag] = m.job().tags;
+  const dir = path.join(m.dir, 'next');
+  fs.mkdirSync(dir);
+  const scheduledEnv = { HOUSESITTER_CONFIG: path.join(dir, 'config.json') };
+  fs.writeFileSync(scheduledEnv.HOUSESITTER_CONFIG, JSON.stringify({ fleet: work, launchd_disabled: [LABEL, SWEEP] }));
+  const down = m.run(['--install'], { scheduledEnv, worker: 'down' });
+  assert.deepEqual(down.said, ['gone']);
+  assert.equal(down.status, 1);
+  assert.ok(!fs.existsSync(m.plist(SWEEP)));
+  const retry = m.run(['--install'], { scheduledEnv });
+  assert.deepEqual([retry.status, retry.said, retry.tags], [0, ['gone'], [tag]]);
+  assert.deepEqual(m.run(['--install'], { scheduledEnv }).said, []);
+});
+
+test('doctor in a normal shell reads the config selected by the installed check-in', (t) => {
+  const m = mac(t, work);
+  m.set(work, [SWEEP]);
+  m.run(['--install']);
+  const r = m.command(['doctor', '--json'], { scheduledEnv: {} });
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(JSON.parse(r.stdout).disk_cleaner.state, 'off');
+  assert.doesNotMatch(r.stdout, /--install/);
+});
 
 test('scheduled check-in and its cleaner use the selected config, not the login shell', (t) => {
   const m = mac(t, work);

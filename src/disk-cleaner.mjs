@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { disabledMap } from './calendar-jobs.mjs';
-import { configPath } from './config.mjs';
+import { configPath, loadConfig } from './config.mjs';
 import { AGENTS, agentPath, installAgent, run, uninstallAgent } from './recovery.mjs';
 import { stableNode } from './watch.mjs';
 
@@ -22,7 +22,19 @@ export function checkInEnv() {
     ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(configPath()) } : {}) };
 }
 
+export function cleanupConfig(file = configPath(), required = !!process.env.HOUSESITTER_CONFIG) {
+  let cfg;
+  try { cfg = loadConfig(file, { required }); }
+  catch (e) {
+    if (required && e.code === 'ENOENT') throw new Error('the selected config is missing; restore it before running disk cleanup');
+    throw e;
+  }
+  if (cfg.launchd_disabled != null && !Array.isArray(cfg.launchd_disabled)) throw new Error('launchd_disabled must be a list of launchd labels');
+  return cfg;
+}
+
 export function installSweep(bin, { fleet = false, dry = false } = {}) {
+  if (!dry) cleanupConfig();
   return installAgent({
     label: SWEEP, program: [stableNode(process.execPath), bin, 'build-sweep', '--if-due', '--quiet'],
     env: { ...checkInEnv(), ...(fleet ? { HOUSESITTER_FLEET_CLEANER: '1' } : {}) },
@@ -31,14 +43,18 @@ export function installSweep(bin, { fleet = false, dry = false } = {}) {
 }
 
 // A standalone install replaces the plist, and with it the ownership mark. Deploy only rewrites ProgramArguments.
-function fleetConfig() {
+function jobConfig(label) {
   let text;
-  try { text = fs.readFileSync(agentPath(SWEEP), 'utf8'); }
+  try { text = fs.readFileSync(agentPath(label), 'utf8'); }
   catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-  if (!text.includes('<key>HOUSESITTER_FLEET_CLEANER</key><string>1</string>')) return null;
+  if (label === SWEEP && !text.includes('<key>HOUSESITTER_FLEET_CLEANER</key><string>1</string>')) return null;
   const saved = text.match(/<key>HOUSESITTER_CONFIG<\/key>\s*<string>([^<]*)<\/string>/)?.[1];
-  return saved?.replaceAll('&lt;', '<').replaceAll('&amp;', '&') ?? configPath({});
+  if (!saved && text.includes('<key>HOUSESITTER_CONFIG</key>')) throw new Error(`cannot read the config selected by ${label}`);
+  return { file: saved?.replaceAll('&lt;', '<').replaceAll('&amp;', '&') ?? configPath({}), required: !!saved };
 }
+
+export const installedCheckIn = () => jobConfig(CHECK_IN);
+const fleetConfig = () => jobConfig(SWEEP)?.file;
 
 function read(op, target) {
   const r = spawnSync('/bin/launchctl', [op, target], { encoding: 'utf8', timeout: 5000 });
@@ -49,6 +65,7 @@ function read(op, target) {
 
 const jobName = (label) => label === FULL ? 'disk-prune' : 'build-sweep';
 const missing = "nothing cleans this Mac's disk";
+const pendingRemoval = { state: 'failed', job: 'build-sweep', message: 'a previous disk cleanup job is still loaded', fix: FIX };
 export const needsAttention = (r) => r && !['covered', 'off', 'removed'].includes(r.state);
 
 export function cleanerLine(r) {
@@ -56,7 +73,7 @@ export function cleanerLine(r) {
   return `${mark} ${r.message}${r.error ? `: ${r.error}` : ''}${r.fix ? `. Run ${r.fix}` : ''}`;
 }
 
-function inspect(held) {
+function inspect(held, waitingFor = SWEEP) {
   if (held != null && !Array.isArray(held)) throw new Error('launchd_disabled must be a list of launchd labels');
   const gui = `gui/${process.getuid()}`;
   const disabled = disabledMap(read('print-disabled', gui));
@@ -76,7 +93,7 @@ function inspect(held) {
     if (!a.loaded) throw new Error(`launchctl did not report the state of ${job}`);
     const health = judgeAgent({ label, a });
     if (health.state !== 'ok') {
-      if (label === SWEEP && (health.no_answer || !a.runs)) starting = true;
+      if (label === waitingFor && (health.no_answer || !a.runs)) starting = true;
       return { state: 'failed', job, message: health.bad_run ? 'the last disk cleanup failed' : 'disk cleanup has not started', fix: 'housesitter restart-copilot --status' };
     }
     return { state: 'covered', job, message: `${job} is scheduled to clean this Mac's disk` };
@@ -91,18 +108,37 @@ function inspect(held) {
 }
 
 // bootstrap returns before the first process has necessarily made it through xpcproxy.
-async function afterLoad(held) {
-  let result = inspect(held);
+async function afterLoad(held, label = SWEEP) {
+  let result = inspect(held, label);
   for (let i = 0; result.starting && i < 5; i++) {
     await wait(200);
-    result = inspect(held);
+    result = inspect(held, label);
   }
-  return result.report;
+  return label === FULL ? result.full : result.report;
 }
 
 async function removeSweep() {
   const r = await uninstallAgent({ label: SWEEP, verify: true });
-  if (!r.ok) throw new Error(`could not unload build-sweep: ${r.error}`);
+  if (!r.ok) throw Object.assign(new Error(`could not unload build-sweep: ${r.error}`), { code: 'unload-failed' });
+  return r;
+}
+
+// Recovery may be installed after check-in has stopped. Its own job can finish the handoff at a later start.
+export async function fullCleanerStarted({ completed = false } = {}) {
+  if (process.platform !== 'darwin' || !fleetConfig()) return null;
+  if (!completed) {
+    const full = await afterLoad(cleanupConfig().launchd_disabled, FULL);
+    if (full?.state !== 'covered') throw new Error('disk-prune has not started successfully; kept the existing build-sweep job');
+  }
+  return removeSweep();
+}
+
+// A timer can outlive a failed bootout. Never act on the old policy while check-in is retrying it.
+export function fleetSweepAllowed() {
+  const installed = installedCheckIn();
+  if (!installed || installed.file !== path.resolve(configPath())) throw new Error('build-sweep has no matching check-in config; run housesitter doctor');
+  const { full, sweepOff } = inspect(cleanupConfig(installed.file, installed.required).launchd_disabled);
+  return !sweepOff && full?.state !== 'off' && full?.state !== 'covered';
 }
 
 export async function diskCleaner({ held, bin, action = 'check' } = {}) {
@@ -113,24 +149,30 @@ export async function diskCleaner({ held, bin, action = 'check' } = {}) {
       await removeSweep();
       return { state: 'removed', job: 'build-sweep', message: 'removed the build-sweep job that check-in installed' };
     }
+    const installed = installedCheckIn();
+    if (action === 'doctor' && !installed) return null;
+    const checking = action === 'doctor' || action === 'check';
+    if (installed && checking) {
+      held = cleanupConfig(installed.file, installed.required).launchd_disabled;
+    }
     let { report: before, full, sweepOff, starting } = inspect(held);
-    if (action === 'held' && (sweepOff || full?.state === 'off')) {
-      // A held install didn't replace the old check-in. Its previous config could put the sweep right back.
-      if (fs.existsSync(agentPath(CHECK_IN))) {
-        const r = await uninstallAgent({ label: CHECK_IN, verify: true });
-        if (!r.ok) throw new Error(`could not unload the previous check-in: ${r.error}`);
-      }
-      if (fleetConfig()) await removeSweep();
+    const saved = fleetConfig();
+    const stale = saved && saved !== (installed?.file ?? path.resolve(configPath()));
+    const disabled = sweepOff || full?.state === 'off';
+    const pendingStop = saved && (stale || disabled) && read('print', `gui/${process.getuid()}/${SWEEP}`) !== null;
+    if (checking && pendingStop) return pendingRemoval;
+    if (action === 'held') {
+      if (saved) await removeSweep();
       return inspect(held).report;
     }
-    if (!['install', 'upgrade'].includes(action) || !fs.existsSync(agentPath(CHECK_IN))) return before;
-    const saved = fleetConfig();
+    if (!['install', 'upgrade'].includes(action) || !installed) return before;
+    if (installed.file !== path.resolve(configPath())) throw new Error('the check-in config has changed; waiting for the new job');
     if (full?.state === 'covered' && saved) {
       await removeSweep();
       return { ...before, message: `${before.message}; removed the extra build-sweep job` };
     }
     // A loaded job keeps its old environment, even when check-in was installed again with another config.
-    if (action === 'install' && saved && (sweepOff || full?.state === 'off' || saved !== path.resolve(configPath()))) {
+    if (saved && (stale || pendingStop || (disabled && action === 'install'))) {
       await removeSweep();
       ({ report: before, full, starting } = inspect(held));
     }
@@ -148,6 +190,7 @@ export async function diskCleaner({ held, bin, action = 'check' } = {}) {
     return after.state === 'covered' && !r.existing && !r.held ? { ...after, message: 'installed build-sweep to clean up idle build output' } : after;
   } catch (e) {
     if (action === 'remove') return { state: 'remove-failed', job: 'build-sweep', message: 'could not remove the disk cleaner', error: e.message, fix: 'housesitter fleet check-in --uninstall' };
+    if (e.code === 'unload-failed') return { ...pendingRemoval, error: e.message };
     return { state: 'unknown', message: "couldn't verify disk cleanup on this Mac", error: e.message, fix: 'housesitter doctor' };
   }
 }

@@ -40,9 +40,10 @@ export function configPath(env = process.env) {
   return env.HOUSESITTER_CONFIG || path.join(os.homedir(), '.config', 'housesitter', 'config.json');
 }
 
-export function loadConfig(file = configPath()) {
-  if (!fs.existsSync(file)) return { macs: {} };
+export function loadConfig(file = configPath(), { required = false } = {}) {
+  if (!required && !fs.existsSync(file)) return { macs: {} };
   const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (required && (!j || typeof j !== 'object' || Array.isArray(j))) throw new Error(`expected a configuration object in ${file}`);
   return { macs: {}, ...j };
 }
 
