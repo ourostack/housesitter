@@ -36,7 +36,7 @@ struct HomeView: View {
         }
         .environment(\.sun, sun.dimmed(dark))
         // Trouble is never dressed up.
-        .environment(\.newYear, fleet.macs.contains { $0.needsYou || $0.lost } ? .ordinary : newYear)
+        .environment(\.newYear, fleet.macs.contains(where: \.inTrouble) ? .ordinary : newYear)
         // It is dark once the sun is down, and in the room you control a Mac from. By day it says light: left to itself,
         // iOS opens with a white clock, too faint on this sky.
         .preferredColorScheme(controlling == nil && sun.isUp && !dark ? .light : .dark)
@@ -440,7 +440,7 @@ private struct Sill: View {
             Window(mac: mac, door: (mac.id, windows), screen: mac.mayControl ? screens[mac.id] : nil, even: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.title).font(.title3.weight(.semibold)).foregroundStyle(paint.ink)
-                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && (mac.needsYou || mac.lost || mac.plugOff) ? paint.alarm : paint.soft) }
+                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && mac.inTrouble ? paint.alarm : paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)

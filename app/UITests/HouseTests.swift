@@ -116,6 +116,15 @@ import XCTest
         picture("two at midnight on new year's eve")
     }
 
+    /// Trouble is never dressed up, and a plug that is off is trouble too, even while its Mac says it is well.
+    func testNoFireworksWhileAPlugIsOff() {
+        house(4186, ["-date", "2027-01-01T00:00"])
+        says("Grace’s Mac mini: its plug is off", lines: "Look in on\nGrace’s Mac mini")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch.waitForNonExistence(timeout: 10), "fireworks over a Mac whose plug is off")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "Spent rockets").firstMatch.exists)
+        picture("a plug is off at midnight on new year's eve")
+    }
+
     /// A phone kept dark by day has a dark sky, without a moon.
     func testADarkPhoneByDay() {
         house(4182, ["-hour", "9", "-dark", "YES"])

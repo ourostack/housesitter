@@ -1,3 +1,4 @@
+import HousesitterKit
 import SwiftUI
 
 extension Color {
@@ -69,7 +70,9 @@ struct Sun: Equatable {
 /// What New Year's Eve brings outside, by the phone's own clock: from dark on 31 December a firework now and then, far off; at
 /// midnight a show that thins out and stops by one; and all of 1 January a few spent rockets on the lawn. Any other day, nothing.
 struct NewYear: Equatable {
-    /// How many of the moments a firework could go up in one does: none, a few in the evening, all of them at midnight.
+    /// Whether it is the evening before, when a small one goes up now and then, far off.
+    var evening = false
+    /// How many of the moments a firework of the midnight show could go up in one does: all of them at first, then fewer.
     var sky = 0.0
     /// Whether spent rockets lie on the lawn.
     var lawn = false
@@ -82,7 +85,7 @@ struct NewYear: Equatable {
         let at = calendar.dateComponents([.month, .day, .hour, .minute], from: date)
         let minutes = Double((at.hour ?? 0) * 60 + (at.minute ?? 0))
         switch (at.month ?? 0, at.day ?? 0) {
-        case (12, 31): sky = minutes >= 12 * 60 && Sun(date, calendar).altitude < -6 ? 0.02 : 0 // the evening, not the night before
+        case (12, 31): evening = minutes >= 12 * 60 && Sun(date, calendar).altitude < -6 // the evening, not the night before
         case (1, 1): (sky, lawn) = (min(1, max(0, (60 - minutes) / 50)), true)
         default: break
         }
@@ -103,7 +106,7 @@ struct Outdoors: View {
             ForEach(Array([14.0, 9, 6, 3.5, 0].enumerated()), id: \.offset) { depth, far in
                 Distance(sun: sun, depth: depth).equatable().padding(-14).offset(x: lean.x * far, y: lean.y * far * 0.6)
                 // Fireworks between the sky and the hills, and what came down of them on the lawn.
-                if depth == 0, newYear.sky > 0 { Fireworks(often: newYear.sky).padding(-14).offset(x: lean.x * 11, y: lean.y * 11 * 0.6).named("Fireworks") }
+                if depth == 0, newYear.evening || newYear.sky > 0 { Fireworks(evening: newYear.evening, often: newYear.sky).padding(-14).offset(x: lean.x * 11, y: lean.y * 11 * 0.6).named("Fireworks") }
                 if depth == 4, newYear.lawn { SpentRockets(sun: sun).padding(-14).named("Spent rockets") }
             }
         }
@@ -119,6 +122,7 @@ private extension View {
 /// Fireworks far off behind the hills. Each opens and fades softly, no more than three go up in a second, and with Reduce Motion
 /// one hangs still. Nothing moves while the app is out of sight.
 private struct Fireworks: View {
+    let evening: Bool
     let often: Double
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.scenePhase) private var phase
@@ -129,33 +133,38 @@ private struct Fireworks: View {
         let still = still
         TimelineView(.animation(minimumInterval: 1 / 30, paused: still || phase != .active)) { time in
             Canvas { c, s in
-                let sky = CGSize(width: s.width, height: s.height * 0.60)
                 c.blendMode = .plusLighter
-                guard !still else { return burst(c, sky, Dice(31), age: 0.4) }
+                guard !still else { return burst(c, s, Dice(31), age: 0.4) }
                 let now = time.date.timeIntervalSinceReferenceDate, last = Int(now / beat)
                 for k in (last - Int(life / beat))...last {
                     var dice = Dice(UInt64(max(0, k)))
-                    if dice.roll() < often { burst(c, sky, dice, age: (now - Double(k) * beat) / life) }
+                    let chance = dice.roll()
+                    if evening ? NightSky.goesUp(at: k, { var turn = Dice(UInt64(max(0, $0))); return turn.roll() }) : chance < often { burst(c, s, dice, age: (now - Double(k) * beat) / life) }
                 }
             }
         }
     }
 
     /// One burst, from `age` 0 as it opens to 1 as the last of it fades.
-    private func burst(_ c: GraphicsContext, _ sky: CGSize, _ dice: Dice, age: Double) {
+    private func burst(_ c: GraphicsContext, _ s: CGSize, _ dice: Dice, age: Double) {
         guard age > 0.01, age < 1 else { return }
         var dice = dice
-        // High, where the roof leaves sky: lower down, the house hides most of each one.
-        let at = CGPoint(x: sky.width * dice.roll(0.10...0.90), y: sky.height * dice.roll(0.18...0.38))
         // At midnight they are the show: larger, with longer and brighter sparks. In the evening one is small and far off.
-        let show = often >= 0.5, sparks = show ? 22 : 18, width = show ? 2.4 : 1.5, from = show ? 0.45 : 0.7
-        let size = min(sky.width, 460) * (show ? dice.roll(0.10...0.15) : dice.roll(0.04...0.06))
+        let show = !evening && often >= 0.5, sparks = show ? 22 : 18, width = show ? 2.4 : evening ? 1.9 : 1.5, from = show ? 0.45 : evening ? 0.6 : 0.7
+        let at: CGPoint, size: Double
+        if evening {
+            (at, size) = NightSky.evening(in: s) { dice.roll($0) }
+        } else {
+            // High, where the roof leaves sky: lower down, the house hides most of each one.
+            at = CGPoint(x: s.width * dice.roll(0.10...0.90), y: s.height * 0.60 * dice.roll(0.18...0.38))
+            size = min(s.width, 460) * (show ? dice.roll(0.10...0.15) : dice.roll(0.04...0.06))
+        }
         let color = Color.hex([0xFFD27A, 0xFF9AAE, 0x9EF0C9, 0xA9CCFF, 0xFFF1D6][Int(dice.roll() * 5)])
         // It opens fast and slows, sinks a little, and comes and goes gently: never a flash.
-        let reach = size * (1 - pow(1 - age, 3)), light = min(1, age / 0.15) * pow(1 - age, 1.5)
-        let middle = CGPoint(x: at.x, y: at.y + size * 0.5 * age * age)
-        c.fill(Path(ellipseIn: CGRect(x: middle.x - reach * 1.4, y: middle.y - reach * 1.4, width: reach * 2.8, height: reach * 2.8)),
-               with: .radialGradient(Gradient(colors: [color.opacity((show ? 0.32 : 0.18) * light), .clear]), center: middle, startRadius: 0, endRadius: reach * 1.4))
+        let reach = size * (1 - pow(1 - age, 3)), light = min(1, age / 0.15) * pow(1 - age, evening ? 1.1 : 1.5)
+        let middle = CGPoint(x: at.x, y: at.y + size * NightSky.sinks * age * age), halo = reach * NightSky.light
+        c.fill(Path(ellipseIn: CGRect(x: middle.x - halo, y: middle.y - halo, width: halo * 2, height: halo * 2)),
+               with: .radialGradient(Gradient(colors: [color.opacity((show ? 0.32 : evening ? 0.30 : 0.18) * light), .clear]), center: middle, startRadius: 0, endRadius: halo))
         for i in 0..<sparks {
             let a = 2 * Double.pi * (Double(i) + dice.roll(-0.3...0.3)) / Double(sparks), r = reach * dice.roll(0.8...1)
             let tip = CGPoint(x: middle.x + cos(a) * r, y: middle.y + sin(a) * r), tail = CGPoint(x: middle.x + cos(a) * r * from, y: middle.y + sin(a) * r * from)
@@ -236,8 +245,8 @@ private struct Distance: View, @MainActor Equatable {
 
     /// Tonight's moon, as full as it is.
     private func moon(_ c: GraphicsContext, _ s: CGSize) {
-        let at = CGPoint(x: s.width * 0.18, y: s.height * 0.118), r = 14.0, lit = 0.5 - 0.5 * cos(2 * .pi * sun.moon)
-        c.fill(Path(ellipseIn: CGRect(x: at.x - 90, y: at.y - 90, width: 180, height: 180)), with: .radialGradient(Gradient(colors: [.hex(0xDDF1E6).opacity(0.34 * lit), .hex(0xDDF1E6).opacity(0.10 * lit), .hex(0xDDF1E6).opacity(0.02 * lit), .clear]), center: at, startRadius: 6, endRadius: 90))
+        let at = NightSky.moon(in: s), glow = NightSky.glow, r = 14.0, lit = 0.5 - 0.5 * cos(2 * .pi * sun.moon)
+        c.fill(Path(ellipseIn: CGRect(x: at.x - glow, y: at.y - glow, width: glow * 2, height: glow * 2)), with: .radialGradient(Gradient(colors: [.hex(0xDDF1E6).opacity(0.34 * lit), .hex(0xDDF1E6).opacity(0.10 * lit), .hex(0xDDF1E6).opacity(0.02 * lit), .clear]), center: at, startRadius: 6, endRadius: glow))
         c.fill(Path(ellipseIn: CGRect(x: at.x - r, y: at.y - r, width: 2 * r, height: 2 * r)), with: .color(.white.opacity(0.07)))
         let waxing = sun.moon < 0.5, bulge = r * cos(2 * .pi * sun.moon)
         var p = Path()
