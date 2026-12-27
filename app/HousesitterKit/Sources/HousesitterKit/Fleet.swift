@@ -284,7 +284,7 @@ import Observation
     /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
     static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0) -> Gable {
         if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
-        let need = macs.filter { $0.needsYou || $0.lost || $0.plugOff }
+        let need = macs.filter(\.inTrouble)
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
         if let one = need.first {
             if one.lost { return Gable(words: "Can’t reach \(one.title)", lines: "Can’t reach\n\(one.title)", short: "Can’t reach one Mac") }

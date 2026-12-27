@@ -34,10 +34,10 @@ export function checkouts(common) {
 
 // One run of the helper. It finishes the batch it's in when it's told to stop, so it's only ever sent SIGTERM.
 // Nice, but not in the background class like the rest: that would stretch the moment a file can't be opened for writing.
-function helper(job, timeout) {
+export function helper(job, timeout, script = HELPER) {
   return new Promise((resolve) => {
     let out = '', err = '';
-    const child = spawn('/usr/bin/nice', ['-n', '5', PYTHON, '-I', '-B', HELPER], { stdio: ['pipe', 'pipe', 'pipe'], timeout, killSignal: 'SIGTERM', env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'en_US.UTF-8' } });
+    const child = spawn('/usr/bin/nice', ['-n', '5', PYTHON, '-I', '-B', script], { stdio: ['pipe', 'pipe', 'pipe'], timeout, killSignal: 'SIGTERM', env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'en_US.UTF-8' } });
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err = (err + d).slice(-500); });
     child.stdin.on('error', () => { /* it ended first; its exit says why */ });

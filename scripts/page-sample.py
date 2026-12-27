@@ -259,6 +259,7 @@ if not config and args[:1] != ["0"]:  # on any free port others may run beside i
     house(4184, *existing_macs())
     house(4185, dict(ADA), dict(GRACE), mac("Studio", "Ada", "Frozen", "bad", note="It has power but isn't answering.", since=ago(40)),
           mac("Attic Mac", "Ada", kvm="gone"), mac("Kitchen iMac", "Grace"), dict(LAPTOP, word="Needs a look", tone="warn", note="Disk 3 GB free, below 20 GB."))
+    house(4186, dict(ADA), dict(GRACE, plug={"on": False, "mac": True}))  # well by its own word, with its plug off
 
 LONG = (  # as agents write: long, and in Markdown
     (None, "how's everything today?"),

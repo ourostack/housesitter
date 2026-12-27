@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AGENTS, agentPath, agentPlist, installAgent, readRecovery, realTell, recoveryLine, renderRecovery, retireAgents, RETIRED } from '../src/recovery.mjs';
+import { AGENTS, agentPath, agentPlist, installAgent, readRecovery, realTell, recoveryLine, renderRecovery, retireAgents, RETIRED, startTurn, withoutMessages } from '../src/recovery.mjs';
 
 test('the calendar check is installed at login and by the clock, since launchd holds interval jobs until a login finishes', () => {
   const a = AGENTS.calendar;
@@ -127,4 +127,58 @@ test('a message to an agent on ouro-v2 is sent as a turn; a turn that cannot sta
   const kept = fs.readFileSync(path.join(state, 'told.log'), 'utf8');
   assert.match(kept, /without them/);
   assert.doesNotMatch(kept, /private words/);
+});
+
+// Every way out: both streams, sent or failed, over the old queue and as a turn. The recipient says the made-up words back.
+test("no log keeps a private message's words, even when the agent repeats them in its reply or its error", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tell-'));
+  t.after(() => { delete process.env.HOUSESITTER_OURO; fs.rmSync(home, { recursive: true, force: true }); });
+  const script = (rel, body) => { const f = path.join(home, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return f; };
+  const WORDS = 'purple walrus', text = `a prompt says: ${WORDS}`, logged = 'a prompt says: (not kept here)', echo = `echo "$*"; echo "$*" >&2`;
+  let n = 0;
+  for (const v2 of [false, true]) {
+    for (const code of [0, 3]) {
+      process.env.HOUSESITTER_OURO = script('ouro', v2 ? `${echo}; echo "it runs on ouro-v2" >&2; exit 1` : `${echo}; exit ${code}`);
+      script('.local/bin/ouro-v2', `${echo}; exit ${code}`);
+      const state = path.join(home, `state${n += 1}`), r = await realTell({ state, home, agent: 'sam' })(text, { logged });
+      assert.deepEqual(r, code ? { ok: false, error: v2 ? 'ouro-v2 run-turn exited 3' : 'ouro msg exited 3' } : { ok: true, error: null });
+      const files = fs.readdirSync(state), kept = files.map((f) => fs.readFileSync(path.join(state, f), 'utf8')).join('');
+      assert.doesNotMatch(kept, /walrus/, `${v2 ? 'a turn' : 'the queue'}, exit ${code}: ${files}`);
+      assert.match(kept, /not kept here/);
+      if (code) assert.match(kept, /exited 3/, 'the log still says it failed');
+    }
+  }
+  // Said to be private with no words in it: the agent may have read them off the screen. Its conversation is kept apart from
+  // the ordinary one, whose replies are kept.
+  const said = path.join(home, 'said');
+  script('.local/bin/ouro-v2', `case "$*" in *"--session housesitter "*) exit 0;; esac; ${echo}; exit 3`);
+  process.env.HOUSESITTER_OURO = script('ouro', 'echo "it runs on ouro-v2" >&2; exit 1');
+  assert.deepEqual(await realTell({ state: said, home, agent: 'sam' })('look at the screen', { quiet: true }), { ok: false, error: 'ouro-v2 run-turn exited 3' });
+  assert.deepEqual(fs.readdirSync(said), ['told.log']);
+  // One still running after the wait says nothing later either. An ordinary message's reply and error are kept, as before.
+  script('.local/bin/ouro-v2', `sleep 1; ${echo}`);
+  const slow = path.join(home, 'slow');
+  assert.deepEqual(await startTurn({ agent: 'sam', text, state: slow, home, waitMs: 50, quiet: true }), { code: 0, stderr: 'the turn was still running' });
+  await new Promise((res) => { setTimeout(res, 1500); });
+  assert.deepEqual(fs.readdirSync(slow), []);
+  script('.local/bin/ouro-v2', `${echo}; exit 3`);
+  assert.match((await realTell({ state: slow, home, agent: 'sam' })('all fine')).error, /all fine/);
+  assert.match(fs.readFileSync(path.join(slow, 'told-replies.log'), 'utf8'), /all fine/);
+});
+
+test('a process list keeps no message that is on its way to the agent', () => {
+  const ps = ['  PID  PPID STAT COMMAND', '   10     1 S    /usr/bin/node /x/ouro msg --to sam --why it reports a prompt says: purple walrus', '   11     1 S    /x/ouro-v2 run-turn --bundle /b/sam.ouro --session s --message a prompt', '- purple walrus', '   12     1 R    /Applications/Example.app/Contents/MacOS/example --flag', ''].join('\n');
+  const kept = withoutMessages(ps);
+  assert.doesNotMatch(kept, /walrus/);
+  assert.deepEqual(kept.split('\n').map((l) => l.trim().split(/\s+/)[0]), ['PID', '10', '11', '12', '']);
+  assert.match(kept, /example --flag/);
+});
+
+test('a turn that ends after the wait is left alone, even when its log is gone by then', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tell-')), bin = path.join(home, 'turn'), state = path.join(home, 'state');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.writeFileSync(bin, '#!/bin/sh\nsleep 1; exit 3\n', { mode: 0o755 });
+  assert.equal((await startTurn({ agent: 'sam', text: 'x', state, home, bin, waitMs: 50 })).code, 0);
+  fs.rmSync(state, { recursive: true });
+  await new Promise((res) => { setTimeout(res, 1500); }); // reading the log now would throw outside any test
 });
