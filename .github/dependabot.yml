@@ -1,0 +1,14 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    # Batch the day's tags, including weekends. Each pin change restarts jobs on Macs that deploy themselves.
+    schedule:
+      interval: cron
+      cronjob: "23 4 * * *"
+    allow:
+      - dependency-name: "@ouro.bot/hackamore"
+    cooldown:
+      default-days: 0
+    # Ouro Merge Keeper merges labelled Dependabot pull requests after the checks pass.
+    labels: [merge-when-green]

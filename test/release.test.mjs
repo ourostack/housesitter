@@ -52,7 +52,7 @@ const BASE = {
 };
 
 let made = 0;
-function fixture() {
+function fixture(files = BASE) {
   const dir = path.join(sandbox, `release-${++made}`);
   fs.mkdirSync(dir);
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
@@ -234,7 +234,7 @@ function fixture() {
     delete childEnv.NODE_TEST_CONTEXT;
     return spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'test/version-sync.test.mjs'], { cwd: into, env: childEnv, encoding: 'utf8' });
   };
-  f.base = merge(BASE, 'Housesitter 1.2.9');
+  f.base = merge(files, 'Housesitter 1.2.9');
   f.tag('v1.2.9', f.base);
   return f;
 }
@@ -261,6 +261,26 @@ test('two changes a Mac runs, merged one after the other, each get the next patc
   const published = f.tags();
   for (const name of ['CI', 'ax']) for (const sha of [first, second]) assert.match(await f.run(sha, { name }), /already has it/);
   assert.deepEqual(f.tags(), published, 'running again changes nothing');
+});
+
+test('a hackamore pin update ships once, only after the checks pass, with the single-release installer', async () => {
+  const manifest = BASE['package.json'];
+  const pin = JSON.parse(manifest).dependencies['@ouro.bot/hackamore'];
+  const [, tag] = /^github:ourostack\/hackamore#(v\d+\.\d+\.\d+)$/.exec(pin) ?? [];
+  assert.ok(tag && byVersion(tag, 'v0.1.477') >= 0, `${pin} must include the installer fix in v0.1.477`);
+  const f = fixture({ ...BASE, 'package.json': manifest.replace(pin, 'github:ourostack/hackamore#v0.1.475') });
+  const update = f.merge({ 'package.json': manifest });
+  f.green(update, { ci: { conclusion: 'failure' } });
+  assert.match(await f.run(update), /ci ended in failure/);
+  assert.deepEqual(f.names(), ['v1.2.9']);
+
+  f.green(update);
+  await f.run(update);
+  assert.equal(f.show('v1.2.10', 'package.json'), manifest.replace('1.2.9', '1.2.10'));
+  const unchanged = f.merge({ 'package.json': manifest });
+  f.green(unchanged);
+  assert.match(await f.run(unchanged), /nothing a Mac runs changed/);
+  assert.deepEqual(f.names(), ['v1.2.9', 'v1.2.10']);
 });
 
 test('a red main gets no tag, and the next green commit carries what it held', async () => {
