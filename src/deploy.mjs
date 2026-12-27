@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
-import { loadConfig } from './config.mjs';
+import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { CLEANERS } from './recovery.mjs';
 
@@ -36,6 +36,27 @@ export const defaultClone = (name, home = os.homedir()) => path.join(home, 'code
 const MARK = '.housesitter-release.json';
 const STALE_BUILD_MS = 60 * 60000;
 const deployLog = (home) => path.join(home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl');
+
+function deploySettings(home) {
+  const file = configPath(process.env, home);
+  const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  let cfg;
+  try {
+    // Unlike loadConfig's empty default, only a genuinely absent file can authorize pruning.
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) return {};
+    cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    // A JSON error can quote private config contents.
+    return { keepAll: true, unreadable: true, warning: `cannot read ${file} (${e.code || 'invalid JSON'}); keeping all releases. Fix the file and deploy again` };
+  }
+  if (!object(cfg)) return { keepAll: true, unreadable: true, warning: `${file} must contain a JSON object; keeping all releases. Fix the file and deploy again` };
+  const held = cfg.launchd_disabled;
+  const keys = object(cfg.deploy) ? Object.keys(cfg.deploy) : null;
+  if (cfg.deploy === undefined || keys?.length === 0) return { held };
+  // A misspelled name counts as one it can't read: a wrong guess would remove releases for good.
+  if (keys?.join() === 'keep_releases' && cfg.deploy.keep_releases === 'all') return { held, keepAll: true };
+  return { held, keepAll: true, warning: `cannot read "deploy" in ${file}; keeping all releases. Make it { "keep_releases": "all" }, or remove it to keep three` };
+}
 
 // The bin an installer writes into a plist: the live release's when there is one, else the clone's (the path as today).
 export function liveBin(fallback, { home = os.homedir(), name = 'housesitter' } = {}) {
@@ -140,12 +161,24 @@ function build({ dir, full, files, cloneDir, home, bin }) {
 
 // Renames a whole build into its place, and says whether it went in. What another deploy of it put there first is as good, so
 // ours goes; a folder that is not whole makes way.
-function place(built, dir, good) {
-  try { fs.renameSync(built, dir); return true; } catch (e) { if (!['ENOTEMPTY', 'EEXIST', 'ENOTDIR'].includes(e.code)) throw e; }
-  if (fs.existsSync(path.join(dir, MARK)) && good()) return false;
-  forget(dir);
-  if (fs.existsSync(dir)) fs.renameSync(dir, `${built}.old`);
-  return place(built, dir, good);
+function place(built, dir, good, keepAll, step) {
+  for (;;) {
+    // A rename alone would silently replace an empty release folder.
+    if (!keepAll || !fs.lstatSync(dir, { throwIfNoEntry: false })) {
+      try { fs.renameSync(built, dir); return true; } catch (e) { if (!['ENOTEMPTY', 'EEXIST', 'ENOTDIR'].includes(e.code)) throw e; }
+    }
+    if (fs.existsSync(path.join(dir, MARK)) && good()) return false;
+    if (keepAll) {
+      // Outside .build-* so neither the finally block nor a later sweep can remove it.
+      const aside = fs.mkdtempSync(path.join(path.dirname(dir), 'saved-')), saved = path.join(aside, path.basename(dir));
+      // Another deploy may have moved it just now.
+      try { fs.renameSync(dir, saved); } catch (e) { fs.rmdirSync(aside); if (e.code !== 'ENOENT') throw e; continue; }
+      step('build', true, `moved the old copy aside to ${saved}`);
+    } else {
+      forget(dir);
+      if (fs.lstatSync(dir, { throwIfNoEntry: false })) fs.renameSync(dir, `${built}.old`);
+    }
+  }
 }
 
 // A release from before 0.6.130 is a git worktree that deploy itself locked, so git has to forget it too.
@@ -211,7 +244,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, held = loadConfig().launchd_disabled } = {}) {
+export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, held } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -220,6 +253,10 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   const agents = path.join(home, 'Library', 'LaunchAgents');
   const steps = [];
   const step = (s, ok, detail) => steps.push({ step: s, ok, detail });
+  const settings = deploySettings(home);
+  const { keepAll } = settings;
+  if (held === undefined) held = settings.held;
+  if (settings.warning) step('config', false, settings.warning);
 
   if (!clone && !dry && !fs.existsSync(cloneDir)) {
     fs.mkdirSync(path.dirname(cloneDir), { recursive: true });
@@ -234,10 +271,16 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
 
   // Tags: fetched for a real run; a dry run reads the remote's tags and changes nothing.
   let tags;
+  const remoteTags = new Map();
   if (dry) {
     const ls = git(cloneDir, ['ls-remote', '--tags', 'origin']);
     if (!ls.ok) throw new Refusal('action-failed', `git ls-remote failed in ${cloneDir}: ${ls.err}`);
-    tags = ls.out.split('\n').map((l) => l.split('\t')[1] || '').filter((r) => r.startsWith('refs/tags/') && !r.endsWith('^{}')).map((r) => r.slice('refs/tags/'.length));
+    for (const line of ls.out.split('\n')) {
+      const [hash, ref] = line.split('\t');
+      // An annotated tag's commit follows the tag itself, with ^{} appended.
+      if (ref?.startsWith('refs/tags/')) remoteTags.set(ref.slice('refs/tags/'.length).replace(/\^\{\}$/, ''), hash);
+    }
+    tags = [...remoteTags.keys()];
     step('fetch', true, 'would fetch origin and its tags');
   } else {
     // Two fetches at once in one clone: git refuses the second, and a moment later it has nothing left to do.
@@ -250,9 +293,11 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   const want = ref || newestTag(tags);
   if (!want) throw new Refusal('input-invalid', `${cloneDir} has no v* tag to deploy: pass --ref <tag|branch|sha>`);
   const resolve = (r) => git(cloneDir, ['rev-parse', '--verify', '--quiet', `origin/${r}^{commit}`]).out || git(cloneDir, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`]).out || null;
-  const full = resolve(want);
+  const commitOf = (r) => resolve(remoteTags.get(r) || r);
+  const full = commitOf(want);
   if (!full && !dry) throw new Refusal('input-invalid', `no ref ${want} in ${cloneDir}`);
-  const sha = full ? full.slice(0, SHA_LEN) : null;
+  // A new tag not fetched yet still takes one of the places in the dry run.
+  const sha = (full || remoteTags.get(want))?.slice(0, SHA_LEN) || null;
   const dir = sha ? path.join(root, sha) : null;
 
   const updater = path.join(agents, `${updaterLabel(name)}.plist`);
@@ -287,13 +332,14 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
 
   const files = full ? trackedFiles(cloneDir, full) : [];
   const good = () => isWhole(dir, t.bin, files);
-  const whole = Boolean(dir) && fs.existsSync(dir) && good();
+  const whole = Boolean(full) && fs.existsSync(dir) && good();
   let placed = false;
   if (whole && (link.target === dir || fs.existsSync(path.join(dir, MARK)))) {
     step('build', true, link.target === dir ? `${dir} is already live` : `${dry ? 'would use ' : ''}${dir}, built and checked before`);
     base.version = versionOf(dir);
   } else if (dry) {
     step('build', true, `would build ${dir || want}: its files, npm install --omit=dev, then check`);
+    if (keepAll && dir && fs.lstatSync(dir, { throwIfNoEntry: false })) step('build', true, `would move the old copy of ${dir} aside`);
   } else {
     fs.mkdirSync(root, { recursive: true });
     sweep(root);
@@ -302,7 +348,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
       const b = build({ dir: tmp, full, files, cloneDir, home, bin: t.bin });
       if (b.failed) return fail(b.failed, b.detail, true);
       if (linkState(cur).target === dir) noteJobs();
-      placed = place(tmp, dir, good);
+      placed = place(tmp, dir, good, keepAll, step);
       step('build', true, `${dir}: npm install --omit=dev`);
       step('check', true, `node --check on every tracked .mjs; ${t.bin} --version: ${b.version}`);
       base.version = b.version;
@@ -312,12 +358,13 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   const swap = !dir || linkState(cur).target !== dir;
   const refusedNow = olderThanLive(base.version);
   if (refusedNow) {
-    if (placed) fs.rmSync(dir, { recursive: true, force: true });
-    return fail('downgrade', refusedNow, placed);
+    const remove = placed && !keepAll;
+    if (remove) fs.rmSync(dir, { recursive: true, force: true });
+    return fail('downgrade', refusedNow, remove);
   }
 
   // Anything but the newest release was picked by hand, and the hourly job would replace it within the hour.
-  if (fs.existsSync(updater) && full && full !== resolve(newestTag(tags) || want)) {
+  if (fs.existsSync(updater) && full && full !== commitOf(newestTag(tags) || want)) {
     if (!dry) { launchctl(['bootout', `gui/${uid}/${updaterLabel(name)}`]); fs.rmSync(updater, { force: true }); }
     step('updater', true, `${dry ? 'would stop' : 'stopped'} looking for newer releases every hour, so ${want} stays live. To start again: housesitter deploy ${name} --install`);
   }
@@ -349,6 +396,11 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   const unloaded = [], failing = [], toRun = [];
   const target = (label) => `gui/${uid}/${label}`;
   for (const label of ownedLabels(agents, name)) {
+    if (settings.unreadable && held === undefined) {
+      jobs.push({ label, action: 'left', detail: 'cannot check launchd_disabled; fix the config and deploy again' });
+      if (!dry && isLoaded(launchctl, uid, label)) failing.push({ label, why: `not moved to this release or checked, ${settings.warning}` });
+      continue;
+    }
     const file = path.join(agents, `${label}.plist`);
     const note = path.join(notes, label);
     const loaded = isLoaded(launchctl, uid, label);
@@ -411,10 +463,11 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     else if (readText(path.join(notes, label)) === noteText) fs.rmSync(path.join(notes, label), { force: true });
   }
 
-  // Keep the live release and the ones live before it, KEEP in all. The one live until now may still be running a job.
+  // The one live until now may still be running a job.
   const first = [...new Set([sha, ...[linkState(cur).target, previous].map((d) => d && path.basename(d))])].filter(Boolean);
-  const kept = [...new Set([...first, ...releasesIn(root)])].filter((s) => s === sha || fs.existsSync(path.join(root, s))).slice(0, KEEP);
-  for (const old of releasesIn(root).filter((s) => !kept.includes(s))) {
+  const kept = [...new Set([...first, ...releasesIn(root)])].filter((s) => s === sha || fs.existsSync(path.join(root, s)));
+  const older = keepAll ? [] : kept.splice(KEEP);
+  for (const old of older) {
     const f = path.join(root, old);
     if (linkState(cur).target === f) continue;
     if (!dry) {
@@ -423,7 +476,9 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     }
     pruned.push({ sha: old, action: dry ? 'would-remove' : 'removed' });
   }
-  step('prune', true, `keeping ${kept.length} release${kept.length === 1 ? '' : 's'}; ${pruned.length} older ${pruned.length === 1 ? 'folder' : 'folders'} ${dry ? 'would be ' : ''}removed`);
+  const count = `${kept.length} release${kept.length === 1 ? '' : 's'}`;
+  step('prune', true, keepAll ? `keeping all ${count}; none ${dry ? 'would be ' : ''}removed`
+    : `keeping ${count}; ${pruned.length} older ${pruned.length === 1 ? 'folder' : 'folders'} ${dry ? 'would be ' : ''}removed`);
 
   const out = { ...base, ok: !unloaded.length && !failing.length, ...(unloaded.length ? { failed: 'reload', unloaded } : failing.length ? { failed: 'run', failing } : {}), previous, steps, jobs, pruned, kept, ...(live ? { already_live: true } : {}) };
   // The hourly job mostly finds nothing to do, and a deploy that did nothing is not news.

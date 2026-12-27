@@ -1,5 +1,5 @@
 // `housesitter deploy`: a release is built and checked before anything points at it, the swap is one rename, jobs that
-// ran the clone are rewritten and reloaded once, and only three releases are kept. Fakes only: a temp git remote and
+// ran the clone are rewritten and reloaded once, and three releases are kept by default. Fakes only: a temp git remote and
 // clone, a temp home, and a fake launchctl. Nothing touches real launchd or the real ~/Library.
 import './setup.mjs';
 import { test } from 'node:test';
@@ -63,7 +63,7 @@ function writePlist(f, label, text) {
 
 const readPlist = (f, label) => fs.readFileSync(path.join(f.agents, `${label}.plist`), 'utf8');
 const liveTarget = (f, name = 'housesitter') => fs.readlinkSync(currentLink(name, f.home));
-const folders = (f) => fs.readdirSync(path.join(releasesRoot(f.home), 'housesitter')).filter((x) => !['current', 'history.json', '.jobs'].includes(x)).sort();
+const folders = (f, name = 'housesitter') => fs.readdirSync(path.join(releasesRoot(f.home), name)).filter((x) => !['current', 'history.json', '.jobs'].includes(x)).sort();
 
 const run = (f, o = {}) => deploy({ name: 'housesitter', home: f.home, uid: UID, why: 'test', launchctl: fakeLaunchctl().fn, ...o });
 
@@ -159,6 +159,162 @@ test('older releases beyond the three newest are pruned, and the live one is kep
   assert.deepEqual(folders(f), shas.slice(-3).sort(), 'the three newest releases are kept');
   assert.equal(path.basename(liveTarget(f)), shas.at(-1));
   fs.rmSync(f.base, { recursive: true, force: true });
+});
+
+function fourInstalled(f, name) {
+  const root = path.join(releasesRoot(f.home), name);
+  const shas = ['a', 'b', 'c', 'd'].map((c) => c.repeat(12));
+  for (const [i, sha] of shas.entries()) {
+    const dir = path.join(root, sha);
+    fs.cpSync(path.join(f.clone, 'bin'), path.join(dir, 'bin'), { recursive: true });
+    fs.copyFileSync(path.join(f.clone, 'package.json'), path.join(dir, 'package.json'));
+    fs.writeFileSync(path.join(dir, '.housesitter-release.json'), `${sha[0].repeat(40)}\n`);
+    fs.utimesSync(dir, i + 1, i + 1);
+  }
+  fs.symlinkSync(path.join(root, shas.at(-1)), currentLink(name, f.home));
+  return shas;
+}
+
+function writeConfig(f, text) {
+  const file = path.join(f.home, '.config', 'housesitter', 'config.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+  return file;
+}
+
+test('deploy previews and keeps every installed release of either tool on this Mac', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  writeConfig(f, '{"deploy":{"keep_releases":"all"}}');
+  const fifth = f.publish('0.10.0');
+  for (const name of ['housesitter', 'shepherd']) {
+    const shas = fourInstalled(f, name);
+    const opts = { name, clone: f.clone };
+    const plan = await run(f, { ...opts, dry: true });
+    assert.doesNotMatch(renderDeploy(plan), /would-remove/);
+    assert.deepEqual(plan.pruned, []);
+    assert.match(plan.steps.find((s) => s.step === 'prune').detail, /keeping all/);
+    assert.deepEqual(folders(f, name), shas);
+    const r = await run(f, opts);
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.deepEqual(r.pruned, []);
+    assert.deepEqual(r.kept, plan.kept);
+    assert.deepEqual(folders(f, name), [...shas, fifth].sort());
+    assert.equal(path.basename(liveTarget(f, name)), fifth);
+  }
+});
+
+test('without the setting even a fifth release not fetched yet leaves three, as previewed', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const shas = fourInstalled(f, 'housesitter');
+  writeConfig(f, '{"deploy":{}}');
+  const fifth = f.publish('0.10.0');
+  const plan = await run(f, { dry: true });
+  assert.deepEqual(plan.pruned.map((p) => p.action), ['would-remove', 'would-remove']);
+  const r = await run(f);
+  assert.deepEqual(r.kept, plan.kept);
+  assert.deepEqual(folders(f), [...shas.slice(-2), fifth].sort());
+});
+
+test('an unreadable setting or config is reported without quoting it, keeps all five and never starts a held job', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const shas = fourInstalled(f, 'housesitter');
+  const label = 'bot.ouro.housesitter.beat';
+  writePlist(f, label, plist(label, ['/usr/bin/node', path.join(f.clone, 'bin', 'housesitter.mjs')], { keepAlive: true }));
+  const lc = fakeLaunchctl(new Set([label]));
+  const opts = { launchctl: lc.fn, sleep: () => {} };
+  for (const text of ['{"deploy":null}', '{"deploy":{"keep_releases":null}}', '{"deploy":{"keep_releases":"private-value"}}', '{"deploy":{"keep_release":"all"}}', '[]']) {
+    writeConfig(f, text);
+    const plan = await run(f, { ...opts, dry: true });
+    assert.deepEqual(plan.pruned, []);
+    assert.match(renderDeploy(plan), /config: .*keeping all/);
+    assert.doesNotMatch(JSON.stringify(plan), /private-value/);
+  }
+  const file = writeConfig(f, '{"private-value":');
+  const r = await run(f, opts);
+  // The release is live, but its job wasn't moved: that must fail, or nobody hears of it.
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.failing.map((x) => x.label), [label]);
+  assert.match(renderDeploy(r), /cannot read .*config\.json \(invalid JSON\); keeping all/);
+  assert.deepEqual(folders(f), [...shas, r.sha].sort());
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"private-value":');
+  assert.doesNotMatch(JSON.stringify(r), /private-value/);
+  fs.renameSync(file, `${file}.bad`);
+  fs.symlinkSync('missing', file);
+  const broken = await run(f, opts);
+  assert.deepEqual(broken.pruned, []);
+  assert.match(renderDeploy(broken), /cannot read .*config\.json/);
+  fs.renameSync(file, `${file}.broken`);
+  fs.writeFileSync(file, JSON.stringify({ deploy: { keep_releases: false }, launchd_disabled: [label] }));
+  const invalid = await run(f, opts);
+  assert.match(renderDeploy(invalid), /cannot read "deploy" in/);
+  assert.equal(invalid.jobs[0].action, 'off');
+  assert.ok(lc.calls.every((c) => c.startsWith('print')));
+  assert.deepEqual(folders(f), [...shas, r.sha].sort());
+});
+
+test('repair moves the invalid copy aside and a later build never sweeps it', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  writeConfig(f, '{"deploy":{"keep_releases":"all"}}');
+  const { sha, release } = await run(f);
+  const bin = path.join('bin', 'housesitter.mjs');
+  fs.writeFileSync(path.join(release, bin), 'broken copy');
+  const plan = await run(f, { dry: true });
+  assert.match(renderDeploy(plan), /would move the old copy .* aside/);
+  assert.deepEqual(folders(f), [sha]);
+  const repaired = await run(f);
+  assert.ok(repaired.ok, JSON.stringify(repaired));
+  const saved = path.join(f.root, folders(f).find((n) => n !== sha));
+  assert.ok(renderDeploy(repaired).includes(path.join(saved, sha)));
+  assert.equal(fs.readFileSync(path.join(liveTarget(f), bin), 'utf8'), binSource('0.9.0'));
+  fs.utimesSync(saved, 1, 1);
+  f.publish('0.10.0');
+  assert.ok((await run(f)).ok);
+  assert.equal(fs.readFileSync(path.join(saved, sha, bin), 'utf8'), 'broken copy');
+});
+
+test('with the setting on, a refused downgrade and an empty release folder are kept too', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  writeConfig(f, '{"deploy":{"keep_releases":"all"}}');
+  const live = f.publish('0.10.0');
+  fs.mkdirSync(path.join(f.root, live), { recursive: true });
+  assert.ok((await run(f)).ok);
+  const saved = folders(f).find((n) => n.startsWith('saved-'));
+  assert.deepEqual(fs.readdirSync(path.join(f.root, saved)), [live]);
+  // Its package.json has no version, so the refusal comes only once it is built and in place.
+  f.publish('0.1.0');
+  fs.writeFileSync(path.join(f.remote, 'package.json'), '{"name":"fixture","type":"module"}');
+  git(f.remote, ['-c', 'commit.gpgsign=false', 'commit', '-qam', 'no version']);
+  git(f.remote, ['tag', 'v0.11.0']);
+  const old = git(f.remote, ['rev-parse', 'HEAD']).slice(0, 12);
+  const r = await run(f);
+  assert.equal(r.failed, 'downgrade');
+  assert.doesNotMatch(renderDeploy(r), /removed/);
+  assert.deepEqual(folders(f), [old, live, saved].sort());
+});
+
+test('a dangling link where a release goes is replaced', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const sha = git(f.clone, ['rev-parse', 'v0.9.0']).slice(0, 12);
+  fs.mkdirSync(f.root, { recursive: true });
+  fs.symlinkSync('missing', path.join(f.root, sha));
+  assert.ok((await run(f)).ok);
+  assert.deepEqual(folders(f), [sha]);
+});
+
+test('a dry run that has the newest commit but not its tag does not say the hourly job would stop', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const label = updaterLabel('housesitter');
+  writePlist(f, label, plist(label, ['/usr/bin/true']));
+  f.publish('0.10.0');
+  git(f.clone, ['fetch', '-q', '--no-tags', 'origin']);
+  assert.doesNotMatch(renderDeploy(await run(f, { dry: true })), /would stop looking/);
 });
 
 test('a release is a plain folder no worktree cleanup knows of; one from before that, locked in git, still prunes', async (t) => {
