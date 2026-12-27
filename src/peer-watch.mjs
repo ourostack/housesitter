@@ -179,7 +179,7 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     if (!st.waking.length) log(`tick: ${r.messages.length} unread, none new`);
     const results = await Promise.allSettled(st.waking.map(async (batch) => {
       const messages = r.messages.filter((m) => batch.ids.includes(m.id));
-      if (!messages.length) forget(st, batch); // read independently, or gone from the gist
+      if (!messages.length) { forget(st, batch); log(`no longer waking ${agent} for ${batch.ids.join(', ')}: read, or gone from the gist`); }
       else if (now >= (batch.until || 0)) await relay(st, batch, messages);
     }));
     // Don't release the tick claim on the first error while a different wake is still handing over.
@@ -254,8 +254,21 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     log(`wake ${batch.session ? 'unconfirmed' : 'failed'}: ${why}; retry in ${wait} s`);
   }
 
+  // A state file that can't be read (cut short by a power cut, say) can cost one more wake for each message still unread.
+  // Stopping here instead would end every later wake, and the reports about the daemon too.
+  function savedState() {
+    if (!fs.existsSync(stateFile)) return {};
+    try {
+      const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      if (st && typeof st === 'object') return st;
+    } catch { /* set aside below */ }
+    fs.renameSync(stateFile, `${stateFile}.unreadable`);
+    log(`could not read ${path.basename(stateFile)}: kept as ${path.basename(stateFile)}.unreadable, starting afresh`);
+    return {};
+  }
+
   async function check() {
-    const st = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {};
+    const st = savedState();
     await health(st);
     await read(st);
     const restartTold = st.restart_told;

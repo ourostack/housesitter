@@ -404,6 +404,23 @@ test('peer watch does not retry a partial download or acknowledge a message read
   assert.deepEqual(watchState(dir).woken, ['c3']);
 });
 
+test('peer watch survives a state file cut short, and says when a message went before its wake arrived', async (t) => {
+  const { gists, gh, dir, time, p } = await setup();
+  t.after(gh.close);
+  gists[H_TO_O] = Object.fromEntries([hmsg('e1', '2026-11-09T11:59:00Z', 'one')]);
+  fs.writeFileSync(path.join(dir, 'peer-watch.json'), '{"woken":["e');
+  const ok = fakeExec([1]);
+  const w = peerWatch({ p, dir, ouro: '/bin/ouro', bin: 'hs', clock: () => time.now, probe: async () => true, exec: ok.exec });
+  await w.tick();
+  assert.equal(ok.calls.length, 1);
+  assert.match(watchLog(dir)[0], /could not read peer-watch\.json: kept as peer-watch\.json\.unreadable/);
+  assert.equal(fs.readFileSync(path.join(dir, 'peer-watch.json.unreadable'), 'utf8'), '{"woken":["e');
+  gists[H_TO_O] = {};
+  await w.tick();
+  assert.match(watchLog(dir).join('\n'), /no longer waking ouroboros for e1/);
+  assert.deepEqual(watchState(dir).waking, []);
+});
+
 test('peer watch and --once cannot claim overlapping batches', async (t) => {
   const { gists, gh, dir, p } = await setup();
   t.after(gh.close);
