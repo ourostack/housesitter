@@ -28,6 +28,7 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var name: String
+    var displayNames: [String]
     public var kind: String?
     public var agent: String?
     public var word: String
@@ -53,7 +54,8 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     /// It hasn't answered for long enough to say so. Until then, not answering is only connecting.
     public var lost = false
 
-    public var id: String { kvm?.absoluteString ?? name }
+    /// Two Macs without a KVM may have one name, and then their agents tell them apart.
+    public var id: String { kvm?.absoluteString ?? agent.map { "\(name), \($0)" } ?? name }
 
     /// Whether a Housesitter looks after it, which is what gives it a window. One that only checks in by itself has none.
     public var hasHousesitter: Bool { kvm != nil || page != nil || onKVM }
@@ -63,13 +65,13 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     /// What a person would call it. The Mac's own name is kept for asking about it, since the KVMs know it by that.
     public var title: String {
         if empty { return "New Housesitter" }
-        let name = name.replacing("'", with: "’")
+        let name = (displayNames.first ?? name).replacing("'", with: "’")
         guard let agent, Self.models.contains(name.lowercased()) else { return name }
         return "\(agent.replacing("'", with: "’"))’s \(name)"
     }
     /// Whose it is, where its name doesn't say.
     public var whose: String? {
-        guard let agent = agent?.replacing("'", with: "’"), !title.localizedCaseInsensitiveContains(agent) else { return nil }
+        guard displayNames.isEmpty, let agent = agent?.replacing("'", with: "’"), !title.localizedCaseInsensitiveContains(agent) else { return nil }
         return "\(agent)’s Mac"
     }
     /// A Housesitter with no Mac plugged in yet.
@@ -86,11 +88,15 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     public var plugOff: Bool { plug?.on == false && doing == nil && !lost }
     public var address: KVM? { kvm.flatMap { KVM($0.absoluteString) } }
 
-    enum CodingKeys: String, CodingKey { case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, work, plug, kvm, silent }
+    enum CodingKeys: String, CodingKey {
+        case name, kind, agent, word, tone, note, at, watts, since, page, here, action, housesitter, doing, did, work, plug, kvm, silent
+        case displayNames = "display_names"
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
+        displayNames = try c.decodeIfPresent([String].self, forKey: .displayNames) ?? []
         kind = try c.decodeIfPresent(String.self, forKey: .kind)
         agent = try c.decodeIfPresent(String.self, forKey: .agent)
         word = try c.decode(String.self, forKey: .word)
@@ -116,6 +122,7 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(name, forKey: .name)
+        if !displayNames.isEmpty { try c.encode(displayNames, forKey: .displayNames) }
         try c.encodeIfPresent(kind, forKey: .kind)
         try c.encodeIfPresent(agent, forKey: .agent)
         try c.encode(word, forKey: .word)
@@ -126,5 +133,13 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
         try c.encodeIfPresent(page, forKey: .page)
         try c.encodeIfPresent(kvm, forKey: .kvm)
         if onKVM { try c.encodeNil(forKey: .silent) }
+    }
+}
+
+extension [Mac] {
+    /// What a person would call the Mac the KVMs know as `name`. Two can have one name, and then nobody can say which is meant.
+    public func title(of name: String) -> String {
+        let named = filter { $0.name == name }
+        return named.count == 1 ? named[0].title : name
     }
 }

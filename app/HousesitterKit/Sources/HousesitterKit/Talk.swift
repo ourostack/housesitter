@@ -13,8 +13,14 @@ import Observation
         public var id: String?
         /// The Mac you asked about.
         public var about: String?
-        /// Whether it was passed on, for a Mac Housesitter can't reach. The KVM reads it from what was really sent.
+        /// The agent on another Mac that this went to, or that says it. Nil for Housesitter's own.
+        public var who: String?
+        /// Whether that agent has it. The KVM says so only once that Mac has.
         public var passed: String?
+        /// It can still be taken back.
+        public var back: Bool?
+        /// That Mac hasn't checked in for a while, so it may need you.
+        public var quiet: Bool?
         /// For one sent while it worked: "waiting", then "read" once the job under way has it.
         public var state: String?
         public var waiting: Bool { state == "waiting" }
@@ -28,13 +34,15 @@ import Observation
     }
 
     public struct Outgoing: Codable, Equatable, Sendable {
-        public enum State: String, Codable, Sendable { case sending, unsure, failed }
+        public enum State: String, Codable, Sendable { case sending, unsure, failed, which }
         public var text: String
         public var about: String?
         public var id: String
         public var triedAt: Date
         public var state: State
         public var why: String?
+        /// The Macs to choose from, when more than one has the name.
+        public var which: [KVMError.Which]?
     }
 
     struct Record: Decodable, Sendable {
@@ -79,8 +87,8 @@ import Observation
 
     /// While it works too: what you send goes into the job under way.
     public var canSend: Bool { outgoing == nil && asks.isEmpty }
-    /// The last thing said that it knows of.
-    public var last: Said? { said.last { !$0.waiting } }
+    /// The last thing said that it knows of. What went to another Mac's agent it never sees.
+    public var last: Said? { said.last { !$0.waiting && $0.who == nil } }
 
     public func send(_ text: String) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -95,9 +103,23 @@ import Observation
         await post(it.text, it.about)
     }
 
+    /// The Mac you meant, of those with one name.
+    public func choose(_ mac: KVMError.Which) async {
+        guard let it = outgoing, it.state == .which else { return }
+        await post(it.text, it.about, to: mac.to)
+    }
+
+    /// Takes back what no agent has yet. The record then says whether it may have been seen.
+    public func takeBack(_ id: String) async {
+        do {
+            _ = try await kvm.ask("/api/talk", ["take_back": id], as: Nothing.self)
+            await refresh()
+        } catch { trouble = "Not taken back. \((error as? KVMError)?.said ?? unreachable)" }
+    }
+
     /// Its words go back to the box, ahead of any written since.
     public func edit() {
-        guard let it = outgoing, it.state == .failed else { return }
+        guard let it = outgoing, it.state == .failed || it.state == .which else { return }
         about = it.about
         draft = [it.text, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
         outgoing = nil
@@ -105,16 +127,17 @@ import Observation
 
     public func drop() { if outgoing?.state == .failed { outgoing = nil } }
 
-    private func post(_ text: String, _ about: String?) async {
+    private func post(_ text: String, _ about: String?, to: String? = nil) async {
         let id = UUID().uuidString.lowercased()
         outgoing = Outgoing(text: text, about: about, id: id, triedAt: .now, state: .sending)
         posting = true
-        // `words` when they are about one Mac: a KVM that doesn't know `about` then refuses, instead of asking about the wrong Mac.
-        var body: [String: any Sendable] = [about == nil ? "text" : "words": text, "id": id]
+        // `message` when it is about one Mac: an older KVM, which would give it to Housesitter, then refuses.
+        var body: [String: any Sendable] = [about == nil ? "text" : "message": text, "id": id]
         body["about"] = about
+        body["to"] = to
         do { _ = try await kvm.ask("/api/talk", body, as: Nothing.self) } catch {
             let error = error as? KVMError
-            if error?.refused == true { fail(error?.said) } else { outgoing?.state = .unsure }
+            if let which = error?.which, !which.isEmpty { outgoing?.state = .which; outgoing?.which = which } else if error?.refused == true { fail(error?.said) } else { outgoing?.state = .unsure }
         }
         posting = false
         await refresh()
@@ -148,7 +171,7 @@ import Observation
             (said, working, asks, trouble, read, silent) = (got.said, got.working, got.asks, nil, true, nil)
             late = false
             slow = working && asks.isEmpty && last.map { $0.from == .me && -($0.date?.timeIntervalSinceNow ?? 0) > 60 } ?? false
-            guard let it = outgoing, it.state != .failed, !posting else { return }
+            guard let it = outgoing, it.state != .failed, it.state != .which, !posting else { return }
             if got.said.contains(where: { $0.id == it.id }) { outgoing = nil; return }
             struct Settled: Decodable, Sendable { var sent: Bool }
             // If it never got there, now it never will.
@@ -169,7 +192,7 @@ import Observation
         silent = nil
         while !Task.isCancelled {
             await refresh()
-            let soon = working || silent != nil && trouble == nil || outgoing.map { $0.state != .failed } ?? false
+            let soon = working || silent != nil && trouble == nil || outgoing.map { $0.state != .failed && $0.state != .which } ?? false
             try? await Task.sleep(for: .seconds(soon ? 1.5 : 8))
         }
     }

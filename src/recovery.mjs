@@ -51,21 +51,23 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 
 // A turn takes minutes and a launchd job has seconds, so the turn is left running on its own (its own process group, or
 // launchd ends it with the job) and its reply goes to told-replies.log. One still running after the wait counts as sent, and the log says so.
+// With a `key`, the agent never runs the message twice, and it counts as sent once `accepted()` says ouro-v2 has it, whatever becomes of the turn.
 // A turn can act, so a notice ends by saying it asks for nothing; one that asks for work passes `notice: null`.
 export const NOTICE = 'This is a notice: reply in one line, take no action.';
 
-export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000 }) {
+export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000, session = 'housesitter', key = null, accepted = () => false }) {
   return new Promise((res) => {
     const log = path.join(state, 'told-replies.log');
     fs.mkdirSync(state, { recursive: true });
     const fd = fs.openSync(log, 'a');
     const from = fs.fstatSync(fd).size;
-    const child = spawn(bin, ['run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', 'housesitter', '--message', notice ? `${text}\n\n${notice}` : text], { cwd: home, detached: true, stdio: ['ignore', fd, fd] });
+    const child = spawn(bin, ['run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', session, ...(key ? ['--inbound-key', key] : []), '--message', notice ? `${text}\n\n${notice}` : text], { cwd: home, detached: true, stdio: ['ignore', fd, fd] });
     fs.closeSync(fd);
-    const done = (code, stderr = '') => { clearTimeout(timer); child.unref(); res({ code, stderr }); };
-    const timer = setTimeout(() => done(0, 'the turn was still running'), waitMs);
+    const done = (code, stderr = '') => { clearTimeout(timer); clearInterval(look); child.unref(); res({ code, stderr }); };
+    const look = key ? setInterval(() => { if (accepted()) done(0); }, 500) : null;
+    const timer = setTimeout(() => (key ? done(1, 'ouro-v2 has not taken it yet') : done(0, 'the turn was still running')), waitMs);
     child.on('error', (e) => done(1, e.message));
-    child.on('exit', (code) => done(code ?? 1, code === 0 ? '' : fs.readFileSync(log).subarray(from).toString().trim() || `ouro-v2 run-turn exited ${code}`));
+    child.on('exit', (code) => (key && accepted() ? done(0) : key && code === 0 ? done(1, 'ouro-v2 ended without recording it') : done(code ?? 1, code === 0 ? '' : fs.readFileSync(log).subarray(from).toString().trim() || `ouro-v2 run-turn exited ${code}`)));
   });
 }
 
@@ -77,14 +79,15 @@ function configuredAgent() {
 }
 
 export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice } = {}) {
-  return async (text) => {
+  // `logged` is what told.log keeps in place of a text with something private in it.
+  return async (text, { logged = text } = {}) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.
     if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000, env: { ...process.env, PATH: `${process.env.PATH || '/usr/bin:/bin'}:${path.dirname(process.execPath)}` } });
     // An agent on ouro-v2 does not read that queue, and the CLI says so. Its door is a turn.
     if (ON_V2(r)) r = await startTurn({ agent, text, state, notice, home });
-    try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
+    try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text: logged, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
     return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200) };
   };
 }

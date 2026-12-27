@@ -238,7 +238,14 @@ import Observation
         let left = was.filter { mac in
             !list.contains { $0.id == mac.id || $0.name == mac.name && (mac.kvm == nil || $0.kvm != nil) } && (waiting || added.contains { $0.url == mac.kvm })
         }
-        let all = list.filter { mac in mac.kvm != nil || !left.contains { $0.name == mac.name } } + left
+        var all = list.filter { mac in mac.kvm != nil || !left.contains { $0.name == mac.name } } + left
+        // If two Macs share a name in Settings, try the agent and model. Never change a chosen name.
+        while true {
+            let titles = Dictionary(grouping: all.indices, by: { all[$0].title.lowercased() })
+            let clashes = titles.values.filter { $0.count > 1 }.joined().filter { !all[$0].displayNames.isEmpty }
+            if clashes.isEmpty { break }
+            for i in clashes { all[i].displayNames.removeFirst() }
+        }
         let place = { (mac: Mac) in was.firstIndex { $0.id == mac.id } ?? was.firstIndex { $0.name == mac.name } ?? was.count }
         return all.enumerated().sorted { (place($0.element), $0.offset) < (place($1.element), $1.offset) }.map(\.element)
     }

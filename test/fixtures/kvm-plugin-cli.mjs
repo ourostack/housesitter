@@ -27,6 +27,7 @@ child.spawnSync = (file, args, opts) => {
   if (file === '/usr/sbin/scutil') return { status: 0, stdout: "Ada's Mac mini\n" };
   if (file === '/usr/sbin/system_profiler') return { status: 0, stdout: '      Model Name: Mac mini\n' };
   if (file === '/usr/bin/pmset') return { status: 0, stdout: '' };
+  if (file === '/bin/launchctl' && args[0] === 'print') return { status: 0, stdout: '' }; // only a Mac with the Spotlight job asks
   if (file === '/usr/local/bin/tailscale') return { status: 0, stdout: JSON.stringify({ Peer: {
     studio: { DNSName: 'studio.example.ts.net.', Tags: ['tag:kvm'], Online: true },
   } }) };
