@@ -589,6 +589,16 @@ test('a download opened again during the repack is left alone', async () => {
   assert.equal(fs.readFileSync(tmp, 'utf8'), 'unknown owner');
 });
 
+test('trouble while removing an unfinished download does not lose the result of the repack', async () => {
+  const f = fixture(), tmp = path.join(f.packs, 'tmp_pack_a1B2c3');
+  fs.writeFileSync(tmp, 'unknown owner');
+  let asked = 0;
+  const r = await f.run({}, { boot: fs.statSync(tmp).ctimeMs + 1000, openFresh: (p) => { if (p === tmp && ++asked > 1) throw new Error('cannot tell'); return false; } });
+  assert.equal(asked, 2);
+  assert.equal(r.gitPacks.status, 'repacked');
+  assert.ok(r.reclaimedBytes > 0 && fs.existsSync(tmp));
+});
+
 test('markers left by fetches killed before the restart no longer stop the repack, and no object is lost (#1531)', async () => {
   const f = fixture(), ids = f.ids(), before = f.bytes();
   const markers = f.promised.slice(0, 3).map((b) => `${b}.keep`);

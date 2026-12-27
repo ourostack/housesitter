@@ -193,7 +193,7 @@ function candidate(ctx, repo) {
   }
   // Git's fetch writes `fetch-pack <pid> on <host>` to lock its pack until its refs are updated, then removes it. After a
   // restart that process is gone, so the marker protects nothing: its pack is repacked like the rest, with every object
-  // kept. A tmp_pack_* from before the restart is a download nobody can finish; `git prune` removes those too. Any other
+  // kept. (`git fetch-pack -k -k` leaves the same text as a lock its caller should remove; that ends at a restart too.) A tmp_pack_* from before the restart is a download nobody can finish; `git prune` removes those too. Any other
   // text in a .keep is somebody's choice and stops the repack.
   if (active || personal || busyTemp) return kept(`${preboot} preboot fetch, ${active} active or uncertain fetch, ${personal} personal or unknown keep, ${temp} temporary files`);
   for (const n of names) {
@@ -267,14 +267,18 @@ async function repack(ctx, c, count) {
     checkPath();
     const before = ctx.sizeOf(objects, { device, until: ctx.startBy, clock: ctx.clock }) - writer.bytes;
     const newPacks = await replace(ctx, c, { writer, idle, originals, count, maxPack, oldPacks, verifyBy, graph, time, enough });
+    // The repack is done, so trouble here must not lose its result: a download that can't be removed waits for the next one.
     let abandoned = 0, removed = 0;
+    const tidyBy = ctx.until - 60000; // leaves time to measure
     for (const [p, s] of c.dead) {
-      if (ctx.clock() >= ctx.until || ctx.openFresh(p, { checkedFile: true, until: ctx.until }) !== false) continue;
-      checkPath();
-      if (!unchanged(s, present(p))) continue;
-      fs.unlinkSync(p);
-      abandoned += allocated(s);
-      removed++;
+      try {
+        if (ctx.clock() >= tidyBy || ctx.openFresh(p, { checkedFile: true, until: tidyBy }) !== false) continue;
+        checkPath();
+        if (!unchanged(s, present(p)) || present(p).nlink !== 1) continue;
+        fs.unlinkSync(p);
+        abandoned += allocated(s);
+        removed++;
+      } catch { /* left where it is */ }
     }
     const after = ctx.sizeOf(objects, { device, until: ctx.until, clock: ctx.clock }) - writer.bytes;
     checkPath();
@@ -373,7 +377,7 @@ async function replace(ctx, c, { writer, idle, originals, count, maxPack, oldPac
       time(ctx.until);
     };
     // Keep every old file recoverable, including sidecars, through the last comparison.
-    // A dead fetch's marker goes first, then the indexes, so no pack is ever without its index's protection.
+    // A dead fetch's marker goes first: a pack that still has one looks kept. The replacement is already live and pinned.
     const turn = (n) => (n.endsWith('.keep') ? 0 : n.endsWith('.idx') ? 1 : 2);
     for (const [n, s] of originals.sort(([a], [b]) => turn(a) - turn(b))) {
       pinned();
