@@ -103,6 +103,14 @@ import Testing
         #expect(latest.filter { $0.name == "Laptop" }.map(\.word) == ["Needs a look"], "the latest check-in is the one told")
     }
 
+    /// The chat is about "Mac mini" to the KVMs, and about Grace's to you.
+    @Test func theChatCallsAMacWhatItsWindowDoes() {
+        let house = Self.macs(#"[{"name":"Mac mini","agent":"Grace","word":"Up","tone":"good"},{"name":"Studio","agent":"Ada","word":"Up","tone":"good"}]"#)
+        #expect(["Mac mini", "Studio", "Sold last year"].map(house.title) == ["Grace’s Mac mini", "Studio", "Sold last year"])
+        let two = house + Self.macs(#"[{"name":"Mac mini","agent":"Evangeline","word":"Up","tone":"good"}]"#)
+        #expect(two.title(of: "Mac mini") == "Mac mini", "it doesn't guess between two")
+    }
+
     /// Else the house gets shorter when Garage answers, and Studio slides away from under your finger.
     @Test func theHouseIsTheSameWhicheverKVMComesFirst() throws {
         let one = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true}]"#)
