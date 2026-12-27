@@ -53,7 +53,7 @@ import { withBlock } from './lean-hook.mjs';
 import { sessionIndex } from './session-index.mjs';
 import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mjs';
 import { maintainPacks } from './git-packs.mjs';
-import { shareWorktreeFiles } from './share-files.mjs';
+import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch, sweepIdleSimulators } from './idle-agents.mjs';
 
@@ -319,6 +319,12 @@ export function hangGuard({ ms = DP.hangAfter, progress = {}, passLog, exit, set
   return () => clearTimer(h);
 }
 
+// What stopped a dry run's stages early, one line each; none when it finished.
+export const previewErrors = (r) => [
+  r.sharedFiles && previewStopped(r.sharedFiles) && `identical files: ${previewStopped(r.sharedFiles)}`,
+  r.sessionLogs?.error && `session logs: ${r.sessionLogs.error}`,
+].filter(Boolean);
+
 export async function pass(opts, deps, say = () => {}) {
   const t = { ...DP, ...(opts.t || {}) };
   const now = deps.now();
@@ -383,6 +389,9 @@ export async function pass(opts, deps, say = () => {}) {
         on: t.shareWorktreeFiles && !t.safeMode, dry: Boolean(opts.dry_run), until: startBy, previous: st0.sharedWorktrees, advance: (sharedWorktrees) => stamp({ sharedWorktrees }),
       }));
       if (shared) out(shared.message);
+    } else if (opts.dry_run && deps.shareFiles && t.shareWorktreeFiles && !t.safeMode) {
+      shared = { error: 'time ran out before it looked for any', message: 'the preview never got to identical files: time ran out' };
+      out(shared.message);
     }
     if (retentionDue && deps.compressSessions && !late() && Date.now() < startBy) {
       smaller = await timed('session logs', () => deps.compressSessions({ on: t.compressIdleSessions && !t.safeMode, dry: Boolean(opts.dry_run), until: startBy }));

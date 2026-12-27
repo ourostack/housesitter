@@ -159,6 +159,57 @@ test('real CLI look and screenshot use only passive outbox capture, and still re
   }
 });
 
+test('a click in one command lands where the point was read in the screenshot an earlier command took', () => {
+  const home = fs.mkdtempSync(path.join(scratch, 'click-cli-'));
+  const config = path.join(home, 'config.json');
+  const log = path.join(home, 'calls.jsonl');
+  fs.writeFileSync(config, JSON.stringify({ macs: { mock: { outbox: { gist: 'fixture', inbox: 'fixture-in', token: 'env:FAKE_OUTBOX_TOKEN' } } } }));
+  const jpegs = Object.fromEntries([[2560, 1440], [1280, 720]].map(([w, h]) => [w, fakeJpeg(w, h).toString('base64')]));
+  const loader = `
+    import fs from 'node:fs';
+    let command;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (!String(url).startsWith('https://api.github.com/gists/fixture')) throw new Error('unexpected network request');
+      if (opts.method === 'PATCH') {
+        command = JSON.parse(JSON.parse(opts.body).files['mock.cmd.json'].content);
+        fs.appendFileSync(process.env.FAKE_CALL_LOG, JSON.stringify(command) + '\\n');
+        return new Response('{}', { status: 200 });
+      }
+      const reply = { re: command.id, ok: true, result: { frame: 'f2.123.cells.live.tag', real: { width: 2560, height: 1440 } } };
+      return new Response(JSON.stringify({ files: {
+        'mock.reply.json': { content: JSON.stringify(reply) },
+        'mock.screen.jpg.b64': { content: ${JSON.stringify(jpegs)}[command.args.width] || '' }
+      } }), { status: 200, headers: { etag: '"fixture"' } });
+    };
+  `;
+  const env = { HOME: home, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(loader)}`, FAKE_OUTBOX_TOKEN: 'synthetic', FAKE_CALL_LOG: log, HOUSESITTER_CONFIG: config };
+  const as = (actor, ...args) => cli([...args, '--json'], { ...env, HOUSESITTER_ACTOR: actor });
+  const click = (actor, x, y) => as(actor, 'click', 'mock', x, y, '--why', 'a test');
+  const clicks = () => fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.op === 'click').map(({ args: { x, y, w, h } }) => [x, y, w, h]);
+  const good = (r) => { assert.equal(r.status, 0, r.stderr || r.stdout); return JSON.parse(r.stdout); };
+
+  assert.equal(good(as('one', 'screenshot', 'mock', '--max-width', '2560')).width, 2560);
+  assert.equal(good(as('two', 'screenshot', 'mock')).width, 1280); // another session's picture changes nothing for the first
+  assert.deepEqual(good(click('one', '1457', '881')).picture, { width: 2560, height: 1440 });
+  good(click('two', '640', '360'));
+  good(as('two', 'computer', 'mock', '{"action":"screenshot","max_width":2560}', '--why', 'a test'));
+  good(as('two', 'computer', 'mock', '{"action":"left_click","coordinate":[640,360]}', '--why', 'a test'));
+  assert.deepEqual(clicks(), [[1457, 881, 2560, 1440], [1280, 720, 2560, 1440], [640, 360, 2560, 1440]]);
+
+  assert.notEqual(as('two', 'screenshot', 'mock', '--out', path.join(home, 'no-such-folder', 'x.jpg')).status, 0);
+  good(click('two', '2000', '1000')); // the picture that wasn't saved was 1280 wide: nobody read a point in it
+  assert.deepEqual(clicks().at(-1), [2000, 1000, 2560, 1440]);
+
+  good(as('one', 'screenshot', 'mock'));
+  const off = click('one', '1457', '881');
+  assert.equal(off.status, 2);
+  assert.match(off.stdout + off.stderr, /off the 1280x720 screenshot.*picture of another size/);
+  const none = click('three', '10', '10');
+  assert.equal(none.status, 2);
+  assert.match(none.stdout + none.stderr, /taken no screenshot of mock/);
+  assert.equal(clicks().length, 4, 'a refused click is never sent');
+});
+
 test('Reins: the schema check is hackamore\'s, so the two answer a bad input alike', async () => {
   const H = await import('@ouro.bot/hackamore/schema');
   assert.equal(R.validate, H.validate);
