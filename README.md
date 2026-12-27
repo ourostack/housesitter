@@ -305,6 +305,8 @@ Only you can do any of these, and only from a phone or tablet: every Mac's agent
 
 `housesitter fleet` reads the health records the Macs publish to the fleet gist (one `<machine>.json` each) and prints one row per Mac: how old its last record is, uptime, free disk, the screen, and what is wrong, such as a kernel panic after boot, agent hub not connected, low disk, USB devices missing, no network route or system alerts waiting for a person. It exits 1 when anything is wrong, so a script can ask. `--stale-min`, `--disk-floor-gb` and `--always-on <mac>,<mac>` (Macs that must never sleep) tune what counts as wrong; `HOUSESITTER_FLEET_GIST` and `HOUSESITTER_FLEET_USER` choose the gist and the gh account that reads it; `--from <gist.json>` reads a saved copy.
 
+When fleet sync holds a tool back on purpose, the row shows its current and newest versions, when the hold began, how long it has lasted and why. A hold is not a problem. If the Mac couldn't send a sync alert, the row shows why and what the alert said, and `fleet` exits 1 even if a tool is held. `--json` includes `sync.held` (with `age_min`) and `sync.unsent` on rows with either condition.
+
 `housesitter fleet run <host> <step>` lets one Mac ask another to do something, through the same gist. The asking Mac writes `run.<id>.req.json` (an id, the step's name, who asked, when, and when it expires; never a command); the target's `housesitter fleet run --serve` (a launchd job, every minute, loaded by `--install-recovery`) picks it up and looks the name up in its own allowlist, `caretakers.fleet_run` in its config:
 
 ```json
