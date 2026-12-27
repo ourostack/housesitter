@@ -898,6 +898,8 @@ def own_conversation():
     said, open_turn, names = [], None, [m["name"] for m in macs()]
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
+        if kind == "user_message" and open_turn not in (None, e["turnId"]):  # Ouro went down during that turn, so it has no end
+            said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None, "id": open_turn})
         if kind in ("user_message", "assistant_delivery"):
             about, text = about_and_words(e["data"]["text"], names) if kind == "user_message" else (None, e["data"]["text"])
             said.append({"from": "me" if kind == "user_message" else "agent", "text": text, "at": at, "id": e["data"].get("messageId", e["turnId"]), **({"about": about} if about else {}), **({"state": "read"} if "messageId" in e["data"] else {})})
