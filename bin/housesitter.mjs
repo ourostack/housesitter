@@ -586,7 +586,7 @@ async function controllerAdd(mac, host) {
     if (process.stdin.isTTY) throw new Refusal('input-invalid', `--receive is the other Mac's half, run over SSH. On a Mac that administers ${mac}'s KVM, run: housesitter controller add ${mac} ${host}`);
     const { entry, knownHosts, controllers, peerKey } = JSON.parse((await new Promise((res) => { let b = ''; process.stdin.on('data', (d) => { b += d; }); process.stdin.on('end', () => res(b)); })) || '{}');
     const r = Controller.receive({ name: mac, entry, knownHosts, controllers, dryRun: !!opt['dry-run'], cfg: loadConfig(), save: (fn) => updateMac(mac, fn), keygen: Controller.keygen(spawnSync) });
-    if (peerKey && !opt['dry-run']) r.peer = await pushPeerTrust({ name: mac, configFile: configPath(), deps: realDeps(mac, { secrets: secretStore(), saveMac: (fn) => updateMac(mac, fn) }) }, { keyOnly: true });
+    if (peerKey && !opt['dry-run']) r.peer = await pushPeerTrust({ configFile: configPath(), deps: { ssh: sitterSsh(macConfig(mac)) } }, { keyOnly: true });
     if (json) emit(r); else say(`${r.here}: ${r.filled.length ? `filled ${r.filled.join(', ')}` : 'entry complete'}; ${r.known_hosts} host key line(s) added; root key ${r.key}`);
     return 0;
   }
@@ -1119,8 +1119,7 @@ async function peerCmd() {
     const ops = PeerSign.parseOps(opt.ops);
     const sa = { by: opt.by || 'Ari', on: new Date().toISOString().slice(0, 10), ops, quote: opt.quote || 'standing authorization for signed peer requests' };
     saveConfig({ ...cfg, peer: { ...(cfg.peer || {}), standing_auth: sa } });
-    const x = { name: macName, mac, configFile: configPath(), deps: realDeps(macName, { secrets: secretStore(), saveMac: (fn) => updateMac(macName, fn) }) };
-    const r = await pushPeerTrust(x);
+    const r = await pushPeerTrust({ configFile: configPath(), deps: { ssh: sitterSsh(mac) } });
     if (!r.ok) throw new Refusal('action-failed', `recorded in the config, but the KVM did not take it: ${r.detail}. Run housesitter peer authorize ${macName} again once the KVM is reachable`);
     json ? emit({ ok: true, standing_auth: sa, ...r }) : say(`recorded: ${sa.by} authorizes signed requests for ${PeerSign.formatOps(sa.ops)}; key ${r.kid} is on the KVM`);
     return 0;
