@@ -884,10 +884,10 @@ const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino && a.ctimeMs === 
 // A clean Git snapshot cannot authorize removing an entire checkout: a writer may add
 // ignored files before Git removes the tree. Only inspect trees we can remove entry by entry.
 function sweepFiles(dir, until, scratch) {
-  const root = ownedFolder(dir), stack = [{ p: dir, products: false }], files = [], entries = new Map();
+  const root = ownedFolder(dir), stack = [{ p: dir }], files = [], entries = new Map();
   let bytes = 0, xcode = false, marker;
   while (stack.length) {
-    const { p, products } = stack.pop();
+    const { p, build } = stack.pop();
     if (Date.now() >= until) throw new Error('the sweep time limit was reached');
     if (HELD.test(p) || SWEEP_PROTECTED.test(p)) throw new Error('it contains protected files or session records');
     const st = fs.lstatSync(p);
@@ -903,19 +903,21 @@ function sweepFiles(dir, until, scratch) {
       if (p === dir && !scratch) {
         xcode = xcodeOutput(children);
         if (xcode && children.some((e) => e.name === 'Build' && e.isDirectory())) marker = path.join(dir, 'info.plist');
-        else if (!xcode && path.basename(dir) === 'target') marker = path.join(dir, 'CACHEDIR.TAG');
+        else if (!xcode) marker = path.join(dir, 'CACHEDIR.TAG');
       }
       const plist = children.some((e) => e.name === 'info.plist' && e.isFile());
       for (const e of children) {
-        const generated = e.isDirectory() && (e.name === 'ModuleCache.noindex' || (e.name === 'Build' && plist));
-        stack.push({ p: path.join(p, e.name), products: products || generated });
+        const child = path.join(p, e.name);
+        stack.push({ p: child, build: e.isDirectory() && e.name === 'Build' && plist ? child : build });
       }
     } else if (scratch && st.size <= 1024 * 1024) {
       files.push({ p, st });
       bytes += st.blocks * 512;
     } else {
-      const compiled = (products || (!scratch && !xcode)) && /\.(?:o|pcm|pch|swiftmodule|a|dylib|rlib|rmeta)$/.test(p);
-      if (p !== marker && !compiled) throw new Error('it contains a file not known to be rebuildable');
+      // Libraries and prefix headers can be inputs. Only accept objects in Xcode's
+      // per-target, per-architecture intermediate directory, never by suffix alone.
+      const intermediate = build && /^Intermediates\.noindex\/[^/]+\.build\/[^/]+\/[^/]+\.build\/Objects-normal\/(?:arm64e?|x86_64)\/[^/]+\.o$/.test(path.relative(build, p));
+      if (p !== marker && !intermediate) throw new Error('it contains a file not known to be rebuildable');
     }
   }
   return { files, bytes, entries, scratch };
@@ -923,23 +925,57 @@ function sweepFiles(dir, until, scratch) {
 
 // The last open-file probe can itself take minutes. Re-inventory afterwards, then only
 // unlink the checked entries. A new sibling makes rmdir fail; never retry recursively.
-function removeInventoried(dir, plan, until) {
+function removeInventoried(dir, plan, until, rescueRoot) {
   const current = sweepFiles(dir, until, plan.scratch).entries;
   const changed = () => { throw new Error('the folder changed during the sweep'); };
   if (current.size !== plan.entries.size) changed();
   for (const [p, before] of plan.entries) {
     if (!current.has(p) || !sameEntry(before, current.get(p))) changed();
   }
-  for (const [p, before] of [...plan.entries].reverse()) {
-    if (Date.now() >= until || fs.realpathSync(path.dirname(p)) !== path.dirname(p)) changed();
-    const st = fs.lstatSync(p);
-    if (before.isDirectory()) {
-      if (!st.isDirectory() || st.dev !== before.dev || st.ino !== before.ino) changed();
-      fs.rmdirSync(p);
-    } else {
-      if (!sameEntry(before, st)) changed();
-      fs.unlinkSync(p);
+  const directories = [];
+  let holding, pending;
+  try {
+    for (const [p, before] of plan.entries) {
+      if (before.isDirectory()) { directories.push([p, before]); continue; }
+      // A writer can replace p even after lstat. Move it to a fresh private location
+      // on the same volume; never unlink the writer's pathname or copy across devices.
+      if (!holding) {
+        ensureRescueRoot(rescueRoot);
+        if (ownedFolder(rescueRoot).dev !== before.dev) throw new Error('cannot isolate files on this volume');
+        holding = fs.mkdtempSync(path.join(rescueRoot, 'sweep-'));
+        if (ownedFolder(holding).mode & 0o077) throw new Error('cannot isolate files privately');
+      }
+      const isolated = path.join(holding, 'entry');
+      if (Date.now() >= until || fs.realpathSync(path.dirname(p)) !== path.dirname(p) ||
+          fs.lstatSync(isolated, { throwIfNoEntry: false }) || !sameEntry(before, fs.lstatSync(p))) changed();
+      fs.renameSync(p, isolated);
+      pending = isolated;
+      try {
+        const moved = fs.lstatSync(isolated);
+        if (moved.dev !== before.dev || moved.ino !== before.ino || moved.birthtimeMs !== before.birthtimeMs ||
+            moved.size !== before.size || moved.mtimeMs !== before.mtimeMs || moved.mode !== before.mode) changed();
+        fs.unlinkSync(isolated);
+        pending = null;
+      } catch (e) {
+        // Restore without overwriting a new writer. Keep the private copy on any doubt.
+        try { fs.linkSync(isolated, p); } catch (err) { throw new Error(`file retained at ${isolated}: ${err.message}`); }
+        throw new Error(`${e.message}; kept the file at ${p} and ${isolated}`);
+      }
     }
+  } finally {
+    if (holding && !pending) fs.rmdirSync(holding);
+  }
+  for (const [p, before] of directories.reverse()) {
+    const st = ownedFolder(p);
+    if (Date.now() >= until || st.dev !== before.dev || st.ino !== before.ino) changed();
+    fs.rmdirSync(p);
+  }
+}
+
+function ensureRescueRoot(rescueRoot) {
+  for (const parent of [path.dirname(rescueRoot), rescueRoot]) {
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    ownedFolder(parent);
   }
 }
 
@@ -997,23 +1033,24 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, sweep = fals
   for (const x of cmds ? outputs : []) {
     if (late()) break;
     const root = x.standalone ? x.dir : x.checkout;
-    const why = held(x.dir) || (sweep && !x.standalone && cmds.length ? busy : building(root) ? `a build is running in ${x.standalone ? 'it' : 'its checkout'}` : null);
+    const guarded = sweep && !x.cache;
+    const why = held(x.dir) || (guarded && cmds.length ? busy : building(root) ? `a build is running in ${x.standalone ? 'it' : 'its checkout'}` : null);
     if (why) { keep(K, why); continue; }
     if (Date.now() > stageEnd) { waiting++; continue; }
     const independent = sweep && !x.standalone && !t.folderOnly && deps.quietSince?.(x.dir, t.buildSweepIdle, { until: stageEnd, inclusive: true, changes: true }) === true;
     const scope = t.folderOnly || independent ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
     const quietMs = independent ? t.buildSweepIdle : x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
-    if (!quiet.has(scope)) quiet.set(scope, independent || (deps.quietSince ? deps.quietSince(scope, quietMs, { until: stageEnd, changes: sweep && !x.standalone }) : deps.quietFor(scope, quietMs) >= quietMs));
+    if (!quiet.has(scope)) quiet.set(scope, independent || (deps.quietSince ? deps.quietSince(scope, quietMs, { until: stageEnd, changes: guarded }) : deps.quietFor(scope, quietMs) >= quietMs));
     if (!quiet.get(scope)) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
     if (!x.standalone && deps.ignored?.(x.dir) !== true) { keep(K, 'git does not ignore it'); continue; }
-    if (!sweep || x.standalone) {
+    if (!guarded) {
       take(x.dir, 'idle build output', { scope });
       continue;
     }
     let plan;
-    try { plan = deps.buildFiles(x.dir, stageEnd); } catch (e) { keep(K, e.message); continue; }
+    try { plan = deps.buildFiles(x.dir, stageEnd, x.standalone); } catch (e) { keep(K, e.message); continue; }
     const remove = (dir) => {
-      if (deps.ignored(dir) !== true || deps.quietSince(dir, quietMs, { until: stageEnd, inclusive: independent, changes: true }) !== true ||
+      if ((!x.standalone && deps.ignored(dir) !== true) || deps.quietSince(dir, quietMs, { until: stageEnd, inclusive: independent, changes: true }) !== true ||
           isOpen(scope, { until: stageEnd, strict: true }) !== false || commands()?.length !== 0 || late() || Date.now() >= stageEnd) throw new Error('build activity could not be ruled out');
       deps.removeInventoried(dir, plan, stageEnd);
     };
@@ -1148,7 +1185,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
   if (low) {
     Object.assign(t, { buildOutputQuiet: t.buildSweepLowQuiet, folderOnly: true });
     const caches = deps.caches().filter((c) => before.free < t.urgent || !COSTLY_CACHES.some((x) => c.endsWith(x)));
-    deps = { ...deps, buildOutputs: (o) => [...sources(o), ...caches.map((dir) => ({ dir, standalone: true }))] };
+    deps = { ...deps, buildOutputs: (o) => [...sources(o), ...caches.map((dir) => ({ dir, standalone: true, cache: true }))] };
   }
   const late = () => low && opts.if_due && deps.usage().free >= floor + marginOf(t, before.size);
   const keeps = {};
@@ -1608,11 +1645,15 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       custom: (env.COLIMA_HOME && env.COLIMA_HOME !== colimaRoot) || (env.LIMA_HOME && env.LIMA_HOME !== path.join(colimaRoot, '_lima')),
     },
     size: sizeOf,
-    removeInventoried,
-    buildFiles: (dir, until) => {
-      // An ignored directory may still contain files added with git add -f.
-      const tracked = git(path.dirname(dir), ['--literal-pathspecs', 'ls-files', '-z', '--', path.basename(dir)]);
-      if (tracked.error || tracked.status !== 0 || tracked.stdout !== '') throw new Error('it may contain tracked files');
+    removeInventoried: (dir, plan, until) => removeInventoried(dir, plan, until, rescueRoot),
+    buildFiles: (dir, until, standalone) => {
+      if (standalone) {
+        if (!fs.lstatSync(path.join(dir, 'CACHEDIR.TAG')).isFile()) throw new Error('missing Cargo marker');
+      } else {
+        // An ignored directory may still contain files added with git add -f.
+        const tracked = git(path.dirname(dir), ['--literal-pathspecs', 'ls-files', '-z', '--', path.basename(dir)]);
+        if (tracked.error || tracked.status !== 0 || tracked.stdout !== '') throw new Error('it may contain tracked files');
+      }
       return sweepFiles(dir, until, false);
     },
     // rmSync can lose a race with a process still writing into the folder (ENOTEMPTY); retry, then let rm have a go.
@@ -2199,10 +2240,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     scratchFiles: (dir, until) => sweepFiles(dir, until, true),
     saveScratch: (dir, files, until) => {
-      for (const parent of [path.dirname(rescueRoot), rescueRoot]) {
-        fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
-        ownedFolder(parent);
-      }
+      ensureRescueRoot(rescueRoot);
       // An interrupted save or a refused worktree removal must not buy another copy on every pass.
       const key = createHash('sha256').update(dir);
       const inventory = files.map(({ p, st }) => JSON.stringify([p, st.dev, st.ino, st.ctimeMs, st.size]));

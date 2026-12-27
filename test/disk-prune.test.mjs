@@ -1776,6 +1776,17 @@ function idleMac(t) {
   });
   t.mock.method(fs, 'mkdirSync', (p) => { if (!entries.has(p)) put(p); });
   t.mock.method(fs, 'mkdtempSync', (p) => put(`${p}${entries.size}`));
+  t.mock.method(fs, 'renameSync', (p, dest) => {
+    mac.beforeEntry(p);
+    assert.ok(!entries.has(dest));
+    const moved = stat(p);
+    entries.set(dest, { ...moved, name: path.basename(dest), ctimeMs: NOW });
+    entries.delete(p);
+  });
+  t.mock.method(fs, 'linkSync', (p, dest) => {
+    if (entries.has(dest)) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+    entries.set(dest, { ...stat(p), name: path.basename(dest) });
+  });
   t.mock.method(fs, 'writeFileSync', (p, body, opts) => {
     assert.equal(opts.flag, 'wx');
     assert.ok(p.startsWith(`${home}/AgentBundles/disk-rescue/`));
@@ -1851,7 +1862,8 @@ for (const kind of ['scratch', 'checkout']) test(`idle Mac: a new nested write d
   const { d, run, put, scratch, home, effects, entries } = idleMac(t);
   const dir = kind === 'scratch' ? `${scratch}/dd` : `${home}/code/project/dd`;
   if (kind === 'checkout') put(`${home}/code/project/.git`);
-  const sub = put(`${dir}/ModuleCache.noindex/old`), old = put(`${sub}/old.pcm`, 'old');
+  put(`${dir}/info.plist`, 'plist');
+  const sub = put(`${dir}/Build/Intermediates.noindex/App.build/Debug/App.build/Objects-normal/arm64`), old = put(`${sub}/old.o`, 'old');
   let probes = 0;
   d.openFresh = (p) => {
     if (p === dir && ++probes === 2) {
@@ -1875,6 +1887,53 @@ test('idle Mac: a late sibling at the removal boundary cannot be swept by a retr
   assert.deepEqual((await run()).removed, []);
   assert.equal(entries.get(`${dir}/nested/new`).body, 'keep');
   assert.ok(!effects.some(([op]) => op === 'recursive'));
+});
+
+test('idle Mac: replacing an inventoried pathname at the removal boundary preserves the new object', async (t) => {
+  const { run, put, scratch, effects, entries, mac } = idleMac(t);
+  const note = put(`${scratch}/job/note`, 'original');
+  mac.beforeEntry = (p) => { if (p === note) put(note, 'replaced', { ino: 98765, ctimeMs: NOW }); };
+  const result = await run();
+  assert.equal(entries.get(note)?.body, 'replaced');
+  assert.deepEqual(result.removed, []);
+  assert.equal(result.freed, 0);
+  assert.ok(!effects.some(([op]) => op === 'unlink' || op === 'recursive'));
+});
+
+test('idle Mac: a standalone Cargo target stays during a relative build or a builder starting during the probe', async (t) => {
+  const { d, run, put, home, commands, effects, entries } = idleMac(t);
+  const tag = put(`${home}/code/shared-target/CACHEDIR.TAG`, 'tag');
+  commands.push('cargo build --target-dir ../shared-target');
+  assert.deepEqual((await run({ dry_run: true })).removed, []);
+  commands.length = 0;
+  d.openFresh = () => { commands.push('cargo build --target-dir ../shared-target'); return false; };
+  assert.deepEqual((await run()).removed, []);
+  assert.ok(entries.has(tag));
+  assert.deepEqual(effects, [['stamp'], ['log']]);
+});
+
+test('idle Mac: standalone Cargo output does not get a recursive path around the final inventory', async (t) => {
+  const { d, run, put, home, effects, entries } = idleMac(t);
+  const dir = `${home}/code/shared-target`;
+  put(`${dir}/CACHEDIR.TAG`, 'tag'); put(`${dir}/debug`);
+  d.openFresh = () => { put(`${dir}/debug/new`, 'only copy'); return false; };
+  assert.deepEqual((await run()).removed, []);
+  assert.equal(entries.get(`${dir}/debug/new`).body, 'only copy');
+  assert.ok(!effects.some(([op]) => op === 'recursive'));
+});
+
+test('idle Mac: a header or library suffix does not make a unique file disposable', async (t) => {
+  const { run, put, scratch, home, entries, effects } = idleMac(t);
+  const repo = `${home}/code/project`;
+  put(`${repo}/.git`);
+  const files = [];
+  for (const [root, name] of [[repo, 'App-Prefix.pch'], [repo, 'vendor.a'], [scratch, 'unique.rlib'], [scratch, 'unique.rmeta'], [repo, 'manual.o']]) {
+    put(`${root}/dd-${name}/info.plist`, 'x');
+    files.push(put(`${root}/dd-${name}/Build/${name}`, 'only', { size: root === scratch ? GIB : 4 }));
+  }
+  assert.deepEqual((await run()).removed, []);
+  assert.ok(files.every((p) => entries.has(p)));
+  assert.deepEqual(effects, [['stamp'], ['log']]);
 });
 
 test('idle Mac: never race a running session by recursively reclaiming its checkout, even if clean', async (t) => {
@@ -2007,7 +2066,7 @@ test('idle Mac: repeated failed rescues and refused unlinks do not multiply save
   assert.deepEqual(files(), partial);
   fs.writeFileSync = write;
   let attempts = 0;
-  mac.beforeEntry = () => { attempts++; throw new Error('busy'); };
+  mac.beforeEntry = (p) => { if (p.startsWith(`${scratch}/`)) { attempts++; throw new Error('busy'); } };
   assert.deepEqual((await run()).removed, []);
   const saved = files();
   mac.reverse = true;
@@ -2018,7 +2077,7 @@ test('idle Mac: repeated failed rescues and refused unlinks do not multiply save
   entries.get(saved.find((p) => p.endsWith('/one'))).body = 'bad';
   assert.deepEqual((await run()).removed, [], 'reused copies must still match before removal');
   assert.equal(attempts, 2);
-  assert.ok(effects.every(([op]) => ['save', 'stamp', 'log'].includes(op)));
+  assert.ok(effects.every(([op, p]) => ['save', 'stamp', 'log'].includes(op) || (op === 'rmdir' && p.startsWith(`${home}/AgentBundles/disk-rescue/sweep-`))));
 });
 
 test('idle Mac: a partial rescue file left on disk is not trusted on retry', async (t) => {
@@ -2041,13 +2100,14 @@ test('idle Mac: Xcode markers work even in a directory named target without a Ca
   put(`${repo}/source/target/main.rs`, 'stay');
   assert.deepEqual(buildOutputsIn(repo), [`${repo}/target`]);
   await run();
-  assert.deepEqual(effects, [['unlink', `${repo}/target/info.plist`], ['rmdir', `${repo}/target/Build`], ['rmdir', `${repo}/target`], ['stamp'], ['log']]);
+  assert.ok(effects.some(([op, p]) => op === 'rmdir' && p === `${repo}/target`));
+  assert.ok(effects.some(([op, p]) => op === 'unlink' && p.startsWith(`${home}/AgentBundles/disk-rescue/sweep-`)));
 });
 
 test('idle Mac: preview finds a running session’s old dd, not the rest of the session', async (t) => {
   const { run, put, scratch, opens, recent, effects, lines } = idleMac(t);
   const dd = `${scratch}/dd`;
-  put(`${dd}/info.plist`, 'plist'); put(`${dd}/Build/app.o`, 'object', { size: GIB, blocks: GIB / 512 });
+  put(`${dd}/info.plist`, 'plist'); put(`${dd}/Build/Intermediates.noindex/App.build/Debug/App.build/Objects-normal/arm64/app.o`, 'object', { size: GIB, blocks: GIB / 512 });
   put(`${dd}/notes/keep.md`, 'only copy'); put(`${dd}/test.sh`, 'script'); put(`${dd}/result.json`, 'result');
   put(`${scratch}/loose.txt`, 'stay');
   put(`${scratch}/recent/sub/new`, 'edited', { mtimeMs: recent });
