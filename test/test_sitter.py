@@ -696,12 +696,30 @@ class MemoryKills(unittest.TestCase):
         self.assertEqual(self.posts[-1]["oom"]["agent_response"], "replied")
         saved = W.load("status.json", {})
         self.assertEqual(saved["oom"], self.posts[-1]["oom"])
-        stale = W.handle({"op": "status"}, {}, None, None, self.fail, self.NOW + 300000, {})["result"]
+        stale = W.handle({"op": "status"}, {}, None, None, self.fail, self.NOW + 300000, W.load("state.json", {}))["result"]
         self.assertEqual(stale["oom"]["agent_response"], "unknown")
         for private in ("private", "oom_score_adj", "synthetic-boot"):
             self.assertNotIn(private, json.dumps(self.posts))
         W.kvm_boot_id.return_value = "next-boot"
         self.assertEqual(self.tick(120)["oom"]["kills"], [])
+
+    def test_new_reply_reaches_outbox_even_when_the_inbox_stays_idle(self):
+        for seconds in (30, 150):
+            now = self.NOW + seconds * 1000
+            W.save("watch-state.json", {"agent": {"checked_at": now, "pending": 0,
+                                                   "last_reply_created_at": now - 5000, "last_reply_at": now - 1000}})
+            self.tick(seconds)
+            self.assertEqual(self.posts[-1]["agent"]["last_reply_created_at"], now - 5000)
+            self.assertEqual(self.posts[-1]["oom"]["agent_response"], "replied")
+        self.tick(210)
+        self.assertEqual(len(self.posts), 2, "the same reply does not need another post")
+
+    def test_cached_reads_after_reboot_do_not_present_kills_from_last_boot(self):
+        self.tick(0)
+        W.kvm_boot_id.return_value = "another-boot"
+        result = W.handle({"op": "status"}, {}, None, None, self.fail, self.NOW + 5000, W.load("state.json", {}))["result"]
+        self.assertNotIn("oom", result)
+        self.assertNotIn("oom", self.tick(10, resident=False))
 
     def test_read_failure_cannot_erase_a_kill_or_refresh_the_check(self):
         first = self.tick(0)["oom"]
@@ -725,8 +743,10 @@ class MemoryKills(unittest.TestCase):
             "[  5] oom-kill:task=node,pid=55,uid=0\n"
             "[  6] worker: Killed process 56 (node) total-vm:100kB\n"
             "[  7] Out of memory:\nKilled process 57 (node) private\n"
+            "[  7.5] Out of memory: Killed process 59 (job(2)) total-vm:42kB, private\n"
             "<3>[  8.000000] [  T123] Out of memory: Killed process 58 (job\x1b) total-vm:42kB, private\n")
         self.assertEqual(self.tick(0)["oom"]["kills"], [
+            {"pid": 59, "process": "job(2)", "uptime_ms": 7500, "at": self.NOW - 792500},
             {"pid": 58, "process": "job?", "uptime_ms": 8000, "at": self.NOW - 792000}])
 
     def test_boot_relative_time_when_the_clock_is_unset_and_bounded_kill_history(self):
