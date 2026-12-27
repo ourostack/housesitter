@@ -33,9 +33,10 @@ test('the agent hears once about each prompt that stays up, with where, how long
   const m = mac({ log: 'securityd[1] displaying keychain prompt for /Applications/Foo.app/Contents/MacOS/foo(43844)' }), sent = [], ranges = [];
   const deps = { ps: async () => '', jobs: async () => new Map(), words: async () => said, log: async (range) => { ranges.push(range); return m.log; } };
   let up = [], ok = true, said = null, looked = [];
+  const logs = [];
   const beat = async (min, ...windows) => {
     ({ up } = await openPrompts(up, { windows: async () => windows, words: deps.words, looked }, T0 + min * MIN));
-    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t) => { sent.push(t); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
+    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t, { logged }) => { sent.push(t); logs.push(logged); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
   };
   for (let i = 0; i < 5; i += 1) await beat(i, win(1, 'SecurityAgent'));
   assert.equal(sent.length, 0, 'a person may still be answering it');
@@ -78,7 +79,8 @@ test('the agent hears once about each prompt that stays up, with where, how long
   assert.match(sent[5], /up for 4 hours, since /);
   assert.match(sent[5], /It says: "Foo wants to use your confidential information \/ Deny"/);
   assert.doesNotMatch(sent[5], /Another one/);
-  assert.doesNotMatch(JSON.stringify(up), /confidential/, 'the words are not kept');
+  assert.doesNotMatch(JSON.stringify([up, logs]), /confidential/, 'the words are not kept');
+  assert.match(logs[5], /SecurityAgent[^]*It says: \(not kept here\)/);
 });
 
 test('a notice that a program quit is not a prompt', async () => {
