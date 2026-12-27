@@ -42,7 +42,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
-import { CHECK_IN, SWEEP, cleanerLine, diskCleaner, installSweep, needsAttention } from '../src/disk-cleaner.mjs';
+import { CHECK_IN, SWEEP, checkInEnv, cleanerLine, diskCleaner, installSweep, needsAttention } from '../src/disk-cleaner.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
@@ -238,12 +238,13 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.house && !opt.install) throw new Refusal('input-invalid', `--house ${opt.house} is saved for the job that checks in every minute, so give it with --install`);
   const label = CHECK_IN;
   let cleaner;
+  const teardownErrors = [];
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label, verify: true });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
     cleaner = await diskCleaner({ action: 'remove' });
-    if (cleaner?.error) throw new Refusal('action-failed', `could not remove the disk cleaner: ${cleaner.error}. Run housesitter fleet check-in --uninstall again`);
-    if (cleaner) say(cleanerLine(cleaner));
+    if (cleaner?.error) teardownErrors.push(`${cleaner.message}: ${cleaner.error}. Run ${cleaner.fix} again`);
+    else if (cleaner) say(cleanerLine(cleaner));
   }
   const cfg = loadConfig();
   // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
@@ -263,6 +264,7 @@ async function fleetCheckIn(opt, json, password = null) {
   // would go on saying it, and five minutes later the phone would hear that the agent can't answer.
   const job = launchdJob === label;
   const retired = opt.uninstall || (job && notHouse !== CheckIn.UNSAID) ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
+  if (opt.uninstall && !retired) teardownErrors.push("this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
   const { known } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
   // The rest can take minutes when an agent is slow to take a message, and launchd starts no second run meanwhile.
   if (job && house && fleet.agent) setInterval(() => CheckIn.stillHere(Rec.readJson(phones) ?? [], { report: CheckIn.agentReport(fleet.agent) }), 60000).unref();
@@ -273,17 +275,17 @@ async function fleetCheckIn(opt, json, password = null) {
   const checkDisk = (action) => diskCleaner({ held: cfg.launchd_disabled, bin, action });
   if (job && !opt.uninstall) cleaner = await checkDisk('upgrade');
   let kvms, net;
-  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', [...teardownErrors, `${e.message}, then run this again`].join('\n')); }
   let checkIn;
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
-    checkIn = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
+    checkIn = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'fleet', 'check-in', '--quiet'], env: checkInEnv(), every: 60, logName: 'housesitter-check-in.launchd.log' });
     if (!checkIn.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${checkIn.error}`);
     say(checkIn.held ? `○ ${checkIn.skipped}` : '✓ this Mac now checks in every minute');
     if (!checkIn.held) cleaner = await checkDisk('install');
   }
   if (!opt.uninstall) cleaner ??= await checkDisk('check');
-  if (cleaner && (opt.install || cleaner.error)) say(cleanerLine(cleaner));
+  if (cleaner && !opt.uninstall && (opt.install || cleaner.error)) say(cleanerLine(cleaner));
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
@@ -315,11 +317,12 @@ async function fleetCheckIn(opt, json, password = null) {
     if (report) say((await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
       : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
   }
-  if (json) emit({ told, ...(spotlight ? { spotlight } : {}), ...(cleaner ? { disk_cleaner: cleaner } : {}) });
+  if (json) emit({ told, ...(spotlight ? { spotlight } : {}), ...(cleaner ? { disk_cleaner: cleaner } : {}),
+    ...(teardownErrors.length ? { ok: false, code: 'action-failed', message: teardownErrors.join('\n') } : {}) });
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
-  // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
-  if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
+  // One job that could not be removed must not keep the other jobs or this Mac's place on the page.
+  if (teardownErrors.length) throw new Refusal('action-failed', teardownErrors.join('\n'));
   return told.every((t) => t.ok) && spotlight?.ok !== false && !(opt.install && needsAttention(cleaner)) ? 0 : 1;
 }
 

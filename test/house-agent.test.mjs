@@ -17,9 +17,14 @@ const loader = `
   import fs from 'node:fs';
   import { syncBuiltinESMExports } from 'node:module';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
+  if (made.scheduledEnv) {
+    delete process.env.HOUSESITTER_CONFIG;
+    Object.assign(process.env, made.scheduledEnv);
+  }
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
-  fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : exists(f);
+  fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale'
+    : f === '/Library/LaunchDaemons/bot.ouro.housesitter.spotlight.plist' ? !!made.spotlight : exists(f);
   fs.statfsSync = () => ({ bavail: 100000000, bsize: 4096 });
   const loaded = new Set(fs.readdirSync(process.env.HOME + '/Library/LaunchAgents').map(f => f.slice(0, -6)));
   if (made.unloaded) loaded.delete(made.unloaded);
@@ -31,10 +36,12 @@ const loader = `
     if (op === 'bootout') loaded.delete(label);
     if (op === 'bootstrap' && made.failed !== label) loaded.add(label);
     if (op === 'print' && !loaded.has(label)) return { status: 113, stdout: '' };
+    if (op === 'print' && made.starting === label) return { status: 0, stdout: '\\tstate = xpcproxy\\n\\truns = 1\\n\\tlast exit code = (never exited)\\n' };
     return { status: 0, stdout: '\\tstate = not running\\n\\truns = 3\\n\\tlast exit code = ' + (label === made.badRun ? 1 : 0) + '\\n' };
   };
   child.spawnSync = (file, args) => {
     if (file === '/bin/launchctl') return launchctl(args);
+    if (file === '/usr/bin/sudo') note({ spotlight: args.at(-2) ? 'install' : 'remove' });
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
     if (file.endsWith('/tailscale')) return made.offline ? { status: 1 } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
@@ -104,6 +111,86 @@ test('an install reports the copy once its job is loaded, and not when that fail
 
 const work = { name: 'Studio', kind: 'work' };
 const changed = (r, label) => r.all.filter((x) => x.label === label && ['bootout', 'bootstrap'].includes(x.launchctl));
+const jobEnv = (file) => {
+  const r = spawnSync('python3', ['-B', '-c', 'import json, plistlib, sys; print(json.dumps(plistlib.loads(sys.stdin.buffer.read())["EnvironmentVariables"]))'],
+    { input: fs.readFileSync(file), encoding: 'utf8', timeout: 5000 });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+};
+
+test('scheduled check-in and its cleaner use the selected config, not the login shell', (t) => {
+  const m = mac(t, work);
+  const defaults = path.join(m.dir, '.config', 'housesitter');
+  fs.mkdirSync(defaults, { recursive: true });
+  fs.writeFileSync(path.join(defaults, 'config.json'), JSON.stringify({ fleet: work }));
+  m.set(work, [SWEEP]);
+  assert.equal(m.run(['--install']).status, 0);
+  const scheduledEnv = jobEnv(m.plist(LABEL));
+  const held = m.job({ scheduledEnv });
+  assert.ok(!fs.existsSync(m.plist(SWEEP)), 'the login default would have enabled cleanup');
+  assert.equal(held.body.disk_cleanup_off, true, held.stderr);
+  m.set(work, []);
+  m.job({ scheduledEnv });
+  assert.equal(jobEnv(m.plist(SWEEP)).HOUSESITTER_CONFIG, path.join(m.dir, 'config.json'));
+});
+
+test('a later scheduled check-in retries an incomplete fleet bootstrap without overriding a hold', (t) => {
+  const m = mac(t, work);
+  m.enrolled();
+  assert.match(m.job({ failed: SWEEP }).body.problems.join(), /not loaded/);
+  m.set(work, [SWEEP]);
+  assert.deepEqual(changed(m.job({ unloaded: SWEEP }), SWEEP), []);
+  m.set(work, [FULL]);
+  assert.deepEqual(changed(m.job({ unloaded: SWEEP }), SWEEP), []);
+  m.set(work, []);
+  assert.deepEqual(changed(m.job({ unloaded: SWEEP, off: SWEEP }), SWEEP), []);
+  const retry = m.job({ unloaded: SWEEP });
+  assert.deepEqual(changed(retry, SWEEP).map((x) => x.launchctl), ['bootstrap']);
+  assert.deepEqual(retry.body.problems, []);
+  assert.deepEqual(changed(m.job(), SWEEP), []);
+});
+
+test('a full cleaner still in xpcproxy cannot retire the working fallback', (t) => {
+  const m = mac(t, work);
+  m.run(['--install']);
+  fs.writeFileSync(m.plist(FULL), 'independent');
+  assert.deepEqual(changed(m.job({ starting: FULL }), SWEEP), []);
+  assert.ok(fs.existsSync(m.plist(SWEEP)));
+  assert.deepEqual(changed(m.job(), SWEEP).map((x) => x.launchctl), ['bootout']);
+  assert.match(m.job({ starting: FULL }).body.problems.join(), /not started/);
+});
+
+test('a disabled full cleaner never hides trouble with an independent sweep', (t) => {
+  const m = mac(t, work);
+  m.enrolled();
+  m.set(work, [FULL]);
+  fs.writeFileSync(m.plist(SWEEP), 'independent');
+  for (const state of [{ badRun: SWEEP }, { unloaded: SWEEP }]) {
+    const r = m.job(state);
+    assert.match(r.body.problems.join(), /failed|not loaded/);
+    assert.equal(r.body.disk_cleanup_off, undefined);
+    assert.deepEqual(changed(r, SWEEP), []);
+  }
+});
+
+test('a stuck cleaner still lets uninstall retire the watched copy, stop Spotlight and leave the page', (t) => {
+  const m = mac(t, on);
+  m.run(['--install']);
+  m.job();
+  const r = m.run(['--uninstall'], { stuck: SWEEP, spotlight: true });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /could not unload build-sweep/);
+  assert.deepEqual(r.said, ['gone']);
+  assert.ok(r.all.some((x) => x.spotlight === 'remove'));
+  assert.equal(r.body.gone, true);
+  assert.ok(fs.existsSync(m.plist(SWEEP)));
+  const retry = m.run(['--uninstall', '--json'], { stuck: SWEEP });
+  const result = JSON.parse(retry.stdout);
+  assert.equal(retry.status, 1);
+  assert.equal(result.ok, false);
+  assert.match(result.message, /could not unload build-sweep/);
+  assert.equal(result.disk_cleaner.fix, 'housesitter fleet check-in --uninstall');
+});
 
 test('before the disk fills, local doctor and the Mac page tell a missing cleaner from a deliberate opt-out', (t) => {
   const m = mac(t, work);

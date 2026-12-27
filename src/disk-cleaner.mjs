@@ -3,9 +3,11 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
-import { parseAgent } from './agent-health.mjs';
+import path from 'node:path';
+import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { disabledMap } from './calendar-jobs.mjs';
-import { AGENTS, agentPath, installAgent, uninstallAgent } from './recovery.mjs';
+import { configPath } from './config.mjs';
+import { AGENTS, agentPath, installAgent, run, uninstallAgent } from './recovery.mjs';
 import { stableNode } from './watch.mjs';
 
 export const CHECK_IN = 'bot.ouro.housesitter.check-in';
@@ -13,11 +15,17 @@ export const SWEEP = 'bot.ouro.housesitter.build-sweep';
 const FULL = AGENTS.disk.label;
 const FIX = 'housesitter fleet check-in --install';
 
-export function installSweep(bin, { fleet = false, dry = false, onlyMissing = false } = {}) {
+// launchd inherits neither the installing shell's config override nor its working directory.
+export function checkInEnv() {
+  return { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir(),
+    ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(configPath()) } : {}) };
+}
+
+export function installSweep(bin, { fleet = false, dry = false } = {}) {
   return installAgent({
     label: SWEEP, program: [stableNode(process.execPath), bin, 'build-sweep', '--if-due', '--quiet'],
-    env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir(), ...(fleet ? { HOUSESITTER_FLEET_CLEANER: '1' } : {}) },
-    every: 600, logName: 'housesitter-build-sweep.launchd.log', dry, onlyMissing,
+    env: { ...checkInEnv(), ...(fleet ? { HOUSESITTER_FLEET_CLEANER: '1' } : {}) },
+    every: 600, logName: 'housesitter-build-sweep.launchd.log', dry, onlyMissing: fleet,
   });
 }
 
@@ -60,17 +68,19 @@ function inspect(held) {
     }
     const a = parseAgent(text);
     if (!a.loaded) throw new Error(`launchctl did not report the state of ${job}`);
-    if (a.exit || (!a.running && !a.starting && a.exit === null)) {
-      return { state: 'failed', job, message: a.runs ? 'the last disk cleanup failed' : 'disk cleanup has not started', fix: 'housesitter restart-copilot --status' };
+    const health = judgeAgent({ label, a });
+    if (health.state !== 'ok') {
+      return { state: 'failed', job, message: health.bad_run ? 'the last disk cleanup failed' : 'disk cleanup has not started', fix: 'housesitter restart-copilot --status' };
     }
     return { state: 'covered', job, message: `${job} is scheduled to clean this Mac's disk` };
   };
   const full = status(FULL);
-  if (full?.state === 'covered') return full;
+  if (full?.state === 'covered') return { report: full, full };
   const sweep = status(SWEEP);
-  if (sweep?.state === 'covered') return sweep;
-  // A full job, even an unloaded or deliberately disabled one, is never permission to start a second cleaner.
-  return full ?? sweep ?? { state: 'missing', message: missing, fix: FIX };
+  // A disabled job is not an explanation for the other job failing.
+  const report = sweep?.state === 'covered' || (full?.state === 'off' && sweep) ? sweep
+    : full ?? sweep ?? { state: 'missing', message: missing, fix: FIX };
+  return { report, full };
 }
 
 async function removeSweep() {
@@ -86,19 +96,25 @@ export async function diskCleaner({ held, bin, action = 'check' } = {}) {
       await removeSweep();
       return { state: 'removed', job: 'build-sweep', message: 'removed the build-sweep job that check-in installed' };
     }
-    const before = inspect(held);
+    const { report: before, full } = inspect(held);
     if (!['install', 'upgrade'].includes(action) || !fs.existsSync(agentPath(CHECK_IN))) return before;
     if (before.state === 'covered' && before.job === 'disk-prune' && fleetOwned()) {
       await removeSweep();
       return { ...before, message: `${before.message}; removed the extra build-sweep job` };
     }
-    const repair = action === 'install' && before.state === 'unloaded' && before.job === 'build-sweep' && fleetOwned();
-    if (before.state !== 'missing' && !repair) return before;
-    const r = await installSweep(bin, { fleet: true, onlyMissing: !repair });
-    const after = inspect(held);
+    // A failed bootstrap can leave our plist behind. Retry only the load, never boot out a concurrent install.
+    if (!full && before.state === 'unloaded' && fleetOwned()) {
+      const r = await run('/bin/launchctl', ['bootstrap', `gui/${process.getuid()}`, agentPath(SWEEP)]);
+      const { report } = inspect(held);
+      return r.code && report.state === 'unloaded' ? { ...report, error: r.stderr.trim() || `launchctl bootstrap exited ${r.code}` } : report;
+    }
+    if (before.state !== 'missing') return before;
+    const r = await installSweep(bin, { fleet: true });
+    const { report: after } = inspect(held);
     if (!r.ok) return { ...after, error: r.error || 'launchctl could not load build-sweep' };
     return after.state === 'covered' && !r.existing && !r.held ? { ...after, message: 'installed build-sweep to clean up idle build output' } : after;
   } catch (e) {
+    if (action === 'remove') return { state: 'remove-failed', job: 'build-sweep', message: 'could not remove the disk cleaner', error: e.message, fix: 'housesitter fleet check-in --uninstall' };
     return { state: 'unknown', message: "couldn't verify disk cleanup on this Mac", error: e.message, fix: 'housesitter doctor' };
   }
 }
