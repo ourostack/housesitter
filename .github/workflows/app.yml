@@ -33,7 +33,7 @@ jobs:
             xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app/$1.xcresult" "${@:2}" | grep -E "error:|Test Case.*(passed|failed)|\*\* "
             return "${PIPESTATUS[0]}"
           }
-          tests first && exit
+          tests first -skip-testing:HousesitterUITests/FeelTests && exit # the feel and duo jobs below run every one of those
           # A busy simulator can lose a tap: it registers its touch screen twice and cancels the touch. So what failed gets one
           # more try, here because xcodebuild's own -retry-tests-on-failure forgets it when the runner restarts after a failure.
           failed=$(xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/app/first.xcresult" | jq -r '..|objects|select(.nodeType=="Test Case" and .result=="Failed")|"-only-testing:HousesitterUITests/"+(.nodeIdentifier|rtrimstr("()"))')
@@ -68,6 +68,7 @@ jobs:
         cd app && xcodegen -q
   # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this.
   feel:
+    permissions: { contents: read, issues: write } # a phone that stalls goes on an issue here (ouro-ui-apple#558)
     uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter

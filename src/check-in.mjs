@@ -9,6 +9,7 @@ import path from 'node:path';
 import { Duplex, Writable } from 'node:stream';
 import tls from 'node:tls';
 import { problems } from './fleet.mjs';
+import { readJson } from './recovery.mjs';
 
 export const PAGE_PORT = 8443; // HTTPS_PORT in device/page.py; the KVM's own web page keeps 443
 export const TAG = 'tag:kvm';
@@ -154,18 +155,86 @@ export function maySleep(run = spawnSync) {
 
 export const diskFreeGb = (dir = os.homedir()) => { const s = fs.statfsSync(dir); return Math.round((s.bavail * s.bsize) / 1e9); };
 
+export const UNSAID = 'macOS would not say whether this Mac is managed';
+
 /** Why this Mac may not say the house is there, or null. Asked every time: a Mac can be enrolled, or start to sleep, later. */
 export function notForHouse({ kind } = {}, run = spawnSync) {
   if (kind !== 'personal') return 'it takes a Mac marked --kind personal';
-  if (!/^MDM enrollment: No/m.test(run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 5000 }).stdout || '')) return 'this Mac is managed, or macOS would not say';
+  const [, managed] = /^MDM enrollment: (\w+)/m.exec(run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 5000 }).stdout || '') ?? [];
+  if (managed !== 'No') return managed ? 'this Mac is managed' : UNSAID;
   return maySleep(run) ? 'this Mac sleeps, or goes elsewhere, where it would hide an outage' : null;
 }
 
-/** Tells the Worker outside the house (push/worker.mjs) that this Mac is there, for each phone in `ids`. A phone it doesn't
- *  know is left out of what this returns; after any other failure it stays, to be tried again next time. */
-export async function stillHere(ids, { fetchFn = fetch } = {}) {
-  const known = await Promise.all(ids.map((id) => fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers: { 'user-agent': 'housesitter-mac' }, signal: AbortSignal.timeout(20000) }).then((r) => r.status !== 404, () => true)));
-  return ids.filter((_, i) => known[i]);
+// A display name alone doesn't enroll an agent. A matching Ouro v2 status does, even
+// when the daemon is down: status can report a ready bundle with no running daemon.
+// Ouroboros takes only its own spelling, the agent's folder: "slugger", where the fleet's name for it may be "Slugger".
+export function agentReport(name, { run = spawnSync, home = os.homedir() } = {}) {
+  if (!name) return null;
+  const agent = name.trim().toLowerCase();
+  let folders = [];
+  try { folders = fs.readdirSync(path.join(home, 'AgentBundles')); } catch { /* none here: ouro-v2 says so below */ }
+  const own = folders.find((f) => f.toLowerCase() === `${agent}.ouro`)?.slice(0, -'.ouro'.length) ?? name;
+  const r = run(path.join(home, '.local', 'bin', 'ouro-v2'), ['status', '--agent', own, '--json'], { encoding: 'utf8', timeout: 10000 });
+  let data;
+  if (r.status === 0) {
+    try { data = JSON.parse(r.stdout)?.data; } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+  }
+  if (typeof data?.agent !== 'string' || data.agent.toLowerCase() !== agent) {
+    console.error(`No matching agent status. A watched copy will count as unavailable. Check ouro-v2 status --agent ${own} --json.`);
+    return null; // absence still counts for a copy the Worker already knows
+  }
+  // A pause is the person's own choice, and stops only what the agent sends unprompted, never its replies.
+  return { agent, ready: data.daemon_running === true && data.ready === true };
+}
+
+// Upgrade a hash from an older KVM once. Keep the same copy even if its tailnet address changes.
+export function housePhones(known, answers) {
+  const phones = new Map();
+  for (const key of [...known, ...answers.flatMap((a) => a.house ?? [])]) {
+    const [id, copy] = key.split('.');
+    if (!phones.has(id) || (copy && phones.get(id) === id)) phones.set(id, key);
+  }
+  return [...phones.values()];
+}
+
+/** Keep phones through transient failures, but only confirm what the Worker actually accepted. */
+export async function stillHere(ids, { fetchFn = fetch, report } = {}) {
+  const results = await Promise.all(ids.map(async (key) => {
+    const [id, copy, proof] = key.split('.');
+    const headers = { 'user-agent': 'housesitter-mac' };
+    let body;
+    if (report && proof) {
+      const agent = createHash('sha256').update(JSON.stringify([id, report.agent])).digest('hex').slice(0, 32);
+      headers['content-type'] = 'application/json';
+      body = JSON.stringify({ agent, copy, proof, ready: report.ready, gone: report.gone });
+    }
+    const r = await fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(20000) }).catch(() => null);
+    if (r?.status === 404 || (report?.gone && r?.status === 200)) return { known: false };
+    if (body && r?.status !== 200) console.error(`Agent check-in failed (${r ? `HTTP ${r.status}` : 'no connection'}). ${report.gone ? 'The phone may still warn about this copy.' : 'The next check-in will try again.'}`);
+    const watched = body && !report.gone && r?.status === 200 && (await r.json().catch(() => ({}))).watched === true;
+    return { known: true, received: r?.status === 200, watched };
+  }));
+  return { known: ids.filter((_, i) => results[i].known), received: results.some((r) => r.received), watched: results.some((r) => r.watched) };
+}
+
+// Retirement isn't a check-in: it doesn't say the house is online, even if the Mac now sleeps.
+async function retireCopies(pending, fetchFn) {
+  const left = [];
+  for (const { agent, phones } of pending) {
+    const { known } = await stillHere(phones, { fetchFn, report: { agent, gone: true } });
+    if (known.length) left.push({ agent, phones: known });
+  }
+  return left;
+}
+
+/** Notes in `file` which agent this Mac now reports, or none, and tells the Worker that the one it reported before is gone
+ *  from here. It is noted before it is sent, so a Mac that goes down in between still does it. False while some wait. */
+export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
+  const was = readJson(file, {}), on = name?.trim().toLowerCase() || null;
+  const keep = (retiring) => { const now = { on, retiring }; if (JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
+  const ended = was.on && was.on !== on ? [{ agent: was.on, phones: phones.filter((key) => key.includes('.')) }] : [];
+  const retiring = keep([...(was.retiring ?? []).filter((p) => p.agent !== was.on), ...ended].filter((p) => p.agent !== on && p.phones.length));
+  return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and `mail`, what waits there for this Mac's agent, when `rec.takes`. One that fails never keeps the others from hearing. */
@@ -203,13 +272,13 @@ export function letter({ id, text, about, at, by }, kvm, command) {
 ${text}
 --- end of the message ---
 
-Answer in the app, with this command. What you write in this turn reaches nobody:
+Your reply to this is what ${by} reads: Housesitter puts it in the app as yours, word for word, with a notification. If that fails, Housesitter tells you.
+
+To say more later, such as when a longer job is done, run this in a session whose shell has the network. This turn's has none:
 
 ${command} fleet answer ${id} --kvm ${kvm} <<'ANSWER'
-<your answer>
-ANSWER
-
-The answer shows in the app as yours, with a notification. Run it again with other words to say more, such as when a longer job is done. If the command fails twice, reach ${by} the way you usually do.`;
+<your words>
+ANSWER`;
 }
 
 /** Hands each message to the agent, then tells its KVM that the agent has it. One that fails stays on the KVM, which gives it again in a minute. */
@@ -217,7 +286,7 @@ export async function handOver(answers, { agent, give, has = (id) => hasIt(agent
   const all = answers.flatMap(({ kvm, mail }) => (Array.isArray(mail) ? mail : []).filter((m) => ID.test(m?.id) && typeof m.text === 'string').map((m) => ({ ...m, kvm })));
   return Promise.all(all.map(async ({ kvm, ...m }) => {
     try { // one that can't be given never keeps the others, or the rest of the check-in, from going on
-      const r = has(m.id) ? { code: 0 } : await give({ key: m.id, text: letter(m, kvm, command), accepted: () => has(m.id) });
+      const r = has(m.id) ? { code: 0 } : await give({ id: m.id, kvm, by: m.by, text: m.text, letter: letter(m, kvm, command), accepted: () => has(m.id) });
       if (r.code !== 0) return { kvm, id: m.id, ok: false, why: r.stderr };
       await post(kvm, { message: m.id }, fetchFn);
       return { kvm, id: m.id, ok: true };

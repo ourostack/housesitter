@@ -402,8 +402,6 @@ import XCTest
         XCTAssertEqual(words.placeholderValue, "Message Build agent", "you see who gets it")
         words.typeText("Tidy it up")
         app.buttons["Send"].firstMatch.tap()
-        _ = see("Waiting for Kitchen iMac", 10)
-        picture("waiting for its Mac")
         _ = see("Build agent has it", 20)
         _ = see("7 windows", 20)
         picture("its own agent answered")

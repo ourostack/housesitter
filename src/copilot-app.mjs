@@ -225,7 +225,7 @@ const run = (file, argv, { timeoutMs = 30000 } = {}) => new Promise((res) => {
 });
 
 // The hackamore this package depends on, run with the node that runs housesitter.
-function bundledHackamore() {
+export function bundledHackamore() {
   try { return [process.execPath, path.join(path.dirname(fileURLToPath(import.meta.resolve('@ouro.bot/hackamore'))), '..', 'bin', 'hackamore.mjs')]; } catch { return null; }
 }
 

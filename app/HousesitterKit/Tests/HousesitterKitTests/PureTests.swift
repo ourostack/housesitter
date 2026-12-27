@@ -319,7 +319,19 @@ import Testing
         #expect(plainWords(answer) == "Done\nOn Studio I:\n1. Closed Update\n2. Left the files\n• one\n• under it\nls -la\nMac, Free\nStudio, 412 GB")
     }
 
+    @Test func anUnfinishedAnswerKeepsItsWords() {
+        #expect(plainWords("2 * 3 * 4, snake_case_name and **half a") == "2 * 3 * 4, snake_case_name and half a")
+        #expect(plainWords("Read [résumé](") == "Read résumé")
+        #expect(plainWords("Read [résumé](https://example.invalid/a_b") == "Read résumé https://example.invalid/a_b")
+        #expect(plainWords("**Déjà fini** and **café encore") == "Déjà fini and café encore")
+    }
+
     @Test func plainWordsStayAsTheyAre() {
-        for text in ["Studio froze at 9:16. It still has power.", "2 * 3 * 4, snake_case_name and **half a", ""] { #expect(plainWords(text) == text) }
+        for text in ["Studio froze at 9:16. It still has power.", "2 * 3 * 4, snake_case_name and **/*.log", "[1] [sic] (really!)", ""] {
+            #expect(plainWords(text) == text)
+        }
+        #expect(plainWords(#"\*\*literal and \_open \[partial]( here"#) == "**literal and _open [partial]( here")
+        #expect(plainWords("`**literal and _open`") == "**literal and _open")
+        #expect(plainWords("```swift\n**literal and _open [partial]( here") == "**literal and _open [partial]( here")
     }
 }

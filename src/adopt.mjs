@@ -147,12 +147,13 @@ async function storeSecret(x, name, value) {
 
 // Seal this Mac's peer-link key on the KVM, with the owner's standing authorization (config peer.standing_auth) beside it,
 // so a signed request for a privileged op needs no one at a console. Used by the adopt step and `peer authorize`.
+// `keyOnly` (a second controller, `controller add`) sends the key alone: what the owner authorized on the KVM stays as it is.
 export const peerKid = () => `mac-${os.hostname().replace(/\.local$/, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'controller'}`;
-export async function pushPeerTrust(x) {
+export async function pushPeerTrust(x, { keyOnly = false } = {}) {
   const dir = path.dirname(x.configFile);
   const k = PS.ensureKey(dir, peerKid());
   let sa = null;
-  try { sa = JSON.parse(fs.readFileSync(x.configFile, 'utf8')).peer?.standing_auth || null; } catch { /* none recorded */ }
+  if (!keyOnly) try { sa = JSON.parse(fs.readFileSync(x.configFile, 'utf8')).peer?.standing_auth || null; } catch { /* none recorded */ }
   const r = await x.deps.ssh(`python3 ${DIR}/sitter.py peer-trust add`, JSON.stringify({ kid: k.kid, key: k.key, mac: os.hostname(), ...(sa ? { standing_auth: sa } : {}) }));
   if (r.status !== 0) return { ok: false, detail: `peer-trust failed: ${String(r.stderr).slice(0, 160)}` };
   let out = {};

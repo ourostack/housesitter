@@ -9,6 +9,8 @@ import json
 import urllib.error
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -575,6 +577,63 @@ class TailnetRecovery(unittest.TestCase):
         retried = self.tick(self.DOWN, subprocess.CompletedProcess([], 0), self.UP)
         self.assertEqual(self.calls, [["pidof", "tailscaled"], self.START, ["pidof", "tailscaled"]])
         self.assertEqual(retried["last_start"], {"at": self.now, "result": "started"})
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux's processes, as on the KVM; CI runs it")
+class TailnetRecoveryWithRealProcesses(unittest.TestCase):
+    """TailnetRecovery fakes every process call. Here a process called tailscaled is really killed, the way the kernel
+    kills one when memory runs out (SIGKILL), and the sitter finds it gone and starts it again (#1458)."""
+
+    def pids(self):
+        return subprocess.run(["pidof", "tailscaled"], capture_output=True, text=True).stdout.split()
+
+    def wait_for(self, state):
+        for _ in range(100):
+            if W.tailscaled_state() == state:
+                return
+            time.sleep(0.05)
+        self.fail("tailscaled was never %s" % state)
+
+    def kill_ours(self):
+        for pid in self.pids():
+            if os.path.dirname(os.path.realpath("/proc/%s/exe" % pid)) == self.root:
+                os.kill(int(pid), signal.SIGKILL)
+
+    def test_a_killed_tailscaled_is_running_again_after_one_check(self):
+        missing = [t for t in ("pidof", "start-stop-daemon") if not shutil.which(t)]
+        why = "no %s here" % " or ".join(missing) if missing else "a real tailscaled runs here" if self.pids() else None
+        if why:
+            self.assertFalse(os.environ.get("CI"), "CI must run this: " + why)
+            self.skipTest(why)
+        self.root = os.path.realpath(scratch())
+        self.addCleanup(self.kill_ours)
+        config, daemon, init = (os.path.join(self.root, n) for n in ("tailscale.json", "tailscaled", "S99tailscale"))
+        with open(config, "w") as f:
+            f.write('{"enable": true}')
+        shutil.copy(os.path.realpath(shutil.which("sleep")), daemon)
+        with open(init, "w") as f:
+            # The KVM's own line, so the killed one's PID file is still there at the restart. Its script then sets up
+            # routing, which gives the program time to appear; this one waits for it.
+            f.write('#!/bin/sh\n[ "$1" = start ] || exit 2\nstart-stop-daemon -S -b -m -p %s.pid -x %s -- 300 || exit 1\n'
+                    'until pidof tailscaled >/dev/null; do sleep 0.05; done\n' % (daemon, daemon))
+        os.chmod(init, 0o755)
+        logs = []
+        with patch.object(W, "TAILSCALE_CONFIG", config), patch.object(W, "TAILSCALE_INIT", init):
+            subprocess.run([init, "start"], check=True, timeout=10)
+            before = self.pids()
+            self.assertEqual(len(before), 1)
+            healthy = W.keep_tailscaled(None, 1_800_000_000_000, logs.append)
+            self.assertEqual((healthy, logs), ({"state": "running"}, []), "a running one is left alone")
+
+            os.kill(int(before[0]), signal.SIGKILL)
+            self.wait_for("stopped")
+            status = W.keep_tailscaled(healthy, 1_800_000_060_000, logs.append)
+
+            after = self.pids()
+            self.assertEqual(len(after), 1)
+            self.assertNotEqual(after, before, "a new process, not the killed one")
+            self.assertEqual(status, {"state": "running", "last_start": {"at": 1_800_000_060_000, "result": "started"}})
+            self.assertEqual(logs, ["tailscaled: started; running"])
 
 
 class AgentReplies(unittest.TestCase):
@@ -3602,6 +3661,32 @@ class TheAppRingsToo(unittest.TestCase):
             W.ring_app(opener=lambda req, timeout: sent.append(req.full_url) or io.BytesIO(), to="here/")
             W.ring_app(opener=lambda req, timeout: 1 / 0, to="here/")  # no internet costs the sitter nothing
         self.assertEqual(sent, [W.APP_PUSH + "here/sealed"])
+
+    def test_the_house_checks_in_each_minute_even_when_looks_are_far_apart(self):
+        now, sent = [0], []
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] > 300:
+                raise StopIteration
+
+        def post(to):
+            self.assertEqual(to, "here/")
+            sent.append(now[0])
+            now[0] += 7  # a slow post doesn't shift each subsequent deadline
+
+        def thread(target, daemon):
+            self.assertIs(target, W.check_in_house)
+            return types.SimpleNamespace(start=target)
+
+        cfg = {"name": "studio", "interval_sec": 600, "boot_watch": False}
+        with patch.multiple(W, load=lambda *_: cfg, load_secret=lambda *_: None, has_secret=lambda *_: False,
+                            record_boot_start=lambda: None, make_logger=lambda: lambda *_: None, make_power=lambda _: None,
+                            ring_app=post, time=types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep),
+                            threading=types.SimpleNamespace(Thread=thread)):
+            with self.assertRaises(StopIteration):
+                W.main(["run"])
+        self.assertEqual(sent, [0, 60, 120, 180, 240, 300])
 
 
 class FrameGridWithoutFilters(unittest.TestCase):

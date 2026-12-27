@@ -303,6 +303,16 @@ class Served(ServerCase):
         ask = lambda **more: json.loads(self.ask("POST", "/api/check-in", json.dumps(dict({"name": "Studio"}, **more)))[1])
         self.assertEqual(ask(), {"ok": True})
         self.assertEqual(ask(house=True), {"ok": True, "house": [hashlib.sha256(b"sealed").hexdigest()]})
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        want = json.dumps({"name": "Studio", "house": True, "watch_agent": True})
+        def keys(login, device):
+            headers = {"Tailscale-User-Login": login, "X-Forwarded-For": device}
+            return json.loads(self.ask("POST", "/api/check-in", want, headers)[1])["house"]
+        self.assertEqual(keys("other@example.com", "192.0.2.1"), page.houses())
+        first = keys(ME["Tailscale-User-Login"], "192.0.2.1")
+        self.assertEqual(first, page.houses("192.0.2.1"))
+        self.assertNotEqual(first, keys(ME["Tailscale-User-Login"], "192.0.2.2"))
+        self.assertNotIn("sealed", first[0])
 
 
 class Control(ServerCase):
