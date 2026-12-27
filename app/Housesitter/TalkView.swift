@@ -113,7 +113,7 @@ struct TalkView: View {
         }
     }
 
-    private static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")
+    static let face = Bundle.main.url(forResource: "Housesitter", withExtension: "png")
 
     private struct Row { var offset: Int; var said: Talk.Said; var day: String?; var continued: Bool }
 
