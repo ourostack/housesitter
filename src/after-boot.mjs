@@ -8,7 +8,7 @@ import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { atomicState, disabledMap, readPlist } from './calendar-jobs.mjs';
 import { loadConfig } from './config.mjs';
-import { hhmm, iso, readJson, recordIncident, run } from './recovery.mjs';
+import { CLEANERS, hhmm, iso, readJson, recordIncident, run } from './recovery.mjs';
 
 // A login is given this long, from when a pass first sees it, before anything counts as not started. (loginwindow also runs
 // while the login screen waits, so its own start can be long before the login.)
@@ -169,8 +169,8 @@ export function report({ st, jobs, d }) {
   for (const j of bad) {
     const s = st.started[j.label];
     const why = s?.error ? `launchctl would not start it: ${s.error}` : j.waiting && s ? 'Housesitter asked launchd to start it, and it still has not started' : j.why;
-    const fix = j.why === 'not loaded' ? `launchctl bootstrap gui/${d.uid} '${j.file}'` : !j.waiting && !j.no_answer && j.file.endsWith(`${j.label}.plist`) ? `read its log, at the path after StandardErrorPath in ${j.file}` : null;
-    L.push(`- ${j.label}${s && !s.error ? ' (started by Housesitter)' : ''}: ${why}${j.why === 'not loaded' ? ', though launchctl does not have it switched off' : ''}${fix ? `. ${j.why === 'not loaded' ? 'To load it' : 'Next'}: ${fix}` : ''}${j.why === 'not loaded' ? '. If a person switched it off in Login Items, leave it off and add it to launchd_disabled in config.json' : ''}`);
+    const fix = j.why === 'not loaded' && CLEANERS.includes(j.label) ? null : j.why === 'not loaded' ? `launchctl bootstrap gui/${d.uid} '${j.file}'` : !j.waiting && !j.no_answer && j.file.endsWith(`${j.label}.plist`) ? `read its log, at the path after StandardErrorPath in ${j.file}` : null;
+    L.push(`- ${j.label}${s && !s.error ? ' (started by Housesitter)' : ''}: ${why}${j.why === 'not loaded' ? ', though launchctl does not have it switched off' : ''}${fix ? `. ${j.why === 'not loaded' ? 'To load it' : 'Next'}: ${fix}` : ''}${j.why === 'not loaded' && CLEANERS.includes(j.label) ? ". It deletes files, so don't load it unless whoever looks after this Mac wants it" : ''}${j.why === 'not loaded' ? '. If a person switched it off in Login Items, leave it off and add it to launchd_disabled in config.json' : ''}`);
   }
   const info = jobs.filter((j) => j.state === 'info').map((j) => j.label);
   if (info.length) L.push(`For information only, leave these as they are: ${info.join(', ')}. They are not loaded; they were installed for every user of this Mac, which is not enrolled in management.`);

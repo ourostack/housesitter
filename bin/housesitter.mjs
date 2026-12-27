@@ -42,6 +42,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import { diskCleaner, doctorCleaner } from '../src/disk-cleaner.mjs';
 import * as Reply from '../src/app-reply.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
@@ -304,7 +305,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
-  const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner: opt.uninstall ? null : await diskCleaner(), spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
@@ -771,7 +772,9 @@ async function main() {
       if (r.status === 0) lines.push(`agent host ${h}: ssh ✓`);
       else { unreachable++; lines.push(`agent host ${h}: ssh ✗ (${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').pop().slice(0, 140)}). Fix: turn on Tailscale SSH there, or install this Mac's agent key and add a ${h} host alias to ~/.ssh/config`); }
     }
-    if (json) emit({ lines }); else console.log(lines.join('\n'));
+    const cleaner = await doctorCleaner();
+    if (cleaner) lines.push(...cleaner.lines);
+    if (json) emit({ lines, ...(cleaner ? { disk_cleaner: cleaner.state } : {}) }); else console.log(lines.join('\n'));
     return unreachable || broken.length ? 1 : 0;
   }
 

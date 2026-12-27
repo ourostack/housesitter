@@ -319,6 +319,27 @@ test('a deploy stopped part way through its jobs is finished by the next one', a
   assert.ok(!off.calls.some((c) => c.startsWith('bootstrap')));
 });
 
+test('no deploy loads a disk cleaner that is not loaded, even one whose last run on a release failed', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const labels = ['build-sweep', 'disk-prune', 'timed'].map((n) => `bot.ouro.housesitter.${n}`), timed = labels[2];
+  for (const l of labels) writePlist(f, l, plist(l, ['/usr/bin/node', path.join(f.clone, 'bin', 'housesitter.mjs')], { interval: 600 }));
+  f.publish('0.10.0');
+  const failing = statefulLaunchctl(new Set(labels), {}, { exits: Object.fromEntries(labels.map((l) => [l, 1])) });
+  assert.ok(!(await run(f, { launchctl: failing.fn, sleep: () => {} })).ok);
+  assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')).sort(), [...labels].sort());
+  // Somebody unloads all three. The next hourly deploy and the next release put back only the job that deletes nothing.
+  for (const v of [null, '0.11.0']) {
+    if (v) f.publish(v);
+    const lc = statefulLaunchctl(new Set());
+    await run(f, { launchctl: lc.fn, sleep: () => {} });
+    const changed = lc.calls.filter((c) => !c.startsWith('print'));
+    assert.ok(changed.every((c) => c.includes(timed)), changed.join('\n'));
+    if (!v) assert.ok(changed.some((c) => c.startsWith('bootstrap')), 'the stand-in does load a job that is put back');
+  }
+});
+
 test('a rollback is not removed by a newer deploy that finishes at the same moment', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));

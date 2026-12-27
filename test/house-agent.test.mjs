@@ -31,16 +31,17 @@ const loader = `
   }
   child.execFile = (file, args, opts, done) => {
     if (file === '/usr/bin/osascript') return done(null, '[]', '');
-    note({ launchctl: args[0] });
+    note({ launchctl: args[0], what: args.at(-1) });
+    if (args[0] === 'print') return done(Object.assign(new Error('not found'), { code: 113 }), '', 'Could not find service');
     if (made.failLoad && args[0] === 'bootstrap') return done(new Error('refused'), '', 'bootstrap refused');
-    done(null, made.off ? '"${LABEL}" => disabled' : '', '');
+    done(null, args[0] === 'print-disabled' ? 'disabled services = {\\n' + (made.off ? '"${LABEL}" => disabled\\n' : '') + '}\\n' : '', '');
   };
   syncBuiltinESMExports();
   globalThis.fetch = async (url, opts) => {
     if (url.endsWith(':8443/api/macs')) return Response.json({ macs: [] });
     if (url.endsWith(':8443/api/check-in')) {
       const b = JSON.parse(opts.body);
-      note({ page: b.gone ? 'gone' : 'on' });
+      note({ page: b.gone ? 'gone' : 'on', problems: b.problems });
       return Response.json({ ok: true, house: b.house ? (made.noPhone ? [] : ['${KEY}']) : undefined });
     }
     if (!url.includes('/here/')) throw new Error('unexpected request');
@@ -163,4 +164,18 @@ test('uninstalling with the Worker down still takes this Mac off the page, says 
   const again = m.run(['--uninstall']);
   assert.deepEqual([again.said, again.status], [['gone'], 0], again.stdout + again.stderr);
   assert.deepEqual(m.run([]).said, [], 'and a check-in by hand does not bring it back');
+});
+
+test('no check-in starts a cleaner: a new Mac and one already joined only say that nothing cleans the disk', (t) => {
+  const SWEEP = 'bot.ouro.housesitter.build-sweep', none = "nothing cleans this Mac's disk by itself: run housesitter doctor on it";
+  const fresh = mac(t), joined = mac(t, { name: 'Studio' });
+  for (const [m, r] of [[fresh, fresh.run(['--install', '--kind', 'personal'])], [fresh, fresh.job()], [joined, joined.job()], [joined, joined.run(['--install'])], [joined, joined.job()]]) {
+    assert.ok(r.all.find((x) => x.page).problems.includes(none), r.stderr);
+    const changes = r.all.filter((x) => x.launchctl && !x.launchctl.startsWith('print'));
+    assert.ok(changes.every((x) => x.what.includes(LABEL)), JSON.stringify(changes));
+    const jobs = path.dirname(m.plist);
+    assert.deepEqual(fs.existsSync(jobs) ? fs.readdirSync(jobs).filter((f) => f !== `${LABEL}.plist`) : [], []);
+  }
+  fs.writeFileSync(joined.config, JSON.stringify({ macs: {}, fleet: { name: 'Studio' }, launchd_disabled: [SWEEP] }));
+  assert.ok(!joined.job().all.find((x) => x.page).problems.includes(none), 'switched off on purpose is not a fault');
 });

@@ -15,6 +15,7 @@ import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { loadConfig } from './config.mjs';
 import { Refusal } from './hands.mjs';
+import { CLEANERS } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;
@@ -371,7 +372,11 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     // Noted: it has not run on this release yet. Not loaded as well means a deploy was stopped between taking it out and putting
     // it back.
     const noteText = readText(note);
-    const noted = noteText !== null || mine.has(label);
+    // Somebody may have unloaded a cleaner to keep files, so a deploy never loads one again. If a stopped deploy left it out,
+    // the Mac's page and doctor say that nothing cleans the disk.
+    const out = !loaded && CLEANERS.includes(label);
+    if (out && !dry) fs.rmSync(note, { force: true });
+    const noted = !out && (noteText !== null || mine.has(label));
     const reload = (loaded && plan.rewrite) || (noted && (!loaded || !argsLive(launchctl, uid, label, liveBinPath, plan)));
     const kick = !reload && loaded && (plan.scripts.length > 0 || (plan.keepAlive && plan.runsLive && noted));
     if (noted && !dry) toRun.push({ label, keepAlive: plan.keepAlive, noteText });
