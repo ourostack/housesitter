@@ -1117,7 +1117,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
   let sims = null;
   if (given.simulators && (t.idleSimulators || opts.dry_run)) {
     const on = t.idleSimulators, kept = {};
-    sims = { ...sweepIdleSimulators({ sims: given.simulators, processes: given.idle().processes, now, quiet: t.idleAgentQuiet, dry: opts.dry_run, late, keep: (why) => { kept[why] = (kept[why] || 0) + 1; }, out: on ? out : (m) => out(`with disk_prune.idle_simulators on: ${m}`) }), kept };
+    sims = { ...sweepIdleSimulators({ sims: given.simulators, processes: given.idle().processes, now, quiet: t.idleAgentQuiet, dry: opts.dry_run, late, until: stageEnd, keep: (why) => { kept[why] = (kept[why] || 0) + 1; }, out: on ? out : (m) => out(`with disk_prune.idle_simulators on: ${m}`) }), kept };
     if (on) {
       r.removed.push(...sims.removed); r.bytes += sims.bytes;
       for (const [k, v] of Object.entries(kept)) keeps[`simulator: ${k}`] = v;
@@ -1163,8 +1163,9 @@ export function buildSweepSummary(r) {
   let text = `build sweep (${r.why}): ${preview ? 'would free' : 'freed'} ${gib(r.freed)} from ${r.removed.length} folder(s); ${gib(r.free_after)} free${kept ? `; kept ${kept}` : ''}`;
   if (preview) {
     text += '\nDry run; nothing was removed.';
-    if (r.removed.length) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
-    else text += ' No agent on this Mac would see a change.';
+    if (r.removed.some((x) => x.simulator)) text += ' Each simulator marked "would delete" goes with the apps and data in it.';
+    if (r.removed.some((x) => !x.simulator)) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
+    if (!r.removed.length) text += ' No agent on this Mac would see a change.';
     if (r.colima) text += ' Colima data stays.';
     if (r.with_idle_agents) text += ` With disk_prune.idle_agents on, it would also free ${gib(r.with_idle_agents.bytes)} from ${r.with_idle_agents.removed.length} folder(s) of idle agents.`;
     if (r.with_idle_simulators) text += ` With disk_prune.idle_simulators on, it would also free ${gib(r.with_idle_simulators.bytes)} from ${r.with_idle_simulators.removed.length} simulator(s).`;
@@ -2141,19 +2142,23 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const dirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
       return dirs(claudeTmp).flatMap(dirs).filter((d) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(path.basename(d)));
     },
-    // This user's simulators; null when simctl did not answer. No simulator folder means none, and nothing is run: on a Mac without
+    // This user's simulators; null when simctl did not answer, or the record of the ones macOS made itself could not be read. No simulator folder means none, and nothing is run: on a Mac without
     // developer tools xcrun asks the person to install them.
     simulators: {
       list: () => {
         const root = path.join(home, 'Library', 'Developer', 'CoreSimulator', 'Devices');
         if (!fs.existsSync(root)) return [];
         const r = sh('/usr/bin/xcrun', ['simctl', 'list', '-j', 'devices', 'devicetypes'], { timeout: 120000 });
+        // DefaultDevices names, by runtime and device type, each simulator macOS made itself.
+        const own = sh('/usr/bin/plutil', ['-extract', 'DefaultDevices', 'xml1', '-o', '-', path.join(root, 'device_set.plist')], { timeout: 60000 });
+        if (own.error || own.status !== 0) return null;
+        const record = (udid) => { try { return fs.statSync(path.join(root, udid, 'device.plist')).mtimeMs; } catch { return NaN; } }; // no date: it stays
         try {
           const { devices, devicetypes } = JSON.parse(r.stdout), types = new Map(devicetypes.map((x) => [x.identifier, x.name]));
           return Object.values(devices).flat().map((d) => {
             const dir = path.join(root, d.udid);
             // Its record also changes when it is made, renamed, started or stopped.
-            return { udid: d.udid, dir, name: d.name, type: types.get(d.deviceTypeIdentifier), state: d.state, used: Math.max(Date.parse(d.lastUsedAt) || 0, fs.statSync(path.join(dir, 'device.plist')).mtimeMs), bytes: (d.dataPathSize || 0) + (d.logPathSize || 0) };
+            return { udid: d.udid, dir, name: d.name, type: types.get(d.deviceTypeIdentifier), own: own.stdout.includes(d.udid), state: d.state, used: Math.max(Date.parse(d.lastUsedAt) || 0, record(d.udid)), bytes: (d.dataPathSize || 0) + (d.logPathSize || 0) };
           });
         } catch { return null; }
       },
