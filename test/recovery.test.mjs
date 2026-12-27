@@ -173,3 +173,12 @@ test('a process list keeps no message that is on its way to the agent', () => {
   assert.deepEqual(kept.split('\n').map((l) => l.trim().split(/\s+/)[0]), ['PID', '10', '11', '12', '']);
   assert.match(kept, /example --flag/);
 });
+
+test('a turn that ends after the wait is left alone, even when its log is gone by then', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tell-')), bin = path.join(home, 'turn'), state = path.join(home, 'state');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.writeFileSync(bin, '#!/bin/sh\nsleep 1; exit 3\n', { mode: 0o755 });
+  assert.equal((await startTurn({ agent: 'sam', text: 'x', state, home, bin, waitMs: 50 })).code, 0);
+  fs.rmSync(state, { recursive: true });
+  await new Promise((res) => { setTimeout(res, 1500); }); // reading the log now would throw outside any test
+});

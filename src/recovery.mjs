@@ -66,11 +66,12 @@ export function startTurn({ agent, text, state, notice = NOTICE, home = os.homed
     const child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd ?? 'ignore', fd ?? 'ignore'] });
     if (fd !== null) fs.closeSync(fd);
     const said = () => (quiet ? '' : fs.readFileSync(log).subarray(from).toString().trim());
-    const done = (code, stderr = '') => { clearTimeout(timer); clearInterval(look); child.unref(); res({ code, stderr }); };
+    let over = false;
+    const done = (code, stderr = '') => { over = true; clearTimeout(timer); clearInterval(look); child.unref(); res({ code, stderr }); };
     const look = program ? setInterval(() => { if (accepted()) done(0); }, 500) : null;
     const timer = setTimeout(() => (program ? done(1, 'ouro-v2 has not taken it yet') : done(0, 'the turn was still running')), waitMs);
     child.on('error', (e) => done(1, e.message));
-    child.on('exit', (code) => (program && accepted() ? done(0) : done(code ?? 1, code === 0 ? '' : said() || `ouro-v2 run-turn exited ${code}`)));
+    child.on('exit', (code) => (over ? null : program && accepted() ? done(0) : done(code ?? 1, code === 0 ? '' : said() || `ouro-v2 run-turn exited ${code}`)));
   });
 }
 
