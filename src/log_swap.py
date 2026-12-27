@@ -211,7 +211,7 @@ class LogSwapper(S.Swapper):
                     self._swap(j, path, dirs)  # the one somebody has open belongs at the path
                     return "again"
                 return "in use"
-            if grew:
+            if grew and here.st_ino not in held:  # else its lines are added to the one somebody has open
                 j["why"] = "edited meanwhile"
                 self._swap(j, path, dirs)
                 return "again"

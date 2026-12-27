@@ -278,7 +278,19 @@ class Logs(unittest.TestCase):
         def during():
             os.unlink(p)
             os.symlink("nowhere", p)
+        L.WAIT = 20  # lsof answers only once the link has settled, and can be slow
         self.assertEqual((self.go(p, during), os.readlink(p), self.staged()), ("replaced", "nowhere", []))
+
+    def test_a_line_in_the_old_file_while_somebody_reads_the_new_one(self):
+        p, held, reader = self.session(), [], []
+
+        def during():
+            held[0].write(b"one\n")
+            held[0].close()
+            reader.append(open(p, "rb"))
+        got = self.go_held(p, held, during)
+        self.assertEqual((got, read(p), os.fstat(reader[0].fileno()).st_ino, self.staged()), ("replaced", LINES + b"one\n", os.stat(p).st_ino, []))
+        reader[0].close()
 
     def test_an_error_after_the_names_changed_never_deletes_the_original(self):
         p, held = self.session(), []
