@@ -306,7 +306,28 @@ test('free space is recorded about hourly, and the biggest growers are named whe
   assert.equal(f.log.ledger.length, 1, 'a second pass in the same hour adds no row');
   const g = fake({ freeGib: 60, breakdown: bd, wts: { '/w/r/a': { ageMs: 2 * DAY } } });
   await pass({}, g.d);
-  assert.match(g.log.told[0], /Biggest sources: session 93a4d349 40.0 GiB \(\+6.0 GiB in a day\)/);
+  assert.match(g.log.told[0], /Biggest sources: session 93a4d349 40.0 GiB \(\+6.0 GiB since an earlier breakdown, time unknown\)/);
+});
+
+test('growth messages keep the previous breakdown time, even when the measurement is reused', async () => {
+  for (const earlier of [NOW - 3 * DAY, NOW - 7 * 3600000, null]) {
+    const bd = { top: [{ name: 'swap used', size: 60 * GIB, grew: 49 * GIB }] };
+    const f = fake({ freeGib: 60, breakdown: bd });
+    f.log.state = { lastFree: 70 * GIB, breakdown: { ...(earlier == null ? {} : { at: earlier }), roots: {} }, retentionAt: NOW };
+    const rows = []; f.d.passLog = (row) => rows.push(row);
+    await pass({}, f.d);
+    const since = earlier == null ? null : new Date(earlier).toISOString().replace('.000Z', 'Z');
+    const text = `swap used 60.0 GiB (+49.0 GiB since ${since ?? 'an earlier breakdown, time unknown'})`;
+    assert.ok(f.log.told[0].includes(text), f.log.told[0]);
+    assert.equal(rows[0].breakdown.since, since);
+    assert.equal(f.log.state.breakdown.since, since);
+
+    f.d.now = () => NOW + 3600000;
+    f.d.breakdown = () => { throw new Error('the measurement should be reused'); };
+    f.log.state.toldAt = 0;
+    await pass({ force: true }, f.d);
+    assert.ok(f.log.told[1].includes(text), f.log.told[1]);
+  }
 });
 
 test('a pass that found nothing safe rests an hour before it scans again', async () => {
