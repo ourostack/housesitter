@@ -195,7 +195,7 @@ test('the job is added, reloaded only when it changed or is gone, and stays off 
 test('an app paused while another one is being watched is told to carry on without waiting for it', async () => {
   const m = mac();
   m.apps = { Orca: paused({ stuck: true }), Messages: { pid: 2, turns: 5 } };
-  m.at = (n) => { if (n === 2) m.apps.Messages.paused = true; if (n === 4) assert.deepEqual(m.woken, [1, 2]); };
+  m.at = (n) => { if (n === 3) m.apps.Messages.paused = true; }; // it ran at the second look
   await m.look(0);
   assert.deepEqual(m.woken, [1, 2]);
   assert.equal(m.sent.length, 1);

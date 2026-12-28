@@ -113,9 +113,10 @@ async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
     let left = paused, last = null;
     try {
       for (let i = 0; left.length && i < 3; i += 1) {
+        const before = last;
         last = (await deps.look(3)).apps.at(-1);
         left = left.filter((x) => still(x, same(last, x)));
-        if (i) for (const x of standing(second, last)) if (![...paused, ...later].some((y) => y.app === x.app)) { later.push(x); wake(x); }
+        if (i) for (const x of standing(before, last)) if (![...paused, ...later].some((y) => y.app === x.app)) { later.push(x); wake(x); }
       }
     } catch { last = null; }
     for (const x of paused) {
