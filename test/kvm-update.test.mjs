@@ -226,7 +226,7 @@ test('a newer adopt arriving as the update finishes keeps its release stamp', as
   const k = kvm(t);
   const marker = path.join(k.home, 'finalizing');
   const stamp = STAMP_RELEASE.replaceAll(DIR, k.home);
-  const adopt = spawn('/bin/sh', ['-c', `while [ ! -f '${marker}' ]; do sleep 0.02; done; printf '{"release":"0.6.240"}' | { ${stamp}; }`]);
+  const adopt = spawn('/bin/sh', ['-c', `while [ ! -f '${marker}' ]; do sleep 0.02; done; printf '{"release":"0.6.240"}' | { ${stamp}; }`], { timeout: 10000 });
   t.after(() => adopt.kill());
   const ssh = async (cmd, input) => {
     if (cmd === PLUGIN_COMMAND) return { status: 0, stdout: '{"state":"missing"}' };
@@ -241,7 +241,7 @@ home_for_test = Path(${JSON.stringify(k.home)})
     return spawnSync('python3', ['-IB', '-'], { input: input.replace('\nmain(', `\n${hook}\nmain(`), encoding: 'utf8' });
   };
   await updateKvm({ name: 'studio', ssh, home: k.home, b: release('0.6.230'), restart: ':', proc: path.join(k.home, 'proc'), wait: 1 });
-  await new Promise((resolve) => adopt.once('exit', resolve));
+  assert.equal(await new Promise((resolve) => adopt.once('exit', resolve)), 0);
   assert.equal(JSON.parse(k.read('release.json')).release, '0.6.240');
 });
 
