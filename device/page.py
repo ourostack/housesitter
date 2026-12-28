@@ -52,6 +52,7 @@ AGENT_SOCKET = "/tmp/ouroboros-daemon.sock.frontend"
 TALK = "housesitter-app"  # the conversation's name in the agent's own records
 ENDS = {"turn_completed": None, "turn_cancelled": "It was stopped before it finished.", "turn_failed": "Something went wrong and it couldn't finish. Send it again."}
 OWNER_ONLY = "This is for the owner, on a phone or tablet."
+IDENTITY_UNKNOWN = "Can't check this phone's identity with Tailscale. Try again in a moment."
 SAVING = threading.Lock()
 UUID = re.compile(r"[0-9a-f-]{32,36}")
 TURN = threading.Lock()
@@ -261,15 +262,21 @@ def check_in(body, device, now=None, here=""):
 
 
 def may_control(login, address, run=subprocess.run):
-    """Is this the owner, on a phone or tablet? Tailscale answers for the address: whose device it is, and its system."""
+    """Is this the owner on a phone or tablet? None means Tailscale could not answer."""
     owner = load("config.json", {}).get("owner")
     if not owner or login != owner or not re.fullmatch(r"[0-9a-fA-F.:]+", address or ""):
         return False
     try:
-        who = json.loads(run(["tailscale", "whois", "--json", address], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10).stdout)
-        return who["UserProfile"]["LoginName"] == owner and who["Node"]["Hostinfo"]["OS"] in ("iOS", "android")
+        result = run(["tailscale", "whois", "--json", address], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+        if result.returncode != 0:
+            return None
+        who = json.loads(result.stdout)
+        login, system = who["UserProfile"]["LoginName"], who["Node"]["Hostinfo"]["OS"]
+        if not isinstance(login, str) or not login or not isinstance(system, str) or not system:
+            return None
+        return login == owner and system in ("iOS", "android")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        return False
+        return None
 
 
 # What the sitter says (device/sitter.py), in words for a phone.
@@ -975,7 +982,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def owner(self):
         return may_control(self.headers.get("Tailscale-User-Login"), self.headers.get("X-Forwarded-For"))
 
-    def seen(self):
+    def seen(self, owner):
         """The Macs, with this KVM's own marked, and what the owner may do there."""
         out = {"macs": macs()}
         login = self.headers.get("Tailscale-User-Login")
@@ -991,7 +998,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         m["watch"]["check_in_at"] = checked
         mine = next(m for m in out["macs"] if "action" in m)
         mine["here"] = True
-        if self.owner():
+        if owner:
             done = work()
             out["own_work"] = own_work(int(time.time() * 1000))
             mine.update(JOB, housesitter=housesitter(), work={"now": done["now"], "last": next(iter(done["past"]), None)})
@@ -1033,10 +1040,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         path = self.path.split("?")[0]
         if path == "/api/macs":
-            return self.answer(200, dict(self.seen(), own={f: v for f, v in own_mac(int(time.time() * 1000)).items() if f in FACTS}))
+            owner = self.owner()
+            out = dict(self.seen(owner), own={f: v for f, v in own_mac(int(time.time() * 1000)).items() if f in FACTS})
+            if owner is None:
+                out["error"] = IDENTITY_UNKNOWN
+            return self.answer(503 if owner is None else 200, out)
         if path in ("/api/screen", "/api/hands", "/api/talk", "/api/work"):
             # Only a page on another address says who it is in a plain GET, and the browser keeps the answer from any but the KVMs'.
-            if not self.owner() or path not in ("/api/talk", "/api/work") and not self.from_app():
+            if path not in ("/api/talk", "/api/work") and not self.from_app():
+                return self.answer(403, {"error": OWNER_ONLY})
+            owner = self.owner()
+            if owner is None:
+                return self.answer(503, {"error": IDENTITY_UNKNOWN})
+            if not owner:
                 return self.answer(403, {"error": OWNER_ONLY})
             if path == "/api/work":
                 return self.answer(200, work())
@@ -1064,7 +1080,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         # Control comes from a KVM's page alone; Macs check in from the command line, so any page doing that is refused.
         if self.path in ("/api/do", "/api/talk"):
-            if not self.from_app() or not self.owner():
+            if not self.from_app():
+                return self.answer(403, {"error": OWNER_ONLY})
+            owner = self.owner()
+            if owner is None:
+                return self.answer(503, {"error": IDENTITY_UNKNOWN})
+            if not owner:
                 return self.answer(403, {"error": OWNER_ONLY})
         elif self.path not in ("/api/check-in", "/api/mail"):
             return self.answer(404, {"error": "no such page"})

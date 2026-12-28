@@ -152,7 +152,7 @@ class OtherKvms(PageCase):
             handler = object.__new__(page.Handler)
             handler.headers = login
             with patch.object(page.time, "time", return_value=now / 1000):
-                return next(m for m in handler.seen()["macs"] if m.get("page"))
+                return next(m for m in handler.seen(handler.owner())["macs"] if m.get("page"))
 
         self.assertNotIn("watch", self.hear(dict(peer, mac=None))["kvm-b"])
         self.hear(peer)
@@ -333,6 +333,53 @@ class Control(ServerCase):
         ok = self.whois()
         self.put("config.json", {"name": "mini"})
         self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", ok), "no owner on record: nobody")
+
+    def test_an_owner_lookup_fails_once_then_recovers(self):
+        good = self.whois()
+        run = MagicMock(side_effect=[good(), subprocess.TimeoutExpired("tailscale", 10), good()])
+        may_control = page.may_control
+        headers = dict(ME, **{"X-Forwarded-For": "100.64.0.2"})
+        with patch.object(page, "may_control", lambda login, address: may_control(login, address, run)):
+            code, body, _ = self.ask("GET", "/api/macs", headers=headers)
+            self.assertEqual(code, 200)
+            self.assertIn("action", json.loads(body)["macs"][0])
+            code, body, _ = self.ask("GET", "/api/macs", headers=headers)
+            self.assertEqual(code, 503)
+            answer = json.loads(body)
+            self.assertIn("identity", answer["error"].lower())
+            self.assertNotIn("action", answer["macs"][0])
+            self.assertIn("own", answer)
+            code, body, _ = self.ask("GET", "/api/macs", headers=headers)
+            self.assertEqual(code, 200)
+            self.assertIn("action", json.loads(body)["macs"][0])
+
+    def test_failed_lookups_are_unknown_and_never_grant_control(self):
+        good = self.whois()
+        invalid = [OSError(), subprocess.TimeoutExpired("tailscale", 10),
+                   subprocess.CompletedProcess([], 1, good().stdout),
+                   subprocess.CompletedProcess([], 0, b"not json"),
+                   subprocess.CompletedProcess([], 0, b"\xff"),
+                   subprocess.CompletedProcess([], 0, b"[]"),
+                   subprocess.CompletedProcess([], 0, b'{"Node": {}}')]
+        for result in invalid:
+            with self.subTest(result=result):
+                run = MagicMock(side_effect=result if isinstance(result, Exception) else None,
+                                return_value=None if isinstance(result, Exception) else result)
+                self.assertIsNone(page.may_control("ada@example.com", "100.64.0.2", run))
+        run = MagicMock(side_effect=OSError())
+        self.assertIs(page.may_control("other@example.com", "100.64.0.2", run), False)
+        self.assertIs(page.may_control("ada@example.com", "--help", run), False)
+        run.assert_not_called()
+
+        may_control = page.may_control
+        headers = dict(ME, Origin="https://kvm", **{"X-Forwarded-Host": "kvm", "X-Forwarded-For": "100.64.0.2"})
+        with patch.object(page, "may_control", lambda login, address: may_control(login, address, run)), patch.object(page, "do") as do:
+            for method, path in (("GET", "/api/screen"), ("GET", "/api/hands"), ("GET", "/api/talk"), ("GET", "/api/work"),
+                                 ("POST", "/api/do"), ("POST", "/api/talk")):
+                code, body, _ = self.ask(method, path, "{}", headers)
+                self.assertEqual(code, 503, path)
+                self.assertIn("identity", json.loads(body)["error"].lower())
+            do.assert_not_called()
 
     def test_anyone_else_sees_no_controls_and_cannot_use_them(self):
         self.assertNotIn("action", json.loads(self.ask("GET", "/api/macs")[1])["macs"][0])
