@@ -534,10 +534,11 @@ async function restartCopilot() {
     // What lanes left running: orphaned browsers and dev servers, and a Reins agent that has leaked while idle.
     const log = (l) => { if (!json && !opt.quiet) console.log(l); }, cfgLoad = () => loadConfig();
     const orphans = (await Reap.pass(opts, Reap.realReapDeps({ state: stateDir, cfgLoad }), log)).reaped;
+    const extensionHosts = opts.dry_run ? Reap.reportExtensionHosts(Reap.realExtensionReportDeps(), log) : undefined;
     const reins = await Reins.pass(opts, Reins.realReinsDeps({ state: stateDir, cfgLoad }), log);
     let r;
     try { r = await Disk.pass({ ...opts, progress, force: !!opt.now, t }, dd, (l) => { if (!json && !opt.quiet) console.log(l); }); } finally { unguard(); }
-    if (json) emit({ ...r, orphans, reins_restart: reins }); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
+    if (json) emit({ ...r, orphans, ...(extensionHosts ? { extension_hosts: extensionHosts } : {}), reins_restart: reins }); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
     // Someone decides from a preview, so one that couldn't finish must not look like a finished one. A real pass tries again by itself.
     const incomplete = opts.dry_run ? Disk.previewErrors(r) : [];
     if (incomplete.length) console.error(`housesitter: this preview is incomplete: ${incomplete.join('; ')}`);

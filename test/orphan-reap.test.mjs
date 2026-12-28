@@ -5,10 +5,12 @@ import {
   OR,
   isPlaywrightBrowserCommand,
   parseEtime,
+  parseExtensionPs,
   parsePsTable,
   pass,
   pickOrphans,
   reapOrphanBrowsers,
+  reportExtensionHosts,
   selectOrphanBrowsers,
   settings,
 } from '../src/orphan-reap.mjs';
@@ -269,6 +271,94 @@ test('pass kills each tree once, escalates SIGKILL when isAlive reports survivor
 test('orphan_reap.enabled false turns it off', async () => {
   const r = await pass({}, { now: () => 0, cfg: () => ({ orphan_reap: { enabled: false } }) }, () => {});
   assert.equal(r.action, 'disabled');
+});
+
+test('extension host preview reports each pipe without stopping processes or exposing paths', () => {
+  const command = '/example/copilot extension_bootstrap.mjs /private/project';
+  const rows = [
+    { pid: 10, ppid: 2, start: 'Mon Dec 28 03:00:00 2026', command },
+    { pid: 11, ppid: 2, start: 'Mon Dec 28 03:00:01 2026', command },
+    { pid: 12, ppid: 2, start: 'Mon Dec 28 04:00:00 2026', command },
+    { pid: 13, ppid: 2, start: 'Mon Dec 28 04:00:01 2026', command },
+    { pid: 14, ppid: 3, start: 'Mon Dec 28 04:00:00 2026', command },
+    { pid: 15, ppid: 3, start: 'Mon Dec 28 04:00:01 2026', command },
+    { pid: 16, ppid: 4, start: 'Mon Dec 28 04:00:00 2026', command },
+    { pid: 17, ppid: 4, start: 'Mon Dec 28 04:00:01 2026', command },
+    { pid: 18, ppid: 5, start: 'Mon Dec 28 04:00:01 2026', command },
+    { pid: 19, ppid: 6, start: 'Mon Dec 28 04:00:01 2026', command },
+    { pid: 20, ppid: 7, start: 'Mon Dec 28 04:00:01 2026', command },
+    { pid: 21, ppid: 2, start: 'Mon Dec 28 04:00:01 2026', command: 'grep extension_bootstrap.mjs' },
+    { pid: 22, ppid: 3, start: 'Mon Dec 28 03:00:00 2026', command },
+    { pid: 23, ppid: 3, start: 'Mon Dec 28 03:00:01 2026', command },
+  ];
+  const header = 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n';
+  for (const pid of [2, 3, 4, 5, 6, 7]) rows.push({ pid, ppid: 1, start: 'Mon Dec 28 02:00:00 2026', command: 'runtime' });
+  const pipe = (pid, fd, device, name) => `copilot ${pid} user ${fd}u PIPE ${device} 16384 0 ->${name}\n`;
+  const table = new Map([
+    [2, header + pipe(2, 5, '0xc', '0x1') + pipe(2, 6, '0xd', '0x2')],
+    [3, header + pipe(3, 5, '0xc', '0x1') + pipe(3, 6, '0xd', '0x2')],
+    [4, header + pipe(4, 5, '0xc', '0x1') + pipe(4, 6, '0xd', '0x2')],
+    [5, header + pipe(5, 5, '0xc', '0x1')],
+    [7, header + pipe(7, 5, '0xc', '0x1')],
+  ]);
+  for (const p of rows.slice(0, 10)) {
+    table.set(p.pid, header + pipe(p.pid, 0, '0x1', p.pid < 12 ? '0xa' : '0xc')
+      + (p.pid === 18 ? '' : pipe(p.pid, 1, '0x2', p.pid < 12 ? '0xb' : '0xd')));
+  }
+  for (const pid of [22, 23]) table.set(pid, header + pipe(pid, 0, '0x1', '0xc') + pipe(pid, 1, '0x2', '0xd'));
+  table.delete(19);
+  const logs = [];
+  const report = reportExtensionHosts({
+    processes: () => rows,
+    lsof: (pid) => table.has(pid) ? { status: 0, stdout: table.get(pid), stderr: '' } : { status: 1, stderr: '/private/project' },
+  }, (line) => logs.push(line));
+  assert.equal(report.hosts.length, 13);
+  assert.deepEqual(report.hosts.slice(0, 4).map(({ stdin, stdout }) => [stdin, stdout]), [
+    ['not held', 'not held'], ['not held', 'not held'], ['held', 'held'], ['held', 'held'],
+  ]);
+  assert.deepEqual(report.hosts.slice(4, 8).map(({ stdin, stdout }) => [stdin, stdout]), Array(4).fill(['held', 'held']));
+  assert.deepEqual([report.hosts[8].stdin, report.hosts[8].stdout], ['held', 'unreadable']);
+  assert.deepEqual([report.hosts[9].stdin, report.hosts[9].stdout], ['unreadable', 'unreadable']);
+  assert.deepEqual([report.hosts[10].stdin, report.hosts[10].stdout], ['unreadable', 'unreadable']);
+  assert.deepEqual(report.hosts.slice(11).map(({ stdin, stdout }) => [stdin, stdout]), Array(2).fill(['held', 'held']));
+  assert.equal(report.hosts[1].start, 'Mon Dec 28 03:00:01 2026');
+  assert.doesNotMatch(JSON.stringify({ report, logs }), /\/private|extension_bootstrap\.mjs/);
+});
+
+test('extension host preview makes failed process or lsof reads explicit', () => {
+  assert.equal(reportExtensionHosts({ processes: () => null, lsof: () => { throw Error('not called'); } }).error, 'process table unreadable');
+  const host = { pid: 10, ppid: 2, start: 'Mon Dec 28 03:00:00 2026', command: '/bin/copilot extension_bootstrap.mjs' };
+  const report = reportExtensionHosts({ processes: () => [host], lsof: () => { throw Error('missing'); } });
+  assert.equal(report.hosts[0].stdin, 'unreadable');
+  assert.equal(report.hosts[0].stdout, 'unreadable');
+});
+
+test('extension host preview uses ps start times and rejects changed process identities', () => {
+  const ps = [
+    '  2 1 Mon Dec 28 02:00:00 2026 /bin/runtime',
+    ' 10 2 Mon Dec 28 03:00:01 2026 /usr/bin/node /cli/extension_bootstrap.mjs /private/project',
+  ].join('\n');
+  const rows = parseExtensionPs(ps);
+  assert.equal(rows[1].start, 'Mon Dec 28 03:00:01 2026');
+  const pipe = 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n'
+    + 'copilot 2 user 0u PIPE 0xc 16384 ->0xd\n'
+    + 'copilot 2 user 1u PIPE 0xd 16384 ->0xc\n';
+  let calls = 0;
+  const report = reportExtensionHosts({
+    processes: () => (++calls === 1 ? rows : [rows[0], { ...rows[1], start: 'Mon Dec 28 04:00:00 2026' }]),
+    lsof: () => ({ status: 0, stdout: pipe, stderr: '' }),
+  });
+  assert.deepEqual([report.hosts[0].stdin, report.hosts[0].stdout], ['unreadable', 'unreadable']);
+});
+
+test('normal orphan reaping does not select extension hosts', async () => {
+  const result = await pass({}, {
+    now: () => 0, cfg: () => ({}), self: () => 999,
+    procs: () => [P(10, 1, '/bin/copilot extension_bootstrap.mjs'), P(11, 100, '/bin/copilot extension_bootstrap.mjs')],
+    cwd: () => null, kill: () => { throw Error('must not stop extension hosts'); },
+    readState: () => null, writeState: () => {},
+  });
+  assert.equal(result.action, 'ok');
 });
 
 test('an orphaned Playwright WebKit and its helpers are picked, but the system WebKit services of an app never are', () => {

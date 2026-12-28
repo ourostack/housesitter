@@ -214,6 +214,83 @@ export function listProcesses(uid = process.getuid()) {
   return parsePsTable(r.stdout);
 }
 
+// This report is observational only: a pipe being absent has not been shown to identify a stale host.
+export function parseExtensionPs(text) {
+  const rows = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*)$/.exec(line);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), start: m[3].replace(/\s+/g, ' '), command: m[4] });
+  }
+  return rows;
+}
+
+function pipeTable(result) {
+  if (!result || result.status !== 0 || result.stderr) return null;
+  const lines = String(result.stdout || '').trim().split(/\r?\n/);
+  const headers = lines.shift()?.trim().split(/\s+/) || [];
+  const fd = headers.indexOf('FD'), type = headers.indexOf('TYPE'), device = headers.indexOf('DEVICE'), name = headers.indexOf('NAME');
+  if ([fd, type, device, name].some((i) => i < 0)) return null;
+  const rows = [];
+  for (const line of lines) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length <= device) return null;
+    rows.push({ fd: fields[fd], type: fields[type], device: fields[device], name: fields.slice(device + 1).find((v) => v.startsWith('->')) });
+  }
+  return rows.length ? rows : null;
+}
+
+export function realExtensionReportDeps() {
+  return {
+    processes: () => {
+      const r = spawnSync('/bin/ps', ['-ww', '-U', String(process.getuid()), '-o', 'pid=,ppid=,lstart=,command='], {
+        encoding: 'utf8', maxBuffer: 1 << 26, timeout: 15000, env: { ...process.env, LC_ALL: 'C' },
+      });
+      const rows = r.status === 0 && !r.stderr ? parseExtensionPs(r.stdout) : [];
+      return rows.length ? rows : null;
+    },
+    lsof: (pid, stdio) => run('/usr/sbin/lsof', ['-nP', '-a', '-p', String(pid), ...(stdio ? ['-d', '0-2'] : [])]),
+  };
+}
+
+export function reportExtensionHosts({ processes, lsof }, say = () => {}) {
+  const snapshot = processes();
+  if (!Array.isArray(snapshot)) {
+    say('extension hosts: process table unreadable');
+    return { hosts: [], error: 'process table unreadable' };
+  }
+  const candidates = snapshot.filter((p) => /(?:^|\/)(?:copilot|node)\s+(?:\S+\/)?extension_bootstrap\.mjs(?:\s|$)/.test(p.command));
+  const parents = new Map();
+  const read = (pid, stdio) => {
+    try { return pipeTable(lsof(pid, stdio)); } catch { return null; }
+  };
+  const observations = candidates.map((host) => {
+    if (!parents.has(host.ppid)) parents.set(host.ppid, read(host.ppid, false));
+    return { host, parent: parents.get(host.ppid), files: read(host.pid, true) };
+  });
+  const fresh = processes();
+  const before = new Map(snapshot.map((p) => [p.pid, p]));
+  const after = new Map((Array.isArray(fresh) ? fresh : []).map((p) => [p.pid, p]));
+  const unchanged = (pid) => {
+    const a = before.get(pid), b = after.get(pid);
+    return a && b && a.ppid === b.ppid && a.start === b.start && a.command === b.command;
+  };
+  const hosts = observations.map(({ host, parent, files }) => {
+    const reliable = unchanged(host.pid) && unchanged(host.ppid) && parent && files
+      && parent.every((p) => p.type !== 'PIPE' || /^0x[0-9a-f]+$/i.test(p.device));
+    const status = (fd) => {
+      if (!reliable) return 'unreadable';
+      const matches = files.filter((p) => new RegExp(`^${fd}[rwu]?$`).test(p.fd));
+      const peer = matches.length === 1 && matches[0].type === 'PIPE' && /^->(0x[0-9a-f]+)$/i.exec(matches[0].name)?.[1];
+      if (!peer) return 'unreadable';
+      return parent.some((p) => p.type === 'PIPE' && p.device.toLowerCase() === peer.toLowerCase()) ? 'held' : 'not held';
+    };
+    return { pid: host.pid, ppid: host.ppid, start: host.start, stdin: status(0), stdout: status(1) };
+  });
+  for (const h of hosts) say(`extension host pid ${h.pid}, parent ${h.ppid}, started ${h.start}: stdin ${h.stdin}, stdout ${h.stdout}`);
+  if (!hosts.length) say('extension hosts: none found');
+  return { hosts };
+}
+
 const defaultKill = (pid, signal = 'SIGTERM') => {
   try {
     process.kill(pid, signal);
