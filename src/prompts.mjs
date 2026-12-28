@@ -327,10 +327,12 @@ export async function closeAbandoned(up, { deps: d = realDeps({}), now = Date.no
 // What each prompt says, by its window's number: its labels only, never a field. Without the Accessibility permission this
 // prints null, and asking for it here would open one more prompt, so nothing asks. UserNotificationCenter shows a prompt in a
 // larger window, with room for its shadow, and Accessibility knows only the one inside, which has the same middle. Where two
-// would fit, neither is matched.
+// would fit, neither is matched. A keychain prompt that macOS held back until the one before it closed is missing from the
+// list of windows (seen on macOS 26), but is the focused one.
 const SCREEN = `ObjC.import("CoreGraphics"); ObjC.import("ApplicationServices"); ObjC.bindFunction("_AXUIElementGetWindow", ["int", ["id", "uint32*"]]);
 const get = (el, k) => { const v = Ref(); return $.AXUIElementCopyAttributeValue(el, $(k), v) === 0 ? ObjC.castRefToObject(v[0]) : null; };
 const list = (el, k) => { const a = get(el, k), out = []; for (let i = 0; a && i < a.count; i++) out.push(a.objectAtIndex(i)); return out; };
+const windows = (pid) => { const app = $.AXUIElementCreateApplication(pid), all = list(app, "AXWindows"), front = get(app, "AXFocusedWindow"); return all.length || !front ? all : [front]; };
 const texts = (el, depth) => [...(ObjC.unwrap(get(el, "AXRole")) === "AXStaticText" ? [ObjC.unwrap(get(el, "AXValue"))] : []), ...(depth < 8 ? list(el, "AXChildren").flatMap((c) => texts(c, depth + 1)) : [])];
 const cg = (which) => ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(which, 0))), shown = cg(17), all = cg(0);
 const pids = {}; for (const w of shown) (pids[w.kCGWindowOwnerName] ||= new Set()).add(w.kCGWindowOwnerPID);
@@ -342,7 +344,7 @@ const idOf = (el) => {
   return same.length === 1 ? same[0].kCGWindowNumber : 0;
 };
 `;
-const WORDS = `${SCREEN}function run(owners) { return JSON.stringify($.AXIsProcessTrusted() ? Object.fromEntries(owners.flatMap((o) => [...(pids[o] || [])].flatMap((p) => list($.AXUIElementCreateApplication(p), "AXWindows").map((w) => [idOf(w), texts(w, 0).filter(Boolean)])))) : null); }`;
+const WORDS = `${SCREEN}function run(owners) { return JSON.stringify($.AXIsProcessTrusted() ? Object.fromEntries(owners.flatMap((o) => [...(pids[o] || [])].flatMap((p) => windows(p).map((w) => [idOf(w), texts(w, 0).filter(Boolean)])))) : null); }`;
 
 // Presses Deny in one keychain prompt, unless whyNotDeny says why not: getting here can take seconds, so it asks again at the
 // last moment. In another language than English nothing matches, and the prompt stays.
@@ -351,7 +353,7 @@ const whyNotDeny = ${whyNotDeny};
 const every = (el, role, depth) => [...(ObjC.unwrap(get(el, "AXRole")) === role ? [el] : []), ...(depth < 8 ? list(el, "AXChildren").flatMap((c) => every(c, role, depth + 1)) : [])];
 function run([id, ...names]) {
   if (!$.AXIsProcessTrusted()) return "null";
-  const w = [...(pids.SecurityAgent || [])].flatMap((p) => list($.AXUIElementCreateApplication(p), "AXWindows")).find((x) => idOf(x) === Number(id));
+  const w = [...(pids.SecurityAgent || [])].flatMap((p) => windows(p)).find((x) => idOf(x) === Number(id));
   if (!w) return JSON.stringify({ no: "its window could not be found" });
   const app = Application.currentApplication(); app.includeStandardAdditions = true;
   const buttons = () => every(w, "AXButton", 0).map((b) => [ObjC.unwrap(get(b, "AXTitle")), b]);
