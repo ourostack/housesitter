@@ -31,7 +31,7 @@ struct HomeView: View {
     var body: some View {
         OuroFoldReader { posture, _ in
             rooms(posture)
-                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) { path = [$0]; asking = nil } }
+                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
         .environment(\.sun, sun.dimmed(dark))
@@ -102,12 +102,14 @@ struct HomeView: View {
                         Group { if fleet.macs.isEmpty { Arrival() } else { front { path.append($0) } } }
                             .toolbarVisibility(.hidden, for: .navigationBar)
                             .navigationDestination(for: Mac.ID.self) { id in
-                                MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
-                                    .background {
-                                        if #unavailable(iOS 27.2) { HomeBackLabel().allowsHitTesting(false) }
-                                        Unspoken(hidden: covered).allowsHitTesting(false)
-                                    }
-                                    .navigationTransition(.zoom(sourceID: id, in: windows))
+                                PushedPage {
+                                    MacView(id: id, asking: $asking, controlling: $controlling, full: $full)
+                                        .background {
+                                            if #unavailable(iOS 27.2) { HomeBackLabel().allowsHitTesting(false) }
+                                            Unspoken(hidden: covered).allowsHitTesting(false)
+                                        }
+                                        .navigationTransition(.zoom(sourceID: id, in: windows))
+                                }
                             }
                     }
                 }
@@ -199,6 +201,14 @@ struct HomeView: View {
         Text("Notifications are off.")
         Button { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) } label: { Text("Open Settings").multilineTextAlignment(.leading) }.fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
     }
+}
+
+/// Makes a page that's pushed, and reads nothing itself: on iOS 27.2 a pushed page that reads an `@Environment(\.…)` value
+/// itself can freeze the app as it opens (ouro-ui-apple#598). Ouro UI's `OuroPushedPage` replaces it once it's released.
+private struct PushedPage<Page: View>: View {
+    @ViewBuilder var page: () -> Page
+
+    var body: some View { page() }
 }
 
 /// iOS 27.1 leaves Back unnamed on the cover. The phone can fold while the Mac is already on top.

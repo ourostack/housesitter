@@ -19,8 +19,6 @@ import Observation
         public var passed: String?
         /// It can still be taken back.
         public var back: Bool?
-        /// That Mac hasn't checked in for a while, so it may need you.
-        public var quiet: Bool?
         /// For one sent while it worked: "waiting", then "read" once the job under way has it.
         public var state: String?
         public var waiting: Bool { state == "waiting" }

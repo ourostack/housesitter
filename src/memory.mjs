@@ -1,0 +1,227 @@
+// When memory runs out, macOS pauses the largest apps, waits for a person and says so in a box. On a Mac nobody sits at,
+// messages then stop. The check-in calls this every minute, or the heartbeat where there is no check-in. It tells a paused app
+// to carry on, closes that box and tells the agent, who decides what to do about the memory. Nothing here quits an app.
+//
+// Measuring the memory and sending a message can take minutes on a busy Mac, and the next look must not wait for them. So they
+// are a process of their own (`node src/memory.mjs <state folder> <agent> <name>`), which alone writes what was told.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hhmm, iso, readJson, realTell, recordIncident, run, writeJson } from './recovery.mjs';
+import { onScreen, SCREEN } from './prompts.mjs';
+
+const PROGRAM = fileURLToPath(import.meta.url);
+export const APPS = ['Orca', 'BlueBubbles', 'Messages', 'GitHub Copilot'];
+const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN;
+const LOOK = 8, UNKNOWN = 5 * MIN, IDLE = 5 * MIN, RETRY = 5 * MIN; // a message takes less than RETRY, so two are never sent at once
+const fileOf = (state) => path.join(state, 'memory.json');
+const toldOf = (state) => path.join(state, 'memory-told.json');
+const and = (names) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
+/** What macOS says of one process (proc_pidinfo, PROC_PIDTASKALLINFO): when it started, how many turns it had on a processor,
+ *  whether a debugger holds it, whether a signal stopped it (SSTOP) and whether macOS paused it for want of memory (PROC_FLAG_PA_SUSP). */
+export function reading(base64) {
+  const b = Buffer.from(base64, 'base64'), flags = b.readUInt32LE(0);
+  return { traced: !!(flags & 2), mark: !!(flags & 0x1000), stopped: b.readUInt32LE(4) === 4, started: `${b.readBigUInt64LE(120)}.${b.readBigUInt64LE(128)}`, turns: b.readInt32LE(216) };
+}
+
+const same = (list, x) => list.find((y) => y.app === x.app && y.pid === x.pid && y.started === x.started);
+const still = (a, b) => !!a && !!b && a.turns === b.turns;
+
+/** The events that the agent has yet to hear of: of each kind and app at most one message an hour. */
+function owed(events, told, now) {
+  return events.filter((e) => { const t = told[e.key]; return !t || (e.at > t.upto && now - Date.parse(t.at) >= HOUR); });
+}
+
+/** One look, and whether there is something to tell. */
+export async function look({ state, kvm = null, deps = realDeps(), now = Date.now(), log = () => {} }) {
+  const told = readJson(toldOf(state), {}), st = { boxes: [], events: [], paused: {}, marked: {}, ...readJson(fileOf(state), {}), at: iso(now) };
+  st.events = st.events.filter((e) => !(e.at <= told[e.key]?.upto));
+  const save = () => writeJson(fileOf(state), st);
+  // Saved at once: what was done to this Mac is written down even if what follows fails.
+  const event = (key, line, times = (st.events.find((e) => e.key === key)?.times ?? 0) + 1) => {
+    st.events = [...st.events.filter((e) => e.key !== key), { key, at: iso(now), line, times }];
+    save(); log(line);
+  };
+
+  // One that was not seen to run again is looked at until it was.
+  const waiting = (app) => ['still', 'unread'].includes(st.paused[app]?.now), short = await deps.short() || Object.keys(st.paused).some(waiting);
+  const seen = await deps.look(short ? LOOK : 0);
+  if (short) {
+    const [first, second] = seen.apps;
+    const paused = second.filter((x) => {
+      const m = st.marked[x.app], known = m?.started === x.started;
+      if (known && m.turns !== x.turns) Object.assign(m, { turns: x.turns, since: iso(now) });
+      // macOS may leave its mark on an app that runs again, which may then just be idle: only a long stand counts there.
+      return !x.traced && still(same(first, x), x) && (x.stopped || (x.mark && !(known && now - Date.parse(m.since) < IDLE)));
+    });
+    const markLeft = (x) => { if (x.mark) st.marked[x.app] = { started: x.started, turns: x.turns, since: iso(now) }; };
+    for (const [app, p] of Object.entries(st.paused)) {
+      if (!waiting(app) || paused.some((x) => x.app === app)) continue;
+      const x = second.find((y) => y.app === app && y.started === p.started), e = st.events.find((y) => y.key === `woke ${app}`);
+      p.now = x ? 'runs' : 'ended';
+      if (x) markLeft(x);
+      if (e) e.line = `${app} was found paused at ${hhmm(Date.parse(p.at))} while memory was short. Housesitter told it to carry on. ${x ? 'It runs again' : 'It has ended since'}.`; // or it would be told later as still paused
+    }
+    const fresh = [];
+    for (const x of paused) {
+      const was = st.paused[x.app], key = `woke ${x.app}`;
+      if (waiting(x.app) && was.started === x.started) event(key, `${x.app} has stood still since ${hhmm(Date.parse(was.at))}, when it was found paused while memory was short. Housesitter tells it to carry on every minute.`, st.events.find((e) => e.key === key)?.times ?? 1);
+      else {
+        st.paused[x.app] = { started: x.started, at: iso(now), now: 'unread' };
+        event(key, `At ${hhmm(now)} ${x.app} was found paused while memory was short. Housesitter told it to carry on.`);
+        fresh.push(x);
+      }
+      deps.carryOn(x.pid);
+    }
+    let left = paused, last = null;
+    try {
+      for (let i = 0; left.length && i < 3; i += 1) {
+        last = (await deps.look(3)).apps.at(-1);
+        left = left.filter((x) => still(x, same(last, x)));
+      }
+    } catch { last = null; }
+    for (const x of paused) {
+      const e = st.events.find((y) => y.key === `woke ${x.app}`), after = last && same(last, x);
+      st.paused[x.app].now = !last ? 'unread' : left.includes(x) ? 'still' : after ? 'runs' : 'ended';
+      if (st.paused[x.app].now === 'runs') markLeft(after);
+      e.line += { unread: ' Whether it runs again could not be read.', still: ' It has not started again.', runs: ' It runs again.', ended: ' It has ended since.' }[st.paused[x.app].now];
+      if (fresh.includes(x)) recordIncident(state, { at: iso(now), kind: 'memory', evidence: e.line });
+    }
+  }
+
+  st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.boxes.includes(Number(e.key.slice(4))));
+  const boxes = [];
+  for (const id of seen.boxes) {
+    const box = st.boxes.find((b) => b.id === id) ?? { id, since: iso(now) };
+    if (!box.memory && !box.said) box.memory = await deps.memoryBox();
+    if (box.memory && !(now - Date.parse(box.tried) < RETRY)) {
+      box.tried = iso(now);
+      const r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
+      // Looked at whatever came back: the press may have worked although its answer was lost.
+      const gone = r !== null && !(await deps.look(1).catch(() => seen)).boxes.includes(id);
+      if (gone && r.no) continue; // somebody else closed it
+      if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
+      else if (!gone) box.why = r.no || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
+      else {
+        st.closed = iso(now);
+        event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. Housesitter closed it.`);
+        recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
+        continue;
+      }
+    }
+    if (box.memory && !box.said) {
+      box.said = true;
+      event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} macOS's box "Your system has run out of application memory" is on the screen. Housesitter left it open: ${box.why}. ${kvm ? `See it with housesitter screenshot ${kvm} --out box.jpg, and close it with the round button at its top left: housesitter click ${kvm} <x> <y> --why "closing the memory box".` : 'Close it with the round button at its top left.'} Never press Force Quit in it.`);
+    } else if (!box.memory && !box.said && now - Date.parse(box.since) >= UNKNOWN) {
+      box.said = true;
+      event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} a box of macOS's login window that Housesitter doesn't know is on the screen. It may be the Force Quit window, opened by a person, so it was left open.`);
+    }
+    boxes.push(box);
+  }
+  st.boxes = boxes;
+  const tell = owed(st.events, told, now).length > 0 && !(now - Date.parse(st.tried) < RETRY);
+  if (tell) st.tried = iso(now);
+  save();
+  return { tell };
+}
+
+/** Starts the process that measures the memory and sends the message. */
+export function startTelling({ state, agent, name }) {
+  spawn(process.execPath, [PROGRAM, state, agent || '', name], { detached: true, stdio: 'ignore' }).unref();
+}
+
+/** Tells the agent what it has yet to hear. A message that is not accepted is sent again at a later look. */
+export async function tellAgent({ state, name, tell, users = realDeps().users, now = Date.now() }) {
+  const told = readJson(toldOf(state), {}), due = owed(readJson(fileOf(state), {}).events ?? [], told, now);
+  if (!due.length) return;
+  const most = await users().catch(() => []);
+  const { ok } = await tell([`Memory on ${name}:`, ...due.map((e) => `- ${e.line}${e.times > 1 ? ` (The latest of ${e.times} times.)` : ''}`), 'Housesitter quit no app.',
+    ...(most.length ? [`Most memory now: ${most.map((u) => `${u.name} ${u.gb.toFixed(1)} GB`).join(', ')}.`] : []),
+    'Please find out what fills the memory and put that right. Keep every app and chat that has work in it open.'].join('\n'));
+  if (ok) writeJson(toldOf(state), { ...told, ...Object.fromEntries(due.map((e) => [e.key, { at: iso(now), upto: e.at }])) });
+}
+
+/** What this Mac's page says of it: for an hour after something was put right, or while something still is wrong. */
+export function memoryProblems(state, now = Date.now()) {
+  const st = readJson(fileOf(state), {}), recent = (t) => now - Date.parse(t) < HOUR, out = [], shown = [];
+  if (!recent(st.at)) return [];
+  const apps = Object.entries(st.paused ?? {}).filter(([, p]) => recent(p.at) || ['still', 'unread'].includes(p.now)), of = (what) => apps.filter(([, p]) => p.now === what).map(([app]) => app);
+  if (apps.length) {
+    const stuck = of('still'), unread = of('unread'), first = apps.map(([, p]) => p.at).sort()[0];
+    out.push([`it ran short of memory at ${hhmm(Date.parse(first))}, and ${and(apps.map(([app]) => app))} ${apps.length > 1 ? 'were' : 'was'} found paused`,
+      ...(stuck.length ? [`${and(stuck)} ${stuck.length > 1 ? 'have' : 'has'} not started again`] : []),
+      ...(unread.length ? [`${and(unread)} ${unread.length > 1 ? 'were' : 'was'} told to carry on, and not yet seen to`] : []),
+      ...(!stuck.length && !unread.length ? [`${apps.length > 1 ? 'they were' : 'it was'} told to carry on`] : [])].join('; '));
+    shown.push(...apps.map(([app, p]) => [`woke ${app}`, p.at]));
+  }
+  const open = (st.boxes ?? []).filter((b) => b.memory);
+  if (open.length) { out.push("macOS's box saying that memory ran out is open on its screen"); shown.push(...open.map((b) => [`box ${b.id}`, b.since])); }
+  else if (recent(st.closed) && !out.length) { out.push(`it ran out of memory at ${hhmm(Date.parse(st.closed))}; no app was quit`); shown.push(['closed', st.closed]); }
+  if (!out.length) return out;
+  const told = readJson(toldOf(state), {});
+  return [...out, shown.every(([key, at]) => told[key]?.upto >= at) ? 'its agent has been asked to find out why' : 'its agent has not been told of this yet'];
+}
+
+/** The programs that use the most memory, from `top`, whose number counts what was moved to disk too. */
+export function memoryUsers(top) {
+  const by = new Map(), unit = { B: 2 ** -30, K: 2 ** -20, M: 2 ** -10, G: 1, T: 1024 };
+  for (const l of top.split('\n')) {
+    const m = /^\s*\d+\s+([\d.]+)([BKMGT])[+-]?\s+(.+?)\s*$/.exec(l);
+    if (m) by.set(m[3], (by.get(m[3]) ?? 0) + Number(m[1]) * unit[m[2]]);
+  }
+  return [...by].map(([name, gb]) => ({ name, gb })).filter((u) => u.gb >= 0.1).sort((a, b) => b.gb - a.gb).slice(0, 5);
+}
+
+// Two readings of the listed apps, `seconds` apart, and the login window's own boxes. The lock screen is the login window's too,
+// on layers far above these.
+const LOOKING = `ObjC.import("AppKit"); ObjC.import("CoreGraphics"); ObjC.bindFunction("proc_pidinfo", ["int", ["int", "int", "unsigned long long", "void *", "int"]]);
+function run([seconds, ...names]) {
+  const read = () => { const out = [], all = $.NSWorkspace.sharedWorkspace.runningApplications;
+    for (let i = 0; i < all.count; i++) { const p = all.objectAtIndex(i), app = String(ObjC.unwrap(p.bundleURL.lastPathComponent)).replace(/\\.app$/, ""), d = $.NSMutableData.dataWithLength(232);
+      if (names.includes(app) && $.proc_pidinfo(p.processIdentifier, 2, 0, d.mutableBytes, 232) === 232) out.push([app, p.processIdentifier, ObjC.unwrap(d.base64EncodedStringWithOptions(0))]); }
+    return out; };
+  const apps = Number(seconds) ? [read()] : []; if (apps.length) { delay(Number(seconds)); apps.push(read()); }
+  const boxes = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).filter((w) => w.kCGWindowOwnerName === "loginwindow" && w.kCGWindowLayer > 0 && w.kCGWindowLayer < 1000).map((w) => w.kCGWindowNumber);
+  return JSON.stringify({ apps, boxes });
+}`;
+
+// Closes the box by its own close button, and only where its words are the memory box's: a person may have opened the Force
+// Quit window, which looks the same. In another language than English it stays, and the agent hears of it.
+const CLOSE = `${SCREEN}function run([id]) {
+  if (!$.AXIsProcessTrusted()) return "null";
+  const w = [...(pids.loginwindow || [])].flatMap((p) => windows(p)).find((x) => idOf(x) === Number(id));
+  if (!w) return JSON.stringify({ no: "it could not be found among the windows" });
+  if (!texts(w, 0).some((t) => /run out of application memory/i.test(t || ""))) return JSON.stringify({ no: "its words are not the ones Housesitter knows" });
+  const b = get(w, "AXCloseButton");
+  if (!b) return JSON.stringify({ no: "it has no close button" });
+  const e = $.AXUIElementPerformAction(b, $("AXPress"));
+  return JSON.stringify(e === 0 ? {} : { no: "pressing its close button gave the error " + e });
+}`;
+
+export function realDeps() {
+  const must = async (what, ...cmd) => { const r = await run(...cmd); if (r.code !== 0) throw new Error(`${what} failed: ${String(r.stderr || r.code).trim().slice(0, 200)}`); return String(r.stdout); };
+  return {
+    // Some Macs are at 2 all day, so this says when to look and is never told by itself.
+    short: async () => Number(await must('reading the memory level', '/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { timeoutMs: 10000 })) >= 2,
+    look: async (seconds) => {
+      const r = JSON.parse(await must('looking at the apps', '/usr/bin/osascript', ['-l', 'JavaScript', '-e', LOOKING, String(seconds), ...APPS], { timeoutMs: 30000 + seconds * SEC }));
+      return { boxes: r.boxes, apps: r.apps.map((list) => list.map(([app, pid, b]) => ({ app, pid, ...reading(b) }))) };
+    },
+    carryOn: (pid) => { try { process.kill(pid, 'SIGCONT'); } catch { /* it has just ended */ } },
+    // While the box is open, macOS notes a memory sample in its log every 2 seconds, in every language.
+    memoryBox: async () => (await run('/usr/bin/log', ['show', '--last', '15s', '--style', 'compact', '--predicate', 'process == "loginwindow" AND subsystem == "com.apple.loginwindow.logging" AND eventMessage CONTAINS "LowMemoryPanel doLowMemorySample"'], { timeoutMs: 30000 })).stdout?.includes('[LowMemoryPanel') === true,
+    close: async (id) => {
+      let lost = false;
+      const r = await onScreen(CLOSE, [String(id)], () => { lost = true; });
+      return r ?? (lost ? { lost } : null);
+    },
+    users: async () => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs: 120000 })),
+  };
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === PROGRAM) {
+  const [state, agent, name] = process.argv.slice(2);
+  await tellAgent({ state, name, tell: realTell({ state, agent: agent || undefined, notice: null }) });
+}

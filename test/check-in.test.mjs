@@ -107,6 +107,20 @@ s.on('end', () => { process.stdin.destroy(); require('fs').closeSync(0); setTime
   await assert.rejects(fetchThrough([path.join(dir, 'missing')])(url));
 });
 
+test('a Tailscale that exits 0 with words where its status belongs is asked again', () => {
+  const words = 'The Tailscale CLI failed to start: not enough memory\nmore', good = JSON.stringify({ TUN: true, Peer: {} });
+  const ask = (...answers) => { let n = 0; const run = () => answers[n++] ?? { status: 1 }; return { net: () => tailnet({ run, bins: [process.execPath], home: '/none', pause: 0 }), asked: () => n }; };
+  const slow = ask({ status: 0, stdout: words }, { status: 0, stdout: good });
+  assert.deepEqual([slow.net().odd, slow.asked()], [words.split('\n')[0], 2]);
+  const never = ask(...Array(9).fill({ status: 0, stdout: words }));
+  assert.throws(never.net, /answered "The Tailscale CLI failed to start: not enough memory" instead of its status/);
+  assert.equal(never.asked(), 2);
+  assert.throws(ask({ status: 0, stdout: '' }).net, /answered "nothing"/);
+  const out = ask({ status: 1 });
+  assert.throws(out.net, /not answering on this Mac/);
+  assert.equal(out.asked(), 1, 'a Tailscale that is off is not waited for');
+});
+
 test('only a laptop that is let sleep may go silent', () => {
   const mac = (batt, settings) => (_bin, args) => ({ stdout: args[1] === 'batt' ? batt : settings });
   assert.equal(maySleep(mac('-InternalBattery-0 80%', ' SleepDisabled\t\t0\n sleep 1')), true);
