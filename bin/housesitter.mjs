@@ -474,7 +474,7 @@ async function restartCopilot() {
     const busy = Copilot.runInProgress(stateDir);
     if (!busy) { if (json) emit({ ok: true, cancelled: false, why: 'no restart is running' }); else say('no restart is running; nothing to call off'); return 0; }
     const r = await Copilot.cancelRun({ stateDir });
-    if (json) { if (r.ok) emit(r); } else say(r.ok ? `called off: ${r.state.step}${r.state.told_to_carry_on ? `; ${r.state.told_to_carry_on.length} asked sessions told to carry on` : ''}` : `✗ ${r.why}`);
+    if (json) { if (r.ok) emit(r); } else say(r.ok ? `called off: ${r.state.failed.why}` : `✗ ${r.why}`);
     if (!r.ok) throw new Refusal('action-failed', r.why);
     return 0;
   }
