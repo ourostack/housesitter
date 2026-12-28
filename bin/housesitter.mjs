@@ -272,6 +272,10 @@ async function holdCmd() {
   return 0;
 }
 
+const CHECK_IN = 'bot.ouro.housesitter.check-in';
+// The jobs that add the memory job. It goes with the last of them.
+const MEMORY_KEEPERS = [CHECK_IN, Rec.AGENTS.heartbeat.label];
+
 // The job that looks after apps macOS paused for want of memory. Never able to fail the job that calls it, which tries again.
 async function keepMemoryWatch() {
   const live = Deploy.liveBin(fileURLToPath(import.meta.url));
@@ -319,7 +323,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'fleet check-in: choose --install or --uninstall, not both.');
   if (opt.house != null && !['on', 'off'].includes(opt.house)) throw new Refusal('input-invalid', `--house is on or off; got ${opt.house}`);
   if (opt.house && !opt.install) throw new Refusal('input-invalid', `--house ${opt.house} is saved for the job that checks in every minute, so give it with --install`);
-  const label = 'bot.ouro.housesitter.check-in';
+  const label = CHECK_IN;
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
@@ -356,7 +360,7 @@ async function fleetCheckIn(opt, json, password = null) {
     try { await warnOfDisk({ state: Copilot.stateDir(), agent: diskAgent, name: fleet.name || os.hostname(), disk: cfg.disk_prune }); }
     catch (e) { console.error(`Could not check disk space: ${e.message}. The next check-in will try again.`); }
   };
-  if (opt.uninstall) await Rec.uninstallAgent({ label: Memory.WATCH });
+  if (opt.uninstall) await Memory.stopWatching({ keepers: MEMORY_KEEPERS });
   else if (opt.install || job) await keepMemoryWatch();
   let kvms, net;
   const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');
@@ -550,7 +554,8 @@ async function restartCopilot() {
     // Naming jobs by their own flag (--install-recovery --calendar-jobs) installs only those.
     const named = Object.values(Rec.AGENTS).filter((a) => a.args[0] === 'restart-copilot' && opt[a.args[1].slice(2)]);
     for (const a of named.length ? named : Object.values(Rec.AGENTS)) rs.push(opt['uninstall-recovery'] ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [node, bin, ...a.args], env, every: a.every, minutes: a.minutes, logName: a.logName, dry: !!opt['dry-run'] }));
-    if (opt['uninstall-recovery'] && !named.length) rs.push(await Rec.uninstallAgent({ label: Memory.WATCH }));
+    const memory = opt['uninstall-recovery'] ? await Memory.stopWatching({ keepers: MEMORY_KEEPERS }) : null;
+    if (memory) rs.push(memory);
     const retired = named.length ? [] : await Rec.retireAgents({ dry: !!opt['dry-run'] });
     // The Apple Account prompt after a coordinated reboot is filled by its own agent; it is part of the same setup.
     if (!opt['uninstall-recovery'] && opt.mac) { const r = await Apple.installAgent({ node, bin, mac: opt.mac, env, dry: !!opt['dry-run'] }); rs.push({ ...r, ok: r.ok, label: Apple.LABEL }); }
@@ -623,7 +628,8 @@ async function restartCopilot() {
   if (opt.heartbeat) {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
     // First: an app that macOS paused looks frozen.
-    if (!opts.dry_run) await keepMemoryWatch();
+    // The check-in, where there is one, keeps the job: two that run different copies would go on replacing each other's.
+    if (!opts.dry_run && !(await Rec.agentLoaded(CHECK_IN))) await keepMemoryWatch();
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
     // After the app's own check, and never able to fail it.

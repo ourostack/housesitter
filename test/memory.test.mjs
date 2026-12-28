@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, tellAgent, WATCH, watch } from '../src/memory.mjs';
+import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, stopWatching, tellAgent, WATCH, watch } from '../src/memory.mjs';
 import { installAgent } from '../src/recovery.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
@@ -17,7 +17,7 @@ function mac({ short = true, boxes = [], memoryBox = false, close = {} } = {}) {
   const read = () => Object.entries(m.apps).map(([app, a]) => { if (!a.paused && !a.idle) a.turns += 9; return { app, pid: a.pid, started: a.started ?? '1.0', turns: a.turns, traced: !!a.traced, stopped: !!a.paused && !a.kernel, mark: !!(a.mark || (a.paused && a.kernel)) }; });
   const deps = {
     short: async () => m.short,
-    look: async (s) => { m.looks += 1; if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
+    look: async (s) => { m.looks += 1; m.at?.(m.looks); if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
     carryOn: (pid) => { m.woken.push(pid); for (const a of Object.values(m.apps)) if (a.pid === pid && !a.stuck) a.paused = false; },
     memoryBox: async () => m.memoryBox,
     close: async (id) => { m.closing += 1; if (m.close && !m.close.no) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
@@ -169,11 +169,11 @@ test('the same program counts once among those that use the most memory', () => 
   assert.deepEqual(memoryUsers('PID MEM COMMAND\n12 1536M+ copilot \n13 512M- copilot\n14 3G  Google Chrome He\n15 2801K login'), [{ name: 'Google Chrome He', gb: 3 }, { name: 'copilot', gb: 2 }]);
 });
 
-test('a look that fails is tried again within seconds, once, and one that keeps failing does not run hot', async () => {
-  const waits = [], said = [], ends = ['ok', 'fails', 'ok', 'fails', 'fails', 'fails', 'ok'];
+test('a look that fails is tried again within seconds, and one that keeps failing does not run hot', async () => {
+  const waits = [], said = [], ends = ['ok', 'fails', 'ok', ...Array(7).fill('fails'), 'ok'];
   let i = 0;
   await watch({ turns: ends.length, once: async () => { if (ends[i++] === 'fails') throw new Error('too busy'); }, sleep: async (ms) => { waits.push(ms / 1000); }, log: (l) => said.push(l) });
-  assert.deepEqual(waits, [20, 5, 20, 5, 20, 20, 20]);
+  assert.deepEqual(waits, [10, 5, 10, 5, 5, 5, 5, 5, 10, 10, 10]);
   assert.match(said[0], /could not look at the memory: too busy/);
 });
 
@@ -190,6 +190,31 @@ test('the job is added, reloaded only when it changed or is gone, and stays off 
   assert.deepEqual(await keep('/b/memory.mjs'), [true, true]);
   loaded = false; held = [WATCH];
   assert.deepEqual(await keep('/b/memory.mjs'), [true, false]);
+});
+
+test('an app paused while another one is being watched is told to carry on without waiting for it', async () => {
+  const m = mac();
+  m.apps = { Orca: paused({ stuck: true }), Messages: { pid: 2, turns: 5 } };
+  m.at = (n) => { if (n === 2) m.apps.Messages.paused = true; if (n === 4) assert.deepEqual(m.woken, [1, 2]); };
+  await m.look(0);
+  assert.deepEqual(m.woken, [1, 2]);
+  assert.equal(m.sent.length, 1);
+  assert.doesNotMatch(m.sent[0], /Messages/, 'whether it runs again is not known yet');
+  m.at = null;
+  await m.look(1); await m.look(6);
+  assert.match(m.sent.at(-1), /Messages was found paused at .* It runs again/);
+});
+
+test('the job goes only with the last of the jobs that add it', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-stop-')), agents = path.join(home, 'Library', 'LaunchAgents'), gone = [];
+  const file = (label) => path.join(agents, `${label}.plist`), stop = () => stopWatching({ keepers: ['check-in', 'heartbeat'], home, uninstall: async ({ label }) => { gone.push(label); return { ok: true }; } });
+  fs.mkdirSync(agents, { recursive: true });
+  for (const l of [WATCH, 'heartbeat']) fs.writeFileSync(file(l), '');
+  await stop();
+  assert.deepEqual(gone, []);
+  fs.rmSync(file('heartbeat'));
+  await stop();
+  assert.deepEqual(gone, [WATCH]);
 });
 
 // Only on a Mac nobody uses: it pauses stand-in apps, has a debugger hold one, and opens macOS's own memory box and Force Quit window.

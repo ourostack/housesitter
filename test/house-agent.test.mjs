@@ -202,7 +202,7 @@ for (const disabled of [false, true]) test(`only this Mac's agent hears once per
     // The page may say that nothing cleans the disk (#1662). It never says how full it is or what is on it.
     assert.deepEqual(diskSpace(r), []);
     assert.doesNotMatch(JSON.stringify(r.all.filter((x) => x.page || x.here)), /GiB|GB free|archive|bundles|swap/i);
-    assert.ok(!r.all.some((x) => x.deleted || x.unexpected || ['bootstrap', 'bootout', 'kickstart', 'enable'].includes(x.launchctl) || x.measured === '~/Documents'));
+    assert.ok(!r.all.some((x) => x.deleted || x.unexpected || (['bootstrap', 'bootout', 'kickstart', 'enable'].includes(x.launchctl) && !x.what.includes('bot.ouro.housesitter.memory')) || x.measured === '~/Documents'));
     assert.equal(r.all.some((x) => x.measuring), measures, `minute ${minute}`);
     const messages = r.all.filter((x) => x.agent);
     assert.deepEqual(messages.map((x) => x.agent), tells ? [disabled ? 'gull' : 'ferry'] : [], `minute ${minute}`);
