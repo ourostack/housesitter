@@ -792,6 +792,9 @@ class Push(PageCase):
                 note("user_message", a, text=w["text"], messageId=w["id"])
             busy[0] = True  # it hasn't quite ended that turn
             self.assertEqual(rows(), [("a long job", None), ("It was stopped before it finished.", None), ("check the garage", "waiting"), ("and the attic", "waiting")])
+            page.TALKING.add(a)
+            self.assertEqual(rows()[-2:], [("check the garage", "read"), ("and the attic", "read")], "the turn that read them still runs, and they are about to leave the list")
+            page.TALKING.clear()
             note("turn_cancelled", a)
             busy[0] = False
             page.catch_up(0.01)

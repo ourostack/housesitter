@@ -962,7 +962,7 @@ def own_conversation():
     with Agent() as line:
         got = recent(line)
     talking |= TALKING  # and one that began meanwhile
-    said, open_turn, names = [], None, [m["name"] for m in macs()]
+    said, open_turn, names, read_by = [], None, [m["name"] for m in macs()], {}
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
         if kind == "user_message" and open_turn not in (None, e["turnId"]):  # Ouro went down during that turn, so it has no end
@@ -971,6 +971,8 @@ def own_conversation():
             about, text = about_and_words(e["data"]["text"], names) if kind == "user_message" else (None, e["data"]["text"])
             said.append({"from": "me" if kind == "user_message" else "agent", "text": text, "at": at, "id": e["data"].get("messageId", e["turnId"]), **({"about": about} if about else {}), **({"state": "read"} if "messageId" in e["data"] else {})})
             open_turn = e["turnId"]
+            if "messageId" in e["data"]:
+                read_by[e["data"]["messageId"]] = e["turnId"]
         elif kind in ENDS:
             open_turn = None
             if ENDS[kind]:
@@ -978,7 +980,7 @@ def own_conversation():
     if open_turn and open_turn not in talking:
         said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None, "id": open_turn})
     # One marked read by a turn that was cut off waits again, then starts a turn or is read by another: it's shown once, where it is now.
-    still, last = {w["id"] for w in waiting()}, {row["id"]: i for i, row in enumerate(said) if row["from"] == "me"}
+    still, last = {w["id"] for w in waiting() if read_by.get(w["id"]) not in talking}, {row["id"]: i for i, row in enumerate(said) if row["from"] == "me"}
     said = [row for i, row in enumerate(said) if row["from"] != "me" or last[row["id"]] == i and not (row.get("state") == "read" and row["id"] in still)]
     heard = {row["id"] for row in said}
     said += [{"from": "me", "text": w["text"], "at": w["at"], "id": w["id"], "state": "waiting", **({"about": w["about"]} if w["about"] else {})} for w in waiting() if w["id"] not in heard]
