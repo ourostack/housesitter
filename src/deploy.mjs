@@ -119,21 +119,31 @@ export const defaultLaunchctl = (a) => {
   return { code: r.status ?? 1, stdout: String(r.stdout || ''), stderr: String(r.stderr || '') };
 };
 
+// Two versions were thrown away on a Mac with a load in the hundreds, where 60 seconds wasn't enough to start one. A hung one still ends.
+const ANSWER_MS = 10 * 60_000;
+
 // Checks the built release: every .mjs in `files` (the ones git tracks) parses, the bin answers --version with exit 0, and Housesitter's restart-copilot --dry-run plans without a load error.
-export function checkRelease(dir, bin, files) {
+export function checkRelease(dir, bin, files, answerMs = ANSWER_MS) {
+  const ask = (args) => {
+    const r = spawnSync(process.execPath, [path.join(dir, bin), ...args], { cwd: dir, encoding: 'utf8', timeout: answerMs });
+    const late = r.error?.code === 'ETIMEDOUT' && `${bin} ${args.join(' ')} ran out of time: no answer in ${answerMs / 1000} seconds. The Mac may be too busy, so this doesn't show that the release is broken`;
+    return { ...r, late, ended: r.signal ? `was ended by ${r.signal}` : r.error ? `could not start (${r.error.message})` : `exited ${r.status}` };
+  };
   const bad = files.filter((f) => spawnSync(process.execPath, ['--check', f], { cwd: dir, encoding: 'utf8' }).status !== 0);
   if (bad.length) return { ok: false, detail: `node --check failed on ${bad.join(', ')}` };
-  const v = spawnSync(process.execPath, [path.join(dir, bin), '--version'], { cwd: dir, encoding: 'utf8', timeout: 60000 });
-  if (v.status !== 0) return { ok: false, detail: `${bin} --version exited ${v.status}: ${String(v.stderr || '').trim().slice(0, 200)}` };
+  const v = ask(['--version']);
+  if (v.late) return { ok: false, detail: v.late };
+  if (v.status !== 0) return { ok: false, detail: `${bin} --version ${v.ended}: ${String(v.stderr || '').trim().slice(0, 200)}` };
   if (path.basename(bin) === 'housesitter.mjs') {
     // The dry run exits 0 even when hackamore fails to load, so the plan text is checked too.
-    const d = spawnSync(process.execPath, [path.join(dir, bin), 'restart-copilot', '--dry-run'], { cwd: dir, encoding: 'utf8', timeout: 120000 });
+    const d = ask(['restart-copilot', '--dry-run']);
+    if (d.late) return { ok: false, detail: d.late };
     const text = `${d.stdout || ''}\n${d.stderr || ''}`;
     const m = text.match(/ERR_[A-Z_]+|Cannot find module/);
     // Exit 1 with "cannot quit:" and no load error means this process can't reach the app's menu (a launchd job such as
     // macd's fleet sync has no UI access), which says nothing about the build.
     const noMenuHere = d.status === 1 && /^\s*\d+\. cannot quit: /m.test(text);
-    if ((d.status !== 0 && !noMenuHere) || m) return { ok: false, detail: `restart-copilot --dry-run failed (${m ? m[0] : `exit ${d.status}`}): ${text.trim().slice(0, 200)}` };
+    if ((d.status !== 0 && !noMenuHere) || m) return { ok: false, detail: `restart-copilot --dry-run failed (${m ? m[0] : d.ended}): ${text.trim().slice(0, 200)}` };
   }
   return { ok: true, version: String(v.stdout).trim() };
 }
