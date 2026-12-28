@@ -9,6 +9,7 @@ import importlib.util
 import itertools
 import json
 import os
+import re
 import socketserver
 import struct
 import subprocess
@@ -244,7 +245,7 @@ def existing_macs():
     """The windows a pair of already-installed Macs get, not names chosen by the test."""
     sample = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sample)
-    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")])
+    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")], timeout=50)  # inside the minute Ouro check waits, so the log names it
     for line in records.splitlines():
         body = json.loads(line)
         sample.HOME = tempfile.mkdtemp(prefix="existing-mac-")
@@ -306,7 +307,8 @@ def get(self):
     """Addresses for tests: how often a Mac's hands were reached for, how many seconds ago the Macs were asked for, a KVM too
     busy to give its conversation for 15 s, a conversation that is long, or not begun, and an agent that reads what is said
     during its next long job only once `/sample/reads` is asked for. After `/sample/macs/hold` no KVM says how its Mac is until
-    `/sample/macs/go`."""
+    `/sample/macs/go`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
+    can't: only the Mac has `simctl`."""
     if self.path in ("/sample/macs/hold", "/sample/macs/go"):
         (TELLS.set if self.path.endswith("go") else TELLS.clear)()
         return self.answer(200, {"ok": True})
@@ -333,6 +335,11 @@ def get(self):
         return self.answer(200, {"first": first, "latest": latest, "earlier": earlier})
     if self.path == "/sample/hands":
         return self.answer(200, {"took": TOOK[0]})
+    push = re.fullmatch(r"/sample/push/([0-9A-F-]{36})/([a-z-]+)", self.path)
+    if push:
+        words = {"aps": {"alert": {"title": "Housesitter", "body": "Answered while the app was " + push[2].replace("-", " ")}}, "kind": "answer", "turn": "sample-1"}
+        sent = subprocess.run(["xcrun", "simctl", "push", push[1], "bot.ouro.housesitter", "-"], input=json.dumps(words), capture_output=True, text=True)
+        return self.answer(200, {"ok": sent.returncode == 0, "said": sent.stderr.strip()})
     if self.path == "/sample/asked":
         return self.answer(200, {"macs_asked_for_seconds_ago": ASKED[0] and round(time.time() - ASKED[0], 1)})
     if self.path == "/api/macs":

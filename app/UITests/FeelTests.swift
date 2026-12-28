@@ -97,9 +97,9 @@ import XCTest
         sleep(1)
         check("with words typed") { app.seesLastAnswer(over: box) }
         app.buttons["Send"].firstMatch.tap()
-        // The first message asks whether answers may be sent as notifications.
-        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        if no.waitForExistence(timeout: 3) { no.tap() }
+        // The first message asks whether answers may be sent as notifications. iOS keeps the answer, and `testTappingANotification` needs a yes.
+        let yes = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch
+        if yes.waitForExistence(timeout: 3) { yes.tap() }
         XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes")
         sleep(2)
         check("once it answers") { app.seesNewAnswer(over: box) }
@@ -116,6 +116,51 @@ import XCTest
         XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 20), "the chat closes")
         ask.tap()
         comesBack("opened again")
+    }
+
+    /// A tapped notification opens the conversation and leaves the app there: with the app in front, behind the home screen,
+    /// and not running. On iOS 27 a tap could close it (#1790).
+    func testTappingANotification() async throws {
+        let phone = try XCTUnwrap(ProcessInfo.processInfo.environment["SIMULATOR_UDID"], "the sample sends to a simulator")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
+        start("13")
+        // iOS keeps the answer when CI tries this again on the same phone, and then there is no offer.
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        if offer.waitForExistence(timeout: 10) {
+            for _ in 0..<4 where !offer.isHittable { app.swipeUp() }
+            offer.tap()
+            let allow = springboard.alerts.buttons["Allow"].firstMatch
+            XCTAssertTrue(allow.waitForExistence(timeout: 20), "iOS asks")
+            allow.tap()
+            XCTAssertTrue(offer.waitForNonExistence(timeout: 20), "notifications are on")
+        }
+
+        let chat = app.descendants(matching: .any)["Conversation with Housesitter"].firstMatch
+        for (held, leave) in [("in front", {}), ("behind the home screen", { XCUIDevice.shared.press(.home) }), ("not running", { self.app.terminate() })] as [(String, () -> Void)] {
+            leave()
+            sleep(3)
+            let words = "Answered while the app was \(held)"
+            let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+            // A busy simulator can put a banner away before it is seen, so one that never showed is sent again.
+            for _ in 0..<3 where !banner.exists {
+                let (said, _) = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/push/\(phone)/\(held.replacingOccurrences(of: " ", with: "-"))")!)
+                XCTAssertTrue(String(decoding: said, as: UTF8.self).contains("true"), "the simulator took it: \(String(decoding: said, as: UTF8.self))")
+                if banner.waitForExistence(timeout: 15) { break }
+            }
+            guard banner.exists else { XCTFail("no banner with the app \(held)"); continue }
+            banner.tap()
+            XCTAssertTrue(chat.waitForExistence(timeout: 30), "a tap opens the conversation with the app \(held)")
+            sleep(5)
+            XCTAssertEqual(app.state, .runningForeground, "the app stays open after a tap with the app \(held)")
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = "after a tap with the app \(held)"
+            picture.lifetime = .keepAlways
+            add(picture)
+            guard app.state == .runningForeground else { start("13"); continue }
+            app.buttons["Close"].firstMatch.tap()
+            XCTAssertTrue(chat.waitForNonExistence(timeout: 10), "the conversation closes")
+        }
     }
 
     /// Open and turned upright, the chat has the whole width.
