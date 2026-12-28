@@ -817,13 +817,24 @@ class Mail(ServerCase):
 
     def test_a_mac_that_joined_tailscale_again_gets_what_waited(self):
         self.send()
+        self.later(5)
         self.assertEqual(self.check_in(self.OTHER), [], "for a day it may be a second Mac")
+        self.assertEqual(self.said()[0]["passed"], "There are two Macs called Studio, so this may not get there.")
         self.later(60 * 25)
         self.post("/api/check-in", "100.64.0.7", name="Studio", agent="Grace", takes=True)
         self.assertEqual(page.due("100.64.0.7"), [], "never another agent's Mac")
         self.assertEqual([m["id"] for m in self.check_in(self.OTHER)], [self.ID])
         self.assertEqual(self.post("/api/mail", self.OTHER, message=self.ID, id="b" * 32, text="Done")[0], 200)
         self.assertEqual(self.said()[0]["passed"], "Ada’s agent has it")
+
+    def test_a_laptop_back_at_a_new_address_after_a_month_still_gets_it_and_can_answer(self):
+        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True, sleeps=True)
+        self.send()
+        self.send("b" * 32)
+        self.post("/api/mail", self.MAC, message="b" * 32)
+        self.later(60 * 24 * 31)
+        self.assertEqual([m["id"] for m in self.check_in(self.OTHER)], [self.ID], "and never again the one its agent has")
+        self.assertEqual(self.post("/api/mail", self.OTHER, message="b" * 32, id="c" * 32, text="Done")[0], 200)
 
     def test_it_can_be_taken_back_and_says_when_it_may_have_been_seen(self):
         self.send()

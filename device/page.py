@@ -631,16 +631,13 @@ def stamp():
 
 def due(device):
     """What waits for the Mac at this address: given again each minute until it says it has it. A Mac that joined Tailscale again
-    gets what waits for its old address."""
-    macs = load("macs.json", {})
-    me = macs.get(device)
+    takes over what was sent to its old address, and answers it from the new one."""
+    me = load("macs.json", {}).get(device)
     if me:
-        same = [k for k, m in macs.items() if m["name"] == me["name"] and m.get("agent") == me.get("agent")]
         there = listed(me["name"])
-        if [k for k in same if k in there] == [device]:
-            old = [k for k in same if k != device]
-            if any(m["to"] in old and not m["got"] and not m["back"] for m in mail()):
-                mail(lambda kept: [dict(m, to=device) if m["to"] in old and not m["got"] and not m["back"] else m for m in kept])
+        moved = lambda m: m["about"] == me["name"] and m["agent"] == me.get("agent") and m["to"] not in there and not m["back"]
+        if [k for k, m in there.items() if m.get("agent") == me.get("agent")] == [device] and any(moved(m) for m in mail()):
+            mail(lambda kept: [dict(m, to=device) if moved(m) else m for m in kept])
     with MAILING:
         mine = [m for m in mail() if m["to"] == device and not m["got"] and not m["back"]]
         if any(not m["out"] for m in mine):
@@ -726,6 +723,7 @@ def with_mail(said):
         word = (("Taken back, but %s %s" % (whose, "has it" if m["got"] else "may have seen it") if m["out"] else "Taken back") if m["back"] else "%s has it" % whose if m["got"]
                 else "%s no longer takes messages from the app, so nobody has this." % mac if to and not to.get("takes") and not m["out"]
                 else "%s no longer takes messages from the app." % mac if to and not to.get("takes")
+                else "There are two Macs called %s, so this may not get there." % mac if quiet >= 3 and any(k != m["to"] and o.get("agent") == m["agent"] for k, o in listed(m["about"]).items())
                 else late(m["about"], m["agent"], quiet, house) if quiet >= 3
                 else "%s picked it up, but hasn’t said that %s has it" % (mac, whose if m["agent"] else "its agent") if m["out"]
                 else "Waiting for %s to pick it up" % mac)
