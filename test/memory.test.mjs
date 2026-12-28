@@ -181,6 +181,21 @@ test('a box that the log gives no answer about is asked about again, also after 
   n.memoryBox = false; await n.look(10);
   n.memoryBox = true; await n.look(90);
   assert.deepEqual([n.closing, n.boxes, n.sent.length], [0, [9], 1]);
+
+  const o = mac({ short: false, boxes: [9], memoryBox: null, close: null });
+  for (const min of [0, 5]) await o.look(min);
+  o.memoryBox = true;
+  for (const min of [10, 11, 90]) await o.look(min);
+  assert.equal(o.sent.length, 2);
+  assert.match(o.sent[1], /run out of application memory.*Never press Force Quit/);
+  assert.doesNotMatch(o.sent[1], /not yet answered/);
+});
+
+test('a memory box that an older version told the agent about is not told again', async () => {
+  const m = mac({ short: false, boxes: [9], close: null });
+  fs.writeFileSync(path.join(m.state, 'memory.json'), JSON.stringify({ boxes: [{ id: 9, since: '2026-12-27T14:00:00Z', memory: true, said: true }], events: [] }));
+  for (const min of [0, 90]) await m.look(min);
+  assert.deepEqual([m.closing, m.sent], [2, []]);
 });
 
 test('the same program counts once among those that use the most memory', () => {

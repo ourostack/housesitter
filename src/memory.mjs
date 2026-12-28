@@ -135,10 +135,11 @@ async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
 async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
   const { event, end } = begin({ state, st, now, log, own: (e) => !e.key.startsWith('woke ') });
   seen ??= (await deps.look(0)).boxes;
-  st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.includes(Number(e.key.slice(4))));
+  st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.includes(Number(e.key.split(' ')[1])));
   const boxes = [];
   for (const id of seen) {
     const box = st.boxes.find((b) => b.id === id) ?? { id, since: iso(now) };
+    if (box.said === true && box.memory) box.said = 'memory'; // as v0.6.255 and older wrote it
     // null is no answer: it is asked again, less often once the agent has heard of the box.
     if (!box.memory && box.said !== 'unknown' && !(box.said && now - Date.parse(box.asked) < RETRY)) {
       box.asked = iso(now);
@@ -161,11 +162,13 @@ async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
       }
     }
     if (box.memory && box.said !== 'memory') {
+      st.events = st.events.filter((e) => e.key !== `box ${id} unsure`);
       box.said = 'memory';
       event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} macOS's box "Your system has run out of application memory" is on the screen. Housesitter left it open: ${box.why}. ${kvm ? `See it with housesitter screenshot ${kvm} --out box.jpg, and close it with the round button at its top left: housesitter click ${kvm} <x> <y> --why "closing the memory box".` : 'Close it with the round button at its top left.'} Never press Force Quit in it.`);
     } else if (!box.memory && !box.said && now - Date.parse(box.since) >= UNKNOWN) {
       box.said = box.memory === null ? 'unsure' : 'unknown';
-      event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} a box of macOS's login window ${box.memory === null ? "is on the screen, and macOS's log has not yet answered whether it is the one about memory. Housesitter goes on asking" : "that Housesitter doesn't know is on the screen"}. It may be the Force Quit window, opened by a person, so it was left open.`);
+      // A key of its own, or the hourly limit would hold back what to do once it is known.
+      event(`box ${id}${box.said === 'unsure' ? ' unsure' : ''}`, `Since ${hhmm(Date.parse(box.since))} a box of macOS's login window ${box.memory === null ? "is on the screen, and macOS's log has not yet answered whether it is the one about memory. Housesitter goes on asking" : "that Housesitter doesn't know is on the screen"}. It may be the Force Quit window, opened by a person, so it was left open.`);
     }
     boxes.push(box);
   }
