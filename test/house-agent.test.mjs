@@ -196,7 +196,7 @@ for (const disabled of [false, true]) test(`only this Mac's agent hears once per
   const fast = tick(61, 399, 12, { tells: true, swap: 35 });
   assert.match(fast, /399\.0 GiB free/);
   assert.match(fast, /250\.0 GiB in 59 min/);
-  assert.match(fast, /Swap in use: 37\.0 GiB \(\+6\.0 GiB since 2027-01-15T08:01:00\.000Z\)/);
+  assert.match(fast, /At 2027-01-15T09:00:00\.000Z: .*Swap in use then: 37\.0 GiB \(\+6\.0 GiB since 2027-01-15T08:01:00\.000Z\)/);
   assert.equal(fast.match(/swap/gi).length, 1);
   assert.doesNotMatch(fast, /40\.0 GiB|77\.0 GiB/);
   assert.match(fast, /~\/archive.*300\.0 GiB/);
@@ -208,7 +208,7 @@ for (const disabled of [false, true]) test(`only this Mac's agent hears once per
   const low = tick(242, floor - 1, 14, { tells: true });
   assert.ok(low.includes(`below the ${floor}.0 GiB`), low);
   assert.match(low, /1\.0 GiB in 1 min/);
-  assert.match(low, /Swap in use: 8\.0 GiB\./);
+  assert.match(low, /Swap in use then: 8\.0 GiB\./);
   assert.doesNotMatch(low, /\+8\.0 GiB/);
   for (const [i, free] of [floor + 1, floor - 1, floor + 40, floor - 1].entries()) tick(243 + i, free, 15);
   tick(480, 20e9 / 2 ** 30, 16, { swap: 0 });
@@ -237,7 +237,7 @@ test('a drop and a crossing go out as one message, offline too, and again only a
   const [again, ...more] = tick(5, 198);
   assert.deepEqual(more, []);
   assert.match(again, /below the 200\.0 GiB cleaning floor.*Lost 50\.0 GiB in 2 min/);
-  assert.match(again, /Swap use unavailable/);
+  assert.match(again, /Could not measure swap then/);
   assert.ok(again.includes('~/cache \\"old\\"'));
   assert.deepEqual(tick(6, 190), []);
   assert.deepEqual(tick(7, 300), []);
@@ -262,7 +262,7 @@ test('a folder too big to measure in time is named, with its size at the last lo
   m.job({ minute: 0, free: 650, swap: 39, folders, slowAtFirst: ['~/bundles'] });
   m.job({ minute: 60, free: 400, swap: 37, folders, slow: ['~/bundles', '~/new'] });
   const [{ text }] = m.job({ minute: 61, free: 400, folders }).all.filter((x) => x.agent);
-  assert.match(text, /Lost 250\.0 GiB in 60 min\. Swap in use: 37\.0 GiB\./);
+  assert.match(text, /Lost 250\.0 GiB in 60 min\. Swap in use then: 37\.0 GiB\./);
   assert.match(text, /Not measured in time, so look at these too: "~\/bundles" \(280\.0 GiB last time\),.*"~\/new"/);
 });
 
