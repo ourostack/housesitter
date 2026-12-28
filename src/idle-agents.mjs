@@ -321,7 +321,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   // The first of them that may go and the turn's own first are both tried however little time is left, so neither can hold up the other.
   let batch = begun.map((d) => judge(d));
   const sure = new Set();
-  const third = Date.now() + (until - Date.now()) / 3, known = new Set(others), early = new Set(), sooner = ahead.filter((d) => known.has(d));
+  const third = Date.now() + (until - Date.now()) / 3, known = new Set(others), early = new Set(), sooner = ahead.filter((d) => known.has(d) && !done.has(d));
   for (const [n, d] of sooner.entries()) {
     const c = judge(d, Date.now() + (third - Date.now()) / (sooner.length - n));
     if (c.slow) continue;

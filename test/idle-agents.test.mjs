@@ -223,8 +223,8 @@ test('with a clock of its own: many folders with no files are checked against a 
     assert.ok(left().includes('b39'), 'the one in use stays');
     make(names, ['z-big']);
     assert.deepEqual(run({ slow: { 'z-big': 80 }, ahead: [at('z-big')] }).removed.map((x) => x.dir), [at('z-big')], 'one that would take longer than there is goes all the same when it comes first');
-    make(['a0', ...names], ['a1-big']);
-    const r = run({ slow: { 'a1-big': 35 }, each: 10 });
+    make(names, ['a0-stays', 'a1-big']);
+    const r = run({ slow: { 'a1-big': 35 }, each: 10, saved: (d) => !d.endsWith('a0-stays') || 'it is not saved' });
     assert.ok(left().includes('b39') && left().includes('a1-big'), 'there was no time for all');
     assert.equal(r.next, at('a1-big'), 'the next run starts with the big one');
     // Big ones that stay, each taking a minute to judge, come before all of them: the empty ones go all the same, in a turn of their own.
@@ -236,6 +236,8 @@ test('with a clock of its own: many folders with no files are checked against a 
     assert.match(path.basename(first.next), /^a-stays/, 'the others had their turn too');
     const second = run({ slow, each: 5, saved: () => 'it is not saved', next: first.next, nextHollow: first.nextHollow });
     assert.ok(second.hollow > 5 && !left().includes(then[0]));
+    make(['e1', 'e2']);
+    assert.equal(run({ dry: true, ahead: [at('e1')] }).hollow, 2, 'each is counted once');
     // The turn starts at a slow one while another big one comes first: both go.
     make([], ['a-quick', 'm-slow', 'n-slow']);
     assert.deepEqual(run({ slow: { 'a-quick': 1, 'm-slow': 60, 'n-slow': 60 }, ahead: [at('a-quick')], next: at('m-slow') }).removed.map((x) => x.dir), [at('a-quick'), at('m-slow')]);
