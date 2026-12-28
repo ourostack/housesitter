@@ -1,0 +1,23 @@
+name: see 1850
+on:
+  push:
+    branches: ["probe/see-1850"]
+permissions: { contents: read }
+jobs:
+  try:
+    name: "${{ matrix.what }}"
+    strategy: { fail-fast: false, matrix: { what: [fixed, without] } }
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - if: matrix.what == 'without'
+        run: git checkout origin/main -- src/disk-prune.mjs
+      - run: npm install --omit=dev --no-audit --no-fund && npm link
+      - if: always()
+        run: node --test --test-reporter=tap --test-name-pattern="Rust|linked|~/code|links|Cargo" test/disk-prune.test.mjs
+      - if: always()
+        run: python3 -u see1787/builds.py
