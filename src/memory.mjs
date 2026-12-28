@@ -86,7 +86,9 @@ async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
       const m = st.marked[x.app], known = m?.started === x.started;
       if (known && m.turns !== x.turns) Object.assign(m, { turns: x.turns, since: iso(now) });
       // macOS may leave its mark on an app that runs again, which may then just be idle: only a long stand counts there.
-      return !x.traced && still(same(before, x), x) && (x.stopped || (x.mark && !(known && now - Date.parse(m.since) < IDLE)));
+      // A stopped app may take a last turn late, on a busy Mac well after it stopped: stopped both times is paused.
+      const was = same(before, x);
+      return !x.traced && ((was?.stopped && x.stopped) || (still(was, x) && (x.stopped || (x.mark && !(known && now - Date.parse(m.since) < IDLE)))));
     });
     const paused = standing(first, second);
     const markLeft = (x) => { if (x.mark) st.marked[x.app] = { started: x.started, turns: x.turns, since: iso(now) }; };
