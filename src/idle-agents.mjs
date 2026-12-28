@@ -228,14 +228,16 @@ export function sweepIdleSimulators({ sims, processes, now, quiet, dry, keep, ou
   const found = sims.list();
   if (!found) { keep('they could not be listed'); out('kept all simulators: they could not be listed'); return { removed, bytes }; }
   for (let d of found) {
-    if (late()) break;
+    if (late()) { out('left the simulators it had not checked yet: enough space is free now'); break; }
     const { udid } = d;
     if (Date.now() > until) { keep('there was no time left to check it'); if (!spent) out('kept the simulators it had not checked yet: there was no time left'); spent = true; continue; }
     let kept = why(d, []), all;
     const unused = !kept;
     if (!kept) kept = why(d, all = processes());
     if (!kept && !dry) { // listed again last thing: somebody may have started it since
-      d = (sims.list() || []).find((x) => x.udid === udid);
+      const again = sims.list();
+      d = again?.find((x) => x.udid === udid);
+      if (again && !d) continue; // somebody else deleted it
       kept = d ? why(d, all) : 'it could not be listed again';
     }
     if (kept) { keep(kept); if (unused) out(`kept simulator ${found.find((x) => x.udid === udid).name} (${udid}): ${kept}`); continue; }

@@ -167,11 +167,12 @@ test('only a simulator somebody made, shut down and unused for a day, is deleted
     assert.equal((await m.sweep(SIMS, {}, slow)).kept['simulator: the running processes could not be listed'], 1); assert.deepEqual(said(), ['kept simulator left (U-left): the running processes could not be listed']);
     up = true; await m.sweep(SIMS, {}, slow); assert.deepEqual(gone, ['U-left']); said();
     asked = 0; await m.sweep(SIMS, {}, { ...slow, simulators: { ...simulators, list: () => (asked++ ? null : [sim('left')]) } }); assert.deepEqual(said(), ['kept simulator left (U-left): it could not be listed again']);
+    asked = 0; await m.sweep(SIMS, {}, { ...slow, simulators: { ...simulators, list: () => (asked++ ? [] : [sim('left')]) } }); assert.deepEqual(said(), [], 'somebody else deleted it');
   } finally { m.done(); }
 });
 
 test('a real Mac: simctl deletes an unused simulator somebody made, and Xcode\'s own and a started one stay', { skip: !process.env.REAL_BUILDS && 'set REAL_BUILDS=1 on a Mac with Xcode' }, async () => {
-  const simctl = (...a) => execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8', maxBuffer: 1 << 26 }).trim(), user = path.join(os.userInfo().homedir);
+  const limit = 5 * 60000, simctl = (...a) => { try { return execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8', maxBuffer: 1 << 26, timeout: limit }).trim(); } catch (e) { throw e.code === 'ETIMEDOUT' ? new Error(`simctl ${a[0]} did not finish within its ${limit / 60000} minutes`) : e; } }, user = path.join(os.userInfo().homedir);
   const m = mac(), made = [], { simulators } = realDiskDeps({ home: user, state: path.join(m.home, 'st') }), list = () => simulators.list() ?? assert.fail('simctl did not list the simulators within its limit'), get = (u) => list().find((d) => d.udid === u);
   // The type and iOS of one that is there: Xcode also lists types that no installed iOS runs.
   const [runtime, type] = Object.entries(JSON.parse(simctl('list', '-j', 'devices')).devices).flatMap(([r, ds]) => ds.filter((d) => d.isAvailable && d.name.startsWith('iPhone')).map((d) => [r, { identifier: d.deviceTypeIdentifier, name: d.name }])).at(-1);
@@ -183,12 +184,18 @@ test('a real Mac: simctl deletes an unused simulator somebody made, and Xcode\'s
     simctl('boot', on); simctl('bootstatus', on); console.log('starting it moved its last use:', get(on).used > before);
     // A simulator that is starting slows a hosted Mac until `ps` alone takes most of its 60 s limit (#1779). A sweep keeps what it
     // can't check, says so, and a later one takes it: so only that reason is worth another sweep, and any other fails here by name.
-    const sweep = async (now) => { for (let i = 1; ; i++) { const { kept } = await m.sweep(diskPruneSettings({ idle_simulators: true }), {}, { simulators, now: () => now }), said = JSON.stringify(kept); console.log(`sweep ${i} kept ${said}`); if (i === 4 || !/could not be listed|no time left/.test(said)) return `the sweep kept ${said}`; } };
-    await sweep(Date.now()); assert.ok(get(left) && get(on) && get(typed), 'just made, so all stay');
-    const why = await sweep(m.now); assert.equal(get(left), undefined, why); assert.equal(get(on).state, 'Booted'); assert.ok(get(typed)); assert.ok(own.every(get)); assert.equal(get(first.udid).name, 'renamed');
+    const until = Date.now() + 8 * 60000, sweep = async (now) => {
+      for (let i = 1; ; i++) {
+        m.lines.length = 0;
+        const { kept } = await m.sweep(diskPruneSettings({ idle_simulators: true }), {}, { simulators, now: () => now }), said = [JSON.stringify(kept), ...m.lines.filter((l) => /simulator/.test(l))].join('\n'); console.log(`sweep ${i} kept ${said}`);
+        if (!/could not be listed|no time left/.test(said)) return { said, there: new Map(list().map((d) => [d.udid, d])) };
+        assert.ok(i < 4 && Date.now() < until, `sweep ${i} still could not check every simulator: ${said}`);
+      }
+    };
+    let { said, there } = await sweep(Date.now()); assert.ok([left, on, typed].every((u) => there.has(u)), `just made, so all stay: ${said}`);
+    ({ said, there } = await sweep(m.now)); assert.ok(!there.has(left), `the sweep kept left-over: ${said}`); assert.equal(there.get(on)?.state, 'Booted', said); assert.ok(there.has(typed), said); assert.ok(own.every((u) => there.has(u)), said); assert.equal(there.get(first.udid)?.name, 'renamed', said);
     assert.equal(fs.existsSync(path.join(user, 'Library', 'Developer', 'CoreSimulator', 'Devices', left)), false);
-    simctl('shutdown', on); await sweep(Date.now()); assert.equal(get(on).state, 'Shutdown', 'it was used just now');
-    console.log(m.lines.filter((l) => /simulator/.test(l)).join('\n'));
+    simctl('shutdown', on); ({ said, there } = await sweep(Date.now())); assert.equal(there.get(on)?.state, 'Shutdown', `it was used just now: ${said}`);
   } finally { try { const f = list().find((d) => d.name === 'renamed'); if (f) simctl('rename', f.udid, f.type); } catch { /* a runner */ } try { simctl('shutdown', made[1]); } catch { /* already */ } for (const u of made) { try { simctl('delete', u); } catch { /* deleted */ } } m.done(); }
 });
 
