@@ -4,8 +4,9 @@ import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
@@ -305,7 +306,28 @@ test('free space is recorded about hourly, and the biggest growers are named whe
   assert.equal(f.log.ledger.length, 1, 'a second pass in the same hour adds no row');
   const g = fake({ freeGib: 60, breakdown: bd, wts: { '/w/r/a': { ageMs: 2 * DAY } } });
   await pass({}, g.d);
-  assert.match(g.log.told[0], /Biggest sources: session 93a4d349 40.0 GiB \(\+6.0 GiB in a day\)/);
+  assert.match(g.log.told[0], /Biggest sources: session 93a4d349 40.0 GiB \(\+6.0 GiB since an earlier breakdown, time unknown\)/);
+});
+
+test('growth messages keep the previous breakdown time, even when the measurement is reused', async () => {
+  for (const earlier of [NOW - 3 * DAY, NOW - 7 * 3600000, null]) {
+    const bd = { top: [{ name: 'swap used', size: 60 * GIB, grew: 49 * GIB }] };
+    const f = fake({ freeGib: 60, breakdown: bd });
+    f.log.state = { lastFree: 70 * GIB, breakdown: { ...(earlier == null ? {} : { at: earlier }), roots: {} }, retentionAt: NOW };
+    const rows = []; f.d.passLog = (row) => rows.push(row);
+    await pass({}, f.d);
+    const since = earlier == null ? null : new Date(earlier).toISOString().replace('.000Z', 'Z');
+    const text = `swap used 60.0 GiB (+49.0 GiB since ${since ?? 'an earlier breakdown, time unknown'})`;
+    assert.ok(f.log.told[0].includes(text), f.log.told[0]);
+    assert.equal(rows[0].breakdown.since, since);
+    assert.equal(f.log.state.breakdown.since, since);
+
+    f.d.now = () => NOW + 3600000;
+    f.d.breakdown = () => { throw new Error('the measurement should be reused'); };
+    f.log.state.toldAt = 0;
+    await pass({ force: true }, f.d);
+    assert.ok(f.log.told[1].includes(text), f.log.told[1]);
+  }
 });
 
 test('a pass that found nothing safe rests an hour before it scans again', async () => {
@@ -2042,6 +2064,129 @@ test('hang guard: a pass stuck past hangAfter records a hung row naming its phas
   assert.equal(typeof p.phases, 'object');
 });
 
+function breakdownFixture(t, folders, du, state = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-state-'))) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-bd-'));
+  for (const folder of folders) fs.mkdirSync(path.join(home, folder), { recursive: true });
+  const exists = fs.existsSync;
+  t.mock.method(fs, 'existsSync', (p) => p === '/usr/sbin/taskpolicy' || exists(p));
+  t.mock.method(childProcess, 'spawnSync', (cmd, args, opts) => {
+    if (!args.includes('/usr/bin/du')) return { status: 1, stdout: '' }; // No host volume or swap readings.
+    return du(path.basename(args.at(-1)), opts.timeout, [cmd, ...args.slice(0, -1)]);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  return (prev, budget) => realDiskDeps({ home, state }).breakdown(prev, budget);
+}
+
+test('the daily breakdown can measure a previously stalled cache when macOS holds back background reads', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/five', 'Library/Caches/nine'], (name, timeout, command) => {
+    if (command.includes('/usr/sbin/taskpolicy')) return { status: null, signal: 'SIGKILL', stdout: '' };
+    assert.deepEqual(command, ['/usr/bin/nice', '-n', '10', '/usr/bin/du', '-sk']);
+    assert.equal(timeout, name === 'five' ? 60000 : 600000);
+    return { status: 0, stdout: `${name === 'five' ? 5120 : 9216}\t${name}\n` };
+  });
+  const b = breakdown({ stalled: ['Caches/five'] }, DP.breakdownBudget);
+  assert.equal(b.roots.caches, 14 * 1048576);
+  assert.equal(b.stalled, undefined);
+});
+
+test('the daily row names missing cache sizes, keeps measured siblings and compares only complete totals', async (t) => {
+  let failed = true;
+  const breakdown = breakdownFixture(t, ['Library/Caches/five', 'Library/Caches/nine', 'Library/Caches/empty'], (name, timeout) => {
+    if (name === 'five' && failed) return { status: 1, stdout: '' };
+    if (name === 'five') assert.equal(timeout, 60000);
+    return { status: 0, stdout: `${{ five: 5120, nine: 9216, empty: 0 }[name]}\t${name}\n` };
+  });
+  const f = fake({ freeGib: 690 }), rows = [];
+  f.log.state = { breakdown: { at: NOW - DAY, roots: { caches: 14 * 1048576 } } };
+  f.d.breakdown = breakdown;
+  f.d.passLog = (row) => rows.push(row);
+  await pass({ t: { growRow: 1 } }, f.d);
+  assert.equal(rows[0].breakdown.why, 'daily');
+  assert.deepEqual(rows[0].breakdown.stalled, ['Caches/five']);
+  assert.deepEqual(rows[0].breakdown.grew, []);
+  const partial = f.log.state.breakdown;
+  assert.equal(partial.roots.caches, 9 * 1048576);
+  failed = false;
+  const next = breakdown(partial, DP.breakdownBudget);
+  assert.equal(next.roots.caches, 14 * 1048576);
+  assert.equal(next.stalled, undefined);
+  assert.equal(next.top.find((x) => x.name === 'caches').grew, 0);
+});
+
+test('a cache walk that times out within the remaining budget cannot report an empty cache', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (name, timeout) => {
+    assert.ok(timeout > 0 && timeout <= 5000);
+    return { status: null, signal: 'SIGKILL', stdout: `0\t${name}\n` };
+  });
+  const b = breakdown(undefined, 5000);
+  assert.deepEqual(b.stalled, ['Caches/slow']);
+  assert.deepEqual(b.unmeasured, ['caches']);
+  assert.equal('caches' in b.roots, false);
+});
+
+test('a cache the walk never reached keeps its full allowance next time', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/late'], (name, timeout) => {
+    assert.equal(timeout, 600000);
+    return { status: 0, stdout: `1024\t${name}\n` };
+  });
+  const skipped = breakdown(undefined, 0);
+  assert.equal(skipped.stalled, undefined);
+  assert.ok(skipped.unmeasured.includes('caches'));
+  assert.equal(breakdown(skipped, DP.breakdownBudget).roots.caches, 1048576);
+});
+
+test('a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
+  const folders = ['code', 'Library/Caches/partial', '.copilot/session-state/abc'];
+  let partial = true;
+  const breakdown = breakdownFixture(t, folders, (name) => ({
+    status: partial ? 1 : 0, stdout: `${partial ? 1024 : 5120}\t${name}\n`,
+  }));
+  const b = breakdown({ roots: { code: 5 * 1048576, caches: 5 * 1048576, sessions: 5 * 1048576 }, sessionSizes: { abc: 5 * 1048576 } });
+  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/partial']);
+  assert.equal(b.stalled, undefined);
+  assert.equal(b.roots.caches, 1048576);
+  assert.ok(b.top.every((x) => x.grew === 0));
+  partial = false;
+  const next = breakdown(b);
+  assert.equal(next.sessionSizes.abc, 5 * 1048576);
+  assert.ok(next.top.every((x) => x.grew === 0));
+});
+
+test('the breakdown rebuilds a null session index from the folders on disk', (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-state-'));
+  fs.writeFileSync(path.join(state, 'session-index.json'), 'null');
+  const breakdown = breakdownFixture(t, ['.copilot/session-state/abc'], () => ({ status: 0, stdout: '5120\tabc\n' }), state);
+  assert.equal(breakdown().roots.sessions, 5 * 1048576);
+});
+
+test('the breakdown retries an unanswered session instead of saving zero in its index', (t) => {
+  let failed = true;
+  const breakdown = breakdownFixture(t, ['code', '.copilot/session-state/abc'], (name) => {
+    if (failed) return { status: 1, stdout: name === 'abc' ? '' : '  \n' };
+    return { status: 0, stdout: `5120\t${name}\n` };
+  });
+  const first = breakdown();
+  assert.deepEqual(first.unmeasured, ['sessions', 'code']);
+  assert.equal('code' in first.roots, false);
+  assert.equal('abc' in first.sessionSizes, false);
+  failed = false;
+  const second = breakdown(first);
+  assert.equal(second.roots.sessions, 5 * 1048576);
+  assert.equal(second.sessionSizes.abc, 5 * 1048576);
+  assert.equal(second.top.find((x) => x.name === 'session abc').grew, 0);
+});
+
+test('a session missing from a full shortlist has no baseline when larger sessions go unread', (t) => {
+  const prior = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`big${i}`, 3 * GIB]));
+  const breakdown = breakdownFixture(t, ['.copilot/session-state/big0', '.copilot/session-state/small'], (id) =>
+    id === 'big0' ? { status: 1, stdout: '' } : { status: 0, stdout: `2097152\t${id}\n` });
+  const growth = (sessionSizes) => breakdown({ sessionSizes }).top.find((x) => x.name === 'session small').grew;
+  assert.equal(growth(prior), 0);
+  assert.equal(growth({ small: GIB }), GIB);
+  assert.equal(growth({}), 2 * GIB);
+});
+
 test('breakdown budget: roots the walk did not reach are named unmeasured, not counted as empty', () => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-bd-')));
   fs.mkdirSync(path.join(home, 'code', 'x'), { recursive: true });
@@ -2192,7 +2337,8 @@ function colimaSweep(t, env = {}) {
   t.mock.method(fs, 'lstatSync', (p, opts) => {
     const st = entries.get(p);
     if (st instanceof Error) throw st;
-    if (st || opts?.throwIfNoEntry === false) return st;
+    if (st) return { ...st }; // lstat returns a snapshot, not a live view of a changing file.
+    if (opts?.throwIfNoEntry === false) return undefined;
     throw Object.assign(new Error(p), { code: 'ENOENT' });
   });
   t.mock.method(fs, 'readdirSync', (p) => {
@@ -2207,6 +2353,112 @@ function colimaSweep(t, env = {}) {
   };
   return { home, lima, volume, agents, entries, put, disk, d, rows, lines, probes, writes };
 }
+
+function disposableColima(t) {
+  const fixture = colimaSweep(t), { d, disk, entries } = fixture;
+  const permissions = new Map(), instances = [], effects = [];
+  const mark = (profile) => {
+    const dir = disk(profile, { birthtimeNs: 1n });
+    const { dev, ino, birthtimeNs } = entries.get(`${dir}/datadisk`);
+    permissions.set(profile, { profile, disposable: true, dev, ino, birthtimeNs });
+    return dir;
+  };
+  d.colima.simulation = { permissions, inventory: { complete: true, instances }, record: (name) => effects.push(name) };
+  return { ...fixture, mark, permissions, instances, effects };
+}
+
+test('build-sweep simulates only an explicitly disposable Colima disk, and never counts it as freed', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, disk, mark, instances, effects, probes, rows, lines } = disposableColima(t);
+  const unmarked = disk('throwaway-test', { birthtimeNs: 1n }), marked = mark('sample');
+  instances.push({ name: 'colima-other', disks: ['colima-spare'] });
+  await buildSweep({ dry_run: true }, d);
+  assert.deepEqual([effects, rows], [[], []]);
+  assert.deepEqual(probes, [unmarked, marked].map((dir) => `${dir}/datadisk`));
+  probes.length = 0;
+  const run = await buildSweep({}, d, (s) => lines.push(s));
+  assert.deepEqual(effects, ['colima-sample']);
+  assert.deepEqual(probes, [unmarked, marked, marked].map((dir) => `${dir}/datadisk`));
+  assert.deepEqual(run.colima, { retained_disks: 2, allocated_bytes: 6 * GIB, incomplete: false });
+  assert.equal(run.freed, 0);
+  assert.deepEqual(run.removed, []);
+  assert.doesNotMatch(JSON.stringify([rows, lines]), /throwaway-test|sample|fixture/);
+});
+
+test('build-sweep keeps Colima disks with stale permission, a profile, a link or a reference from another instance', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, permissions, instances, put, home, lima, effects, entries } = disposableColima(t);
+  mark('restored'); put(`${home}/restored`);
+  mark('stopped'); put(`${lima}/colima-stopped`);
+  put(`${mark('linked')}/in_use_by`, 'link');
+  mark('shared'); instances.push({ name: 'colima-other', disks: ['colima-shared'] });
+  mark('unconfirmed'); permissions.get('unconfirmed').disposable = 'true';
+  mark('wrong'); permissions.set('wrong', { ...permissions.get('wrong'), profile: 'another' });
+  const reused = mark('reused');
+  entries.get(`${reused}/datadisk`).birthtimeNs++;
+  const unknown = mark('unknown');
+  delete entries.get(`${unknown}/datadisk`).ino;
+  delete permissions.get('unknown').ino;
+  await buildSweep({}, d);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep rechecks Colima ownership, all instances, open handles and disk identity before the simulated effect', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, permissions, instances, put, home, lima, entries, effects } = disposableColima(t);
+  const changes = {
+    revoked: () => { permissions.delete('revoked'); },
+    restored: () => { put(`${home}/restored`); },
+    stopped: () => { put(`${lima}/colima-stopped`); },
+    linked: (dir) => { put(`${dir}/in_use_by`, 'link'); },
+    referenced: () => { instances.push({ name: 'colima-other', disks: ['colima-referenced'] }); },
+    replaced: (dir) => { put(`${dir}/datadisk`, 'file', { ino: 999n }); },
+    changed: (dir) => { entries.get(`${dir}/datadisk`).ctimeNs++; },
+    opened: () => [42],
+    unknown: () => true,
+    withdrawn: () => { delete d.colima.simulation; },
+  };
+  const pending = new Map(Object.entries(changes).map(([profile, change]) => [mark(profile), change]));
+  const seen = new Set();
+  d.openFresh = (file) => {
+    const dir = path.dirname(file);
+    if (!seen.has(dir)) { seen.add(dir); return false; }
+    const change = pending.get(dir);
+    pending.delete(dir);
+    return change(dir) ?? false;
+  };
+  await buildSweep({}, d);
+  assert.equal(pending.size, 0);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep checks handles after the last Colima protection probe', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, effects } = disposableColima(t);
+  mark('sample');
+  let checks = 0;
+  const { protection } = d.colima;
+  d.colima.protection = (...args) => { checks++; return protection(...args); };
+  d.openFresh = () => checks > 1 ? [42] : false;
+  await buildSweep({}, d);
+  assert.equal(checks, 2);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep keeps disposable Colima data on an incomplete instance inventory or uncertain protection', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, effects, agents, put } = disposableColima(t);
+  mark('sample');
+  const { simulation } = d.colima, { inventory } = simulation;
+  for (const state of [null, { complete: false }, { instances: null }, { instances: [{ name: 'other' }] }]) {
+    simulation.inventory = state && { ...inventory, ...state };
+    await buildSweep({}, d);
+  }
+  simulation.inventory = inventory;
+  put(`${agents}/other.plist`, 'file');
+  await buildSweep({}, d);
+  assert.deepEqual(effects, []);
+});
 
 test('build-sweep reports allocated Colima data without counting it as freed, even when the sweep removes nothing', async (t) => {
   const { buildSweep, buildSweepSummary } = await import('../src/disk-prune.mjs');
@@ -2391,6 +2643,144 @@ test('build-sweep only checks Colima below the floor, before the margin and with
   assert.deepEqual(probes, []);
   const timedOut = await run({}, { openFresh: (p, { until }) => { assert.equal(until, now + 100); now = until; return false; } });
   assert.deepEqual(timedOut.colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+});
+
+// Checkouts whose engine/target links to <cache>/wt-<name>. The newest finished build is `newest`, unless a test says otherwise.
+function linkedBuilds() {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-linked-'))), cache = path.join(home, '.cache', 'app-target');
+  const old = new Date(Date.now() - 5 * 3600000), g = (cwd, ...a) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' });
+  const put = (f, body = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); };
+  const age = (p, at = old) => { if (fs.lstatSync(p).isDirectory()) for (const n of fs.readdirSync(p)) age(path.join(p, n), at); fs.lutimesSync(p, at, at); }; // `recursive` would follow the links
+  const main = path.join(home, 'Projects', 'app');
+  put(path.join(main, 'engine', 'Cargo.toml')); put(path.join(main, 'engine', '.gitignore'), 'target\n');
+  g(main, 'init', '-q', '-b', 'main'); g(main, 'add', '.'); g(main, 'commit', '-qm', 'init');
+  const checkout = (name) => { const dir = path.join(home, 'elsewhere', name); g(main, 'worktree', 'add', '-q', '-b', name, dir); return dir; };
+  const build = (name, { owner, tag = true, ready = true, at } = {}) => {
+    const dir = path.join(cache, `wt-${name}`);
+    put(path.join(dir, 'debug', 'app')); if (tag) put(path.join(dir, 'CACHEDIR.TAG')); if (ready) put(path.join(dir, '.tandem-ready'), ''); if (owner) put(path.join(dir, '.tandem-checkout'), `${owner}\n`);
+    age(dir, at); return dir;
+  };
+  const link = (dir, to) => { fs.symlinkSync(to, path.join(dir, 'engine', 'target')); age(dir); };
+  const linked = (name, o) => { const dir = checkout(name), to = build(name, { owner: dir, ...o }); link(dir, to); return { checkout: dir, dir: to }; };
+  const newest = () => linked('newest', { at: new Date(Date.now() - 4 * 3600000) });
+  const sweep = async ({ free = 10, commands = [], open = () => false, protect = [], idle = null, ...opts } = {}) => {
+    const { buildSweep } = await import('../src/disk-prune.mjs');
+    const real = realDiskDeps({ home, state: path.join(home, 'st'), openFresh: open, extraProtected: protect, repoRoots: [path.join(home, 'Projects')], laneRoots: [], sharedTmp: path.join(home, 'tmp') });
+    const r = await buildSweep({ now: true, ...opts }, { ...real, usage: () => ({ free: free * GIB, size: 100 * GIB }), caches: () => [], sessionScratch: () => [], buildCommands: () => commands, size: () => GIB, idle, simulators: null, sessionImages: null, colima: null, readSweep: () => null, writeSweep: () => {}, sweepLog: () => {} });
+    return { removed: r.removed.map((x) => path.basename(x.dir)).sort(), kept: r.kept };
+  };
+  return { home, cache, main, g, put, age, checkout, build, link, linked, newest, sweep, done: () => fs.rmSync(home, { recursive: true, force: true }) };
+}
+
+test('a Rust build a checkout links to outside itself goes when idle and leaves an empty folder; in use, shared, not build output or newest finished ones stay', async () => {
+  const f = linkedBuilds();
+  try {
+    const idle = f.linked('idle'), open = f.linked('open'), building = f.linked('building'), fresh = f.linked('fresh'), shared = f.linked('shared'), notBuild = f.linked('notes', { tag: false }), launchd = f.linked('launchd'), newest = f.newest();
+    f.put(path.join(fresh.dir, 'debug', 'app'));
+    f.link(f.checkout('sharer'), shared.dir);
+    const other = f.checkout('other'); f.link(other, f.build('theirs', { owner: idle.checkout }));
+    const crate = f.linked('crate'); f.put(path.join(crate.dir, 'Cargo.toml')); f.age(crate.dir);
+    const repo = f.linked('repo'); f.put(path.join(repo.dir, 'src', '.git', 'HEAD')); f.age(repo.dir);
+    const o = { commands: [`/usr/bin/rustc --out-dir ${building.checkout}/engine/target/debug/deps`], open: (p) => p === open.dir && [42], protect: [launchd.checkout] };
+    const want = { 'launchd or Housesitter runs from it': 1, 'a process has it open': 1, 'a build is running in its checkout': 1, 'it changed within 0.5 h': 1, 'more than one link points to it': 1, 'it belongs to another checkout': 1, 'it is the newest finished build, which new checkouts copy': 1 };
+    assert.deepEqual(await f.sweep({ ...o, dry_run: true }), { removed: ['wt-idle'], kept: want });
+    assert.ok(fs.existsSync(path.join(idle.dir, 'debug', 'app')), 'a preview removes nothing');
+    assert.deepEqual(await f.sweep(o), { removed: ['wt-idle'], kept: want });
+    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')), ['.tandem-checkout'], 'the link still leads to a folder, for the next build');
+    assert.equal(fs.readFileSync(path.join(idle.dir, '.tandem-checkout'), 'utf8'), `${idle.checkout}\n`);
+    for (const x of [open, building, fresh, shared, notBuild, launchd, newest, crate, repo]) assert.ok(fs.existsSync(path.join(x.dir, 'debug', 'app')), `${x.dir} stays whole`);
+    assert.deepEqual(fs.readdirSync(f.cache).filter((n) => n.includes('.gone-')), []);
+    assert.deepEqual((await f.sweep(o)).removed, [], 'the empty folder is not taken again');
+  } finally { f.done(); }
+});
+
+test('git is asked about the link, not the folder it leads to; above the floor the checkout and the folder must both be quiet and closed', async () => {
+  const f = linkedBuilds();
+  try {
+    f.newest();
+    const idle = f.linked('idle'), busy = f.linked('busy'), fresh = f.linked('fresh'), open = f.linked('open'), unignored = f.linked('unignored');
+    f.put(path.join(busy.checkout, 'notes.txt')); f.put(path.join(fresh.dir, 'debug', 'app'));
+    f.put(path.join(unignored.checkout, 'engine', '.gitignore'), 'target/\n'); f.age(unignored.checkout);
+    // Git writes each worktree's own files when it is made; age them, or every checkout counts as just used.
+    f.age(path.join(f.main, '.git', 'worktrees'));
+    const reflogs = fs.readdirSync(path.join(f.main, '.git', 'worktrees'), { recursive: true }).filter((n) => n.endsWith('logs/HEAD')).map((n) => path.join(f.main, '.git', 'worktrees', n));
+    for (const l of reflogs) { fs.writeFileSync(l, fs.readFileSync(l, 'utf8').replace(/> \d+ /g, `> ${Math.floor(Date.now() / 1000) - 5 * 3600} `)); const at = new Date(Date.now() - 5 * 3600000); fs.utimesSync(l, at, at); }
+    const r = await f.sweep({ free: 90, open: (p) => p === open.dir && [42] });
+    assert.deepEqual(r.removed, ['wt-idle']);
+    assert.deepEqual(r.kept, { 'its checkout changed within 2 h': 2, 'a process has its checkout open': 1, 'git does not ignore it': 1, 'it is the newest finished build, which new checkouts copy': 1 });
+    void idle;
+  } finally { f.done(); }
+});
+
+test('beside linked builds, one whose recorded checkout is gone goes; no record, a checkout that is there, an unmounted volume and the newest finished stay', async () => {
+  const f = linkedBuilds();
+  try {
+    f.linked('a'); f.build('gone', { owner: path.join(f.home, 'elsewhere', 'gone') });
+    f.build('norecord'); f.build('present', { owner: f.checkout('present') }); f.build('unmounted', { owner: '/Volumes/dp-not-mounted/app' });
+    const dead = spawnSync('true').pid;
+    for (const pid of [dead, process.pid]) f.build(`cut.housesitter.gone-${pid}`, { owner: path.join(f.home, 'elsewhere', 'gone') });
+    const last = f.build('last', { owner: path.join(f.home, 'elsewhere', 'last'), at: new Date(Date.now() - 4 * 3600000) });
+    assert.deepEqual((await f.sweep()).removed, ['wt-a', `wt-cut.housesitter.gone-${dead}`, 'wt-gone']);
+    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')), ['.tandem-checkout'], 'a checkout that only moved can still build through its link');
+    assert.deepEqual(fs.readdirSync(f.cache).sort(), ['wt-a', 'wt-gone', `wt-cut.housesitter.gone-${process.pid}`, path.basename(last), 'wt-norecord', 'wt-present', 'wt-unmounted'].sort());
+  } finally { f.done(); }
+});
+
+test('a linked build stays while a command names the link, and one directly under ~/code waits 24 h in safe mode', async () => {
+  const f = linkedBuilds();
+  try {
+    const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
+    const polled = f.linked('polled'), loose = f.checkout('loose'), dir = path.join(f.home, 'code', 'loose-target');
+    f.put(path.join(dir, 'CACHEDIR.TAG')); f.age(dir); f.link(loose, dir);
+    f.newest();
+    const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
+    const taken = (safeMode) => sweepBuildOutput({ t: { ...DP, safeMode, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null, size: () => GIB }, dry: true, out: () => {}, keep: () => {}, isOpen: () => false }).removed.map((x) => x.dir).sort();
+    assert.deepEqual(taken(false), [polled.dir, dir].sort());
+    assert.deepEqual(taken(true), [polled.dir]);
+    // Above the floor only the idle agents stage takes them: git has just made these checkouts.
+    const idleSweep = (command) => f.sweep({ free: 90, dry_run: true, t: { idleAgents: true, idleAgentQuiet: 3600000 }, idle: () => ({ ...real.idle(), folders: () => [], processes: () => [{ command, cwd: '/' }] }) });
+    assert.deepEqual((await idleSweep('sleep 30')).removed, ['loose-target', 'wt-polled']);
+    assert.deepEqual((await idleSweep(`${polled.checkout}/engine/target/debug/app --poll`)).removed, ['loose-target']);
+  } finally { f.done(); }
+});
+
+test('a slow search for build output still leaves its removals their own time, and folders that got none are counted', async (ctx) => {
+  const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
+  let clock = Date.now(); ctx.mock.method(Date, 'now', () => clock);
+  const sweep = (t, stageEnd) => {
+    const kept = [], pause = (ms) => { clock += ms; };
+    const buildOutputs = ({ until }) => { if (stageEnd) pause(until - Date.now()); else { assert.ok(until > Date.now() + 1000, 'the search has its own limit'); pause(60); } return ['a', 'b'].map((n) => ({ dir: `/w/${n}/target`, checkout: `/w/${n}` })); };
+    const deps = { buildOutputs, buildCommands: () => [], quietSince: () => true, ignored: () => true, size: () => GIB, remove: () => pause(60) };
+    const r = sweepBuildOutput({ t: { ...DP, ...t }, deps, dry: false, out: () => {}, keep: (_, why) => kept.push(why), isOpen: () => false, stageEnd });
+    return { removed: r.removed.map((x) => x.dir), kept };
+  };
+  assert.deepEqual(sweep({ buildOutputBudget: 40 }), { removed: ['/w/a/target'], kept: ['out of time; it waits for the next run'] });
+  assert.deepEqual(sweep({}, Date.now() + 2000).removed, ['/w/a/target', '/w/b/target'], 'with one end for both, a search that uses all its time leaves some');
+});
+
+test('when the search for links is cut short, every linked build stays; a checkout already searched is not searched again', async () => {
+  const f = linkedBuilds();
+  try {
+    const { buildOutputsIn, linkedBuildsIn } = await import('../src/disk-prune.mjs');
+    const idle = f.linked('idle'); f.build('gone', { owner: path.join(f.home, 'elsewhere', 'gone') }); f.newest();
+    const links = [path.join(idle.checkout, 'engine', 'target')], keeps = (o) => linkedBuildsIn(links, o).map((x) => [path.basename(x.dir), x.keep]).sort();
+    assert.deepEqual(keeps({}), [['wt-gone', undefined], ['wt-idle', undefined]]);
+    const why = 'the search for other links to it ran out of time';
+    assert.deepEqual(keeps({ partial: true }), [['wt-gone', why], ['wt-idle', why]]);
+    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'));
+    for (const n of ['sharer-a', 'sharer-b']) f.link(f.checkout(n), loose);
+    const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
+    const keepOf = (o) => real.buildOutputs(o).find((x) => x.dir === loose).keep;
+    assert.equal(keepOf(), 'more than one link points to it');
+    assert.equal(keepOf({ until: 0 }), why, 'its links were not found, so it only looks unshared');
+
+    const inside = path.join(f.home, 'elsewhere', 'newest', 'sub'), alias = path.join(f.home, 'alias');
+    for (const n of ['sharer-a', 'sharer-b']) fs.rmSync(path.join(f.home, 'elsewhere', n), { recursive: true });
+    f.put(path.join(inside, 'Cargo.toml')); f.put(path.join(inside, 'target', 'CACHEDIR.TAG')); fs.symlinkSync(path.join(f.home, 'elsewhere'), alias);
+    const search = (skip) => { const found = []; const dirs = buildOutputsIn(alias, { links: found, skip }); return { dirs, links: found }; };
+    assert.deepEqual(search(new Set()), { dirs: [path.join(alias, 'newest', 'sub', 'target')], links: ['idle', 'newest'].map((n) => path.join(alias, n, 'engine', 'target')) });
+    assert.deepEqual(search(new Set([path.join(f.home, 'elsewhere', 'newest')])), { dirs: [], links: [path.join(alias, 'idle', 'engine', 'target')] });
+  } finally { f.done(); }
 });
 
 test('build-sweep runs daily, and on every pass under the disk floor, where it judges each folder by itself, takes caches and stops past the floor', async () => {

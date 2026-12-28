@@ -131,7 +131,7 @@ housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start 
                                          what still is not right; on a Mac without the heartbeat, look for piled-up sign-ins and prompts;
                                          then check for missed calendar runs and overdue interval jobs;
                                          installed by --install-recovery at login and every 5 min. Output mtime is a proxy, not proof of a run.
-housesitter restart-copilot --cancel   call off the restart that is running (before the quit it touches nothing and tells the sessions it asked to carry on)
+housesitter restart-copilot --cancel --why "<who asked and why>"   call off a foreground or detached restart. Before Quit, tell the sessions to carry on only if the original app is still running
 housesitter restart-copilot --install-keeper [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.copilot-resume)
                                          that runs --resume-only --watch --open-at-login at login and keeps it running
 housesitter restart-copilot --plugin-updates [--defer-until <ISO time>] [--dry-run]   one pass: when a plugin the app loaded is older than the
@@ -154,7 +154,7 @@ housesitter steer [--repair] [--list] [--no-sessions] [--peer <device name>] [--
                                          --repair puts the daemon back under launchd with track-all; --list shows the sessions as Hub reads them;
                                          --peer says whether this Mac can read another Mac's device (the laptop's view of the mini);
                                          --install loads bot.ouro.housesitter.steer (every 2 min, no model turns); exit 1 when something is wrong
-housesitter hold [--dry-run] [--json] [--quiet] [--why "<reason>"]   disable and unload the jobs listed under launchd_disabled in config, even idle timers; --dry-run checks and previews without changes; --quiet prints only changes and errors; bot.ouro.housesitter.hold runs it hourly (installed by --install-recovery); exit 1 if an action fails or a job cannot be verified disabled and unloaded; an Apple job that macOS won't unload passes once it is disabled and seen stopped
+housesitter hold [--dry-run] [--json] [--quiet] [--why "<reason>"]   disable and unload the jobs listed under launchd_disabled in config, even idle timers; --dry-run checks and previews without changes; --quiet prints only changes and errors; bot.ouro.housesitter.hold runs it hourly (installed by --install-recovery); exit 1 if an action fails or a job cannot be verified disabled and unloaded; an Apple job that macOS won't unload passes once it is disabled and seen stopped, or while it takes its time to stop; it fails if the same process is still there on the next hourly run
 housesitter laptop-arrival <mac> [--config <file>] [--dry-run] [--status] [--install|--uninstall]   when a Mac that was away is back online, bring it up to
                                          date and tell the agent once: update and restart its Copilot app (sessions saved and resumed), unload the jobs
                                          this Mac took over, verify its Hub daemon; every step checks first, so a second run changes nothing

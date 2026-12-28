@@ -113,7 +113,8 @@ export const DP = {
   agencyLogBudget: 5 * 60000, // the log stage (one fresh lsof per file, slow on a loaded Mac) ends after this, biggest logs first, so it cannot use the whole pass
   buildOutputQuiet: 2 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
-  buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
+  buildSearchBudget: 8 * 60000, // finding build output ends after this: with a thousand checkouts on a loaded Mac it took five minutes
+  buildOutputBudget: 5 * 60000, // removing what it found then ends after this, however long the search took; the rest wait for the next pass
   // `housesitter build-sweep` (only the build-output stage) runs daily, and on every pass of its job under the floor, with this shorter quiet.
   buildSweepLowQuiet: 30 * 60000,
   sessionScratchQuiet: 6 * 3600000, // under the floor, a Claude session's scratch goes once it and the transcript were untouched this long
@@ -308,7 +309,7 @@ export function whyKeepSession(s, t = DP) {
   return null;
 }
 
-const top = (b) => (b?.top || []).slice(0, 3).map((x) => `${x.name} ${gib(x.size)}${x.grew > 0 ? ` (+${gib(x.grew)} in a day)` : ''}`).join('; ');
+const top = (b) => (b?.top || []).slice(0, 3).map((x) => `${x.name} ${gib(x.size)}${x.grew > 0 ? ` (+${gib(x.grew)} since ${b.since || 'an earlier breakdown, time unknown'})` : ''}`).join('; ');
 
 // One pass. deps are real (realDiskDeps) or fakes.
 // The deadline is checked between items, so a call that never returns (an app or git call that hangs) holds the pass, and
@@ -352,8 +353,9 @@ export async function pass(opts, deps, say = () => {}) {
   let bdInfo = null, bdRan = false, deadlineAt = null, hyg = null;
   const runBreakdown = (why, extra = {}) => timed(why === 'daily' ? 'breakdown' : 'breakdown (free space fell)', async () => {
     const b = deps.breakdown?.(st0.breakdown, t.breakdownBudget); if (!b) return;
-    stamp({ breakdown: { ...b, at: now, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
-    bdInfo = { why, since: st0.breakdown?.at ? iso(st0.breakdown.at) : null, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), ...(b.unmeasured?.length ? { unmeasured: b.unmeasured } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
+    const since = st0.breakdown?.at ? iso(st0.breakdown.at) : null;
+    stamp({ breakdown: { ...b, at: now, since, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
+    bdInfo = { why, since, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), ...(b.unmeasured?.length ? { unmeasured: b.unmeasured } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
   });
   // The fall is measured from the highest free space seen since the last breakdown (the breakdown's own free space to begin with), so a
   // fall after a recovery counts; a state from before that was recorded falls back to the previous pass.
@@ -948,11 +950,10 @@ export async function pass(opts, deps, say = () => {}) {
 // ---------- the real world ----------
 
 const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...o });
-// The breakdown's walks run at background priority (taskpolicy -b throttles disk as well as CPU) so they never compete with the sessions.
+// Git maintenance yields disk and CPU to the sessions.
 const background = (cmd, args) => (fs.existsSync('/usr/sbin/taskpolicy')
   ? ['/usr/sbin/taskpolicy', ['-b', '/usr/bin/nice', '-n', '10', cmd, ...args]]
   : ['/usr/bin/nice', ['-n', '10', cmd, ...args]]);
-const nice = (cmd, args, o) => sh(...background(cmd, args), o);
 
 // Both the daily breakdown and check-in leave the folders macOS asks the user's permission to read alone.
 const personal = ['Desktop', 'Documents', 'Downloads', 'Movies', 'Music', 'Pictures', 'Public'];
@@ -1040,19 +1041,20 @@ const sizeOf = (p, { device, until, clock } = {}) => {
 // A pid file that is missing or names a dead process is a stopped run; one that cannot be read as a pid counts as live.
 // Idle build output: what each hourly retention removes and all `housesitter build-sweep` runs. Build folders found in every
 // worktree git lists for the repositories under the repo roots (Orca's and plain `git worktree add` ones alike), and in the app's
-// worktrees, the lane pool and temp folders (`buildOutputsIn` says which folders count); standalone Cargo target folders under
-// ~/code; dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
+// worktrees, the lane pool and temp folders (`buildOutputsIn` says which folders count); Rust builds those checkouts link to outside
+// themselves, and ones there whose checkout is gone (`linkedBuildsIn`); standalone Cargo target folders under ~/code; dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
 // no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open in
 // (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
 // the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
 // Returns { removed, bytes, open, scratchKept }: `open` names the processes that kept a folder, `scratchKept` why quiet scratch stayed.
-export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false, stageEnd = Date.now() + t.buildOutputBudget }) {
+export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false, stageEnd: givenEnd }) {
   const K = 'idle build output', removed = [], open = [], scratchKept = [], quiet = new Map(), began = Date.now();
-  let bytes = 0, waiting = 0;
+  let bytes = 0, waiting = 0, stageEnd = givenEnd ?? began + t.buildOutputBudget;
+  const wait = () => { waiting++; keep(K, 'out of time; it waits for the next run'); };
   const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
   // Sized first, so the open-file check is the last thing before the removal.
-  const take = (dir, what, scope = dir, whose = 'it', remove = deps.remove) => {
-    const n = deps.size(dir), by = isOpen(scope), pids = [by].flat().filter(Number.isInteger);
+  const take = (dir, what, scope = dir, whose = 'it', remove = deps.remove, link = null) => {
+    const n = deps.size(dir), by = isOpen(scope) || (scope !== dir && !dir.startsWith(`${scope}/`) && isOpen(dir)) || (link && deps.named?.(link)), pids = [by].flat().filter(Number.isInteger);
     if (by) { keep(K, `a process has ${whose} open`); open.push({ dir, pids }); out(`kept ${what} ${dir}: ${pids.length ? `pid ${pids.join(', ')} has` : 'a process may have'} ${whose} open`); return; }
     if (!dry) { try { remove(dir); } catch (e) { out(`could not remove ${what} ${dir}: ${e.message}`); return e.message; } }
     bytes += n; removed.push({ dir, bytes: n });
@@ -1062,27 +1064,34 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     if (late()) break;
     const why = held(x.dir) || (x.alive ? 'its seeder process is still alive' : null);
     if (why) { keep(K, why); continue; }
-    if (Date.now() > stageEnd) { waiting++; continue; }
+    if (Date.now() > stageEnd) { wait(); continue; }
     take(x.dir, `stale tandem cache temp (pid ${x.pid} gone)`);
   }
-  const outputs = deps.buildOutputs?.({ until: stageEnd }) || [];
+  // With one end for both, the search leaves the removals a quarter of the time.
+  const outputs = deps.buildOutputs?.({ until: givenEnd ? givenEnd - Math.max(0, givenEnd - Date.now()) / 4 : Date.now() + t.buildSearchBudget }) || [];
+  stageEnd = givenEnd ?? Date.now() + t.buildOutputBudget;
   const cmds = outputs.length ? deps.buildCommands?.() : [];
   if (!cmds) keep(K, 'ps did not answer');
   for (const x of cmds ? outputs : []) {
     if (late()) break;
-    const root = x.standalone ? x.dir : x.checkout, scope = t.folderOnly ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
-    const why = held(x.dir) || (cmds.some((c) => c.includes(`${root}/`) || c.endsWith(root) || c.includes(`${root} `)) ? `a build is running in ${x.standalone ? 'it' : 'its checkout'}` : null);
+    const root = x.checkout || x.dir, scope = t.folderOnly ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
+    const building = (d) => cmds.some((c) => c.includes(`${d}/`) || c.endsWith(d) || c.includes(`${d} `));
+    const why = held(x.dir) || (x.link && held(x.link)) || x.keep || (building(root) || (x.link && building(x.dir)) ? `a build is running in ${x.checkout ? 'its checkout' : 'it'}` : null);
     if (why) { keep(K, why); continue; }
-    if (Date.now() > stageEnd) { waiting++; continue; }
-    const quietMs = x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
-    if (!quiet.has(scope)) quiet.set(scope, deps.quietSince ? deps.quietSince(scope, quietMs) : deps.quietFor(scope, quietMs) >= quietMs);
-    if (!quiet.get(scope)) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
-    if (!x.standalone && !deps.ignored?.(x.dir)) { keep(K, 'git does not ignore it'); continue; }
-    take(x.dir, 'idle build output', scope, what);
+    if (Date.now() > stageEnd) { wait(); continue; }
+    const quietMs = (x.standalone || x.loose) && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
+    const isQuiet = (d) => {
+      if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs) : deps.quietFor(d, quietMs) >= quietMs);
+      return quiet.get(d);
+    };
+    if (!isQuiet(scope) || (x.link && !isQuiet(x.dir))) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
+    // For a linked build, git is asked about the link: that is what the checkout holds.
+    if (!x.standalone && !x.owner && !deps.ignored?.(x.link || x.dir)) { keep(K, 'git does not ignore it'); continue; }
+    take(x.dir, x.owner ? 'build of a checkout that is gone' : 'idle build output', scope, what, x.link || x.owner ? () => removeLinkedBuild(x, deps.remove) : undefined, x.link);
   }
   for (const dir of (t.folderOnly && deps.sessionScratch?.()) || []) {
     if (late()) break;
-    if (Date.now() > stageEnd) { waiting++; continue; }
+    if (Date.now() > stageEnd) { wait(); continue; }
     const kept = held(dir) || deps.sessionKeep(dir, t.sessionScratchQuiet), why = kept || take(dir, 'quiet session scratch', dir, 'it', (d) => deps.removeSession(d));
     if (!why) continue;
     keep(K, `session scratch: ${why}`);
@@ -1093,9 +1102,30 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   return { removed, bytes, open, scratchKept };
 }
 
+const COLIMA_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+
+// Only the simulation supplies the owner's creation-time grants and the in-memory inventory,
+// including stopped instances. A name alone cannot authorize a replacement disk.
+function disposableColimaDisk({ permissions, inventory }, profile, data) {
+  if (!(permissions instanceof Map)) return false;
+  const grant = permissions.get(profile);
+  if (grant?.disposable !== true || grant.profile !== profile) return false;
+  for (const field of ['dev', 'ino', 'birthtimeNs']) {
+    if (typeof data[field] !== 'bigint' || data[field] <= 0n || grant[field] !== data[field]) return false;
+  }
+  if (typeof data.ctimeNs !== 'bigint' || inventory?.complete !== true || !Array.isArray(inventory.instances)) return false;
+  const aliases = [profile.toLowerCase(), `colima-${profile.toLowerCase()}`];
+  const unrelated = (name) => typeof name === 'string' && COLIMA_NAME.test(name) && !aliases.includes(name.toLowerCase());
+  for (const instance of inventory.instances) {
+    if (!unrelated(instance?.name) || !Array.isArray(instance.disks)) return false;
+    for (const disk of instance.disks) if (!unrelated(disk)) return false;
+  }
+  return true;
+}
+
 // Colima keeps container data for reuse after deleting a profile. Even a disk without a matching
 // instance can belong to another instance. Measure only metadata; never pass these paths to take() or remove().
-function retainedColima(deps, until) {
+function retainedColima(deps, until, simulation) {
   const { root, volume, custom, xdg, protection } = deps.colima;
   const lima = path.join(root, '_lima'), disks = path.join(lima, '_disks');
   const report = { retained_disks: 0, allocated_bytes: 0, incomplete: false };
@@ -1104,7 +1134,8 @@ function retainedColima(deps, until) {
   const stat = (p) => fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
   const unchanged = (p, before) => {
     const after = stat(p);
-    return after && before.dev === after.dev && before.ino === after.ino && before.ctimeNs === after.ctimeNs && before.blocks === after.blocks && before.size === after.size;
+    return after && before.dev === after.dev && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs &&
+      before.ctimeNs === after.ctimeNs && before.nlink === after.nlink && before.blocks === after.blocks && before.size === after.size;
   };
   const parents = [];
   let names, device, exclusions;
@@ -1135,7 +1166,7 @@ function retainedColima(deps, until) {
     if (!name.startsWith('colima-') || /vault/i.test(name)) continue;
     const profile = name.slice('colima-'.length), dir = path.join(disks, name), file = path.join(dir, 'datadisk');
     if (/^(default|colima)$/i.test(profile) || PROTECTED_PATH.test(profile) || PROTECTED_PATH.test(dir)) continue;
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(profile)) { report.incomplete = true; continue; }
+    if (!COLIMA_NAME.test(profile)) { report.incomplete = true; continue; }
     const references = [path.join(lima, name), path.join(lima, profile), path.join(root, profile), path.join(root, name), path.join(dir, 'in_use_by')];
     try {
       if (!stable()) { report.incomplete = true; break; }
@@ -1145,18 +1176,29 @@ function retainedColima(deps, until) {
       exclusions ??= protection(stat, until);
       if (!exclusions) return incomplete();
       if (exclusions.incomplete) report.incomplete = true;
-      if (exclusions.paths.some((p) => file === p || file.startsWith(`${p}/`))) continue;
+      const held = (check) => check.paths.some((p) => file === p || file.startsWith(`${p}/`));
+      if (held(exclusions)) continue;
       const files = fs.readdirSync(dir);
       const data = stat(file);
       if (files.length !== 1 || files[0] !== 'datadisk' || !data?.isFile() || data.dev !== folder.dev || data.nlink !== 1n) { report.incomplete = true; continue; }
       const bytes = Number(data.blocks) * 512;
       if (!Number.isSafeInteger(report.allocated_bytes + bytes) || bytes < 0 || Date.now() >= until) { report.incomplete = true; continue; }
-      const open = deps.openFresh?.(file, { until, checkedFile: true });
+      const checkOpen = () => deps.openFresh?.(file, { until, checkedFile: true });
+      const intact = () => unchanged(dir, folder) && unchanged(file, data) && !references.some(stat);
+      const candidate = simulation && exclusions.incomplete === false && disposableColimaDisk(simulation, profile, data);
+      const open = checkOpen();
       if (Date.now() >= until || !stable()) { report.incomplete = true; break; }
       if (Array.isArray(open) && open.length) continue;
-      if (open !== false || !unchanged(dir, folder) || !unchanged(file, data) || references.some(stat)) {
-        report.incomplete = true;
-        continue;
+      if (open !== false || !intact()) { report.incomplete = true; continue; }
+      if (candidate) {
+        const current = protection(stat, until);
+        if (current?.incomplete !== false || held(current) || Date.now() >= until || checkOpen() !== false ||
+            !stable() || !intact() || simulation !== deps.colima.simulation ||
+            !disposableColimaDisk(simulation, profile, data) || Date.now() >= until) {
+          report.incomplete = true;
+          continue;
+        }
+        simulation.record(name);
       }
       report.retained_disks++;
       report.allocated_bytes += bytes;
@@ -1205,7 +1247,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
   }
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
-    const c = retainedColima(deps, end);
+    const c = retainedColima(deps, end, opts.dry_run ? undefined : deps.colima.simulation);
     if (c?.retained_disks || c?.incomplete) {
       row.colima = c;
       const kept = c.retained_disks ? `kept ${c.retained_disks} Colima data disk${c.retained_disks === 1 ? '' : 's'} without a matching instance folder (${gib(c.allocated_bytes)} allocated; APFS blocks may be shared). No visible open handle was found. ` : '';
@@ -1233,7 +1275,7 @@ function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, out }) {
   const buildOutputs = (o) => deps.buildOutputs({ ...o, xcode: true }).filter((x) => !x.standalone && !listed(x.dir));
   // Xcode's output is known by what it holds, so it may go without a .gitignore line as long as nothing in it is committed.
   const ignored = (d) => deps.ignored(d) || (isXcodeOutput(d) && idle.untracked(d));
-  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, tandemCacheTemps: null, sessionScratch: null }, dry, out, keep: (_, why) => keep(why), isOpen: (d) => { const all = idle.processes(); return !all || namedBy(d, all) || deps.openFresh(d); }, late, stageEnd });
+  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, named: (d) => { const all = idle.processes(); return !all || namedBy(d, all); }, tandemCacheTemps: null, sessionScratch: null }, dry, out, keep: (_, why) => keep(why), isOpen: (d) => { const all = idle.processes(); return !all || namedBy(d, all) || deps.openFresh(d); }, late, stageEnd });
   return { removed: [...s.removed, ...b.removed], bytes: s.bytes + b.bytes, open: b.open, kept };
 }
 
@@ -1330,22 +1372,91 @@ export function standaloneCargoTargetsIn(codeDir) {
 // `engine/target`), `node_modules/.cache`, a SwiftPM `.build` beside a Package.swift, and Xcode's `DerivedData`. Never descends
 // into `.git`, session folders, symlinks or the folders it returns. `lane` matches what the lane stage takes instead: any
 // `engine/target` or CACHEDIR.TAG `target`, and lane scratch (`LANE_SCRATCH`) that holds no checkout. `xcode` also takes Xcode's output under any other name.
-export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false } = {}) {
+// A `target` beside a Cargo.toml that is a symlink is added to `links`, when given, for `linkedBuildsIn` to judge. Folders whose real
+// path is in `skip` were searched already.
+export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false, links = null, skip = null } = {}) {
   const found = [];
+  let at = root; try { at = fs.realpathSync(root); } catch { /* the walk finds nothing */ }
   const has = (...p) => fs.existsSync(path.join(...p));
   const walk = (dir, depth) => {
     let ents; try { ents = Date.now() < until ? fs.readdirSync(dir, { withFileTypes: true }) : []; } catch { return; }
     for (const e of ents) {
+      if (links && e.name === 'target' && e.isSymbolicLink() && has(dir, 'Cargo.toml')) links.push(path.join(dir, e.name));
       if (!e.isDirectory() || e.isSymbolicLink() || e.name === '.git' || e.name === 'session-state') continue;
       const p = path.join(dir, e.name);
       if (e.name === 'node_modules') { if (!lane && has(p, '.cache')) found.push(path.join(p, '.cache')); continue; }
       if (e.name === 'target') { if (has(p, 'CACHEDIR.TAG') && (lane || has(dir, 'Cargo.toml')) || (lane && path.basename(dir) === 'engine')) found.push(p); continue; }
       if (lane ? LANE_SCRATCH.test(e.name) && !holdsCheckout(p) : (e.name === '.build' && has(dir, 'Package.swift')) || e.name === 'DerivedData' || (xcode && isXcodeOutput(p))) { found.push(p); continue; }
-      if (depth < maxDepth) walk(p, depth + 1);
+      if (depth < maxDepth && !skip?.has(path.join(at, path.relative(root, p)))) walk(p, depth + 1);
     }
   };
   walk(root, 1);
   return found;
+}
+// The nearest git checkout that holds a path, or null.
+function checkoutOf(p) {
+  let d = path.dirname(p); while (d !== '/' && !fs.existsSync(path.join(d, '.git'))) d = path.dirname(d);
+  return d === '/' ? null : d;
+}
+// A project that keeps its Rust builds outside its checkouts can write two files into each: OWNER, the checkout it belongs to, and
+// READY, that it finished. New checkouts copy the newest finished one.
+const OWNER = '.tandem-checkout', READY = '.tandem-ready', LINKED_GONE = /\.housesitter\.gone-(\d+)$/;
+const CUT_SHORT = 'the search for other links to it ran out of time';
+const fileStat = (...p) => { try { const st = fs.lstatSync(path.join(...p)); return st.isFile() ? st : null; } catch { return null; } };
+const ownerOf = (dir) => { try { const p = fileStat(dir, OWNER) && fs.readFileSync(path.join(dir, OWNER), 'utf8').trim(); return p && path.isAbsolute(p) ? p : null; } catch { return null; } };
+// Only a sure answer counts as gone: not a path that can't be read, nor one on a volume that isn't mounted.
+function isGone(p) {
+  try { fs.lstatSync(p); return false; } catch (e) { return e.code === 'ENOENT' && !(p.startsWith('/Volumes/') && !fs.existsSync(p.split('/').slice(0, 3).join('/'))); }
+}
+// The Rust builds that checkouts link to outside themselves: { dir, link, checkout }, and in the same folders and `parents` the builds
+// whose recorded checkout is gone: { dir, owner }. `keep` says why one must stay. Only a folder of this user's holding Cargo's
+// CACHEDIR.TAG and no project or checkout counts; one inside a checkout is that checkout's own. `partial`: the search for links was cut
+// short, so another checkout may link to any of them, and all stay.
+export function linkedBuildsIn(links, { parents = [], isAlive = pidNumAlive, partial = false } = {}) {
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+  const mine = (dir) => { try { const st = fs.lstatSync(dir); return st.isDirectory() && st.uid === process.getuid(); } catch { return false; } };
+  const isBuild = (dir) => mine(dir) && !HELD.test(dir) && fileStat(dir, 'CACHEDIR.TAG') && !fs.existsSync(path.join(dir, 'Cargo.toml')) && !checkoutOf(path.join(dir, 'x')) && !holdsCheckout(dir);
+  const byDir = new Map(), given = new Set(parents.map(real).filter(Boolean)), shared = new Set(given), out = [];
+  for (const l of links) {
+    const dir = real(l), at = real(path.dirname(l));
+    if (!dir || !at) continue;
+    if (!byDir.has(dir)) byDir.set(dir, new Map());
+    byDir.get(dir).set(path.join(at, path.basename(l)), l); // one link can be found by two spellings of its path
+  }
+  for (const [dir, by] of byDir) {
+    if (!isBuild(dir)) { if (mine(dir) && ownerOf(dir)) shared.add(path.dirname(dir)); continue; }
+    shared.add(path.dirname(dir));
+    const [[place, link]] = by, checkout = checkoutOf(link), owner = ownerOf(dir);
+    const keep = by.size > 1 ? 'more than one link points to it' : !checkout ? 'its link is in no git checkout' : owner && !isGone(owner) && real(owner) !== checkoutOf(place) ? 'it belongs to another checkout' : null;
+    out.push({ dir, link, checkout, ...(keep ? { keep } : {}) });
+  }
+  for (const parent of shared) {
+    let names; try { names = fs.readdirSync(parent); } catch { continue; }
+    let newest = null;
+    for (const name of names) {
+      const dir = path.join(parent, name), cut = LINKED_GONE.exec(name);
+      if (cut && !given.has(parent) && mine(dir) && !isAlive(Number(cut[1]))) out.push({ dir, standalone: true }); // a removal cut short; `tandemCacheTempsIn` finds those in `parents`
+      if (TANDEM_TMP_TARGET.test(name)) continue;
+      const at = fileStat(dir, 'CACHEDIR.TAG') && fileStat(dir, READY)?.mtimeMs;
+      if (at && (!newest || at > newest.at)) newest = { dir, at };
+      const owner = !byDir.has(dir) && mine(dir) && ownerOf(dir);
+      if (owner && isGone(owner) && isBuild(dir)) out.push({ dir, owner });
+    }
+    const kept = newest && out.find((x) => x.dir === newest.dir);
+    if (kept) kept.keep ||= 'it is the newest finished build, which new checkouts copy';
+  }
+  if (partial) for (const x of out) if (!x.standalone) x.keep ||= CUT_SHORT;
+  return out;
+}
+// Takes a build of `linkedBuildsIn` away whole: renamed first, so nothing copies half of it. An empty folder with its owner's record
+// takes its place, because cargo can't build through a link to nothing: a checkout that is gone may only have moved out of sight.
+function removeLinkedBuild({ dir, link, owner }, remove) {
+  if (link ? fs.realpathSync(link) !== dir : !isGone(owner)) throw new Error('its checkout changed while it was being checked');
+  const aside = `${dir}.housesitter.gone-${process.pid}`, mode = fs.statSync(dir).mode & 0o777;
+  fs.renameSync(dir, aside);
+  fs.mkdirSync(dir, { mode });
+  if (fileStat(aside, OWNER)) fs.copyFileSync(path.join(aside, OWNER), path.join(dir, OWNER));
+  remove(aside);
 }
 export const laneBuildOutputsIn = (runDir) => buildOutputsIn(runDir, { lane: true });
 
@@ -1571,7 +1682,13 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   // The session-state index (see session-index.mjs): read once per process, written when a pass changed it.
   const indexFile = path.join(state, 'session-index.json');
   let idx = null;
-  const index = () => (idx ||= sessionIndex({ data: readJson(indexFile, {}) }));
+  const index = () => {
+    if (!idx) {
+      const data = readJson(indexFile);
+      idx = sessionIndex({ data: data && typeof data === 'object' && !Array.isArray(data) ? data : {} });
+    }
+    return idx;
+  };
   const saveIndex = (ids) => {
     if (!idx) return;
     if (ids) idx.prune(ids);
@@ -1747,18 +1864,20 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
     // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
-    // each with its checkout; plus standalone Cargo target folders directly under ~/code.
-    buildOutputs: ({ until, xcode } = {}) => {
-      const seen = new Set(), out = [];
+    // each with its checkout; plus the Rust builds those checkouts link to, and standalone Cargo target folders directly under ~/code.
+    buildOutputs: ({ until = Infinity, xcode } = {}) => {
+      const seen = new Set(), out = [], links = [], skip = new Set();
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      for (const w of worktreesOf(reposUnder(repoRoots))) for (const dir of buildOutputsIn(w.dir, { until, xcode })) add({ dir, checkout: w.dir });
-      for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp]) {
-        for (const dir of buildOutputsIn(root, { maxDepth: 7, until, xcode })) {
-          let checkout = path.dirname(dir); while (checkout !== '/' && !fs.existsSync(path.join(checkout, '.git'))) checkout = path.dirname(checkout);
-          if (checkout !== '/') add({ dir, checkout });
-        }
+      for (const w of worktreesOf(reposUnder(repoRoots))) {
+        for (const dir of buildOutputsIn(w.dir, { until, xcode, links, skip })) add({ dir, checkout: w.dir });
+        skip.add(canon(w.dir));
       }
-      for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) add(s);
+      for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp]) {
+        for (const dir of buildOutputsIn(root, { maxDepth: 7, until, xcode, links, skip })) { const checkout = checkoutOf(dir); if (checkout) add({ dir, checkout }); }
+      }
+      const partial = Date.now() >= until;
+      for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
+      for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) add(partial ? { ...s, keep: CUT_SHORT } : s); // a link to it may not have been found
       return out;
     },
     tandemCacheTemps: () => tandemCacheTempsIn(path.join(home, '.cache', 'tandem-engine-target')),
@@ -2155,20 +2274,35 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const roots = { sessions, worktrees: wt, code: path.join(home, 'code'), caches: path.join(home, 'Library', 'Caches'), trash: path.join(home, '.Trash'), rescue: rescueRoot };
       // The walk has a budget: on a loaded Mac one du of ~/code took over an hour and held the pass. A root it didn't finish is
       // named in `unmeasured` and left out, so it isn't read as a root that emptied.
-      const until = Date.now() + budget, left = (cap) => Math.min(cap, until - Date.now());
-      const duOrNull = (p, cap) => { const ms = left(cap); if (ms < 1000) return null; const r = nice('/usr/bin/du', ['-sk', p], { timeout: ms }); if (r.error || r.signal) return null; const k = Number(String(r.stdout).split(/\s+/)[0]); return Number.isFinite(k) ? k * 1024 : null; };
-      const duBytes = (p) => duOrNull(p, 3600000) ?? 0;
-      // ~/Library/Caches is summed child by child: under launchd one child's open() can block for as long as du is let run (a prompt
-      // nobody sees), which held whole passes for an hour. A child that doesn't answer is named; one that stalled last time gets a minute.
-      const stalled = [];
+      const until = Date.now() + budget, stalled = [], unmeasured = [];
+      const readDu = (p, cap) => {
+        const timeout = Math.min(cap, until - Date.now());
+        if (timeout < 1000) return null; // Not attempted, so it didn't stall.
+        // As in measureFolders, yield CPU but don't let taskpolicy hold the read past its deadline.
+        const r = sh('/usr/bin/nice', ['-n', '10', '/usr/bin/du', '-sk', p], { timeout, killSignal: 'SIGKILL' });
+        const bytes = Number(/^(\d+)\s/.exec(r.stdout)?.[1]) * 1024;
+        if (r.error || r.signal || !Number.isSafeInteger(bytes)) return { bytes: null };
+        return { bytes, complete: r.status === 0 };
+      };
+      const duOrNull = (p) => {
+        const r = readDu(p, 3600000);
+        return r?.complete ? r.bytes : null;
+      };
+      // One stalled child must not hide its siblings. Give it a minute next time, whatever held it up.
       const cachesBytes = (dir) => {
-        let total = 0;
-        for (const n of (() => { try { return fs.readdirSync(dir); } catch { return []; } })()) {
-          const b = duOrNull(path.join(dir, n), (prev?.stalled || []).includes(`Caches/${n}`) ? 60000 : 600000);
-          if (b == null) { stalled.push(`Caches/${n}`); continue; }
-          total += b;
+        let names;
+        try { names = fs.readdirSync(dir); } catch { return null; }
+        let total = 0, measured = 0;
+        for (const n of names) {
+          const name = `Caches/${n}`;
+          const r = readDu(path.join(dir, n), prev?.stalled?.includes(name) ? 60000 : 600000);
+          if (!r) { unmeasured.push(name); continue; }
+          if (r.bytes == null) { stalled.push(name); continue; }
+          if (!r.complete) unmeasured.push(name); // du printed only the part it could read.
+          total += r.bytes;
+          measured++;
         }
-        return total;
+        return names.length && !measured ? null : total;
       };
       // The rest of the disk, by top-level child, so a fall that is not agent storage still has a name: ~/Library/Metadata (Spotlight),
       // every other ~/Library child, the rest of ~/.copilot and of home. The folders macOS asks the user's leave to read are left out.
@@ -2178,14 +2312,20 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       for (const [p, n] of kids(home, claimed)) roots[`~/${n}`] = p;
       // The session folders are measured through the index, so only a folder that changed is walked; their root is their sum.
       const ses = {};
-      try {
-        const ids = fs.readdirSync(sessions);
-        for (const id of ids) { try { ses[id] = index().size(id, path.join(sessions, id), duBytes); } catch { /* gone */ } }
+      let ids, sessionsComplete = true;
+      try { ids = fs.readdirSync(sessions); } catch (e) { sessionsComplete = e.code === 'ENOENT'; }
+      if (ids) {
+        for (const id of ids) {
+          const bytes = index().size(id, path.join(sessions, id), duOrNull);
+          if (bytes == null) sessionsComplete = false;
+          else ses[id] = bytes;
+        }
         saveIndex(new Set(ids));
-      } catch { /* none */ }
-      const sizes = {}, unmeasured = [];
+      }
+      const sessionBytes = sessionsComplete ? Object.values(ses).reduce((a, b) => a + b, 0) : null;
+      const sizes = {};
       for (const [k, p] of Object.entries(roots)) {
-        const v = k === 'sessions' ? Object.values(ses).reduce((a, b) => a + b, 0) : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duOrNull(p, 3600000);
+        const v = k === 'sessions' ? sessionBytes : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duOrNull(p);
         if (v == null) unmeasured.push(k); else sizes[k] = v;
       }
       // Swap lives in its own APFS volume: what the kernel says is used, and what that volume has consumed.
@@ -2194,9 +2334,23 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const vm = Number(String(sh('/bin/df', ['-k', '/System/Volumes/VM']).stdout).trim().split('\n').pop().split(/\s+/)[2]);
       if (Number.isFinite(vm)) sizes['swap VM volume'] = vm * 1024;
       for (const v of siblingsNow()) sizes[`volume ${v.name}`] = v.used;
-      const prevSes = prev?.sessionSizes || {};
-      const list = [...Object.entries(sizes).map(([k, v]) => ({ name: k, size: v, grew: prev?.roots && k in prev.roots ? v - prev.roots[k] : 0 })), ...Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => ({ name: `session ${k.slice(0, 8)}`, size: v, grew: prev ? v - (prevSes[k] || 0) : 0 }))];
-      const sessionSizes = Object.fromEntries(Object.entries(ses).sort((a, b) => b[1] - a[1]).slice(0, 50));
+      // A partial cache sum is useful in state, but it can't tell us what grew or shrank.
+      const partialCaches = (b) => b?.stalled?.length || b?.unmeasured?.some((name) => name.startsWith('Caches/'));
+      const list = [];
+      for (const [name, size] of Object.entries(sizes)) {
+        if (name === 'caches' && partialCaches({ stalled, unmeasured })) continue;
+        const before = name === 'caches' && partialCaches(prev) ? undefined : prev?.roots?.[name];
+        list.push({ name, size, grew: before == null ? 0 : size - before });
+      }
+      const largest = Object.entries(ses).sort((a, b) => b[1] - a[1]);
+      const limit = 50;
+      // Only a complete list proves a missing session is new.
+      const allListed = prev?.sessionSizes && Object.keys(prev.sessionSizes).length < limit && !prev.unmeasured?.includes('sessions');
+      for (const [id, size] of largest.slice(0, 8)) {
+        const before = prev?.sessionSizes?.[id] ?? (allListed ? 0 : undefined);
+        list.push({ name: `session ${id.slice(0, 8)}`, size, grew: before == null ? 0 : size - before });
+      }
+      const sessionSizes = Object.fromEntries(largest.slice(0, limit));
       return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
     // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.

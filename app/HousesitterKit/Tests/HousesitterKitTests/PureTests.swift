@@ -125,12 +125,24 @@ import Testing
         #expect(Fleet.merge([garage, new, studio], [garage: one, new: mac, studio: all])?.contains(where: \.empty) == false, "it isn't also shown without one")
     }
 
+    /// Studio has said this phone isn't its owner's. Missing one answer doesn't make that unknown again.
+    @Test func whatAKVMSaidOfYouStaysThoughItMissesAnAnswer() throws {
+        var mac = Self.macs(#"[{"name":"Studio","word":"Up","tone":"good","here":true}]"#)[0]
+        mac.kvm = studio.url
+        #expect(!mac.unheard)
+        mac.reached = false
+        #expect(!mac.unheard)
+        let heard = Self.macs(#"[{"name":"Garage","word":"Up","tone":"good","here":true},{"name":"Studio","word":"Up","tone":"good","page":"https://kvm-studio.example:8443/"}]"#)
+        #expect(try #require(Fleet.merge([garage, studio], [garage: heard])).map(\.unheard) == [false, true], "what Garage has heard of Studio says nothing about you")
+    }
+
     /// Tailscale waking up is not a fault.
     @Test func aFirstOpenIsConnectingAndNotAFault() async throws {
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
         store.set(["http://127.0.0.1:9"], forKey: "kvms")
         store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
         let fleet = Fleet(store: store) { [] }
+        #expect(fleet.macs.map(\.unheard) == [true], "from the first frame")
         await fleet.refresh()
         #expect(fleet.reachedAny == nil && fleet.unnamed && !fleet.tailscaleOff)
         #expect(fleet.macs.map(\.lost) == [false])
@@ -308,9 +320,9 @@ import Testing
     }
 
     /// With another KVM answering, the phone's Tailscale is fine, so the chat must not blame it.
-    @Test(arguments: [(false, true, "Studio" as String?), (true, true, nil), (false, false, nil)]) func isDownOnlyWhenAnotherKVMAnswers(studioReached: Bool, garageReached: Bool, down: String?) {
-        var macs = macs(studioReached, true)
-        macs[0].reached = garageReached
+    @Test(arguments: [(true, true, "Studio" as String?), (false, true, nil), (true, false, nil)]) func isDownOnlyOnceItHasBeenTooLongAndAnotherKVMAnswers(studioLost: Bool, garageReached: Bool, down: String?) {
+        var macs = macs(false, true)
+        (macs[0].reached, macs[1].lost) = (garageReached, studioLost)
         #expect(Fleet.down(Fleet.Sitter(kvm: studio.url, mac: "Studio"), macs) == down)
     }
 }

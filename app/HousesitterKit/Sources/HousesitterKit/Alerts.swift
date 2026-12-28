@@ -99,15 +99,21 @@ import UIKit
     }
 }
 
+/// With completion handlers: the `async` forms finish off the main thread, and iOS 27 closes the app for that (#1790).
 extension Alerts: UNUserNotificationCenterDelegate {
-    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        await talking ? [] : [.banner, .list, .sound]
+    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                                   withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void) {
+        Task { @MainActor in completionHandler(talking ? [] : [.banner, .list, .sound]) }
     }
 
-    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                                   withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
         let told = response.notification.request.content.userInfo
         let kind = (told["kind"] as? String).flatMap(Kind.init), turn = told["turn"] as? String
-        await MainActor.run { (self.turn, tapped) = (kind == .leave ? nil : turn, kind ?? .answer) }
+        Task { @MainActor in
+            (self.turn, tapped) = (kind == .leave ? nil : turn, kind ?? .answer)
+            completionHandler()
+        }
     }
 }
 

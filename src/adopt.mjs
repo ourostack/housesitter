@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hasPicture, httpsRequest, makeClient, withWarm } from './kvmd.mjs';
 import { classifyScreen } from './screen.mjs';
-import { DIR, knownHostsPath, kvmHost, sshKeyPath, sshRunner } from './sitter.mjs';
+import { adoptionPin, DIR, knownHostsPath, kvmHost, pinArgs, pinHost, sshKeyPath, sshRunner } from './sitter.mjs';
 import { fakeWorld } from './fake.mjs';
 import { PLUGIN_COMMAND, updateKvmPlugin } from './kvm-plugin.mjs';
 import * as O from './outbox.mjs';
@@ -632,11 +632,14 @@ export function steps() {
           if (r.status !== 0) return { ok: false, detail: `tailscale up failed: ${String(r.stderr || r.stdout).replace(/tskey-[\w-]+/g, 'tskey-…').slice(0, 200)}` };
           j = await status();
         }
-        const dns = String(j.Self?.DNSName || '').replace(/\.$/, '');
+        const dns = typeof j.Self?.DNSName === 'string' ? j.Self.DNSName.toLowerCase().replace(/\.$/, '') : '';
         if (!dns) return { ok: false, detail: `joined, but tailscale has no name yet (${j.BackendState || 'no status'})` };
         if (!(j.Self?.Tags || []).includes(t.tag)) return { ok: false, detail: `joined as ${dns} but without ${t.tag}: the auth key must be tagged` };
+        if (!/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(dns) || !await x.deps.pinHost(dns)) {
+          return { ok: false, stop: true, detail: `could not verify the KVM's pinned SSH host key at its tailnet address. Check the name, key and tailnet connection, then run housesitter adopt ${x.name} again` };
+        }
         x.deps.saveMac((m) => { const e = { label: 'tailnet', url: `https://${dns}` }; m.kvm.endpoints = [e, ...(m.kvm.endpoints || []).filter((v) => v.url !== e.url)]; });
-        return { ok: true, detail: `${turnedOn}${dns} (${(j.Self?.TailscaleIPs || []).join(', ')}), ${t.tag}; recorded as the first endpoint. Your Macs, on your phone: https://${dns}:${PAGE_PORT}` };
+        return { ok: true, detail: `${turnedOn}${dns} (${(j.Self?.TailscaleIPs || []).join(', ')}), ${t.tag}; verified the SSH host key and recorded the first endpoint. Your Macs, on your phone: https://${dns}:${PAGE_PORT}` };
       },
     },
     {
@@ -671,8 +674,10 @@ export async function adopt(x, list = steps()) {
   const results = [];
   for (const s of list) {
     let r;
-    try { r = await s.run(x); } catch (e) { r = { ok: false, stop: true, detail: e.message }; }
-    if (s.id === 'discover' && r.ok) x.deps.bind?.(x);
+    try {
+      r = await s.run(x);
+      if (s.id === 'discover' && r.ok) x.deps.bind?.(x);
+    } catch (e) { r = { ok: false, stop: true, detail: e.message }; }
     results.push({ id: s.id, title: s.title, ...r });
     x.say(`${r.next ? '→' : r.skipped ? '○' : r.ok ? '✓' : r.decision ? '…' : '✗'} ${s.title}\n    ${r.detail}`);
     if (r.stop) break;
@@ -693,6 +698,7 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
     deps: {
       request: w.request,
       warm: false,
+      pinHost: async () => true,
       candidates: async () => ['192.168.1.20', '192.168.1.50'].slice(1),
       secrets: { get: (r) => vault[r] ?? null, has: (r) => vault[r] != null, set: (r, v) => { vault[r] = v; } },
       sleep: async () => {},
@@ -753,7 +759,7 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
         if (cmd.includes('sitter.py harden')) {
           const away = JSON.parse(Object.entries(s.files).find(([f]) => f.endsWith('/config.json'))?.[1] || '{}').location === 'away';
           if (s.hardenFails) return { status: 1, stdout: '', stderr: "harden: GL.iNet's cloud binding did not read back as disabled" };
-          if (away && !s.ssh.some((c) => c.startsWith('tailscale up'))) return { status: 1, stdout: '', stderr: "harden: refusing tailnet-only SSH, HTTP and HTTPS: this KVM hasn't joined a running tailnet, so nothing could reach it" };
+          if (away && s.tailnet?.BackendState !== 'Running') return { status: 1, stdout: '', stderr: "harden: refusing tailnet-only SSH, HTTP and HTTPS: this KVM hasn't joined a running tailnet, so nothing could reach it" };
           return { status: 0, stdout: `{"gl_cloud": "off (read back)", "ingress": "SSH, HTTP and HTTPS: ${away ? 'the tailnet only (tailscale0)' : 'home: the LAN\'s private addresses and the tailnet, read back'}"}\n`, stderr: '' };
         }
         if (/sitter\.py password$/.test(cmd)) return { status: 0, stdout: JSON.stringify(s.gate || { trust: 'unverified' }), stderr: '' };
@@ -773,12 +779,18 @@ export function fakeDeps({ apiClosed = true, comet = true } = {}) {
   };
 }
 
-export function realDeps(name, { secrets, saveMac }) {
-  const sh = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 30000, ...opts });
+export function realDeps(name, { secrets, saveMac, home, run = spawnSync }) {
+  const sh = (cmd, args, opts = {}) => run(cmd, args, { encoding: 'utf8', timeout: 30000, ...opts });
   let ssh = null;
   let address = null;
+  let pinAs = null;
   return {
-    bind(x) { address = x.address; },
+    bind(x) {
+      address = x.address;
+      pinAs = x.dryRun ? null : adoptionPin(name, address, x.mac, { home, run });
+      ssh = null;
+    },
+    pinHost: (to) => pinHost(name, pinAs || address, to, { home, run }),
     request: httpsRequest,
     secrets,
     saveMac,
@@ -795,9 +807,9 @@ export function realDeps(name, { secrets, saveMac }) {
     owner() { try { return ownerOf(tailnet().status); } catch { return null; } },
     readDevice: (f) => fs.readFileSync(path.join(DEVICE, f)),
     readDeviceB64: (f) => (fs.existsSync(path.join(DEVICE, f)) ? fs.readFileSync(path.join(DEVICE, f)).toString('base64') : null),
-    hasAdminKey: () => fs.existsSync(sshKeyPath(name)),
+    hasAdminKey: () => fs.existsSync(sshKeyPath(name, home)),
     sshPublicKey(n) {
-      const key = sshKeyPath(n);
+      const key = sshKeyPath(n, home);
       if (!fs.existsSync(key)) { fs.mkdirSync(path.dirname(key), { recursive: true, mode: 0o700 }); sh('/usr/bin/ssh-keygen', [...KEYGEN, '-C', `housesitter ${n}`, '-f', key]); }
       return fs.readFileSync(`${key}.pub`, 'utf8').trim();
     },
@@ -817,12 +829,13 @@ export function realDeps(name, { secrets, saveMac }) {
       }
       return { ok: true, added };
     },
-    async ssh(cmd, input) { ssh ??= sshRunner(name, address); return ssh(cmd, input); },
-    sshOther: (other, entry, cmd) => sshRunner(other, kvmHost(entry))(cmd),
+    async ssh(cmd, input) { ssh ??= sshRunner(name, address, { home, run, pinAs }); return ssh(cmd, input); },
+    sshOther: (other, entry, cmd) => sshRunner(other, kvmHost(entry), { home, run })(cmd),
     // root's password on GLKVM is the admin password. It reaches ssh only through SSH_ASKPASS, which reads it from the
     // secret store itself: never argv, the environment or a file.
     async sshPassword(x, cmd, input) {
-      const r = spawnSync('/usr/bin/ssh', ['-o', `UserKnownHostsFile=${knownHostsPath(name)}`, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'PreferredAuthentications=password,keyboard-interactive', '-o', 'PubkeyAuthentication=no', '-o', 'NumberOfPasswordPrompts=1', '-o', 'ConnectTimeout=8', `root@${x.address}`, cmd], {
+      const trust = pinAs ? [...pinArgs(pinAs), '-o', 'StrictHostKeyChecking=yes', '-o', 'ControlPath=none'] : ['-o', 'StrictHostKeyChecking=accept-new'];
+      const r = run('/usr/bin/ssh', ['-o', `UserKnownHostsFile=${knownHostsPath(name, home)}`, ...trust, '-o', 'PreferredAuthentications=password,keyboard-interactive', '-o', 'PubkeyAuthentication=no', '-o', 'NumberOfPasswordPrompts=1', '-o', 'ConnectTimeout=8', `root@${x.address}`, cmd], {
         encoding: 'utf8', input: input ?? '', timeout: 60000,
         env: { ...process.env, SSH_ASKPASS: path.join(DEVICE, '..', 'bin', 'askpass.mjs'), SSH_ASKPASS_REQUIRE: 'force', DISPLAY: ':0', HOUSESITTER_ASKPASS_REF: x.refs.admin },
       });
