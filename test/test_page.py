@@ -832,9 +832,17 @@ class Mail(ServerCase):
         self.send()
         self.send("b" * 32)
         self.post("/api/mail", self.MAC, message="b" * 32)
+        self.check_in(self.OTHER)
+        self.assertEqual(self.post("/api/mail", self.OTHER, message="b" * 32, id="c" * 32, text="Done")[0], 200, "at once, from the new address")
+        self.assertEqual(self.post("/api/mail", self.OTHER, message=self.ID, id="d" * 32, text="Done")[0], 404, "but not one it never had")
         self.later(60 * 24 * 31)
         self.assertEqual([m["id"] for m in self.check_in(self.OTHER)], [self.ID], "and never again the one its agent has")
-        self.assertEqual(self.post("/api/mail", self.OTHER, message="b" * 32, id="c" * 32, text="Done")[0], 200)
+
+    def test_a_new_mac_with_a_renamed_ones_old_name_gets_none_of_its_messages(self):
+        self.send()
+        self.check_in(name="Studio old")
+        self.assertEqual(self.check_in(self.OTHER), [])
+        self.assertEqual([m["id"] for m in self.check_in(name="Studio old")], [self.ID])
 
     def test_it_can_be_taken_back_and_says_when_it_may_have_been_seen(self):
         self.send()

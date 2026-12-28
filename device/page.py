@@ -632,10 +632,13 @@ def stamp():
 def due(device):
     """What waits for the Mac at this address: given again each minute until it says it has it. A Mac that joined Tailscale again
     takes over what was sent to its old address, and answers it from the new one."""
-    me = load("macs.json", {}).get(device)
+    macs = load("macs.json", {})
+    me = macs.get(device)
     if me:
         there = listed(me["name"])
-        moved = lambda m: m["about"] == me["name"] and m["agent"] == me.get("agent") and m["to"] not in there and not m["back"]
+        who = lambda m: (m["name"], m.get("agent"))
+        # An address that now has another name is a Mac that was renamed, not one that left.
+        moved = lambda m: (m["about"], m["agent"]) == who(me) and m["to"] not in there and who(macs.get(m["to"], me)) == who(me) and not m["back"]
         if [k for k, m in there.items() if m.get("agent") == me.get("agent")] == [device] and any(moved(m) for m in mail()):
             mail(lambda kept: [dict(m, to=device) if moved(m) else m for m in kept])
     with MAILING:
@@ -646,10 +649,12 @@ def due(device):
 
 
 def from_mac(body, device):
-    """A Mac has a message, or its agent answers one. Only the Mac it was for may say either. Returns the HTTP status and body."""
+    """A Mac has a message, or its agent answers one. Only the Mac it was for may say either, though it may answer what its agent has
+    from a new address. Returns the HTTP status and body."""
     message, answer, text = body.get("message"), body.get("id"), body.get("text")
     with MAILING:
-        if not any(m["id"] == message and m["to"] == device for m in mail()):
+        me = load("macs.json", {}).get(device, {})
+        if not any(m["id"] == message and (m["to"] == device or answer is not None and m["got"] and (m["about"], m["agent"]) == (me.get("name"), me.get("agent"))) for m in mail()):
             return 404, {"error": "No message with that id was sent to this Mac."}
         if answer is None:
             mail(lambda kept: [dict(m, got=m["got"] or stamp()) if m["id"] == message else m for m in kept])
