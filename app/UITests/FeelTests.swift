@@ -118,6 +118,47 @@ import XCTest
         comesBack("opened again")
     }
 
+    /// A tapped notification opens the conversation and leaves the app there: with the app in front, behind the home screen,
+    /// and not running. iOS 27 closed it at every tap (#1790).
+    func testTappingANotification() async throws {
+        let phone = try XCTUnwrap(ProcessInfo.processInfo.environment["SIMULATOR_UDID"], "the sample sends to a simulator")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
+        start("13")
+        let offer = see("Get told when a Mac needs you")
+        for _ in 0..<4 where !offer.isHittable { app.swipeUp() }
+        offer.tap()
+        let allow = springboard.alerts.buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 20) { allow.tap() }
+        XCTAssertTrue(offer.waitForNonExistence(timeout: 20), "notifications are on")
+
+        let chat = app.descendants(matching: .any)["Conversation with Housesitter"].firstMatch
+        for (held, leave) in [("in front", {}), ("behind the home screen", { XCUIDevice.shared.press(.home) }), ("not running", { self.app.terminate() })] as [(String, () -> Void)] {
+            leave()
+            sleep(3)
+            let words = "Answered while the app was \(held)"
+            let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+            // A busy simulator can put a banner away before it is seen, so one that never showed is sent again.
+            for _ in 0..<3 where !banner.exists {
+                let (said, _) = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/push/\(phone)/\(held.replacingOccurrences(of: " ", with: "-"))")!)
+                XCTAssertTrue(String(decoding: said, as: UTF8.self).contains("true"), "the simulator took it: \(String(decoding: said, as: UTF8.self))")
+                if banner.waitForExistence(timeout: 15) { break }
+            }
+            guard banner.exists else { XCTFail("no banner with the app \(held)"); continue }
+            banner.tap()
+            XCTAssertTrue(chat.waitForExistence(timeout: 30), "a tap opens the conversation with the app \(held)")
+            sleep(5)
+            XCTAssertEqual(app.state, .runningForeground, "the app stays open after a tap with the app \(held)")
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = "after a tap with the app \(held)"
+            picture.lifetime = .keepAlways
+            add(picture)
+            guard app.state == .runningForeground else { start("13"); continue }
+            app.buttons["Close"].firstMatch.tap()
+            XCTAssertTrue(chat.waitForNonExistence(timeout: 10), "the conversation closes")
+        }
+    }
+
     /// Open and turned upright, the chat has the whole width.
     func testTheChatKeepsItsLastMessageOpenUpright() async throws {
         try await typeInALongChat("open, upright", on: openDuo(upright: true))
