@@ -64,7 +64,7 @@ export const socketAnswers = (sock) => new Promise((res) => {
 export const WHY_RELAY = 'Housesitter\'s peer watch on this Mac relays what Housesitter (the agent on the KVM) sent on the peer link';
 export const WHY_RESTART = 'Housesitter\'s peer watch on this Mac reports a Copilot app restart problem on this Mac';
 
-export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stableNode(process.execPath), every = 30, exec = runFile, turn = startTurn, keepOpen = () => loadConfig().keep_app_open === true, clock = Date.now, print = () => {},
+export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stableNode(process.execPath), every = 30, exec = runFile, turn = startTurn, keepOpen = () => loadConfig().keep_app_open === true, clock = Date.now, bootedAt = () => Date.now() - os.uptime() * 1000, print = () => {},
   home = os.homedir(), has = (key) => hasIt(agent, key, { home }),
   socket = '/tmp/ouroboros-daemon.sock', probe = socketAnswers, host = os.hostname().replace(/\.local$/, ''),
   restartDir = path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot') }) {
@@ -230,7 +230,9 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
   async function restartCheck(st) {
     const s = readJson(path.join(restartDir, 'status.json'), null);
     if (!s || !s.started || st.restart_told === s.started) return;
-    const stale = s.state === 'running' && clock() - Date.parse(s.updated) > RESTART_STALE_MS;
+    // The restart that a hold waits for ends it before it can say so.
+    const asPlanned = s.held_since && Date.parse(s.updated) < bootedAt();
+    const stale = s.state === 'running' && !asPlanned && clock() - Date.parse(s.updated) > RESTART_STALE_MS;
     if (s.state !== 'failed' && !stale) return;
     st.restart_told = s.started;
     const what = stale ? `stopped updating at step "${s.step}" (the job may have died)` : `failed at ${s.failed?.stage}: ${oneLine(s.failed?.why || '', 200)}`;

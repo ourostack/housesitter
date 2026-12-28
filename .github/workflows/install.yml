@@ -1,0 +1,46 @@
+name: Install
+# The README's install command must give a person the newest release, and its adopt must update an older KVM plugin (#1834).
+# It installs what is already published, so it isn't in CI: a bad release would turn every open pull request red.
+on:
+  pull_request:
+    paths: [README.md, test/install-release.test.mjs, .github/workflows/install.yml]
+  # A tag pushed with a workflow's own token starts nothing, so this follows the workflow that pushes it.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install with the README's command and adopt over an older plugin
+        run: |
+          set -o pipefail
+          newest() {
+            git ls-remote --tags --refs https://github.com/ourostack/housesitter.git |
+              sed -nE 's@.*refs/tags/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$@\1@p' | sort -V | tail -1
+          }
+          command=$(grep -E '^npm install -g .*ourostack/housesitter' README.md)
+          test "$(wc -l <<< "$command")" = 1
+          before=$(newest)
+          test -n "$before"
+          prefix=$(mktemp -d "$RUNNER_TEMP/release.XXXXXX")
+          export HOME="$prefix" npm_config_prefix="$prefix" npm_config_cache="$prefix/cache"
+          bash -c "$command"
+          got=$("$prefix/bin/housesitter" --version)
+          # A release may come out while this installs, so either one is the newest.
+          after=$(newest)
+          echo "The README installed $got. Newest release: $before before, $after after."
+          test "$got" = "$before" || test "$got" = "$after"
+          RELEASE_PACKAGE="$prefix/lib/node_modules/@ouro.bot/housesitter" node --test test/install-release.test.mjs

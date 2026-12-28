@@ -43,7 +43,12 @@ export function gistClient({ token, fetchFn = globalThis.fetch, userAgent = 'hou
     if (r.status === 401) client.seen = { expires: null, rejected: 401 };
     else if (r.status < 300) client.seen = { expires: r.headers.get('github-authentication-token-expiration'), rejected: null };
     const j = await r.json().catch(() => null);
-    if (r.status >= 300) throw new Error(`GitHub ${method} ${p.split('?')[0]} -> HTTP ${r.status}${j?.message ? `: ${j.message}` : ''}`);
+    if (r.status >= 300) {
+      const int = (name) => { const n = Number.parseInt(r.headers.get(name), 10); return Number.isFinite(n) ? n : null; };
+      throw Object.assign(new Error(`GitHub ${method} ${p.split('?')[0]} -> HTTP ${r.status}${j?.message ? `: ${j.message}` : ''}`), {
+        status: r.status, retryAfter: int('retry-after'), remaining: int('x-ratelimit-remaining'), reset: int('x-ratelimit-reset'),
+      });
+    }
     return { status: r.status, etag: r.headers.get('etag'), body: j };
   };
   // A file GitHub cut off, whole. Its link holds the secret gist's id and one version of the file, so it needs no token,

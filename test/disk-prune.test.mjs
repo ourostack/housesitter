@@ -2686,11 +2686,20 @@ test('a Rust build a checkout links to outside itself goes when idle and leaves 
     assert.deepEqual(await f.sweep({ ...o, dry_run: true }), { removed: ['wt-idle'], kept: want });
     assert.ok(fs.existsSync(path.join(idle.dir, 'debug', 'app')), 'a preview removes nothing');
     assert.deepEqual(await f.sweep(o), { removed: ['wt-idle'], kept: want });
-    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')), ['.tandem-checkout'], 'the link still leads to a folder, for the next build');
+    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')).sort(), ['.tandem-checkout', 'CACHEDIR.TAG'], 'the link still leads to a folder, for the next build');
     assert.equal(fs.readFileSync(path.join(idle.dir, '.tandem-checkout'), 'utf8'), `${idle.checkout}\n`);
     for (const x of [open, building, fresh, shared, notBuild, launchd, newest, crate, repo]) assert.ok(fs.existsSync(path.join(x.dir, 'debug', 'app')), `${x.dir} stays whole`);
     assert.deepEqual(fs.readdirSync(f.cache).filter((n) => n.includes('.gone-')), []);
     assert.deepEqual((await f.sweep(o)).removed, [], 'the empty folder is not taken again');
+    f.put(path.join(idle.dir, 'notes.md')); f.age(idle.dir);
+    assert.deepEqual((await f.sweep(o)).removed, [], "nor somebody's own files put there since");
+    const rebuild = () => { f.put(path.join(idle.dir, '.rustc_info.json')); f.put(path.join(idle.dir, 'debug', 'app')); f.age(idle.dir); }; // cargo writes no tag into a folder that is there
+    fs.rmSync(path.join(idle.dir, 'notes.md')); rebuild();
+    assert.deepEqual((await f.sweep(o)).removed, ['wt-idle'], 'the next build goes too');
+    rebuild(); fs.rmSync(idle.checkout, { recursive: true });
+    fs.rmSync(path.join(other, 'engine', 'target')); // it names the same checkout as its owner
+    fs.rmSync(path.join(f.cache, 'wt-theirs'), { recursive: true });
+    assert.deepEqual((await f.sweep(o)).removed, ['wt-idle'], 'and so does one whose checkout has gone since');
   } finally { f.done(); }
 });
 
@@ -2712,6 +2721,40 @@ test('git is asked about the link, not the folder it leads to; above the floor t
   } finally { f.done(); }
 });
 
+test('deleting ignored folders from an idle checkout leaves its build to go; a new or missing file Git knows of, or anything it cannot judge, keeps it', async () => {
+  const f = linkedBuilds();
+  try {
+    f.put(path.join(f.main, '.gitignore'), 'node_modules\ncache\n'); f.put(path.join(f.main, 'docs', 'only.md')); f.put(path.join(f.main, 'engine', 'src', 'lib.rs'));
+    f.g(f.main, 'add', '.'); f.g(f.main, 'commit', '-qm', 'more');
+    const at = (h) => new Date(Date.now() - h * 3600000);
+    const names = ['idle', 'untracked', 'edited', 'deleted', 'folder', 'moved', 'swapped', 'emptydir', 'ignoredin', 'nested', 'broken'];
+    const all = Object.fromEntries(names.map((n) => [n, f.linked(n)])), newest = f.newest();
+    const inn = (n, ...p) => path.join(all[n].checkout, ...p), quietly = (dir, act) => { act(); fs.utimesSync(dir, at(5), at(5)); };
+    for (const n of names) f.put(inn(n, 'node_modules', 'dep', 'package.json'));
+    f.put(inn('untracked', 'docs', 'mine.md')); fs.rmSync(inn('untracked', 'engine', 'src', 'lib.rs')); // both long ago, in other folders
+    f.put(inn('ignoredin', 'cache', 'a')); f.put(inn('nested', 'cache', 'repo', '.git', 'HEAD')); f.put(inn('nested', 'cache', 'repo', 'b'));
+    for (const x of [...Object.values(all), newest]) f.age(x.checkout);
+    const logs = path.join(f.main, '.git', 'worktrees'); // the checkouts were made long ago too
+    for (const n of fs.readdirSync(logs)) { const log = path.join(logs, n, 'logs', 'HEAD'); fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replace(/> \d+ /g, `> ${Math.floor(at(5) / 1000)} `)); }
+    f.age(logs);
+
+    for (const n of ['idle', 'untracked']) fs.rmSync(inn(n, 'node_modules'), { recursive: true });
+    f.put(inn('edited', 'engine', 'Cargo.toml'), 'changed');
+    fs.rmSync(inn('deleted', 'engine', 'src', 'lib.rs')); // without Cargo.toml it would not be taken for a build at all
+    fs.rmSync(inn('folder', 'docs'), { recursive: true });
+    f.put(inn('moved', 'in.txt')); fs.utimesSync(inn('moved', 'in.txt'), at(5), at(5));
+    fs.writeFileSync(inn('swapped', 'next'), 'other'); fs.utimesSync(inn('swapped', 'next'), at(5), at(5)); fs.renameSync(inn('swapped', 'next'), inn('swapped', 'engine', 'src', 'lib.rs'));
+    quietly(inn('emptydir'), () => fs.mkdirSync(inn('emptydir', 'new')));
+    fs.rmSync(inn('ignoredin', 'cache', 'a'));
+    fs.rmSync(inn('nested', 'cache', 'repo', 'b'));
+    quietly(inn('broken'), () => fs.writeFileSync(inn('broken', '.git'), 'gitdir: /nowhere\n')); fs.utimesSync(inn('broken', '.git'), at(5), at(5));
+    fs.rmSync(inn('broken', 'node_modules'), { recursive: true });
+
+    assert.deepEqual(await f.sweep({ free: 90 }), { removed: ['wt-idle', 'wt-untracked'], kept: { 'its checkout changed within 2 h': 9, 'it is the newest finished build, which new checkouts copy': 1 } });
+    for (const n of names.slice(2)) assert.ok(fs.existsSync(path.join(all[n].dir, 'debug', 'app')), `${n} keeps its build`);
+  } finally { f.done(); }
+});
+
 test('beside linked builds, one whose recorded checkout is gone goes; no record, a checkout that is there, an unmounted volume and the newest finished stay', async () => {
   const f = linkedBuilds();
   try {
@@ -2721,7 +2764,7 @@ test('beside linked builds, one whose recorded checkout is gone goes; no record,
     for (const pid of [dead, process.pid]) f.build(`cut.housesitter.gone-${pid}`, { owner: path.join(f.home, 'elsewhere', 'gone') });
     const last = f.build('last', { owner: path.join(f.home, 'elsewhere', 'last'), at: new Date(Date.now() - 4 * 3600000) });
     assert.deepEqual((await f.sweep()).removed, ['wt-a', `wt-cut.housesitter.gone-${dead}`, 'wt-gone']);
-    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')), ['.tandem-checkout'], 'a checkout that only moved can still build through its link');
+    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')).sort(), ['.tandem-checkout', 'CACHEDIR.TAG'], 'a checkout that only moved can still build through its link');
     assert.deepEqual(fs.readdirSync(f.cache).sort(), ['wt-a', 'wt-gone', `wt-cut.housesitter.gone-${process.pid}`, path.basename(last), 'wt-norecord', 'wt-present', 'wt-unmounted'].sort());
   } finally { f.done(); }
 });
@@ -2741,6 +2784,11 @@ test('a linked build stays while a command names the link, and one directly unde
     const idleSweep = (command) => f.sweep({ free: 90, dry_run: true, t: { idleAgents: true, idleAgentQuiet: 3600000 }, idle: () => ({ ...real.idle(), folders: () => [], processes: () => [{ command, cwd: '/' }] }) });
     assert.deepEqual((await idleSweep('sleep 30')).removed, ['loose-target', 'wt-polled']);
     assert.deepEqual((await idleSweep(`${polled.checkout}/engine/target/debug/app --poll`)).removed, ['loose-target']);
+    assert.deepEqual((await f.sweep()).removed, ['loose-target', 'wt-polled']);
+    fs.rmSync(path.join(loose, 'engine', 'target')); f.put(path.join(dir, 'notes.md')); f.age(dir);
+    assert.deepEqual(standaloneCargoTargetsIn(path.dirname(dir)), [], "somebody's own files in the folder it left stay");
+    f.put(path.join(dir, '.rustc_info.json'));
+    assert.deepEqual(standaloneCargoTargetsIn(path.dirname(dir)).map((x) => x.dir), [dir]);
   } finally { f.done(); }
 });
 
