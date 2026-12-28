@@ -199,6 +199,11 @@ test('only the observing KVM can confirm a fresh watch of the exact target and i
   assert.equal((await silent(target))[0].silent, true);
   assert.deepEqual(await silent('studio.other.ts.net'), []);
   assert.equal(await ask(async () => { throw new Error('offline'); }), null);
+  const answer = (status, body) => ask(async () => Response.json(body, { status }));
+  const macs = [{ page: `https://${target}:8443/`, watch: check }];
+  assert.equal((await answer(503, { error: 'who asks is unknown', macs }))[0].kvm, 'desk', 'it still says what it watches');
+  assert.equal(await answer(503, { error: 'busy' }), null);
+  assert.equal(await answer(500, { macs }), null);
 });
 
 test('every KVM is told, and one that fails says why', async () => {

@@ -327,6 +327,7 @@ class Control(ServerCase):
         self.assertTrue(page.may_control("ada@example.com", "100.64.0.2", self.whois(system="android")))
         self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", self.whois(system="macOS")), "a Mac's agents have the owner's sign-in too")
         self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", self.whois(login="bob@example.com")))
+        self.assertIs(page.may_control("ada@example.com", "100.64.0.2", self.whois(system=None)), False, "a device that names no system is no phone")
         self.assertFalse(page.may_control("bob@example.com", "100.64.0.2", self.whois()))
         self.assertFalse(page.may_control("ada@example.com", "--help", self.whois()))
         self.assertFalse(page.may_control("ada@example.com", None, self.whois()))

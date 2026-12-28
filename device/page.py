@@ -277,15 +277,15 @@ def may_control(login, address, run=subprocess.run):
     if not owner or login != owner or not re.fullmatch(r"[0-9a-fA-F.:]+", address or ""):
         return False
     try:
-        result = run(["tailscale", "whois", "--json", address], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+        result = run(["tailscale", "whois", "--json", address], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
         if result.returncode != 0:
             return None
         who = json.loads(result.stdout)
-        login, system = who["UserProfile"]["LoginName"], who["Node"]["Hostinfo"]["OS"]
-        if not isinstance(login, str) or not login or not isinstance(system, str) or not system:
+        login, system = who["UserProfile"]["LoginName"], who["Node"]["Hostinfo"].get("OS")  # some devices have none: not a phone
+        if not isinstance(login, str) or not login:
             return None
         return login == owner and system in ("iOS", "android")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         return None
 
 
