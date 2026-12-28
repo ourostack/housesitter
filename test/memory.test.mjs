@@ -165,6 +165,24 @@ test('any other box of the login window stays open, and the agent hears once aft
   assert.deepEqual([m.closing, m.boxes, m.page(90)], [0, [8], '']);
 });
 
+test('a box that the log gives no answer about is asked about again, also after the agent has heard of it', async () => {
+  const m = mac({ short: false, boxes: [9], memoryBox: null });
+  for (const min of [0, 4, 5]) await m.look(min);
+  assert.deepEqual([m.closing, m.boxes, m.sent.length], [0, [9], 1]);
+  assert.match(m.sent[0], /has not yet answered whether it is the one about memory\. Housesitter goes on asking.*left open/);
+  m.memoryBox = true;
+  await m.look(6);
+  assert.deepEqual(m.boxes, [9]);
+  await m.look(10);
+  assert.deepEqual([m.closing, m.boxes], [1, []]);
+
+  const n = mac({ short: false, boxes: [9], memoryBox: null });
+  for (const min of [0, 5]) await n.look(min);
+  n.memoryBox = false; await n.look(10);
+  n.memoryBox = true; await n.look(90);
+  assert.deepEqual([n.closing, n.boxes, n.sent.length], [0, [9], 1]);
+});
+
 test('the same program counts once among those that use the most memory', () => {
   assert.deepEqual(memoryUsers('PID MEM COMMAND\n12 1536M+ copilot \n13 512M- copilot\n14 3G  Google Chrome He\n15 2801K login'), [{ name: 'Google Chrome He', gb: 3 }, { name: 'copilot', gb: 2 }]);
 });
@@ -229,6 +247,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     throw new Error(`${name} did not start`);
   })();
   const one = async (name) => { const [a, b] = (await deps.look(5)).apps.map((l) => l.find((x) => x.app === name)); return { runs: a.turns !== b.turns, traced: b.traced }; };
+  const halted = async (name) => { const [a, b] = (await deps.look(5)).apps.map((l) => l.find((x) => x.app === name)); t.diagnostic(`the stopped app: ${JSON.stringify(b)}`); return a.stopped && b.stopped && a.turns === b.turns; };
   const forceQuit = async () => { execFileSync('/usr/bin/osascript', ['-e', 'tell application "System Events" to key code 53 using {command down, option down}']); await wait(4000); };
   const stopped = await app('BlueBubbles'), held = await app('Orca');
   const debug = spawn('sudo', ['lldb', '-p', String(held)], { stdio: ['pipe', 'ignore', 'ignore'] });
@@ -238,9 +257,9 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     for (let i = 0; i < 20 && !(orca.traced && !orca.runs); i += 1) { orca = await one('Orca'); t.diagnostic(`the debugged app: ${JSON.stringify(orca)}`); }
     assert.deepEqual(orca, { runs: false, traced: true }, 'the debugger holds it');
     process.kill(stopped, 'SIGSTOP');
-    // Stopping takes the app one last turn, which a busy Mac gives it late.
+    // Stopping takes the app one last turn, which a busy Mac gives it late: until then it is still, and not yet stopped.
     let paused = false;
-    for (let i = 0; i < 20 && !paused; i += 1) paused = !(await one('BlueBubbles')).runs;
+    for (let i = 0; i < 20 && !paused; i += 1) paused = await halted('BlueBubbles');
     assert.ok(paused, 'the signal pauses it');
     const took = await again();
     t.diagnostic(`one look took ${took} ms`);

@@ -139,7 +139,12 @@ async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
   const boxes = [];
   for (const id of seen) {
     const box = st.boxes.find((b) => b.id === id) ?? { id, since: iso(now) };
-    if (!box.memory && !box.said) box.memory = await deps.memoryBox();
+    // null is no answer: it is asked again, less often once the agent has heard of the box.
+    if (!box.memory && box.said !== 'unknown' && !(box.said && now - Date.parse(box.asked) < RETRY)) {
+      box.asked = iso(now);
+      box.memory = await deps.memoryBox();
+      if (box.said && box.memory === false) box.said = 'unknown';
+    }
     if (box.memory && !(now - Date.parse(box.tried) < RETRY)) {
       box.tried = iso(now);
       const r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
@@ -155,12 +160,12 @@ async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
         continue;
       }
     }
-    if (box.memory && !box.said) {
-      box.said = true;
+    if (box.memory && box.said !== 'memory') {
+      box.said = 'memory';
       event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} macOS's box "Your system has run out of application memory" is on the screen. Housesitter left it open: ${box.why}. ${kvm ? `See it with housesitter screenshot ${kvm} --out box.jpg, and close it with the round button at its top left: housesitter click ${kvm} <x> <y> --why "closing the memory box".` : 'Close it with the round button at its top left.'} Never press Force Quit in it.`);
     } else if (!box.memory && !box.said && now - Date.parse(box.since) >= UNKNOWN) {
-      box.said = true;
-      event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} a box of macOS's login window that Housesitter doesn't know is on the screen. It may be the Force Quit window, opened by a person, so it was left open.`);
+      box.said = box.memory === null ? 'unsure' : 'unknown';
+      event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} a box of macOS's login window ${box.memory === null ? "is on the screen, and macOS's log has not yet answered whether it is the one about memory. Housesitter goes on asking" : "that Housesitter doesn't know is on the screen"}. It may be the Force Quit window, opened by a person, so it was left open.`);
     }
     boxes.push(box);
   }
@@ -275,7 +280,11 @@ export function realDeps() {
     },
     carryOn: (pid) => { try { process.kill(pid, 'SIGCONT'); } catch { /* it has just ended */ } },
     // While the box is open, macOS notes a memory sample in its log every 2 seconds, in every language.
-    memoryBox: async () => (await run('/usr/bin/log', ['show', '--last', '15s', '--style', 'compact', '--predicate', 'process == "loginwindow" AND subsystem == "com.apple.loginwindow.logging" AND eventMessage CONTAINS "LowMemoryPanel doLowMemorySample"'], { timeoutMs: 30000 })).stdout?.includes('[LowMemoryPanel') === true,
+    // On a busy Mac the search has taken 29 seconds. One that fails or runs out of time is no answer (null).
+    memoryBox: async () => {
+      const r = await run('/usr/bin/log', ['show', '--last', '15s', '--style', 'compact', '--predicate', 'process == "loginwindow" AND subsystem == "com.apple.loginwindow.logging" AND eventMessage CONTAINS "LowMemoryPanel doLowMemorySample"'], { timeoutMs: 120000 });
+      return r.stdout?.includes('[LowMemoryPanel') || (r.code === 0 ? false : null);
+    },
     close: async (id) => {
       let lost = false;
       const r = await onScreen(CLOSE, [String(id)], () => { lost = true; });
