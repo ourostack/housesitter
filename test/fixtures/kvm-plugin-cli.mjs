@@ -7,6 +7,7 @@ import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { defaultRefs, fakeDeps } from '../../src/adopt.mjs';
 import { PLUGIN_COMMAND } from '../../src/kvm-plugin.mjs';
+import { knownHostsPath } from '../../src/sitter.mjs';
 export * from '../../src/adopt.mjs';
 export * from '../../src/recovery.mjs';
 
@@ -32,7 +33,19 @@ child.spawnSync = (file, args, opts) => {
     studio: { DNSName: 'studio.example.ts.net.', Tags: ['tag:kvm'], Online: true },
   } }) };
   if (['/usr/bin/sudo', '/usr/bin/security'].includes(file)) return { status: 1, stderr: 'no root in a test' };
+  const hosts = knownHostsPath('studio');
+  if (file === '/usr/bin/ssh-keygen' && args[0] === '-F' && args.at(-1) === hosts) return spawn(file, args, opts);
   if (file !== '/usr/bin/ssh') return denied();
+  if (process.env.FAKE_HOST_KEY) {
+    if (!args.includes(`UserKnownHostsFile=${hosts}`)) return denied();
+    const lookup = args.find((a) => a.startsWith('HostKeyAlias='))?.split('=')[1] ?? args.at(-2).slice('root@'.length);
+    const pins = spawn('/usr/bin/ssh-keygen', ['-F', lookup, '-f', hosts], { encoding: 'utf8' });
+    if (args.includes('StrictHostKeyChecking=accept-new') && pins.status === 1) {
+      fs.appendFileSync(hosts, `\n${lookup} ${process.env.FAKE_HOST_KEY}\n`);
+    } else if (!args.includes('StrictHostKeyChecking=yes') || !pins.stdout.split('\n').some((line) => line.split(/\s+/).slice(1, 3).join(' ') === process.env.FAKE_HOST_KEY)) {
+      return { status: 255, stderr: 'Host key verification failed.' };
+    }
+  }
   if (args.at(-1).endsWith('sitter.py do status')) {
     const result = { state: 'healthy', name: 'studio', at: Date.now(), password: 'verified', secrets: { mac: true } };
     return { status: 0, stdout: JSON.stringify({ ok: true, result }) };
