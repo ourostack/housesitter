@@ -1,0 +1,18 @@
+name: see 1829
+on:
+  push:
+    branches: ["probe/see-1829"]
+permissions: { contents: read }
+jobs:
+  try:
+    name: "signing keys, ${{ matrix.v }}"
+    strategy:
+      fail-fast: false
+      matrix: { v: [v0.6.244, v0.6.246] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env: { RUN: "${{ matrix.v }}", OLD: v0.6.244, NEW: v0.6.246 }
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -q -t see1829 --build-arg RUN="$RUN" --build-arg OLD="$OLD" --build-arg NEW="$NEW" see1829
+      - run: python3 -u see1829/keys.py

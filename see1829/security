@@ -1,0 +1,16 @@
+#!/usr/bin/python3
+# A stand-in for macOS's Keychain command: the two calls Housesitter makes, kept in one file.
+import json, os, re, sys
+F = '/root/keychain.json'
+k = json.load(open(F)) if os.path.exists(F) else {}
+a = sys.argv[1:]
+if a[:1] == ['-i']:
+    m = re.match(r'add-generic-password -U -s "(.*?)" -a "(.*?)" -w "(.*)"', sys.stdin.read())
+    if not m: sys.exit(1)
+    k[m[1] + '/' + m[2]] = m[3]; json.dump(k, open(F, 'w')); sys.exit(0)
+if a[:1] == ['find-generic-password']:
+    v = k.get(a[a.index('-s') + 1] + '/' + (a[a.index('-a') + 1] if '-a' in a else ''))
+    if v is None: sys.exit(44)
+    if '-w' in a: print(v)
+    sys.exit(0)
+sys.exit(44)
