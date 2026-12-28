@@ -76,6 +76,34 @@ test('the sample says how long ago the app asked for its Macs, for a UI test tha
   assert.ok((await ask('/sample/asked')).macs_asked_for_seconds_ago < 30);
 });
 
+test('the sample houses and the other KVM answer the app', async (t) => {
+  const port = http.createServer();
+  await new Promise((done) => port.listen(0, '127.0.0.1', done));
+  const number = port.address().port;
+  await new Promise((done) => port.close(done));
+  const page = spawn('python3', ['scripts/page-sample.py', String(number)], { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => page.kill());
+  const ended = once(page, 'exit').then(([code]) => { throw new Error(`the sample ended before it listened (exit ${code})`); });
+  const url = String(await Promise.race([once(page.stdout, 'data'), ended])).trim();
+  const read = async (url) => {
+    const r = await fetch(url);
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+  const house = await read('http://127.0.0.1:4182/api/macs');
+  assert.equal(house.macs.length, 3);
+  assert.ok('action' in house.macs[0]);
+  const other = await read(new URL('/api/macs', house.macs[1].page));
+  assert.equal(other.macs[0].name, 'Mac mini');
+  assert.ok('action' in other.macs[0]);
+  const guest = await read('http://127.0.0.1:4187/api/macs');
+  assert.ok(!('action' in guest.macs[0]));
+  const main = await read(`${url}/api/macs`);
+  const garage = main.macs.find((m) => m.name === 'Garage mini');
+  const seen = await read(new URL('/api/macs', garage.page));
+  assert.equal(seen.macs[0].name, 'Garage mini');
+});
+
 test('looking at a Mac sends it nothing', async (t) => {
   const { hands, line } = await open(t);
   const screen = line('/api/screen');

@@ -56,7 +56,7 @@ import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
-import { inTurn, isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
+import { inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -1228,7 +1228,7 @@ function retainedColima(deps, until, simulation) {
 // job, every ten minutes) it runs daily, and every time free space is under the floor. There an agent sitting in a checkout does not
 // keep a build nobody uses: each folder, package caches included, is judged by itself after `buildSweepLowQuiet`, until free space is
 // back at floor + margin; quiet scratch of ended Claude sessions goes last. Each search goes on in the next run from where the time ran out, and
-// the row names the largest folders that stayed. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
+// the row names the largest folders that stayed; those it had no time to check come first in the next run. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
   const now = deps.now(), before = deps.usage(), memory = deps.readSweep() || {}, last = memory.at || 0, floor = floorOf(t, before.size), given = deps, sources = deps.buildOutputs;
@@ -1247,8 +1247,8 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const counter = (kept) => (why) => { kept[why] = (kept[why] || 0) + 1; };
   // What a stage removed counts when its setting is on; a preview keeps the others' apart, to say what they would remove.
   const stages = [
-    { name: 'idle_agents', label: 'temp folder', on: t.idleAgents, has: given.idle, run: (until, say) => sweepTempFolders({ t, deps: given, now, dry, late, until, stay, turn: turns('temp_'), out: say }) },
-    { name: 'idle_agents', label: 'idle agents', on: t.idleAgents, has: given.idle, run: (until, say) => sweepIdleAgents({ t, deps: given, now, dry, late, stageEnd: until, done: [...r.removed, ...(preview.idle_agents?.removed || [])], stay, turn: turns('idle_'), out: say }) },
+    { name: 'idle_agents', label: 'temp folder', on: t.idleAgents, has: given.idle, run: (until, say) => sweepTempFolders({ t, deps: given, now, dry, late, until, stay, turn: turns('temp_'), ahead: memory.unchecked, out: say }) },
+    { name: 'idle_agents', label: 'idle agents', on: t.idleAgents, has: given.idle, run: (until, say) => sweepIdleAgents({ t, deps: given, now, dry, late, stageEnd: until, done: [...r.removed, ...(preview.idle_agents?.removed || [])], stay, turn: turns('idle_'), ahead: memory.unchecked, out: say }) },
     { name: 'idle_simulators', label: 'simulator', on: t.idleSimulators, has: given.simulators, run: (until, say, kept) => sweepIdleSimulators({ sims: given.simulators, processes: given.idle().processes, now, quiet: t.idleAgentQuiet, dry, late, until, keep: counter(kept), out: say }) },
     { name: 'session_images', label: 'disk image', on: t.sessionImages, has: given.sessionImages, run: (until, say, kept) => sweepSessionImages({ deps: { processes: given.idle().processes, ...given.sessionImages }, now, quiet: t.sessionImageQuiet, dry, held: (p) => HELD.test(p), late, until, keep: counter(kept), out: say }) },
   ].filter((s) => s.has && (s.on || dry)).sort((a, b) => Number(b.on) - Number(a.on)); // a preview does what is on first: nobody waits for the rest to see it
@@ -1262,14 +1262,14 @@ export async function buildSweep(opts, deps, say = () => {}) {
     const kept = {}, x = { kept, ...s.run(until(stages.length - 1 - i), s.on ? out : (m) => out(`with disk_prune.${s.name} on: ${m}`), kept) };
     if (!s.on) {
       const p = preview[s.name] ??= { ...x, removed: [], bytes: 0, kept: {} };
-      p.removed.push(...x.removed); p.bytes += x.bytes;
+      p.removed.push(...x.removed); p.bytes += x.bytes; if (x.hollow) p.hollow = x.hollow;
       for (const [k, v] of Object.entries(x.kept)) p.kept[s.label === 'temp folder' ? `temp folder: ${k}` : k] = v;
       continue;
     }
-    r.removed.push(...x.removed); r.bytes += x.bytes; r.open.push(...(x.open || []));
+    r.removed.push(...x.removed); r.bytes += x.bytes; if (x.hollow) r.hollow = x.hollow; r.open.push(...(x.open || []));
     for (const [k, v] of Object.entries(x.kept)) keeps[`${s.label}: ${k}`] = v;
   }
-  const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, kept: keeps, open: r.open, scratch_kept: r.scratchKept };
+  const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, ...(r.hollow ? { removed_without_files: r.hollow } : {}), kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
     const c = retainedColima(deps, end, opts.dry_run ? undefined : deps.colima.simulation);
     if (c?.retained_disks || c?.incomplete) {
@@ -1285,8 +1285,9 @@ export async function buildSweep(opts, deps, say = () => {}) {
     for (const x of largest.slice(0, 3)) out(`one of the largest kept: ${x.dir}, ${x.at_least ? 'at least ' : ''}${gib(x.bytes)}: ${x.why}`);
   }
   const { idle_agents: idle, idle_simulators: sims, session_images: images } = preview;
-  if (dry) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}), ...(images?.removed.length ? { with_session_images: images } : {}) };
-  deps.writeSweep({ at: now, next: turns.all(), largest: (row.largest_kept || []).map((x) => x.dir) }); deps.sweepLog(row);
+  if (dry) return { action: 'preview', ...row, ...(idle?.removed.length || idle?.hollow || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}), ...(images?.removed.length ? { with_session_images: images } : {}) };
+  const largest = row.largest_kept || [];
+  deps.writeSweep({ at: now, next: turns.all(), largest: largest.map((x) => x.dir), unchecked: largest.filter((x) => x.bytes >= SAVE.worth && x.why.endsWith(NO_TIME)).map((x) => x.dir) }); deps.sweepLog(row);
   return { action: 'swept', ...row };
 }
 
@@ -1339,30 +1340,30 @@ function largestKept({ deps, stayed, last, until, turn }) {
 const whyHeld = (deps, dir) => (HELD.test(dir) ? 'it is under AgentBundles or a vault' : deps.protectedDirect(dir) ? 'launchd or Housesitter runs from it' : null);
 
 // `sweepIdleScratch`, unless another run is at it.
-function idleScratch({ t, deps, idle, folders, now, dry, late, until, turn, held, keep, out, temp = false }) {
-  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, next: turn.from('scratch') });
+function idleScratch({ t, deps, idle, folders, now, dry, late, until, turn, held, keep, out, ahead, temp = false }) {
+  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, ahead, next: turn.from('scratch') });
   const s = dry ? work() : oneAtATime(idle.lock, pidNumAlive, work);
-  if (!s) { keep('another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); return { removed: [], bytes: 0 }; }
+  if (!s) { keep('another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); return { removed: [], bytes: 0, hollow: 0 }; }
   if (s.next) turn.cut('scratch', s.next);
   turn.done('scratch');
   return s;
 }
 
 // The folders agents and tools leave in the shared and the user's own temp folder, by the same rules as a session's scratch.
-function sweepTempFolders({ t, deps, now, dry, late, until, stay, turn, out }) {
+function sweepTempFolders({ t, deps, now, dry, late, until, stay, turn, ahead, out }) {
   const kept = {}, keep = (why, dir) => { kept[why] = (kept[why] || 0) + 1; if (why !== SMALL) stay(dir, `temp folder: ${why}`); }, idle = deps.idle();
   const held = (dir) => (USER_TEMP_SKIP.test(path.basename(dir)) ? 'macOS or a tool keeps its own files in it' : whyHeld(deps, dir));
-  const s = idleScratch({ t, deps, idle, folders: () => idle.tempFolders?.() || [], now, dry, late, until, turn, held, keep, out, temp: true });
-  return { removed: s.removed, bytes: s.bytes, kept };
+  const s = idleScratch({ t, deps, idle, folders: () => idle.tempFolders?.() || [], now, dry, late, until, turn, ahead, held, keep, out, temp: true });
+  return { removed: s.removed, bytes: s.bytes, hollow: s.hollow, kept };
 }
 
 // The `disk_prune.idle_agents` part of a sweep: an agent that sits idle for days keeps its session running and its checkout open, so
 // here a scratch folder or a build folder is judged by itself.
-function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, stay, turn, out }) {
+function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, stay, turn, ahead, out }) {
   const kept = {}, keep = (why, dir) => { kept[why] = (kept[why] || 0) + 1; stay(dir, `idle agents: ${why}`); }, idle = deps.idle(), gone = done.map((x) => x.dir);
   const listed = (dir) => gone.some((g) => dir === g || dir.startsWith(`${g}/`));
   // Scratch first: taking a build out of a checkout in it would count as a change today.
-  const s = idleScratch({ t, deps, idle, folders: () => idle.folders().filter((d) => !listed(d)), now, dry, late, until: stageEnd, turn, held: (dir) => whyHeld(deps, dir), keep: (why, dir) => keep(`scratch: ${why}`, dir), out });
+  const s = idleScratch({ t, deps, idle, folders: () => idle.folders().filter((d) => !listed(d)), now, dry, late, until: stageEnd, turn, ahead, held: (dir) => whyHeld(deps, dir), keep: (why, dir) => keep(`scratch: ${why}`, dir), out });
   gone.push(...s.removed.map((x) => x.dir));
   const buildOutputs = (o) => deps.buildOutputs({ ...o, xcode: true }).filter((x) => !x.standalone && !listed(x.dir));
   // Xcode's output is known by what it holds, so it may go without a .gitignore line as long as nothing in it is committed.
@@ -1375,16 +1376,16 @@ export function buildSweepSummary(r) {
   if (r.action === 'not-due') return `build sweep: not due (${gib(r.free)} free; last run ${r.last})`;
   const preview = r.action === 'preview', kept = Object.entries(r.kept).map(([k, v]) => `${v} (${k})`).join(', ');
   const sims = r.removed.filter((x) => x.simulator).length, images = r.removed.filter((x) => x.image).length, folders = r.removed.length - sims - images;
-  const took = [(folders || !(sims + images)) && `${folders} folder(s)`, sims && `${sims} simulator(s)`, images && `${images} disk image(s)`].filter(Boolean).join(', ');
+  const took = [(folders || !(sims + images)) && `${folders} folder(s)`, r.removed_without_files && `${r.removed_without_files} temp folder(s) with no files in them`, sims && `${sims} simulator(s)`, images && `${images} disk image(s)`].filter(Boolean).join(', ');
   let text = `build sweep (${r.why}): ${preview ? 'would free' : 'freed'} ${gib(r.freed)} from ${took}; ${gib(r.free_after)} free${kept ? `; kept ${kept}` : ''}`;
   if (preview) {
     text += '\nDry run; nothing was removed.';
     if (r.removed.some((x) => x.simulator)) text += ' Each simulator marked "would delete" goes with the apps and data in it.';
     if (images) text += ' Only the disk images marked "would remove" go from a Copilot session.';
     if (folders) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
-    if (!r.removed.length) text += ' No agent on this Mac would see a change.';
+    if (!r.removed.length && !r.removed_without_files) text += ' No agent on this Mac would see a change.';
     if (r.colima) text += ' Colima data stays.';
-    if (r.with_idle_agents) text += ` With disk_prune.idle_agents on, it would also free ${gib(r.with_idle_agents.bytes)} from ${r.with_idle_agents.removed.length} folder(s) of idle agents.`;
+    if (r.with_idle_agents) text += ` With disk_prune.idle_agents on, it would also free ${gib(r.with_idle_agents.bytes)} from ${r.with_idle_agents.removed.length} folder(s) of idle agents${r.with_idle_agents.hollow ? `, and remove ${r.with_idle_agents.hollow} temp folder(s) with no files in them` : ''}.`;
     if (r.with_idle_simulators) text += ` With disk_prune.idle_simulators on, it would also free ${gib(r.with_idle_simulators.bytes)} from ${r.with_idle_simulators.removed.length} simulator(s).`;
     if (r.with_session_images) text += ` With disk_prune.session_images on, it would also free ${gib(r.with_session_images.bytes)} from ${r.with_session_images.removed.length} disk image(s) of finished Copilot sessions.`;
   }
@@ -1454,7 +1455,7 @@ export function standaloneCargoTargetsIn(codeDir) {
     const dir = path.join(codeDir, e.name);
     if (HELD.test(dir)) continue;
     if (!fs.existsSync(path.join(dir, 'CACHEDIR.TAG'))) continue;
-    if (fs.existsSync(path.join(dir, 'Cargo.toml')) || holdsCheckout(dir)) continue;
+    if (fs.existsSync(path.join(dir, 'Cargo.toml')) || holdsCheckout(dir) || isEmptied(dir)) continue;
     out.push({ dir, checkout: null, standalone: true });
   }
   return out;
@@ -1493,6 +1494,9 @@ function checkoutOf(p) {
 // A project that keeps its Rust builds outside its checkouts can write two files into each: OWNER, the checkout it belongs to, and
 // READY, that it finished. New checkouts copy the newest finished one.
 const OWNER = '.tandem-checkout', READY = '.tandem-ready', LINKED_GONE = /\.housesitter\.gone-(\d+)$/;
+// The tag `removeLinkedBuild` leaves. It proves no build by itself: somebody may keep their own files there next. Cargo's `.rustc_info.json` does.
+const TAG = 'CACHEDIR.TAG', LEFT = 'Signature: 8a477f597d28d172789f06886806bc55\n# Left by Housesitter for the next Rust build.\n';
+const isEmptied = (dir) => { try { return fs.readFileSync(path.join(dir, TAG), 'utf8') === LEFT && !fileStat(dir, '.rustc_info.json'); } catch { return false; } };
 const CUT_SHORT = 'the search for other links to it ran out of time';
 const fileStat = (...p) => { try { const st = fs.lstatSync(path.join(...p)); return st.isFile() ? st : null; } catch { return null; } };
 const ownerOf = (dir) => { try { const p = fileStat(dir, OWNER) && fs.readFileSync(path.join(dir, OWNER), 'utf8').trim(); return p && path.isAbsolute(p) ? p : null; } catch { return null; } };
@@ -1507,7 +1511,7 @@ function isGone(p) {
 export function linkedBuildsIn(links, { parents = [], isAlive = pidNumAlive, partial = false } = {}) {
   const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
   const mine = (dir) => { try { const st = fs.lstatSync(dir); return st.isDirectory() && st.uid === process.getuid(); } catch { return false; } };
-  const isBuild = (dir) => mine(dir) && !HELD.test(dir) && fileStat(dir, 'CACHEDIR.TAG') && !fs.existsSync(path.join(dir, 'Cargo.toml')) && !checkoutOf(path.join(dir, 'x')) && !holdsCheckout(dir);
+  const isBuild = (dir) => mine(dir) && !HELD.test(dir) && fileStat(dir, 'CACHEDIR.TAG') && !fs.existsSync(path.join(dir, 'Cargo.toml')) && !checkoutOf(path.join(dir, 'x')) && !holdsCheckout(dir) && !isEmptied(dir);
   const byDir = new Map(), given = new Set(parents.map(real).filter(Boolean)), shared = new Set(given), out = [];
   for (const l of links) {
     const dir = real(l), at = real(path.dirname(l));
@@ -1540,13 +1544,15 @@ export function linkedBuildsIn(links, { parents = [], isAlive = pidNumAlive, par
   if (partial) for (const x of out) if (!x.standalone) x.keep ||= CUT_SHORT;
   return out;
 }
-// Takes a build of `linkedBuildsIn` away whole: renamed first, so nothing copies half of it. An empty folder with its owner's record
-// takes its place, because cargo can't build through a link to nothing: a checkout that is gone may only have moved out of sight.
+// Takes a build of `linkedBuildsIn` away whole: renamed first, so nothing copies half of it. A folder with only its owner's record and
+// a tag takes its place: cargo can't build through a link to nothing (a checkout that is gone may only have moved out of sight), and
+// writes its tag only into a folder it makes itself, so without this one the next build would never be cleaned.
 function removeLinkedBuild({ dir, link, owner }, remove) {
   if (link ? fs.realpathSync(link) !== dir : !isGone(owner)) throw new Error('its checkout changed while it was being checked');
   const aside = `${dir}.housesitter.gone-${process.pid}`, mode = fs.statSync(dir).mode & 0o777;
   fs.renameSync(dir, aside);
   fs.mkdirSync(dir, { mode });
+  fs.writeFileSync(path.join(dir, TAG), LEFT);
   if (fileStat(aside, OWNER)) fs.copyFileSync(path.join(aside, OWNER), path.join(dir, OWNER));
   remove(aside);
 }

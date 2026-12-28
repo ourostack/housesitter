@@ -5,10 +5,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadConfig } from './config.mjs';
+import { configPath, loadConfig } from './config.mjs';
+import { rateLimitPath } from './fleet-run.mjs';
 import { CLEANERS, iso, readJson, run, writeJson } from './recovery.mjs';
 
 export const EVERY_MS = 5 * 60000;
+export const FLEET_LIMIT_MS = 30 * 60000;
 const OURS = /^bot\.ouro\.(housesitter|shepherd)/; // the jobs housesitter deploy moves between releases
 const fileOf = (dir) => path.join(dir, 'agents.json');
 
@@ -37,7 +39,7 @@ export function judgeAgent({ label, held, disabled, keepAlive, a }) {
   return a.exit === 0 ? row('ok', 'its last run exited 0') : row('failing', 'its last run was stopped by a signal', { bad_run: true });
 }
 
-export async function checkAgents({ home = os.homedir(), uid = process.getuid(), launchctl = (a) => run('/bin/launchctl', a), held = loadConfig().launchd_disabled } = {}) {
+export async function checkAgents({ home = os.homedir(), uid = process.getuid(), launchctl = (a) => run('/bin/launchctl', a), held = loadConfig().launchd_disabled, config = configPath(), now = Date.now() } = {}) {
   const dir = path.join(home, 'Library', 'LaunchAgents');
   const labels = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => OURS.test(f) && f.endsWith('.plist')).map((f) => f.slice(0, -6)).sort() : [];
   const off = String((await launchctl(['print-disabled', `gui/${uid}`])).stdout || '');
@@ -45,27 +47,35 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
   for (const label of labels) {
     const r = await launchctl(['print', `gui/${uid}/${label}`]);
     const text = fs.readFileSync(path.join(dir, `${label}.plist`), 'utf8');
-    out.push({ log: text.match(/<key>StandardErrorPath<\/key>\s*<string>([^<]+)/)?.[1] ?? null, ...judgeAgent({
+    let agent = judgeAgent({
       label, held: Array.isArray(held) && held.includes(label), disabled: off.includes(`"${label}" => disabled`),
       keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text),
       a: r.code === 0 ? parseAgent(r.stdout) : { loaded: false },
-    }) });
+    });
+    if (label === 'bot.ouro.housesitter.fleet-run' && agent.state === 'ok') {
+      const limit = readJson(rateLimitPath(path.dirname(config)), {});
+      if (Number.isFinite(limit.since) && Number.isFinite(limit.retry_at) && now - limit.since >= FLEET_LIMIT_MS) {
+        agent = { ...agent, state: 'failing', kind: 'rate-limit', why: `GitHub's rate limit has prevented fleet reads since ${new Date(limit.since).toISOString()}; retry after ${new Date(limit.retry_at).toISOString()}` };
+      }
+    }
+    out.push({ log: text.match(/<key>StandardErrorPath<\/key>\s*<string>([^<]+)/)?.[1] ?? null, ...agent });
   }
   return out;
 }
 
 // One pass, at most every EVERY_MS whoever calls. A failure is reported when the next check finds it too, and a bad run only
-// when a second run in a row went bad, so one stumble is not news. Once for each set of failures, and again when all is well.
+// when a second run in a row went bad, so one stumble is not news, in the middle of a long rate limit either. Once for each set of failures, and again when all is well.
 export async function pass({ state, now = Date.now(), tell, check = checkAgents, host = os.hostname().replace(/\.local$/, '') }) {
   const st = readJson(fileOf(state), {});
   if (st.checked_at && now - Date.parse(st.checked_at) < EVERY_MS - 15000) return null;
   const was = new Map((st.agents || []).filter((a) => a.state === 'failing').map((a) => [a.label, a]));
-  const agents = (await check()).map((a) => (a.state === 'failing' ? { ...a, since: was.get(a.label)?.since || iso(now), since_runs: was.get(a.label)?.since_runs ?? a.runs } : a));
+  const before = (a) => { const b = was.get(a.label); return b?.kind === a.kind ? b : undefined; };
+  const agents = (await check()).map((a) => (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs } : a));
   const bad = agents.filter((a) => a.state === 'failing');
-  const again = bad.filter((a) => was.has(a.label) && (!a.bad_run || a.runs !== a.since_runs));
+  const again = bad.filter((a) => before(a) && (!a.bad_run || a.runs !== a.since_runs));
   const next = { checked_at: iso(now), agents, told: st.told || '' };
   writeJson(fileOf(state), next); // before the message, which can take a minute: the other job must not send it too
-  const key = again.map((a) => a.label).join(',');
+  const key = again.map((a) => `${a.label}${a.kind ? `:${a.kind}` : ''}`).join(',');
   let text = null;
   const said = (a) => { const lines = a.log && /^its last run exited/.test(a.why) ? failingLines(a.log) : ''; return lines && `: ${lines}`; };
   if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${said(a)}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;

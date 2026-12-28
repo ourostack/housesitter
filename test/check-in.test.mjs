@@ -137,6 +137,12 @@ test('each KVM passes on its own Mac; a new one, one that is down and one that i
   assert.deepEqual(said.map((k) => [k.kvm, k.online, k.mac?.name ?? null]), [['a', true, 'Studio'], ['new', true, null], ['down', true, null], ['off', false, null]]);
 });
 
+test('a KVM with an unknown caller still tells the Macs what it knows', async () => {
+  const fetchFn = async () => Response.json({ error: "Can't check your identity", own: { name: 'Studio' }, macs: [] }, { status: 503 });
+  const [said] = await heardFrom([{ kvm: 'a', online: true }], { fetchFn });
+  assert.equal(said.mac.name, 'Studio');
+});
+
 test('an agent hears once that a KVM is silent and once that it is back, also when its Mac is down with it', async () => {
   const [a, b, now] = ['kvm-a.example.ts.net', 'kvm-b.example.ts.net', 1e12];
   const row = (checkedIn) => ({ name: 'Studio', silent: { kvm: b, since: now - 7 * 60000, checked_in: checkedIn } });
@@ -193,6 +199,11 @@ test('only the observing KVM can confirm a fresh watch of the exact target and i
   assert.equal((await silent(target))[0].silent, true);
   assert.deepEqual(await silent('studio.other.ts.net'), []);
   assert.equal(await ask(async () => { throw new Error('offline'); }), null);
+  const answer = (status, body) => ask(async () => Response.json(body, { status }));
+  const macs = [{ page: `https://${target}:8443/`, watch: check }];
+  assert.equal((await answer(503, { error: 'who asks is unknown', macs }))[0].kvm, 'desk', 'it still says what it watches');
+  assert.equal(await answer(503, { error: 'busy' }), null);
+  assert.equal(await answer(500, { macs }), null);
 });
 
 test('every KVM is told, and one that fails says why', async () => {

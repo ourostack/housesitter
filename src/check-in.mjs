@@ -121,7 +121,7 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
     if (!online) return null;
     try {
       const r = await net.fetchFn(`https://${kvm}:${PAGE_PORT}/api/macs`, { redirect: 'error', signal: AbortSignal.timeout(3000) });
-      if (!r.ok) return null;
+      if (!r.ok && r.status !== 503) return null; // a 503 is a KVM that couldn't check who asks: its Macs are still there
       const page = `https://${target}:${PAGE_PORT}/`;
       const name = target.split('.')[0];
       const row = (await r.json()).macs.find((m) => m.page ? m.page === page : m.silent ? m.silent.kvm === target : m.watch?.target === name);

@@ -158,8 +158,8 @@ Ouroboros and Housesitter are buddies: each is the other's way back from silence
 Then, on the agent Mac (or any Mac on the same network), use Node 22.18 or later in 22.x, or Node 23.5 or later. On Node 23, running from a checkout needs 23.6 or later. The sitter on the KVM uses Python and does not need Node.
 
 ```sh
-npm install -g github:ourostack/housesitter
-housesitter --version                            # check that the installed command starts
+npm install -g 'github:ourostack/housesitter#semver:*'
+housesitter --version                            # check the installed release
 housesitter secret studio mac-password            # once, into your Keychain; typed, never shown
 housesitter adopt studio --address 192.168.1.50 --this-mac --notify ntfy
 housesitter status studio                        # who watches the KVM and who can hear if it goes silent
@@ -332,6 +332,8 @@ When fleet sync holds a tool back on purpose, the row shows its current and newe
 
 A name on the list runs as `bash <script> --only <step>` (or the `argv` given), with no shell and with its timeout (default 600 s, at most an hour); a name not on it is refused and never run, and a Mac with no `caretakers.fleet_run` runs nothing. The id is marked seen before the step starts, so a request runs at most once, even if the step dies; one older than a day is answered `expired` and not run. The result, `run.<id>.res.json`, holds the status, the exit code and the last 20 lines of output with anything credential-shaped removed, and a result that cannot be posted is kept and posted on a later pass. `housesitter fleet run --status` shows every request and its result. Both ends append to `fleet-run.log` beside the config, and files older than two days are removed by the target. Secrets never go in the channel: only a step's name, an id, times and that scrubbed output.
 
+If GitHub rate-limits the serving job, it logs the wait and tries again at GitHub's retry time. If the limit prevents reads for 30 minutes, the job-health check reports the rate limit (normally after a second check, about five minutes later); it reports recovery after a read succeeds.
+
 ## Restart the Copilot app without losing a session
 
 Housesitter keeps the house: the Mac, the app as a running process, and the launchd jobs kept off (`housesitter hold`). The app's sessions are [Shepherd](https://github.com/ourostack/shepherd)'s, and Housesitter calls Shepherd's library for safe points, progress and resume messages.
@@ -417,7 +419,7 @@ On 15 November the app's window froze twice, it crashed once, and a macOS update
 
   - **Build folders in a checkout**, also when an agent has that checkout open. Xcode's output counts under any name (`dd`, `DD4`): it is known by what it holds, so it needs no `.gitignore` line, only that nothing in it is committed.
   - **Each folder in the `scratchpad` of a Claude Code session**, also when the session still runs. It goes only when no running process names it or works in the scratchpad itself, and every git checkout in it is clean and pushed, with no submodules and no remote that is a folder on this Mac. Files up to 10 MiB, and `.log` and `.jsonl` files of any size, are copied to a new folder in `~/AgentBundles/disk-rescue/` first, except build output (with Xcode's own logs and test results) and installed packages. Links aren't copied. **Other files over 10 MiB are not copied**; `removed.json` beside the copies names them. A folder with more than 200 MiB or 5,000 files to copy stays.
-  - **Each of your folders in `/private/tmp` and `$TMPDIR`**, by the same rules as a scratchpad's. A folder that would free less than 1 MiB beyond its copies stays. So does one that holds a socket, and one where macOS or a tool keeps its own files (`com.apple.*`, `node-compile-cache` and the like).
+  - **Each of your folders in `/private/tmp` and `$TMPDIR`**, by the same rules as a scratchpad's. One with no files in it just goes. One that would free less than 1 MiB beyond its copies stays. So does one that holds a socket, and one where macOS or a tool keeps its own files (`com.apple.*`, `node-compile-cache` and the like).
 
   A folder on its way out is renamed to `<name>.housesitter-removing` and checked once more; if a run is cut short there, the next one gives the old name back. Once its files are copied it becomes `<name>.housesitter-emptying`, and a later run finishes it. Session histories, `tasks`, `images` and files lying loose in the scratchpad stay. It can't see another user's processes (root's too), a script that uses another scratch folder by a name no command line shows, a link or a `git clone --shared` elsewhere that points into the folder, commits only a reflog still names, that a pushed branch has since been deleted from its remote, or that commits were only ever pushed to or fetched from a local copy when the remote's address now says otherwise. `build-sweep --dry-run` lists what this would remove even while it is off.
 
