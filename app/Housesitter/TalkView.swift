@@ -7,6 +7,8 @@ struct TalkView: View {
     @State private var talk: Talk
     @State private var answering = false
     @State private var opened: Talk.Opened?
+    /// Whether the end of the conversation is in view. If not, someone is reading back in it.
+    @State private var atEnd = true
     /// Where VoiceOver goes when earlier messages open: the button it was on has moved or gone.
     @AccessibilityFocusState private var reading: Row.ID?
     /// What you answered while this was open, each with how many messages stood above it. The record doesn't keep the questions.
@@ -73,6 +75,7 @@ struct TalkView: View {
                             Text(talk.slow ? "Still working on it. After a quiet spell that can take a few minutes. You can leave: \(alerts.allowed == true && alerts.trouble == nil ? "you’ll get a notification" : "the answer will be here")." : talk.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                         }
                     }
+                    Color.clear.frame(height: 1).onScrollVisibilityChange(threshold: 0.5) { atEnd = $0 }
                 }
                 .onChange(of: talk.said, initial: true) { keep(); find(page) }
                 .onChange(of: alerts.turn) { find(page) }
@@ -107,6 +110,8 @@ struct TalkView: View {
             // The words end at the bar: iOS's own blur leaves a bubble smeared behind the title.
             .toolbarBackground(Paint(scheme).wall, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            // Or iOS 26 picks the title's colour by the message behind the bar: white, over a green one.
+            .toolbarColorScheme(scheme, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
         .onAppear {
@@ -148,7 +153,7 @@ struct TalkView: View {
         var id: ID, offset: Int, said: Talk.Said, day: String?, continued: Bool
     }
 
-    private var start: Int { Talk.Opened.start(talk.said, opened) }
+    private var start: Int { Talk.Opened.start(talk.said, opened, reading: !atEnd) }
 
     /// What is open stays open: an answer must not take away the words someone is reading.
     private func keep() { opened = .init(talk.said, from: start) }
