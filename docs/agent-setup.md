@@ -25,7 +25,7 @@ Before enabling recovery, compare each `housesitter status <mac>` and its own KV
 
 ![The Comet before anything is installed: 663 MB available, 866 MB free on /userdata](img/agent-setup/01-comet-before.png)
 
-Everything lives under `/userdata/ouro`, which survives reboots. `env.sh` sets `HOME=/userdata/ouro/home`, the PATH, `NODE_COMPILE_CACHE` and an npm cache on `/userdata/media`.
+Everything lives under `/userdata/ouro`, which survives reboots. `env.sh` sets `HOME=/userdata/ouro/home`, the PATH and an npm cache on `/userdata/media`. It leaves `NODE_COMPILE_CACHE` unset: Ouro then keeps compiled code in its own folder and clears it at each update. A folder set here grew by about 6 MB an update and was filling the volume.
 
 - **Node 22**: the official `linux-arm64` tarball, checked against `SHASUMS256.txt` (BusyBox `tar` has no `-J`, so `xz -dc | tar x`). It runs unchanged on the Comet's glibc 2.41.
 
