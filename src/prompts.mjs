@@ -193,9 +193,9 @@ const keychainAskers = (log) => [...new Map([...log.matchAll(/displaying keychai
 const isProgram = (path_, command) => command === path_ || command.startsWith(`${path_} `) || path.basename(command.split(/\s+/)[0]) === path.basename(path_) || (nameOf(path_).app != null && nameOf(path_).app === nameOf(command).app);
 
 /** Presses Deny on a keychain prompt whose program has ended: nobody is left to receive an answer. Only where the log says who
- *  asked, none of those who asked under that name still runs, nor any other copy that was there when the prompt came, and the
- *  prompt itself names that program (`deny` checks that, and presses nothing but Deny). Anything else stays, for the agent to
- *  be told about. `up` is what openPrompts gave; what comes back is to be saved in its place. */
+ *  asked, none of those who asked under that name still runs, nor any other copy that was there when the prompt came or has
+ *  asked since (its prompt can stand in the same window), and the prompt itself names that program (`deny` checks that, and
+ *  that no new copy has started, and presses nothing but Deny). Anything else stays, for the agent to be told about. `up` is what openPrompts gave; what comes back is to be saved in its place. */
 export async function closeAbandoned(up, { deps: d = realDeps({}), now = Date.now(), log = () => {} } = {}) {
   const out = [];
   for (const was of up) {
@@ -213,14 +213,22 @@ export async function closeAbandoned(up, { deps: d = realDeps({}), now = Date.no
         w.asked = keychainAskers(text);
       }
       if (!w.asked.length) { stays("macOS's log does not say who asked"); continue; }
-      const old = [...parsePs(await d.ps()).values()].filter((p) => p.age >= now - Date.parse(w.at) - 1000);
-      const ended = w.asked.filter((a) => !old.some((p) => p.pid === a.pid || isProgram(a.path, p.command)));
+      const since = now - Date.parse(w.at), procs = [...parsePs(await d.ps()).values()], names = (a) => [nameOf(a.path).name, path.basename(a.path), path.basename(a.path).replace(/\.\w+$/, '')];
+      const runs = w.asked.filter((a) => procs.some((p) => p.age >= since - 1000 && (p.pid === a.pid || isProgram(a.path, p.command)))), live = new Set(runs.flatMap(names));
+      const ended = w.asked.filter((a) => !runs.includes(a) && !names(a).some((n) => live.has(n)));
       const text = (list) => [...new Set(list.map((a) => `${nameOf(a.path).name} (${a.pid})`))].join(', ');
       if (!ended.length) { stays(`${text(w.asked)} asked, and is still running`); continue; }
       if (resting(w, now, w.deny_at)) continue;
+      const again = procs.filter((p) => ended.some((a) => isProgram(a.path, p.command)));
+      if (again.length) {
+        if (again.some((p) => p.age < 30000)) { stays(`${text(ended)} asked and has ended, but it has just started again`); continue; }
+        const later = await d.log({ from: now - Math.max(...again.map((p) => p.age)) - 1000 });
+        if (later === null) { stays(`${text(ended)} asked and has ended, but it runs again and macOS's log could not be read`); continue; }
+        const asks = keychainAskers(later).find((a) => again.some((p) => p.pid === a.pid));
+        if (asks) { stays(`${text(ended)} asked and has ended, but ${text([asks])} has asked since`); continue; }
+      }
       w.deny_at = iso(now);
-      const names = [...new Set(ended.flatMap((a) => [nameOf(a.path).name, path.basename(a.path), path.basename(a.path).replace(/\.\w+$/, '')]))];
-      const r = await d.deny(idOf(w), names);
+      const r = await d.deny(idOf(w), [...new Set(ended.flatMap(names))], again.map((p) => p.pid));
       if (!r) { stays(`${text(ended)} asked and has ended, but nothing here has the Accessibility permission to press Deny`); continue; }
       if (r.no) { stays(`${text(ended)} asked and has ended, but ${r.no}`); continue; }
       if ((await d.windows()).some((x) => x.id === idOf(w) && x.owner === w.owner)) { stays(`${text(ended)} asked and has ended; Deny was pressed, but it did not close`); continue; }
@@ -251,16 +259,20 @@ const idOf = (el) => {
 `;
 const WORDS = `${SCREEN}function run(owners) { return JSON.stringify($.AXIsProcessTrusted() ? Object.fromEntries(owners.flatMap((o) => [...(pids[o] || [])].flatMap((p) => list($.AXUIElementCreateApplication(p), "AXWindows").map((w) => [idOf(w), texts(w, 0).filter(Boolean)])))) : null); }`;
 
-// Presses Deny in one keychain prompt, and only when that prompt says that one of these programs asked and offers just that
-// one Deny beside an Allow. In another language nothing matches, and it stays.
+// Presses Deny in one keychain prompt, and only when that prompt says that one of these programs asked, offers just that one
+// Deny beside an Allow, and no copy of the program runs but those in `known`: getting here can take seconds, and a new copy may
+// have asked. In another language nothing matches, and it stays.
 const DENY = `${SCREEN}const every = (el, role, depth) => [...(ObjC.unwrap(get(el, "AXRole")) === role ? [el] : []), ...(depth < 8 ? list(el, "AXChildren").flatMap((c) => every(c, role, depth + 1)) : [])];
-function run([id, ...names]) {
+function run([id, known, ...names]) {
   if (!$.AXIsProcessTrusted()) return "null";
   const w = [...(pids.SecurityAgent || [])].flatMap((p) => list($.AXUIElementCreateApplication(p), "AXWindows")).find((x) => idOf(x) === Number(id));
   if (!w) return JSON.stringify({ no: "its window could not be found" });
   if (!texts(w, 0).some((t) => names.some((n) => String(t).replace(/["\u201c\u201d]/g, "").startsWith(n + " wants to ")))) return JSON.stringify({ no: "the prompt does not name it" });
   const buttons = every(w, "AXButton", 0), named = (n) => buttons.filter((b) => ObjC.unwrap(get(b, "AXTitle")) === n);
   if (named("Deny").length !== 1 || !named("Allow").length) return JSON.stringify({ no: "the prompt has no Deny button to press" });
+  const app = Application.currentApplication(); app.includeStandardAdditions = true;
+  const copies = app.doShellScript("/bin/ps -axo pid=,comm=").split(/[\\r\\n]+/).map((l) => /^\\s*(\\d+)\\s+(.+)$/.exec(l)).filter((m) => m && names.includes(m[2].split("/").pop()));
+  if (copies.some((m) => !known.split(",").includes(m[1]))) return JSON.stringify({ no: "it has just started again" });
   const e = $.AXUIElementPerformAction(named("Deny")[0], $("AXPress"));
   delay(1);
   return JSON.stringify(e === 0 ? {} : { no: "Deny could not be pressed (" + e + ")" });
@@ -298,7 +310,7 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
     jobs: async () => new Map(String((await run('/bin/launchctl', ['list'])).stdout || '').split('\n').map((l) => l.split('\t')).filter((c) => Number(c[0])).map((c) => [Number(c[0]), c[2]])),
     windows: async () => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA], { timeoutMs: 10000 }), 'the window list')),
     words: (owners) => onScreen(WORDS, owners),
-    deny: (id, names) => onScreen(DENY, [String(id), ...names]),
+    deny: (id, names, known) => onScreen(DENY, [String(id), known.join(',') || '-', ...names]),
     log: async ({ from, to } = {}) => { const r = await run('/usr/bin/log', ['show', ...(from ? ['--start', `@${Math.floor(from / 1000)}`, '--end', `@${Math.ceil(to / 1000)}`] : ['--last', '1h']), '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs: 15000 }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
     crashes: async (since) => [path.join(home, 'Library', 'Logs', 'DiagnosticReports'), '/Library/Logs/DiagnosticReports'].flatMap((dir) => {
       try { return fs.readdirSync(dir).filter((f) => f.endsWith('.ips') && !/^(?:ExcUserFault_|JetsamEvent)/.test(f) && fs.statSync(path.join(dir, f)).mtimeMs > since).map((f) => f.replace(/-\d{4}-\d\d-\d\d-.*$/, '')); } catch { return []; }
