@@ -209,9 +209,9 @@ test('with a clock of its own: many folders with no files are checked against a 
   const make = (hollow, big = []) => { fs.rmSync(root, { recursive: true, force: true }); for (const n of hollow) fs.mkdirSync(at(n), { recursive: true }); for (const n of big) write(path.join(at(n), 'big.bin'), Buffer.alloc(SAVE.file + 1)); age(root); };
   const names = Array.from({ length: 40 }, (_, i) => `b${String(i).padStart(2, '0')}`);
   // Each run has 300 s. Listing what is in use takes 5 s, judging `slow` its seconds, and checking a folder against the list `each`.
-  const run = ({ slow = {}, each = 1, inUse = () => false, ...more }) => {
+  const run = ({ slow = {}, each = 1, inUse = () => false, saved = () => true, ...more }) => {
     const tick = (s) => t.mock.timers.tick(s * 1000);
-    const idle = { ...m.deps.idle(), folders: () => left().map(at), processes: () => { tick(5); return []; }, locked: () => false, saved: () => true, gitsIn: () => [] };
+    const idle = { ...m.deps.idle(), folders: () => left().map(at), processes: () => { tick(5); return []; }, locked: () => false, saved, gitsIn: () => [] };
     const openSnapshot = () => { const busy = left().map(at).filter((d) => inUse(path.basename(d))); return (p) => { if (path.dirname(p) === root) tick(each / 2); return busy.includes(p); }; };
     return sweepIdleScratch({ deps: { ...m.deps, idle, openSnapshot, size: () => SAVE.file }, now: m.now, quiet: 24 * HOUR, dry: false, held: (d) => { tick(slow[path.basename(d)] || 0); return null; }, keep: () => {}, out: () => {}, until: Date.now() + 300000, temp: true, ...more });
   };
@@ -227,6 +227,15 @@ test('with a clock of its own: many folders with no files are checked against a 
     const r = run({ slow: { 'a1-big': 35 }, each: 10 });
     assert.ok(left().includes('b39') && left().includes('a1-big'), 'there was no time for all');
     assert.equal(r.next, at('a1-big'), 'the next run starts with the big one');
+    // Big ones that stay, each taking a minute to judge, come before all of them: the empty ones go all the same, in a turn of their own.
+    const stay = Array.from({ length: 9 }, (_, i) => `a-stays${i}`), slow = Object.fromEntries(stay.map((n) => [n, 60]));
+    make(names, stay);
+    const first = run({ slow, each: 5, saved: () => 'it is not saved' }), then = left().filter((n) => n.startsWith('b'));
+    assert.ok(first.hollow > 5 && then.length > 5, `some went and some wait: ${first.hollow}, ${then.length}`);
+    assert.equal(first.nextHollow, at(then[0]));
+    assert.match(path.basename(first.next), /^a-stays/, 'the others had their turn too');
+    const second = run({ slow, each: 5, saved: () => 'it is not saved', next: first.next, nextHollow: first.nextHollow });
+    assert.ok(second.hollow > 5 && !left().includes(then[0]));
     // The turn starts at a slow one while another big one comes first: both go.
     make([], ['a-quick', 'm-slow', 'n-slow']);
     assert.deepEqual(run({ slow: { 'a-quick': 1, 'm-slow': 60, 'n-slow': 60 }, ahead: [at('a-quick')], next: at('m-slow') }).removed.map((x) => x.dir), [at('a-quick'), at('m-slow')]);

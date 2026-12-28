@@ -1342,11 +1342,12 @@ const whyHeld = (deps, dir) => (HELD.test(dir) ? 'it is under AgentBundles or a 
 
 // `sweepIdleScratch`, unless another run is at it.
 function idleScratch({ t, deps, idle, folders, now, dry, late, until, turn, held, keep, out, ahead, temp = false }) {
-  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, ahead, next: turn.from('scratch') });
+  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, ahead, next: turn.from('scratch'), nextHollow: turn.from('hollow') });
   const s = dry ? work() : oneAtATime(idle.lock, pidNumAlive, work);
   if (!s) { keep('another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); return { removed: [], bytes: 0, hollow: 0 }; }
   if (s.next) turn.cut('scratch', s.next);
   turn.done('scratch');
+  if (temp) turn.cut('hollow', s.nextHollow);
   return s;
 }
 
