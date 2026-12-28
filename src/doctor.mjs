@@ -43,7 +43,7 @@ export function signingFacts(mac, sit, access, now) {
   const ids = homes.map((h) => h.signer === null ? null : `peer-${h.signer || peerKid(h.self || h.where)}`);
   const secrets = currentStatus(mac, sit, now) ? sit.status.secrets : null;
   const flags = secrets && typeof secrets === 'object' && !Array.isArray(secrets) ? secrets : null;
-  const controllers = homes.map(({ where, self }, i) => {
+  const controllers = homes.map(({ where, self, signer }, i) => {
     const id = ids[i];
     let state = 'unknown';
     if (!flags) state = 'unknown';
@@ -53,7 +53,7 @@ export function signingFacts(mac, sit, access, now) {
     else if (!id || !Object.hasOwn(flags, id)) state = 'missing';
     else if (flags[id] === true) state = 'readable';
     else if (flags[id] === false) state = 'unreadable';
-    return { where, state };
+    return { where, state, ...(state === 'ambiguous' && signer && signer !== peerKid(self || where) ? { copied: true } : {}) };
   });
   const incomplete = controllers.length < 2 || controllers.some((c) => c.state === 'missing' || c.state === 'unreadable');
   const covered = controllers.every((c) => c.state === 'readable');
@@ -72,8 +72,10 @@ export function signingItem(name, { state, controllers }) {
   if (controllers.length < 2) return { dot: 'bad', text: `${text}; need two controllers`, fix: { cmd: `housesitter controller add ${name} <host>`, why: 'from a Mac that administers the KVM, add a second Mac' } };
   const missing = controllers.find((c) => c.state === 'missing' || c.state === 'unreadable');
   if (missing) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${missing.where}`, why: `from another controller, have ${missing.where} seal its signing key` } };
-  const twin = controllers.findLast((c) => c.state === 'ambiguous');
-  if (twin) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${twin.where}`, why: `two Macs have the same signing ID. First, on ${twin.where}, check that its hostname differs from the other's in the first 20 characters and move peer-key.json out of its housesitter config folder; then run this from the other Mac` } };
+  // Only the Mac whose ID isn't its own name's needs a new key: a new one for the other would replace a key that works.
+  const twins = controllers.filter((c) => c.state === 'ambiguous');
+  const copy = twins.find((c) => c.copied);
+  if (twins.length) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${(copy || twins.at(-1)).where}`, why: `two Macs have the same signing ID. First, on ${(copy || twins.at(-1)).where}, ${copy ? '' : "give it a hostname that differs from the other's in the first 20 characters and "}move peer-key.json out of its housesitter config folder; then run this from the other Mac` } };
   return { dot: 'bad', text, fix: { cmd: `housesitter status ${name}`, why: 'check the controller names and get a fresh report from the sitter' } };
 }
 

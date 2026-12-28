@@ -668,6 +668,10 @@ test('doctor counts distinct controller signing IDs only in current status for t
   const lan = { name: 'studio', controllers: ['desk', 'air'], kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }] } };
   const got = signingFacts(lan, { via: 'ssh', status: status({ name: 'studio', secrets: both }) }, [{ where: 'desk.lan', signer: 'mac-desk' }, { where: 'desk', self: null }, { where: 'air', self: null }], NOW);
   assert.deepEqual(got, { state: 'unchecked', controllers: [{ where: 'desk', state: 'readable' }, { where: 'air', state: 'unchecked' }] }, 'this Mac counts under its listed name');
+  for (const order of [['desk', 'air'], ['air', 'desk']]) {
+    const m = buildDoctor({ name: 'studio', mac: lan, now: NOW, sit: { via: 'ssh', status: status({ name: 'studio', secrets: { 'peer-mac-desk': true } }) }, access: order.map((where) => ({ where, signer: 'mac-desk', rootKey: 'yes', password: 'yes' })) });
+    assert.match(plain(m), /controller add studio air/, 'only the Mac with the copied key gets a new one, wherever doctor runs');
+  }
 });
 
 test('doctor: says when kvmd\'s streamer stops between looks, and how to keep it up', () => {
