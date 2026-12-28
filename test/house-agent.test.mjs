@@ -87,7 +87,7 @@ const loader = `
     }
     if (!url.includes('/here/')) { note({ unexpected: url }); throw new Error('unexpected request'); }
     note({ here: opts.body ? JSON.parse(opts.body) : null });
-    return made.worker === 'down' ? Response.json({}, { status: 503 }) : Response.json({ watched: true });
+    return made.worker === 'down' ? Response.json({}, { status: 503 }) : Response.json({ watched: true, held: made.held });
   };`;
 
 function mac(t, fleet, configFields = {}) {
@@ -385,6 +385,7 @@ test('an install reports the copy once its job is loaded, and not when that fail
   assert.deepEqual(r.said, ['ready=true'], r.stderr);
   assert.ok(r.all.findIndex((x) => x.launchctl === 'bootstrap') < r.all.findIndex((x) => x.here) && r.all.some((x) => x.launchctl === 'bootstrap'));
   assert.match(r.stdout, /hears if Gull can't answer on any of its Macs/);
+  assert.match(m.run(install, { held: [] }).stdout, /isn't told yet when Gull can't answer/, 'the trial');
   assert.deepEqual([m.run(install, { offline: true }).said, m.run(install, { off: true }).said], [[], []]);
 });
 

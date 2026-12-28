@@ -185,6 +185,7 @@ export function notForHouse({ kind } = {}, run = spawnSync) {
 
 // A display name alone doesn't enroll an agent. A matching Ouro v2 status does, even
 // when the daemon is down: status can report a ready bundle with no running daemon.
+// `ready` is null when this Mac couldn't find out: that is not a "no", and the Worker sends no notice for it.
 // Ouroboros takes only its own spelling, the agent's folder: "slugger", where the fleet's name for it may be "Slugger".
 export function agentReport(name, { run = spawnSync, home = os.homedir() } = {}) {
   if (!name) return null;
@@ -198,9 +199,14 @@ export function agentReport(name, { run = spawnSync, home = os.homedir() } = {})
     try { data = JSON.parse(r.stdout)?.data; } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
   }
   if (typeof data?.agent !== 'string' || data.agent.toLowerCase() !== agent) {
-    console.error(`No matching agent status. A watched copy will count as unavailable. Check ouro-v2 status --agent ${own} --json.`);
-    return null; // absence still counts for a copy the Worker already knows
+    const here = folders.some((f) => f.toLowerCase() === `${agent}.ouro`) && r.error?.code !== 'ENOENT';
+    const check = `Check ouro-v2 status --agent ${own} --json.`;
+    console.error(here ? `${new Date().toISOString()} Couldn't find out whether ${own} can answer${r.error?.code === 'ETIMEDOUT' ? ': its status took over 10 seconds' : ''}. The Worker is told that, not that it can't. ${check}`
+      : `No matching agent status. A watched copy will count as unavailable. ${check}`);
+    return here ? { agent, ready: null } : null; // absence still counts for a copy the Worker already knows
   }
+  // Ouroboros says the same `ready: false` for a daemon that is starting, or runs and was too slow to answer it.
+  if (['starting', 'not_answering'].includes(data.status)) return { agent, ready: null };
   // A pause is the person's own choice, and stops only what the agent sends unprompted, never its replies.
   return { agent, ready: data.daemon_running === true && data.ready === true };
 }
@@ -229,10 +235,19 @@ export async function stillHere(ids, { fetchFn = fetch, report } = {}) {
     const r = await fetchFn(`https://housesitter-push.mendelow-studio.workers.dev/here/${id}`, { method: 'POST', headers, body, signal: AbortSignal.timeout(20000) }).catch(() => null);
     if (r?.status === 404 || (report?.gone && r?.status === 200)) return { known: false };
     if (body && r?.status !== 200) console.error(`Agent check-in failed (${r ? `HTTP ${r.status}` : 'no connection'}). ${report.gone ? 'The phone may still warn about this copy.' : 'The next check-in will try again.'}`);
-    const watched = body && !report.gone && r?.status === 200 && (await r.json().catch(() => ({}))).watched === true;
-    return { known: true, received: r?.status === 200, watched };
+    const said = body && !report.gone && r?.status === 200 ? await r.json().catch(() => ({})) : {};
+    return { known: true, received: r?.status === 200, watched: said.watched === true, held: said.held };
   }));
-  return { known: ids.filter((_, i) => results[i].known), received: results.some((r) => r.received), watched: results.some((r) => r.watched) };
+  const held = results.flatMap((r) => r.held ? [r.held] : []); // a list, even an empty one, says the Worker sends no notice about an agent yet
+  return { known: ids.filter((_, i) => results[i].known), received: results.some((r) => r.received), watched: results.some((r) => r.watched), held: held.length ? held.flat() : null };
+}
+
+/** Keeps, on this Mac, the notices about an agent that the Worker wrote down in place of sending, for comparing with what happened. */
+export function keepHeld(file, held) {
+  if (!held?.length) return;
+  const text = JSON.stringify(held.map((h) => ({ ...h, at: new Date(h.at).toISOString() })), null, 1);
+  let was; try { was = fs.readFileSync(file, 'utf8'); } catch { /* the first */ }
+  if (text !== was) fs.writeFileSync(file, text, { mode: 0o600 });
 }
 
 // Retirement isn't a check-in: it doesn't say the house is online, even if the Mac now sleeps.

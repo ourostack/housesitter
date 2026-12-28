@@ -220,7 +220,7 @@ test('every KVM is told, and one that fails says why', async () => {
 test('a Mac says the house is there for each phone, and drops only one the Worker does not know', async () => {
   const seen = [];
   const fetchFn = async (url, o) => { seen.push([o.method, new URL(url).pathname]); if (url.endsWith('c')) throw new Error('offline'); return { status: url.endsWith('b') ? 404 : url.endsWith('d') ? 500 : 200 }; };
-  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), { known: ['a', 'c', 'd'], received: true, watched: false });
+  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), { known: ['a', 'c', 'd'], received: true, watched: false, held: null });
   assert.equal((await stillHere(['c', 'd'], { fetchFn })).received, false);
   assert.deepEqual(seen[0], ['POST', '/here/a']);
   const page = async (_, o) => ({ ok: true, json: async () => (JSON.parse(o.body).house ? { house: ['a'] } : {}) });
@@ -252,6 +252,23 @@ test('only a matching, answering daemon counts, not a live Mac or an offline bun
   for (const report of [ask({ ...up, agent: 'other' }), ask(up, null), ask(null)]) assert.equal(report, null);
   assert.equal(logs.mock.callCount(), 3);
   assert.equal(agentReport(null, { run: () => assert.fail('no agent configured') }), null);
+});
+
+test("a Mac that can't find out says so: too slow, failed, or a daemon too busy to answer", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-busy-'));
+  fs.mkdirSync(path.join(home, 'AgentBundles', 'ferry.ouro'), { recursive: true });
+  const logs = t.mock.method(console, 'error', () => {});
+  const said = (r) => agentReport('Ferry', { home, run: () => r });
+  const status = (data) => ({ status: 0, stdout: JSON.stringify({ data: { agent: 'ferry', ...data } }) });
+  const failed = (code) => Object.assign(new Error(code), { code });
+  const unknown = { agent: 'ferry', ready: null };
+  assert.deepEqual(said({ status: null, error: failed('ETIMEDOUT'), stdout: '' }), unknown);
+  assert.match(logs.mock.calls[0].arguments[0], /Couldn't find out whether ferry can answer: its status took over 10 seconds/);
+  assert.deepEqual(said({ status: 1, stdout: '' }), unknown);
+  assert.deepEqual(said(status({ daemon_running: true, ready: false, status: 'not_answering' })), unknown);
+  assert.deepEqual(said(status({ daemon_running: false, ready: false, status: 'starting' })), unknown);
+  assert.deepEqual(said(status({ daemon_running: false, ready: true, status: 'ready' })), { agent: 'ferry', ready: false });
+  assert.equal(said({ status: null, error: failed('ENOENT') }), null, 'no Ouroboros here at all');
 });
 
 test('the Worker gets only per-phone tags and readiness, never the local names or status details', async () => {

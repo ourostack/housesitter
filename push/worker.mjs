@@ -9,11 +9,11 @@ const NOTICES = {
   mac: ['One of your Macs needs you', 'Open Housesitter to see which one.'],
   quiet: ['Your house has gone quiet', 'Nothing in it has checked in for 15 minutes. Its power or internet is probably out.'],
   back: ['Your house is back', 'Housesitter hears from it again.'],
-  unavailable: ["Your agent can't answer", 'The house is online, but none of its Macs has reported your agent ready for five minutes.'],
+  unavailable: ["Your agent can't answer", 'The house is online, but none of its Macs has reported your agent ready for 15 minutes.'],
   available: ['Your agent can answer again', 'One of its Macs reports it ready.'],
 };
 const QUIET_MS = 15 * 60000;
-const AGENT_MS = 5 * 60000;
+const AGENT_MS = 15 * 60000; // an update or a busy spell puts itself right well within it
 const FRESH_MS = 2.5 * 60000; // Macs and KVMs check in every minute, so one lost check-in leaves two and is no outage
 const TOPIC = 'bot.ouro.housesitter';
 const text = new TextEncoder();
@@ -70,6 +70,10 @@ async function permitted(address, { copy, proof }) {
   return crypto.subtle.verify('HMAC', key, signature, text.encode(`agent:${copy}`));
 }
 
+// A Mac that couldn't find out (`unknown`, when it last said so) hasn't said its agent is down. While it keeps saying so,
+// no notice about the agent is due.
+const lastWord = ({ at, unknown = 0 }) => Math.max(at, unknown);
+
 // The one alarm belongs to the earliest change. If the whole house stopped checking in,
 // wait for the house alarm, not a cascade of notices about agents that lost power with it.
 function nextNotice({ seen, told, resumed = 0, agents = {} }, now) {
@@ -77,8 +81,8 @@ function nextNotice({ seen, told, resumed = 0, agents = {} }, now) {
   let next = { kind: 'quiet', at: seen + QUIET_MS };
   for (const [agent, { copies, alerted, unsure, retry = 0, retired = 0 }] of Object.entries(agents)) {
     const reports = Object.values(copies);
-    const deadline = Math.max(resumed, retired, ...reports.map((r) => r.at)) + AGENT_MS;
-    const back = alerted && reports.some((r) => r.ready && now - r.at < FRESH_MS);
+    const deadline = Math.max(resumed, retired, ...reports.map(lastWord)) + AGENT_MS;
+    const back = alerted && reports.some((r) => r.ready && !r.unknown && now - r.at < FRESH_MS);
     if (!back && ((alerted && !unsure) || (deadline <= now && now - seen >= FRESH_MS))) continue;
     const at = Math.max(retry, back ? now : deadline);
     if (at < next.at) next = { kind: back ? 'available' : 'unavailable', agent, at };
@@ -91,8 +95,11 @@ export class House {
   constructor(ctx, env) { Object.assign(this, { ctx, storage: ctx.storage, env }); }
 
   async read() {
-    return Object.fromEntries(await this.storage.get(['address', 'seen', 'heard', 'resumed', 'due', 'told', 'agents']));
+    return Object.fromEntries(await this.storage.get(['address', 'seen', 'heard', 'resumed', 'due', 'told', 'agents', 'held']));
   }
+
+  // Until AGENT_NOTICES is on (wrangler.jsonc), a notice about an agent is written down in place of being sent.
+  trial({ held = [] }) { return this.env.AGENT_NOTICES === 'on' ? {} : { held }; }
 
   async schedule(next) {
     if (!next) return;
@@ -121,7 +128,7 @@ export class House {
       const last = a?.copies[report.copy];
       if (last) {
         // Retiring today's only answering copy doesn't mean nobody answered yesterday.
-        a.retired = Math.max(a.retired ?? 0, last.ready && now - last.at < FRESH_MS ? now : last.at);
+        a.retired = Math.max(a.retired ?? 0, last.ready && now - last.at < FRESH_MS ? now : lastWord(last));
         delete a.copies[report.copy];
         if (!Object.keys(a.copies).length) delete agents[report.agent];
         await this.storage.put('agents', agents);
@@ -139,6 +146,16 @@ export class House {
     await this.storage.put({ seen: now, heard: now });
     if (report) {
       const { agent, copy, ready } = report;
+      const known = agents[agent]?.copies[copy];
+      if (ready === null) { // it doesn't enroll a copy, and what was last known stays as it was
+        if (known) {
+          agents[agent].copies[copy] = { ...known, at: known.ready ? now : known.at, unknown: now };
+          await this.storage.put('agents', agents);
+          if (!known.unknown) console.log(`agent ${agent.slice(0, 8)} copy ${copy.slice(0, 8)} ready=unknown`);
+        }
+        await this.schedule(nextNotice(state, now));
+        return say(200, { watched: !!known, ...this.trial(state) });
+      }
       if ((!agents[agent] && Object.keys(agents).length >= 16) ||
           (agents[agent] && !agents[agent].copies[copy] && Object.keys(agents[agent].copies).length >= 16)) {
         await this.schedule(nextNotice(state, now));
@@ -147,14 +164,14 @@ export class House {
       const a = agents[agent] ??= { copies: {} };
       const last = a.copies[copy];
       // A missing Mac counts from its last good check-in. An explicit failure starts
-      // a full five minutes then; repeating the failure must not restart that clock.
+      // the full wait then; repeating the failure must not restart that clock.
       const at = ready || !last || (last.ready && now - last.at < FRESH_MS) ? now : last.at;
       a.copies[copy] = { at, ready };
       await this.storage.put('agents', agents);
-      if (last?.ready !== ready || (ready && now - last.at >= FRESH_MS)) console.log(`agent ${agent.slice(0, 8)} copy ${copy.slice(0, 8)} ready=${ready}`);
+      if (last?.ready !== ready || last.unknown || (ready && now - last.at >= FRESH_MS)) console.log(`agent ${agent.slice(0, 8)} copy ${copy.slice(0, 8)} ready=${ready}`);
     }
     await this.schedule(nextNotice(state, now));
-    return say(200, report ? { watched: true } : {});
+    return say(200, report ? { watched: true, ...this.trial(state) } : {});
   }
 
   async alarm() {
@@ -164,20 +181,27 @@ export class House {
     if (!next || next.at > now) return this.schedule(next);
     // Only a late *house* deadline is evidence of a Worker outage, not an earlier agent alarm.
     if (next.kind === 'quiet' && now - Math.max(state.due, next.at) > 5 * 60000) return this.schedule({ at: now + QUIET_MS });
+    // A recovery goes the same way as the notice it follows.
+    const a = state.agents?.[next.agent];
+    if (next.agent && (next.kind === 'available' ? a.held : this.env.AGENT_NOTICES !== 'on')) {
+      console.log(`agent ${next.agent.slice(0, 8)} not sent: ${next.kind}`);
+      await this.storage.put('held', [...(state.held ?? []), { at: now, agent: next.agent, kind: next.kind }].slice(-50));
+      return this.ctx.blockConcurrencyWhile(() => this.afterSend(next, say(200), false, true));
+    }
     let lost = false; // Apple may have delivered it, though its answer never came
     const sent = await wake(this.env, state.address, next.kind, undefined, next.agent).catch((e) => { console.error(`house: ${e.message}`); lost = true; return say(502); });
     if (sent.status === 410) return this.storage.deleteAll();
     return this.ctx.blockConcurrencyWhile(() => this.afterSend(next, sent, lost));
   }
 
-  async afterSend(next, sent, lost) {
+  async afterSend(next, sent, lost, held = false) {
     const latest = await this.read(); // a Mac may have checked in while Apple answered
     if (!latest.address) return;
     if (next.agent) {
       const a = latest.agents?.[next.agent];
       if (!a) return; // deliberately retired during the send
       // Unsure what the phone last showed, it is told whichever is true by then.
-      if (sent.ok || lost) Object.assign(a, { alerted: lost || next.kind === 'unavailable', unsure: lost });
+      if (sent.ok || lost) Object.assign(a, { alerted: lost || next.kind === 'unavailable', unsure: lost, held });
       a.retry = sent.ok ? 0 : Date.now() + 60000;
       await this.storage.put('agents', latest.agents);
     } else {
@@ -210,7 +234,7 @@ export default {
         const { agent, copy, proof, ready, gone } = await request.json().catch(() => null) ?? {};
         const tag = (s) => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s);
         if (!tag(agent) || !tag(copy) || typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof) ||
-            !(gone === true ? ready === undefined : gone === undefined && typeof ready === 'boolean')) return say(400);
+            !(gone === true ? ready === undefined : gone === undefined && (ready === null || typeof ready === 'boolean'))) return say(400);
         body.report = { agent, copy, proof, ready, gone };
       }
       return house.fetch('https://house/', { method: 'POST', body: JSON.stringify(body) });
