@@ -67,10 +67,23 @@ export async function pass({ state, now = Date.now(), tell, check = checkAgents,
   writeJson(fileOf(state), next); // before the message, which can take a minute: the other job must not send it too
   const key = again.map((a) => a.label).join(',');
   let text = null;
-  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;
+  const said = (a) => { const lines = a.log && /^its last run exited/.test(a.why) ? failingLines(a.log) : ''; return lines && `: ${lines}`; };
+  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${said(a)}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;
   else if (!bad.length && next.told) text = `Every Housesitter job on ${host} is healthy again.`;
   if (text && (await tell(text)).ok) writeJson(fileOf(state), { ...next, told: bad.length ? key : '' });
   return next;
+}
+
+// The ✗ rows a failed run ended its log with, just before the command's closing error. A log that ends any other way has no
+// failure to quote from its last run.
+export function failingLines(log) {
+  let text;
+  try { text = fs.readFileSync(log, 'utf8'); } catch { return ''; }
+  const lines = text.trimEnd().split('\n');
+  if (!lines.pop().startsWith('housesitter: ')) return '';
+  const rows = [];
+  while (lines.at(-1)?.startsWith('✗ ')) rows.unshift(lines.pop().slice(2));
+  return rows.join('; ').slice(0, 600);
 }
 
 export function renderAgents(agents) {

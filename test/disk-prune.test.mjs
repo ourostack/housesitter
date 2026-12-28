@@ -306,7 +306,28 @@ test('free space is recorded about hourly, and the biggest growers are named whe
   assert.equal(f.log.ledger.length, 1, 'a second pass in the same hour adds no row');
   const g = fake({ freeGib: 60, breakdown: bd, wts: { '/w/r/a': { ageMs: 2 * DAY } } });
   await pass({}, g.d);
-  assert.match(g.log.told[0], /Biggest sources: session 93a4d349 40.0 GiB \(\+6.0 GiB in a day\)/);
+  assert.match(g.log.told[0], /Biggest sources: session 93a4d349 40.0 GiB \(\+6.0 GiB since an earlier breakdown, time unknown\)/);
+});
+
+test('growth messages keep the previous breakdown time, even when the measurement is reused', async () => {
+  for (const earlier of [NOW - 3 * DAY, NOW - 7 * 3600000, null]) {
+    const bd = { top: [{ name: 'swap used', size: 60 * GIB, grew: 49 * GIB }] };
+    const f = fake({ freeGib: 60, breakdown: bd });
+    f.log.state = { lastFree: 70 * GIB, breakdown: { ...(earlier == null ? {} : { at: earlier }), roots: {} }, retentionAt: NOW };
+    const rows = []; f.d.passLog = (row) => rows.push(row);
+    await pass({}, f.d);
+    const since = earlier == null ? null : new Date(earlier).toISOString().replace('.000Z', 'Z');
+    const text = `swap used 60.0 GiB (+49.0 GiB since ${since ?? 'an earlier breakdown, time unknown'})`;
+    assert.ok(f.log.told[0].includes(text), f.log.told[0]);
+    assert.equal(rows[0].breakdown.since, since);
+    assert.equal(f.log.state.breakdown.since, since);
+
+    f.d.now = () => NOW + 3600000;
+    f.d.breakdown = () => { throw new Error('the measurement should be reused'); };
+    f.log.state.toldAt = 0;
+    await pass({ force: true }, f.d);
+    assert.ok(f.log.told[1].includes(text), f.log.told[1]);
+  }
 });
 
 test('a pass that found nothing safe rests an hour before it scans again', async () => {
@@ -2720,6 +2741,45 @@ test('a linked build stays while a command names the link, and one directly unde
     const idleSweep = (command) => f.sweep({ free: 90, dry_run: true, t: { idleAgents: true, idleAgentQuiet: 3600000 }, idle: () => ({ ...real.idle(), folders: () => [], processes: () => [{ command, cwd: '/' }] }) });
     assert.deepEqual((await idleSweep('sleep 30')).removed, ['loose-target', 'wt-polled']);
     assert.deepEqual((await idleSweep(`${polled.checkout}/engine/target/debug/app --poll`)).removed, ['loose-target']);
+  } finally { f.done(); }
+});
+
+test('a slow search for build output still leaves its removals their own time, and folders that got none are counted', async (ctx) => {
+  const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
+  let clock = Date.now(); ctx.mock.method(Date, 'now', () => clock);
+  const sweep = (t, stageEnd) => {
+    const kept = [], pause = (ms) => { clock += ms; };
+    const buildOutputs = ({ until }) => { if (stageEnd) pause(until - Date.now()); else { assert.ok(until > Date.now() + 1000, 'the search has its own limit'); pause(60); } return ['a', 'b'].map((n) => ({ dir: `/w/${n}/target`, checkout: `/w/${n}` })); };
+    const deps = { buildOutputs, buildCommands: () => [], quietSince: () => true, ignored: () => true, size: () => GIB, remove: () => pause(60) };
+    const r = sweepBuildOutput({ t: { ...DP, ...t }, deps, dry: false, out: () => {}, keep: (_, why) => kept.push(why), isOpen: () => false, stageEnd });
+    return { removed: r.removed.map((x) => x.dir), kept };
+  };
+  assert.deepEqual(sweep({ buildOutputBudget: 40 }), { removed: ['/w/a/target'], kept: ['out of time; it waits for the next run'] });
+  assert.deepEqual(sweep({}, Date.now() + 2000).removed, ['/w/a/target', '/w/b/target'], 'with one end for both, a search that uses all its time leaves some');
+});
+
+test('when the search for links is cut short, every linked build stays; a checkout already searched is not searched again', async () => {
+  const f = linkedBuilds();
+  try {
+    const { buildOutputsIn, linkedBuildsIn } = await import('../src/disk-prune.mjs');
+    const idle = f.linked('idle'); f.build('gone', { owner: path.join(f.home, 'elsewhere', 'gone') }); f.newest();
+    const links = [path.join(idle.checkout, 'engine', 'target')], keeps = (o) => linkedBuildsIn(links, o).map((x) => [path.basename(x.dir), x.keep]).sort();
+    assert.deepEqual(keeps({}), [['wt-gone', undefined], ['wt-idle', undefined]]);
+    const why = 'the search for other links to it ran out of time';
+    assert.deepEqual(keeps({ partial: true }), [['wt-gone', why], ['wt-idle', why]]);
+    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'));
+    for (const n of ['sharer-a', 'sharer-b']) f.link(f.checkout(n), loose);
+    const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
+    const keepOf = (o) => real.buildOutputs(o).find((x) => x.dir === loose).keep;
+    assert.equal(keepOf(), 'more than one link points to it');
+    assert.equal(keepOf({ until: 0 }), why, 'its links were not found, so it only looks unshared');
+
+    const inside = path.join(f.home, 'elsewhere', 'newest', 'sub'), alias = path.join(f.home, 'alias');
+    for (const n of ['sharer-a', 'sharer-b']) fs.rmSync(path.join(f.home, 'elsewhere', n), { recursive: true });
+    f.put(path.join(inside, 'Cargo.toml')); f.put(path.join(inside, 'target', 'CACHEDIR.TAG')); fs.symlinkSync(path.join(f.home, 'elsewhere'), alias);
+    const search = (skip) => { const found = []; const dirs = buildOutputsIn(alias, { links: found, skip }); return { dirs, links: found }; };
+    assert.deepEqual(search(new Set()), { dirs: [path.join(alias, 'newest', 'sub', 'target')], links: ['idle', 'newest'].map((n) => path.join(alias, n, 'engine', 'target')) });
+    assert.deepEqual(search(new Set([path.join(f.home, 'elsewhere', 'newest')])), { dirs: [], links: [path.join(alias, 'idle', 'engine', 'target')] });
   } finally { f.done(); }
 });
 
