@@ -248,7 +248,7 @@ def apply(home, want, contents, command, retry, proc, wait):
             return bool(stamp.get("pending") and stamp.get("pending_restart", True)) or any(f.endswith(".py") or read(home / f) is None for f in state["changed"])
 
         guarded = needs_restart(was)
-        with between_looks(home, proc, wait) if guarded else contextlib.nullcontext() as why:
+        with between_looks(home, proc, wait) if guarded else locked(home) as why:
             if why:
                 return dict(was, waiting=why)
             was = look(home, want)  # adopt may have been here during the wait
@@ -283,15 +283,16 @@ def apply(home, want, contents, command, retry, proc, wait):
             ok = restart(command) if needs else True
         if ok and needs:
             ok = looked(home, since, want["sitter"], proc, wait, want["files"]["sitter.py"])
-        if load(home / STAMP, {}).get("pending") != kept:
-            return look(home, want)  # adopt has put its own files here since, and restarts the sitter itself
-        if ok:
-            put(home / STAMP, json.dumps({"release": want["release"]}).encode())
-            shutil.rmtree(home / BEFORE, ignore_errors=True)
-            return dict(look(home, want), updated=True, previous=version, restarted=needs)
-        rollback_stamp = dict(stamp, pending=kept, pending_restart=needs, rollback=True, failed=bundle,
-                              failed_release=want["release"], failed_sitter=want["files"]["sitter.py"])
-        put(home / STAMP, json.dumps(rollback_stamp).encode())
+        with locked(home):
+            if load(home / STAMP, {}).get("pending") != kept:
+                return look(home, want)  # adopt has put its own files here since, and restarts the sitter itself
+            if ok:
+                put(home / STAMP, json.dumps({"release": want["release"]}).encode())
+                shutil.rmtree(home / BEFORE, ignore_errors=True)
+                return dict(look(home, want), updated=True, previous=version, restarted=needs)
+            rollback_stamp = dict(stamp, pending=kept, pending_restart=needs, rollback=True, failed=bundle,
+                                  failed_release=want["release"], failed_sitter=want["files"]["sitter.py"])
+            put(home / STAMP, json.dumps(rollback_stamp).encode())
         return rollback(rollback_stamp)
 
 

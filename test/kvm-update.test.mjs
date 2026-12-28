@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PLUGIN_COMMAND } from '../src/kvm-plugin.mjs';
+import { STAMP_RELEASE } from '../src/adopt.mjs';
+import { DIR } from '../src/sitter.mjs';
 import { readKvmSitter, sitterItem, tellOfUpdates, updateKvm } from '../src/kvm-update.mjs';
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
@@ -218,6 +220,29 @@ json.dump({"at": int(time.time() * 1000)}, open(home + "/s", "w")); os.replace(h
   const r = await k.go(undefined, { wait: 20 });
   assert.deepEqual([r.sitter.state, k.restarts()], ['newer', 0], r.text);
   assert.match(k.read('sitter.py'), /# newest/);
+});
+
+test('a newer adopt arriving as the update finishes keeps its release stamp', async (t) => {
+  const k = kvm(t);
+  const marker = path.join(k.home, 'finalizing');
+  const stamp = STAMP_RELEASE.replaceAll(DIR, k.home);
+  const adopt = spawn('/bin/sh', ['-c', `while [ ! -f '${marker}' ]; do sleep 0.02; done; printf '{"release":"0.6.240"}' | { ${stamp}; }`]);
+  t.after(() => adopt.kill());
+  const ssh = async (cmd, input) => {
+    if (cmd === PLUGIN_COMMAND) return { status: 0, stdout: '{"state":"missing"}' };
+    const hook = `original_put = put
+def put(path, data, mode=None):
+    if path == home_for_test / STAMP and json.loads(data).get("release") == "0.6.230" and "pending" not in json.loads(data):
+        (home_for_test / "finalizing").touch()
+        time.sleep(0.7)
+    return original_put(path, data, mode)
+home_for_test = Path(${JSON.stringify(k.home)})
+`;
+    return spawnSync('python3', ['-IB', '-'], { input: input.replace('\nmain(', `\n${hook}\nmain(`), encoding: 'utf8' });
+  };
+  await updateKvm({ name: 'studio', ssh, home: k.home, b: release('0.6.230'), restart: ':', proc: path.join(k.home, 'proc'), wait: 1 });
+  await new Promise((resolve) => adopt.once('exit', resolve));
+  assert.equal(JSON.parse(k.read('release.json')).release, '0.6.240');
 });
 
 test('an adopt that replaces the Python files during the wait leaves only page assets and needs no restart', async (t) => {

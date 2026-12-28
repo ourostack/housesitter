@@ -8,7 +8,7 @@ import path from 'node:path';
 import { DEFAULT_STANDING_OPS, loadKey, signMac } from '../src/peer-sign.mjs';
 import { spawnSync } from 'node:child_process';
 import { needsWhy, parseCall } from '../src/cli-table.mjs';
-import { adopt, defaultRefs, authorizeKey, fakeDeps, INSTALL_SITTER, kvmAddress, newPassword, parseIfconfig, realDeps, TAILSCALE_ON } from '../src/adopt.mjs';
+import { adopt, defaultRefs, authorizeKey, fakeDeps, INSTALL_SITTER, STAMP_RELEASE, kvmAddress, newPassword, parseIfconfig, realDeps, TAILSCALE_ON } from '../src/adopt.mjs';
 
 const run = async (opts = {}, extra = {}, flags = { notify: 'ntfy' }) => {
   const f = fakeDeps(opts);
@@ -30,6 +30,15 @@ test('a new KVM: password set, API checked, sitter installed, secrets sealed on 
   assert.equal(f.s.saved.mac_password, 'keychain:housesitter/studio-mac-password');
   assert.ok(f.s.files['/etc/init.d/S99housesitter'] != null, 'BusyBox init script installed');
   assert.match(f.s.files['/etc/kvmd/user/housesitter/release.json'], /"release":"\d/, 'so an older Mac never puts its own sitter back');
+});
+
+test('adoption stops before installing the sitter if its release cannot be recorded', async () => {
+  const f = fakeDeps({ apiClosed: false });
+  const ssh = f.deps.ssh;
+  f.deps.ssh = (cmd, input) => cmd === STAMP_RELEASE ? { status: 1 } : ssh(cmd, input);
+  const results = await adopt({ name: 'studio', mac: { name: 'studio', kvm: { endpoints: [] } }, refs: defaultRefs('studio'), address: '192.168.1.50', notify: 'ntfy', say: () => {}, deps: f.deps });
+  assert.match(results.find((r) => r.id === 'sitter').detail, /could not record the KVM release/);
+  assert.ok(!f.s.ssh.includes(INSTALL_SITTER));
 });
 
 test('a second adoption refuses a shared endpoint, certificate or password reference before any device write', async () => {
