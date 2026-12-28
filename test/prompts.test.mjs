@@ -477,7 +477,7 @@ const staysOpen = async (o, why) => { const b = box(o); assert.equal(await b.loo
 test('a keychain prompt closes by itself once the program that asked has ended, and stays while it runs', async () => {
   const b = box({ ps: runs(61, '01:10', SEC) });
   for (let i = 1; i < 9; i += 1) assert.equal(await b.look(i), 1);
-  assert.deepEqual([b.pressed, b.ranges], [[], [{ from: T0 - 2 * MIN, to: T0 + 5000 }]], 'the log is read once');
+  assert.deepEqual([b.pressed, b.ranges], [[], [{ from: T0 - 2 * MIN, to: T0 + 5000 }, { from: T0 - 60 * MIN, to: T0 + 5000, timeoutMs: 60000 }]], 'the log is read once around it, and once further back');
   assert.deepEqual(b.logged, ['left the keychain prompt 1 open: security (61) asked, and it or another copy of it is still running'], 'said once');
   b.ps = runs(61, '00:10', '/bin/another'); // its number, taken by a program that started since
   assert.equal(await b.look(9), 0);
@@ -495,6 +495,26 @@ test('a keychain prompt stays when who asked is not certain, and another kind is
   await staysOpen({ up: [{ key: 'SecurityAgent 1', owner: 'SecurityAgent', at: new Date(T0).toISOString(), earlier: true }] }, /before Housesitter looked/);
   for (const owner of ['universalAccessAuthWarn', 'UserNotificationCenter']) await staysOpen({ up: [{ key: `${owner} 1`, owner, at: new Date(T0).toISOString() }] });
   const fresh = box(); await fresh.look(0.2); assert.deepEqual([fresh.pressed, fresh.ranges], [[], []], 'its line may not be in the log yet');
+});
+
+// Who asked for prompt 1 stands far back in the log. `near` is what the log around the prompt says.
+const held = ({ near = '', far = asks(SEC, 61), ...o } = {}) => { const b = box(o); Object.defineProperty(b, 'log', { get: () => (b.ranges.at(-1).from > T0 - 5 * MIN ? near : far) }); return b; };
+const hours = (b) => b.ranges.filter((r) => r.from < T0 - 5 * MIN).length;
+
+test('a keychain prompt that macOS held back closes once its program has ended, though it asked long before', async () => {
+  for (const o of [{}, { near: asks('/usr/bin/codesign', 70), far: `${asks(SEC, 61)}\n${asks('/usr/bin/codesign', 70)}` }]) {
+    for (const ps of ['', runs(70, '01:20', '/usr/bin/codesign')]) { const b = held({ ...o, ps }); await b.look(1); assert.equal(await b.look(3), 0); assert.deepEqual(b.pressed, [1]); }
+    const b = held({ ...o, ps: runs(61, '06:00', SEC) }); for (let i = 1; i < 9; i += 1) assert.equal(await b.look(i), 1);
+    assert.deepEqual([b.pressed, hours(b)], [[], 1]); assert.match(b.logged.at(-1), o.near ? /does not name it/ : /still running/);
+  }
+});
+
+test('the slow look an hour back is taken once, for one prompt at a check-in, and a failed one is said and tried ever less often', async () => {
+  const nobody = held({ far: '' }); for (let i = 1; i < 200; i += 1) await nobody.look(i);
+  assert.equal(hours(nobody), 1); assert.equal(nobody.ranges.length, 2); assert.deepEqual(nobody.logged, ["left the keychain prompt 1 open: macOS's log does not say who asked"]);
+  const two = held({ far: '', up: TWO }); await two.look(1); await two.look(2); assert.equal(hours(two), 1); await two.look(3); assert.equal(hours(two), 2);
+  const failed = held({ far: null }); for (let i = 1; i < 61; i += 1) await failed.look(i);
+  assert.ok(hours(failed) > 2 && hours(failed) < 12, String(hours(failed))); assert.ok(failed.logged.some((l) => /could not be read/.test(l))); assert.deepEqual(failed.pressed, []);
 });
 
 const TWO = [1, 2].map((id) => ({ key: `SecurityAgent ${id}`, owner: 'SecurityAgent', at: new Date(T0).toISOString() }));
@@ -535,7 +555,7 @@ test('a keychain prompt that Deny could not close stays for the agent, and is tr
     assert.ok(b.pressed.length > 1 && b.pressed.length < 15, `${b.pressed.length} tries: each can open a tab in Orca`);
     assert.equal(b.logged.length, 2); assert.match(b.logged[0], /^looking to press Deny/); assert.match(b.logged[1], why);
     assert.equal(sent.length, 1); assert.match(sent[0], b.says?.no || !b.says ? /has changed nothing about this prompt, and/ : /pressed Deny on .* did not close/);
-    assert.equal(b.ranges.length, 1, 'telling the agent keeps who asked');
+    assert.equal(b.ranges.length, 2, 'telling the agent keeps who asked');
   }
 });
 
@@ -573,9 +593,10 @@ test('a real Mac: a keychain prompt stays while its program runs and closes once
     second = spawn('/usr/bin/security', ['find-generic-password', '-s', 'housesitter-test', '-w', chain], { stdio: 'ignore' }); await wait(5);
     assert.deepEqual(await deps.deny(box1, ['security']), { no: 'it has just started again' }, 'the last look, right before the press');
     await look(); assert.equal(second.exitCode, null); assert.ok(up.some((w) => w.key === `SecurityAgent ${box1}`)); console.log('with a second asker:', JSON.stringify(up));
-    second.kill('SIGKILL');
+    await wait(130); second.kill('SIGKILL'); // so it asked longer before its prompt than the first look at the log goes back
     // macOS holds the second one's prompt back and draws it once the first has closed. Nobody waits for that one either.
     for (let i = 0, none = 0; i < 40 && none < 2; i += 1) { await wait(5); await look(); none = up.length ? 0 : none + 1; }
     assert.deepEqual(up, []); assert.match(logged.join('\n'), new RegExp(`^closed the keychain prompt ${box1}, `, 'm'));
+    assert.equal(logged.filter((l) => /^closed the keychain prompt /.test(l)).length, 2, 'the one macOS held back closed too');
   } finally { asker.kill('SIGKILL'); second?.kill('SIGKILL'); try { sec('delete-keychain', chain); } catch { /* a runner */ } fs.rmSync(dir, { recursive: true, force: true }); }
 });
