@@ -107,7 +107,7 @@ struct MacView: View {
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
                 // What was wrong when it last answered may not be now.
-                if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou, !mac.unheard { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if fleet.identityTrouble(mac) { Entry(text: Fleet.identityMessage, alarm: true) } else if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou, !mac.unheard { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
                 if mac.plugOff, !mac.needsYou, !mac.unheard { Entry(text: "Its smart plug is off", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, current: !mac.lost) }

@@ -412,6 +412,7 @@ private struct Floors: View {
     let away: Bool
     let open: (Mac.ID) -> Void
     @Environment(\.low) private var low
+    @Environment(Fleet.self) private var fleet
 
     var body: some View {
         let housed = macs.filter(\.hasHousesitter)
@@ -429,7 +430,7 @@ private struct Floors: View {
         Button { open(mac.id) } label: { Sill(mac: mac, windows: windows, looks: looks, away: away) }
             .buttonStyle(.ouroPress)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([mac.title, away ? nil : mac.news, mac.whose].compactMap(\.self).joined(separator: ", ")) // a Mac that is fine says nothing more
+            .accessibilityLabel([mac.title, away ? nil : fleet.identityTrouble(mac) ? Fleet.identityMessage : mac.news, mac.whose].compactMap(\.self).joined(separator: ", ")) // a Mac that is fine says nothing more
             .accessibilityAddTraits(.isButton)
     }
 }
@@ -441,6 +442,7 @@ private struct Sill: View {
     let looks: Bool
     let away: Bool
     @Environment(Screens.self) private var screens
+    @Environment(Fleet.self) private var fleet
     @Environment(\.colorScheme) private var scheme
     @Environment(\.low) private var low
 
@@ -450,7 +452,7 @@ private struct Sill: View {
             Window(mac: mac, door: (mac.id, windows), screen: mac.mayControl ? screens[mac.id] : nil, even: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.title).font(.title3.weight(.semibold)).foregroundStyle(paint.ink)
-                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && mac.inTrouble ? paint.alarm : paint.soft) }
+                if let line = (away ? nil : fleet.identityTrouble(mac) ? Fleet.identityMessage : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && mac.inTrouble ? paint.alarm : paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)
@@ -493,12 +495,14 @@ private struct Arrival: View {
     }
 
     private var what: String {
+        if !fleet.identityTrouble.isEmpty { return Fleet.identityMessage }
         if fleet.tailscaleOff { return "Tailscale is off on this phone." }
         guard long else { return "Looking for your Macs…" }
         return fleet.unnamed ? "Can’t tell where to look yet." : "No Mac has answered yet."
     }
 
     private var more: String {
+        if !fleet.identityTrouble.isEmpty { return "This keeps trying." }
         if fleet.tailscaleOff { return "Turn it on and your Macs show up here by themselves." }
         guard long else { return "They’re found through Tailscale." }
         return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying."

@@ -10,6 +10,9 @@ import Observation
     public private(set) var reachedAny: Bool?
     /// Since when each KVM has been asked without an answer.
     private var silent: [URL: Date] = [:]
+    private var identity: Set<URL> = []
+    public private(set) var identityTrouble: Set<URL> = []
+    public static let identityMessage = "The KVM is here, but can’t check who you are. Try again in a moment."
     static let patience: TimeInterval = 15
     /// What kept the last thing you started from reaching a KVM, until the next try.
     public private(set) var failed: [Mac.ID: String] = [:]
@@ -102,12 +105,16 @@ import Observation
                 continue
             }
             asked += next
-            await withTaskGroup(of: (KVM, Answer?).self) { group in
+            await withTaskGroup(of: (KVM, Answer?, Bool).self) { group in
                 for kvm in next {
                     silent[kvm.url] = silent[kvm.url] ?? .now
-                    group.addTask { (kvm, try? await kvm.ask("/api/macs", timeout: 5, as: Answer.self)) }
+                    group.addTask {
+                        do { return (kvm, try await kvm.ask("/api/macs", timeout: 5, as: Answer.self), false) }
+                        catch { return (kvm, nil, Self.identityFailure(error)) }
+                    }
                 }
-                for await (kvm, said) in group {
+                for await (kvm, said, identityFailed) in group {
+                    if identityFailed { identity.insert(kvm.url) } else { identity.remove(kvm.url) }
                     answers[kvm] = said?.macs
                     if let said { (silent[kvm.url], desks[kvm.url]) = (nil, said.desk); settle(asked, answers) } // one that is slow holds up no other
                 }
@@ -136,7 +143,12 @@ import Observation
         let places = await find()
         (tailscaleOff, unnamed) = (places == nil, places?.isEmpty == true)
         return await withTaskGroup(of: KVM?.self) { group in
-            for kvm in places ?? [] { group.addTask { (try? await kvm.ask("/api/macs", timeout: 5, as: Answer.self)) == nil ? nil : kvm } }
+            for kvm in places ?? [] {
+                group.addTask {
+                    do { _ = try await kvm.ask("/api/macs", timeout: 5, as: Answer.self); return kvm }
+                    catch { return Self.identityFailure(error) ? kvm : nil }
+                }
+            }
             for await kvm in group { if let kvm { group.cancelAll(); return [kvm] } }
             return []
         }
@@ -144,11 +156,13 @@ import Observation
 
     private func settle(_ asked: [KVM], _ answers: [KVM: [Mac]], over: Bool = false) {
         let old = silent.filter { -$0.value.timeIntervalSinceNow >= Self.patience }
+        identityTrouble = identity.intersection(old.keys)
         guard let merged = Self.merge(asked, answers) else {
             for i in macs.indices {
                 macs[i].reached = false
                 macs[i].lost = macs[i].kvm.map { old[$0] != nil } ?? false
             }
+
             reachedAny = !old.isEmpty && old.count == silent.count ? false : nil
             return
         }
@@ -170,6 +184,15 @@ import Observation
         // Those that need a person come first; the rest keep their order.
         macs = list.filter { $0.needsYou || $0.plugOff } + list.filter { !$0.needsYou && !$0.plugOff }
         sitter = Self.sitter(added, list, was: sitter)
+    }
+
+    nonisolated static func identityFailure(_ error: Error) -> Bool {
+        guard let error = error as? KVMError else { return false }
+        return error.status == 503 && error.said == "Can't check your identity with Tailscale. Try again in a moment."
+    }
+
+    public func identityTrouble(_ mac: Mac) -> Bool {
+        mac.kvm.map { identityTrouble.contains($0) } ?? false
     }
 
     /// The Mac Housesitter runs beside, when nothing there has answered for ``patience`` and another KVM does: the phone's own line is fine then.
@@ -271,7 +294,7 @@ import Observation
 
     /// How they all are, short enough for the gable, and shorter still for when a long name doesn't fit.
     public var gable: Gable {
-        Self.gable(macs, reachedAny: reachedAny, tailscaleOff: tailscaleOff, asks: asks, held: desk?.held.count ?? 0)
+        Self.gable(macs, reachedAny: reachedAny, tailscaleOff: tailscaleOff, asks: asks, held: desk?.held.count ?? 0, identityTrouble: identityTrouble)
     }
 
     public struct Gable: Equatable, Sendable {
@@ -283,7 +306,8 @@ import Observation
     }
 
     /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
-    static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0) -> Gable {
+    static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0, identityTrouble: Set<URL> = []) -> Gable {
+        if !identityTrouble.isEmpty { return Gable(words: "KVM is here, but can’t check who you are", lines: "KVM is here, but can’t\ncheck who you are", short: "Can’t check who you are") }
         if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
         let need = macs.filter(\.inTrouble)
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }

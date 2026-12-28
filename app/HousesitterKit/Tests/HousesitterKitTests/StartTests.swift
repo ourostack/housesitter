@@ -36,7 +36,55 @@ private final class SlowKVM: @unchecked Sendable {
 
 private final class Switch: @unchecked Sendable { var value = false }
 
+private final class IdentityKVM: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "identity-kvm"), listener = try! NWListener(using: .tcp, on: .any)
+    private var answer = 503
+    func set(_ status: Int) { queue.sync { answer = status } }
+
+    func start() async -> String {
+        await withCheckedContinuation { ready in
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.resume() } }
+            listener.newConnectionHandler = { [self] line in
+                line.start(queue: queue)
+                line.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] _, _, _, _ in
+                    if answer == 0 { line.cancel(); return }
+                    let body = answer == 503
+                        ? #"{"error":"Can't check your identity with Tailscale. Try again in a moment."}"#
+                        : #"{"macs":[{"name":"Studio","word":"Up","tone":"good","here":true}]}"#
+                    line.send(content: Data("HTTP/1.1 \(answer) Response\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8), isComplete: true, completion: .contentProcessed { _ in line.cancel() })
+                }
+            }
+            listener.start(queue: queue)
+        }
+        return "http://127.0.0.1:\(listener.port!.rawValue)"
+    }
+}
+
 @MainActor @Suite struct StartTests {
+    @Test func identityFailureIsNotSilence() async throws {
+        let server = IdentityKVM(), address = await server.start()
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        store.set([address], forKey: "kvms")
+        store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"\#(address)","page":"\#(address)"}]"#.utf8), forKey: "macs")
+        let fleet = Fleet(store: store) { [] }
+        await fleet.refresh()
+        #expect(fleet.identityTrouble.isEmpty)
+        try await Task.sleep(for: .seconds(16))
+        await fleet.refresh()
+        let mac = try #require(fleet.macs.first)
+        #expect(fleet.identityTrouble(mac))
+        #expect(fleet.gable.words.contains("here") && fleet.gable.words.contains("check who you are"))
+        server.set(0)
+        await fleet.refresh()
+        #expect(fleet.identityTrouble.isEmpty)
+        #expect(fleet.gable.words == "Can’t reach home")
+        server.set(200)
+        await fleet.refresh()
+        #expect(fleet.macs.first?.reached == true)
+        #expect(fleet.identityTrouble.isEmpty)
+        #expect(!fleet.gable.words.contains("check who you are"))
+    }
+
     /// A new phone: Tailscale is off, then on. Of the names a KVM may have, some are nobody's.
     @Test func findsYourMacsWithNothingTyped() async throws {
         let kvm = try #require(KVM(await SlowKVM().start())), nobody = try #require(KVM("http://127.0.0.1:9"))
