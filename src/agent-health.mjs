@@ -83,7 +83,9 @@ export async function pass({ state, now = Date.now(), tell, check = checkAgents,
   const adding = (a) => a.missing && a.no_answer; // not a failure to tell, nor the first of two
   const was = new Map((st.agents || []).filter((a) => a.state === 'failing' && !adding(a)).map((a) => [a.label, a]));
   const before = (a) => { const b = was.get(a.label); return b?.kind === a.kind ? b : undefined; };
-  const agents = (await check()).map((a) => (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs } : a));
+  const toldOf = (l) => (st.told || '').split(',').includes(l);
+  // One already told keeps its row while the hourly run tries again, so the set of failures stays the same.
+  const agents = (await check()).map((a) => (adding(a) && toldOf(a.label) && was.get(a.label)) || (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs } : a));
   const bad = agents.filter((a) => a.state === 'failing');
   const again = bad.filter((a) => before(a) && !adding(a) && (!a.bad_run || a.runs !== a.since_runs));
   const next = { checked_at: iso(now), agents, told: st.told || '' };

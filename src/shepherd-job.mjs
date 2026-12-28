@@ -63,7 +63,7 @@ export async function installShepherd({ node, updater, why, clone, byItself = fa
     if (!r.ok) throw new Refusal('action-failed', deployFailure({ name: 'shepherd', ...r }));
     out.release = r.ref;
   } else if (!live) out.release = 'its newest release';
-  if (byItself && live && pickedByHand('shepherd', home)) out.kept_release = true;
+  if (byItself && live && !fs.existsSync(agentPath(updater.label, home)) && pickedByHand('shepherd', home)) out.kept_release = true;
   else {
     out.update = await install({ ...updater, home, dry });
     if (!out.update.ok) return { ...out, ...out.update };

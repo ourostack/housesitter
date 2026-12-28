@@ -483,7 +483,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
 
   const out = { ...base, ok: !unloaded.length && !failing.length, ...(unloaded.length ? { failed: 'reload', unloaded } : failing.length ? { failed: 'run', failing } : {}), previous, steps, jobs, pruned, kept, ...(live ? { already_live: true } : {}) };
   // The hourly job mostly finds nothing to do, and a deploy that did nothing is not news.
-  if (!dry && !(live && out.ok && jobs.every((j) => ['left', 'off', 'unchanged'].includes(j.action)))) appendLog(home, { at: new Date().toISOString(), ...out });
+  if (!dry && !(live && out.ok && picked === pickedByHand(name, home) && jobs.every((j) => ['left', 'off', 'unchanged'].includes(j.action)))) appendLog(home, { at: new Date().toISOString(), ...out });
   return dry ? { ...out, nothing_done: true, message: DRY_MESSAGE } : out;
 }
 
@@ -564,7 +564,10 @@ function lastLiveRow(home, name) {
 }
 const lastLive = (home, name) => lastLiveRow(home, name)?.version ?? null;
 /** Was the live release chosen with --ref, and not the newest one then? */
-export const pickedByHand = (name, home = os.homedir()) => !!lastLiveRow(home, name)?.picked;
+export const pickedByHand = (name, home = os.homedir()) => {
+  const r = lastLiveRow(home, name);
+  return !!(r?.picked || r?.steps?.some((s) => s.step === 'updater')); // rows from before `picked` say only that the hourly job was removed
+};
 
 // The live link as it is on disk: a symlink's target (even a broken one), a folder that is not the link, or nothing.
 function linkState(cur) {

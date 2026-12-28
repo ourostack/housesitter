@@ -64,6 +64,10 @@ test('Shepherd being added is not told, and does not count as the first of two f
   for (const [i, a] of [adding, adding, gone, gone].entries()) { await pass({ state, now: i * EVERY_MS + 1e12, check: async () => [a], tell: async (text) => { told.push(text); return { ok: true }; } }); counts.push(told.length); }
   assert.deepEqual(counts, [0, 0, 0, 1]);
   assert.match(told[0], /housesitter doctor says how to add it/);
+
+  const other = { label: 'bot.ouro.housesitter.hold', state: 'failing', why: 'not loaded', runs: null };
+  for (const [i, a] of [gone, gone, adding, adding, gone, gone].entries()) { await pass({ state, now: (i + 9) * EVERY_MS + 1e12, check: async () => [a, other], tell: async (text) => { told.push(text); return { ok: true }; } }); }
+  assert.equal(told.length, 2, 'both told once, whatever the hourly run is doing');
 });
 
 test('one failed run in the middle of a long rate limit is not told, nor is the limit told again', async (t) => {
