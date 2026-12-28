@@ -25,15 +25,16 @@ async function plugin(ssh, update) {
     const payload = update ? Object.fromEntries(files.map((name) => [name, fs.readFileSync(path.join(bundle, name)).toString('base64')])) : {};
     const r = await ssh(PLUGIN_COMMAND, `${script}\nmain(${JSON.stringify(release)}, ${JSON.stringify(payload)})\n`);
     if (r.status !== 0) return unknown;
-    const { state, installed, previous, missing, unresolved, fallback, problem } = JSON.parse(r.stdout);
+    const { state, installed, previous, missing, unresolved, fallback, problem, old_tools } = JSON.parse(r.stdout);
+    const old = Number.isInteger(old_tools) && old_tools > 0 ? { old_tools } : {};
     if (state === 'missing') return { state, installed: null, release };
     if (!['behind', 'current', 'newer'].includes(state) || !version(installed)
         || (state === 'current') !== (installed === release) || (previous && (!update || !version(previous) || state !== 'current'))) return unknown;
-    if (problem === 'settings') return { state, installed, release, problem };
+    if (problem === 'settings') return { state, installed, release, problem, ...old };
     if (!settingNames(missing) || !settingNames(unresolved)) return unknown;
-    if (problem === 'fallback' && settingNames(fallback) && fallback.length) return { state, installed, release, missing, unresolved, problem, fallback };
+    if (problem === 'fallback' && settingNames(fallback) && fallback.length) return { state, installed, release, missing, unresolved, problem, fallback, ...old };
     if (![undefined, 'update', 'changed', 'exchange'].includes(problem)) return unknown;
-    return { state, installed, release, missing, unresolved, ...(previous ? { previous } : {}), ...(problem ? { problem } : {}) };
+    return { state, installed, release, missing, unresolved, ...(previous ? { previous } : {}), ...(problem ? { problem } : {}), ...old };
   } catch { return unknown; }
 }
 
@@ -54,16 +55,19 @@ export function pluginItem(p, name) {
   const dot = p.state === 'behind' || note.length ? 'warn' : 'ok';
   if (name && p.fallback) note.push(confirmFallback);
   if (name && p.problem === 'settings') note.push('repair .mcp.json on the KVM');
-  if (name && p.state === 'behind') note.push(`update with housesitter adopt ${name}`);
-  if (p.previous) note.push('running tools may use the previous code until their next start');
+  if (name && p.state === 'behind') note.push(`update with housesitter update-kvm ${name}`);
+  if (p.old_tools) note.push(`${p.old_tools} running ${p.old_tools === 1 ? 'tool still uses' : 'tools still use'} the code from before its last update, until the KVM's agent starts ${p.old_tools === 1 ? 'it' : 'them'} again`);
+  else if (p.previous) note.push("agent tools use the updated code at their next start");
   return { dot, text: [`Housesitter plugin: ${what} · bundled ${p.release}`, ...note].join('; ') };
 }
+
+export const pluginProblem = (p) => p.state === 'unknown' || Boolean(p.problem) || p.state === 'behind';
 
 export async function updateKvmPlugin({ name, deps, dryRun }) {
   if (dryRun) return { ok: true, detail: `would update an older Housesitter plugin to ${release} if installed` };
   const p = await plugin(deps.ssh, true);
   const { text } = pluginItem(p);
-  if (p.state === 'unknown' || p.problem || p.state === 'behind') {
+  if (pluginProblem(p)) {
     const why = {
       settings: 'Repair the plugin settings',
       fallback: `Kept the old plugin. ${confirmFallback}`,
@@ -71,7 +75,7 @@ export async function updateKvmPlugin({ name, deps, dryRun }) {
       exchange: 'The KVM could not swap plugin directories. Check filesystem support for atomic exchange',
       update: 'Could not stage the plugin. Check the installation, permissions and free space',
     }[p.problem] || 'Could not confirm the update. Check KVM access and the plugin manifest';
-    return { ok: false, detail: `${text}. ${why}, then run housesitter adopt ${name} again` };
+    return { ok: false, detail: `${text}. ${why}, then run housesitter update-kvm ${name}`, plugin: p };
   }
-  return { ok: true, skipped: !p.previous, detail: text };
+  return { ok: true, skipped: !p.previous, detail: text, plugin: p };
 }

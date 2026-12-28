@@ -1,0 +1,119 @@
+// `housesitter update-kvm [mac]`: a KVM gets this release's sitter, page and plugin. The hourly deploy job runs it for every
+// KVM this Mac holds the root key of. device/kvm-update.py does the work on the KVM: it waits while the sitter is unlocking,
+// power-cycling or in setup mode, and puts the old files back if the new sitter doesn't take a look.
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { RELEASE, RESTART } from './adopt.mjs';
+import { pluginItem, pluginProblem, readKvmPlugin, updateKvmPlugin } from './kvm-plugin.mjs';
+import { DIR } from './sitter.mjs';
+
+const DEVICE = path.join(import.meta.dirname, '..', 'device');
+// What only adopt installs, where each KVM keeps it. update-kvm says when one is old.
+const ADOPTS = { '/etc/init.d/S99housesitter': 'S99housesitter', '/etc/systemd/system/housesitter.service': 'housesitter.service', 'npu/clock.rknn': 'npu/clock.rknn', 'npu/lock-clock.rknn': 'npu/lock-clock.rknn' };
+export const UPDATE_COMMAND = 'python3 -IB -';
+// The restart, the first look and going back can each take minutes on a KVM.
+export const SSH_TIMEOUT_MS = 30 * 60000;
+const DAY_MS = 86400000;
+
+const cmp = (a, b) => { const [x, y] = [a, b].map((v) => String(v).split('.').map(Number)); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+
+const sha = (data) => createHash('sha256').update(data).digest('hex');
+
+export function bundle() {
+  const names = ['sitter.py', 'page.py', ...fs.readdirSync(path.join(DEVICE, 'page'), { recursive: true }).map((f) => `page/${f}`).filter((f) => path.extname(f)).sort()];
+  const contents = Object.fromEntries(names.map((f) => [f, fs.readFileSync(path.join(DEVICE, f))]));
+  return {
+    want: { release: RELEASE, sitter: contents['sitter.py'].toString('utf8').match(/^VERSION = "([\d.]+)"/m)[1], files: Object.fromEntries(names.map((f) => [f, sha(contents[f])])), adopt: Object.fromEntries(Object.entries(ADOPTS).map(([at, f]) => [at, sha(fs.readFileSync(path.join(DEVICE, f)))])) },
+    contents: Object.fromEntries(names.map((f) => [f, contents[f].toString('base64')])),
+  };
+}
+
+// JSON in a string literal of its own, so true, false and null reach Python as themselves.
+const call = (home, want, more = '') => `${fs.readFileSync(path.join(DEVICE, 'kvm-update.py'), 'utf8')}\nmain(${JSON.stringify(home)}, json.loads(${JSON.stringify(JSON.stringify(want))})${more})\n`;
+
+async function ask(ssh, script) {
+  const r = await ssh(UPDATE_COMMAND, script).catch((e) => ({ status: 1, stderr: e.message }));
+  if (r.status !== 0) return { state: 'unknown', unreached: r.status === 255 };
+  try { return JSON.parse(r.stdout); } catch { return { state: 'unknown' }; }
+}
+
+// What `status` says. With no root here, the sitter's own status still gives its version; an equal one proves nothing,
+// because a sitter can change without a new version.
+export async function readKvmSitter(ssh, status, { home = DIR, b = bundle() } = {}) {
+  const r = ssh ? await ask(ssh, call(home, b.want)) : { state: 'unknown' };
+  if (r.state === 'unknown' && status?.sitter && cmp(status.sitter, b.want.sitter) < 0) return { state: 'behind', version: status.sitter, bundled: b.want.release };
+  return { ...r, version: r.version ?? status?.sitter ?? null, bundled: b.want.release };
+}
+
+const parts = (files) => { const p = [files.some((f) => f.startsWith('/')) && 'start script', files.some((f) => !f.startsWith('/')) && 'clock models'].filter(Boolean); return `${p.join(' and ')} ${p.at(-1) === 'start script' ? 'is' : 'are'}`; };
+
+export function sitterItem(s, name) {
+  const what = `Sitter: ${s.version || 'version unknown'}`;
+  if (s.state === 'missing') return { dot: 'off', text: `Sitter: not installed; housesitter adopt ${name}` };
+  if (s.state === 'newer') return { dot: 'ok', text: `${what}, newer than this Mac's release ${s.bundled}` };
+  if (s.state === 'current' && s.adopt) return { dot: 'warn', text: `${what}, up to date with release ${s.bundled}, but its ${parts(s.adopt)} not; housesitter adopt ${name}` };
+  if (s.state === 'current') return { dot: 'ok', text: `${what}, up to date with release ${s.bundled}` };
+  if (s.state !== 'behind') return { dot: 'off', text: `${what}; whether it's up to date needs a Mac with the KVM's root key` };
+  return { dot: 'warn', text: `${what} is behind release ${s.bundled}${s.rollback ? ', waiting to put the old one back after the new sitter took no look' : s.failed && !s.changed?.length ? ', and its sitter took no look after a restart' : s.failed ? ', which was tried and put back because its sitter took no look' : ''}; update with housesitter update-kvm ${name}` };
+}
+
+export async function updateKvm({ name, ssh, dryRun = false, retry = true, home = DIR, restart = RESTART, proc = '/proc', wait = 240, b = bundle() }) {
+  let sitter = await ask(ssh, call(home, b.want));
+  if (sitter.state === 'behind' && !dryRun && (retry || !sitter.failed || sitter.rollback)) {
+    const asked = await ask(ssh, call(home, b.want, `, json.loads(${JSON.stringify(JSON.stringify(b.contents))}), ${JSON.stringify(restart)}, ${retry ? 'True' : 'False'}, ${JSON.stringify(proc)}, ${Number(wait)}`));
+    // A dropped connection says nothing about what the KVM did, so look again.
+    sitter = asked.state === 'unknown' && !asked.problem ? await ask(ssh, call(home, b.want)) : asked;
+  }
+  const reached = !sitter.unreached && sitter.state !== 'missing';
+  const tools = !reached ? null : dryRun ? { plugin: await readKvmPlugin(ssh) } : await updateKvmPlugin({ name, deps: { ssh } });
+  const plugin = tools?.plugin ?? null;
+  return { name, ...said({ name, sitter, tools, dryRun, release: b.want.release }), tried: (sitter.failed_sitter || b.want.files['sitter.py']).slice(0, 12), sitter, plugin };
+}
+
+// `whys` has a reason for each part that isn't up to date, so news about one never repeats the other's.
+function said({ name, sitter: s, tools, dryRun, release }) {
+  if (s.unreached) return { ok: false, later: true, whys: { sitter: 'unreached' }, text: `${name}'s KVM did not answer over SSH, so it was not updated. To try again: housesitter update-kvm ${name}` };
+  if (s.state === 'missing') return { ok: false, later: false, whys: { sitter: 'missing' }, text: `${name}'s KVM has no sitter. Run housesitter adopt ${name}` };
+  const L = [];
+  release = s.failed_release || release;
+  const whys = {}, again = `. To try again: housesitter update-kvm ${name}`;
+  if (s.problem === 'look') { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look after its restart, so the old one was put back${s.back ? ' and is looking again' : `, but its look could not be confirmed. Check it now: housesitter doctor ${name}`}${again}`); }
+  else if (s.rollback) { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look; waiting to put the old one back: ${s.waiting || 'the rollback was interrupted'}${again}`); }
+  else if (s.waiting) { whys.sitter = 'waiting'; L.push(`its sitter was not updated yet: ${s.waiting}${again}`); }
+  else if (s.problem === 'restart' || (s.failed && s.state === 'behind' && !s.changed.length && !dryRun)) { whys.sitter = 'look'; L.push(`release ${release}'s sitter is on it, but took no look after a restart. Check it now: housesitter doctor ${name}${again}`); }
+  else if (s.failed && s.state === 'behind' && !dryRun) { whys.sitter = 'look'; L.push(`release ${release}'s sitter was tried before and put back, because it took no look${again}`); }
+  else if (s.updated) L.push(`its sitter and page are now release ${release}'s${s.restarted ? ', and the restarted sitter has taken a look' : '; nothing needed a restart'}`);
+  else if (s.state === 'current') L.push(`its sitter is up to date with release ${release}`);
+  else if (s.state === 'newer') L.push(`its sitter is newer than this Mac's release ${release}, so it stays`);
+  else if (s.state === 'behind' && dryRun) L.push(`its sitter and page would be updated to release ${release} (${s.changed.join(', ') || 'a restart'})`);
+  else { whys.sitter = `failed ${s.problem || ''}`; L.push(`its sitter could not be updated${s.problem ? ` (${s.problem})` : ''}${again}`); }
+  if (s.adopt && s.state !== 'newer') { whys.adopt = s.adopt.join(' '); L.push(`its ${parts(s.adopt)} older than release ${release}, and only adopt replaces that: housesitter adopt ${name}`); }
+  const p = tools?.plugin;
+  if (p && p.state !== 'missing') {
+    if (pluginProblem(p) && !dryRun) whys.plugin = `${p.state} ${p.problem || ''}`;
+    L.push(whys.plugin ? tools.detail : pluginItem(p, name).text);
+  }
+  const bad = Object.values(whys);
+  return { ok: !bad.length, later: bad.length > 0 && bad.every((w) => w === 'waiting'), whys, text: `${name}'s KVM: ${L.join('. ')}` };
+}
+
+// The job's word to its agent: once for each failure, and for a KVM that has kept it waiting for a day. `before` is
+// { [mac]: { told: { [part]: why }, since } }.
+export async function tellOfUpdates(results, before, tell, now = Date.now()) {
+  const next = { ...before };
+  for (const r of results) {
+    const was = next[r.name] || {}, waits = ['waiting', 'unreached'].includes(r.whys.sitter), since = waits ? was.since ?? now : null;
+    // The same failure is not news in the next release; another sitter that didn't work is.
+    const due = Object.entries(r.whys).filter(([part]) => part !== 'sitter' || !waits || now - since >= DAY_MS).map(([part, why]) => [part, why === 'look' ? `look ${r.tried}` : why]);
+    // A KVM that didn't answer says nothing about what was wrong with its other parts.
+    const told = Object.fromEntries(Object.entries(was.told || {}).filter(([part]) => part in r.whys || r.whys.sitter === 'unreached'));
+    if (due.some(([part, why]) => told[part] !== why)) {
+      const t = await tell(`${r.text}.${waits && now - since >= DAY_MS ? ' It has waited a day.' : ''}`);
+      if (t.ok) Object.assign(told, Object.fromEntries(due));
+    }
+    if (since === null && !Object.keys(told).length) delete next[r.name];
+    else next[r.name] = { told, since };
+  }
+  return next;
+}

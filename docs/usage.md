@@ -71,6 +71,8 @@ housesitter unlock <mac> --attended-test you are locking and unlocking on purpos
 housesitter want-desktop <mac> [--minutes 10]   an agent needs the UI: unlock now, or as soon as it can within that time
                                          through the outbox, the request ends no later than five minutes after sending
                                          (only with "unlock_lock_screen": "on_request" or true in its config)
+housesitter update-kvm [<mac>]           bring the KVM's sitter, page and plugin to this release; every KVM this Mac has the
+                                         root key of, without a name. The hourly deploy job runs it. [--dry-run]
 housesitter watch-kvm <mac> --install   on the Mac: a LaunchAgent that checks the KVM every minute, and tells you
                                          once if it goes silent (and once when it's back): the Mac watches its KVM
                                          The KVM also tells you after 30 min without an SSH check-in and when they resume.

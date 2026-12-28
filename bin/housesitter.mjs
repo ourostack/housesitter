@@ -51,6 +51,7 @@ import * as Steer from '../src/steer.mjs';
 import * as Hold from '../src/hold.mjs';
 import * as Arrival from '../src/laptop-arrival.mjs';
 import * as Deploy from '../src/deploy.mjs';
+import * as KvmUpdate from '../src/kvm-update.mjs';
 import * as Secrets from '../src/secrets.mjs';
 import * as Controller from '../src/controller.mjs';
 import * as KvmVault from '../src/kvm-vault.mjs';
@@ -268,6 +269,39 @@ async function holdCmd() {
   if (labels) Rec.writeJson(unfinished, asked); // after the rows, so a full disk can't hide them
   if (failed) throw new Refusal('action-failed', 'launchctl would not turn some jobs off: see the rows above');
   return 0;
+}
+
+// The release that has just gone live updates the KVMs, not the older one still running this job.
+function updateKvmsFromLive() {
+  const r = spawnSync(process.execPath, [Deploy.liveBin(fileURLToPath(import.meta.url)), 'update-kvm', '--quiet'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_JOB: 'deploy' } });
+  for (const s of [r.stdout, r.stderr]) if (s?.trim()) say(s.trim());
+}
+
+// `update-kvm [mac]`: this release's sitter, page and plugin on one KVM, or on every KVM whose root key is on this Mac.
+async function updateKvms() {
+  const macs = loadConfig().macs ?? {}, own = (n) => fs.existsSync(sshKeyPath(n)) && kvmHost(macs[n]) && !macs[n].kvm?.sitter_home;
+  const mac = name && macConfig(name);
+  if (mac) {
+    if (mac.kvm?.sitter_home) throw new Refusal('input-invalid', `${name}'s sitter is in a folder of its own (kvm.sitter_home), which update-kvm does not update`);
+    if (!own(mac.name)) throw new Refusal('action-failed', `this Mac has no root key or address for ${name}'s KVM. Run update-kvm on a Mac that has them, or on that Mac: housesitter controller add ${name} <this Mac>`);
+  }
+  const results = [];
+  for (const n of mac ? [mac.name] : Object.keys(macs).filter(own)) {
+    const ssh = sshRunner(n, kvmHost(macs[n]), { check: true, run: (c, a, o) => spawnSync(c, a, { ...o, timeout: KvmUpdate.SSH_TIMEOUT_MS }) });
+    const r = await KvmUpdate.updateKvm({ name: n, ssh, dryRun: !!opt['dry-run'], retry: !opt.quiet });
+    results.push(r);
+    if (!json && (!opt.quiet || !r.ok || r.sitter.updated || r.plugin?.previous)) say(`${r.ok ? '✓' : r.later ? '○' : '✗'} ${r.text}`);
+  }
+  if (json) emit({ ok: results.every((r) => r.ok), kvms: results });
+  else if (!results.length && !opt.quiet) say("This Mac has the root key of no KVM, so there is nothing to update. housesitter status <mac> says whether one is behind");
+  if (opt['dry-run']) return 0;
+  if (process.env.HOUSESITTER_JOB === 'deploy') {
+    const f = path.join(Copilot.stateDir(), 'kvm-updates.json'), before = Rec.readJson(f) ?? {};
+    const after = await KvmUpdate.tellOfUpdates(results, before, Rec.realTell({ state: Copilot.stateDir(), ...(loadConfig().fleet?.tell ? { agent: loadConfig().fleet.tell } : {}), notice: null }));
+    if (JSON.stringify(after) !== JSON.stringify(before)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(after)); }
+    return 0;
+  }
+  return results.every((r) => r.ok) ? 0 : 1;
 }
 
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
@@ -885,6 +919,7 @@ async function main() {
       return 0;
     }
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
+    if (name === 'housesitter' && launchdJob === Deploy.updaterLabel(name)) updateKvmsFromLive();
     if (opt.quiet && r.failed === 'downgrade') return 0; // someone put a newer build here than the newest release
     if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', r.failing ? `deploy ${name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}` : r.unloaded ? `deploy ${name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}` : `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`); }
     if (json) emit(r); else if (!opt.quiet || !r.already_live || r.steps.some((s) => s.step === 'config' && !s.ok)) say(Deploy.renderDeploy(r));
@@ -899,6 +934,7 @@ async function main() {
   if (cmd === 'build-sweep') return buildSweepCmd();
   // The returning Mac is the `peer` in laptop-arrival.json; it has no KVM, so config.json need not list it.
   if (cmd === 'laptop-arrival') return laptopArrival();
+  if (cmd === 'update-kvm') return updateKvms();
 
   need(name, `housesitter ${cmd} <mac>`);
   // A Mac that lacks the KVM's keys gets them from the agent vault first. Said on stderr, so --json stays one object.
@@ -925,6 +961,7 @@ async function main() {
     const root = fs.existsSync(sshKeyPath(name)) ? sshRunner(name, kvmHost(mac), { check: true }) : null;
     const shell = root ? await root('true') : { status: 255, stderr: 'no root key here' };
     const plugin = await readKvmPlugin(shell.status === 0 ? root : null);
+    const sitter = await KvmUpdate.readKvmSitter(shell.status === 0 && !mac.kvm?.sitter_home ? root : null, sit.status);
     const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name) });
     const access = await Access.kvmAccess({ name, mac, mine: Access.here({ facts: admin, shell, kvmError: kvm.error }), local: Boolean(opt.local), vaultOf });
     const peers = opt.local ? null : await CheckIn.watchingKvms(targetKvm(mac, sit));
@@ -932,11 +969,12 @@ async function main() {
     const local = localChecks({ mac, cfg: loadConfig(), here: admin.here, sit, now });
     const alerts = alertFacts({ mac, sit, local, peers, now });
     const startup = startupFacts(sit.status, local.automatic);
-    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, kvm_plugin: plugin, kvm_alerts: alerts, startup, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
+    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, kvm_plugin: plugin, kvm_sitter: sitter, kvm_alerts: alerts, startup, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
     if (opt.plain) {
       console.log(kvm.error ? `KVM: not reached (${kvm.error})` : `KVM via ${kvm.via}: ${kvm.model || 'kvmd'}; video ${kvm.video.online ? `on, ${kvm.video.resolution}` : 'no signal'}; keyboard ${kvm.hid.keyboard_online ? 'online' : 'offline'}`);
       console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: no status (${(sit.errors || []).join('; ') || 'no route'})`);
       console.log(`KVM access: ${accessLine(access)}`);
+      console.log(KvmUpdate.sitterItem(sitter, name).text);
       console.log(pluginItem(plugin, name).text);
       for (const item of kvmAlertItems(alerts, now)) console.log(`KVM alerts: ${item.text}`);
       if (alerts.install) console.log(`On this Mac: housesitter watch-kvm ${name} --install`);
@@ -945,7 +983,7 @@ async function main() {
     // This Mac's outbox token, as GitHub sees it now: one read of the status gist.
     const gh = mac.outbox?.gist ? O.gistClient({ token: () => (mac.outbox.token && secretStore().get(mac.outbox.token)) || O.ghCliToken() }) : null;
     if (gh) await gh.get(mac.outbox.gist).catch(() => {});
-    const model = buildDoctor({ name, mac, kvm, sit, access, plugin, outboxToken: gh?.seen, alerts, startup, now });
+    const model = buildDoctor({ name, mac, kvm, sit, access, plugin, sitter, outboxToken: gh?.seen, alerts, startup, now });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
     return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked || model.agentBlocked) ? 3 : 0;
   }
