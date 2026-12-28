@@ -769,6 +769,22 @@ test('restart: an unreadable start time is not proof that the app exited', { ski
   assert.equal(w.opens, 0);
 });
 
+test('restart: an empty process read cannot count the original app as its own replacement', { skip }, async (t) => {
+  const w = await world({ sessions: [sessions()[0]] });
+  t.after(w.done);
+  w.startedAt = Date.now() - 600000;
+  const ps = w.deps.ps;
+  w.deps.sleep = async () => {
+    w.deps.ps = async () => { w.deps.ps = ps; return []; };
+  };
+  const r = await restart({ ...w.opts, resume: false }, w.deps);
+  assert.equal(r.ok, false);
+  assert.equal(w.deps.generation.get(), null);
+  assert.deepEqual(w.kills, []);
+  assert.ok(!w.hk.includes('do menu'));
+  assert.equal(w.opens, 0);
+});
+
 test('restart: when the quit is refused the app is untouched, and the sessions that were asked to stop are told to carry on', { skip }, async () => {
   const w = await world({ sessions: sessions(), person: 1000 });
   w.opts.t.person = 100;
@@ -1160,7 +1176,7 @@ test('detach cannot boot out a live restart even before it writes status', async
 test('cancel stops only the recorded foreground restart and reports when the app has already exited', { skip }, async (t) => {
   const w = await world({ sessions: [sessions()[0]] });
   t.after(w.done);
-  const run = {}, runner = { pid: 777, ppid: 1, command: 'node /bin/housesitter.mjs restart-copilot --why private' };
+  const run = {}, runner = { pid: 777, ppid: 1, command: 'node /bin/housesitter.mjs --json restart-copilot --why private' };
   w.deps.selfPid = runner.pid;
   w.procs.push(runner);
   let start = Date.now() - 10000;
@@ -1237,7 +1253,7 @@ test('an external stop cancels a refused retry but keeps a Quit accepted in flig
 });
 
 test('two restarts at once: the one still waiting for a person sees the app was restarted and quits nothing', { skip }, async (t) => {
-  const w = await world({ sessions: [], person: 1 });
+  const w = await world({ sessions: [sessions()[0]], person: 1 });
   t.after(w.done);
   const sleep = w.deps.sleep;
   w.deps.sleep = async (ms) => { if (ms === 10000) w.procs = [{ pid: 200, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }]; else await sleep(ms); };
@@ -1246,6 +1262,7 @@ test('two restarts at once: the one still waiting for a person sees the app was 
   assert.match(r.failed.why, /restarted or closed while this restart waited/);
   assert.equal(w.hk.filter((s) => s === 'do menu').length, 1);
   assert.equal(w.procs[0].pid, 200);
+  assert.equal(w.app.received.length, 1, 'the replacement must not receive a cancellation for the old app');
 });
 
 test('restart: a quit confirmation with a Quit button is answered through hackamore', { skip }, async () => {
