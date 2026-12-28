@@ -57,6 +57,15 @@ test('a Mac that updates Housesitter by itself fails the check without Shepherd,
   assert.deepEqual(await check([], '', true), [['ok', 'its last run exited 0']]);
 });
 
+test('Shepherd being added is not told, and does not count as the first of two failures', async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-adding-')); t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const told = [], gone = { label: 'bot.ouro.shepherd', state: 'failing', why: 'not installed', runs: null, missing: true }, adding = { ...gone, no_answer: true };
+  const counts = [];
+  for (const [i, a] of [adding, adding, gone, gone].entries()) { await pass({ state, now: i * EVERY_MS + 1e12, check: async () => [a], tell: async (text) => { told.push(text); return { ok: true }; } }); counts.push(told.length); }
+  assert.deepEqual(counts, [0, 0, 0, 1]);
+  assert.match(told[0], /housesitter doctor says how to add it/);
+});
+
 test('one failed run in the middle of a long rate limit is not told, nor is the limit told again', async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-rate-')); t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   const told = []; const label = 'bot.ouro.housesitter.fleet-run'; let runs = 0;

@@ -80,11 +80,12 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
 export async function pass({ state, now = Date.now(), tell, check = checkAgents, host = os.hostname().replace(/\.local$/, '') }) {
   const st = readJson(fileOf(state), {});
   if (st.checked_at && now - Date.parse(st.checked_at) < EVERY_MS - 15000) return null;
-  const was = new Map((st.agents || []).filter((a) => a.state === 'failing').map((a) => [a.label, a]));
+  const adding = (a) => a.missing && a.no_answer; // not a failure to tell, nor the first of two
+  const was = new Map((st.agents || []).filter((a) => a.state === 'failing' && !adding(a)).map((a) => [a.label, a]));
   const before = (a) => { const b = was.get(a.label); return b?.kind === a.kind ? b : undefined; };
   const agents = (await check()).map((a) => (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs } : a));
   const bad = agents.filter((a) => a.state === 'failing');
-  const again = bad.filter((a) => before(a) && (!a.bad_run || a.runs !== a.since_runs));
+  const again = bad.filter((a) => before(a) && !adding(a) && (!a.bad_run || a.runs !== a.since_runs));
   const next = { checked_at: iso(now), agents, told: st.told || '' };
   writeJson(fileOf(state), next); // before the message, which can take a minute: the other job must not send it too
   const key = again.map((a) => `${a.label}${a.kind ? `:${a.kind}` : ''}`).join(',');

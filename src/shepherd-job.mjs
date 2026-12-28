@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { SHEPHERD, checkAgents } from './agent-health.mjs';
 import { configPath } from './config.mjs';
-import { currentLink, deploy, deployFailure, deploysFailing, TARGETS, updaterLabel } from './deploy.mjs';
+import { currentLink, deploy, deployFailure, pickedByHand, TARGETS, updaterLabel } from './deploy.mjs';
 import { Refusal } from './hands.mjs';
-import { agentPath, installAgent, run } from './recovery.mjs';
+import { agentPath, installAgent, readJson, run, writeJson } from './recovery.mjs';
 
 const UPDATER = updaterLabel('shepherd');
 const NOT_FOUND = 113; // launchctl print, for a job it doesn't have
@@ -23,14 +23,20 @@ export async function shepherdJob({ launchctl = ask, ...o } = {}) {
   try {
     const rows = await checkAgents({ ...o, launchctl, only: [SHEPHERD, UPDATER] });
     const job = rows.find((r) => r.label === SHEPHERD) ?? null, update = rows.find((r) => r.label === UPDATER);
-    // One bad run is a stumble, such as no network, and shows only in doctor.
-    return job?.state === 'ok' && update?.state === 'failing' ? { ...update, once: !!update.bad_run && !deploysFailing('shepherd', o.home) } : job;
+    return job?.state === 'ok' && update?.state === 'failing' ? update : job;
   } catch { return null; }
 }
 
-/** What this Mac's page says when its agents get no messages, or Shepherd no updates. */
-export function shepherdProblems(row) {
-  if (row?.state !== 'failing' || row.no_answer || row.once) return [];
+/** What this Mac's page says when its agents get no messages, or Shepherd no updates. One bad update is a stumble, such as no network: `file` keeps which run it was, and the next bad one is told. */
+export function shepherdProblems(row, file) {
+  if (!row) return [];
+  if (row.label !== UPDATER || !row.bad_run) fs.rmSync(file, { force: true });
+  if (row.state !== 'failing' || row.no_answer) return [];
+  if (row.bad_run && row.label === UPDATER) {
+    const first = readJson(file, null)?.first_bad_run;
+    if (first == null) writeJson(file, { first_bad_run: row.runs });
+    if (first == null || first === row.runs) return [];
+  }
   const what = row.label === UPDATER ? 'no longer gets its updates' : row.missing ? "isn't installed" : "isn't running";
   return [`Shepherd, which hands this Mac's agents their messages, ${what}: run housesitter doctor on it`];
 }
@@ -57,8 +63,7 @@ export async function installShepherd({ node, updater, why, clone, byItself = fa
     if (!r.ok) throw new Refusal('action-failed', deployFailure({ name: 'shepherd', ...r }));
     out.release = r.ref;
   } else if (!live) out.release = 'its newest release';
-  // A release that is live without the hourly update was picked by hand (deploy --ref removes that job), so it stays.
-  if (byItself && live && !fs.existsSync(agentPath(updater.label, home))) out.kept_release = true;
+  if (byItself && live && pickedByHand('shepherd', home)) out.kept_release = true;
   else {
     out.update = await install({ ...updater, home, dry });
     if (!out.update.ok) return { ...out, ...out.update };
