@@ -332,6 +332,8 @@ When fleet sync holds a tool back on purpose, the row shows its current and newe
 
 A name on the list runs as `bash <script> --only <step>` (or the `argv` given), with no shell and with its timeout (default 600 s, at most an hour); a name not on it is refused and never run, and a Mac with no `caretakers.fleet_run` runs nothing. The id is marked seen before the step starts, so a request runs at most once, even if the step dies; one older than a day is answered `expired` and not run. The result, `run.<id>.res.json`, holds the status, the exit code and the last 20 lines of output with anything credential-shaped removed, and a result that cannot be posted is kept and posted on a later pass. `housesitter fleet run --status` shows every request and its result. Both ends append to `fleet-run.log` beside the config, and files older than two days are removed by the target. Secrets never go in the channel: only a step's name, an id, times and that scrubbed output.
 
+If GitHub rate-limits the serving job, it logs the wait and tries again at GitHub's retry time. If the limit prevents reads for 30 minutes, the job-health check reports the rate limit (normally after a second check, about five minutes later); it reports recovery after a read succeeds.
+
 ## Restart the Copilot app without losing a session
 
 Housesitter keeps the house: the Mac, the app as a running process, and the launchd jobs kept off (`housesitter hold`). The app's sessions are [Shepherd](https://github.com/ourostack/shepherd)'s, and Housesitter calls Shepherd's library for safe points, progress and resume messages.

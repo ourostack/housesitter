@@ -1235,7 +1235,9 @@ async function fleetRun() {
   if (opt.serve) {
     const allow = FleetRun.allowlist(cfg);
     const r = await wrap(() => FleetRun.pass({ gh, gistId, dir, host, allow, log: (l) => { if (!json && !opt.quiet) console.log(l); } }));
-    if (json) emit({ host, steps_allowed: Object.keys(allow), ...r }); else if (!opt.quiet) say(`fleet run (${host}): ${r.action}${r.handled.map((h) => `; ${h.id} ${h.step}: ${h.outcome}`).join('')}`);
+    const ran = r.handled.map((h) => `; ${h.id} ${h.step}: ${h.outcome}`).join('');
+    if (json) emit({ host, steps_allowed: Object.keys(allow), ...r }); else if (r.action === 'rate-limited') say(`fleet run: GitHub rate limit; waiting until ${r.retry_at} before trying again${ran}`);
+    else if (!opt.quiet) say(`fleet run (${host}): ${r.action}${ran}`);
     return r.handled.some((h) => h.outcome !== 'ok') ? 1 : 0;
   }
   if (opt.status) {
