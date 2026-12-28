@@ -351,6 +351,17 @@ test('an interrupted rollback is finished by the hourly update, not retried as a
   assert.equal(k.restarts(), 1);
 });
 
+test('a failed release tried again by hand and cut off is put back by the hourly run', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  await k.go();
+  await k.go(undefined, { restart: 'kill -9 $PPID' });
+  assert.equal(k.read('sitter.py'), NEW['sitter.py']);
+  k.write('status.json', { at: 1 }); // it died at its start
+  const r = await k.go(undefined, { retry: false });
+  assert.match(r.text, /the old one was put back and is looking again/);
+  assert.match(k.read('sitter.py'), /# old/);
+});
+
 test('an adopt from a newer release during the wait keeps its files', async (t) => {
   const k = kvm(t, { looks: 'none' });
   spawn('python3', ['-c', `import json, os, sys, time

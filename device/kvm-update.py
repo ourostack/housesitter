@@ -360,17 +360,20 @@ def apply(home, want, contents, command, retry, proc, wait):
             if not kept:
                 shutil.rmtree(home / BEFORE, ignore_errors=True)
             # When the sitter on disk was never started, the way back is the one still running, which adopt kept beside it.
-            runs = read(home / "sitter.py.previous") if was.get("restart") else None
-            if runs is not None and not look_is_by(home, 0, runs):
+            runs, disk = read(home / "sitter.py.previous"), read(home / "sitter.py")
+            if runs is None or disk is None or look_is_by(home, 0, disk) or not look_is_by(home, 0, runs):
                 runs = None
             if was.get("restart") and "sitter.py" not in was["changed"] and "sitter.py" not in kept and runs is None and looking(home):
                 return dict(was, waiting="its new sitter was never started, and the one still running isn't kept, so there is no way back. housesitter adopt starts it")
-            for f in was["changed"] + (["sitter.py"] if runs is not None and "sitter.py" not in was["changed"] else []):
+            for f in was["changed"] + (["sitter.py"] if was.get("restart") and runs is not None and "sitter.py" not in was["changed"] else []):
                 if f not in kept:
                     d = runs if f == "sitter.py" and runs is not None else read(home / f)
                     kept[f] = d is not None
                     if d is not None:
                         put(home / BEFORE / f, d)
+            # Being tried again, so no longer failed: a try that is cut off is finished, or put back, by the next run.
+            failed = [f for f in stamp.get("failed") or [] if f["files"] != bundle]
+            stamp["failed"] = failed
             put(home / STAMP, json.dumps(dict(stamp, pending=kept, pending_restart=needs, to=want["release"])).encode())
             old = read(home / BEFORE / "sitter.py") if kept.get("sitter.py") else None
             version = sitter_version(old or read(home / "sitter.py"))
@@ -392,7 +395,6 @@ def apply(home, want, contents, command, retry, proc, wait):
         with locked(home):
             if load(home / STAMP, {}).get("pending") != kept:
                 return look(home, want)  # adopt has put its own files here since, and restarts the sitter itself
-            failed = [f for f in stamp.get("failed") or [] if f["files"] != bundle]
             if ok:
                 put(home / STAMP, json.dumps(worked(want["release"], failed)).encode())
                 shutil.rmtree(home / BEFORE, ignore_errors=True)
