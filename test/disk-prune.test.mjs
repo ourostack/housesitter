@@ -2727,7 +2727,7 @@ test('deleting ignored folders from an idle checkout leaves its build to go; a n
     f.put(path.join(f.main, '.gitignore'), 'node_modules\ncache\n'); f.put(path.join(f.main, 'docs', 'only.md')); f.put(path.join(f.main, 'engine', 'src', 'lib.rs'));
     f.g(f.main, 'add', '.'); f.g(f.main, 'commit', '-qm', 'more');
     const at = (h) => new Date(Date.now() - h * 3600000);
-    const names = ['idle', 'untracked', 'edited', 'deleted', 'folder', 'moved', 'emptydir', 'ignoredin', 'nested', 'broken'];
+    const names = ['idle', 'untracked', 'edited', 'deleted', 'folder', 'moved', 'swapped', 'emptydir', 'ignoredin', 'nested', 'broken'];
     const all = Object.fromEntries(names.map((n) => [n, f.linked(n)])), newest = f.newest();
     const inn = (n, ...p) => path.join(all[n].checkout, ...p), quietly = (dir, act) => { act(); fs.utimesSync(dir, at(5), at(5)); };
     for (const n of names) f.put(inn(n, 'node_modules', 'dep', 'package.json'));
@@ -2743,13 +2743,14 @@ test('deleting ignored folders from an idle checkout leaves its build to go; a n
     fs.rmSync(inn('deleted', 'engine', 'src', 'lib.rs')); // without Cargo.toml it would not be taken for a build at all
     fs.rmSync(inn('folder', 'docs'), { recursive: true });
     f.put(inn('moved', 'in.txt')); fs.utimesSync(inn('moved', 'in.txt'), at(5), at(5));
+    fs.writeFileSync(inn('swapped', 'next'), 'other'); fs.utimesSync(inn('swapped', 'next'), at(5), at(5)); fs.renameSync(inn('swapped', 'next'), inn('swapped', 'engine', 'src', 'lib.rs'));
     quietly(inn('emptydir'), () => fs.mkdirSync(inn('emptydir', 'new')));
     fs.rmSync(inn('ignoredin', 'cache', 'a'));
     fs.rmSync(inn('nested', 'cache', 'repo', 'b'));
     quietly(inn('broken'), () => fs.writeFileSync(inn('broken', '.git'), 'gitdir: /nowhere\n')); fs.utimesSync(inn('broken', '.git'), at(5), at(5));
     fs.rmSync(inn('broken', 'node_modules'), { recursive: true });
 
-    assert.deepEqual(await f.sweep({ free: 90 }), { removed: ['wt-idle', 'wt-untracked'], kept: { 'its checkout changed within 2 h': 8, 'it is the newest finished build, which new checkouts copy': 1 } });
+    assert.deepEqual(await f.sweep({ free: 90 }), { removed: ['wt-idle', 'wt-untracked'], kept: { 'its checkout changed within 2 h': 9, 'it is the newest finished build, which new checkouts copy': 1 } });
     for (const n of names.slice(2)) assert.ok(fs.existsSync(path.join(all[n].dir, 'debug', 'app')), `${n} keeps its build`);
   } finally { f.done(); }
 });

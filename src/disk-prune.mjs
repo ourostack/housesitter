@@ -1093,7 +1093,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     const quietMs = (x.standalone || x.loose) && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
     const isQuiet = (d) => {
       // Deleting its node_modules must not keep an idle checkout's build another two hours; anything else is judged by every time in it.
-      if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs, { ignoredDeletes: Boolean(x.checkout) && d === x.checkout }) : deps.quietFor(d, quietMs) >= quietMs);
+      if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs, { byGit: Boolean(x.checkout) && d === x.checkout }) : deps.quietFor(d, quietMs) >= quietMs);
       return quiet.get(d);
     };
     if (!isQuiet(scope) || (x.link && !isQuiet(x.dir))) { keep(K, `${what} changed within ${quietMs / 3600000} h`, x.dir); continue; }
@@ -1721,26 +1721,25 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     return r;
   };
   const git = (d, args, o) => runGit(d, ['-C', d], args, o);
-  // Whether the folders in `touched`, whose own times are all that is new in checkout d, can only have lost something Git ignores.
-  // A missing tracked file or an untracked one there may be older than that, but then it holds the build only until the folder's time is old.
-  const onlyIgnoredWent = (d, touched) => {
-    const inside = (p, dir) => p === dir || p.startsWith(`${dir}/`), nfc = (p) => p.normalize('NFC'), folders = new Set(touched.map(nfc));
+  // Whether the folders in `touched`, whose own times are all that is new in checkout d, hold nothing new or missing that Git can see.
+  // A deleted file that was never added to Git looks the same as deleted packages. A change there may be older than the folder's
+  // time, but then it holds the build only until that time is old.
+  const nothingGitSees = (d, touched) => {
+    const key = (p) => p.normalize('NFC').toLowerCase(), folders = new Set(touched.map(key)); // a Mac opens docs as Docs
     const list = (...a) => {
-      const r = git(d, ['--no-optional-locks', 'ls-files', '-z', ...a]);
+      const r = git(d, ['--no-optional-locks', 'ls-files', '-z', '--others', '--exclude-standard', '--directory', ...a]);
       return r.status === 0 && !r.error ? r.stdout.split('\0').filter(Boolean).map((n) => path.join(d, n).replace(/\/$/, '')) : null;
     };
     // Git says nothing of what is in its own folder, a repository inside this one or a submodule.
     for (const p of touched) for (let q = p; q !== d; q = path.dirname(q)) if (path.basename(q) === '.git' || fs.existsSync(path.join(q, '.git'))) return false;
-    const gone = list('--deleted'), untracked = gone && list('--others', '--exclude-standard', '--directory'), ignored = untracked && list('--others', '--ignored', '--exclude-standard', '--directory');
+    const changed = list('--modified'), ignored = changed && list('--ignored'); // --modified lists missing files too
     if (!ignored) return false;
-    for (const p of gone) {
+    for (const p of changed) {
       let q = path.dirname(p);
       while (q !== d && !fs.existsSync(q)) q = path.dirname(q);
-      if (folders.has(nfc(q))) return false;
+      if (folders.has(key(q))) return false;
     }
-    if (untracked.some((p) => folders.has(nfc(path.dirname(p))))) return false;
-    const hidden = [...untracked, ...ignored].map(nfc);
-    return ![...folders].some((f) => hidden.some((p) => inside(f, p)));
+    return ![...changed, ...ignored].map(key).some((p) => [...folders].some((f) => f === p || f.startsWith(`${p}/`)));
   };
   const gitAt = (common, args, o) => runGit(common, ['--git-dir', common], args, o);
   // A clean result carries the same Git settings into the final check Git does during removal.
@@ -2486,11 +2485,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
     // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.
-    // With `ignoredDeletes`, d is a checkout, and a folder's own new time doesn't count when all Git can say of it is that something ignored went from it.
-    quietSince: (d, ms, { ignoredDeletes = false } = {}) => {
+    // With `byGit`, d is a checkout, and a folder's own new time doesn't count when Git sees nothing new or missing in it.
+    quietSince: (d, ms, { byGit = false } = {}) => {
       const cutoff = Date.now() - ms, touched = [];
       let st; try { st = fs.lstatSync(d); } catch { return false; }
-      const counts = (p, x) => x.mtimeMs >= cutoff && !(ignoredDeletes && x.isDirectory() && touched.push(p));
+      const counts = (p, x) => x.mtimeMs >= cutoff && !(byGit && x.isDirectory() && touched.push(p));
       if (counts(d, st) || gitActivity(d) >= cutoff) return false;
       if (!st.isDirectory()) return true;
       const stack = [d];
@@ -2504,7 +2503,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
           if (est.isDirectory()) stack.push(p);
         }
       }
-      return !touched.length || onlyIgnoredWent(d, touched);
+      return !touched.length || nothingGitSees(d, touched);
     },
     // The folder's own modification time: a clone is created whole and never touched, so its age is its folder's.
     mtimeOf: (d) => { try { return fs.statSync(d).mtimeMs; } catch { return Date.now(); } },
