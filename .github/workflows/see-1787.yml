@@ -1,0 +1,38 @@
+name: see 1787
+on:
+  push:
+    branches: ["probe/see-1787"]
+permissions: { contents: read }
+jobs:
+  try:
+    name: "${{ matrix.what }}, ${{ matrix.v }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: hostkey, v: v0.6.231 }
+          - { what: hostkey, v: v0.6.242 }
+          - { what: builds, v: v0.6.232 }
+          - { what: builds, v: v0.6.242 }
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Install the release from its tag
+        run: |
+          sw_vers
+          # v0.6.242 the way the README says; an older one as `housesitter deploy` builds it: its tag, with its packages.
+          if [ "${{ matrix.v }}" = v0.6.242 ]; then npm install -g "github:ourostack/housesitter#v0.6.242"
+          else git clone -q --depth 1 --branch "${{ matrix.v }}" https://github.com/ourostack/housesitter "$HOME/release"; (cd "$HOME/release" && npm install --omit=dev --no-audit --no-fund && npm link); fi
+          P="$(npm root -g)/@ouro.bot/housesitter"
+          which housesitter; housesitter version || true
+          node -p "'WHICH COPY ' + require('$P/package.json').version"
+          shasum -a 256 "$P/bin/housesitter.mjs" "$P/src/adopt.mjs" "$P/src/disk-prune.mjs"
+      - name: The last release without the host-key fix, to leave behind what it leaves
+        if: matrix.what == 'hostkey'
+        run: |
+          git clone -q --depth 1 --branch v0.6.231 https://github.com/ourostack/housesitter "$HOME/before"
+          cd "$HOME/before" && npm install --omit=dev --no-audit --no-fund
+      - run: python3 -u see1787/${{ matrix.what }}.py
