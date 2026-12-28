@@ -26,6 +26,7 @@ jobs:
           python-version: '3.12'
       - name: Install with the README's command and adopt over an older plugin
         run: |
+          set -o pipefail
           newest() {
             git ls-remote --tags --refs https://github.com/ourostack/housesitter.git |
               sed -nE 's@.*refs/tags/v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$@\1@p' | sort -V | tail -1
@@ -33,6 +34,7 @@ jobs:
           command=$(grep -E '^npm install -g .*ourostack/housesitter' README.md)
           test "$(wc -l <<< "$command")" = 1
           before=$(newest)
+          test -n "$before"
           prefix=$(mktemp -d "$RUNNER_TEMP/release.XXXXXX")
           export HOME="$prefix" npm_config_prefix="$prefix" npm_config_cache="$prefix/cache"
           bash -c "$command"
@@ -40,5 +42,5 @@ jobs:
           # A release may come out while this installs, so either one is the newest.
           after=$(newest)
           echo "The README installed $got. Newest release: $before before, $after after."
-          test -n "$before" && { test "$got" = "$before" || test "$got" = "$after"; }
+          test "$got" = "$before" || test "$got" = "$after"
           RELEASE_PACKAGE="$prefix/lib/node_modules/@ouro.bot/housesitter" node --test test/install-release.test.mjs
