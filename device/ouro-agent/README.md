@@ -4,7 +4,7 @@ These are the files [docs/agent-setup.md](../../docs/agent-setup.md) puts on the
 
 | File | Goes to | What it does |
 | --- | --- | --- |
-| `env.sh` | `/userdata/ouro/env.sh` | `HOME`, `PATH` (node, ouro, git, gh), the npm cache on `/userdata/media`, `NODE_COMPILE_CACHE`, `OURO_VAULT_UNLOCK_STORE=plaintext-file` |
+| `env.sh` | `/userdata/ouro/env.sh` | `HOME`, `PATH` (node, ouro, git, gh), the npm cache on `/userdata/media`, `OURO_VAULT_UNLOCK_STORE=plaintext-file` |
 | `apkfetch.py` | `/userdata/ouro/bin/` | Fetches Alpine `aarch64` packages (git and its libraries) without apk |
 | `git-wrapper.sh` | `/userdata/ouro/git/bin/git` | Runs Alpine's git through musl's loader, with `GIT_EXEC_PATH` and the CA bundle |
 | `hotfix-unlock-store.py` | `/userdata/ouro/bin/` | Makes `vault-unlock.js` honor `OURO_VAULT_UNLOCK_STORE`, until the harness release has it |

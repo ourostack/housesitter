@@ -152,6 +152,8 @@ housesitter deploy housesitter|shepherd [--ref <tag|branch|sha>] [--clone <dir>]
                                          in one rename; jobs that ran the clone are rewritten to current and reloaded. Keeps three
                                          releases per tool unless this Mac sets "deploy": { "keep_releases": "all" } (README: Updating).
                                          No lock: safe to run twice. Never git pull in a live clone
+                                         --install looks for a newer release every hour; for shepherd it also adds Shepherd's
+                                         own job, which a Mac that updates housesitter this way gets by itself
 housesitter steer [--repair] [--list] [--no-sessions] [--peer <device name>] [--install|--uninstall]   can another computer see and drive this Mac's
                                          agent sessions through Agency Hub? The daemon connected, tracking every session and under launchd; this Mac's
                                          device and live sessions readable in Hub's service; whether new sessions start with Remote control on.

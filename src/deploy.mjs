@@ -304,7 +304,8 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   const updater = path.join(agents, `${updaterLabel(name)}.plist`);
   const jobs = [];
   const pruned = [];
-  const base = { name, ref: want, sha, release: dir, previous, why, dry_run: dry };
+  const picked = !!full && full !== commitOf(newestTag(tags) || want); // somebody chose something other than the newest release
+  const base = { name, ref: want, sha, release: dir, previous, why, dry_run: dry, ...(picked ? { picked } : {}) };
   const fail = (failed, detail, removed) => {
     const out = { ...base, ok: false, failed, detail, removed, steps, jobs, pruned };
     if (!dry && failed !== 'downgrade') appendLog(home, { at: new Date().toISOString(), ...out }); // a refusal did nothing, and the hourly job meets it every hour
@@ -365,7 +366,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   }
 
   // Anything but the newest release was picked by hand, and the hourly job would replace it within the hour.
-  if (fs.existsSync(updater) && full && full !== commitOf(newestTag(tags) || want)) {
+  if (fs.existsSync(updater) && picked) {
     if (!dry) { launchctl(['bootout', `gui/${uid}/${updaterLabel(name)}`]); fs.rmSync(updater, { force: true }); }
     step('updater', true, `${dry ? 'would stop' : 'stopped'} looking for newer releases every hour, so ${want} stays live. To start again: housesitter deploy ${name} --install`);
   }
@@ -489,7 +490,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
 
   const out = { ...base, ok: !unloaded.length && !failing.length, ...(unloaded.length ? { failed: 'reload', unloaded } : failing.length ? { failed: 'run', failing } : {}), previous, steps, jobs, pruned, kept, ...(live ? { already_live: true } : {}) };
   // The hourly job mostly finds nothing to do, and a deploy that did nothing is not news.
-  if (!dry && !(live && out.ok && jobs.every((j) => ['left', 'off', 'unchanged'].includes(j.action)))) appendLog(home, { at: new Date().toISOString(), ...out });
+  if (!dry && !(live && out.ok && picked === pickedByHand(name, home) && jobs.every((j) => ['left', 'off', 'unchanged'].includes(j.action)))) appendLog(home, { at: new Date().toISOString(), ...out });
   return dry ? { ...out, nothing_done: true, message: DRY_MESSAGE } : out;
 }
 
@@ -562,12 +563,18 @@ function readText(f) { try { return fs.readFileSync(f, 'utf8'); } catch { return
 function readJson(f) { try { return JSON.parse(readText(f)); } catch { return null; } }
 
 // The version the last deploy that made one live wrote down.
-function lastLive(home, name) {
+function lastLiveRow(home, name) {
   for (const l of (readText(deployLog(home)) || '').split('\n').reverse()) {
-    try { const r = JSON.parse(l); if (r.name === name && r.version && (r.ok || ['reload', 'run'].includes(r.failed))) return r.version; } catch { /* a cut line */ }
+    try { const r = JSON.parse(l); if (r.name === name && r.version && (r.ok || ['reload', 'run'].includes(r.failed))) return r; } catch { /* a cut line */ }
   }
   return null;
 }
+const lastLive = (home, name) => lastLiveRow(home, name)?.version ?? null;
+/** Was the live release chosen with --ref, and not the newest one then? */
+export const pickedByHand = (name, home = os.homedir()) => {
+  const r = lastLiveRow(home, name);
+  return !!(r?.picked || r?.steps?.some((s) => s.step === 'updater')); // rows from before `picked` say only that the hourly job was removed
+};
 
 // The live link as it is on disk: a symlink's target (even a broken one), a folder that is not the link, or nothing.
 function linkState(cur) {
@@ -595,6 +602,11 @@ function appendLog(home, rec) {
     fs.appendFileSync(f, `${JSON.stringify(rec)}\n`);
   } catch (e) { rec.steps.push({ step: 'log', ok: false, detail: e.message }); }
 }
+
+/** Why a deploy that didn't end well failed, and whether its release is live. */
+export const deployFailure = (r) => (r.failing ? `deploy ${r.name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}`
+  : r.unloaded ? `deploy ${r.name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}`
+  : `deploy ${r.name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`);
 
 // What the person reads: the outcome in Housesitter's voice, then each step when it is a dry run.
 export function renderDeploy(r) {
