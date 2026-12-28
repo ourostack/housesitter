@@ -1039,8 +1039,8 @@ const sizeOf = (p, { device, until, clock } = {}) => {
 // A pid file that is missing or names a dead process is a stopped run; one that cannot be read as a pid counts as live.
 // Idle build output: what each hourly retention removes and all `housesitter build-sweep` runs. Build folders found in every
 // worktree git lists for the repositories under the repo roots (Orca's and plain `git worktree add` ones alike), and in the app's
-// worktrees, the lane pool and temp folders (`buildOutputsIn` says which folders count); standalone Cargo target folders under
-// ~/code; dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
+// worktrees, the lane pool and temp folders (`buildOutputsIn` says which folders count); Rust builds those checkouts link to outside
+// themselves, and ones there whose checkout is gone (`linkedBuildsIn`); standalone Cargo target folders under ~/code; dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
 // no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open in
 // (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
 // the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
@@ -1050,8 +1050,8 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   let bytes = 0, waiting = 0;
   const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
   // Sized first, so the open-file check is the last thing before the removal.
-  const take = (dir, what, scope = dir, whose = 'it', remove = deps.remove) => {
-    const n = deps.size(dir), by = isOpen(scope), pids = [by].flat().filter(Number.isInteger);
+  const take = (dir, what, scope = dir, whose = 'it', remove = deps.remove, link = null) => {
+    const n = deps.size(dir), by = isOpen(scope) || (scope !== dir && !dir.startsWith(`${scope}/`) && isOpen(dir)) || (link && deps.named?.(link)), pids = [by].flat().filter(Number.isInteger);
     if (by) { keep(K, `a process has ${whose} open`); open.push({ dir, pids }); out(`kept ${what} ${dir}: ${pids.length ? `pid ${pids.join(', ')} has` : 'a process may have'} ${whose} open`); return; }
     if (!dry) { try { remove(dir); } catch (e) { out(`could not remove ${what} ${dir}: ${e.message}`); return e.message; } }
     bytes += n; removed.push({ dir, bytes: n });
@@ -1069,15 +1069,20 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   if (!cmds) keep(K, 'ps did not answer');
   for (const x of cmds ? outputs : []) {
     if (late()) break;
-    const root = x.standalone ? x.dir : x.checkout, scope = t.folderOnly ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
-    const why = held(x.dir) || (cmds.some((c) => c.includes(`${root}/`) || c.endsWith(root) || c.includes(`${root} `)) ? `a build is running in ${x.standalone ? 'it' : 'its checkout'}` : null);
+    const root = x.checkout || x.dir, scope = t.folderOnly ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
+    const building = (d) => cmds.some((c) => c.includes(`${d}/`) || c.endsWith(d) || c.includes(`${d} `));
+    const why = held(x.dir) || (x.link && held(x.link)) || x.keep || (building(root) || (x.link && building(x.dir)) ? `a build is running in ${x.checkout ? 'its checkout' : 'it'}` : null);
     if (why) { keep(K, why); continue; }
     if (Date.now() > stageEnd) { waiting++; continue; }
-    const quietMs = x.standalone && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
-    if (!quiet.has(scope)) quiet.set(scope, deps.quietSince ? deps.quietSince(scope, quietMs) : deps.quietFor(scope, quietMs) >= quietMs);
-    if (!quiet.get(scope)) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
-    if (!x.standalone && !deps.ignored?.(x.dir)) { keep(K, 'git does not ignore it'); continue; }
-    take(x.dir, 'idle build output', scope, what);
+    const quietMs = (x.standalone || x.loose) && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
+    const isQuiet = (d) => {
+      if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs) : deps.quietFor(d, quietMs) >= quietMs);
+      return quiet.get(d);
+    };
+    if (!isQuiet(scope) || (x.link && !isQuiet(x.dir))) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
+    // For a linked build, git is asked about the link: that is what the checkout holds.
+    if (!x.standalone && !x.owner && !deps.ignored?.(x.link || x.dir)) { keep(K, 'git does not ignore it'); continue; }
+    take(x.dir, x.owner ? 'build of a checkout that is gone' : 'idle build output', scope, what, x.link || x.owner ? () => removeLinkedBuild(x, deps.remove) : undefined, x.link);
   }
   for (const dir of (t.folderOnly && deps.sessionScratch?.()) || []) {
     if (late()) break;
@@ -1265,7 +1270,7 @@ function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, out }) {
   const buildOutputs = (o) => deps.buildOutputs({ ...o, xcode: true }).filter((x) => !x.standalone && !listed(x.dir));
   // Xcode's output is known by what it holds, so it may go without a .gitignore line as long as nothing in it is committed.
   const ignored = (d) => deps.ignored(d) || (isXcodeOutput(d) && idle.untracked(d));
-  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, tandemCacheTemps: null, sessionScratch: null }, dry, out, keep: (_, why) => keep(why), isOpen: (d) => { const all = idle.processes(); return !all || namedBy(d, all) || deps.openFresh(d); }, late, stageEnd });
+  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, named: (d) => { const all = idle.processes(); return !all || namedBy(d, all); }, tandemCacheTemps: null, sessionScratch: null }, dry, out, keep: (_, why) => keep(why), isOpen: (d) => { const all = idle.processes(); return !all || namedBy(d, all) || deps.openFresh(d); }, late, stageEnd });
   return { removed: [...s.removed, ...b.removed], bytes: s.bytes + b.bytes, open: b.open, kept };
 }
 
@@ -1362,12 +1367,14 @@ export function standaloneCargoTargetsIn(codeDir) {
 // `engine/target`), `node_modules/.cache`, a SwiftPM `.build` beside a Package.swift, and Xcode's `DerivedData`. Never descends
 // into `.git`, session folders, symlinks or the folders it returns. `lane` matches what the lane stage takes instead: any
 // `engine/target` or CACHEDIR.TAG `target`, and lane scratch (`LANE_SCRATCH`) that holds no checkout. `xcode` also takes Xcode's output under any other name.
-export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false } = {}) {
+// A `target` beside a Cargo.toml that is a symlink is added to `links`, when given, for `linkedBuildsIn` to judge.
+export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false, links = null } = {}) {
   const found = [];
   const has = (...p) => fs.existsSync(path.join(...p));
   const walk = (dir, depth) => {
     let ents; try { ents = Date.now() < until ? fs.readdirSync(dir, { withFileTypes: true }) : []; } catch { return; }
     for (const e of ents) {
+      if (links && e.name === 'target' && e.isSymbolicLink() && has(dir, 'Cargo.toml')) links.push(path.join(dir, e.name));
       if (!e.isDirectory() || e.isSymbolicLink() || e.name === '.git' || e.name === 'session-state') continue;
       const p = path.join(dir, e.name);
       if (e.name === 'node_modules') { if (!lane && has(p, '.cache')) found.push(path.join(p, '.cache')); continue; }
@@ -1378,6 +1385,68 @@ export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infin
   };
   walk(root, 1);
   return found;
+}
+// The nearest git checkout that holds a path, or null.
+function checkoutOf(p) {
+  let d = path.dirname(p); while (d !== '/' && !fs.existsSync(path.join(d, '.git'))) d = path.dirname(d);
+  return d === '/' ? null : d;
+}
+// A project that keeps its Rust builds outside its checkouts can write two files into each: OWNER, the checkout it belongs to, and
+// READY, that it finished. New checkouts copy the newest finished one.
+const OWNER = '.tandem-checkout', READY = '.tandem-ready', LINKED_GONE = /\.housesitter\.gone-(\d+)$/;
+const fileStat = (...p) => { try { const st = fs.lstatSync(path.join(...p)); return st.isFile() ? st : null; } catch { return null; } };
+const ownerOf = (dir) => { try { const p = fileStat(dir, OWNER) && fs.readFileSync(path.join(dir, OWNER), 'utf8').trim(); return p && path.isAbsolute(p) ? p : null; } catch { return null; } };
+// Only a sure answer counts as gone: not a path that can't be read, nor one on a volume that isn't mounted.
+function isGone(p) {
+  try { fs.lstatSync(p); return false; } catch (e) { return e.code === 'ENOENT' && !(p.startsWith('/Volumes/') && !fs.existsSync(p.split('/').slice(0, 3).join('/'))); }
+}
+// The Rust builds that checkouts link to outside themselves: { dir, link, checkout }, and in the same folders and `parents` the builds
+// whose recorded checkout is gone: { dir, owner }. `keep` says why one must stay. Only a folder of this user's holding Cargo's
+// CACHEDIR.TAG and no project or checkout counts; one inside a checkout is that checkout's own.
+export function linkedBuildsIn(links, { parents = [], isAlive = pidNumAlive } = {}) {
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
+  const mine = (dir) => { try { const st = fs.lstatSync(dir); return st.isDirectory() && st.uid === process.getuid(); } catch { return false; } };
+  const isBuild = (dir) => mine(dir) && !HELD.test(dir) && fileStat(dir, 'CACHEDIR.TAG') && !fs.existsSync(path.join(dir, 'Cargo.toml')) && !checkoutOf(path.join(dir, 'x')) && !holdsCheckout(dir);
+  const byDir = new Map(), given = new Set(parents.map(real).filter(Boolean)), shared = new Set(given), out = [];
+  for (const l of links) {
+    const dir = real(l), at = real(path.dirname(l));
+    if (!dir || !at) continue;
+    if (!byDir.has(dir)) byDir.set(dir, new Map());
+    byDir.get(dir).set(path.join(at, path.basename(l)), l); // one link can be found by two spellings of its path
+  }
+  for (const [dir, by] of byDir) {
+    if (!isBuild(dir)) { if (mine(dir) && ownerOf(dir)) shared.add(path.dirname(dir)); continue; }
+    shared.add(path.dirname(dir));
+    const [[place, link]] = by, checkout = checkoutOf(link), owner = ownerOf(dir);
+    const keep = by.size > 1 ? 'more than one link points to it' : !checkout ? 'its link is in no git checkout' : owner && !isGone(owner) && real(owner) !== checkoutOf(place) ? 'it belongs to another checkout' : null;
+    out.push({ dir, link, checkout, ...(keep ? { keep } : {}) });
+  }
+  for (const parent of shared) {
+    let names; try { names = fs.readdirSync(parent); } catch { continue; }
+    let newest = null;
+    for (const name of names) {
+      const dir = path.join(parent, name), cut = LINKED_GONE.exec(name);
+      if (cut && !given.has(parent) && mine(dir) && !isAlive(Number(cut[1]))) out.push({ dir, standalone: true }); // a removal cut short; `tandemCacheTempsIn` finds those in `parents`
+      if (TANDEM_TMP_TARGET.test(name)) continue;
+      const at = fileStat(dir, 'CACHEDIR.TAG') && fileStat(dir, READY)?.mtimeMs;
+      if (at && (!newest || at > newest.at)) newest = { dir, at };
+      const owner = !byDir.has(dir) && mine(dir) && ownerOf(dir);
+      if (owner && isGone(owner) && isBuild(dir)) out.push({ dir, owner });
+    }
+    const kept = newest && out.find((x) => x.dir === newest.dir);
+    if (kept) kept.keep ||= 'it is the newest finished build, which new checkouts copy';
+  }
+  return out;
+}
+// Takes a build of `linkedBuildsIn` away whole: renamed first, so nothing copies half of it. An empty folder with its owner's record
+// takes its place, because cargo can't build through a link to nothing: a checkout that is gone may only have moved out of sight.
+function removeLinkedBuild({ dir, link, owner }, remove) {
+  if (link ? fs.realpathSync(link) !== dir : !isGone(owner)) throw new Error('its checkout changed while it was being checked');
+  const aside = `${dir}.housesitter.gone-${process.pid}`, mode = fs.statSync(dir).mode & 0o777;
+  fs.renameSync(dir, aside);
+  fs.mkdirSync(dir, { mode });
+  if (fileStat(aside, OWNER)) fs.copyFileSync(path.join(aside, OWNER), path.join(dir, OWNER));
+  remove(aside);
 }
 export const laneBuildOutputsIn = (runDir) => buildOutputsIn(runDir, { lane: true });
 
@@ -1785,17 +1854,15 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
     // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
-    // each with its checkout; plus standalone Cargo target folders directly under ~/code.
+    // each with its checkout; plus the Rust builds those checkouts link to, and standalone Cargo target folders directly under ~/code.
     buildOutputs: ({ until, xcode } = {}) => {
-      const seen = new Set(), out = [];
+      const seen = new Set(), out = [], links = [];
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      for (const w of worktreesOf(reposUnder(repoRoots))) for (const dir of buildOutputsIn(w.dir, { until, xcode })) add({ dir, checkout: w.dir });
+      for (const w of worktreesOf(reposUnder(repoRoots))) for (const dir of buildOutputsIn(w.dir, { until, xcode, links })) add({ dir, checkout: w.dir });
       for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp]) {
-        for (const dir of buildOutputsIn(root, { maxDepth: 7, until, xcode })) {
-          let checkout = path.dirname(dir); while (checkout !== '/' && !fs.existsSync(path.join(checkout, '.git'))) checkout = path.dirname(checkout);
-          if (checkout !== '/') add({ dir, checkout });
-        }
+        for (const dir of buildOutputsIn(root, { maxDepth: 7, until, xcode, links })) { const checkout = checkoutOf(dir); if (checkout) add({ dir, checkout }); }
       }
+      for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')] })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
       for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) add(s);
       return out;
     },
