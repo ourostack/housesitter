@@ -507,7 +507,7 @@ private extension XCUIElementQuery {
         picture("on a plug")
     }
 
-    /// A frozen Mac can't pick your message up. It says so, offers that Mac's window, and you can have the message back.
+    /// A frozen Mac can't pick your message up. It says so, and you can have the message back.
     func testAMessageWaitsForAMacThatIsAway() {
         launch()
         see("Garage mini").tap()
@@ -518,19 +518,11 @@ private extension XCUIElementQuery {
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 5) { no.tap() }
-        _ = see("Garage mini hasn’t checked in for", 20)
+        _ = see("Garage mini is frozen. It’ll get your message once it’s restarted.", 20)
         picture("its Mac is away")
         app.buttons["Take back"].firstMatch.tap()
         _ = see("Taken back", 10)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "may have seen")).firstMatch.exists, "it never left the KVM")
-        words.tap()
-        words.typeText("Still there?")
-        app.buttons["Send"].firstMatch.tap()
-        let go = app.buttons["Go to Garage mini"].firstMatch
-        XCTAssertTrue(go.waitForExistence(timeout: 20))
-        go.tap()
-        XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 20), "its own Restart is there")
-        picture("at its window")
     }
 
     /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.

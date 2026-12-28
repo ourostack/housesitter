@@ -68,6 +68,8 @@ WORDS = {
     "unknown": ("Can't tell", "warn", "Housesitter can't make out its screen right now."),
 }
 
+LATE = {"Off": ("off", "turned on"), "Frozen": ("frozen", "restarted"), "Waiting for its password": ("waiting for its password", "unlocked"), "Asleep or off": ("asleep or off", "awake again")}
+
 NO_KVM = "Housesitter can't see its screen right now."
 FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "plug", "since")  # what one KVM's page passes on about its Mac
 
@@ -628,7 +630,17 @@ def stamp():
 
 
 def due(device):
-    """What waits for the Mac at this address: given again each minute until it says it has it."""
+    """What waits for the Mac at this address: given again each minute until it says it has it. A Mac that joined Tailscale again
+    takes over what was sent to its old address, and answers it from the new one."""
+    macs = load("macs.json", {})
+    me = macs.get(device)
+    if me:
+        there = listed(me["name"])
+        who = lambda m: (m["name"], m.get("agent"))
+        # An address that now has another name is a Mac that was renamed, not one that left.
+        moved = lambda m: (m["about"], m["agent"]) == who(me) and m["to"] not in there and who(macs.get(m["to"], me)) == who(me) and not m["back"]
+        if [k for k, m in there.items() if m.get("agent") == me.get("agent")] == [device] and any(moved(m) for m in mail()):
+            mail(lambda kept: [dict(m, to=device) if moved(m) else m for m in kept])
     with MAILING:
         mine = [m for m in mail() if m["to"] == device and not m["got"] and not m["back"]]
         if any(not m["out"] for m in mine):
@@ -637,10 +649,12 @@ def due(device):
 
 
 def from_mac(body, device):
-    """A Mac has a message, or its agent answers one. Only the Mac it was for may say either. Returns the HTTP status and body."""
+    """A Mac has a message, or its agent answers one. Only the Mac it was for may say either, though it may answer what its agent has
+    from a new address. Returns the HTTP status and body."""
     message, answer, text = body.get("message"), body.get("id"), body.get("text")
     with MAILING:
-        if not any(m["id"] == message and m["to"] == device for m in mail()):
+        me = load("macs.json", {}).get(device, {})
+        if not any(m["id"] == message and (m["to"] == device or answer is not None and m["got"] and (m["about"], m["agent"]) == (me.get("name"), me.get("agent"))) for m in mail()):
             return 404, {"error": "No message with that id was sent to this Mac."}
         if answer is None:
             mail(lambda kept: [dict(m, got=m["got"] or stamp()) if m["id"] == message else m for m in kept])
@@ -662,13 +676,18 @@ def take_back(message):
         return any(m["id"] == message and m["back"] and not m["out"] for m in mail())
 
 
+def listed(name):
+    """The Macs of this name that check in, by address. A Mac that joined Tailscale again has a new address, and the old one stays
+    known for weeks: it's left out once the new one has been there a day longer. One that sleeps may only be away."""
+    left = {device: m for device, m in load("macs.json", {}).items() if m["name"] == name}
+    return {device: m for device, m in left.items() if m.get("sleeps") or not any(o.get("agent") == m.get("agent") and o["at"] - m["at"] > 86400000 for o in left.values())}
+
+
 def which(about, to=None):
     """Where a message about this Mac goes: "own" for this KVM's, or the address the Mac checks in from. A Mac that only its KVM
     tells of goes by that KVM. Where more than one has the name and `to` doesn't say which, all of them to choose from.
     A KVM's Mac and one that checks in are the same only if name and agent are: a wrong guess hands the message to another agent."""
-    left = {device: m for device, m in load("macs.json", {}).items() if m["name"] == about}
-    # A Mac that joined Tailscale again has a new address, and the old one stays listed for weeks. One that sleeps may only be away.
-    left = {device: m for device, m in left.items() if m.get("sleeps") or not any(o.get("agent") == m.get("agent") and o["at"] - m["at"] > 86400000 for o in left.values())}
+    left = listed(about)
     found = {}
     for key, m in [("own", own_mac(0))] + [(kvm, k["mac"]) for kvm, k in load("kvms.json", {}).items() if k["mac"]]:
         if m["name"] == about:
@@ -683,10 +702,25 @@ def which(about, to=None):
     return None, [{"to": k, "name": "Where %s lives" % m["agent"] if m.get("agent") else "The one that doesn’t say whose it is"} for k, m in found.items()]
 
 
+def late(mac, agent, quiet, house):
+    """What the owner is told while a message waits for a Mac that hasn't checked in for `quiet` minutes: how the Mac is, in line
+    with what the house shows for it, and when the message gets there."""
+    seen = [m for m in house if m["name"] == mac and m.get("agent") in (None, agent)]
+    word = seen[0]["word"] if len(seen) == 1 else None
+    name, spell = mac.replace("'", "’"), "%d hours" % (quiet // 60) if quiet < 2880 else "days"
+    if word in ("Awake", "Needs a look"):
+        return ("This is taking longer than usual. %s is on and will get your message." % name if quiet < 120
+                else "%s is on, but hasn’t checked for messages for %s. It’ll get yours when it does." % (name, spell))
+    if word in LATE:
+        return "%s is %s. It’ll get your message once it’s %s." % ((name,) + LATE[word])
+    return "%s %s. It’ll get your message as soon as it’s back." % (name, "isn’t responding right now" if quiet < 120 else "hasn’t responded for " + spell)
+
+
 def with_mail(said):
     """The conversation with the messages to other Macs' agents in it, each where it was sent or answered."""
-    now, there = int(time.time() * 1000), load("macs.json", {})
-    for m in mail():
+    now, there, sent = int(time.time() * 1000), load("macs.json", {}), mail()
+    house = macs(now) if sent else []
+    for m in sent:
         mac = m["about"].replace("'", "’")
         whose = (m["agent"] or mac).replace("'", "’")
         to = there.get(m["to"], {})
@@ -694,10 +728,11 @@ def with_mail(said):
         word = (("Taken back, but %s %s" % (whose, "has it" if m["got"] else "may have seen it") if m["out"] else "Taken back") if m["back"] else "%s has it" % whose if m["got"]
                 else "%s no longer takes messages from the app, so nobody has this." % mac if to and not to.get("takes") and not m["out"]
                 else "%s no longer takes messages from the app." % mac if to and not to.get("takes")
-                else "%s hasn’t checked in for %s. This waits here until it does." % (mac, "%d minutes" % quiet if quiet < 120 else "%d hours" % (quiet // 60) if quiet < 2880 else "days") if quiet >= 3
+                else "There are two Macs called %s, so this may not get there." % mac if quiet >= 3 and any(k != m["to"] and o.get("agent") == m["agent"] for k, o in listed(m["about"]).items())
+                else late(m["about"], m["agent"], quiet, house) if quiet >= 3
                 else "%s picked it up, but hasn’t said that %s has it" % (mac, whose if m["agent"] else "its agent") if m["out"]
                 else "Waiting for %s to pick it up" % mac)
-        rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word, "back": not m["got"] and not m["back"], "quiet": quiet >= 3 and not m["got"] and not m["back"]}]
+        rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word, "back": not m["got"] and not m["back"]}]
         for row in rows + [{"from": "agent", "who": whose, **a} for a in m["answers"]]:
             said.insert(next((i for i, other in enumerate(said) if (other["at"] or "9")[:19] > row["at"][:19]), len(said)), row)
     return said
