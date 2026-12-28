@@ -458,12 +458,12 @@ test('the status shows the prompts on the screen now: closed ones are gone, a ne
 // One keychain prompt that came at T0, looked at `min` minutes later. `ps` is what runs then, `last` what runs right before the press.
 function box({ log = 'securityd[1] displaying keychain prompt for /usr/bin/security(61)', ps = '', last = null, says = {}, closes = true, names = {}, buttons = ['Always Allow', 'Deny', 'Allow'], up = [{ key: 'SecurityAgent 1', owner: 'SecurityAgent', at: new Date(T0).toISOString() }] } = {}) {
   const b = { log, ps, last, says, closes, up, pressed: [], ranges: [], logged: [], open: up.map((w) => Number(w.key.split(' ')[1])) }; // `names` is the program each prompt says is asking
-  const deps = { log: async (range) => { b.ranges.push(range); return b.log; }, programs: async () => b.ps, windows: async () => b.open.map((id) => win(id, 'SecurityAgent')),
+  const deps = { log: async (range) => { b.ranges.push(range); return b.log; }, programs: async () => b.ps, windows: async () => { if (b.blind) throw new Error('no window server'); return b.open.map((id) => win(id, 'SecurityAgent')); },
     deny: async (id, by) => {
       const no = whyNotDeny({ texts: ['An icon', `\u201c${names[id] || 'security'}\u201d wants to use your confidential information stored in "x" in your keychain.`], buttons, names: by, ps: b.last ?? b.ps });
       if (no) return { no };
       b.pressed.push(id);
-      if (b.says && !b.says.no && b.closes) b.open = b.open.filter((x) => x !== id);
+      if (b.closes) b.open = b.open.filter((x) => x !== id);
       return b.says;
     } };
   b.look = async (min) => { b.up = JSON.parse(JSON.stringify(await closeAbandoned(b.up, { deps, now: T0 + min * MIN, log: (l) => b.logged.push(l) }))); return b.up.length; };
@@ -517,11 +517,12 @@ test('a keychain prompt stays when its program has started again, whatever it ca
   const node = { log: asks('/opt/homebrew/Cellar/node/22/bin/node', 61), names: { 1: 'node' } };
   await staysOpen({ ...node, ps: runs(90, '01:00', 'npm', 'node') }, /still running/);
   await staysOpen({ ...node, last: runs(90, '00:01', 'npm', 'node') }, /has just started again/);
+  await staysOpen({ log: asks('/Applications/Café.app/Contents/MacOS/Café', 61), names: { 1: 'Café' }, ps: runs(90, '01:00', '/Applications/CafM-CM-).app/Contents/MacOS/CafM-CM-)') }, /could be missed/);
   await staysOpen({ log: asks('/opt/bin/a-name-longer-than-sixteen', 61), ps: runs(90, '01:00', 'x', 'a-name-longer-than-sixteen') }, /still running/);
 });
 
 test('a keychain prompt that Deny could not close stays for the agent, and is tried ever less often', async () => {
-  for (const [o, why] of [[{ says: null }, /Accessibility/], [{ says: { no: 'its window could not be found' } }, /could not be found/], [{ closes: false }, /did not close/]]) {
+  for (const [o, why] of [[{ says: null, closes: false }, /Accessibility/], [{ says: { no: 'its window could not be found' }, closes: false }, /could not be found/], [{ closes: false }, /did not close/]]) {
     const b = box(o), sent = [];
     for (let i = 1; i < 120; i += 1) {
       assert.equal(await b.look(i), 1);
@@ -529,9 +530,14 @@ test('a keychain prompt that Deny could not close stays for the agent, and is tr
     }
     assert.ok(b.pressed.length > 1 && b.pressed.length < 15, `${b.pressed.length} tries: each can open a tab in Orca`);
     assert.equal(b.logged.length, 2); assert.match(b.logged[0], /^looking to press Deny/); assert.match(b.logged[1], why);
-    assert.equal(sent.length, 1); assert.match(sent[0], b.closes ? /has changed nothing, and/ : /pressed Deny on .* did not close/);
+    assert.equal(sent.length, 1); assert.match(sent[0], b.says?.no || !b.says ? /has changed nothing about this prompt, and/ : /pressed Deny on .* did not close/);
     assert.equal(b.ranges.length, 1, 'telling the agent keeps who asked');
   }
+});
+
+test('the log never claims what is not known about a press whose answer was lost', async () => {
+  for (const says of [null, { no: 'Deny could not be pressed (-25204)' }]) { const b = box({ says }); assert.equal(await b.look(2), 0); assert.match(b.logged.at(-1), /^the keychain prompt 1 is gone .* not known$/); }
+  const b = box({ says: {} }); b.blind = true; assert.equal(await b.look(2), 1); assert.match(b.logged.at(-1), /could not be read$/); assert.ok(!b.up[0].pressed);
 });
 
 // .github/workflows/prompts.yml runs this: a made-up item in a keychain of its own, and the prompt macOS really draws for it.
