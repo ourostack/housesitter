@@ -293,6 +293,16 @@ test('a clock put back does not hold a warning', (t) => {
   assert.equal([0, 1].flatMap((minute) => m.job({ minute, free: 199 }).all.filter((x) => x.agent)).length, 1);
 });
 
+test('an urgent retry after the clock moves back identifies the earlier swap reading', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  m.job({ minute: 4999, free: 25, swap: 31 });
+  const failed = m.job({ minute: 5000, free: 10, swap: 37, refuse: true });
+  assert.match(failed.stderr, /did not reach ferry/);
+  const told = m.job({ minute: 0, free: 9, swap: 35 }).all.filter((x) => x.agent);
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /9\.0 GiB free, nearly full.*before the clock changed.*Swap in use then: 37\.0 GiB \(\+6\.0 GiB since /i);
+});
+
 test('a check-in stopped while it sends a warning sends it again later', (t) => {
   const m = mac(t, { ...on, tell: 'ferry' });
   m.job({ minute: 0, free: 650 });
