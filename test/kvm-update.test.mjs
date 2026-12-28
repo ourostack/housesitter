@@ -153,6 +153,21 @@ json.dump({"at": int(time.time() * 1000)}, open(home + "/s", "w")); os.replace(h
   assert.match(k.read('sitter.py'), /# newest/);
 });
 
+test('an adopt that replaces the Python files during the wait leaves only page assets and needs no restart', async (t) => {
+  const k = kvm(t, { looks: 'none' });
+  const adopt = spawn('python3', ['-c', `import json, os, sys, time
+home = sys.argv[1]
+time.sleep(0.5)
+open(home + "/sitter.py", "w").write('VERSION = "0.3.33"\\n# fixed\\n')
+json.dump({"at": int(time.time() * 1000), "sitter": "0.3.33"}, open(home + "/s", "w"))
+os.replace(home + "/s", home + "/status.json")`, k.home]);
+  t.after(() => adopt.kill());
+  const r = await k.go();
+  assert.equal(r.ok, true, r.text);
+  assert.equal(k.restarts(), 0);
+  assert.equal(k.read('page/app.js'), 'new');
+});
+
 test('an update cut off before the restart is finished by the next run, or put back from what it kept', async (t) => {
   for (const looks of ['any', 'old']) {
     const k = kvm(t, { looks });

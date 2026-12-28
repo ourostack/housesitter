@@ -210,13 +210,19 @@ def apply(home, want, contents, command, retry, proc, wait):
         if was["state"] != "behind" or (was.get("failed") and not retry):
             return was
         # The page's files are read for each request, but which ones there are is read when it starts.
-        needs = bool(load(home / STAMP, {}).get("pending")) or any(f.endswith(".py") or read(home / f) is None for f in was["changed"])
-        with between_looks(home, proc, wait) if needs else contextlib.nullcontext() as why:
+        def needs_restart(state):
+            return bool(load(home / STAMP, {}).get("pending")) or any(f.endswith(".py") or read(home / f) is None for f in state["changed"])
+
+        guarded = needs_restart(was)
+        with between_looks(home, proc, wait) if guarded else contextlib.nullcontext() as why:
             if why:
                 return dict(was, waiting=why)
             was = look(home, want)  # adopt may have been here during the wait
             if was["state"] != "behind":
                 return was
+            needs = needs_restart(was)
+            if needs and not guarded:
+                return dict(was, waiting="the sitter changed while the update was starting")
             stamp = load(home / STAMP, {})
             # What a cut-off update was replacing is still in BEFORE; the files in place may be its new ones.
             left = stamp.pop("pending", None)
