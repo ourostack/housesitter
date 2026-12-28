@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acted, holdDisabled, renderHold } from '../src/hold.mjs';
+import { acted, holdDisabled, renderHold, WONT_STOP_MS } from '../src/hold.mjs';
 import { judgeAgent, parseAgent } from '../src/agent-health.mjs';
 
 const UID = 501;
@@ -113,7 +113,7 @@ test('quiet hold reports a verified stopped Apple job and deploy sees a successf
 test('a refused Apple job must be seen stopped, and stay disabled', () => {
   const apple = 'com.apple.mediaanalysisd';
   for (const [name, before, after, label, disabledAfter, stopFails] of [
-    ['still running', running(77), running(77), apple, true, false],
+    ['started again', running(77), running(78), apple, true, false],
     ['unknown state', running(77), '\tstate = xpcproxy', apple, true, false],
     ['stopped with pid', running(77), `${idle}\n\tpid = 77`, apple, true, false],
     ['malformed pid', running(77), `${idle}\n\tpid = unknown`, apple, true, false],
@@ -137,8 +137,43 @@ test('a refused Apple job must be seen stopped, and stay disabled', () => {
     } });
     assert.ok(rows[0].error, name);
     assert.notEqual(rows[0].still_loaded, true, name);
-    if (name === 'still running') assert.match(rows[0].error, /still running as pid 77 after 5 seconds; sent SIGTERM to pid 77/);
+    if (name === 'started again') assert.match(rows[0].error, /still running as pid 78 after 5 seconds; sent SIGTERM to pid 77/);
   }
+});
+
+test('an Apple job slow to stop is no failure; the same process still there on the next hourly run is', () => {
+  const apple = 'com.apple.mediaanalysisd';
+  const HOUR = 60 * 60000;
+  const jobs = { [apple]: running(77) };
+  const lc = fakeLaunchctl({ disabledList: { [apple]: true }, jobs, refuse: apple });
+  let asked = {};
+  const at = (now, opts = {}) => {
+    asked = JSON.parse(JSON.stringify(asked)); // kept in a file between runs
+    return holdDisabled([apple], { uid: UID, run: lc.run, kill: () => {}, asked, now, sleep: () => {}, ...opts })[0];
+  };
+
+  const slow = at(0);
+  assert.deepEqual([slow.error, slow.stopping, slow.stopped, slow.still_loaded, slow.unloaded], [undefined, true, false, true, false]);
+  assert.match(renderHold([slow]), /told to stop \(pid 77\), but still running 5 seconds later/);
+  assert.equal(acted([slow]).length, 1, 'said even with --quiet');
+  jobs[apple] = stopped; // 40 seconds in, long after hold has gone
+  assert.equal(at(HOUR).error, undefined);
+  assert.deepEqual(asked, {}, 'a job seen stopped is forgotten');
+
+  jobs[apple] = running(77);
+  assert.equal(at(2 * HOUR).stopping, true);
+  assert.equal(at(2 * HOUR + 60000).stopping, true, 'a deploy runs hold again at once');
+  at(2 * HOUR + WONT_STOP_MS, { dry: true });
+  const noAnswer = (file, args) => (args[0] === 'print' ? { status: 1, stderr: 'timed out' } : lc.run(file, args));
+  assert.ok(at(2 * HOUR + WONT_STOP_MS, { run: noAnswer }).error);
+  const stuck = at(3 * HOUR);
+  assert.match(stuck.error, /still running as pid 77 60 minutes after hold first told it to stop; sent SIGTERM to pid 77\. Check with/);
+  assert.equal(stuck.stopping, undefined);
+  assert.match(renderHold([stuck, { label: 'com.apple.geod', still_loaded: true }]), /^com\.apple\.geod: .+\n✗ com\.apple\.mediaanalysisd: /, 'the failure is the last line');
+  assert.ok(at(4 * HOUR).error, 'and it keeps failing until it stops');
+
+  jobs[apple] = running(78);
+  assert.equal(at(5 * HOUR).error, undefined, 'another process gets its own time to stop');
 });
 
 test('print output cut short cannot show that an Apple job stopped', () => {
@@ -272,8 +307,10 @@ test('a job in the user domain is held there, and is off only when neither domai
   const userJobs = { [label]: running(77) };
   const refused = hold({ userJobs, refuse: label, onKill: () => { userJobs[label] = stopped; } });
   assert.deepEqual([refused.error, refused.still_loaded, refused.killed], [undefined, true, [77]]);
-  const stuck = hold({ jobs: { [label]: stopped }, userJobs: { [label]: running(77) }, refuse: label });
-  assert.match(stuck.error, /still running as pid 77 after 5 seconds; sent SIGTERM to pid 77\. Check with/);
+  const slow = hold({ jobs: { [label]: stopped }, userJobs: { [label]: running(77) }, refuse: label });
+  assert.deepEqual([slow.error, slow.stopping, slow.pid], [undefined, true, 77]);
+  const stuck = hold({ jobs: { [label]: stopped }, userJobs: { [label]: running(77) }, refuse: label }, { asked: { [`user/${UID}/${label}`]: { pid: 77, since: 0 } } });
+  assert.match(stuck.error, /still running as pid 77 \d+ minutes after hold first told it to stop; sent SIGTERM to pid 77\. Check with/);
 
   assert.equal(stuck.still_loaded, undefined, 'one copy held and one failed is a failure');
   const partly = hold({ jobs: { [label]: stopped }, userJobs: { [label]: stopped } }, { run: (() => {
