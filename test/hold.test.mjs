@@ -146,30 +146,30 @@ test('an Apple job slow to stop is no failure; the same process still there on t
   const HOUR = 60 * 60000;
   const jobs = { [apple]: running(77) };
   const lc = fakeLaunchctl({ disabledList: { [apple]: true }, jobs, refuse: apple });
-  let asked = {}, clock = 0, stopsAt = Infinity;
+  let asked = {};
   const at = (now, opts = {}) => {
-    clock = now;
     asked = JSON.parse(JSON.stringify(asked)); // kept in a file between runs
-    return holdDisabled([apple], { uid: UID, run: lc.run, kill: () => {}, asked, now, sleep: (ms) => { clock += ms; if (clock >= stopsAt) jobs[apple] = stopped; }, ...opts })[0];
+    return holdDisabled([apple], { uid: UID, run: lc.run, kill: () => {}, asked, now, sleep: () => {}, ...opts })[0];
   };
 
-  stopsAt = 40000;
   const slow = at(0);
   assert.deepEqual([slow.error, slow.stopping, slow.stopped, slow.still_loaded, slow.unloaded], [undefined, true, false, true, false]);
   assert.match(renderHold([slow]), /told to stop \(pid 77\), but still running 5 seconds later/);
   assert.equal(acted([slow]).length, 1, 'said even with --quiet');
-  jobs[apple] = stopped;
+  jobs[apple] = stopped; // 40 seconds in, long after hold has gone
   assert.equal(at(HOUR).error, undefined);
   assert.deepEqual(asked, {}, 'a job seen stopped is forgotten');
 
-  stopsAt = Infinity;
   jobs[apple] = running(77);
   assert.equal(at(2 * HOUR).stopping, true);
   assert.equal(at(2 * HOUR + 60000).stopping, true, 'a deploy runs hold again at once');
   at(2 * HOUR + WONT_STOP_MS, { dry: true });
+  const noAnswer = (file, args) => (args[0] === 'print' ? { status: 1, stderr: 'timed out' } : lc.run(file, args));
+  assert.ok(at(2 * HOUR + WONT_STOP_MS, { run: noAnswer }).error);
   const stuck = at(3 * HOUR);
   assert.match(stuck.error, /still running as pid 77 60 minutes after hold first told it to stop; sent SIGTERM to pid 77\. Check with/);
   assert.equal(stuck.stopping, undefined);
+  assert.match(renderHold([stuck, { label: 'com.apple.geod', still_loaded: true }]), /^com\.apple\.geod: .+\n✗ com\.apple\.mediaanalysisd: /, 'the failure is the last line');
   assert.ok(at(4 * HOUR).error, 'and it keeps failing until it stops');
 
   jobs[apple] = running(78);

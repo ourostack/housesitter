@@ -254,7 +254,6 @@ async function holdCmd() {
   const unfinished = path.join(Copilot.stateDir(), 'hold.json');
   const asked = Rec.readJson(unfinished, {});
   const rows = labels ? Hold.holdDisabled(labels, { dry, asked }) : [];
-  if (labels && !dry) Rec.writeJson(unfinished, asked);
   const failed = rows.some((r) => r.error);
   const text = labels === null ? Hold.NO_LIST : Hold.renderHold(rows) || Hold.ALL_OFF(rows.length);
   if (dry) {
@@ -266,6 +265,7 @@ async function holdCmd() {
   if (json) emit({ ok: !failed, ...(failed ? { code: 'action-failed', message: 'launchctl would not turn some jobs off: see the rows' } : {}), rows });
   else if (Hold.acted(rows).length) say(text);
   else if (labels !== null && !quiet) say(text);
+  if (labels) Rec.writeJson(unfinished, asked); // after the rows, so a full disk can't hide them
   if (failed) throw new Refusal('action-failed', 'launchctl would not turn some jobs off: see the rows above');
   return 0;
 }

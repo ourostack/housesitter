@@ -87,6 +87,11 @@ export function holdDisabled(labels, { asked = {}, now = Date.now(), uid = proce
           } else errors.push(left.state === 'running' ? `still running${left.pid ? ` as pid ${left.pid}` : ''} after 5 seconds` : 'stop not verified');
         }
       }
+      // Not reached when launchctl itself failed: that says nothing about the job, so what earlier runs left stands.
+      if (!dry) {
+        if (unfinished) asked[target] = unfinished;
+        else delete asked[target];
+      }
       if (job && !errors.length) {
         row.unloaded = true;
         row.stopped = job.pid !== null;
@@ -100,10 +105,6 @@ export function holdDisabled(labels, { asked = {}, now = Date.now(), uid = proce
       row.disabled_again = !was;
     } catch (e) {
       errors.push(e.message);
-    }
-    if (!dry) {
-      if (unfinished) asked[target] = unfinished;
-      else delete asked[target];
     }
     if (errors.length) {
       const sent = signalled && !row.unloaded ? `; sent SIGTERM to pid ${row.pid}` : '';
@@ -129,8 +130,9 @@ export function holdDisabled(labels, { asked = {}, now = Date.now(), uid = proce
 /** What this run did, or couldn't. An Apple job that was already off, and that macOS keeps loaded, is no news each hour. */
 export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.stopping || r.error);
 
+// Failures come last, where the agent check looks for the lines a failed run ended with (agent-health.mjs).
 export function renderHold(rows) {
-  return rows.filter((r) => r.still_loaded || acted([r]).length).map((r) => {
+  return rows.filter((r) => r.still_loaded || acted([r]).length).sort((a, b) => Boolean(a.error) - Boolean(b.error)).map((r) => {
     if (r.error) return `✗ ${r.label}: ${r.error}`;
     const verb = r.dry_run ? 'would ' : '';
     if (r.stopping) return `${r.label}: disabled${r.disabled_again ? ' again (it had come back on)' : ''} and told to stop (pid ${r.pid}), but still running 5 seconds later. A busy Mac can take longer; the next hourly run fails if that process is still there`;
