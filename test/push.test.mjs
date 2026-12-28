@@ -265,6 +265,35 @@ print(page.houses("192.0.2.1")[0])
   assert.deepEqual(kinds(calls), ['unavailable', 'available']);
 });
 
+test('only a recent sign-in refusal starts an agent notice, and a fallback clears it', async (t) => {
+  const { pass, due } = houses(t), calls = apple(t, () => new Response(null, { status: 200 }));
+  const address = await register(), secret = new URL(address).pathname.slice(1), copy = '1'.repeat(32);
+  const key = `${createHash('sha256').update(secret).digest('hex')}.${copy}.${createHmac('sha256', secret).update(`agent:${copy}`).digest('hex')}`;
+  const fetchFn = (_, opts) => worker.fetch(new Request(macs(address), opts), env);
+  const check = async (can_answer, cannot_answer) => {
+    const data = { agent: 'ferry', ready: true, daemon_running: true, can_answer, cannot_answer };
+    const run = () => ({ status: 0, stdout: JSON.stringify({ data }) });
+    await stillHere([key], { fetchFn, report: agentReport('Ferry', { run }) });
+  };
+  await post(here(address));
+  await check(true, null);
+  for (let i = 0; i < 20; i++) {
+    await check(false, { reason: 'sign_in', last_ms_ago: 300000 });
+    await post(here(address));
+    await pass(1);
+  }
+  assert.deepEqual(kinds(calls), []);
+  for (let i = 0; i < 16; i++) {
+    await check(false, { reason: 'sign_in', last_ms_ago: 1000 });
+    await post(here(address));
+    await pass(1);
+  }
+  assert.deepEqual(kinds(calls), ['unavailable']);
+  await check(true, null);
+  await due();
+  assert.deepEqual(kinds(calls), ['unavailable', 'available']);
+});
+
 test('agent alerts retry, see recovery during delivery, and stop on a removed phone', async (t) => {
   const { all, pass, due } = houses(t);
   const address = await register();
