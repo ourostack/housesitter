@@ -139,7 +139,8 @@ function appCrashes(dir, times) {
     const file = path.join(dir, entry.name);
     // The report can finish writing just after the first sighting. Only captureTime dates the crash.
     const { mtimeMs } = fs.lstatSync(file);
-    if (!times.some((at) => mtimeMs > at - MIN && mtimeMs <= at + 5000)) continue;
+    const sightings = times.filter((at) => mtimeMs > at - MIN && mtimeMs <= at + 5000);
+    if (!sightings.length) continue;
     const text = readReport(file), split = text.indexOf('\n');
     if (split < 0) throw new Error('Missing crash report header');
     const header = JSON.parse(text.slice(0, split));
@@ -148,7 +149,7 @@ function appCrashes(dir, times) {
     if (body.isNonFatal || body.isSimulated) continue;
     const at = Date.parse(body.captureTime);
     if (!Number.isFinite(at)) throw new Error('Missing crash time');
-    if (!times.some((t) => near(t, at))) continue;
+    if (!sightings.some((t) => near(t, at))) continue;
     const { procName: name, procPath: filePath } = body;
     if (typeof filePath !== 'string' || !/\.app\/(?:Contents\/MacOS\/)?[^/]+$/.test(filePath)) continue;
     // Never forward a path, bundle identifier, arbitrary filename or free-form report text.

@@ -144,6 +144,7 @@ test('an unreadable system prompt gets a private crash clue for its own first si
   report('Orchard Demo', -40, 7);
   report('Editor', 68, 1, { written: 73 });
   report('Old', -3600, 1);
+  report('Delayed', -30, 1, { written: 65 }); // Only its write time fits the second window.
   report('Tool', -1, 1, { body: { procPath: '/usr/bin/Tool' } });
   const first = await openPrompts([], { ...deps, windows }, T0);
   const both = async () => [...(await windows()), win(2, 'UserNotificationCenter')];
@@ -153,7 +154,7 @@ test('an unreadable system prompt gets a private crash clue for its own first si
   const [, a, b] = text.split('- a system prompt');
   assert.match(a, /"Orchard Demo" \(simulator\).*may be unrelated/);
   assert.match(b, /"Editor" \(Mac app\).*may be unrelated/);
-  assert.doesNotMatch(text, /private[-.]|Old|Tool|\.ips|\/Users|\/Applications/);
+  assert.doesNotMatch(text, /private[-.]|Old|Delayed|Tool|\.ips|\/Users|\/Applications/);
   assert.doesNotMatch(JSON.stringify([logged, saved, second]), /Orchard Demo|Editor|private[-.]|simulator|Mac app/);
   assert.deepEqual(saved.map((w) => w.notice), [undefined, undefined]);
   assert.equal((await send(saved)).text, undefined, 'no second notice');
