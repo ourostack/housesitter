@@ -91,6 +91,22 @@ test('an app that does not start again counts as one pause, stays on the page, a
   assert.equal(m.woken.length, 63);
 });
 
+test('what was over before it could be told is not told as if it still were so', async () => {
+  const m = mac();
+  m.apps = { Messages: paused({ stuck: true, kernel: true, mark: true }) };
+  await m.look(0); await m.look(1);
+  Object.assign(m.apps.Messages, { stuck: false, paused: false });
+  await m.look(2); await m.look(61);
+  assert.match(m.sent[1], /Messages was found paused at .* It runs again\./);
+  assert.doesNotMatch(m.sent[1], /not started again/);
+  m.apps.Messages.idle = true; await m.look(62); m.apps.Messages.turns += 1; await m.look(130);
+  assert.deepEqual([m.sent.length, m.page(130)], [2, ''], 'the mark it kept is no new pause');
+
+  const n = mac({ short: false, boxes: [7], memoryBox: true, close: null });
+  n.ok = false; await n.look(0); n.boxes = []; n.ok = true; await n.look(6);
+  assert.equal(n.sent.length, 1);
+});
+
 test('what was done is told even when the look after it fails', async () => {
   const m = mac();
   m.apps = { Messages: paused() }; m.fails = 2;

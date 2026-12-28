@@ -56,7 +56,14 @@ export async function look({ state, kvm = null, deps = realDeps(), now = Date.no
       // macOS may leave its mark on an app that runs again, which may then just be idle: only a long stand counts there.
       return !x.traced && still(same(first, x), x) && (x.stopped || (x.mark && !(known && now - Date.parse(m.since) < IDLE)));
     });
-    for (const app of Object.keys(st.paused)) if (waiting(app) && !paused.some((x) => x.app === app)) st.paused[app].now = 'runs';
+    const markLeft = (x) => { if (x.mark) st.marked[x.app] = { started: x.started, turns: x.turns, since: iso(now) }; };
+    for (const [app, p] of Object.entries(st.paused)) {
+      if (!waiting(app) || paused.some((x) => x.app === app)) continue;
+      const x = second.find((y) => y.app === app && y.started === p.started), e = st.events.find((y) => y.key === `woke ${app}`);
+      p.now = x ? 'runs' : 'ended';
+      if (x) markLeft(x);
+      if (e) e.line = `${app} was found paused at ${hhmm(Date.parse(p.at))} while memory was short. Housesitter told it to carry on. ${x ? 'It runs again' : 'It has ended since'}.`; // or it would be told later as still paused
+    }
     const fresh = [];
     for (const x of paused) {
       const was = st.paused[x.app], key = `woke ${x.app}`;
@@ -78,12 +85,13 @@ export async function look({ state, kvm = null, deps = realDeps(), now = Date.no
     for (const x of paused) {
       const e = st.events.find((y) => y.key === `woke ${x.app}`), after = last && same(last, x);
       st.paused[x.app].now = !last ? 'unread' : left.includes(x) ? 'still' : after ? 'runs' : 'ended';
-      if (st.paused[x.app].now === 'runs' && after.mark) st.marked[x.app] = { started: x.started, turns: after.turns, since: iso(now) };
+      if (st.paused[x.app].now === 'runs') markLeft(after);
       e.line += { unread: ' Whether it runs again could not be read.', still: ' It has not started again.', runs: ' It runs again.', ended: ' It has ended since.' }[st.paused[x.app].now];
       if (fresh.includes(x)) recordIncident(state, { at: iso(now), kind: 'memory', evidence: e.line });
     }
   }
 
+  st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.boxes.includes(Number(e.key.slice(4))));
   const boxes = [];
   for (const id of seen.boxes) {
     const box = st.boxes.find((b) => b.id === id) ?? { id, since: iso(now) };
