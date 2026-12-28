@@ -13,8 +13,12 @@ import { configPath } from './config.mjs';
 const LABEL = /^[A-Za-z0-9 ._-]{3,128}$/;
 const NOT_LOADED = 113; // launchctl print: "Could not find service"
 const STOP_TRIES = 50; // 5 seconds, the exit timeout launchd itself gives an agent such as mediaanalysisd
+// A busy Mac can take 40 seconds to stop one. A deploy runs hold again within that, so only the same process still there this
+// much later counts as one that won't stop.
+export const WONT_STOP_MS = 10 * 60000;
 
-export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, kill = (pid) => process.kill(pid, 'SIGTERM'), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), dry = false } = {}) {
+// `asked` is what earlier runs left unfinished, { "<domain>/<label>": { pid, since } }, and is updated in place for the next run.
+export function holdDisabled(labels, { asked = {}, now = Date.now(), uid = process.getuid(), run = spawnSync, kill = (pid) => process.kill(pid, 'SIGTERM'), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), dry = false } = {}) {
   const lc = (op, target) => {
     const { status, stdout, stderr, signal, error } = run('/bin/launchctl', [op, target], { encoding: 'utf8', timeout: 10000 });
     if (!error && !signal && status === 0) return stdout || '';
@@ -44,7 +48,8 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     const row = { label, disabled_again: false, unloaded: false, stopped: false, pid: null, ...(dry ? { dry_run: true } : {}) };
     const errors = [];
     let signalled = false;
-    let held = null; // an Apple agent macOS won't unload, once it is seen stopped
+    let held = null; // an Apple agent macOS won't unload, once it is seen stopped or given time to
+    let unfinished = null;
     try {
       if (loadedOnly && inspect(target) === null) return null;
       const was = disabled();
@@ -73,8 +78,13 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
             sleep(100);
             left = inspect(target);
           }
+          const first = asked[target]?.pid === row.pid ? asked[target].since : now;
           if (!left || left.stopped) held = { still_loaded: Boolean(left), unloaded: !left };
-          else errors.push(left.state === 'running' ? `still running${left.pid ? ` as pid ${left.pid}` : ''} after 5 seconds` : 'stop not verified');
+          else if (signalled && left.pid === row.pid) {
+            unfinished = { pid: row.pid, since: first };
+            if (now - first < WONT_STOP_MS) held = { still_loaded: true, stopping: true, stopped: false };
+            else errors.push(`still running as pid ${row.pid} ${Math.round((now - first) / 60000)} minutes after hold first told it to stop`);
+          } else errors.push(left.state === 'running' ? `still running${left.pid ? ` as pid ${left.pid}` : ''} after 5 seconds` : 'stop not verified');
         }
       }
       if (job && !errors.length) {
@@ -91,6 +101,10 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     } catch (e) {
       errors.push(e.message);
     }
+    if (!dry) {
+      if (unfinished) asked[target] = unfinished;
+      else delete asked[target];
+    }
     if (errors.length) {
       const sent = signalled && !row.unloaded ? `; sent SIGTERM to pid ${row.pid}` : '';
       row.error = `${errors.join('; ')}${sent}`;
@@ -102,22 +116,24 @@ export function holdDisabled(labels, { uid = process.getuid(), run = spawnSync, 
     if (typeof label !== 'string' || !LABEL.test(label)) return { label, error: 'not a launchd label' };
     // Most agents load into the desktop session's domain, and some of Apple's (com.apple.geod) into the user's.
     const gui = holdIn(`gui/${uid}`, label), user = holdIn(`user/${uid}`, label, true);
-    const row = user ? { ...gui, pid: user.pid ?? gui.pid } : gui;
-    for (const k of user ? ['disabled_again', 'unloaded', 'stopped', 'still_loaded'] : []) if (user[k]) row[k] = true;
+    const row = user ? { ...gui, pid: gui.stopping ? gui.pid : user.pid ?? gui.pid } : gui;
+    for (const k of user ? ['disabled_again', 'unloaded', 'stopped', 'still_loaded', 'stopping'] : []) if (user[k]) row[k] = true;
     const why = [...new Set([gui.error, user?.error].filter(Boolean))].join('; ');
     if (row.still_loaded) row.unloaded = false; // loaded in either domain is loaded
-    if (why) { row.error = `${why}. Check with housesitter hold --dry-run`; delete row.still_loaded; }
+    if (row.stopping) row.stopped = false; // and running in either is running
+    if (why) { row.error = `${why}. Check with housesitter hold --dry-run`; delete row.still_loaded; delete row.stopping; }
     return row;
   });
 }
 
 /** What this run did, or couldn't. An Apple job that was already off, and that macOS keeps loaded, is no news each hour. */
-export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.error);
+export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.stopping || r.error);
 
 export function renderHold(rows) {
   return rows.filter((r) => r.still_loaded || acted([r]).length).map((r) => {
     if (r.error) return `✗ ${r.label}: ${r.error}`;
     const verb = r.dry_run ? 'would ' : '';
+    if (r.stopping) return `${r.label}: disabled${r.disabled_again ? ' again (it had come back on)' : ''} and told to stop (pid ${r.pid}), but still running 5 seconds later. A busy Mac can take longer; the next hourly run fails if that process is still there`;
     if (r.still_loaded) return `${r.label}: disabled ${r.disabled_again ? 'again (it had come back on) ' : ''}and ${r.stopped ? `stopped (pid ${r.pid})` : 'not running'}, but still loaded: macOS won't unload its own agents, so it can start again`;
     const steps = [r.disabled_again ? `${verb}disable it again (it had come back on)` : null,
       r.unloaded ? `${verb}${r.dry_run && r.label.startsWith('com.apple.') ? 'try to unload it (macOS may refuse)' : 'unload it'}` : null, r.stopped ? `${verb}stop it (pid ${r.pid})` : null].filter(Boolean);
