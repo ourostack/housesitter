@@ -204,6 +204,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     assert.equal((await deps.look(0)).boxes.length, 1);
     await again();
     assert.deepEqual((await deps.look(0)).boxes, []);
+    await again(6 * MIN); // the agent heard of BlueBubbles a minute before
     assert.match(sent.at(-1), /Housesitter closed it/);
 
     execFileSync('/usr/bin/defaults', ['delete', 'com.apple.loginwindow', 'DebugShowLowMemoryPanel']);
