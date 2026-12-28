@@ -3,7 +3,7 @@ import OuroFeelCore
 import OuroHXTesting
 import XCTest
 
-/// Ouro Feel on every main screen, against the page's made-up Macs. It can't judge an open Duo yet (ouro-ui-apple#486).
+/// Ouro Feel on every main screen, against the page's made-up Macs: shut on every iPhone, and open and half open on a Duo.
 @MainActor final class FeelTests: XCTestCase {
     private let sample = "http://127.0.0.1:4173"
     private let app = XCUIApplication()
@@ -51,6 +51,28 @@ import XCTest
             if close.exists { close.tap() }
             XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
             look("with its work closed")
+        }
+    }
+
+    /// Shut is `testEveryScreen`, which CI runs on a shut Duo of its own.
+    func testEveryScreenInEveryFold() async throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        let hinge = try OuroDuoHinge()
+        // Another test can leave the Duo on its side, and only its own button turns it back.
+        try hinge.set(.closed)
+        start("13")
+        for _ in 0..<3 where app.frame.width > app.frame.height { try hinge.rotateRight() }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width, "the shut Duo is upright")
+        for (posture, name) in [(OuroDuoHinge.Posture.open, "open"), (.partiallyOpen, "half open")] {
+            try hinge.set(posture)
+            for (light, hour) in hours {
+                start(hour)
+                sleep(2)
+                try hinge.shot("feel \(name) \(light) the clock")
+                let feel = OuroFeel(app)
+                XCTContext.runActivity(named: "the clock on the house, \(name), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
+                try await walk("\(name), \(light)", hour: hour) { try hinge.shot("feel \(name) \(light) \($0)") }
+            }
         }
     }
 
@@ -261,40 +283,41 @@ import XCTest
     }
 
     /// Each screen from a fresh start, so one that fails doesn't hide the next.
-    private func walk(_ posture: String, hour: String) async throws {
+    private func walk(_ posture: String, hour: String, shot: (String) throws -> Void = { _ in }) async throws {
         let feel = OuroFeel(app)
-        func look(_ screen: String) {
+        func look(_ screen: String) throws {
             sleep(2)
+            try shot(screen)
             XCTContext.runActivity(named: "\(screen), \(posture)") { _ in feel.look().forEach { feel.expect($0) } }
         }
         start(hour)
-        look("the house")
+        try look("the house")
         openItsWork()
-        look("its own work")
+        try look("its own work")
 
         start(hour)
         tapAboveTheBox(see("Studio"), in: app)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20))
-        look("a Mac")
+        try look("a Mac")
         control.tap()
         _ = see("The screen of Studio")
         app.buttons["Keyboard"].firstMatch.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-        look("controlling a Mac, typing")
+        try look("controlling a Mac, typing")
 
         // A long chat with the keyboard up.
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start(hour)
         let list = "Conversation with Housesitter"
         feel.expect(feel.listStaysFilled(list, for: 5) { [app] in app.buttons["Ask Housesitter"].firstMatch.tap() })
-        look("the chat")
+        try look("the chat")
         feel.expect(feel.listReachesTheSides(list))
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
         feel.expect(feel.listStaysFilled(list))
-        look("the chat, typing")
+        try look("the chat, typing")
         feel.expect(feel.clockStaysReadable(scrolling: list))
-        look("the chat, scrolled up")
+        try look("the chat, scrolled up")
         let jump = app.buttons["Jump to latest"].firstMatch
         if jump.exists { feel.expect(feel.listStaysFilled(list) { jump.tap() }) }
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
