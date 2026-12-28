@@ -57,6 +57,7 @@ export function pluginItem(p, name) {
   if (name && p.problem === 'settings') note.push('repair .mcp.json on the KVM');
   if (name && p.state === 'behind') note.push(`update with housesitter update-kvm ${name}`);
   if (p.old_tools) note.push(`${p.old_tools} running ${p.old_tools === 1 ? 'tool still uses' : 'tools still use'} the code from before its last update, until the KVM's agent starts ${p.old_tools === 1 ? 'it' : 'them'} again`);
+  else if (p.previous) note.push("agent tools use the updated code at their next start");
   return { dot, text: [`Housesitter plugin: ${what} · bundled ${p.release}`, ...note].join('; ') };
 }
 
