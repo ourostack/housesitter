@@ -16,7 +16,11 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
+slow = threading.Timer(30, lambda: traceback.print_stack(sys._current_frames()[threading.main_thread().ident]))
+slow.daemon = True
+slow.start()  # a start this slow says where it is; in CI most take under a second
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
@@ -342,5 +346,6 @@ page.Handler.do_GET = get
 threading.Thread(target=collect, daemon=True).start()
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
+slow.cancel()
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)
 server.serve_forever()

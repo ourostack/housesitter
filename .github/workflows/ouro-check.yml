@@ -32,7 +32,8 @@ jobs:
             registry/ouro
       - run: |
           python3 scripts/page-sample.py 4173 &
-          curl -fs --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ > /dev/null
+          # A minute: on a slow runner ten seconds wasn't enough (run 52218085028), and by then the page has said where it is.
+          curl -fsS --retry 60 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ > /dev/null
       - uses: ./.ouro-ui/.github/actions/check
         with:
           targets: http://127.0.0.1:4173/
