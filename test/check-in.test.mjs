@@ -123,6 +123,12 @@ test('each KVM passes on its own Mac; a new one, one that is down and one that i
   assert.deepEqual(said.map((k) => [k.kvm, k.online, k.mac?.name ?? null]), [['a', true, 'Studio'], ['new', true, null], ['down', true, null], ['off', false, null]]);
 });
 
+test('a KVM with an unknown caller still tells the Macs what it knows', async () => {
+  const fetchFn = async () => Response.json({ error: "Can't check your identity", own: { name: 'Studio' }, macs: [] }, { status: 503 });
+  const [said] = await heardFrom([{ kvm: 'a', online: true }], { fetchFn });
+  assert.equal(said.mac.name, 'Studio');
+});
+
 test('an agent hears once that a KVM is silent and once that it is back, also when its Mac is down with it', async () => {
   const [a, b, now] = ['kvm-a.example.ts.net', 'kvm-b.example.ts.net', 1e12];
   const row = (checkedIn) => ({ name: 'Studio', silent: { kvm: b, since: now - 7 * 60000, checked_in: checkedIn } });
