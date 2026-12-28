@@ -215,7 +215,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
       return false;
     });
     for (const c of loose) {
-      try { fs.renameSync(c.dir, c.dir + ASIDE); moved.push(c); } catch (e) { stay(c.dir, `it could not be set aside and copied (${e.code || e.message})`); }
+      try { if (fs.existsSync(c.dir + ASIDE)) throw new Error('that name is taken'); fs.renameSync(c.dir, c.dir + ASIDE); moved.push(c); } catch (e) { stay(c.dir, `it could not be set aside and copied (${e.code || e.message})`); }
     }
     if (!moved.length) return null;
     const used = uses();
@@ -249,7 +249,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     for (const c of batch) {
       const { dir } = c;
       if (full) { next ??= dir; continue; }
-      if (Date.now() > until) { finish(); wait(dir); continue; }
+      if (dir !== first && Date.now() > until) { finish(); wait(dir); continue; }
       const why = used(dir);
       if (why) { stay(dir, why); continue; }
       if (dry || c.rest) {
@@ -268,11 +268,12 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   };
 
   // What an earlier run left half done comes first, wherever the turn is and however little time there is: a folder it only set aside
-  // lost nothing yet, so that one gets its name back, and is judged another day.
-  const all = folders(), aside = all.filter((d) => d.endsWith(ASIDE)), begun = all.filter((d) => d.endsWith(EMPTYING)), turn = inTurn(all.filter((d) => !aside.includes(d) && !begun.includes(d)), from), list = [...begun, ...turn], [first, second = null] = turn;
+  // lost nothing yet, so that one gets its name back, and is judged another day. When something else has that name by now, it is
+  // judged like any other.
+  const all = folders(), aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), turn = inTurn(all.filter((d) => !aside.includes(d) && !begun.includes(d)), from), list = [...begun, ...turn], [first] = turn;
   for (const d of aside) {
     const own = d.slice(0, -ASIDE.length);
-    try { if (!dry && !fs.existsSync(own)) fs.renameSync(d, own); } catch { /* the next run tries again */ }
+    try { if (!dry) fs.renameSync(d, own); } catch { /* the next run tries again */ }
     stay(d, 'an earlier run stopped while checking it');
   }
   let i = 0, spent = false;
@@ -291,7 +292,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   }
   if (i < list.length) next ??= list[i];
   if (!full) for (; i < list.length; i++) wait(list[i]);
-  if (next && next === first && i > begun.length) next = second; // it had its try, and must not hold up the rest
+  if (begun.includes(next)) next = from; // those come first anyway, so the turn keeps its place
   return { removed, bytes, next };
 }
 

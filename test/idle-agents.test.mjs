@@ -208,6 +208,11 @@ test('a folder an earlier run set aside gets its name back however little time t
     const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: (d, until) => { if (d !== at('b')) return false; slowly(Math.max(0, until - Date.now()) + 1); return true; } });
     for (let i = 0; fs.existsSync(at('c')) && i < 3; i++) await m.sweep(SHORT, {}, { idle, openSnapshot: () => () => false });
     assert.deepEqual(fs.readdirSync(m.pad), ['b']);
+    // A tool made a new folder under the name of one that was set aside: both go, one run after the other.
+    for (const n of ['a', `a${ASIDE}`]) write(path.join(at(n), 'f'), n);
+    age(m.pad);
+    const r = [await m.sweep(), await m.sweep()].flatMap((x) => x.removed).filter((x) => path.basename(x.dir).startsWith('a'));
+    assert.deepEqual(r.map((x) => fs.readFileSync(path.join(x.saved, 'files', 'f'), 'utf8')), [`a${ASIDE}`, 'a']);
   } finally { m.done(); }
 });
 
