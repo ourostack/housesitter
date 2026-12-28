@@ -189,6 +189,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     for (let i = 0; i < 20 && !(orca.traced && !orca.runs); i += 1) { orca = await one('Orca'); t.diagnostic(`the debugged app: ${JSON.stringify(orca)}`); }
     assert.deepEqual(orca, { runs: false, traced: true }, 'the debugger holds it');
     process.kill(stopped, 'SIGSTOP');
+    await wait(3000); // stopping takes the app one last turn
     assert.equal((await one('BlueBubbles')).runs, false);
     const took = await again();
     t.diagnostic(`one look took ${took} ms`);
