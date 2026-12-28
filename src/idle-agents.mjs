@@ -8,7 +8,7 @@ import path from 'node:path';
 // A folder being removed is renamed first, so nothing can start using it meanwhile: to ASIDE for the last checks and the copies, which
 // a later run undoes, then to EMPTYING, which a later run finishes, so a half-empty folder never gets its own name back.
 export const ASIDE = '.housesitter-removing', EMPTYING = '.housesitter-emptying';
-export const SAVE = { file: 10 * 1048576, total: 200 * 1048576, files: 5000, worth: 1048576 }; // what is copied out of one folder at most, and a folder with more small files stays; one in a temp folder that would free less than `worth` beyond that stays too
+export const SAVE = { file: 10 * 1048576, total: 200 * 1048576, files: 5000, worth: 1048576 }; // what is copied out of one folder at most; a nonempty temp folder that would free less than `worth` beyond that stays too
 const PROTECTED = /^(AgentBundles|vault|vm-extra\.img)$/i;
 const LOG = /\.(log|jsonl)$/i;
 const has = (...p) => fs.existsSync(path.join(...p));
@@ -45,7 +45,7 @@ const under = (p, dir) => p === dir || p.startsWith(`${dir}/`);
 // one, since what listens on it may show under another name.
 function look(top, { since, until, moved = false, sockets = true }) {
   const outputs = [], clones = [], files = [], me = process.getuid?.();
-  let device, bytes = 0;
+  let device, bytes = 0, empty = true;
   const stack = [{ p: top, output: false, checkout: false }];
   while (stack.length) {
     const { p, output, checkout } = stack.pop();
@@ -58,13 +58,13 @@ function look(top, { since, until, moved = false, sockets = true }) {
     if (Math.max(st.mtimeMs, moved && p === top ? 0 : st.ctimeMs) >= since) return { why: 'it changed within 24 h' };
     bytes += st.blocks * 512;
     if (!sockets && !checkout && st.isSocket()) return { why: 'it holds a socket' };
-    if (!st.isDirectory()) { if (st.isFile() && !output && !checkout) files.push({ p, size: st.size }); continue; }
+    if (!st.isDirectory()) { empty = false; if (st.isFile() && !output && !checkout) files.push({ p, size: st.size }); continue; }
     let names; try { names = fs.readdirSync(p); } catch { return { why: 'it could not be read' }; }
     const git = names.includes('.git') || ['HEAD', 'objects', 'refs'].every((n) => names.includes(n)), kind = output || git ? null : outputKind(p);
     if (kind) { outputs.push(p); clones.push(...(PACKAGE_CLONES[kind] || []).map((n) => path.join(p, n))); }
     for (const n of names) stack.push({ p: path.join(p, n), output: output || madeEntry(kind, p, n), checkout: git || (checkout && !kind) });
   }
-  return { outputs, clones, files, bytes };
+  return { outputs, clones, files, bytes, empty };
 }
 
 // Files git ignores in the checkouts (`.env`, notes) exist nowhere else either; null when git did not say.
@@ -146,6 +146,20 @@ export function inTurn(list, next, key = (x) => x) {
   return [...all.slice(at), ...all.slice(0, at)].map(([, x]) => x);
 }
 
+// Visit both ends and then the middle of each remaining range, so a short temp sweep looks throughout the list.
+function spreadTurn(list, next) {
+  const sorted = inTurn(list, null), order = [], ranges = [[0, sorted.length - 1]];
+  if (sorted.length) order.push(sorted[0]);
+  if (sorted.length > 1) order.push(sorted[sorted.length - 1]);
+  for (let i = 0; i < ranges.length; i++) {
+    const [lo, hi] = ranges[i], mid = Math.floor((lo + hi) / 2);
+    if (mid <= lo) continue;
+    order.push(sorted[mid]); ranges.push([lo, mid], [mid, hi]);
+  }
+  const start = next && (sorted.find((d) => d >= next) || sorted[0]), at = Math.max(0, order.indexOf(start));
+  return [...order.slice(at), ...order.slice(0, at)];
+}
+
 const NO_TIME = 'there was no time left to check it';
 const BATCH = 500; // folders judged before the processes and open files are listed for them all at once: a list for each takes seconds
 const GROUP = 20; // of those, how many are set aside, checked once more and removed together
@@ -153,7 +167,7 @@ const GROUP = 20; // of those, how many are set aside, checked once more and rem
 /** Judges every scratch folder `deps.idle.folders()` names, in turn from `next`. Returns { removed: [{ dir, bytes, saved, left_out }],
  * bytes, next }: `saved` is the folder with copies of its small files and a list, `left_out` names those too big to copy, `next` where
  * the next run starts when this one ran out of time. `temp`: the folders are in a temp folder, where a process working in the temp
- * folder itself says nothing, and one that would free almost nothing beyond its copies stays. */
+ * folder itself says nothing, and a nonempty one that would free almost nothing beyond its copies stays. */
 export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false, temp = false, next: from = null }) {
   const { folders, saved, gitsIn, git, gitAt, processes, locked, rescueRoot } = deps.idle, removed = [], since = now - quiet;
   const OPEN = 'a process has it open', USED = temp ? 'a running process names it' : 'a running process names it, or works in the scratchpad itself', SMALL = 'it would free less than 1 MiB', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -177,7 +191,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     if (why) return { why };
     const seen = look(dir, { since, until: stop, sockets: !temp });
     if (seen.why) return seen.why === NO_TIME ? { slow: true } : { why: seen.why };
-    if (temp && seen.bytes < SAVE.worth) return { why: SMALL };
+    if (temp && !seen.empty && seen.bytes < SAVE.worth) return { why: SMALL };
     const skip = (d) => seen.clones.includes(d), ok = saved(dir, skip), gits = gitsIn(dir, skip);
     if (ok !== true || !gits) return { why: ok === true ? 'its git checkouts could not be listed' : ok };
     const hidden = gits.reduce((found, g) => found || hiddenWork(g, git), null), linked = gits.filter((g) => !g.own && !under(g.common, dir));
@@ -188,8 +202,8 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     const all = [...seen.files, ...ignored].filter((f) => path.basename(f.p) !== '.DS_Store').map((f) => ({ ...f, rel: path.relative(dir, f.p) }));
     const fits = (f) => f.size <= SAVE.file || LOG.test(f.p), small = all.filter(fits), big = all.filter((f) => !fits(f)).map((f) => f.rel), copied = small.reduce((a, f) => a + f.size, 0);
     if (small.length > SAVE.files || copied > SAVE.total) return { why: 'it holds more small files than a run copies out' };
-    if (temp && seen.bytes - copied < SAVE.worth) return { why: SMALL };
-    return { dir, linked, small, big, ms: Date.now() - began };
+    if (temp && !seen.empty && seen.bytes - copied < SAVE.worth) return { why: SMALL };
+    return { dir, linked, small, big, empty: seen.empty, ms: Date.now() - began };
   };
 
   const gone = (c) => {
@@ -223,7 +237,8 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
       const { dir, small, big } = c, aside = dir + ASIDE, emptying = dir + EMPTYING;
       let bad = used(dir, aside);
       try {
-        bad ||= look(aside, { since, until: Infinity, moved: true, sockets: !temp }).why;
+        const checked = look(aside, { since, until: Infinity, moved: true, sockets: !temp });
+        bad ||= checked.why || (c.empty && !checked.empty ? 'it changed while being checked' : null);
         if (!bad && small.length + big.length) {
           c.saved = rescueFolder(rescueRoot, `scratch-${path.basename(path.resolve(dir, '../..')).slice(0, 8)}-${path.basename(dir)}-`);
           copyOut(small, aside, path.join(c.saved, 'files'));
@@ -270,7 +285,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   // What an earlier run left half done comes first, wherever the turn is and however little time there is: a folder it only set aside
   // lost nothing yet, so that one gets its name back, and is judged another day. When something else has that name by now, it is
   // judged like any other.
-  const all = folders(), aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), turn = inTurn(all.filter((d) => !aside.includes(d) && !begun.includes(d)), from), list = [...begun, ...turn], [first] = turn;
+  const all = folders(), aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), candidates = all.filter((d) => !aside.includes(d) && !begun.includes(d)), turn = temp ? spreadTurn(candidates, from) : inTurn(candidates, from), list = [...begun, ...turn], [first] = turn;
   for (const d of aside) {
     const own = d.slice(0, -ASIDE.length);
     try { if (!dry) fs.renameSync(d, own); } catch { /* the next run tries again */ }

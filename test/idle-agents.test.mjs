@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp } from '../src/disk-prune.mjs';
-import { ASIDE, EMPTYING, SAVE, isXcodeOutput } from '../src/idle-agents.mjs';
+import { ASIDE, EMPTYING, SAVE, isXcodeOutput, sweepIdleScratch } from '../src/idle-agents.mjs';
 
 const GIB = 1073741824, HOUR = 3600000, ON = diskPruneSettings({ idle_agents: true });
 const git = (d, ...a) => execFileSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' }).toString();
@@ -166,6 +166,42 @@ test('old folders in both temp folders and old browser copies go; what is saved 
 // Every folder takes this long to judge, whatever the machine.
 const slowly = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const SHORT = { ...ON, buildOutputBudget: 6000, buildSweepStage: 2000 };
+
+test('a short temp sweep reaches a large folder among many old empty ones and reduces the empty folders each run', () => {
+  const m = mac(), root = path.join(m.home, 'shared'), names = Array.from({ length: 60 }, (_, i) => `a${String(i).padStart(2, '0')}`), big = path.join(root, 'z-big');
+  try {
+    for (const n of names) fs.mkdirSync(path.join(root, n, 'one', 'two'), { recursive: true });
+    write(path.join(big, 'large.bin'), Buffer.alloc(SAVE.file + 1)); age(root);
+    const idle = m.deps.idle(), checked = [], deps = { ...m.deps, idle: { ...idle, folders: () => fs.readdirSync(root).map((n) => path.join(root, n)), processes: () => [], locked: () => false, saved: (d, skip) => { checked.push(path.basename(d)); slowly(40); return idle.saved(d, skip); } }, openSnapshot: () => () => false };
+    const run = (next = null) => sweepIdleScratch({ deps, now: m.now, quiet: 24 * HOUR, dry: false, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 800, temp: true, next });
+    const first = run(), left = fs.readdirSync(root).length;
+    assert.ok(checked.length < names.length, 'the time limit prevents checking every folder');
+    assert.ok(first.removed.some((x) => x.dir === big), 'the large folder was reached in the first run');
+    assert.ok(left > 0 && left < names.length, 'some empty folders went and others wait');
+    run(first.next);
+    assert.ok(fs.readdirSync(root).length < left, 'another run removes more empty folders');
+  } finally { m.done(); }
+});
+
+test('empty temp folders still need every safety check, and entries appearing after the first look keep them', () => {
+  const m = mac(), root = path.join(m.home, 'shared'), at = (n) => path.join(root, n);
+  try {
+    for (const n of ['empty', 'open', 'named', 'locked', 'recent', 'appeared', 'unreadable']) fs.mkdirSync(path.join(at(n), 'nested'), { recursive: true });
+    write(path.join(at('zero-file'), 'f'), ''); fs.mkdirSync(at('link')); fs.symlinkSync('missing', path.join(at('link'), 'link'));
+    age(root); fs.utimesSync(path.join(at('recent'), 'nested'), new Date(m.now - HOUR), new Date(m.now - HOUR));
+    const idle = m.deps.idle(), deps = { ...m.deps, idle: { ...idle, folders: () => fs.readdirSync(root).map((n) => at(n)), processes: () => [{ command: at('named') }], locked: (d) => d === at('locked'), saved: (d, skip) => d === at('unreadable') ? 'its git checkouts could not be checked' : idle.saved(d, skip) }, openSnapshot: () => (p) => {
+      if (p === at('appeared') + ASIDE) { write(path.join(p, 'new'), ''); fs.utimesSync(path.join(p, 'new'), 1, 1); }
+      return p === at('open') || p === at('open') + ASIDE;
+    } };
+    const r = sweepIdleScratch({ deps, now: m.now, quiet: 24 * HOUR, dry: false, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 10000, temp: true });
+    assert.deepEqual(r.removed.map((x) => x.dir), [at('empty')]);
+    assert.deepEqual(fs.readdirSync(root).sort(), ['appeared', 'link', 'locked', 'named', 'open', 'recent', 'unreadable', 'zero-file']);
+    assert.ok(fs.existsSync(path.join(at('appeared'), 'new')), 'a newly appearing file is not discarded');
+    fs.mkdirSync(at('no-process-list')); age(at('no-process-list'));
+    sweepIdleScratch({ deps: { ...deps, idle: { ...deps.idle, processes: () => null } }, now: m.now, quiet: 24 * HOUR, dry: false, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 10000, temp: true });
+    assert.ok(fs.existsSync(at('no-process-list')), 'an unavailable process list keeps an empty folder');
+  } finally { m.done(); }
+});
 
 test('more idle scratch than one run can check has all been checked after a few runs with the same short limit', async () => {
   const m = mac(), names = Array.from({ length: 12 }, (_, i) => `s${String(i).padStart(2, '0')}`), runs = [], WHY = 'a git checkout in it has commits that are not on a remote';
