@@ -553,9 +553,9 @@ test('a real Mac: a keychain prompt stays while its program runs and closes once
     second = spawn('/usr/bin/security', ['find-generic-password', '-s', 'housesitter-test', '-w', chain], { stdio: 'ignore' }); await wait(5);
     assert.deepEqual(await deps.deny(box1, ['security']), { no: 'it has just started again' }, 'the last look, right before the press');
     await look(); assert.equal(second.exitCode, null); assert.ok(up.some((w) => w.key === `SecurityAgent ${box1}`)); console.log('with a second asker:', JSON.stringify(up));
-    second.kill('SIGKILL'); await wait(35);
-    for (let i = 0; i < 6 && up.length; i += 1) { await look(); await wait(3); } // a second box may come once the first has closed
-    assert.match(logged.at(-1), /^closed the keychain prompt/); assert.deepEqual(up, []);
-    assert.deepEqual((await openPrompts([], { ...deps, looked: [] })).up, []);
+    second.kill('SIGKILL');
+    // macOS holds the second one's prompt back and draws it once the first has closed. Nobody waits for that one either.
+    for (let i = 0, none = 0; i < 40 && none < 2; i += 1) { await wait(5); await look(); none = up.length ? 0 : none + 1; }
+    assert.deepEqual(up, []); assert.match(logged.join('\n'), new RegExp(`^closed the keychain prompt ${box1}, `, 'm'));
   } finally { asker.kill('SIGKILL'); second?.kill('SIGKILL'); try { sec('delete-keychain', chain); } catch { /* a runner */ } fs.rmSync(dir, { recursive: true, force: true }); }
 });
