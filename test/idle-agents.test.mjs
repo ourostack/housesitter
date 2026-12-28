@@ -29,7 +29,7 @@ function mac() {
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'a'); git(repo, 'remote', 'add', 'origin', origin); git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/x'); git(repo, 'fetch', '-q');
   const away = (d) => git(d, 'remote', 'set-url', 'origin', 'https://github.com/example/repo.git'); // a remote on this Mac proves nothing
   const now = Date.now() + 48 * HOUR;
-  const deps = { ...realDiskDeps({ home, state: path.join(home, 'st'), sharedTmp: tmp, claudeTmp: tmp, repoRoots: [path.join(home, 'code')], laneRoots: [] }), now: () => now, usage: () => ({ free: 300 * GIB, size: 460 * GIB }), sweepLog: (r) => rows.push(r) };
+  const deps = { ...realDiskDeps({ home, state: path.join(home, 'st'), sharedTmp: tmp, claudeTmp: tmp, userTmp: path.join(home, 'user', 'T'), tempRoots: [path.join(home, 'shared'), path.join(home, 'user', 'T')], repoRoots: [path.join(home, 'code')], laneRoots: [] }), now: () => now, usage: () => ({ free: 300 * GIB, size: 460 * GIB }), sweepLog: (r) => rows.push(r) };
   const sweep = (t = ON, opts = {}, more = {}) => buildSweep({ ...opts, t }, { ...deps, ...more }, (l) => lines.push(l));
   const rescue = path.join(home, 'AgentBundles', 'disk-rescue');
   return { home, session, pad, repo, origin, now, rows, lines, sweep, deps, rescue, away, clone: (d) => { execFileSync('git', ['clone', '-q', '-b', 'x', origin, d], { stdio: 'pipe' }); away(d); }, done: () => fs.rmSync(home, { recursive: true, force: true }) };
@@ -107,10 +107,10 @@ test('a folder used at the last moment, or that cannot be copied out, keeps its 
   const m = mac(), dir = path.join(m.pad, 'x'), aside = dir + ASIDE;
   try {
     write(path.join(dir, 'f'), 'mine'); age(m.pad);
-    await m.sweep(ON, {}, { openFresh: (p) => (p === aside ? [1] : false) });
+    await m.sweep(ON, {}, { openSnapshot: () => (p) => p === aside });
     assert.deepEqual(files(m.pad), ['x/f']);
     // Written just after the last look at it under its own name, with an old modification time.
-    await m.sweep(ON, {}, { openFresh: (p) => { if (p === dir) { fs.utimesSync(path.join(dir, 'f'), m.now / 1000, m.now / 1000); } return false; } });
+    await m.sweep(ON, {}, { openSnapshot: () => (p) => { if (p === dir) fs.utimesSync(path.join(dir, 'f'), m.now / 1000, m.now / 1000); return false; } });
     assert.deepEqual(files(m.pad), ['x/f']); age(m.pad);
     write(path.join(m.home, 'AgentBundles'), 'a file is in the way');
     await m.sweep(); assert.deepEqual(files(m.pad), ['x/f']); fs.rmSync(path.join(m.home, 'AgentBundles'));
@@ -127,12 +127,58 @@ test('a folder used at the last moment, or that cannot be copied out, keeps its 
     write(lock, String(process.pid)); await m.sweep(); assert.deepEqual(files(m.pad), ['x/f'], 'another run is at it'); fs.rmSync(lock);
     // A removal that fails half way never gives a half-empty folder its name back, and the next run finishes it.
     const real = m.deps.remove; await m.sweep(ON, {}, { remove: (p) => { if (p.endsWith(EMPTYING)) throw new Error('stuck'); real(p); } });
-    assert.deepEqual(files(m.pad), [`x${EMPTYING}/f`]); assert.match(m.lines.at(-1), /disk-rescue.* says what it held/);
+    assert.deepEqual(files(m.pad), [`x${EMPTYING}/f`]); assert.ok(m.lines.some((l) => /disk-rescue.* says what it held/.test(l)));
     write(lock, '999999999'); await m.sweep(); assert.deepEqual(fs.readdirSync(m.pad), []); assert.equal(fs.existsSync(lock), false);
     write(path.join(dir, 'f'), 'mine'); age(m.pad);
     if (process.platform === 'darwin') { execFileSync('chflags', ['uchg', path.join(dir, 'f')]); await m.sweep(); assert.deepEqual(files(m.pad), ['x/f']); execFileSync('chflags', ['nouchg', path.join(dir, 'f')]); }
     for (let i = 0; i <= SAVE.files; i++) fs.writeFileSync(path.join(dir, `n${i}`), ''); age(m.pad);
     await m.sweep(); assert.ok(fs.existsSync(dir), 'too many small files to copy out');
+  } finally { m.done(); }
+});
+
+test('old folders in both temp folders and old browser copies go; what is saved nowhere else, just changed or open stays', async () => {
+  const m = mac(), roots = [path.join(m.home, 'shared'), path.join(m.home, 'user', 'T')], copies = path.join(m.home, 'user', 'X', 'com.google.Chrome.code_sign_clone'), kids = [];
+  const big = (d) => write(path.join(d, 'big.bin'), Buffer.alloc(SAVE.file + 1)), hourAgo = (p) => fs.utimesSync(p, new Date(m.now - HOUR / 2), new Date(m.now - HOUR / 2));
+  try {
+    for (const root of roots) {
+      for (const n of ['old', 'open', 'recent', 'node-compile-cache']) big(path.join(root, n));
+      write(path.join(root, 'old', 'notes.md'), 'notes'); write(path.join(root, 'small', 'f'));
+      m.clone(path.join(root, 'unpushed')); write(path.join(root, 'unpushed', 'b')); git(path.join(root, 'unpushed'), 'add', '.'); git(path.join(root, 'unpushed'), 'commit', '-qm', 'b'); big(path.join(root, 'unpushed', 'node_modules'));
+      age(root); hourAgo(path.join(root, 'recent', 'big.bin'));
+      kids.push(await holding({ file: path.join(root, 'open', 'big.bin') }));
+    }
+    for (const n of ['old', 'open', 'recent']) write(path.join(copies, `code_sign_clone.${n}`, 'Chrome.app', 'lib'));
+    age(copies); hourAgo(path.join(copies, 'code_sign_clone.recent'));
+    kids.push(await holding({ file: path.join(copies, 'code_sign_clone.open', 'Chrome.app', 'lib') }));
+    const p = await m.sweep({}, { dry_run: true });
+    assert.deepEqual([p.removed.map((x) => path.basename(x.dir)), p.with_idle_agents.removed.map((x) => x.dir)], [['code_sign_clone.old'], roots.map((d) => path.join(d, 'old'))]);
+    const r = await m.sweep();
+    assert.deepEqual(fs.readdirSync(copies).sort(), ['code_sign_clone.open', 'code_sign_clone.recent']);
+    for (const root of roots) assert.deepEqual(fs.readdirSync(root).sort(), ['node-compile-cache', 'open', 'recent', 'small', 'unpushed']);
+    assert.deepEqual(r.removed.filter((x) => x.saved).map((x) => files(path.join(x.saved, 'files'))), [['notes.md'], ['notes.md']]);
+    const why = Object.fromEntries(r.largest_kept.map((x) => [path.relative(roots[0], x.dir), x.why]));
+    assert.deepEqual([why.open, why.recent, why['node-compile-cache']], ['temp folder: a process has it open', 'temp folder: it changed within 24 h', 'temp folder: macOS or a tool keeps its own files in it']);
+    assert.match(why.unpushed, /not on a remote|unpushed|remote/);
+    assert.ok(r.largest_kept[0].bytes >= SAVE.file);
+  } finally { for (const k of kids) k.kill(); m.done(); }
+});
+
+test('more idle scratch than one run can check has all been checked after a few runs with the same short limit', async () => {
+  const m = mac(), names = Array.from({ length: 12 }, (_, i) => `s${String(i).padStart(2, '0')}`), runs = [];
+  const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: () => new Set(), saved: (d) => {
+    runs.at(-1).push(path.basename(d).slice(0, 3)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
+    return d.endsWith('s00') ? 'a git checkout in it has commits that are not on a remote' : true;
+  } });
+  try {
+    for (const n of names) write(path.join(m.pad, n, 'f'));
+    age(m.pad);
+    while (new Set(runs.flat()).size < names.length && runs.length < 12) {
+      runs.push([]); await m.sweep({ ...ON, buildOutputBudget: 6000, buildSweepStage: 2000 }, {}, { idle, openSnapshot: () => () => false });
+    }
+    assert.ok(runs.length > 1, 'one run could not check them all');
+    assert.deepEqual([...new Set(runs.flat())], names, 'each run went on where the one before stopped');
+    assert.deepEqual(fs.readdirSync(m.pad), ['s00']);
+    assert.match(m.rows.at(-1).largest_kept?.map((x) => x.why).join() ?? '', /not on a remote|no time/);
   } finally { m.done(); }
 });
 
