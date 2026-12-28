@@ -31,7 +31,7 @@ struct HomeView: View {
     var body: some View {
         OuroFoldReader { posture, _ in
             rooms(posture)
-                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) { path = [$0]; asking = nil } }
+                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
         .environment(\.sun, sun.dimmed(dark))
