@@ -17,17 +17,35 @@ const TAILSCALE = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/
 
 /** This Mac's Tailscale, also one that runs as the user alone, with its socket in the user's own folder. `fetchFn` reaches
  *  the tailnet: that kind has no network interface (TUN is false), so connections there go through its own `nc`. */
-export function tailnet({ run = spawnSync, bins = TAILSCALE, home = os.homedir() } = {}) {
+export function tailnet({ run = spawnSync, bins = TAILSCALE, home = os.homedir(), pause = 2000 } = {}) {
   const own = path.join(home, '.local', 'state', 'tailscale', 'tailscaled.sock');
-  for (const socket of [[], ...(fs.existsSync(own) ? [[`--socket=${own}`]] : [])]) {
-    for (const bin of bins.filter((f) => fs.existsSync(f))) {
+  const ways = [[], ...(fs.existsSync(own) ? [[`--socket=${own}`]] : [])].flatMap((socket) => bins.filter((f) => fs.existsSync(f)).map((bin) => [bin, ...socket]));
+  let odd = null;
+  for (const first of [true, false]) {
+    let garbled = false;
+    for (const [bin, ...socket] of ways) {
       const r = run(bin, [...socket, 'status', '--json'], { encoding: 'utf8', timeout: 10000, maxBuffer: 1 << 26 });
       if (r.status !== 0) continue;
-      const status = JSON.parse(r.stdout);
-      return { status, fetchFn: status.TUN === false ? fetchThrough([bin, ...socket]) : fetch };
+      let status;
+      // On a Mac short of memory it exits 0 with its own "The Tailscale CLI failed to start" where the JSON belongs.
+      try { status = JSON.parse(r.stdout); } catch { garbled = true; odd = String(r.stdout).trim().split('\n')[0].slice(0, 300) || 'nothing'; continue; }
+      return { status, odd, via: [bin, ...socket], fetchFn: through([bin, ...socket], status.TUN) };
     }
+    if (!garbled) break;
+    if (first) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   }
-  throw new Error('Tailscale is not answering on this Mac. Open Tailscale and sign in');
+  throw new Error(odd ? `Tailscale answered "${odd}" instead of its status. Open Tailscale and check that it runs` : 'Tailscale is not answering on this Mac. Open Tailscale and sign in');
+}
+
+const through = (via, tun) => tun === false ? fetchThrough(via) : fetch;
+
+/** What to save of a tailnet, so that a check-in whose Tailscale doesn't answer can go on with the KVMs of the last one. */
+export const lastNet = ({ status, via }) => ({ via, tun: status.TUN, kvms: kvmsOf(status).map((k) => k.kvm) });
+
+/** That tailnet again, or null. Whether a KVM is still on, only asking it can tell. */
+export function netAgain(last) {
+  if (!Array.isArray(last?.kvms) || !last.kvms.length || !Array.isArray(last.via)) return null;
+  return { fetchFn: through(last.via, last.tun), kvms: last.kvms.map((kvm) => ({ kvm, online: true })) };
 }
 
 /** The part of `fetch` used here, over `tailscale nc`. TLS runs inside it, so the KVM's certificate is still checked. */
