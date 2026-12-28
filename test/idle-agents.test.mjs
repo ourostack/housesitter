@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps } from '../src/disk-prune.mjs';
 import { ASIDE, EMPTYING, SAVE, isXcodeOutput } from '../src/idle-agents.mjs';
 
@@ -166,7 +166,7 @@ test('only a simulator somebody made, shut down and unused for a day, is deleted
 
 test('a real Mac: simctl deletes an unused simulator somebody made, and Xcode\'s own and a started one stay', { skip: !process.env.REAL_BUILDS && 'set REAL_BUILDS=1 on a Mac with Xcode' }, async () => {
   const simctl = (...a) => execFileSync('xcrun', ['simctl', ...a], { encoding: 'utf8', maxBuffer: 1 << 26 }).trim(), user = path.join(os.userInfo().homedir);
-  const m = mac(), made = [], { simulators } = realDiskDeps({ home: user, state: path.join(m.home, 'st') }), list = () => simulators.list(), get = (u) => list().find((d) => d.udid === u);
+  const m = mac(), made = [], { simulators: real } = realDiskDeps({ home: user, state: path.join(m.home, 'st') }), clocked = (n, f) => (...a) => { const t = Date.now(), v = f(...a); console.log(`PROBE ${n} ${Date.now() - t} ms -> ${v === null ? 'null' : Array.isArray(v) ? v.length : v}`); return v; }, simulators = { list: clocked('list', real.list), remove: clocked('remove', (u) => { const r = spawnSync('/usr/bin/xcrun', ['simctl', 'delete', u], { encoding: 'utf8', timeout: 300000 }); console.log('PROBE delete', r.status, r.signal, r.error?.code, r.stderr); return r.status === 0; }) }, list = () => simulators.list(), get = (u) => list().find((d) => d.udid === u);
   // The type and iOS of one that is there: Xcode also lists types that no installed iOS runs.
   const [runtime, type] = Object.entries(JSON.parse(simctl('list', '-j', 'devices')).devices).flatMap(([r, ds]) => ds.filter((d) => d.isAvailable && d.name.startsWith('iPhone')).map((d) => [r, { identifier: d.deviceTypeIdentifier, name: d.name }])).at(-1);
   const make = (name) => { const u = simctl('create', name, type.identifier, runtime); made.push(u); return u; };
@@ -175,7 +175,7 @@ test('a real Mac: simctl deletes an unused simulator somebody made, and Xcode\'s
     const [left, on, typed] = [make('left-over'), make('in-use'), make(type.name)], first = list().find((d) => d.own), before = get(on).used;
     assert.ok(first, 'macOS records its own'); assert.ok(![left, on, typed].some((u) => get(u).own)); simctl('rename', first.udid, 'renamed'); // recorded, so it stays under any name
     simctl('boot', on); console.log('starting it moved its last use:', get(on).used > before);
-    const sweep = (now) => m.sweep(diskPruneSettings({ idle_simulators: true }), {}, { simulators, now: () => now });
+    const sweep = (now) => m.sweep(diskPruneSettings({ idle_simulators: true }), {}, { simulators, now: () => now }).then((r) => { console.log('PROBE sweep', JSON.stringify({ kept: r.kept, removed: r.removed, lines: m.lines })); return r; });
     await sweep(Date.now()); assert.ok(get(left) && get(on) && get(typed), 'just made, so all stay');
     await sweep(m.now); assert.equal(get(left), undefined); assert.equal(get(on).state, 'Booted'); assert.ok(get(typed)); assert.ok(own.every(get)); assert.equal(get(first.udid).name, 'renamed');
     assert.equal(fs.existsSync(path.join(user, 'Library', 'Developer', 'CoreSimulator', 'Devices', left)), false);
