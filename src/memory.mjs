@@ -14,16 +14,16 @@ import { onScreen, SCREEN } from './prompts.mjs';
 const PROGRAM = fileURLToPath(import.meta.url);
 export const APPS = ['Orca', 'BlueBubbles', 'Messages', 'GitHub Copilot'];
 const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN;
-const LOOK = 8, UNKNOWN = 5 * MIN, RETRY = 5 * MIN; // a message takes less than RETRY, so two are never sent at once
+const LOOK = 8, UNKNOWN = 5 * MIN, IDLE = 5 * MIN, RETRY = 5 * MIN; // a message takes less than RETRY, so two are never sent at once
 const fileOf = (state) => path.join(state, 'memory.json');
 const toldOf = (state) => path.join(state, 'memory-told.json');
 const and = (names) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
 /** What macOS says of one process (proc_pidinfo, PROC_PIDTASKALLINFO): when it started, how many turns it had on a processor,
- *  whether a debugger holds it, and whether it is stopped, by a signal (SSTOP) or by macOS for want of memory (PROC_FLAG_PA_SUSP). */
+ *  whether a debugger holds it, whether a signal stopped it (SSTOP) and whether macOS paused it for want of memory (PROC_FLAG_PA_SUSP). */
 export function reading(base64) {
   const b = Buffer.from(base64, 'base64'), flags = b.readUInt32LE(0);
-  return { traced: !!(flags & 2), paused: !!(flags & 0x1000) || b.readUInt32LE(4) === 4, started: `${b.readBigUInt64LE(120)}.${b.readBigUInt64LE(128)}`, turns: b.readInt32LE(216) };
+  return { traced: !!(flags & 2), mark: !!(flags & 0x1000), stopped: b.readUInt32LE(4) === 4, started: `${b.readBigUInt64LE(120)}.${b.readBigUInt64LE(128)}`, turns: b.readInt32LE(216) };
 }
 
 const same = (list, x) => list.find((y) => y.app === x.app && y.pid === x.pid && y.started === x.started);
@@ -36,27 +36,37 @@ function owed(events, told, now) {
 
 /** One look, and whether there is something to tell. */
 export async function look({ state, kvm = null, deps = realDeps(), now = Date.now(), log = () => {} }) {
-  const told = readJson(toldOf(state), {}), st = { boxes: [], events: [], marked: {}, ...readJson(fileOf(state), {}), at: iso(now) };
+  const told = readJson(toldOf(state), {}), st = { boxes: [], events: [], paused: {}, marked: {}, ...readJson(fileOf(state), {}), at: iso(now) };
   st.events = st.events.filter((e) => !(e.at <= told[e.key]?.upto));
   const save = () => writeJson(fileOf(state), st);
   // Saved at once: what was done to this Mac is written down even if what follows fails.
-  const event = (key, line) => {
-    const times = (st.events.find((e) => e.key === key)?.times ?? 0) + 1;
+  const event = (key, line, times = (st.events.find((e) => e.key === key)?.times ?? 0) + 1) => {
     st.events = [...st.events.filter((e) => e.key !== key), { key, at: iso(now), line, times }];
     save(); log(line);
   };
 
-  const short = await deps.short() || !!st.woke?.stuck.length; // one that has not started again is looked at until it has
+  // One that was not seen to run again is looked at until it was.
+  const waiting = (app) => ['still', 'unread'].includes(st.paused[app]?.now), short = await deps.short() || Object.keys(st.paused).some(waiting);
   const seen = await deps.look(short ? LOOK : 0);
   if (short) {
-    const [first, second] = seen.apps, stood = second.filter((x) => !x.traced && still(same(first, x), x));
-    // macOS may leave its mark on an app that runs again. After that the mark says nothing, and the app may just be idle.
-    const paused = stood.filter((x) => x.paused && st.marked[x.app] !== x.started);
-    if (st.woke) st.woke.stuck = [];
-    if (paused.length) st.woke = { at: iso(now), apps: paused.map((x) => x.app), stuck: [] };
-    for (const x of stood) {
-      if (paused.includes(x)) event(`woke ${x.app}`, `At ${hhmm(now)} macOS had paused ${x.app} while memory was short. Housesitter told it to carry on.`);
-      deps.carryOn(x.pid); // to an app that is only idle this does nothing
+    const [first, second] = seen.apps;
+    const paused = second.filter((x) => {
+      const m = st.marked[x.app], known = m?.started === x.started;
+      if (known && m.turns !== x.turns) Object.assign(m, { turns: x.turns, since: iso(now) });
+      // macOS may leave its mark on an app that runs again, which may then just be idle: only a long stand counts there.
+      return !x.traced && still(same(first, x), x) && (x.stopped || (x.mark && !(known && now - Date.parse(m.since) < IDLE)));
+    });
+    for (const app of Object.keys(st.paused)) if (waiting(app) && !paused.some((x) => x.app === app)) st.paused[app].now = 'runs';
+    const fresh = [];
+    for (const x of paused) {
+      const was = st.paused[x.app], key = `woke ${x.app}`;
+      if (waiting(x.app) && was.started === x.started) event(key, `${x.app} has stood still since ${hhmm(Date.parse(was.at))}, when it was found paused while memory was short. Housesitter tells it to carry on every minute.`, st.events.find((e) => e.key === key)?.times ?? 1);
+      else {
+        st.paused[x.app] = { started: x.started, at: iso(now), now: 'unread' };
+        event(key, `At ${hhmm(now)} ${x.app} was found paused while memory was short. Housesitter told it to carry on.`);
+        fresh.push(x);
+      }
+      deps.carryOn(x.pid);
     }
     let left = paused, last = null;
     try {
@@ -66,15 +76,11 @@ export async function look({ state, kvm = null, deps = realDeps(), now = Date.no
       }
     } catch { last = null; }
     for (const x of paused) {
-      const e = st.events.find((y) => y.key === `woke ${x.app}`);
-      if (!last) { e.line += ' Whether it runs again could not be read.'; continue; }
-      const after = same(last, x);
-      if (left.includes(x)) { st.woke.stuck.push(x.app); e.line += ' It has not started again.'; }
-      else { if (after?.paused) st.marked[x.app] = x.started; e.line += after ? ' It runs again.' : ' It has ended since.'; }
-    }
-    for (const x of paused) {
-      const e = st.events.find((y) => y.key === `woke ${x.app}`);
-      if (e.times === 1) recordIncident(state, { at: iso(now), kind: 'memory', evidence: e.line });
+      const e = st.events.find((y) => y.key === `woke ${x.app}`), after = last && same(last, x);
+      st.paused[x.app].now = !last ? 'unread' : left.includes(x) ? 'still' : after ? 'runs' : 'ended';
+      if (st.paused[x.app].now === 'runs' && after.mark) st.marked[x.app] = { started: x.started, turns: after.turns, since: iso(now) };
+      e.line += { unread: ' Whether it runs again could not be read.', still: ' It has not started again.', runs: ' It runs again.', ended: ' It has ended since.' }[st.paused[x.app].now];
+      if (fresh.includes(x)) recordIncident(state, { at: iso(now), kind: 'memory', evidence: e.line });
     }
   }
 
@@ -85,9 +91,11 @@ export async function look({ state, kvm = null, deps = realDeps(), now = Date.no
     if (box.memory && !(now - Date.parse(box.tried) < RETRY)) {
       box.tried = iso(now);
       const r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
+      // Looked at whatever came back: the press may have worked although its answer was lost.
+      const gone = r !== null && !(await deps.look(1).catch(() => seen)).boxes.includes(id);
+      if (gone && r.no) continue; // somebody else closed it
       if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
-      else if (r.no) box.why = r.no;
-      else if ((await deps.look(1).catch(() => seen)).boxes.includes(id)) box.why = 'its close button was pressed, but it was not seen to go';
+      else if (!gone) box.why = r.no || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
       else {
         st.closed = iso(now);
         event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. Housesitter closed it.`);
@@ -129,17 +137,23 @@ export async function tellAgent({ state, name, tell, users = realDeps().users, n
 
 /** What this Mac's page says of it: for an hour after something was put right, or while something still is wrong. */
 export function memoryProblems(state, now = Date.now()) {
-  const st = readJson(fileOf(state), {}), recent = (t) => now - Date.parse(t) < HOUR, out = [];
+  const st = readJson(fileOf(state), {}), recent = (t) => now - Date.parse(t) < HOUR, out = [], shown = [];
   if (!recent(st.at)) return [];
-  if (recent(st.woke?.at)) {
-    const { apps, stuck } = st.woke, one = apps.length === 1;
-    out.push(`it ran out of memory at ${hhmm(Date.parse(st.woke.at))} and macOS paused ${and(apps)}; ${stuck.length ? `${and(stuck)} ${stuck.length > 1 ? 'have' : 'has'} not started again` : `${one ? 'it was' : 'they were'} told to carry on`}`);
+  const apps = Object.entries(st.paused ?? {}).filter(([, p]) => recent(p.at) || ['still', 'unread'].includes(p.now)), of = (what) => apps.filter(([, p]) => p.now === what).map(([app]) => app);
+  if (apps.length) {
+    const stuck = of('still'), unread = of('unread'), first = apps.map(([, p]) => p.at).sort()[0];
+    out.push([`it ran short of memory at ${hhmm(Date.parse(first))}, and ${and(apps.map(([app]) => app))} ${apps.length > 1 ? 'were' : 'was'} found paused`,
+      ...(stuck.length ? [`${and(stuck)} ${stuck.length > 1 ? 'have' : 'has'} not started again`] : []),
+      ...(unread.length ? [`${and(unread)} ${unread.length > 1 ? 'were' : 'was'} told to carry on, and not yet seen to`] : []),
+      ...(!stuck.length && !unread.length ? [`${apps.length > 1 ? 'they were' : 'it was'} told to carry on`] : [])].join('; '));
+    shown.push(...apps.map(([app, p]) => [`woke ${app}`, p.at]));
   }
-  if (st.boxes?.some((b) => b.memory)) out.push("macOS's box saying that memory ran out is open on its screen");
-  else if (recent(st.closed) && !out.length) out.push(`it ran out of memory at ${hhmm(Date.parse(st.closed))}; no app was quit`);
+  const open = (st.boxes ?? []).filter((b) => b.memory);
+  if (open.length) { out.push("macOS's box saying that memory ran out is open on its screen"); shown.push(...open.map((b) => [`box ${b.id}`, b.since])); }
+  else if (recent(st.closed) && !out.length) { out.push(`it ran out of memory at ${hhmm(Date.parse(st.closed))}; no app was quit`); shown.push(['closed', st.closed]); }
   if (!out.length) return out;
-  const told = readJson(toldOf(state), {}), owing = st.events.some((e) => !(e.at <= told[e.key]?.upto));
-  return [...out, !owing || Object.values(told).some((t) => recent(t.at)) ? 'its agent has been asked to find out why' : 'its agent has not been reached about it yet'];
+  const told = readJson(toldOf(state), {});
+  return [...out, shown.every(([key, at]) => told[key]?.upto >= at) ? 'its agent has been asked to find out why' : 'its agent has not been told of this yet'];
 }
 
 /** The programs that use the most memory, from `top`, whose number counts what was moved to disk too. */
@@ -190,7 +204,11 @@ export function realDeps() {
     carryOn: (pid) => { try { process.kill(pid, 'SIGCONT'); } catch { /* it has just ended */ } },
     // While the box is open, macOS notes a memory sample in its log every 2 seconds, in every language.
     memoryBox: async () => (await run('/usr/bin/log', ['show', '--last', '15s', '--style', 'compact', '--predicate', 'process == "loginwindow" AND subsystem == "com.apple.loginwindow.logging" AND eventMessage CONTAINS "LowMemoryPanel doLowMemorySample"'], { timeoutMs: 30000 })).stdout?.includes('[LowMemoryPanel') === true,
-    close: (id) => onScreen(CLOSE, [String(id)], () => {}),
+    close: async (id) => {
+      let lost = false;
+      const r = await onScreen(CLOSE, [String(id)], () => { lost = true; });
+      return r ?? (lost ? { lost } : null);
+    },
     users: async () => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs: 120000 })),
   };
 }

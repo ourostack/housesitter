@@ -13,7 +13,7 @@ const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
 // A Mac whose apps have a turn at every reading, unless they are paused or idle.
 function mac({ short = true, boxes = [], memoryBox = false, close = {} } = {}) {
   const m = { apps: {}, short, boxes, memoryBox, close, sent: [], woken: [], closing: 0, looks: 0, ok: true, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
-  const read = () => Object.entries(m.apps).map(([app, a]) => { if (!a.paused && !a.idle) a.turns += 9; return { app, pid: a.pid, started: a.started ?? '1.0', turns: a.turns, traced: !!a.traced, paused: !!(a.paused || a.mark) }; });
+  const read = () => Object.entries(m.apps).map(([app, a]) => { if (!a.paused && !a.idle) a.turns += 9; return { app, pid: a.pid, started: a.started ?? '1.0', turns: a.turns, traced: !!a.traced, stopped: !!a.paused && !a.kernel, mark: !!(a.mark || (a.paused && a.kernel)) }; });
   const deps = {
     short: async () => m.short,
     look: async (s) => { m.looks += 1; if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
@@ -33,17 +33,17 @@ const paused = (more = {}) => ({ pid: 1, turns: 5, paused: true, ...more });
 
 test('a reading tells a stopped app from an idle one', () => {
   const said = (flags, status) => { const b = Buffer.alloc(232); b.writeUInt32LE(flags, 0); b.writeUInt32LE(status, 4); b.writeInt32LE(7, 216); return reading(b.toString('base64')); };
-  assert.deepEqual([said(0x400, 2).paused, said(0x1400, 2).paused, said(0, 4).paused, said(2, 4).traced, said(0, 2).turns], [false, true, true, true, 7]);
+  assert.deepEqual([said(0x400, 2).mark, said(0x1400, 2).mark, said(0, 2).stopped, said(0, 4).stopped, said(2, 4).traced, said(0, 2).turns], [false, true, false, true, true, 7]);
 });
 
 test('a paused app is told to carry on and the agent hears once; busy, idle and debugged apps are no news', async () => {
   const m = mac();
   m.apps = { Messages: paused(), BlueBubbles: { pid: 2, turns: 5 }, Orca: paused({ pid: 3, traced: true }), 'GitHub Copilot': { pid: 4, turns: 5, idle: true } };
   await m.look(0);
-  assert.ok(m.woken.includes(1) && !m.woken.includes(2) && !m.woken.includes(3));
+  assert.deepEqual(m.woken, [1]);
   assert.equal(m.sent.length, 1);
-  assert.match(m.sent[0], /macOS had paused Messages while memory was short\. Housesitter told it to carry on\. It runs again\.\nHousesitter quit no app\.\nMost memory now: node 12\.3 GB/);
-  assert.match(m.page(59), /macOS paused Messages; it was told to carry on; its agent has been asked/);
+  assert.match(m.sent[0], /Messages was found paused while memory was short\. Housesitter told it to carry on\. It runs again\.\nHousesitter quit no app\.\nMost memory now: node 12\.3 GB/);
+  assert.match(m.page(59), /Messages was found paused; it was told to carry on; its agent has been asked/);
   await m.look(1);
   assert.equal(m.sent.length, 1);
   assert.equal(m.page(62), '');
@@ -58,27 +58,37 @@ test('memory that is short all day is no news, and with enough memory a still ap
   assert.deepEqual([m.sent, m.woken, m.page(2)], [[], [], '']);
 });
 
-test('a mark that macOS leaves on an app that runs again is not taken for a new pause', async () => {
+test('a mark that macOS leaves on an app that runs again is not taken for a new pause; a stop, a long stand and a new start are', async () => {
   const m = mac();
-  m.apps = { Messages: paused({ mark: true }) };
+  m.apps = { Messages: paused({ kernel: true, mark: true }) };
   await m.look(0);
   m.apps.Messages.idle = true;
-  await m.look(90);
-  assert.equal(m.sent.length, 1);
-  m.apps.Messages = paused({ pid: 9, started: '2.0' });
-  await m.look(91);
-  assert.equal(m.sent.length, 2, 'started anew, and paused again');
+  for (const min of [2, 4]) { m.apps.Messages.turns += 1; await m.look(min); }
+  await m.look(6);
+  assert.deepEqual(m.woken, [1]);
+  m.apps.Messages.kernel = false; m.apps.Messages.paused = true; await m.look(7);
+  assert.equal(m.woken.length, 2, 'a signal stopped it');
+  m.apps.Messages.turns += 1; await m.look(20); await m.look(26);
+  assert.equal(m.woken.length, 3, 'no turn in all of five minutes');
+  m.apps.Messages = paused({ pid: 9, kernel: true, started: '2.0' }); await m.look(27);
+  assert.equal(m.woken.at(-1), 9);
 });
 
-test('an app that does not start again is told as such, stays on the page, and is seen to run even when memory is back', async () => {
+test('an app that does not start again counts as one pause, stays on the page, and is looked at until it runs', async () => {
   const m = mac();
   m.apps = { Messages: paused({ stuck: true }) };
   await m.look(0);
   assert.match(m.sent[0], /It has not started again/);
-  assert.match(m.page(0), /Messages has not started again; its agent has been asked/);
-  m.short = false; m.apps.Messages.stuck = false;
-  await m.look(1); await m.look(2);
-  assert.doesNotMatch(m.page(2), /not started again/);
+  m.short = false;
+  for (let min = 1; min <= 61; min += 1) await m.look(min);
+  assert.equal(m.sent.length, 2);
+  assert.match(m.sent[1], /Messages has stood still since .*It has not started again/);
+  assert.doesNotMatch(m.sent[1], /times/);
+  assert.match(m.page(61), new RegExp(`short of memory at ${/since (\d+:\d+)/.exec(m.sent[1])[1]}, .*Messages has not started again; its agent has been asked`));
+  m.apps.Messages.stuck = false;
+  await m.look(62); await m.look(63);
+  assert.equal(m.page(63), '');
+  assert.equal(m.woken.length, 63);
 });
 
 test('what was done is told even when the look after it fails', async () => {
@@ -86,6 +96,10 @@ test('what was done is told even when the look after it fails', async () => {
   m.apps = { Messages: paused() }; m.fails = 2;
   await m.look(0);
   assert.match(m.sent[0], /told it to carry on\. Whether it runs again could not be read/);
+  assert.match(m.page(0), /was told to carry on, and not yet seen to/);
+  m.fails = 0; m.short = false; m.apps.Messages.paused = true; await m.look(1);
+  assert.equal(m.woken.length, 2, 'and it is looked at again');
+  assert.doesNotMatch(m.page(1), /not yet seen/);
   const n = mac({ short: false, boxes: [7], memoryBox: true });
   n.fails = 2; await n.look(0); await n.look(1);
   assert.match(n.sent.join(), /was not seen to go/);
@@ -95,7 +109,7 @@ test('what was done is told even when the look after it fails', async () => {
 test('the agent hears at most once an hour of the same app, at once of another, and a message that failed is sent again', async () => {
   const m = mac(), pause = (app) => { m.apps[app] = paused({ pid: app.length }); };
   m.ok = false; pause('Messages'); await m.look(0);
-  assert.match(m.page(0), /has not been reached/);
+  assert.match(m.page(0), /has not been told of this yet/);
   m.ok = true; await m.look(1); assert.equal(m.sent.length, 1, 'not every minute');
   await m.look(5); assert.equal(m.sent.length, 2);
   pause('Messages'); await m.look(20); pause('Messages'); await m.look(30); assert.equal(m.sent.length, 2);
@@ -118,6 +132,10 @@ test('the memory box is closed; where it cannot be, the agent hears how to and i
   assert.match(n.page(2), /is open on its screen; its agent has been asked/);
   n.close = {}; await n.look(5);
   assert.deepEqual(n.boxes, []);
+
+  const lost = mac({ short: false, boxes: [7], memoryBox: true, close: { lost: true } });
+  await lost.look(0);
+  assert.match(lost.sent[0], /Housesitter closed it/);
 });
 
 test('any other box of the login window stays open, and the agent hears once after five minutes', async () => {
@@ -159,7 +177,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     assert.ok(took < 55000, 'with a look every minute, within two minutes');
     assert.equal((await one('BlueBubbles')).runs, true);
     assert.deepEqual(await one('Orca'), { runs: false, traced: true });
-    assert.match(sent.at(-1), /paused BlueBubbles.*It runs again/);
+    assert.match(sent.at(-1), /BlueBubbles was found paused.*It runs again/);
 
     execFileSync('/usr/bin/defaults', ['write', 'com.apple.loginwindow', 'DebugShowLowMemoryPanel', '-bool', 'true']);
     await forceQuit();
