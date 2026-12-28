@@ -14,11 +14,12 @@ import shutil
 import subprocess
 import time
 
-STAMP = "release.json"  # {"release", "pending"?, "failed"?}: the last release put here (adopt writes it too), and the last few that didn't work
+STAMP = "release.json"  # {"release", "pending"?, "failed"?}: the last release put here (adopt writes it too), and the last few that didn't work, each {"files", "release", "sitter"}
 BEFORE = "before-update"  # the files an unfinished update is replacing; the stamp's "pending" says which
 QUIET_KINDS = ("notify", "ping")  # ledger entries that do nothing to the Mac
 RECENT_MS = 10 * 60000
 ADOPT_S = 15 * 60  # longer than adopt takes from its first file to its restart
+CUT_OFF_S = 2 * 3600  # the Mac that began an update comes by each hour to finish it
 HARMLESS = (["run"], ["npu-worker"], ["watch-only"], ["do", "status"], ["do", "watch_check"])
 
 
@@ -97,18 +98,23 @@ def look(home, want):
     # Whichever Mac comes by puts a sitter that didn't work back, also one from a newer release than its own.
     # A release can bring back an older sitter, so its version counts only where nothing says which release it came from.
     release = stamp.get("release")
+    # An update cut off half way is finished by the Mac that began it, unless that Mac stays away or nobody watches meanwhile.
+    if stamp.get("pending") and stamp.get("to") and looking(home) and time.time() - (home / STAMP).stat().st_mtime < CUT_OFF_S:
+        release = stamp["to"]
     if not stamp.get("rollback") and (number(release) > number(want["release"]) if release else number(out["version"]) > number(want["sitter"])):
         return dict(out, state="newer")
     old = [f for f, h in (want.get("adopt") or {}).items() if stale(home, f, h)]
     if old:
         out["adopt"] = old
-    if digest(json.dumps(want["files"], sort_keys=True).encode()) in (stamp.get("failed") or []):
+    bundle = digest(json.dumps(want["files"], sort_keys=True).encode())
+    failed = [f for f in stamp.get("failed") or [] if f["files"] == bundle]
+    if failed:
         out["failed"] = True
     if stamp.get("rollback"):
         out["rollback"] = True
-    if out.get("failed") or out.get("rollback"):
-        out["failed_release"] = stamp.get("failed_release")
-        out["failed_sitter"] = stamp.get("failed_sitter")
+        failed = stamp["failed"]
+    if failed:
+        out["failed_release"], out["failed_sitter"] = failed[-1]["release"], failed[-1]["sitter"]
     # Files that are new on disk do nothing until a restart, and an adopt can be cut off between the two. One still going
     # restarts the sitter itself, so give it time.
     running = load(home / "status.json", {})
@@ -129,6 +135,11 @@ def since_look(home):
     """How long ago the last look was, and how long one takes to count as late, and as never coming, in ms."""
     gap = 1000 * max(60, load(home / "config.json", {}).get("interval_sec") or 60)
     return now_ms() - load(home / "status.json", {}).get("at", now_ms()), 2.5 * gap, 15 * gap
+
+
+def looking(home):
+    ago, _, never = since_look(home)
+    return ago <= never and bool(load(home / "status.json", {}).get("at"))
 
 
 def busy(home, proc, dead=False):
@@ -205,8 +216,7 @@ def between_looks(home, proc, wait):
     it starts. So right after a look, with no request newly seen, nothing has begun and nothing can."""
     with locked(home):
         why = busy(home, proc)
-        ago, _, never = since_look(home)
-        old = ago > never or not load(home / "status.json", {}).get("at")  # not looking at all: nothing to wait for
+        old = not looking(home)  # nothing to wait for
     if why:
         yield why
         return
@@ -271,15 +281,13 @@ def apply(home, want, contents, command, retry, proc, wait):
         if was["state"] != "behind" or (was.get("failed") and not retry and not was.get("rollback")):
             return was
 
-        def worked(stamp, release):
+        def worked(release, failed):
             """The stamp once a release works. What failed before stays named: a Mac on another release may still bring it."""
-            keep = {k: stamp[k] for k in ("failed_release", "failed_sitter") if stamp.get(k)}
-            failed = [f for f in stamp.get("failed") or [] if f != bundle]
-            return dict(keep, release=release, failed=failed) if failed else {"release": release}
+            return {"release": release, "failed": failed} if failed else {"release": release}
 
         def rollback(stamp):
             """Put the files of before back. None when there was no need: the new sitter works after all, or adopt put another here."""
-            kept, end = stamp["pending"], time.monotonic() + wait
+            kept, failed, end = stamp["pending"], stamp["failed"][-1], time.monotonic() + wait
             while True:
                 # The new sitter usually died at its start. Then there is no look to wait for, and nobody watches the Mac.
                 dead = load(home / "status.json", {}).get("at", 0) < stamp["restarted"]
@@ -287,17 +295,17 @@ def apply(home, want, contents, command, retry, proc, wait):
                     if load(home / STAMP, {}) != stamp:
                         return look(home, want)
                     there = read(home / "sitter.py")
-                    ours = digest(there) == stamp["failed_sitter"]
+                    ours = digest(there) == failed["sitter"]
                     # An earlier try may have been cut off with some of the files back already.
                     begun = any(not ((home / BEFORE if had else home) / f).exists() for f, had in kept.items())
                     # Slow, but not broken: it started working while this waited.
                     if ours and not begun and stamp["started"] and look_is_by(home, stamp["restarted"], there):
-                        put(home / STAMP, json.dumps(worked(dict(stamp, failed=stamp["failed"][:-1]), stamp["failed_release"])).encode())
+                        put(home / STAMP, json.dumps(worked(failed["release"], stamp["failed"][:-1])).encode())
                         shutil.rmtree(home / BEFORE, ignore_errors=True)
                         return None
                     # Not the one this update put here: it's adopt's, which restarts it itself.
                     if not ours and not begun:
-                        put(home / STAMP, json.dumps(worked(dict(stamp, failed=stamp["failed"][:-1]), stamp.get("release"))).encode())
+                        put(home / STAMP, json.dumps(worked(stamp.get("release"), stamp["failed"][:-1])).encode())
                         shutil.rmtree(home / BEFORE, ignore_errors=True)
                         return dict(look(home, want), waiting="adopt is putting its own files there")
                     if not why:
@@ -311,7 +319,7 @@ def apply(home, want, contents, command, retry, proc, wait):
                         old = read(home / "sitter.py")
                         since = now_ms()
                         started = restart(command)
-                        done = {k: v for k, v in stamp.items() if k not in ("pending", "pending_restart", "rollback", "restarted", "started")}
+                        done = {k: v for k, v in stamp.items() if k not in ("pending", "pending_restart", "to", "rollback", "restarted", "started")}
                         put(home / STAMP, json.dumps(done).encode())
                         break
                 if time.monotonic() > end:
@@ -319,8 +327,7 @@ def apply(home, want, contents, command, retry, proc, wait):
                 time.sleep(min(10, wait / 10))
             shutil.rmtree(home / BEFORE, ignore_errors=True)
             back = started and looked(home, since, old, proc, wait)
-            return dict(look(home, want), problem="look", back=back,
-                        failed_release=stamp.get("failed_release"), failed_sitter=stamp.get("failed_sitter"))
+            return dict(look(home, want), problem="look", back=back, failed_release=failed["release"], failed_sitter=failed["sitter"])
 
         stamp = load(home / STAMP, {})
         if stamp.get("rollback"):
@@ -346,18 +353,25 @@ def apply(home, want, contents, command, retry, proc, wait):
             if needs and not guarded:
                 return dict(was, waiting="the sitter changed while the update was starting")
             stamp = load(home / STAMP, {})
+            stamp.pop("to", None)
             # What a cut-off update was replacing is still in BEFORE; the files in place may be its new ones.
             left = stamp.pop("pending", None)
             kept = left if isinstance(left, dict) else {}
             if not kept:
                 shutil.rmtree(home / BEFORE, ignore_errors=True)
-            for f in was["changed"]:
+            # When the sitter on disk was never started, the way back is the one still running, which adopt kept beside it.
+            runs = read(home / "sitter.py.previous") if was.get("restart") else None
+            if runs is not None and not look_is_by(home, 0, runs):
+                runs = None
+            if was.get("restart") and "sitter.py" not in was["changed"] and "sitter.py" not in kept and runs is None and looking(home):
+                return dict(was, waiting="its new sitter was never started, and the one still running isn't kept, so there is no way back. housesitter adopt starts it")
+            for f in was["changed"] + (["sitter.py"] if runs is not None and "sitter.py" not in was["changed"] else []):
                 if f not in kept:
-                    d = read(home / f)
+                    d = runs if f == "sitter.py" and runs is not None else read(home / f)
                     kept[f] = d is not None
                     if d is not None:
                         put(home / BEFORE / f, d)
-            put(home / STAMP, json.dumps(dict(stamp, pending=kept, pending_restart=needs)).encode())
+            put(home / STAMP, json.dumps(dict(stamp, pending=kept, pending_restart=needs, to=want["release"])).encode())
             old = read(home / BEFORE / "sitter.py") if kept.get("sitter.py") else None
             version = sitter_version(old or read(home / "sitter.py"))
             if old is not None:
@@ -378,12 +392,12 @@ def apply(home, want, contents, command, retry, proc, wait):
         with locked(home):
             if load(home / STAMP, {}).get("pending") != kept:
                 return look(home, want)  # adopt has put its own files here since, and restarts the sitter itself
+            failed = [f for f in stamp.get("failed") or [] if f["files"] != bundle]
             if ok:
-                put(home / STAMP, json.dumps(worked(stamp, want["release"])).encode())
+                put(home / STAMP, json.dumps(worked(want["release"], failed)).encode())
                 shutil.rmtree(home / BEFORE, ignore_errors=True)
                 return dict(look(home, want), updated=True, previous=version, restarted=needs)
-            failure = dict(stamp, failed=[f for f in stamp.get("failed") or [] if f != bundle][-4:] + [bundle],
-                           failed_release=want["release"], failed_sitter=want["files"]["sitter.py"])
+            failure = dict(stamp, failed=failed[-4:] + [{"files": bundle, "release": want["release"], "sitter": want["files"]["sitter.py"]}])
             if not kept:  # these files were here already, so there are none to go back to
                 put(home / STAMP, json.dumps(failure).encode())
                 return dict(look(home, want), problem="restart")

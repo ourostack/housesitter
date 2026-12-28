@@ -22,7 +22,11 @@ const release = (version, files = NEW, adopt = {}) => ({
 
 function kvm(t, { looks = 'any', plugin = { state: 'missing' } } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kvm-update-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let sitter;
+  t.after(async () => {
+    if (sitter) await new Promise((r) => { sitter.once('exit', r); if (!sitter.kill('SIGKILL')) r(); });
+    fs.rmSync(home, { recursive: true, force: true });
+  });
   const read = (f) => fs.readFileSync(path.join(home, f), 'utf8');
   const write = (f, s) => { fs.mkdirSync(path.dirname(path.join(home, f)), { recursive: true }); fs.writeFileSync(path.join(home, f), typeof s === 'string' ? s : JSON.stringify(s)); };
   // The version alone can't show this sitter is old: a fix can land without a new one.
@@ -50,10 +54,7 @@ while True:
             os.replace(home + "/s", home + "/state.json")
     time.sleep(0.3)
 `);
-  if (looks !== 'none') {
-    const sitter = spawn('python3', [path.join(home, 'looks.py'), home, looks], { stdio: 'ignore' });
-    t.after(() => new Promise((r) => { sitter.once('exit', r); sitter.kill('SIGKILL'); }));
-  }
+  if (looks !== 'none') sitter = spawn('python3', [path.join(home, 'looks.py'), home, looks], { stdio: 'ignore' });
   const ssh = async (cmd, input) => {
     if (cmd === PLUGIN_COMMAND) return { status: 0, stdout: JSON.stringify(plugin) };
     assert.equal(cmd, 'python3 -IB -');
@@ -213,6 +214,31 @@ test('new files whose sitter was never restarted are not called up to date', asy
   assert.equal(k.restarts(), 2);
 });
 
+test('a sitter an interrupted adopt never started is tried only when the one still running can come back', async (t) => {
+  for (const kept of [true, false]) {
+    const k = kvm(t, { looks: 'running-old' });
+    const first = k.read('status.json');
+    while (k.read('status.json') === first) await new Promise((r) => { setTimeout(r, 50); }); // it runs the old one now
+    if (kept) k.write('sitter.py.previous', k.read('sitter.py'));
+    for (const [f, s] of Object.entries(NEW)) k.write(f, s);
+    k.write('release.json', { release: '0.6.230' });
+    fs.utimesSync(path.join(k.home, 'sitter.py'), 1, 1);
+    const r = await k.go();
+    assert.match(r.text, kept ? /the old one was put back and is looking again/ : /there is no way back/);
+    assert.equal(k.restarts(), kept ? 2 : 0);
+    assert.match(k.read('sitter.py'), kept ? /# old/ : /# fixed/);
+  }
+});
+
+test('an update cut off half way is left to the Mac that began it, for two hours', async (t) => {
+  const k = kvm(t, { looks: 'running-old' });
+  const next = release('0.6.231', { ...NEW, 'sitter.py': 'VERSION = "0.3.33"\n# next: sitter_sha256\n' });
+  await k.go(next, { restart: 'kill -9 $PPID' });
+  assert.deepEqual([(await k.look()).state, (await k.look(next)).state], ['newer', 'behind']);
+  fs.utimesSync(path.join(k.home, 'release.json'), 1, 1);
+  assert.equal((await k.look()).state, 'behind');
+});
+
 test('a release that brings back an older sitter version reaches the KVM', async (t) => {
   const k = kvm(t);
   await k.go(release('0.6.231', { ...NEW, 'sitter.py': 'VERSION = "0.3.34"\n# bad: sitter_sha256\n' }));
@@ -285,7 +311,7 @@ test('two Macs on different releases do not take turns trying sitters that faile
   assert.equal(k.restarts(), 4, 'two tries, each put back once');
   // One that works in between doesn't make the others worth another try.
   await k.go(release('0.6.229', { ...NEW, 'sitter.py': 'VERSION = "0.3.33"\n# old, but works\n' }), { retry: false });
-  await k.go(undefined, { retry: false });
+  assert.match((await k.go(undefined, { retry: false })).text, /release 0\.6\.230's sitter was tried before/);
   assert.deepEqual([k.restarts(), k.read('sitter.py')], [5, 'VERSION = "0.3.33"\n# old, but works\n']);
 });
 
