@@ -690,8 +690,9 @@ async function restartSteps(opts, deps, log) {
 
   if (opts.run.stopped) return fail('stopped', 'restart cancelled');
   if (opts.safe_point) {
-    const heartbeat = (name) => { if (!opts.run.stopped) opts.run.write({ state: 'running', step: name }); };
-    const a = await opts.safe_point({ before, asked, lanes, report, step, heartbeat });
+    const heldSince = new Date(deps.now()).toISOString();
+    const holding = (name) => { if (!opts.run.stopped) opts.run.write({ state: 'running', step: name, held_since: heldSince }); };
+    const a = await opts.safe_point({ before, asked, lanes, report, holding });
     step(a?.what || 'sessions are at a safe point; the app is left running');
     report.ok = true;
     report.safe_point = true;
@@ -1043,8 +1044,8 @@ export async function appGeneration(opts, deps) {
   return { dir, main, startedAt, key: `${main.pid}:${startedAt ?? ''}` };
 }
 
-// A restart job that is running resumes the sessions itself.
-const restartRunning = (deps, now) => { const s = deps.restartState?.(); return Boolean(s && s.state === 'running' && now - Date.parse(s.updated || s.started || 0) < 15 * 60000); };
+// A restart job that is running resumes the sessions itself. One that holds for the Mac's restart resumes nothing, however fresh its status is, so its hold's start counts.
+const restartRunning = (deps, now) => { const s = deps.restartState?.(); return Boolean(s && s.state === 'running' && now - Date.parse(s.held_since || s.updated || s.started || 0) < 15 * 60000); };
 
 // Resume what the app's last stop left unfinished: every session whose own history says it was working, that nothing
 // has continued since this app process started. Restarts nothing. Idempotent per app process.
@@ -1147,11 +1148,12 @@ export function readState(dir = stateDir(), now = Date.now(), boot = now - os.up
     Object.assign(st, { state: 'failed', step: 'failed at verify', failed });
     if (result) Object.assign(result, { ok: false, failed });
   }
-  return { ...base, state: st.state, step: st.step, started: st.started, updated: st.updated, age_s: age, stale: st.state === 'running' && age > 600, ...(st.failed ? { failed: st.failed } : {}), ...(st.not_resumed ? { not_resumed: st.not_resumed } : {}), ...(st.archived ? { archived: st.archived } : {}), result };
+  return { ...base, state: st.state, step: st.step, started: st.started, updated: st.updated, ...(st.held_since ? { held_since: st.held_since } : {}), age_s: age, stale: st.state === 'running' && age > 600, ...(st.failed ? { failed: st.failed } : {}), ...(st.not_resumed ? { not_resumed: st.not_resumed } : {}), ...(st.archived ? { archived: st.archived } : {}), result };
 }
 
 // A restart job that is running now (its last step under ten minutes ago): starting another would end it mid-way.
-export const runInProgress = (dir = stateDir(), now = Date.now()) => { const s = readState(dir, now); return s.state === 'running' && !s.stale ? s : null; };
+// A long hold for the Mac's restart doesn't count: the app runs on, and the heartbeat must look after it all night.
+export const runInProgress = (dir = stateDir(), now = Date.now()) => { const s = readState(dir, now); return s.state === 'running' && !s.stale && !(now - Date.parse(s.held_since) > 600000) ? s : null; };
 
 export function renderState(s) {
   if (s.state === 'none') return `no restart has run on this Mac yet${s.resumer ? `\n${renderResumer(s.resumer)}` : ''}`;

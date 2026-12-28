@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { INSTALLING, OS, askText, decide, logSince, parseCompliance, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, queuedTonight, readOs, realOsDeps, renderOs, updateStage } from '../src/os-update.mjs';
-import { readState as readRun } from '../src/copilot-app.mjs';
+import { readState as readRun, resumeOnly, runInProgress } from '../src/copilot-app.mjs';
 import { peerWatch } from '../src/peer-watch.mjs';
 import { DONE, MID_TURN, makeHome, startApp } from './fake_app.mjs';
 
@@ -208,15 +208,17 @@ test('the quiet hours with nobody at the Mac, and the install starting, each run
   await soon.done();
 });
 
-test('an overnight hold stays fresh for peer-watch, but a job that stops holding is reported', { skip }, async () => {
-  for (const dies of [false, true]) {
+test('an overnight hold stays fresh for peer-watch, but a job that stops holding is reported, unless the Mac restarted as planned', { skip }, async () => {
+  for (const end of ['held to the end', 'job died', 'Mac restarted']) {
+    const dies = end !== 'held to the end';
     let now = Date.now();
     const w = await world({ hour: 3, now: () => now });
     w.log = tonight(QUEUED, { at: now });
     w.deps.sql = async () => [];
     const notices = [];
+    let booted = 0;
     const p = { peek: async () => ({ messages: [] }), flush: async () => ({}), send: async (text) => { notices.push(text); } };
-    const watch = peerWatch({ p, dir: path.join(w.root, 'peer'), restartDir: w.deps.state, clock: () => now, probe: async () => true });
+    const watch = peerWatch({ p, dir: path.join(w.root, 'peer'), restartDir: w.deps.state, clock: () => now, bootedAt: () => booted, probe: async () => true });
     const status = () => JSON.parse(fs.readFileSync(path.join(w.deps.state, 'status.json'), 'utf8'));
     let holdingAt;
     w.deps.sleep = async (ms) => {
@@ -231,15 +233,20 @@ test('an overnight hold stays fresh for peer-watch, but a job that stops holding
       if ((now - holdingAt) % (5 * 60000) === 0) {
         await watch.tick();
         assert.deepEqual(notices, [], 'a live hold does not trigger a restart notice');
+        if (now - holdingAt > 10 * 60000) assert.equal(runInProgress(w.deps.state, now), null, 'the heartbeat still looks after the app');
       }
     };
     const opts = { ...w.opts, os: { minHold: 65 * 60000, maxHold: 65 * 60000 } };
     if (dies) {
       await assert.rejects(pass(opts, w.deps), /job stopped/);
       assert.match(status().step, /^holding until .* for the Mac to restart$/);
+      const looks = async (at) => (await resumeOnly({ ...w.opts, t: { up: 0 } }, { ...w.deps, now: () => at, sleep: async () => {}, restartState: status })).skipped;
+      assert.notEqual(await looks(now + 60000), 'a restart is running', 'a Mac back within minutes resumes its sessions at once');
+      if (end === 'Mac restarted') booted = now + 5 * 60000;
       now += 21 * 60000;
       await watch.tick();
       await watch.tick();
+      if (booted) { assert.deepEqual(notices, []); await w.done(); continue; }
       assert.equal(notices.length, 1);
       assert.match(notices[0], /stopped updating at step "holding until .* for the Mac to restart" \(the job may have died\)/);
     } else {
