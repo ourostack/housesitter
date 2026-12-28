@@ -2691,8 +2691,10 @@ test('a Rust build a checkout links to outside itself goes when idle and leaves 
     for (const x of [open, building, fresh, shared, notBuild, launchd, newest, crate, repo]) assert.ok(fs.existsSync(path.join(x.dir, 'debug', 'app')), `${x.dir} stays whole`);
     assert.deepEqual(fs.readdirSync(f.cache).filter((n) => n.includes('.gone-')), []);
     assert.deepEqual((await f.sweep(o)).removed, [], 'the empty folder is not taken again');
-    const rebuild = () => { f.put(path.join(idle.dir, 'debug', 'app')); f.age(idle.dir); }; // cargo writes no tag into a folder that is there
-    rebuild();
+    f.put(path.join(idle.dir, 'notes.md')); f.age(idle.dir);
+    assert.deepEqual((await f.sweep(o)).removed, [], "nor somebody's own files put there since");
+    const rebuild = () => { f.put(path.join(idle.dir, '.rustc_info.json')); f.put(path.join(idle.dir, 'debug', 'app')); f.age(idle.dir); }; // cargo writes no tag into a folder that is there
+    fs.rmSync(path.join(idle.dir, 'notes.md')); rebuild();
     assert.deepEqual((await f.sweep(o)).removed, ['wt-idle'], 'the next build goes too');
     rebuild(); fs.rmSync(idle.checkout, { recursive: true });
     fs.rmSync(path.join(other, 'engine', 'target')); // it names the same checkout as its owner
@@ -2736,10 +2738,9 @@ test('beside linked builds, one whose recorded checkout is gone goes; no record,
 test('a linked build stays while a command names the link, and one directly under ~/code waits 24 h in safe mode', async () => {
   const f = linkedBuilds();
   try {
-    const { sweepBuildOutput, standaloneCargoTargetsIn } = await import('../src/disk-prune.mjs');
+    const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
     const polled = f.linked('polled'), loose = f.checkout('loose'), dir = path.join(f.home, 'code', 'loose-target');
-    f.put(path.join(dir, 'CACHEDIR.TAG')); assert.deepEqual(standaloneCargoTargetsIn(path.dirname(dir)), [], 'an emptied one is left for its link');
-    f.put(path.join(dir, 'debug', 'app')); f.age(dir); f.link(loose, dir);
+    f.put(path.join(dir, 'CACHEDIR.TAG')); f.age(dir); f.link(loose, dir);
     f.newest();
     const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
     const taken = (safeMode) => sweepBuildOutput({ t: { ...DP, safeMode, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null, size: () => GIB }, dry: true, out: () => {}, keep: () => {}, isOpen: () => false }).removed.map((x) => x.dir).sort();
@@ -2749,6 +2750,11 @@ test('a linked build stays while a command names the link, and one directly unde
     const idleSweep = (command) => f.sweep({ free: 90, dry_run: true, t: { idleAgents: true, idleAgentQuiet: 3600000 }, idle: () => ({ ...real.idle(), folders: () => [], processes: () => [{ command, cwd: '/' }] }) });
     assert.deepEqual((await idleSweep('sleep 30')).removed, ['loose-target', 'wt-polled']);
     assert.deepEqual((await idleSweep(`${polled.checkout}/engine/target/debug/app --poll`)).removed, ['loose-target']);
+    assert.deepEqual((await f.sweep()).removed, ['loose-target', 'wt-polled']);
+    fs.rmSync(path.join(loose, 'engine', 'target')); f.put(path.join(dir, 'notes.md')); f.age(dir);
+    assert.deepEqual(standaloneCargoTargetsIn(path.dirname(dir)), [], "somebody's own files in the folder it left stay");
+    f.put(path.join(dir, '.rustc_info.json'));
+    assert.deepEqual(standaloneCargoTargetsIn(path.dirname(dir)).map((x) => x.dir), [dir]);
   } finally { f.done(); }
 });
 
@@ -2775,7 +2781,7 @@ test('when the search for links is cut short, every linked build stays; a checko
     assert.deepEqual(keeps({}), [['wt-gone', undefined], ['wt-idle', undefined]]);
     const why = 'the search for other links to it ran out of time';
     assert.deepEqual(keeps({ partial: true }), [['wt-gone', why], ['wt-idle', why]]);
-    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG')); f.put(path.join(loose, 'debug', 'app'));
+    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'));
     for (const n of ['sharer-a', 'sharer-b']) f.link(f.checkout(n), loose);
     const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
     const keepOf = (o) => real.buildOutputs(o).find((x) => x.dir === loose).keep;

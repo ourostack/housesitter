@@ -1493,9 +1493,9 @@ function checkoutOf(p) {
 // A project that keeps its Rust builds outside its checkouts can write two files into each: OWNER, the checkout it belongs to, and
 // READY, that it finished. New checkouts copy the newest finished one.
 const OWNER = '.tandem-checkout', READY = '.tandem-ready', LINKED_GONE = /\.housesitter\.gone-(\d+)$/;
-const TAG = 'CACHEDIR.TAG';
-// What `removeLinkedBuild` leaves: a folder waiting for the next build, with nothing in it to win back.
-const isEmptied = (dir) => { try { return fs.readdirSync(dir).every((n) => n === TAG || n === OWNER); } catch { return false; } };
+// The tag `removeLinkedBuild` leaves. It proves no build by itself: somebody may keep their own files there next. Cargo's `.rustc_info.json` does.
+const TAG = 'CACHEDIR.TAG', LEFT = 'Signature: 8a477f597d28d172789f06886806bc55\n# Left by Housesitter for the next Rust build.\n';
+const isEmptied = (dir) => { try { return fs.readFileSync(path.join(dir, TAG), 'utf8') === LEFT && !fileStat(dir, '.rustc_info.json'); } catch { return false; } };
 const CUT_SHORT = 'the search for other links to it ran out of time';
 const fileStat = (...p) => { try { const st = fs.lstatSync(path.join(...p)); return st.isFile() ? st : null; } catch { return null; } };
 const ownerOf = (dir) => { try { const p = fileStat(dir, OWNER) && fs.readFileSync(path.join(dir, OWNER), 'utf8').trim(); return p && path.isAbsolute(p) ? p : null; } catch { return null; } };
@@ -1544,14 +1544,15 @@ export function linkedBuildsIn(links, { parents = [], isAlive = pidNumAlive, par
   return out;
 }
 // Takes a build of `linkedBuildsIn` away whole: renamed first, so nothing copies half of it. A folder with only its owner's record and
-// Cargo's tag takes its place: cargo can't build through a link to nothing (a checkout that is gone may only have moved out of sight),
-// and writes its tag only into a folder it makes itself, so without this one the next build would never be cleaned.
+// a tag takes its place: cargo can't build through a link to nothing (a checkout that is gone may only have moved out of sight), and
+// writes its tag only into a folder it makes itself, so without this one the next build would never be cleaned.
 function removeLinkedBuild({ dir, link, owner }, remove) {
   if (link ? fs.realpathSync(link) !== dir : !isGone(owner)) throw new Error('its checkout changed while it was being checked');
   const aside = `${dir}.housesitter.gone-${process.pid}`, mode = fs.statSync(dir).mode & 0o777;
   fs.renameSync(dir, aside);
   fs.mkdirSync(dir, { mode });
-  for (const f of [OWNER, TAG]) if (fileStat(aside, f)) fs.copyFileSync(path.join(aside, f), path.join(dir, f));
+  fs.writeFileSync(path.join(dir, TAG), LEFT);
+  if (fileStat(aside, OWNER)) fs.copyFileSync(path.join(aside, OWNER), path.join(dir, OWNER));
   remove(aside);
 }
 export const laneBuildOutputsIn = (runDir) => buildOutputsIn(runDir, { lane: true });
