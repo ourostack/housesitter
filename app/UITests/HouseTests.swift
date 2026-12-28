@@ -74,6 +74,45 @@ import XCTest
         }
     }
 
+    /// A Mac's page opened before its KVM has answered told its own owner that only the owner can see its screen (#1792).
+    func testAMacNotHeardFromYetIsOnlyConnecting() async throws {
+        func sample(_ what: String) async throws { _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/\(what)")!) }
+        func line(_ words: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch }
+        for (port, who) in [(4181, "its owner"), (4187, "someone else")] {
+            house(port, ["-hour", "13"])
+            says("All is well")
+            sleep(2)
+            app.terminate()
+
+            try await sample("hold")
+            app.launchArguments = ["-looked", "YES", "-hour", "13", "-kvms", "(\"http://127.0.0.1:\(port)\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+            app.launch()
+            XCTAssertTrue(button("Ada’s Mac mini").waitForExistence(timeout: 30), "it remembers the Mac")
+            button("Ada’s Mac mini").tap()
+            // Coming back starts its patience over, so a slow simulator still sees it connecting.
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            XCTAssertTrue(app.staticTexts["Ada’s Mac mini"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(line("owner").exists || line("who owns").exists, "nothing about who may see it, to \(who)")
+            XCTAssertTrue(line("Connecting… Last known: awake").exists, "it says what it knows, to \(who)")
+            picture("not heard from yet, to \(who)")
+
+            try await sample("go")
+            if port == 4181 {
+                XCTAssertTrue(app.buttons["Control Ada’s Mac mini"].firstMatch.waitForExistence(timeout: 30), "it is theirs")
+                XCTAssertFalse(line("owner").exists || line("who owns").exists)
+            } else {
+                XCTAssertTrue(line("You can see how this Mac is doing").waitForExistence(timeout: 30), "it says what someone else can do")
+                XCTAssertFalse(app.buttons["Control Ada’s Mac mini"].exists)
+            }
+            XCTAssertFalse(line("Connecting").exists)
+            sleep(2)
+            picture("heard from, to \(who)")
+        }
+    }
+
+    override func tearDown() async throws { _ = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/go")!) }
+
     func testExistingMacsHaveOneRecognizableCaptionEach() {
         house(4184, ["-hour", "13", "-tailnet", "()"])
         says("All is well")
