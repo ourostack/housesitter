@@ -51,6 +51,8 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     /// The KVM to ask about this Mac, and whether it answered just now. Filled in by ``Fleet``.
     public var kvm: URL?
     public var reached = true
+    /// Whether it has answered at all, so that what you may do here is known. One missed answer doesn't unsay that.
+    public var answered = true
     /// It hasn't answered for long enough to say so. Until then, not answering is only connecting.
     public var lost = false
 
@@ -89,7 +91,7 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     /// Something is wrong with it, whichever way: the house says so, and nothing outside is dressed up.
     public var inTrouble: Bool { needsYou || lost || plugOff }
     /// Its KVM hasn't said yet what you may do here, which is not the same as nothing.
-    public var unheard: Bool { kvm != nil && !mayControl && !reached && !lost }
+    public var unheard: Bool { kvm != nil && !mayControl && !answered && !lost }
     public var address: KVM? { kvm.flatMap { KVM($0.absoluteString) } }
 
     enum CodingKeys: String, CodingKey {

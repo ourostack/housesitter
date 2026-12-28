@@ -45,7 +45,7 @@ import Observation
         self.find = find ?? { await Tailnet.candidates() }
         added = (store.stringArray(forKey: "kvms") ?? []).compactMap { KVM($0) }
         macs = store.data(forKey: "macs").flatMap { try? JSONDecoder().decode([Mac].self, from: $0) } ?? []
-        for i in macs.indices { macs[i].reached = false } // only remembered so far
+        for i in macs.indices { (macs[i].reached, macs[i].answered) = (false, false) } // only remembered so far
         sitter = store.data(forKey: "sitter").flatMap { try? JSONDecoder().decode(Sitter.self, from: $0) }
     }
 
@@ -172,12 +172,12 @@ import Observation
         sitter = Self.sitter(added, list, was: sitter)
     }
 
-    /// The Mac Housesitter runs beside, when nothing there answers and another KVM does: the phone's own line is fine then.
+    /// The Mac Housesitter runs beside, when nothing there has answered for ``patience`` and another KVM does: the phone's own line is fine then.
     public var sitterDown: String? { Self.down(sitter, macs) }
 
     static func down(_ sitter: Sitter?, _ macs: [Mac]) -> String? {
         guard let sitter, macs.contains(where: { $0.kvm != nil && $0.kvm != sitter.kvm && $0.reached }),
-              macs.contains(where: { $0.kvm == sitter.kvm && !$0.reached }) else { return nil }
+              macs.contains(where: { $0.kvm == sitter.kvm && $0.lost }) else { return nil }
         return macs.first { $0.kvm == sitter.kvm }?.title ?? sitter.mac
     }
 
@@ -197,7 +197,7 @@ import Observation
             var mac = own ?? heard
             mac.kvm = kvm.url
             mac.page = kvm.url
-            mac.reached = own != nil
+            (mac.reached, mac.answered) = (own != nil, own != nil)
             return mac
         }
         // KVMs hear of each other only through the Macs, so one may not know of another that has answered here.
@@ -214,7 +214,7 @@ import Observation
             for heard in answers[asked] ?? [] where !heard.here {
                 var mac: Mac = heard
                 if let page = heard.page, let kvm = KVM(page.absoluteString) {
-                    (mac.kvm, mac.page, mac.reached) = (kvm.url, kvm.url, false)
+                    (mac.kvm, mac.page, mac.reached, mac.answered) = (kvm.url, kvm.url, false, false)
                     if list.contains(where: { $0.kvm == kvm.url }) { continue }
                 } else if list.contains(where: { Self.same(mac, $0) }) { continue }
                 guard let at = missed.firstIndex(where: { $0.id == mac.id }) else { missed.append(mac); continue }
