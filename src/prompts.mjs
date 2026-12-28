@@ -382,9 +382,9 @@ function run([id, ...names]) {
 // What one of these scripts printed, or null where nothing here may read the screen. A launchd job has no Accessibility permission of its own. Where Orca is
 // running and was given it, a terminal of Orca's has it too, so the same script runs there, in a tab that is closed again.
 const ORCA = '/Applications/Orca.app/Contents';
-export async function onScreen(script, args, lost = () => {}) { // `lost`: the script may have run, and its answer did not come back
+export async function onScreen(script, args, lost = () => {}, ms = 10000) { // `lost`: the script may have run, and its answer did not come back. `ms`: how long it may take
   const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
-  const r = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeoutMs: 10000 });
+  const r = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeoutMs: ms });
   const own = r.code === 0 ? parse(r.stdout) : null;
   if (r.code !== 0) lost();
   if (own || !String((await run('/bin/ps', ['-axo', 'comm='])).stdout).split('\n').includes(`${ORCA}/MacOS/Orca`)) return own;
@@ -396,7 +396,7 @@ export async function onScreen(script, args, lost = () => {}) { // `lost`: the s
     fs.writeFileSync(path.join(dir, 'words.js'), script);
     fs.writeFileSync(path.join(dir, 'read.sh'), `umask 077\n/usr/bin/osascript -l JavaScript ${[path.join(dir, 'words.js'), ...args].map(q).join(' ')} > ${q(`${out}.part`)} 2>/dev/null\nmv ${q(`${out}.part`)} ${q(out)}\n`);
     const made = await run(orca, ['terminal', 'create', '--worktree', `path:${at.path}`, '--title', 'Housesitter reads a prompt', '--command', `/bin/sh ${q(path.join(dir, 'read.sh'))}; exit`, '--json'], { timeoutMs: 15000 });
-    for (let i = 0; made.code === 0 && i < 40 && !fs.existsSync(out); i += 1) await new Promise((res) => { setTimeout(res, 250); });
+    for (let i = 0; made.code === 0 && i < ms / 250 && !fs.existsSync(out); i += 1) await new Promise((res) => { setTimeout(res, 250); });
     const tab = parse(made.stdout)?.result?.terminal?.handle;
     if (tab) await run(orca, ['terminal', 'close', '--terminal', tab, '--json'], { timeoutMs: 15000 }); // a tab whose program ended stays otherwise
     const text = fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '';
