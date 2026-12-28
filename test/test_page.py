@@ -787,10 +787,12 @@ class Mail(ServerCase):
     def test_it_is_kept_while_the_kvm_restarts_and_the_mac_is_away(self):
         self.send()
         self.later(5)
-        row = self.said()[0]
-        self.assertEqual((row["passed"], row["quiet"]), ("Studio hasn’t checked in for 5 minutes. This waits here until it does.", True))
+        self.assertEqual(self.said()[0]["passed"], "Studio isn’t responding right now. It’ll get your message as soon as it’s back.")
+        self.assertNotIn("quiet", self.said()[0], "builds up to 20 offer that Mac's window for it, where there is nothing to do")
+        self.later(180)
+        self.assertIn("Studio hasn’t responded for 3 hours. ", self.said()[0]["passed"])
         self.later(60 * 72)
-        self.assertIn("hasn’t checked in for days", self.said()[0]["passed"])
+        self.assertIn("hasn’t responded for days", self.said()[0]["passed"])
         self.assertEqual([m["id"] for m in self.check_in()], [self.ID], "from the file, as after a restart")
 
     def test_it_can_be_taken_back_and_says_when_it_may_have_been_seen(self):

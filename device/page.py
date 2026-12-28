@@ -694,10 +694,10 @@ def with_mail(said):
         word = (("Taken back, but %s %s" % (whose, "has it" if m["got"] else "may have seen it") if m["out"] else "Taken back") if m["back"] else "%s has it" % whose if m["got"]
                 else "%s no longer takes messages from the app, so nobody has this." % mac if to and not to.get("takes") and not m["out"]
                 else "%s no longer takes messages from the app." % mac if to and not to.get("takes")
-                else "%s hasn’t checked in for %s. This waits here until it does." % (mac, "%d minutes" % quiet if quiet < 120 else "%d hours" % (quiet // 60) if quiet < 2880 else "days") if quiet >= 3
+                else "%s %s. It’ll get your message as soon as it’s back." % (mac, "isn’t responding right now" if quiet < 120 else "hasn’t responded for %s" % ("%d hours" % (quiet // 60) if quiet < 2880 else "days")) if quiet >= 3
                 else "%s picked it up, but hasn’t said that %s has it" % (mac, whose if m["agent"] else "its agent") if m["out"]
                 else "Waiting for %s to pick it up" % mac)
-        rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word, "back": not m["got"] and not m["back"], "quiet": quiet >= 3 and not m["got"] and not m["back"]}]
+        rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word, "back": not m["got"] and not m["back"]}]
         for row in rows + [{"from": "agent", "who": whose, **a} for a in m["answers"]]:
             said.insert(next((i for i, other in enumerate(said) if (other["at"] or "9")[:19] > row["at"][:19]), len(said)), row)
     return said
