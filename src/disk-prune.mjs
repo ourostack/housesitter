@@ -1092,7 +1092,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     if (Date.now() > stageEnd) { turn?.cut('builds', keyOf(x)); wait(x.dir); continue; }
     const quietMs = (x.standalone || x.loose) && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
     const isQuiet = (d) => {
-      if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs) : deps.quietFor(d, quietMs) >= quietMs);
+      if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs, true) : deps.quietFor(d, quietMs) >= quietMs);
       return quiet.get(d);
     };
     if (!isQuiet(scope) || (x.link && !isQuiet(x.dir))) { keep(K, `${what} changed within ${quietMs / 3600000} h`, x.dir); continue; }
@@ -2457,12 +2457,28 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const sessionSizes = Object.fromEntries(largest.slice(0, limit));
       return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
-    // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.
-    quietSince: (d, ms) => {
+    // True when nothing in d changed for `ms`: directory mtimes are ignored, since removing children updates them.
+    quietSince: (d, ms, checkGitChanges = false) => {
       const cutoff = Date.now() - ms;
       let st; try { st = fs.lstatSync(d); } catch { return false; }
-      if (Math.max(st.mtimeMs, gitActivity(d)) >= cutoff) return false;
+      if (Math.max(st.isDirectory() ? 0 : st.mtimeMs, gitActivity(d)) >= cutoff) return false;
       if (!st.isDirectory()) return true;
+      if (checkGitChanges && fs.existsSync(path.join(d, '.git'))) {
+        const status = git(d, ['--no-optional-locks', 'status', '--porcelain=v1', '-z']);
+        if (status.error || status.status !== 0) return false;
+        const changed = status.stdout.split('\0').some((entry) => {
+          const code = entry.slice(0, 2);
+          if (['A', 'D', 'R', 'C'].includes(code[0]) || ['A', 'D', 'R', 'C'].includes(code[1])) return true;
+          if (code !== '??') return false;
+          const untracked = path.resolve(d, entry.slice(3));
+          try {
+            if (!fs.lstatSync(untracked).isSymbolicLink()) return true;
+            const relative = path.relative(fs.realpathSync(d), fs.realpathSync(untracked));
+            return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+          } catch { return true; }
+        });
+        if (changed) return false;
+      }
       const stack = [d];
       while (stack.length) {
         const cur = stack.pop();
@@ -2470,8 +2486,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         for (const e of ents) {
           const p = path.join(cur, e.name);
           let est; try { est = fs.lstatSync(p); } catch { return false; }
-          if (est.mtimeMs >= cutoff) return false;
           if (est.isDirectory()) stack.push(p);
+          else if (est.mtimeMs >= cutoff) return false;
         }
       }
       return true;

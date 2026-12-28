@@ -2712,6 +2712,38 @@ test('git is asked about the link, not the folder it leads to; above the floor t
   } finally { f.done(); }
 });
 
+test('removing node_modules leaves an idle Rust build removable; recent source edits and tracked deletions keep builds', async () => {
+  const f = linkedBuilds();
+  try {
+    const idle = f.linked('idle'), changed = f.linked('changed'), deleted = f.linked('deleted'), moved = f.linked('moved');
+    const newest = f.newest();
+    const modules = path.join(idle.checkout, 'node_modules');
+    f.put(path.join(modules, 'dep', 'package.json'));
+    f.put(path.join(f.main, '.git', 'info', 'exclude'), 'node_modules/\n');
+    for (const x of [idle, changed, deleted, moved, newest]) f.age(x.checkout);
+    f.age(path.join(f.main, '.git', 'worktrees'));
+    const at = new Date(Date.now() - 5 * 3600000);
+    const reflogs = fs.readdirSync(path.join(f.main, '.git', 'worktrees'), { recursive: true }).filter((n) => n.endsWith('logs/HEAD')).map((n) => path.join(f.main, '.git', 'worktrees', n));
+    for (const log of reflogs) {
+      fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replace(/> \d+ /g, `> ${Math.floor(at.getTime() / 1000)} `));
+      fs.utimesSync(log, at, at);
+    }
+    fs.rmSync(modules, { recursive: true });
+    f.put(path.join(changed.checkout, 'engine', 'Cargo.toml'), 'changed');
+    fs.rmSync(path.join(deleted.checkout, 'engine', 'Cargo.toml'));
+    const movedFile = path.join(moved.checkout, 'moved-in.txt');
+    f.put(movedFile);
+    fs.utimesSync(movedFile, at, at);
+
+    const result = await f.sweep({ free: 90 });
+    assert.deepEqual(result.removed, ['wt-idle']);
+    assert.ok(fs.existsSync(changed.dir), 'a recent tracked file change keeps its build');
+    assert.ok(fs.existsSync(deleted.dir), 'a tracked file deletion keeps its build');
+    assert.ok(fs.existsSync(moved.dir), 'a moved-in file is found in Git status even with an old mtime');
+    assert.ok(fs.existsSync(newest.dir), 'the newest finished build remains available');
+  } finally { f.done(); }
+});
+
 test('beside linked builds, one whose recorded checkout is gone goes; no record, a checkout that is there, an unmounted volume and the newest finished stay', async () => {
   const f = linkedBuilds();
   try {
