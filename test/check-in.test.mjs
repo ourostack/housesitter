@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { agentReport, answer, checkIn, handOver, hasIt, housePhones, letter, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, UNSAID, watching, watchingKvms } from '../src/check-in.mjs';
+import { agentReport, keepHeld, answer, checkIn, handOver, hasIt, housePhones, letter, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, UNSAID, watching, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 import { giver, goOn, keep, PROGRAM, reply } from '../src/app-reply.mjs';
 import { readJson } from '../src/recovery.mjs';
@@ -269,6 +269,15 @@ test("a Mac that can't find out says so: too slow, failed, or a daemon too busy 
   assert.deepEqual(said(status({ daemon_running: false, ready: false, status: 'starting' })), unknown);
   assert.deepEqual(said(status({ daemon_running: false, ready: true, status: 'ready' })), { agent: 'ferry', ready: false });
   assert.equal(said({ status: null, error: failed('ENOENT') }), null, 'no Ouroboros here at all');
+});
+
+test("the notices the Worker didn't send are saved, and a disk with no room stops nothing", (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-held-')), 'held.json');
+  keepHeld(file, [{ at: 0, agent: 'a', kind: 'unavailable' }]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), [{ at: '1970-01-01T00:00:00.000Z', agent: 'a', kind: 'unavailable' }]);
+  const logs = t.mock.method(console, 'error', () => {});
+  keepHeld(path.join(file, 'no-such-folder'), [{ at: 0, agent: 'a', kind: 'available' }]);
+  assert.match(logs.mock.calls[0].arguments[0], /Couldn't save/);
 });
 
 test('the Worker gets only per-phone tags and readiness, never the local names or status details', async () => {

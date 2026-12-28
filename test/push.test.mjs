@@ -373,15 +373,49 @@ test('during the trial a notice about an agent is written down for the Macs, and
   const address = await register(), start = Date.now();
   await post(here(address));
   for (let i = 0; i < 20; i++) { await post(here(address)); await report(address, '1', false); await pass(1); }
-  env.AGENT_NOTICES = 'on';
   await report(address, '1', true);
   await due();
-  env.AGENT_NOTICES = 'off';
   const { held } = await (await report(address, '1', true)).json();
   assert.deepEqual(held.map((h) => [h.kind, (h.at - start) / 60000]), [['unavailable', 15], ['available', 20]]);
   assert.deepEqual(kinds(calls), [], 'a return is not sent for an outage the phone never heard of, either');
   await pass(16);
   assert.deepEqual(kinds(calls), ['quiet']);
+});
+
+test('turning agent notices on during an outage tells the phone of it, and off still tells it of the return', async (t) => {
+  const { pass, due } = houses(t), calls = apple(t, () => new Response());
+  t.mock.method(console, 'log', () => {});
+  t.after(() => { env.AGENT_NOTICES = 'on'; });
+  const address = await register();
+  const down = async (n) => { for (let i = 0; i < n; i++) { await post(here(address)); await report(address, '1', false); await due(); await pass(1); } };
+  env.AGENT_NOTICES = 'off';
+  await down(20);
+  assert.deepEqual(kinds(calls), []);
+  env.AGENT_NOTICES = 'on';
+  await down(5);
+  assert.deepEqual(kinds(calls), ['unavailable']);
+  env.AGENT_NOTICES = 'off';
+  await report(address, '1', true);
+  await due();
+  assert.deepEqual(kinds(calls), ['unavailable', 'available']);
+});
+
+test("minutes in which nobody could tell don't count as the agent being down", async (t) => {
+  const { pass, due } = houses(t), calls = apple(t, () => new Response());
+  const address = await register();
+  const minutes = async (n, one, two) => { for (let i = 0; i < n; i++) { await post(here(address)); await report(address, '1', one); if (two !== undefined) await report(address, '2', two); await due(); await pass(1); } };
+  await minutes(1, true);
+  await minutes(1, false);
+  await minutes(20, null);
+  await minutes(1, false);
+  await minutes(1, true);
+  assert.deepEqual(kinds(calls), [], 'two failed checks');
+  await minutes(30, false, null);
+  assert.deepEqual(kinds(calls), [], 'a second Mac that has only ever said it cannot tell');
+  await minutes(1, true, true);
+  for (let i = 0; i < 16; i++) { await minutes(1, false, false); await minutes(1, null, null); }
+  await minutes(1, false, false);
+  assert.deepEqual(kinds(calls), ['unavailable'], 'down, though every other check cannot tell');
 });
 
 test('whole-house loss sends only the house notice, even when its KVM returns before the Macs', async (t) => {

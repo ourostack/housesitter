@@ -95,7 +95,10 @@ export class House {
   constructor(ctx, env) { Object.assign(this, { ctx, storage: ctx.storage, env }); }
 
   async read() {
-    return Object.fromEntries(await this.storage.get(['address', 'seen', 'heard', 'resumed', 'due', 'told', 'agents', 'held']));
+    const state = Object.fromEntries(await this.storage.get(['address', 'seen', 'heard', 'resumed', 'due', 'told', 'agents', 'held']));
+    // Once notices are on, the phone still has to hear of an outage that was only written down.
+    if (this.env.AGENT_NOTICES === 'on') for (const a of Object.values(state.agents ?? {})) if (a.held) Object.assign(a, { alerted: false, held: false });
+    return state;
   }
 
   // Until AGENT_NOTICES is on (wrangler.jsonc), a notice about an agent is written down in place of being sent.
@@ -146,15 +149,9 @@ export class House {
     await this.storage.put({ seen: now, heard: now });
     if (report) {
       const { agent, copy, ready } = report;
-      const known = agents[agent]?.copies[copy];
-      if (ready === null) { // it doesn't enroll a copy, and what was last known stays as it was
-        if (known) {
-          agents[agent].copies[copy] = { ...known, at: known.ready ? now : known.at, unknown: now };
-          await this.storage.put('agents', agents);
-          if (!known.unknown) console.log(`agent ${agent.slice(0, 8)} copy ${copy.slice(0, 8)} ready=unknown`);
-        }
+      if (ready === null && !agents[agent]) { // not knowing enrolls no agent
         await this.schedule(nextNotice(state, now));
-        return say(200, { watched: !!known, ...this.trial(state) });
+        return say(200, { watched: false, ...this.trial(state) });
       }
       if ((!agents[agent] && Object.keys(agents).length >= 16) ||
           (agents[agent] && !agents[agent].copies[copy] && Object.keys(agents[agent].copies).length >= 16)) {
@@ -165,10 +162,12 @@ export class House {
       const last = a.copies[copy];
       // A missing Mac counts from its last good check-in. An explicit failure starts
       // the full wait then; repeating the failure must not restart that clock.
-      const at = ready || !last || (last.ready && now - last.at < FRESH_MS) ? now : last.at;
-      a.copies[copy] = { at, ready };
+      // Time it couldn't tell isn't counted as failing, so it moves the clock on.
+      const untold = last?.unknown ? now - last.unknown : 0;
+      const at = ready || !last || (last.ready && (ready === null || now - last.at < FRESH_MS)) ? now : last.ready ? last.at : last.at + untold;
+      a.copies[copy] = ready === null ? { at, ready: last?.ready ?? false, unknown: now } : { at, ready };
       await this.storage.put('agents', agents);
-      if (last?.ready !== ready || last.unknown || (ready && now - last.at >= FRESH_MS)) console.log(`agent ${agent.slice(0, 8)} copy ${copy.slice(0, 8)} ready=${ready}`);
+      if ((last?.unknown ? null : last?.ready) !== ready || (ready && now - last.at >= FRESH_MS)) console.log(`agent ${agent.slice(0, 8)} copy ${copy.slice(0, 8)} ready=${ready}`);
     }
     await this.schedule(nextNotice(state, now));
     return say(200, report ? { watched: true, ...this.trial(state) } : {});

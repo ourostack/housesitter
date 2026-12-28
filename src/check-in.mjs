@@ -247,7 +247,8 @@ export function keepHeld(file, held) {
   if (!held?.length) return;
   const text = JSON.stringify(held.map((h) => ({ ...h, at: new Date(h.at).toISOString() })), null, 1);
   let was; try { was = fs.readFileSync(file, 'utf8'); } catch { /* the first */ }
-  if (text !== was) fs.writeFileSync(file, text, { mode: 0o600 });
+  if (text === was) return;
+  try { fs.writeFileSync(file, text, { mode: 0o600 }); } catch (e) { console.error(`Couldn't save ${file}: ${e.message}`); } // a full disk must not stop the check-in
 }
 
 // Retirement isn't a check-in: it doesn't say the house is online, even if the Mac now sleeps.
