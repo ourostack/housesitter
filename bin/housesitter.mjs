@@ -272,13 +272,11 @@ async function holdCmd() {
   return 0;
 }
 
-// Never able to fail the job that calls it.
-async function lookAtMemory({ agent, name, cfg = loadConfig(), state = Copilot.stateDir() }) {
-  try {
-    const own = macName(os.hostname(), cfg);
-    const { tell } = await Memory.look({ state, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, log: (l) => console.error(`${new Date().toISOString()} ${l}`) });
-    if (tell) Memory.startTelling({ state, agent, name: name || os.hostname().replace(/\.local$/, '') });
-  } catch (e) { console.error(`housesitter: could not look at the memory: ${e.message}`); }
+// The job that looks after apps macOS paused for want of memory. Never able to fail the job that calls it, which tries again.
+async function keepMemoryWatch() {
+  const live = Deploy.liveBin(fileURLToPath(import.meta.url));
+  const r = await Memory.keepWatching({ node: Watch.stableNode(process.execPath), program: path.join(path.dirname(live), '..', 'src', 'memory.mjs'), state: Copilot.stateDir() }).catch((e) => ({ ok: false, error: e.message }));
+  if (!r.ok) console.error(`housesitter: could not add ${Memory.WATCH}, which looks after paused apps: ${r.error}`);
 }
 
 // The release that has just gone live updates the KVMs, not the older one still running this job.
@@ -358,8 +356,8 @@ async function fleetCheckIn(opt, json, password = null) {
     try { await warnOfDisk({ state: Copilot.stateDir(), agent: diskAgent, name: fleet.name || os.hostname(), disk: cfg.disk_prune }); }
     catch (e) { console.error(`Could not check disk space: ${e.message}. The next check-in will try again.`); }
   };
-  // Beside the rest: looking at the apps takes 8 seconds, and the check-in need not wait for that.
-  const memory = job && !opt.uninstall ? lookAtMemory({ agent: diskAgent, name: fleet.name, cfg }) : null;
+  if (opt.uninstall) await Rec.uninstallAgent({ label: Memory.WATCH });
+  else if (opt.install || job) await keepMemoryWatch();
   let kvms, net;
   const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');
   try {
@@ -369,7 +367,7 @@ async function fleetCheckIn(opt, json, password = null) {
   } catch (e) {
     const again = job ? CheckIn.netAgain(Rec.readJson(lastNet)) : null;
     if (again) { net = again; kvms = await CheckIn.heardFrom(again.kvms, again); }
-    if (!kvms?.some((k) => k.silent)) { await checkDisk(); await memory; throw new Refusal('action-failed', `${e.message}, then run this again`); }
+    if (!kvms?.some((k) => k.silent)) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`); }
     console.error(`${e.message}. Checking in with the KVMs it named last time.`);
   }
   if (job && net.status) {
@@ -410,7 +408,6 @@ async function fleetCheckIn(opt, json, password = null) {
   const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give });
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   await checkDisk();
-  await memory;
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
@@ -553,6 +550,7 @@ async function restartCopilot() {
     // Naming jobs by their own flag (--install-recovery --calendar-jobs) installs only those.
     const named = Object.values(Rec.AGENTS).filter((a) => a.args[0] === 'restart-copilot' && opt[a.args[1].slice(2)]);
     for (const a of named.length ? named : Object.values(Rec.AGENTS)) rs.push(opt['uninstall-recovery'] ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [node, bin, ...a.args], env, every: a.every, minutes: a.minutes, logName: a.logName, dry: !!opt['dry-run'] }));
+    if (opt['uninstall-recovery'] && !named.length) rs.push(await Rec.uninstallAgent({ label: Memory.WATCH }));
     const retired = named.length ? [] : await Rec.retireAgents({ dry: !!opt['dry-run'] });
     // The Apple Account prompt after a coordinated reboot is filled by its own agent; it is part of the same setup.
     if (!opt['uninstall-recovery'] && opt.mac) { const r = await Apple.installAgent({ node, bin, mac: opt.mac, env, dry: !!opt['dry-run'] }); rs.push({ ...r, ok: r.ok, label: Apple.LABEL }); }
@@ -624,8 +622,8 @@ async function restartCopilot() {
   }
   if (opt.heartbeat) {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
-    // First: an app that macOS paused would look frozen, and be restarted. Where the check-in runs, it does this.
-    if (!opts.dry_run && !await Rec.agentLoaded('bot.ouro.housesitter.check-in')) await lookAtMemory({});
+    // First: an app that macOS paused looks frozen.
+    if (!opts.dry_run) await keepMemoryWatch();
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
     // After the app's own check, and never able to fail it.

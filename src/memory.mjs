@@ -1,20 +1,28 @@
 // When memory runs out, macOS pauses the largest apps, waits for a person and says so in a box. On a Mac nobody sits at,
-// messages then stop. The check-in calls this every minute, or the heartbeat where there is no check-in. It tells a paused app
-// to carry on, closes that box and tells the agent, who decides what to do about the memory. Nothing here quits an app.
+// messages then stop. This tells a paused app to carry on, closes that box and tells the agent, who decides what to do about
+// the memory. Nothing here quits an app.
+//
+// It is a job of its own that never ends (`node src/memory.mjs --watch <state folder>`), which the check-in or the heartbeat
+// adds. As a step of theirs a look could come seven minutes after the one before on a busy Mac, and a message that waits for a
+// paused app is lost after two (#1789).
 //
 // Measuring the memory and sending a message can take minutes on a busy Mac, and the next look must not wait for them. So they
 // are a process of their own (`node src/memory.mjs <state folder> <agent> <name>`), which alone writes what was told.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hhmm, iso, readJson, realTell, recordIncident, run, writeJson } from './recovery.mjs';
+import { loadConfig, macName } from './config.mjs';
+import { agentLoaded, hhmm, installAgent, iso, readJson, realTell, recordIncident, run, writeJson } from './recovery.mjs';
 import { onScreen, SCREEN } from './prompts.mjs';
 
 const PROGRAM = fileURLToPath(import.meta.url);
 export const APPS = ['Orca', 'BlueBubbles', 'Messages', 'GitHub Copilot'];
+export const WATCH = 'bot.ouro.housesitter.memory';
 const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN;
 const LOOK = 8, UNKNOWN = 5 * MIN, IDLE = 5 * MIN, RETRY = 5 * MIN; // a message takes less than RETRY, so two are never sent at once
+const EVERY = 20 * SEC, AGAIN = 5 * SEC; // a look can take 38 seconds to fail, and one that fails must not cost the two minutes
 const fileOf = (state) => path.join(state, 'memory.json');
 const toldOf = (state) => path.join(state, 'memory-told.json');
 const and = (names) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
@@ -38,7 +46,8 @@ function owed(events, told, now) {
 export async function look({ state, kvm = null, deps = realDeps(), now = Date.now(), log = () => {} }) {
   const told = readJson(toldOf(state), {}), st = { boxes: [], events: [], paused: {}, marked: {}, ...readJson(fileOf(state), {}), at: iso(now) };
   st.events = st.events.filter((e) => !(e.at <= told[e.key]?.upto));
-  const save = () => writeJson(fileOf(state), st);
+  // Whole or not at all: the check-in may be reading it.
+  const save = () => { const part = `${fileOf(state)}.part`; writeJson(part, st); fs.renameSync(part, fileOf(state)); };
   // Saved at once: what was done to this Mac is written down even if what follows fails.
   const event = (key, line, times = (st.events.find((e) => e.key === key)?.times ?? 0) + 1) => {
     st.events = [...st.events.filter((e) => e.key !== key), { key, at: iso(now), line, times }];
@@ -67,7 +76,7 @@ export async function look({ state, kvm = null, deps = realDeps(), now = Date.no
     const fresh = [];
     for (const x of paused) {
       const was = st.paused[x.app], key = `woke ${x.app}`;
-      if (waiting(x.app) && was.started === x.started) event(key, `${x.app} has stood still since ${hhmm(Date.parse(was.at))}, when it was found paused while memory was short. Housesitter tells it to carry on every minute.`, st.events.find((e) => e.key === key)?.times ?? 1);
+      if (waiting(x.app) && was.started === x.started) event(key, `${x.app} has stood still since ${hhmm(Date.parse(was.at))}, when it was found paused while memory was short. Housesitter keeps telling it to carry on.`, st.events.find((e) => e.key === key)?.times ?? 1);
       else {
         st.paused[x.app] = { started: x.started, at: iso(now), now: 'unread' };
         event(key, `At ${hhmm(now)} ${x.app} was found paused while memory was short. Housesitter told it to carry on.`);
@@ -125,6 +134,24 @@ export async function look({ state, kvm = null, deps = realDeps(), now = Date.no
   if (tell) st.tried = iso(now);
   save();
   return { tell };
+}
+
+/** Looks again and again. A look that fails is tried again at once, and the next ones at the usual pace. */
+export async function watch({ once, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.error, turns = Infinity }) {
+  for (let i = 0, failed = false; i < turns; i += 1) {
+    let again = false;
+    try { await once(); failed = false; } catch (e) { log(`${iso(Date.now())} could not look at the memory: ${e.message}`); again = !failed; failed = true; }
+    await sleep(again ? AGAIN : EVERY);
+  }
+}
+
+/** Adds the job, or brings it up to date. One that is off on purpose stays off. */
+export async function keepWatching({ node, program, state, install = installAgent, loaded = agentLoaded }) {
+  const job = { label: WATCH, program: [node, program, '--watch', state], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, keepAlive: true, interactive: true, logName: 'housesitter-memory.launchd.log' };
+  const want = await install({ ...job, dry: true });
+  if (want.held) return want;
+  if (fs.existsSync(want.plist) && fs.readFileSync(want.plist, 'utf8') === want.text && await loaded(WATCH)) return { ok: true };
+  return install(job);
 }
 
 /** Starts the process that measures the memory and sends the message. */
@@ -221,7 +248,16 @@ export function realDeps() {
   };
 }
 
+// The settings are read at every look, so a change counts without a restart.
+async function lookOnce(state) {
+  const cfg = loadConfig(), own = macName(os.hostname(), cfg);
+  if (cfg.launchd_disabled?.includes?.(WATCH)) return;
+  const { tell } = await look({ state, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, log: (l) => console.error(`${iso(Date.now())} ${l}`) });
+  if (tell) startTelling({ state, agent: cfg.fleet?.tell || cfg.agent, name: cfg.fleet?.name || os.hostname().replace(/\.local$/, '') });
+}
+
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === PROGRAM) {
   const [state, agent, name] = process.argv.slice(2);
-  await tellAgent({ state, name, tell: realTell({ state, agent: agent || undefined, notice: null }) });
+  if (state === '--watch') await watch({ once: () => lookOnce(agent) });
+  else await tellAgent({ state, name, tell: realTell({ state, agent: agent || undefined, notice: null }) });
 }

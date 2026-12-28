@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { look, memoryProblems, memoryUsers, reading, realDeps, tellAgent } from '../src/memory.mjs';
+import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, tellAgent, WATCH, watch } from '../src/memory.mjs';
+import { installAgent } from '../src/recovery.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
 
@@ -166,6 +167,29 @@ test('any other box of the login window stays open, and the agent hears once aft
 
 test('the same program counts once among those that use the most memory', () => {
   assert.deepEqual(memoryUsers('PID MEM COMMAND\n12 1536M+ copilot \n13 512M- copilot\n14 3G  Google Chrome He\n15 2801K login'), [{ name: 'Google Chrome He', gb: 3 }, { name: 'copilot', gb: 2 }]);
+});
+
+test('a look that fails is tried again within seconds, once, and one that keeps failing does not run hot', async () => {
+  const waits = [], said = [], ends = ['ok', 'fails', 'ok', 'fails', 'fails', 'fails', 'ok'];
+  let i = 0;
+  await watch({ turns: ends.length, once: async () => { if (ends[i++] === 'fails') throw new Error('too busy'); }, sleep: async (ms) => { waits.push(ms / 1000); }, log: (l) => said.push(l) });
+  assert.deepEqual(waits, [20, 5, 20, 5, 20, 20, 20]);
+  assert.match(said[0], /could not look at the memory: too busy/);
+});
+
+test('the job is added, reloaded only when it changed or is gone, and stays off where it was switched off', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-job-')), did = [];
+  let held = [], loaded = false;
+  const launchctl = async ([verb]) => { did.push(verb); if (verb === 'bootstrap') loaded = true; return { code: 0, stdout: '', stderr: '' }; };
+  const keep = async (program) => { did.length = 0; const r = await keepWatching({ node: '/node', program, state: '/state', loaded: async () => loaded, install: (job) => installAgent({ ...job, home, held, launchctl, uid: 1 }) }); return [r.ok, did.includes('bootstrap')]; };
+  assert.deepEqual(await keep('/a/memory.mjs'), [true, true]);
+  assert.match(fs.readFileSync(path.join(home, 'Library', 'LaunchAgents', `${WATCH}.plist`), 'utf8'), /<string>\/a\/memory\.mjs<\/string>\s*<string>--watch<\/string>\s*<string>\/state<\/string>/);
+  assert.deepEqual(await keep('/a/memory.mjs'), [true, false]);
+  assert.deepEqual(await keep('/b/memory.mjs'), [true, true]);
+  loaded = false;
+  assert.deepEqual(await keep('/b/memory.mjs'), [true, true]);
+  loaded = false; held = [WATCH];
+  assert.deepEqual(await keep('/b/memory.mjs'), [true, false]);
 });
 
 // Only on a Mac nobody uses: it pauses stand-in apps, has a debugger hold one, and opens macOS's own memory box and Force Quit window.
