@@ -113,7 +113,8 @@ export const DP = {
   agencyLogBudget: 5 * 60000, // the log stage (one fresh lsof per file, slow on a loaded Mac) ends after this, biggest logs first, so it cannot use the whole pass
   buildOutputQuiet: 2 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
-  buildOutputBudget: 5 * 60000, // the build-output stage ends after this; the rest wait for the next pass
+  buildSearchBudget: 8 * 60000, // finding build output ends after this: with a thousand checkouts on a loaded Mac it took five minutes
+  buildOutputBudget: 5 * 60000, // removing what it found then ends after this, however long the search took; the rest wait for the next pass
   // `housesitter build-sweep` (only the build-output stage) runs daily, and on every pass of its job under the floor, with this shorter quiet.
   buildSweepLowQuiet: 30 * 60000,
   sessionScratchQuiet: 6 * 3600000, // under the floor, a Claude session's scratch goes once it and the transcript were untouched this long
@@ -1045,9 +1046,10 @@ const sizeOf = (p, { device, until, clock } = {}) => {
 // (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
 // the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
 // Returns { removed, bytes, open, scratchKept }: `open` names the processes that kept a folder, `scratchKept` why quiet scratch stayed.
-export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false, stageEnd = Date.now() + t.buildOutputBudget }) {
+export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false, stageEnd: givenEnd }) {
   const K = 'idle build output', removed = [], open = [], scratchKept = [], quiet = new Map(), began = Date.now();
-  let bytes = 0, waiting = 0;
+  let bytes = 0, waiting = 0, stageEnd = givenEnd ?? began + t.buildOutputBudget;
+  const wait = () => { waiting++; keep(K, 'out of time; it waits for the next run'); };
   const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
   // Sized first, so the open-file check is the last thing before the removal.
   const take = (dir, what, scope = dir, whose = 'it', remove = deps.remove, link = null) => {
@@ -1061,10 +1063,12 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     if (late()) break;
     const why = held(x.dir) || (x.alive ? 'its seeder process is still alive' : null);
     if (why) { keep(K, why); continue; }
-    if (Date.now() > stageEnd) { waiting++; continue; }
+    if (Date.now() > stageEnd) { wait(); continue; }
     take(x.dir, `stale tandem cache temp (pid ${x.pid} gone)`);
   }
-  const outputs = deps.buildOutputs?.({ until: stageEnd }) || [];
+  // With one end for both, the search leaves the removals a quarter of the time.
+  const outputs = deps.buildOutputs?.({ until: givenEnd ? givenEnd - Math.max(0, givenEnd - Date.now()) / 4 : Date.now() + t.buildSearchBudget }) || [];
+  stageEnd = givenEnd ?? Date.now() + t.buildOutputBudget;
   const cmds = outputs.length ? deps.buildCommands?.() : [];
   if (!cmds) keep(K, 'ps did not answer');
   for (const x of cmds ? outputs : []) {
@@ -1073,7 +1077,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     const building = (d) => cmds.some((c) => c.includes(`${d}/`) || c.endsWith(d) || c.includes(`${d} `));
     const why = held(x.dir) || (x.link && held(x.link)) || x.keep || (building(root) || (x.link && building(x.dir)) ? `a build is running in ${x.checkout ? 'its checkout' : 'it'}` : null);
     if (why) { keep(K, why); continue; }
-    if (Date.now() > stageEnd) { waiting++; continue; }
+    if (Date.now() > stageEnd) { wait(); continue; }
     const quietMs = (x.standalone || x.loose) && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
     const isQuiet = (d) => {
       if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs) : deps.quietFor(d, quietMs) >= quietMs);
@@ -1086,7 +1090,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   }
   for (const dir of (t.folderOnly && deps.sessionScratch?.()) || []) {
     if (late()) break;
-    if (Date.now() > stageEnd) { waiting++; continue; }
+    if (Date.now() > stageEnd) { wait(); continue; }
     const kept = held(dir) || deps.sessionKeep(dir, t.sessionScratchQuiet), why = kept || take(dir, 'quiet session scratch', dir, 'it', (d) => deps.removeSession(d));
     if (!why) continue;
     keep(K, `session scratch: ${why}`);
@@ -1367,9 +1371,11 @@ export function standaloneCargoTargetsIn(codeDir) {
 // `engine/target`), `node_modules/.cache`, a SwiftPM `.build` beside a Package.swift, and Xcode's `DerivedData`. Never descends
 // into `.git`, session folders, symlinks or the folders it returns. `lane` matches what the lane stage takes instead: any
 // `engine/target` or CACHEDIR.TAG `target`, and lane scratch (`LANE_SCRATCH`) that holds no checkout. `xcode` also takes Xcode's output under any other name.
-// A `target` beside a Cargo.toml that is a symlink is added to `links`, when given, for `linkedBuildsIn` to judge.
-export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false, links = null } = {}) {
+// A `target` beside a Cargo.toml that is a symlink is added to `links`, when given, for `linkedBuildsIn` to judge. Folders whose real
+// path is in `skip` were searched already.
+export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false, links = null, skip = null } = {}) {
   const found = [];
+  let at = root; try { at = fs.realpathSync(root); } catch { /* the walk finds nothing */ }
   const has = (...p) => fs.existsSync(path.join(...p));
   const walk = (dir, depth) => {
     let ents; try { ents = Date.now() < until ? fs.readdirSync(dir, { withFileTypes: true }) : []; } catch { return; }
@@ -1380,7 +1386,7 @@ export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infin
       if (e.name === 'node_modules') { if (!lane && has(p, '.cache')) found.push(path.join(p, '.cache')); continue; }
       if (e.name === 'target') { if (has(p, 'CACHEDIR.TAG') && (lane || has(dir, 'Cargo.toml')) || (lane && path.basename(dir) === 'engine')) found.push(p); continue; }
       if (lane ? LANE_SCRATCH.test(e.name) && !holdsCheckout(p) : (e.name === '.build' && has(dir, 'Package.swift')) || e.name === 'DerivedData' || (xcode && isXcodeOutput(p))) { found.push(p); continue; }
-      if (depth < maxDepth) walk(p, depth + 1);
+      if (depth < maxDepth && !skip?.has(path.join(at, path.relative(root, p)))) walk(p, depth + 1);
     }
   };
   walk(root, 1);
@@ -1394,6 +1400,7 @@ function checkoutOf(p) {
 // A project that keeps its Rust builds outside its checkouts can write two files into each: OWNER, the checkout it belongs to, and
 // READY, that it finished. New checkouts copy the newest finished one.
 const OWNER = '.tandem-checkout', READY = '.tandem-ready', LINKED_GONE = /\.housesitter\.gone-(\d+)$/;
+const CUT_SHORT = 'the search for other links to it ran out of time';
 const fileStat = (...p) => { try { const st = fs.lstatSync(path.join(...p)); return st.isFile() ? st : null; } catch { return null; } };
 const ownerOf = (dir) => { try { const p = fileStat(dir, OWNER) && fs.readFileSync(path.join(dir, OWNER), 'utf8').trim(); return p && path.isAbsolute(p) ? p : null; } catch { return null; } };
 // Only a sure answer counts as gone: not a path that can't be read, nor one on a volume that isn't mounted.
@@ -1402,8 +1409,9 @@ function isGone(p) {
 }
 // The Rust builds that checkouts link to outside themselves: { dir, link, checkout }, and in the same folders and `parents` the builds
 // whose recorded checkout is gone: { dir, owner }. `keep` says why one must stay. Only a folder of this user's holding Cargo's
-// CACHEDIR.TAG and no project or checkout counts; one inside a checkout is that checkout's own.
-export function linkedBuildsIn(links, { parents = [], isAlive = pidNumAlive } = {}) {
+// CACHEDIR.TAG and no project or checkout counts; one inside a checkout is that checkout's own. `partial`: the search for links was cut
+// short, so another checkout may link to any of them, and all stay.
+export function linkedBuildsIn(links, { parents = [], isAlive = pidNumAlive, partial = false } = {}) {
   const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
   const mine = (dir) => { try { const st = fs.lstatSync(dir); return st.isDirectory() && st.uid === process.getuid(); } catch { return false; } };
   const isBuild = (dir) => mine(dir) && !HELD.test(dir) && fileStat(dir, 'CACHEDIR.TAG') && !fs.existsSync(path.join(dir, 'Cargo.toml')) && !checkoutOf(path.join(dir, 'x')) && !holdsCheckout(dir);
@@ -1436,6 +1444,7 @@ export function linkedBuildsIn(links, { parents = [], isAlive = pidNumAlive } = 
     const kept = newest && out.find((x) => x.dir === newest.dir);
     if (kept) kept.keep ||= 'it is the newest finished build, which new checkouts copy';
   }
+  if (partial) for (const x of out) if (!x.standalone) x.keep ||= CUT_SHORT;
   return out;
 }
 // Takes a build of `linkedBuildsIn` away whole: renamed first, so nothing copies half of it. An empty folder with its owner's record
@@ -1855,15 +1864,19 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
     // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
     // each with its checkout; plus the Rust builds those checkouts link to, and standalone Cargo target folders directly under ~/code.
-    buildOutputs: ({ until, xcode } = {}) => {
-      const seen = new Set(), out = [], links = [];
+    buildOutputs: ({ until = Infinity, xcode } = {}) => {
+      const seen = new Set(), out = [], links = [], skip = new Set();
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      for (const w of worktreesOf(reposUnder(repoRoots))) for (const dir of buildOutputsIn(w.dir, { until, xcode, links })) add({ dir, checkout: w.dir });
-      for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp]) {
-        for (const dir of buildOutputsIn(root, { maxDepth: 7, until, xcode, links })) { const checkout = checkoutOf(dir); if (checkout) add({ dir, checkout }); }
+      for (const w of worktreesOf(reposUnder(repoRoots))) {
+        for (const dir of buildOutputsIn(w.dir, { until, xcode, links, skip })) add({ dir, checkout: w.dir });
+        skip.add(canon(w.dir));
       }
-      for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')] })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
-      for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) add(s);
+      for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp]) {
+        for (const dir of buildOutputsIn(root, { maxDepth: 7, until, xcode, links, skip })) { const checkout = checkoutOf(dir); if (checkout) add({ dir, checkout }); }
+      }
+      const partial = Date.now() >= until;
+      for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
+      for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) add(partial ? { ...s, keep: CUT_SHORT } : s); // a link to it may not have been found
       return out;
     },
     tandemCacheTemps: () => tandemCacheTempsIn(path.join(home, '.cache', 'tandem-engine-target')),
