@@ -145,7 +145,7 @@ struct HomeView: View {
             VStack(spacing: 18) {
                 Housefront(words: fleet.gable.words, lines: fleet.gable.lines, short: fleet.gable.short, busy: fleet.macs.contains { $0.work?.now != nil }) {
                     if !looked, fleet.macs.contains(where: \.mayControl) {
-                        Text("Tap a window to look in. It won’t disturb the Mac.")
+                        Text("Tap a Mac to see its details. Looking won’t disturb it.")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }

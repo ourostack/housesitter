@@ -663,7 +663,7 @@ private extension XCUIElementQuery {
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
         see("Ask about it").tap()
         _ = see("Studio froze at 9:16", 3)
-        _ = see("Housesitter is slow to answer right now", 12)
+        _ = see("Still checking for new messages", 12)
         picture("slow")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
@@ -671,6 +671,15 @@ private extension XCUIElementQuery {
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         app.swipeUp()
         picture("said no")
+    }
+
+    func testAConversationThatIsSlowToLoad() async throws {
+        launch()
+        _ = see("Studio")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
+        see("Ask Housesitter").tap()
+        let waiting = see("Waiting for your conversation to load", 12)
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 30))
     }
 }
 
