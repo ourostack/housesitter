@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps } from '../src/disk-prune.mjs';
+import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp } from '../src/disk-prune.mjs';
 import { ASIDE, EMPTYING, SAVE, isXcodeOutput } from '../src/idle-agents.mjs';
 
 const GIB = 1073741824, HOUR = 3600000, ON = diskPruneSettings({ idle_agents: true });
@@ -163,23 +163,57 @@ test('old folders in both temp folders and old browser copies go; what is saved 
   } finally { for (const k of kids) k.kill(); m.done(); }
 });
 
+// Every folder takes this long to judge, whatever the machine.
+const slowly = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const SHORT = { ...ON, buildOutputBudget: 6000, buildSweepStage: 2000 };
+
 test('more idle scratch than one run can check has all been checked after a few runs with the same short limit', async () => {
-  const m = mac(), names = Array.from({ length: 12 }, (_, i) => `s${String(i).padStart(2, '0')}`), runs = [];
-  const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: () => new Set(), saved: (d) => {
-    runs.at(-1).push(path.basename(d).slice(0, 3)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700);
-    return d.endsWith('s00') ? 'a git checkout in it has commits that are not on a remote' : true;
-  } });
+  const m = mac(), names = Array.from({ length: 12 }, (_, i) => `s${String(i).padStart(2, '0')}`), runs = [], WHY = 'a git checkout in it has commits that are not on a remote';
+  const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: (d) => { runs.at(-1).push(path.basename(d)); slowly(700); return d.endsWith('s11') || WHY; } });
   try {
     for (const n of names) write(path.join(m.pad, n, 'f'));
     age(m.pad);
-    while (new Set(runs.flat()).size < names.length && runs.length < 12) {
-      runs.push([]); await m.sweep({ ...ON, buildOutputBudget: 6000, buildSweepStage: 2000 }, {}, { idle, openSnapshot: () => () => false });
-    }
-    assert.ok(runs.length > 1, 'one run could not check them all');
+    // Only the last one may go, and those before it, which must stay, take longer than a run has.
+    while (fs.existsSync(path.join(m.pad, 's11')) && runs.length < 16) { runs.push([]); await m.sweep(SHORT, {}, { idle, openSnapshot: () => () => false }); }
+    assert.deepEqual(fs.readdirSync(m.pad), names.slice(0, -1), 'the last one went and the others stayed');
+    assert.ok(runs.every((r) => r.length < names.length), 'no run could check them all');
     assert.deepEqual([...new Set(runs.flat())], names, 'each run went on where the one before stopped');
-    assert.deepEqual(fs.readdirSync(m.pad), ['s00']);
-    assert.match(m.rows.at(-1).largest_kept?.map((x) => x.why).join() ?? '', /not on a remote|no time/);
+    assert.match(m.rows.map((r) => r.largest_kept?.map((x) => x.why).join()).join(), /not on a remote/);
   } finally { m.done(); }
+});
+
+test('a run that ends while it clears folders gives none of them a new change time, and every folder goes in the end', async () => {
+  const m = mac(), names = Array.from({ length: 50 }, (_, i) => `s${String(i).padStart(2, '0')}`), left = () => fs.readdirSync(m.pad);
+  const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: () => true });
+  try {
+    for (const n of names) write(path.join(m.pad, n, 'f'));
+    age(m.pad);
+    const changed = Object.fromEntries(names.map((n) => [n, fs.lstatSync(path.join(m.pad, n)).ctimeMs]));
+    let runs = 0;
+    for (; left().length && runs < 12; runs++) {
+      await m.sweep(SHORT, {}, { idle, openSnapshot: () => () => false, remove: (p) => { if (p.endsWith(EMPTYING)) slowly(200); m.deps.remove(p); } });
+      for (const n of left()) assert.equal(fs.lstatSync(path.join(m.pad, n)).ctimeMs, changed[n], `${n} was left alone`);
+    }
+    assert.deepEqual(left(), []); assert.ok(runs > 1, 'one run could not clear them all');
+  } finally { m.done(); }
+});
+
+test('a folder an earlier run set aside gets its name back however little time there is, and one that is slow to check for locked files holds up no other', async () => {
+  const m = mac(), at = (n) => path.join(m.pad, n);
+  try {
+    for (const n of [`a${ASIDE}`, 'b', 'c']) write(path.join(at(n), 'f'));
+    age(m.pad);
+    await m.sweep({ ...ON, buildOutputBudget: 0, buildSweepStage: 0 }); assert.deepEqual(fs.readdirSync(m.pad), ['a', 'b', 'c']);
+    fs.rmSync(at('a'), { recursive: true });
+    const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: (d, until) => { if (d !== at('b')) return false; slowly(Math.max(0, until - Date.now()) + 1); return true; } });
+    for (let i = 0; fs.existsSync(at('c')) && i < 3; i++) await m.sweep(SHORT, {}, { idle, openSnapshot: () => () => false });
+    assert.deepEqual(fs.readdirSync(m.pad), ['b']);
+  } finally { m.done(); }
+});
+
+test('an answer that is not this user\'s own temp folder is never swept', () => {
+  for (const r of [{ status: 0, stdout: '' }, { status: 0, stdout: '\n' }, { status: 0, stdout: '.' }, { status: 0, stdout: `${os.homedir()}\n` }, { status: 1, stdout: '/tmp' }, { status: null, stdout: '', error: new Error('late') }]) assert.equal(realUserTmp(() => r), null);
+  if (process.platform === 'darwin') assert.match(realUserTmp(), /^\/private\/var\/folders\/.+\/T$/);
 });
 
 test('Xcode output is known by what it holds, and never when anything else lies beside it or Git tracks a file in it', async () => {

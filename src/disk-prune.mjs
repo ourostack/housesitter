@@ -1227,7 +1227,7 @@ function retainedColima(deps, until, simulation) {
 // `housesitter build-sweep`: only the idle-build-output stage, for a Mac that runs no full disk prune. With `if_due` (its launchd
 // job, every ten minutes) it runs daily, and every time free space is under the floor. There an agent sitting in a checkout does not
 // keep a build nobody uses: each folder, package caches included, is judged by itself after `buildSweepLowQuiet`, until free space is
-// back at floor + margin; quiet scratch of ended Claude sessions goes last. What a run had no time for comes first in the next one, and
+// back at floor + margin; quiet scratch of ended Claude sessions goes last. Each search goes on in the next run from where the time ran out, and
 // the row names the largest folders that stayed. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
@@ -1301,7 +1301,7 @@ function sweepTurns(last = {}) {
 function sweepBrowserCopies({ t, deps, now, dry, late, until, keep, out }) {
   const removed = [];
   let bytes = 0, open = null, at = 0;
-  for (const dir of deps.leakedClones?.() || []) {
+  for (const dir of deps.leakedClones?.({ own: true }) || []) {
     if (late()) break;
     if (Date.now() > until) { keep('out of time; it waits for the next run', dir); continue; }
     if (now - (deps.mtimeOf?.(dir) ?? deps.changedAt(dir)) < t.leakedCloneQuiet) { keep('it changed within 1 h', dir); continue; }
@@ -1316,14 +1316,18 @@ function sweepBrowserCopies({ t, deps, now, dry, late, until, keep, out }) {
 }
 
 // The ten largest folders a sweep kept, and why. Measuring them all can take longer than the time there is, so the last run's come
-// first, then the rest in turn. One whose walk was cut short is `at_least` that large.
+// first, with half of it, then the rest in turn. One whose walk was cut short is `at_least` that large.
 function largestKept({ deps, stayed, last, until, turn }) {
-  const before = (last || []).filter((d) => stayed.has(d)), rest = inTurn([...stayed.keys()].filter((d) => !before.includes(d)), turn.from('measured')), found = [];
-  for (const dir of [...before, ...rest]) {
-    if (HELD.test(dir)) continue;
-    if (Date.now() > until) { turn.cut('measured', before.includes(dir) ? rest[0] : dir); break; }
-    const stop = Math.min(until, Date.now() + 15000), bytes = deps.size(dir, { until: stop });
+  const before = (last || []).filter((d) => stayed.has(d)), rest = inTurn([...stayed.keys()].filter((d) => !before.includes(d)), turn.from('measured')), found = [], half = Date.now() + (until - Date.now()) / 2;
+  const measure = (dir, end) => {
+    if (HELD.test(dir)) return;
+    const stop = Math.min(end, Date.now() + 15000), bytes = deps.size(dir, { until: stop });
     if (bytes > 0) found.push({ dir, bytes, why: stayed.get(dir), ...(Date.now() > stop ? { at_least: true } : {}) });
+  };
+  for (const dir of before) if (Date.now() <= half) measure(dir, half);
+  for (const dir of rest) {
+    if (Date.now() > until) { turn.cut('measured', dir); break; }
+    measure(dir, until);
   }
   turn.done('measured');
   return found.sort((a, b) => b.bytes - a.bytes).slice(0, 10);
@@ -1676,8 +1680,13 @@ const realSessionProbe = {
   alive: pidNumAlive,
 };
 
-// This user's own temp folder ($TMPDIR unless something changed that), or null.
-function realUserTmp() { try { return fs.realpathSync(sh('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR']).stdout.trim()); } catch { return null; } }
+// This user's own temp folder ($TMPDIR unless something changed that), or null: any other answer would have the sweep judge the wrong folder.
+export function realUserTmp(ask = () => sh('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { timeout: 10000 })) {
+  try {
+    const r = ask(), dir = r.status === 0 && r.stdout.trim(), real = dir && path.isAbsolute(dir) && fs.realpathSync(dir);
+    return real && /^\/private\/var\/folders\/[^/]+\/[^/]+\/T$/.test(real) ? real : null;
+  } catch { return null; }
+}
 
 export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
@@ -1957,13 +1966,14 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     buildOutputs: ({ until = Infinity, xcode, from, onCut } = {}) => {
       const seen = new Set(), out = [], links = [];
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      const trees = worktreesOf(reposUnder(repoRoots)).map((w) => ({ dir: w.dir, tree: true })), skip = new Set(trees.map((w) => canon(w.dir)));
+      const trees = worktreesOf(reposUnder(repoRoots)).map((w) => ({ dir: w.dir, tree: true })), turned = from !== undefined, skip = new Set(turned ? trees.map((w) => canon(w.dir)) : []);
       const roots = [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp].map((dir) => ({ dir }));
-      const all = [...trees, ...roots], places = from === undefined ? all : inTurn(all, from, (p) => p.dir);
+      const all = [...trees, ...roots], places = turned ? inTurn(all, from, (p) => p.dir) : all;
       for (const [i, p] of places.entries()) {
         for (const dir of buildOutputsIn(p.dir, { ...(p.tree ? {} : { maxDepth: 7 }), until, xcode, links, skip })) { const checkout = p.tree ? p.dir : checkoutOf(dir); if (checkout) add({ dir, checkout }); }
+        if (p.tree) skip.add(canon(p.dir)); // searched, or in its turn
         // One too big for a search of its own must not hold up the rest.
-        if (Date.now() >= until) { const next = places[i || 1]; if (next) onCut?.(next.dir); break; }
+        if (turned && Date.now() >= until) { const next = places[i || 1]; if (next) onCut?.(next.dir); break; }
       }
       const partial = Date.now() >= until;
       for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
@@ -2022,9 +2032,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return out;
     },
     // Chromium's code-sign clones: <per-user folder>/X/<bundle id>.code_sign_clone/code_sign_clone.<random>, one folder per launch.
-    leakedClones: () => {
-      if (!userTmp) return [];
-      const out = [], x = path.join(userTmp, '..', 'X');
+    // `own`: none for a home folder that isn't this account's.
+    leakedClones: ({ own = false } = {}) => {
+      const tmp = userTmp || (own ? null : realUserTmp());
+      if (!tmp) return [];
+      const out = [], x = path.join(tmp, '..', 'X');
       try {
         for (const b of fs.readdirSync(x)) {
           if (!b.endsWith('.code_sign_clone')) continue;
@@ -2573,9 +2585,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
           return ps.stdout.split('\n').map((l) => l.match(/^\s*(\d+)\s(.*)$/)).filter(Boolean).map((m) => ({ command: m[2], cwd: at.get(m[1]) }));
         },
         // A file marked unchangeable would stop the removal half way.
-        locked: (all) => {
-          const some = (list) => { const r = sh('/usr/bin/find', [...list, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: 120000 }); return Boolean(r.error || r.status !== 0 || r.stdout); };
-          return new Set(process.platform === 'darwin' && all.length && some(all) ? all.filter((d) => some([d])) : []);
+        // True too when it can't be looked through by `until`.
+        locked: (d, until = Infinity) => {
+          if (process.platform !== 'darwin') return false;
+          const r = sh('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: Math.max(1, Math.min(120000, until - Date.now())) });
+          return Boolean(r.error || r.status !== 0 || r.stdout);
         },
       };
     },

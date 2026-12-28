@@ -2480,7 +2480,7 @@ test('build-sweep reports allocated Colima data without counting it as freed, ev
   assert.equal(action, 'swept');
   assert.deepEqual(preview, { ...row, action: 'preview' });
   assert.deepEqual(rows, [row]);
-  assert.deepEqual(writes, [{ at: NOW }]);
+  assert.deepEqual(writes.map((w) => w.at), [NOW]);
   assert.deepEqual(probes, [`${dir}/datadisk`, `${dir}/datadisk`]);
   assert.doesNotMatch(JSON.stringify([rows, lines]), /private-test|fixture/);
 });
@@ -2542,7 +2542,7 @@ test('build-sweep records retained space with its own installed job and no clean
   assert.deepEqual(probes, [`${dir}/datadisk`]);
   assert.equal(rows[0].freed, 0);
   assert.deepEqual(rows[0].removed, []);
-  assert.deepEqual(writes, [{ at: NOW }]);
+  assert.deepEqual(writes.map((w) => w.at), [NOW]);
   assert.doesNotMatch(JSON.stringify(rows), /private-test|plist|fixture/);
 });
 
@@ -2570,7 +2570,7 @@ test('build-sweep keeps previous cleanup and its log when a Colima probe is deni
   };
   const r = await buildSweep({ if_due: true }, d, (s) => lines.push(s));
   assert.deepEqual(removed, [cache]);
-  assert.deepEqual(writes, [{ at: NOW }]);
+  assert.deepEqual(writes.map((w) => w.at), [NOW]);
   assert.equal(rows[0].freed, GIB);
   assert.deepEqual(rows[0].colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
   assert.doesNotMatch(JSON.stringify([r, lines, rows]), /private-test/);
