@@ -859,7 +859,8 @@ async function main() {
     try {
       beats = opt.from ? Fleet.beatsFromGist(JSON.parse(fs.readFileSync(path.resolve(opt.from), 'utf8'))) : await Fleet.readFleet();
     } catch (e) {
-      throw new Refusal('action-failed', `could not read the fleet's health records: ${e.message}. Check that gh is signed in (gh auth status) and HOUSESITTER_FLEET_GIST names the gist, or read a saved copy with housesitter fleet --from <gist.json>`);
+      const limited = rateLimitAdvice(e);
+      throw new Refusal('action-failed', limited ? `could not read the fleet's health records: ${limited}, or read a saved copy with housesitter fleet --from <gist.json>` : `could not read the fleet's health records: ${e.message}. Check that gh is signed in (gh auth status) and HOUSESITTER_FLEET_GIST names the gist, or read a saved copy with housesitter fleet --from <gist.json>`);
     }
     const num = (f) => (opt[f] == null ? undefined : Number(opt[f]));
     const rows = Fleet.fleetRows(beats, { staleMin: num('stale-min'), diskFloorGb: num('disk-floor-gb'), alwaysOn: opt['always-on'] ? opt['always-on'].split(',') : [] });
@@ -1262,6 +1263,12 @@ async function proof(mac) {
   });
 }
 
+// What to say when GitHub refused for its rate limit; null for any other error, which keeps its own advice.
+function rateLimitAdvice(e, next = 'Try again') {
+  const until = Peer.rateLimitedUntil(e, Date.now());
+  return until == null ? null : `GitHub's rate limit is in force. ${next} after ${new Date(until).toISOString().replace(/\.\d{3}Z$/, 'Z')}`;
+}
+
 // `housesitter fleet run <host> <step> | --status | --serve`: ask another Mac to run an allowlisted step; see src/fleet-run.mjs.
 async function fleetRun() {
   const dir = path.dirname(configPath());
@@ -1269,7 +1276,7 @@ async function fleetRun() {
   const gh = Fleet.fleetClient();
   const gistId = Fleet.fleetGistId();
   const host = FleetRun.hostName(cfg);
-  const wrap = (fn) => fn().catch((e) => { if (e.code === 'input-invalid') throw new Refusal('input-invalid', e.message); throw new Refusal('action-failed', `fleet run: ${e.message}. Check that gh is signed in (gh auth status) with a token that may write gists, and that HOUSESITTER_FLEET_GIST names the fleet gist`); });
+  const wrap = (fn) => fn().catch((e) => { if (e.code === 'input-invalid') throw new Refusal('input-invalid', e.message); const limited = rateLimitAdvice(e); if (limited) throw new Refusal('action-failed', `fleet run: ${limited}`); throw new Refusal('action-failed', `fleet run: ${e.message}. Check that gh is signed in (gh auth status) with a token that may write gists, and that HOUSESITTER_FLEET_GIST names the fleet gist`); });
   if (opt.serve) {
     const allow = FleetRun.allowlist(cfg);
     const r = await wrap(() => FleetRun.pass({ gh, gistId, dir, host, allow, log: (l) => { if (!json && !opt.quiet) console.log(l); } }));
@@ -1292,9 +1299,14 @@ async function fleetRun() {
   if (!json) say(`asked ${req.to} to run "${req.step}" (request ${req.id}, expires ${req.expires_at}); it picks it up on its next pass, within about a minute. Result: housesitter fleet run --status --id ${req.id}`);
   const waitSec = Number(opt.wait) || 0;
   let row = null;
+  // The request is already in the gist, and asking again would run the step twice.
+  const unread = (e) => {
+    const look = `run housesitter fleet run --status --id ${req.id}`;
+    throw new Refusal('action-failed', `fleet run: ${req.to} was asked to run "${req.step}", so don't ask again, but its result could not be read: ${rateLimitAdvice(e, `To see it, ${look}`) ?? `${e.message}. To see it, ${look}`}`);
+  };
   for (const until = Date.now() + waitSec * 1000; waitSec && Date.now() < until;) {
     await new Promise((r) => setTimeout(r, 15000));
-    row = FleetRun.runRows((await gh.get(gistId)).body).find((r) => r.id === req.id);
+    row = FleetRun.runRows((await gh.get(gistId).catch(unread)).body).find((r) => r.id === req.id);
     if (row && row.state !== 'pending') break;
   }
   if (json) emit({ request: req, ...(row ? { result: row } : {}) }); else if (row && row.state !== 'pending') console.log(FleetRun.renderRows([row]).join('\n'));
