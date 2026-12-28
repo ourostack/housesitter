@@ -71,8 +71,8 @@ import Observation
         public static func start(_ said: [Said], _ opened: Opened?, reading: Bool = false) -> Int {
             let few = max(0, said.count - max(few, opened?.count ?? 0))
             let kept = opened.flatMap { opened in
-                reading ? said.prefix(few + 1).lastIndex { $0.key == opened.key }
-                    : said.indices.first { $0 >= few - Self.few && said[$0].key == opened.key }
+                (reading ? said.prefix(few + 1).lastIndex { $0.key == opened.key } : nil)
+                    ?? said.indices.first { $0 >= few - Self.few && said[$0].key == opened.key }
             } ?? few
             let edge = min(kept, max(0, said.count - Self.few), said.firstIndex(where: \.waiting) ?? kept)
             guard edge > 0, let turn = said[edge].id else { return edge }

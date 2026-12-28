@@ -42,6 +42,10 @@ import Testing
         #expect(first(said(count..<264 + count), opened, reading: true) == "Message 240") // the record dropped its oldest
     }
 
+    @Test func aMessageThatGoesOpensNothingAboveWhatYouAreReading() {
+        #expect(first(said(0..<263), Talk.Opened(said(0..<264), from: 240), reading: true) == "Message 240")
+    }
+
     @Test func theSameWordsLongAgoDoNotOpenEverythingSince() {
         var many = said(0..<264)
         for i in [10, 240] { many[i] = .init(from: .app, text: "Restarted", id: nil) }
