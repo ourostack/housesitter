@@ -44,7 +44,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
-import { doctorShepherd, installShepherd, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
+import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import * as Reply from '../src/app-reply.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';

@@ -1,10 +1,12 @@
 // Shepherd on a Mac that updates Housesitter by itself, with a temp home and a fake launchctl.
 import './setup.mjs';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { currentLink, updaterLabel } from '../src/deploy.mjs';
 import { agentPath, installAgent } from '../src/recovery.mjs';
 import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
@@ -104,4 +106,15 @@ test('the page and doctor say that agents get no messages, and nothing when laun
   assert.match(shepherdProblems(await stuck()).join(), /no longer gets its updates/);
   const unknown = await look(async () => { throw new Error('busy'); });
   assert.deepEqual([shepherdProblems(unknown), doctorShepherd(unknown)], [[], []]);
+});
+
+test('deploy shepherd --install --dry-run lists the release, the hourly update and the job, and writes nothing', (t) => {
+  const m = mac(t);
+  const live = path.join(currentLink('housesitter', m.home), 'bin', 'housesitter.mjs');
+  fs.mkdirSync(path.dirname(live), { recursive: true });
+  fs.writeFileSync(live, '');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'deploy', 'shepherd', '--install', '--dry-run', '--why', 'a test'], { encoding: 'utf8', env: { ...process.env, HOME: m.home, HOUSESITTER_CONFIG: path.join(m.home, 'config.json') } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /would put Shepherd.*newest release\n.*deploy-shepherd\.plist\n.*bot\.ouro\.shepherd\.plist/);
+  assert.deepEqual([m.has(UPDATER), m.has(SHEPHERD)], [false, false]);
 });
