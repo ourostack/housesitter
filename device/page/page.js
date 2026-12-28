@@ -106,19 +106,26 @@ async function round() {
   if ([...silent.keys()].some((kvm) => !lost(kvm))) setTimeout(() => { if (!document.hidden) refresh(); }, 1000);
   if ([...answers.values()].some(Boolean)) localStorage.setItem('macs', JSON.stringify(known.map(({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }) => ({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }))));
   else if (![...asked].every(lost)) say('summary', 'Connecting…');
-  else say('summary', [...asked].some(identity) ? `Your KVM ${UNSURE}` : "Can't reach any KVM. Check that Tailscale is on; this is what they last said.");
+  else if ([...asked].every(identity)) say('summary', asked.size > 1 ? "Your KVMs answer, but can't check who you are: Tailscale on them isn't saying who's asking. This keeps trying." : `Your KVM ${UNSURE}`);
+  else if ([...asked].some(identity)) say('summary', `${cannotCheck() || "Your KVM can't check who you are."} Can't reach the rest: check that they have power and network.`);
+  else say('summary', "Can't reach any KVM. Check that Tailscale is on; this is what they last said.");
 }
 
 const DOING = { unlock: 'Unlocking it…', power_cycle: "Making sure it's really frozen. This takes about two minutes, then it restarts.", power_on: 'Turning it on…' };
+
+/** Which KVMs can't check who you are, in one sentence, or ''. */
+function cannotCheck() {
+  const them = known.filter((m) => m.page && identity(kvmOf(m)));
+  return them.length ? `${them.length > 1 ? `${them.length} KVMs` : `${them[0].name}'s KVM`} can't check who you are.` : '';
+}
 
 function draw() {
   const need = known.filter((m) => ['bad', 'warn'].includes(m.tone));
   const same = need.filter((m) => m.word === need[0].word);
   const rest = need.length - same.length;
   const names = same.length > 2 ? `${same[0].name} and ${same.length - 1} others` : same.map((m) => m.name).join(' and ');
-  const unknown = known.filter((m) => m.page && identity(kvmOf(m)));
-  const who = unknown.length && ` ${unknown.length > 1 ? `${unknown.length} KVMs` : `${unknown[0].name}'s KVM`} can't check who you are.`;
-  say('summary', ((!known.length ? 'Looking for your Macs…' : !need.length ? (who ? '' : 'All well.') : `${names}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`) + (who || '')).trim());
+  const who = cannotCheck();
+  say('summary', ((!known.length ? 'Looking for your Macs…' : !need.length ? (who ? '' : 'All well.') : `${names}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`) + (who && ` ${who}`)).trim());
   const chat = sitter();
   redraw('sitter', chat ? [row(Object.assign(new Image(), { src: '/icon-180.png', alt: '' }), 'Housesitter', [el('span', 'Ask about your Macs')], () => go('talk'))] : []);
   redraw('macs', known.map((m) => row(picture(m), m.name, [el('span', m.word, m.tone), m.since ? ` since ${when(m.since)}` : [cap(m.kind), m.agent].filter(Boolean).map((x) => ` · ${x}`).join('')], () => go('mac', idOf(m)))));

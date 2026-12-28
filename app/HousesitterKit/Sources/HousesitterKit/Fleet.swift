@@ -121,7 +121,7 @@ import Observation
                 }
             }
         }
-        unsure = unsure.filter { kvm, _ in asked.contains { $0.url == kvm } }
+        if !answers.isEmpty { unsure = unsure.filter { kvm, _ in asked.contains { $0.url == kvm } } } // while none does, one still being looked for is no less there
         settle(asked, answers, over: true)
         guard !answers.isEmpty else { return }
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
@@ -148,7 +148,7 @@ import Observation
             for kvm in places ?? [] {
                 group.addTask {
                     do { _ = try await kvm.ask("/api/macs", timeout: 5, as: Answer.self); return (kvm, true, false) }
-                    catch { return (kvm, false, Self.identityFailure(error)) }
+                    catch { return (kvm, false, Self.identityFailure(error as? KVMError)) }
                 }
             }
             var identityFailures: [KVM] = []
@@ -321,7 +321,7 @@ import Observation
 
     /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
     static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0, identityTrouble: Set<URL> = []) -> Gable {
-        if reachedAny == false, !identityTrouble.isEmpty { return Gable(words: "Can’t check who you are") }
+        if reachedAny == false, !tailscaleOff, !identityTrouble.isEmpty { return Gable(words: "Can’t check who you are") }
         if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
         let need = macs.filter(\.inTrouble)
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }

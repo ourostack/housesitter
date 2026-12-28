@@ -126,3 +126,19 @@ test('a KVM that is no longer on the list is not spoken of', async (t) => {
   await p.refresh();
   assert.equal(p.text('summary'), 'All well.');
 });
+
+test('with no usable answer at all, one that cannot check you does not speak for one that is dead', async (t) => {
+  const garage = { name: 'Garage', word: 'Up', tone: 'good', page: 'http://other.example/' };
+  for (const [host, name] of [['kvm.example', 'Studio'], ['other.example', 'Garage']]) {
+    const p = await page(t, [remembered, garage]);
+    p.replies.set(host, identity);
+    await p.refresh();
+    p.advance(15001);
+    await p.refresh();
+    assert.equal(p.text('summary'), `${name}'s KVM can't check who you are. Can't reach the rest: check that they have power and network.`);
+    p.replies.set('kvm.example', identity);
+    p.replies.set('other.example', identity);
+    await p.refresh();
+    assert.match(p.text('summary'), /^Your KVMs answer, but can't check who you are/);
+  }
+});
