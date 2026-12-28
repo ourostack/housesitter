@@ -2686,11 +2686,18 @@ test('a Rust build a checkout links to outside itself goes when idle and leaves 
     assert.deepEqual(await f.sweep({ ...o, dry_run: true }), { removed: ['wt-idle'], kept: want });
     assert.ok(fs.existsSync(path.join(idle.dir, 'debug', 'app')), 'a preview removes nothing');
     assert.deepEqual(await f.sweep(o), { removed: ['wt-idle'], kept: want });
-    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')), ['.tandem-checkout'], 'the link still leads to a folder, for the next build');
+    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')).sort(), ['.tandem-checkout', 'CACHEDIR.TAG'], 'the link still leads to a folder, for the next build');
     assert.equal(fs.readFileSync(path.join(idle.dir, '.tandem-checkout'), 'utf8'), `${idle.checkout}\n`);
     for (const x of [open, building, fresh, shared, notBuild, launchd, newest, crate, repo]) assert.ok(fs.existsSync(path.join(x.dir, 'debug', 'app')), `${x.dir} stays whole`);
     assert.deepEqual(fs.readdirSync(f.cache).filter((n) => n.includes('.gone-')), []);
     assert.deepEqual((await f.sweep(o)).removed, [], 'the empty folder is not taken again');
+    const rebuild = () => { f.put(path.join(idle.dir, 'debug', 'app')); f.age(idle.dir); }; // cargo writes no tag into a folder that is there
+    rebuild();
+    assert.deepEqual((await f.sweep(o)).removed, ['wt-idle'], 'the next build goes too');
+    rebuild(); fs.rmSync(idle.checkout, { recursive: true });
+    fs.rmSync(path.join(other, 'engine', 'target')); // it names the same checkout as its owner
+    fs.rmSync(path.join(f.cache, 'wt-theirs'), { recursive: true });
+    assert.deepEqual((await f.sweep(o)).removed, ['wt-idle'], 'and so does one whose checkout has gone since');
   } finally { f.done(); }
 });
 
@@ -2721,7 +2728,7 @@ test('beside linked builds, one whose recorded checkout is gone goes; no record,
     for (const pid of [dead, process.pid]) f.build(`cut.housesitter.gone-${pid}`, { owner: path.join(f.home, 'elsewhere', 'gone') });
     const last = f.build('last', { owner: path.join(f.home, 'elsewhere', 'last'), at: new Date(Date.now() - 4 * 3600000) });
     assert.deepEqual((await f.sweep()).removed, ['wt-a', `wt-cut.housesitter.gone-${dead}`, 'wt-gone']);
-    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')), ['.tandem-checkout'], 'a checkout that only moved can still build through its link');
+    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')).sort(), ['.tandem-checkout', 'CACHEDIR.TAG'], 'a checkout that only moved can still build through its link');
     assert.deepEqual(fs.readdirSync(f.cache).sort(), ['wt-a', 'wt-gone', `wt-cut.housesitter.gone-${process.pid}`, path.basename(last), 'wt-norecord', 'wt-present', 'wt-unmounted'].sort());
   } finally { f.done(); }
 });
@@ -2729,9 +2736,10 @@ test('beside linked builds, one whose recorded checkout is gone goes; no record,
 test('a linked build stays while a command names the link, and one directly under ~/code waits 24 h in safe mode', async () => {
   const f = linkedBuilds();
   try {
-    const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
+    const { sweepBuildOutput, standaloneCargoTargetsIn } = await import('../src/disk-prune.mjs');
     const polled = f.linked('polled'), loose = f.checkout('loose'), dir = path.join(f.home, 'code', 'loose-target');
-    f.put(path.join(dir, 'CACHEDIR.TAG')); f.age(dir); f.link(loose, dir);
+    f.put(path.join(dir, 'CACHEDIR.TAG')); assert.deepEqual(standaloneCargoTargetsIn(path.dirname(dir)), [], 'an emptied one is left for its link');
+    f.put(path.join(dir, 'debug', 'app')); f.age(dir); f.link(loose, dir);
     f.newest();
     const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
     const taken = (safeMode) => sweepBuildOutput({ t: { ...DP, safeMode, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null, size: () => GIB }, dry: true, out: () => {}, keep: () => {}, isOpen: () => false }).removed.map((x) => x.dir).sort();
@@ -2767,7 +2775,7 @@ test('when the search for links is cut short, every linked build stays; a checko
     assert.deepEqual(keeps({}), [['wt-gone', undefined], ['wt-idle', undefined]]);
     const why = 'the search for other links to it ran out of time';
     assert.deepEqual(keeps({ partial: true }), [['wt-gone', why], ['wt-idle', why]]);
-    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'));
+    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG')); f.put(path.join(loose, 'debug', 'app'));
     for (const n of ['sharer-a', 'sharer-b']) f.link(f.checkout(n), loose);
     const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
     const keepOf = (o) => real.buildOutputs(o).find((x) => x.dir === loose).keep;
