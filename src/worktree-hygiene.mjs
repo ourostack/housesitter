@@ -275,7 +275,7 @@ export async function hygiene(t, deps, ctx) {
 const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...o });
 
 // Real deps, built inside realDiskDeps from its helpers: `git(d, args, o)`, `remove(repo, dir, listed)` and `hung` (a git that
-// timed out), `gitCommon(d)`, `fetched` (repositories fetched this pass), `ghBin`, `canon`, `q(sql)`, `open(p)` (the pass's
+// timed out), `gitCommon(d)`, `fetched` (common Git directory to checkout used for fetch), `ghBin`, `canon`, `q(sql)`, `open(p)` (the pass's
 // lsof snapshot), `quietSince(d, ms)`, `dirty(d)`, `protectedDirect(d)`, `size(d)`, `removalLog(r)`, `archiveSession(id)`, `drains()`.
 export function realHygieneDeps(x) {
   const { home, copilotHome, state, git, remove, hung, gitCommon, fetched, ghBin, canon, q, open, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, prListLimit = PR_LIST_LIMIT } = x;
@@ -354,7 +354,7 @@ export function realHygieneDeps(x) {
       return out;
     },
     // Once per repository per pass: every proof reads origin's refs.
-    fetch: (repo) => { const c = gitCommon(repo); if (!c || fetched.has(c)) return; fetched.add(c); git(repo, ['fetch', '--prune', '--quiet', 'origin'], { timeout: 90000 }); },
+    fetch: (repo) => { const c = gitCommon(repo); if (!c || fetched.has(c)) return; fetched.set(c, repo); git(repo, ['fetch', '--prune', '--quiet', 'origin'], { timeout: 90000 }); },
     // One `gh pr list` per repository, run in it so gh picks the repository's host and account; cached in the state folder.
     // null when gh did not answer: then only git's own proofs count.
     prs: (repo, t = HYGIENE) => {

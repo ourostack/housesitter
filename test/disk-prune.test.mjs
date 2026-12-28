@@ -1782,6 +1782,37 @@ test('keepIgnored binds attested outputs to the repository, main, and the same d
   assert.equal(deps.dirty(wt), true, 'a symbolic pointer to a local branch is not a publication');
 });
 
+test('keepIgnored checks global fetch URL rewrites before and after verification without loading host filters for status', (t) => {
+  const { home, wt, git, origin, deps } = attestedInstall();
+  const global = path.join(home, '.gitconfig');
+  const rewrite = () => git(wt, 'config', '--file', global, 'url.https://github.com/example/fork.git.insteadOf', origin);
+  git(wt, 'config', '--file', global, 'filter.install.process', './install');
+  assert.equal(deps.dirty(wt), false, 'status still ignores global command filters');
+  const during = duringChecksum(t);
+  assert.equal(during(rewrite, () => deps.dirty(wt)), true, 'the effective origin changed during verification');
+  assert.equal(deps.dirty(wt), true, 'the canonical URL now resolves to a fork');
+});
+
+test('keepIgnored checks conditional global rewrites in the checkout that fetched the shared refs', (t) => {
+  const { home, repo, wt, git, origin, ghPath } = attestedInstall();
+  const gitPath = path.join(home, 'git');
+  fs.writeFileSync(gitPath, `#!/bin/sh
+case " $* " in *" fetch "*) /usr/bin/git -C "$4" remote get-url origin > "$HOME/fetched-url"; exit $? ;; esac
+exec /usr/bin/git "$@"
+`, { mode: 0o755 });
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { process.env.HOME = before; });
+  const d = realDiskDeps({ home, ghPath, gitPath, keepIgnored: true });
+  const rules = path.join(home, 'fetch-rules');
+  git(repo, 'config', '--file', rules, 'url.https://github.com/example/fork.git.insteadOf', origin);
+  git(repo, 'config', '--file', path.join(home, '.gitconfig'), 'includeIf.onbranch:install-outputs.path', rules);
+  assert.equal(d.dirty(wt), false, 'the linked checkout alone sees the canonical origin');
+  d.hygieneDeps().fetch(repo);
+  assert.equal(fs.readFileSync(path.join(home, 'fetched-url'), 'utf8').trim(), 'https://github.com/example/fork.git');
+  assert.equal(d.dirty(wt), true, 'the fetch ran on a branch that resolves origin differently');
+});
+
 test('keepIgnored refuses a checkout that can run a clean filter during status', () => {
   const { home, wt, git, write, deps } = installOutputs();
   fs.writeFileSync(path.join(home, 'ignore'), '.DS_Store\n');

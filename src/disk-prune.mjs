@@ -235,7 +235,7 @@ function verifiedInstallList(gh, home, revision, text, bundle) {
   }
 }
 
-function installChecksums(read, checkout, gh, home) {
+function installChecksums(read, checkout, gh, home, fetchOrigin) {
   const head = originRef(read, 'HEAD');
   const match = head?.match(/^refs\/remotes\/origin\/HEAD refs\/remotes\/origin\/(\S+) commit ([0-9a-f]{40,64})\n$/);
   if (!match) return null;
@@ -258,7 +258,8 @@ function installChecksums(read, checkout, gh, home) {
   if (branch !== 'main' || !regularBlob(read, tip, INSTALL_WORKFLOW)) return null;
   const remote = () => {
     const configured = read('config', '--get-all', 'remote.origin.url');
-    return configured && configured === read('remote', 'get-url', '--all', 'origin') ? configured : null;
+    if (!configured || configured !== read('remote', 'get-url', '--all', 'origin')) return null;
+    return configured === fetchOrigin() ? configured : null;
   };
   const url = remote();
   if (!url || !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)ourostack\/ouro-ui(?:\.git)?\n$/.test(url)) return null;
@@ -1577,7 +1578,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const sessions = path.join(copilotHome, 'session-state');
   const rescueRoot = path.join(home, 'AgentBundles', 'disk-rescue');
   const q = async (sql) => { try { return await base.sql(sql); } catch { return null; } };
-  const fetched = new Set();
+  const fetched = new Map();
   let ghLookups = 0;
   // Every git runs without fsmonitor (a worktree's daemon that stops answering blocks `status` and `diff` for ever) and under a
   // timeout. A git that timed out is unknown: its directory is remembered in `hung`, its command is logged in `gitTimeouts`.
@@ -1605,6 +1606,16 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const r = inspect(...args);
       return r.status === 0 && !r.error && !r.stderr ? r.stdout : null;
     };
+    // Host URL rewrites can depend on the checkout. Check both the worktree
+    // and the exact directory and environment used by fetch. Keep status isolated.
+    const fetchOrigin = () => {
+      const from = fetched.get(gitCommon(d)) ?? d;
+      const args = ['remote', 'get-url', '--all', 'origin'];
+      const candidate = git(d, args, { env: local });
+      if (candidate.status !== 0 || candidate.error || candidate.stderr) return null;
+      const r = git(from, args);
+      return r.status === 0 && !r.error && !r.stderr && r.stdout === candidate.stdout ? r.stdout : null;
+    };
     const snapshot = () => {
       // Attributes can select a configured command even during status. Submodules have their own filters.
       const filters = inspect('config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process)$');
@@ -1626,7 +1637,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     const head = checkout();
     if (!head || !/^[0-9a-f]{40,64}\n(?:HEAD|refs\/heads\/\S+)\n$/.test(head)) return null;
     if (names.length) {
-      const declared = allowInstall && installChecksums(read, head.split('\n')[0], ghBin, home);
+      const declared = allowInstall && installChecksums(read, head.split('\n')[0], ghBin, home, fetchOrigin);
       if (!declared) return null;
       const unchanged = () => declared.unchanged() && snapshot() === status && checkout() === head;
       if (!matchesInstallOutputs(d, names, declared.files, unchanged)) return null;
@@ -2026,7 +2037,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // True when the worktree's branch is merged into the default branch or deleted on the remote (fetched once per repository per pass).
     branchDone: (d) => {
       const common = gitCommon(d); if (!common) return false;
-      if (!fetched.has(common)) { fetched.add(common); git(d, ['fetch', '--prune', '--quiet', 'origin'], { timeout: 90000 }); }
+      if (!fetched.has(common)) { fetched.set(common, d); git(d, ['fetch', '--prune', '--quiet', 'origin'], { timeout: 90000 }); }
       const g = (...a) => git(d, a);
       const br = g('symbolic-ref', '--quiet', '--short', 'HEAD').stdout.trim();
       if (br) {
@@ -2450,7 +2461,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     landedWhy: (d) => {
       const g = (...a) => git(d, a);
       const common = gitCommon(d); if (!common) return null;
-      if (!fetched.has(common)) { fetched.add(common); g('fetch', '--prune', '--quiet', 'origin'); }
+      if (!fetched.has(common)) { fetched.set(common, d); g('fetch', '--prune', '--quiet', 'origin'); }
       let ref = g('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').stdout.trim();
       if (!ref) ref = ['refs/remotes/origin/main', 'refs/remotes/origin/master'].find((c) => g('rev-parse', '--verify', '--quiet', c).status === 0);
       if (!ref) return null;
