@@ -102,7 +102,7 @@ import XCTest
                 XCTAssertTrue(app.buttons["Control Ada’s Mac mini"].firstMatch.waitForExistence(timeout: 30), "it is theirs")
                 XCTAssertFalse(line("owner").exists || line("who owns").exists)
             } else {
-                XCTAssertTrue(line("You can see how this Mac is doing").waitForExistence(timeout: 30), "it says what someone else can do")
+                XCTAssertTrue(line("You can check on this Mac here").waitForExistence(timeout: 30), "it says what someone else can do")
                 XCTAssertFalse(app.buttons["Control Ada’s Mac mini"].exists)
             }
             XCTAssertFalse(line("Connecting").exists)

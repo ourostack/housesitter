@@ -121,7 +121,7 @@ struct MacView: View {
                     if !mac.needsYou, !mac.lost, fleet.reachedAny != false { Entry(text: mac.word, why: mac.at.map { "Last heard from it \(Date(milliseconds: $0).ago)." }) }
                     if !mac.hasHousesitter { Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft) }
                 } else if !mac.mayControl, mac.answered, !mac.lost {
-                    let may = "You can see how this Mac is doing, but you can’t see its screen or control it. For that, this phone would have to be signed in to Tailscale as the Mac’s owner."
+                    let may = "You can check on this Mac here, but you can’t see its screen or control it. Only its owner can, from a phone signed in to their own Tailscale account."
                     if mac.inTrouble { Text(may).font(.subheadline).foregroundStyle(house.soft) } else { Entry(text: mac.word, why: may) }
                 }
             }
