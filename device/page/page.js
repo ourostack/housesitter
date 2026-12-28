@@ -164,9 +164,10 @@ function picture(m) {
 function mac() {
   const m = known.find((k) => idOf(k) === view.id);
   if (!m) return;
+  const identityFailed = m.page && m.reach === false && identity.has(kvmOf(m));
   say('name', m.name);
   const parts = [];
-  const yours = 'action' in m;
+  const yours = 'action' in m && !identityFailed;
   const got = yours && peeks[m.kvm];
   if (yours) {
     const shot = picture(m);
@@ -174,10 +175,11 @@ function mac() {
     parts.push(shot, el('p', got ? `Its screen at ${when(got.at)}` : m.kind === 'personal' ? 'Getting its screen…' : 'Its screen shows when you take over.', 'foot'));
   }
   const p = el('p', '');
-  p.append(el('strong', `${m.word}${m.since ? ` since ${when(m.since)}` : ''}${m.note ? '.' : ''}`, m.tone), m.note ? ` ${m.note}` : '');
+  if (!identityFailed) p.append(el('strong', `${m.word}${m.since ? ` since ${when(m.since)}` : ''}${m.note ? '.' : ''}`, m.tone), m.note ? ` ${m.note}` : '');
   const news = m.doing ? DOING[m.doing] : failed[m.kvm] || m.did && Date.now() - m.did.at < 600000 && m.did.text;
-  if (news) p.append(el('br', ''), news);
-  if (m.page && m.reach === false) p.append(el('br', ''), identity.has(kvmOf(m)) ? identityMessage : "Your phone can't reach its KVM, so this is the last that was heard. Check Tailscale, then the KVM's power and network.");
+  if (news && !identityFailed) p.append(el('br', ''), news);
+  if (identityFailed) p.append(identityMessage);
+  else if (m.page && m.reach === false) p.append(el('br', ''), "Your phone can't reach its KVM, so this is the last that was heard. Check Tailscale, then the KVM's power and network.");
   parts.push(p);
   if (yours) {
     const does = m.action && !m.doing;
@@ -187,7 +189,7 @@ function mac() {
     parts.push(row);
   }
   const facts = el('dl', '', 'rows');
-  for (const [k, v] of [['Used for', cap(m.kind)], ['Agent', m.agent], ['Power', m.watts != null && `${Math.round(m.watts)} W`], ['Last seen', cap(ago(m.at).replace('seen ', ''))]]) {
+  for (const [k, v] of [['Used for', cap(m.kind)], ['Agent', m.agent], ['Power', !identityFailed && m.watts != null && `${Math.round(m.watts)} W`], ['Last seen', cap(ago(m.at).replace('seen ', ''))]]) {
     if (!v) continue;
     const row = el('div', '', 'row');
     row.append(el('dt', k), el('dd', v));

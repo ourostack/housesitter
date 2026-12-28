@@ -57,7 +57,7 @@ async function page(t, initial) {
 }
 
 const identity = { status: 503, body: { error: "Can't check your identity with Tailscale. Try again in a moment." } };
-const remembered = { name: 'Studio', word: 'Up', tone: 'good', page: 'http://kvm.example/' };
+const remembered = { name: 'Studio', word: 'Up', tone: 'good', page: 'http://kvm.example/', note: 'Its power was off.', watts: 10, action: ['power_cycle', 'Restart'] };
 
 test('a persistent identity failure is not silence, and clears on silence and recovery', async (t) => {
   const p = await page(t, [remembered]);
@@ -70,6 +70,7 @@ test('a persistent identity failure is not silence, and clears on silence and re
   assert.match(p.text('summary'), /KVM is here.*can't check who you are/);
   assert.match(p.text('about'), /KVM is here.*can't check who you are/);
   assert.doesNotMatch(p.text('about'), /power|network|can't reach/i);
+  assert.doesNotMatch(p.text('about'), /Restart|Take over/);
   p.replies.delete('kvm.example');
   await p.refresh();
   assert.match(p.text('summary'), /Can't reach any KVM/);

@@ -120,6 +120,7 @@ import Observation
                 }
             }
         }
+        identity.formIntersection(asked.map(\.url))
         settle(asked, answers, over: true)
         guard !answers.isEmpty else { return }
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
@@ -142,15 +143,19 @@ import Observation
     private func look() async -> [KVM] {
         let places = await find()
         (tailscaleOff, unnamed) = (places == nil, places?.isEmpty == true)
-        return await withTaskGroup(of: KVM?.self) { group in
+        return await withTaskGroup(of: (KVM, Bool, Bool).self) { group in
             for kvm in places ?? [] {
                 group.addTask {
-                    do { _ = try await kvm.ask("/api/macs", timeout: 5, as: Answer.self); return kvm }
-                    catch { return Self.identityFailure(error) ? kvm : nil }
+                    do { _ = try await kvm.ask("/api/macs", timeout: 5, as: Answer.self); return (kvm, true, false) }
+                    catch { return (kvm, false, Self.identityFailure(error)) }
                 }
             }
-            for await kvm in group { if let kvm { group.cancelAll(); return [kvm] } }
-            return []
+            var identityFailures: [KVM] = []
+            for await (kvm, answered, identityFailed) in group {
+                if answered { group.cancelAll(); return [kvm] }
+                if identityFailed { identityFailures.append(kvm) }
+            }
+            return identityFailures
         }
     }
 

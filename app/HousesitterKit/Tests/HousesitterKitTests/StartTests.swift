@@ -61,6 +61,16 @@ private final class IdentityKVM: @unchecked Sendable {
 }
 
 @MainActor @Suite struct StartTests {
+    @Test func discoveryPrefersAHealthyKVMToAnIdentityFailure() async throws {
+        let failing = try #require(KVM(await IdentityKVM().start()))
+        let healthy = try #require(KVM(await SlowKVM().start()))
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let fleet = Fleet(store: store) { [failing, healthy] }
+        await fleet.refresh()
+        #expect(fleet.macs.map(\.name) == ["Studio"])
+        #expect(fleet.macs.first?.reached == true)
+    }
+
     @Test func identityFailureIsNotSilence() async throws {
         let server = IdentityKVM(), address = await server.start()
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
