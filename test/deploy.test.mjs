@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
+import { checkRelease, currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
 
 const UID = 501;
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -106,6 +106,17 @@ test('a good deploy swaps current, rewrites and reloads the clone-pointing jobs,
   assert.ok(!lc2.calls.some((c) => c.startsWith('bootout') && c.includes('heartbeat')), 'a job already on the release is not reloaded again');
   assert.equal(liveBin('/clone/bin/housesitter.mjs', { home: f.home }), liveBinPath, 'the installers write the live bin once a current link exists');
   fs.rmSync(f.base, { recursive: true, force: true });
+});
+
+test('a release that runs out of time is told apart from one that cannot start, and a slow one passes', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-check-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const check = (source, ms) => { fs.writeFileSync(path.join(dir, 'tool.mjs'), source); return checkRelease(dir, 'tool.mjs', [], ms); };
+  const slow = "setTimeout(() => console.log('1.2.3'), 1500);";
+  assert.deepEqual(check(slow), { ok: true, version: '1.2.3' });
+  assert.match(check(slow, 200).detail, /--version ran out of time: no answer in 0\.2 seconds/);
+  assert.match(check("throw new Error('no such module');").detail, /--version exited 1: [\s\S]*no such module/);
+  assert.match(check("process.kill(process.pid, 'SIGKILL');").detail, /--version was ended by SIGKILL/);
 });
 
 test('a failed check leaves current on the old release, and removes only the folder it just made', async () => {
