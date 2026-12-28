@@ -149,7 +149,7 @@ struct HomeView: View {
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
                     // Not before the first look: one thing to read at a time. Once you have said no to notifications, its work comes first.
                     if alerts.allowed == false { desk }
-                    if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: \.mayControl) {
+                    if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: { $0.mayControl || $0.unheard }) {
                         offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if alerts.allowed != false { desk }
