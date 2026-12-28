@@ -40,6 +40,13 @@ const loader = `
   };
   child.spawnSync = (file, args, opts) => {
     if (file === '/bin/launchctl' && args[0] === 'print') return { status: 0, stdout: '' };
+    if (file === '/usr/sbin/sysctl' && args.includes('vm.swapusage')) {
+      if (made.swap == null) return { status: null, error: new Error('ETIMEDOUT'), stdout: '' };
+      if (typeof made.swap === 'string') return { status: 0, stdout: made.swap };
+      const used = made.swap * 1024;
+      return { status: 0, stdout: 'total = 40960.00M  used = ' + used + '.00M  free = ' + (40960 - used) + '.00M  (encrypted)\\n' };
+    }
+    if (file === '/bin/df' && args.includes('/System/Volumes/VM')) return { status: 0, stdout: '/dev/disk1s4 1048576000 41943040 419430400 10% 1 1 50% /System/Volumes/VM\\n' };
     if (args.includes('/usr/bin/du') || file === '/usr/bin/du') {
       const folder = args.at(-1).replace(process.env.HOME, '~');
       note({ measured: folder, timeout: opts.timeout, by: [file, ...args].join(' ') });
@@ -168,44 +175,50 @@ for (const disabled of [false, true]) test(`only this Mac's agent hears once per
   const m = mac(t, disabled ? { ...on, agent: 'Gull' } : { ...on, tell: 'ferry' }, cfg);
   if (!disabled) { fs.mkdirSync(path.join(m.dir, '.config', 'housesitter'), { recursive: true }); fs.writeFileSync(path.join(m.dir, '.config', 'housesitter', 'build-sweep-job.json'), '{"by":"hand"}'); } // somebody removed it
   const floor = disabled ? 310 : 200;
-  const tick = (minute, free, growth, { measures = false, tells = false } = {}) => {
+  const tick = (minute, free, growth, { measures = false, tells = false, swap } = {}) => {
     const folders = { '~/archive': 300, '~/other': 17, '~/tools': 16, '~/bundles': 1 + growth, '~/Documents': 5 };
-    const r = m.job({ minute, free, folders });
+    const r = m.job({ minute, free, folders, swap });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');
     assert.deepEqual(r.said, ['ready=true']);
     // The page may say that nothing cleans the disk (#1662). It never says how full it is or what is on it.
     assert.deepEqual(diskSpace(r), []);
-    assert.doesNotMatch(JSON.stringify(r.all.filter((x) => x.page || x.here)), /GiB|GB free|archive|bundles/i);
+    assert.doesNotMatch(JSON.stringify(r.all.filter((x) => x.page || x.here)), /GiB|GB free|archive|bundles|swap/i);
     assert.ok(!r.all.some((x) => x.deleted || x.unexpected || ['bootstrap', 'bootout', 'kickstart', 'enable'].includes(x.launchctl) || x.measured === '~/Documents'));
     assert.equal(r.all.some((x) => x.measuring), measures, `minute ${minute}`);
     const messages = r.all.filter((x) => x.agent);
     assert.deepEqual(messages.map((x) => x.agent), tells ? [disabled ? 'gull' : 'ferry'] : [], `minute ${minute}`);
     return messages[0]?.text;
   };
-  tick(0, 650, 0, { measures: true });
-  tick(1, 650, 0);
-  tick(60, 400, 12, { measures: true });
-  const fast = tick(61, 399, 12, { tells: true });
+  tick(0, 650, 0, { measures: true, swap: 30 });
+  tick(1, 650, 0, { swap: 31 });
+  tick(60, 400, 12, { measures: true, swap: 37 });
+  const fast = tick(61, 399, 12, { tells: true, swap: 35 });
   assert.match(fast, /399\.0 GiB free/);
   assert.match(fast, /250\.0 GiB in 59 min/);
+  assert.match(fast, /At 2027-01-15T09:00:00\.000Z: .*Swap in use then: 37\.0 GiB \(\+6\.0 GiB since 2027-01-15T08:01:00\.000Z\)/);
+  assert.equal(fast.match(/swap/gi).length, 1);
+  assert.doesNotMatch(fast, /40\.0 GiB|77\.0 GiB/);
   assert.match(fast, /~\/archive.*300\.0 GiB/);
   assert.match(fast, /~\/bundles.*13\.0 GiB.*\+12\.0 GiB/);
   assert.match(fast, /Never looked at: personal folders/);
   tick(62, 395, 13);
-  tick(240, floor, 13);
-  tick(241, floor - 1, 14, { measures: true });
+  tick(240, floor, 13, { swap: 'unreadable' });
+  tick(241, floor - 1, 14, { measures: true, swap: 8 });
   const low = tick(242, floor - 1, 14, { tells: true });
   assert.ok(low.includes(`below the ${floor}.0 GiB`), low);
   assert.match(low, /1\.0 GiB in 1 min/);
+  assert.match(low, /Swap in use then: 8\.0 GiB\./);
+  assert.doesNotMatch(low, /\+8\.0 GiB/);
   for (const [i, free] of [floor + 1, floor - 1, floor + 40, floor - 1].entries()) tick(243 + i, free, 15);
-  tick(480, 25, 16, { measures: false });
-  assert.match(tick(481, 12, 16, { measures: true, tells: true }), /12\.0 GiB free, nearly full.*sizes follow/);
+  tick(480, 20e9 / 2 ** 30, 16, { swap: 0 });
+  const urgent = tick(481, 19.9e9 / 2 ** 30, 16, { measures: true, tells: true, swap: 1 });
+  assert.match(urgent, /18\.5 GiB free, nearly full.*Swap in use: 1\.0 GiB \(\+1\.0 GiB since .*sizes follow/);
   const filled = tick(482, 11, 16, { tells: true });
   assert.match(filled, /nearly full.*~\/bundles.*17\.0 GiB \(\+2\.0 GiB\)/);
   assert.doesNotMatch(filled, /sizes follow/);
   tick(483, 2, 16);
-  assert.doesNotMatch(fs.readFileSync(path.join(m.dir, 'Library/Caches/housesitter/restart-copilot/told.log'), 'utf8'), /archive|bundles/);
+  assert.doesNotMatch(fs.readFileSync(path.join(m.dir, 'Library/Caches/housesitter/restart-copilot/told.log'), 'utf8'), /archive|bundles|swap/i);
 });
 
 test('a drop and a crossing go out as one message, offline too, and again only after recovery', (t) => {
@@ -224,6 +237,7 @@ test('a drop and a crossing go out as one message, offline too, and again only a
   const [again, ...more] = tick(5, 198);
   assert.deepEqual(more, []);
   assert.match(again, /below the 200\.0 GiB cleaning floor.*Lost 50\.0 GiB in 2 min/);
+  assert.match(again, /Could not measure swap then/);
   assert.ok(again.includes('~/cache \\"old\\"'));
   assert.deepEqual(tick(6, 190), []);
   assert.deepEqual(tick(7, 300), []);
@@ -245,9 +259,10 @@ test('a late message keeps the first growth and rate, through a second warning a
 
 test('a folder too big to measure in time is named, with its size at the last look', (t) => {
   const m = mac(t, { ...on, tell: 'ferry' }), folders = { '~/bundles': 280, '~/new': 0, '~/small': 3 };
-  m.job({ minute: 0, free: 650, folders, slowAtFirst: ['~/bundles'] });
-  m.job({ minute: 60, free: 400, folders, slow: ['~/bundles', '~/new'] });
+  m.job({ minute: 0, free: 650, swap: 39, folders, slowAtFirst: ['~/bundles'] });
+  m.job({ minute: 60, free: 400, swap: 37, folders, slow: ['~/bundles', '~/new'] });
   const [{ text }] = m.job({ minute: 61, free: 400, folders }).all.filter((x) => x.agent);
+  assert.match(text, /Lost 250\.0 GiB in 60 min\. Swap in use then: 37\.0 GiB\./);
   assert.match(text, /Not measured in time, so look at these too: "~\/bundles" \(280\.0 GiB last time\),.*"~\/new"/);
 });
 
@@ -276,6 +291,23 @@ test('a clock put back does not hold a warning', (t) => {
   const m = mac(t, { ...on, tell: 'ferry' });
   m.job({ minute: 5000, free: 199, refuse: true, stuck: true });
   assert.equal([0, 1].flatMap((minute) => m.job({ minute, free: 199 }).all.filter((x) => x.agent)).length, 1);
+});
+
+test('an urgent retry after the clock moves back identifies the earlier swap reading', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  m.job({ minute: 4999, free: 25, swap: 31 });
+  const failed = m.job({ minute: 5000, free: 10, swap: 37, refuse: true });
+  assert.match(failed.stderr, /did not reach ferry/);
+  const told = m.job({ minute: 0, free: 9, swap: 35 }).all.filter((x) => x.agent);
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /9\.0 GiB free, nearly full.*before the clock changed.*Swap in use then: 37\.0 GiB \(\+6\.0 GiB since /i);
+});
+
+test('a follow-up at the same clock time still identifies the earlier swap reading', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const warning = (swap) => m.job({ minute: 0, free: 10, swap }).all.find((x) => x.agent).text;
+  assert.match(warning(37), /Swap in use: 37\.0 GiB\..*sizes follow/);
+  assert.match(warning(35), /At .*Swap in use then: 37\.0 GiB\./);
 });
 
 test('a check-in stopped while it sends a warning sends it again later', (t) => {
