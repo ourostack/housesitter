@@ -119,7 +119,7 @@ import XCTest
     }
 
     /// A tapped notification opens the conversation and leaves the app there: with the app in front, behind the home screen,
-    /// and not running. iOS 27 closed it at every tap (#1790).
+    /// and not running. On iOS 27 a tap could close it (#1790).
     func testTappingANotification() async throws {
         let phone = try XCTUnwrap(ProcessInfo.processInfo.environment["SIMULATOR_UDID"], "the sample sends to a simulator")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
