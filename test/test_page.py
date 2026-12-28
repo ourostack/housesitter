@@ -753,6 +753,62 @@ class Push(PageCase):
             Line().note("turn_completed", d)
             until(lambda: not page.TALKING)
 
+    def test_what_waited_when_the_page_stopped_is_answered_once(self):
+        a, b, c = ("%s" % x * 32 for x in "abc")
+        journal, busy, starts = [], [False], []
+
+        def note(kind, turn, **data):
+            journal.append({"type": kind, "turnId": turn, "occurredAt": "2026-12-28T10:00:00Z", "data": data})
+
+        class Line:
+            sock = type("S", (), {"settimeout": lambda self, s: None})()
+
+            def ask(self, method, **more):
+                if method == "turn.start":
+                    if busy[0]:
+                        raise ValueError("a turn is already active")
+                    starts.append(more["turnId"])
+                    note("user_message", more["turnId"], text=more["message"])
+                if method == "turn.say":
+                    note("user_message", more["turnId"], text=more["message"], messageId=more["messageId"])
+                return {"events": list(journal), "lastSequence": len(journal)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def __iter__(self):
+                threading.Event().wait(0.2)
+                note("turn_completed", starts[-1])
+                return iter([{"event": "user.message", "turnId": starts[-1], "messageId": c}, {"event": "turn.completed", "turnId": starts[-1]}])
+        kept = [{"id": i, "text": t, "about": None, "at": "2026-12-28T09:59:00Z"} for i, t in ((b, "check the garage"), (c, "and the attic"))]
+        rows = lambda: [(row["text"], row.get("state")) for row in page.conversation()["said"]]
+        self.addCleanup(page.TALKING.clear)
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda *x: None):
+            self.put("waiting.json", kept)
+            note("user_message", a, text="a long job")
+            for w in kept:  # the daemon does this as it cancels the turn of a page that stopped
+                note("user_message", a, text=w["text"], messageId=w["id"])
+            busy[0] = True  # it hasn't quite ended that turn
+            self.assertEqual(rows(), [("a long job", None), ("It was stopped before it finished.", None), ("check the garage", "waiting"), ("and the attic", "waiting")])
+            page.TALKING.add(a)
+            self.assertEqual(rows()[-2:], [("check the garage", "read"), ("and the attic", "read")], "the turn that read them still runs, and they are about to leave the list")
+            page.TALKING.clear()
+            note("turn_cancelled", a)
+            busy[0] = False
+            page.catch_up(0.01)
+            self.assertEqual((starts, page.waiting()), ([b], []), "nobody opened the conversation, and one turn answers both")
+            end = time.monotonic() + 5
+            while page.TALKING and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertEqual(rows(), [("a long job", None), ("It was stopped before it finished.", None), ("check the garage", None), ("and the attic", "read")])
+
+            self.put("waiting.json", kept)  # it stopped again before it could note that they were read
+            page.catch_up(0.01)
+            self.assertEqual((starts, page.waiting()), ([b], []), "neither is answered twice")
+
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
         for about, says, never in ((None, "The only Mac you can see or touch is Mac mini, where Copilot lives.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),

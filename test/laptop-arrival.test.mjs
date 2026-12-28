@@ -361,9 +361,9 @@ test('a missing config names the fields it needs and where to read how', () => {
 const S = (name, over = {}) => ({ name, activity: { status: 'busy', last_activity: '2026-11-17T10:00:00Z' }, ...over });
 
 test('coordinators: busy top-level sessions only, "coordinator" titles first, never drains or children, none when unsure', () => {
-  const list = [S('Tandem coordinator', { activity: { status: 'busy', last_activity: '2026-11-17T10:05:00Z' } }), S('CIT Pages coordinator'), S('Ouro UI issue drain 2'), S('Moody\'s next steps query'), S('Child coordinator', { coordinator_session_id: 'x' }), S('Idle coordinator', { activity: { status: 'idle' } })];
+  const list = [S('Tandem coordinator', { activity: { status: 'busy', last_activity: '2026-11-17T10:05:00Z' } }), S('CIT Pages coordinator'), S('Ouro UI issue drain 2'), S('Contoso\'s next steps query'), S('Child coordinator', { coordinator_session_id: 'x' }), S('Idle coordinator', { activity: { status: 'idle' } })];
   assert.deepEqual(pickCoordinators(list), ['Tandem coordinator', 'CIT Pages coordinator']);
-  assert.deepEqual(pickCoordinators([S('Moody\'s next steps query'), S('Helper: lint'), S('Ouro UI issue drain 2')]), ["Moody's next steps query"]);
+  assert.deepEqual(pickCoordinators([S('Contoso\'s next steps query'), S('Helper: lint'), S('Ouro UI issue drain 2')]), ["Contoso's next steps query"]);
   assert.deepEqual(pickCoordinators([S('a coordinator 1'), S('b coordinator 2'), S('c coordinator 3'), S('d coordinator 4')]).length, 3);
   assert.deepEqual(pickCoordinators([S('x drain'), S('y', { activity: { status: 'idle' } })]), []);
   assert.deepEqual(pickCoordinators(undefined), []);

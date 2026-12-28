@@ -5,9 +5,10 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import { agentPlist } from './recovery.mjs';
+import { rootJob, rootPlist, setRootJob } from './root-job.mjs';
 
 const LABEL = 'bot.ouro.housesitter.spotlight';
-export const PLIST = `/Library/LaunchDaemons/${LABEL}.plist`;
+export const PLIST = rootPlist(LABEL);
 const LOG = '/var/log/housesitter-spotlight.log';
 const LIST = '/System/Volumes/Data/.Spotlight-V100/VolumeConfiguration.plist';
 
@@ -45,32 +46,10 @@ export function spotlightProblem({ file = PLIST, run = spawnSync, platform = pro
   if (platform !== 'darwin') return null;
   const fix = 'run housesitter fleet check-in --install on it';
   if (!fs.existsSync(file)) return `nothing keeps Spotlight out of agents' folders: ${fix}`;
-  const r = run('/bin/launchctl', ['print', `system/${LABEL}`], { encoding: 'utf8', timeout: 5000 });
-  if (r.status !== 0) return `the job that keeps Spotlight out of agents' folders isn't loaded: ${fix}`;
-  const exit = /last exit code = (\d+)/.exec(r.stdout)?.[1];
+  const { loaded, exit } = rootJob(LABEL, run);
+  if (!loaded) return `the job that keeps Spotlight out of agents' folders isn't loaded: ${fix}`;
   return exit && exit !== '0' ? `the job that keeps Spotlight out of agents' folders fails (exit ${exit}): see ${LOG}` : null;
 }
 
-// $1: the plist, $2: its text (empty: remove the job), $3: the label. launchd refuses a job it hasn't let go of yet, so try again.
-// It is done once the job's first run has ended well.
-const SETTLE = `PATH=/usr/bin:/bin:/usr/sbin:/sbin
-launchctl bootout "system/$3" 2>/dev/null
-[ -n "$2" ] || { rm -f "$1"; exit; }
-umask 022; printf %s "$2" > "$1" && chown root:wheel "$1" || exit 1
-for i in 1 2 3 4 5; do launchctl bootstrap system "$1" && break; [ $i = 5 ] && exit 1; sleep 1; done
-for i in $(seq 60); do
-  code=$(launchctl print "system/$3" | sed -n 's/.*last exit code = \\([0-9][0-9]*\\).*/\\1/p')
-  [ "$code" = 0 ] && exit; [ -n "$code" ] && break; sleep 1
-done
-echo "the job is installed, but its first run did not end well (exit \${code:-not seen in a minute}): see ${LOG}" >&2; exit 1`;
-
-/** Installs or removes the job, only where that changes something. Returns { ok, changed, why }. `password()` goes to sudo on
- *  stdin; without one sudo runs the SUDO_ASKPASS helper, or asks in the terminal. */
-export function setSpotlightJob({ remove = false, password = null, file = PLIST, run = spawnSync, platform = process.platform, problem = spotlightProblem, env = process.env } = {}) {
-  const same = () => { try { return fs.readFileSync(file, 'utf8') === jobText(); } catch { return false; } };
-  if (platform !== 'darwin' || (remove ? !fs.existsSync(file) : same() && !problem())) return { ok: true, changed: false };
-  const secret = password?.();
-  const r = run('/usr/bin/sudo', [...(secret ? ['-k', '-S', '-p', ''] : env.SUDO_ASKPASS ? ['-A'] : []), '/bin/sh', '-c', SETTLE, 'sh', file, remove ? '' : jobText(), LABEL],
-    { encoding: 'utf8', stdio: [secret ? 'pipe' : 'inherit', 'ignore', 'pipe'], ...(secret ? { input: `${secret}\n` } : {}) });
-  return r.status === 0 ? { ok: true, changed: true } : { ok: false, changed: false, why: String(r.stderr || r.error?.message || '').trim().split('\n').pop() || `sudo exit ${r.status}` };
-}
+/** Installs or removes the job, only where that changes something (see setRootJob). */
+export const setSpotlightJob = ({ problem = spotlightProblem, ...o } = {}) => setRootJob({ label: LABEL, text: jobText(), log: LOG, fine: () => !problem(), ...o });
