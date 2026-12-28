@@ -35,7 +35,11 @@ export const accessLine = (homes) => Object.entries(LABEL).map(([k, label]) => `
 export function signingFacts(mac, sit, access, now) {
   if (!mac.controllers && !mac.kvm?.endpoints?.length) return null;
   const listed = new Set((mac.controllers || []).map(macHost));
-  const homes = access.filter((h) => h.where !== 'vault' && (h.self || listed.has(macHost(h.where))));
+  const isListed = (h) => h.where !== 'vault' && (h.self || listed.has(macHost(h.where)));
+  // This Mac under a name that isn't listed (desk.lan for desk) is the listed Mac whose name made its key's ID.
+  const me = access[0];
+  const mine = me?.signer && !isListed(me) ? access.find((h) => h.self === null && peerKid(h.where) === me.signer) : null;
+  const homes = access.filter(isListed).map((h) => h === mine ? { ...me, where: h.where, self: me.where } : h);
   const ids = homes.map((h) => h.signer === null ? null : `peer-${h.signer || peerKid(h.self || h.where)}`);
   const secrets = currentStatus(mac, sit, now) ? sit.status.secrets : null;
   const flags = secrets && typeof secrets === 'object' && !Array.isArray(secrets) ? secrets : null;
@@ -68,8 +72,9 @@ export function signingItem(name, { state, controllers }) {
   if (controllers.length < 2) return { dot: 'bad', text: `${text}; need two controllers`, fix: { cmd: `housesitter controller add ${name} <host>`, why: 'from a Mac that administers the KVM, add a second Mac' } };
   const missing = controllers.find((c) => c.state === 'missing' || c.state === 'unreadable');
   if (missing) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${missing.where}`, why: `from another controller, have ${missing.where} seal its signing key` } };
-  const collision = controllers.some((c) => c.state === 'ambiguous');
-  return { dot: 'bad', text, fix: { cmd: `housesitter status ${name}`, why: collision ? 'check the controller names first: two map to the same signing ID' : 'check the controller names and get a fresh report from the sitter' } };
+  const twin = controllers.findLast((c) => c.state === 'ambiguous');
+  if (twin) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${twin.where}`, why: `two Macs have the same signing ID. First, on ${twin.where}, check that its hostname differs from the other's in the first 20 characters and move peer-key.json out of its housesitter config folder; then run this from the other Mac` } };
+  return { dot: 'bad', text, fix: { cmd: `housesitter status ${name}`, why: 'check the controller names and get a fresh report from the sitter' } };
 }
 
 export function accessSection(name, homes, { watchOnly = false } = {}) {

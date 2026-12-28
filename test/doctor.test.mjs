@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
+import { adminFacts, buildDoctor, renderDoctor, signingFacts } from '../src/doctor.mjs';
 import { loadEvening, renderEvening, replay } from '../src/evening.mjs';
 import { glimpse, painter, width } from '../src/paint.mjs';
 import { promptMatch } from '../src/frames.mjs';
@@ -665,6 +665,9 @@ test('doctor counts distinct controller signing IDs only in current status for t
   const twins = check({ secrets: { 'peer-mac-abcdefghijklmnopqrst': true } }, ['abcdefghijklmnopqrst-1', 'abcdefghijklmnopqrst-2']);
   assert.equal(twins.adminBlocked, true);
   assert.match(plain(twins), /same signing ID/);
+  const lan = { name: 'studio', controllers: ['desk', 'air'], kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }] } };
+  const got = signingFacts(lan, { via: 'ssh', status: status({ name: 'studio', secrets: both }) }, [{ where: 'desk.lan', signer: 'mac-desk' }, { where: 'desk', self: null }, { where: 'air', self: null }], NOW);
+  assert.deepEqual(got, { state: 'unchecked', controllers: [{ where: 'desk', state: 'readable' }, { where: 'air', state: 'unchecked' }] }, 'this Mac counts under its listed name');
 });
 
 test('doctor: says when kvmd\'s streamer stops between looks, and how to keep it up', () => {
