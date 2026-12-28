@@ -187,6 +187,78 @@ test('a failed update waits to roll back while the app is in use', async (t) => 
   assert.match(k.read('sitter.py'), /# old/);
 });
 
+test('a sitter that died at its start is put back after one wait, though its last look is minutes old by then', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  const at = `${k.home}/at`;
+  await k.go(undefined, { wait: 5, restart: `date +%s >> '${at}'; [ "$(wc -l < '${at}')" -gt 1 ] || python3 -c 'import json, sys, time; json.dump({"at": int(time.time() * 1000) - 240000, "sitter": "0.3.33"}, open(sys.argv[1] + "/status.json", "w"))' '${k.home}'` });
+  const [first, second] = k.read('at').trim().split('\n').map(Number);
+  assert.ok(second - first < 9, `${second - first} s`);
+});
+
+test('new files whose sitter was never restarted are not called up to date', async (t) => {
+  const k = kvm(t, { looks: 'none' });
+  for (const [f, s] of Object.entries(NEW)) k.write(f, s);
+  k.write('release.json', { release: '0.6.230' });
+  assert.equal((await k.look()).state, 'current', 'adopt may still be on its way to the restart');
+  fs.utimesSync(path.join(k.home, 'sitter.py'), 1, 1);
+  assert.equal((await k.look()).state, 'behind');
+  k.write('status.json', { at: 1, sitter: '0.3.33' }); // and it has died since
+  const r = await k.go();
+  assert.match(r.text, /took no look after a restart\. Check it now: housesitter doctor studio/);
+  assert.equal(k.restarts(), 1);
+  const again = await k.go(undefined, { retry: false });
+  assert.deepEqual([again.ok, k.restarts(), k.read('sitter.py')], [false, 1, NEW['sitter.py']]);
+  const looking = `printf x >> '${k.home}/restarts'; printf '{"at": %s000, "sitter": "0.3.33", "sitter_sha256": "${sha(NEW['sitter.py'])}"}' "$(($(date +%s) + 1))" > '${k.home}/status.json'`;
+  assert.equal((await k.go(undefined, { restart: looking })).ok, true);
+  assert.equal(k.restarts(), 2);
+});
+
+test('a release that brings back an older sitter version reaches the KVM', async (t) => {
+  const k = kvm(t);
+  await k.go(release('0.6.231', { ...NEW, 'sitter.py': 'VERSION = "0.3.34"\n# bad: sitter_sha256\n' }));
+  assert.match(k.read('sitter.py'), /# bad/);
+  assert.equal((await k.go()).sitter.state, 'newer');
+  assert.equal((await k.go(release('0.6.232'))).ok, true);
+  assert.equal(k.read('sitter.py'), NEW['sitter.py']);
+});
+
+test('a new sitter that takes its first look while the way back waits is kept', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  const slow = spawn('python3', ['-c', `import json, os, sys, time
+home, sha = sys.argv[1:]
+while not os.path.exists(home + "/control"): time.sleep(0.05)
+while '"rollback": true' not in open(home + "/release.json").read(): time.sleep(0.02)
+json.dump({"at": int(time.time() * 1000), "sitter": "0.3.33", "sitter_sha256": sha}, open(home + "/s2", "w")); os.replace(home + "/s2", home + "/status.json")`, k.home, sha(NEW['sitter.py'])]);
+  t.after(() => slow.kill());
+  const r = await k.go(undefined, { restart: `printf x >> '${k.home}/restarts'; touch '${k.home}/control'` });
+  assert.deepEqual([r.ok, k.restarts(), k.read('sitter.py')], [true, 1, NEW['sitter.py']], r.text);
+});
+
+test('an update still running after the connection dropped is waited for, not called a failure', async (t) => {
+  const k = kvm(t);
+  let asked = 0, holder;
+  t.after(() => holder?.kill());
+  const ssh = async (cmd, input) => {
+    if (cmd !== PLUGIN_COMMAND && ++asked === 2) {
+      holder = spawn('python3', ['-c', 'import fcntl, sys, time\nf = open(sys.argv[1] + "/update.lock", "a"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(60)', k.home]);
+      await new Promise((r) => holder.stdout.once('data', r));
+      return { status: 255 };
+    }
+    return k.ssh(cmd, input);
+  };
+  const r = await updateKvm({ name: 'studio', ssh, home: k.home, b: release('0.6.230') });
+  assert.deepEqual([r.ok, r.later], [false, true], r.text);
+  assert.match(r.text, /not updated yet: it is still being updated/);
+});
+
+test("adopt's sitter, put here while an update waited for its own, is not replaced or called failed", async (t) => {
+  const k = kvm(t, { looks: 'none' });
+  k.write('status.json', { at: 1 });
+  await k.go(undefined, { restart: `printf x >> '${k.home}/restarts'; printf 'VERSION = "0.3.33"\n# adopted\n' > '${k.home}/sitter.py'` });
+  assert.match(k.read('sitter.py'), /# adopted/);
+  assert.deepEqual([k.restarts(), JSON.parse(k.read('release.json')).failed], [1, undefined]);
+});
+
 test('a new sitter that was only slow to look is kept, not put back an hour later', async (t) => {
   const k = kvm(t, { looks: 'old' });
   await k.go(undefined, { restart: `printf x >> '${k.home}/restarts'; touch '${k.home}/control'` });
@@ -211,15 +283,19 @@ test('two Macs on different releases do not take turns trying sitters that faile
   const next = release('0.6.231', { ...NEW, 'sitter.py': 'VERSION = "0.3.33"\n# also broken\n' });
   for (const b of [undefined, next, undefined, next]) await k.go(b, { retry: false });
   assert.equal(k.restarts(), 4, 'two tries, each put back once');
+  // One that works in between doesn't make the others worth another try.
+  await k.go(release('0.6.229', { ...NEW, 'sitter.py': 'VERSION = "0.3.33"\n# old, but works\n' }), { retry: false });
+  await k.go(undefined, { retry: false });
+  assert.deepEqual([k.restarts(), k.read('sitter.py')], [5, 'VERSION = "0.3.33"\n# old, but works\n']);
 });
 
 test('a disk that fills during an update changes nothing the sitter runs', async (t) => {
   const k = kvm(t);
-  fs.mkdirSync(path.join(k.home, 'page/app.js.new')); // the last file can't be written
+  fs.mkdirSync(path.join(k.home, 'page/app.js.update')); // the last file can't be written
   const r = await k.go();
   assert.equal(r.ok, false);
   assert.deepEqual([k.read('sitter.py'), k.restarts()], ['VERSION = "0.3.33"\n# old\n', 0]);
-  fs.rmdirSync(path.join(k.home, 'page/app.js.new'));
+  fs.rmdirSync(path.join(k.home, 'page/app.js.update'));
   assert.equal((await k.go()).ok, true);
 });
 
