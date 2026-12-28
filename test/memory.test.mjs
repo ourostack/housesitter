@@ -20,7 +20,7 @@ function mac({ short = true, boxes = [], memoryBox = false, close = {} } = {}) {
     look: async (s) => { m.looks += 1; m.at?.(m.looks); if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
     carryOn: (pid) => { m.woken.push(pid); for (const a of Object.values(m.apps)) if (a.pid === pid && !a.stuck) a.paused = false; },
     memoryBox: async () => m.memoryBox,
-    close: async (id) => { m.closing += 1; if (m.close && !m.close.no) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
+    close: async (id) => { m.closing += 1; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
   };
   m.look = async (min, o = {}) => {
     const now = T0 + min * MIN;
@@ -189,6 +189,19 @@ test('a box that the log gives no answer about is asked about again, also after 
   assert.equal(o.sent.length, 2);
   assert.match(o.sent[1], /run out of application memory.*Never press Force Quit/);
   assert.doesNotMatch(o.sent[1], /not yet answered/);
+});
+
+test('a box that macOS keeps up while it counts an app as paused is not called closed, and goes once the mark does', async () => {
+  const m = mac({ short: false, boxes: [9], memoryBox: true });
+  m.apps = { Orca: { pid: 3, turns: 5, mark: true } };
+  m.refuses = () => m.apps.Orca.mark;
+  await m.look(0); await m.look(5);
+  assert.deepEqual([m.closing, m.boxes, m.sent.length], [2, [9], 1]);
+  assert.match(m.sent[0], /left it open: its close button was pressed, but it was not seen to go/);
+  assert.doesNotMatch(m.page(5), /no app was quit/);
+  m.apps.Orca.mark = false; await m.look(10);
+  assert.deepEqual([m.closing, m.boxes, m.woken], [3, [], []]);
+  assert.match(m.page(10), /ran out of memory at .*no app was quit/);
 });
 
 test('a memory box that an older version told the agent about is not told again', async () => {
