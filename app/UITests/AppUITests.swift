@@ -518,7 +518,7 @@ private extension XCUIElementQuery {
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 5) { no.tap() }
-        _ = see("Garage mini isn’t responding right now. It’ll get your message as soon as it’s back.", 20)
+        _ = see("Garage mini is frozen. It’ll get your message once it’s restarted.", 20)
         picture("its Mac is away")
         app.buttons["Take back"].firstMatch.tap()
         _ = see("Taken back", 10)

@@ -795,6 +795,36 @@ class Mail(ServerCase):
         self.assertIn("hasn’t responded for days", self.said()[0]["passed"])
         self.assertEqual([m["id"] for m in self.check_in()], [self.ID], "from the file, as after a restart")
 
+    def test_a_late_message_says_what_the_house_says_of_its_mac(self):
+        self.send()
+        self.later(5)
+        for word, words in (("Awake", "This is taking longer than usual. Studio is on and will get your message."),
+                            ("Off", "Studio is off. It’ll get your message once it’s turned on."),
+                            ("Frozen", "Studio is frozen. It’ll get your message once it’s restarted."),
+                            ("Waiting for its password", "Studio is waiting for its password. It’ll get your message once it’s unlocked."),
+                            ("Not answering", "Studio isn’t responding right now. It’ll get your message as soon as it’s back.")):
+            now = int(time.time() * 1000)
+            row = {"name": "Studio", "kind": None, "agent": "Ada's agent", "word": word, "tone": "good" if word == "Awake" else "bad", "note": None, "at": now, "since": None}
+            self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
+            self.assertEqual(self.said()[0]["passed"], words)
+        row.update(word="Awake", agent="Grace")
+        self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
+        self.assertIn("isn’t responding", self.said()[0]["passed"], "a KVM's Mac with another agent is another Mac")
+        row.update(agent="Ada's agent")
+        self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
+        self.later(180)
+        self.assertEqual(self.said()[0]["passed"], "Studio is on, but hasn’t checked for messages for 3 hours. It’ll get yours when it does.")
+
+    def test_a_mac_that_joined_tailscale_again_gets_what_waited(self):
+        self.send()
+        self.assertEqual(self.check_in(self.OTHER), [], "for a day it may be a second Mac")
+        self.later(60 * 25)
+        self.post("/api/check-in", "100.64.0.7", name="Studio", agent="Grace", takes=True)
+        self.assertEqual(page.due("100.64.0.7"), [], "never another agent's Mac")
+        self.assertEqual([m["id"] for m in self.check_in(self.OTHER)], [self.ID])
+        self.assertEqual(self.post("/api/mail", self.OTHER, message=self.ID, id="b" * 32, text="Done")[0], 200)
+        self.assertEqual(self.said()[0]["passed"], "Ada’s agent has it")
+
     def test_it_can_be_taken_back_and_says_when_it_may_have_been_seen(self):
         self.send()
         self.assertEqual(self.post("/api/talk", take_back=self.ID), (200, {"unseen": True}))
