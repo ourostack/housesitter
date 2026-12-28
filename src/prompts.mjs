@@ -343,7 +343,7 @@ export async function closeAbandoned(up, { deps: d = realDeps({}), now = Date.no
 // larger window, with room for its shadow, and Accessibility knows only the one inside, which has the same middle. Where two
 // would fit, neither is matched. A keychain prompt that macOS held back until the one before it closed is missing from the
 // list of windows (seen on macOS 26), but is the focused one.
-const SCREEN = `ObjC.import("CoreGraphics"); ObjC.import("ApplicationServices"); ObjC.bindFunction("_AXUIElementGetWindow", ["int", ["id", "uint32*"]]);
+export const SCREEN = `ObjC.import("CoreGraphics"); ObjC.import("ApplicationServices"); ObjC.bindFunction("_AXUIElementGetWindow", ["int", ["id", "uint32*"]]);
 const get = (el, k) => { const v = Ref(); return $.AXUIElementCopyAttributeValue(el, $(k), v) === 0 ? ObjC.castRefToObject(v[0]) : null; };
 const list = (el, k) => { const a = get(el, k), out = []; for (let i = 0; a && i < a.count; i++) out.push(a.objectAtIndex(i)); return out; };
 const windows = (pid) => { const app = $.AXUIElementCreateApplication(pid), all = list(app, "AXWindows"), front = get(app, "AXFocusedWindow"); return all.length || !front ? all : [front]; };
@@ -382,7 +382,7 @@ function run([id, ...names]) {
 // What one of these scripts printed, or null where nothing here may read the screen. A launchd job has no Accessibility permission of its own. Where Orca is
 // running and was given it, a terminal of Orca's has it too, so the same script runs there, in a tab that is closed again.
 const ORCA = '/Applications/Orca.app/Contents';
-async function onScreen(script, args, lost = () => {}) { // `lost`: the script may have run, and its answer did not come back
+export async function onScreen(script, args, lost = () => {}) { // `lost`: the script may have run, and its answer did not come back
   const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
   const r = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeoutMs: 10000 });
   const own = r.code === 0 ? parse(r.stdout) : null;
