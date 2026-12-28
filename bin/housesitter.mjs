@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
-import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps, kvmAddress } from '../src/adopt.mjs';
+import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor, signingBlocked, signingFacts, signingItem } from '../src/doctor.mjs';
 import { alertFacts, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
@@ -878,7 +878,7 @@ async function main() {
     const cfg = fake ? { macs: {} } : loadConfig();
     const mac = Object.hasOwn(cfg.macs, name) ? macConfig(name, cfg) : { name, kvm: { endpoints: [] } };
     const x = {
-      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : kvmAddress(mac)),
+      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || null,
       dryRun: !!opt['dry-run'], outbox: !!opt.outbox, notify: opt.notify, email: opt.email, watchedBy: opt['watched-by'], heartbeat: opt.heartbeat, location: opt.location, expectFingerprint: opt.fingerprint, macIfconfig: opt['this-mac'] ? hostIfconfig() : '', say,
       goodName: opt['this-mac'] && !fake ? () => cfg.fleet?.name || CheckIn.goodName(mac.about?.agent || cfg.fleet?.agent) : null,
       deps: fake ? fake.deps : { ...realDeps(name, { secrets: store, saveMac: (fn) => updateMac(name, fn) }), tell: Rec.realTell({ state: Copilot.stateDir() }) }, configFile: configPath(),
