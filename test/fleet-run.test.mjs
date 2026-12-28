@@ -104,7 +104,7 @@ test('a result that cannot be posted is kept and posted on a later pass, without
   const g = fakeGist(); const dir = dirFor('post'); const calls = [];
   await requestRun({ gh: g, gistId: 'g', dir, from: 'mini', to: 'laptop', step: 'say-hi', now: NOW - 1000, id: '666666666666' });
   g.failPut = 1;
-  await assert.rejects(serve(g, dir, calls), /HTTP 502/);
+  assert.equal((await serve(g, dir, calls)).handled[0].outcome, 'ok');
   assert.equal(g.files['run.666666666666.res.json'], undefined);
   await serve(g, dir, calls);
   assert.equal(JSON.parse(g.files['run.666666666666.res.json']).status, 'ok');
@@ -147,6 +147,17 @@ test('a limited result write stays queued and prevents further reads until retry
   now += 60000; await run();
   assert.equal(calls.length, 1);
   assert.equal(JSON.parse(g.files['run.aaaaaaaaaaaa.res.json']).status, 'ok');
+});
+
+test('another error between two rate limits does not restart the time since GitHub could be read', async () => {
+  const dir = dirFor('rate-since'); let now = NOW; const g = fakeGist(); let error;
+  g.get = async () => { throw error; };
+  const run = () => serve(g, dir, [], { clock: () => now });
+  const limited = () => Object.assign(new Error('rate limit'), { status: 429, retryAfter: 60 });
+  error = limited(); await run();
+  now += 60000; error = Object.assign(new Error('HTTP 502'), { status: 502 }); await assert.rejects(run(), /HTTP 502/);
+  now += 60000; error = limited(); assert.equal((await run()).action, 'rate-limited');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'fleet-run-rate-limit.json'), 'utf8')).since, NOW);
 });
 
 test('authentication, missing gists and other errors are not mistaken for rate limits', async () => {

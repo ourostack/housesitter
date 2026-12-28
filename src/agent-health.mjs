@@ -54,7 +54,7 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
     });
     if (label === 'bot.ouro.housesitter.fleet-run' && agent.state === 'ok') {
       const limit = readJson(rateLimitPath(path.dirname(config)), {});
-      if (Number.isFinite(limit.since) && now - limit.since >= FLEET_LIMIT_MS) {
+      if (Number.isFinite(limit.since) && Number.isFinite(limit.retry_at) && now - limit.since >= FLEET_LIMIT_MS) {
         agent = { ...agent, state: 'failing', why: `GitHub's rate limit has prevented fleet reads since ${new Date(limit.since).toISOString()}; retry after ${new Date(limit.retry_at).toISOString()}` };
       }
     }
