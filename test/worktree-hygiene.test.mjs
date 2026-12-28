@@ -211,10 +211,10 @@ test('realHygieneDeps: git proofs on a real repository', () => {
     g(repo, 'worktree', 'add', '-q', path.join(root, 'wt-new'), '-b', 'new');
     fs.writeFileSync(path.join(root, 'wt-new', 'b'), '2'); g(path.join(root, 'wt-new'), 'add', 'b'); g(path.join(root, 'wt-new'), 'commit', '-qm', 'b');
     const git = (d, args, o = {}) => { try { return { status: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...o }) }; } catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; } };
-    const { remove } = realDiskDeps({ home: root }).hygieneDeps();
+    const { remove, fetch } = realDiskDeps({ home: root }).hygieneDeps();
     const gitCommon = (d) => { const r = git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return r.status === 0 ? r.stdout.trim() : null; };
     const x = realHygieneDeps({
-      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, remove, hung: new Set(), gitCommon, fetched: new Map(), ghBin: '/nonexistent/gh',
+      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, remove, hung: new Set(), gitCommon, fetch, ghBin: '/nonexistent/gh',
       canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q: async () => null, open: () => false, quietSince: () => true,
       dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(),
     });
@@ -285,7 +285,7 @@ test('realHygieneDeps: falls back to per-branch gh lookup when repo PR list hits
     const git = (d, args, o = {}) => { try { return { status: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...o }) }; } catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; } };
     const gitCommon = (d) => { const r = git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return r.status === 0 ? r.stdout.trim() : null; };
     const x = realHygieneDeps({
-      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, hung: new Set(), gitCommon, fetched: new Map(), ghBin: gh, prListLimit: 2,
+      home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, 'state'), git, hung: new Set(), gitCommon, fetch: realDiskDeps({ home: root }).hygieneDeps().fetch, ghBin: gh, prListLimit: 2,
       canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q: async () => null, open: () => false, quietSince: () => true,
       dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(),
     });
@@ -361,7 +361,7 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     const git = (d, args, o = {}) => { try { return { status: 0, stdout: execFileSync('git', ['-C', d, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...o }) }; } catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; } };
     const gitCommon = (d) => { const r = git(d, ['rev-parse', '--path-format=absolute', '--git-common-dir']); return r.status === 0 ? r.stdout.trim() : null; };
     const x = realHygieneDeps({
-      home: root, copilotHome, state: path.join(root, 'state'), git, hung: new Set(), gitCommon, fetched: new Map(), ghBin: '/nonexistent/gh',
+      home: root, copilotHome, state: path.join(root, 'state'), git, hung: new Set(), gitCommon, fetch: realDiskDeps({ home: root }).hygieneDeps().fetch, ghBin: '/nonexistent/gh',
       canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q, open: () => false, quietSince: () => true,
       dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(),
     });

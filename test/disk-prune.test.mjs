@@ -1797,7 +1797,11 @@ test('keepIgnored checks conditional global rewrites in the checkout that fetche
   const { home, repo, wt, git, origin, ghPath } = attestedInstall();
   const gitPath = path.join(home, 'git');
   fs.writeFileSync(gitPath, `#!/bin/sh
-case " $* " in *" fetch "*) /usr/bin/git -C "$4" remote get-url origin > "$HOME/fetched-url"; exit $? ;; esac
+case " $* " in *" fetch "*)
+  /usr/bin/git -C "$4" remote get-url origin > "$HOME/fetched-url" || exit 1
+  test ! -e "$HOME/fail-fetch"
+  exit $? ;;
+esac
 exec /usr/bin/git "$@"
 `, { mode: 0o755 });
   const before = process.env.HOME;
@@ -1811,6 +1815,21 @@ exec /usr/bin/git "$@"
   d.hygieneDeps().fetch(repo);
   assert.equal(fs.readFileSync(path.join(home, 'fetched-url'), 'utf8').trim(), 'https://github.com/example/fork.git');
   assert.equal(d.dirty(wt), true, 'the fetch ran on a branch that resolves origin differently');
+  git(repo, 'switch', '-q', 'trunk');
+  assert.equal(git(repo, 'remote', 'get-url', 'origin'), origin);
+  d.hygieneDeps().fetch(wt);
+  assert.equal(d.dirty(wt), true, 'switching branches cannot change where the shared refs came from');
+
+  const next = realDiskDeps({ home, ghPath, gitPath, keepIgnored: true });
+  next.hygieneDeps().fetch(repo);
+  assert.equal(next.dirty(wt), false, 'a new pass fetched from the canonical origin');
+  git(repo, 'switch', '-q', 'install-outputs');
+  assert.equal(next.dirty(wt), true, 'the fetch checkout must still resolve to the original URL');
+  git(repo, 'switch', '-q', 'trunk');
+  fs.writeFileSync(path.join(home, 'fail-fetch'), '');
+  const failed = realDiskDeps({ home, ghPath, gitPath, keepIgnored: true });
+  failed.hygieneDeps().fetch(repo);
+  assert.equal(failed.dirty(wt), true, 'a failed fetch does not establish the source of the refs');
 });
 
 test('keepIgnored refuses a checkout that can run a clean filter during status', () => {

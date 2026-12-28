@@ -205,6 +205,7 @@ function installRevision(read, tip, checkout) {
 }
 
 const INSTALL_WORKFLOW = '.github/workflows/install-outputs.yml';
+const OURO_UI_ORIGIN = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)ourostack\/ouro-ui(?:\.git)?\n$/;
 function verifiedInstallList(gh, home, revision, text, bundle) {
   const name = `${revision}.sha256`, proof = `${revision}.sigstore.json`;
   let dir;
@@ -262,7 +263,7 @@ function installChecksums(read, checkout, gh, home, fetchOrigin) {
     return configured === fetchOrigin() ? configured : null;
   };
   const url = remote();
-  if (!url || !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)ourostack\/ouro-ui(?:\.git)?\n$/.test(url)) return null;
+  if (!url) return null;
   const publication = () => originRef(read, 'install-outputs');
   const ref = publication();
   const commit = ref?.match(/^refs\/remotes\/origin\/install-outputs  commit ([0-9a-f]{40})\n$/)?.[1];
@@ -1592,6 +1593,20 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   };
   const git = (d, args, o) => runGit(d, ['-C', d], args, o);
   const gitAt = (common, args, o) => runGit(common, ['--git-dir', common], args, o);
+  const ouroOrigin = (dir, options) => {
+    const r = git(dir, ['remote', 'get-url', '--all', 'origin'], options);
+    return r.status === 0 && !r.error && !r.stderr && OURO_UI_ORIGIN.test(r.stdout) ? r.stdout : null;
+  };
+  // A conditional rewrite can disappear when the fetching checkout changes
+  // branches. Remember a failed or uncertain fetch as such for the whole pass.
+  const fetchOnce = (repo, timeout = 90000) => {
+    const common = gitCommon(repo);
+    if (!common || fetched.has(common)) return;
+    const url = keepIgnored && ouroOrigin(repo);
+    const r = git(repo, ['fetch', '--prune', '--quiet', 'origin'], { timeout });
+    const confirmed = url && r.status === 0 && !r.error && !r.stderr && ouroOrigin(repo) === url;
+    fetched.set(common, confirmed ? { repo, url } : null);
+  };
   // A clean result carries the same Git settings into the final check Git does during removal.
   const cleanWithIgnored = (d, allowInstall = true) => {
     // Keep the host's ignore list without loading its command filters during status.
@@ -1609,12 +1624,13 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Host URL rewrites can depend on the checkout. Check both the worktree
     // and the exact directory and environment used by fetch. Keep status isolated.
     const fetchOrigin = () => {
-      const from = fetched.get(gitCommon(d)) ?? d;
-      const args = ['remote', 'get-url', '--all', 'origin'];
-      const candidate = git(d, args, { env: local });
-      if (candidate.status !== 0 || candidate.error || candidate.stderr) return null;
-      const r = git(from, args);
-      return r.status === 0 && !r.error && !r.stderr && r.stdout === candidate.stdout ? r.stdout : null;
+      const common = gitCommon(d);
+      if (!common) return null;
+      const source = fetched.get(common);
+      if (source === null) return null;
+      const url = ouroOrigin(d, { env: local });
+      if (!url || (source && source.url !== url)) return null;
+      return ouroOrigin(source?.repo ?? d) === url ? url : null;
     };
     const snapshot = () => {
       // Attributes can select a configured command even during status. Submodules have their own filters.
@@ -2037,7 +2053,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // True when the worktree's branch is merged into the default branch or deleted on the remote (fetched once per repository per pass).
     branchDone: (d) => {
       const common = gitCommon(d); if (!common) return false;
-      if (!fetched.has(common)) { fetched.set(common, d); git(d, ['fetch', '--prune', '--quiet', 'origin'], { timeout: 90000 }); }
+      fetchOnce(d);
       const g = (...a) => git(d, a);
       const br = g('symbolic-ref', '--quiet', '--short', 'HEAD').stdout.trim();
       if (br) {
@@ -2461,7 +2477,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     landedWhy: (d) => {
       const g = (...a) => git(d, a);
       const common = gitCommon(d); if (!common) return null;
-      if (!fetched.has(common)) { fetched.set(common, d); g('fetch', '--prune', '--quiet', 'origin'); }
+      fetchOnce(d, readMs);
       let ref = g('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').stdout.trim();
       if (!ref) ref = ['refs/remotes/origin/main', 'refs/remotes/origin/master'].find((c) => g('rev-parse', '--verify', '--quiet', c).status === 0);
       if (!ref) return null;
@@ -2574,7 +2590,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         } catch (e) { return { ok: false, error: e.message }; }
       };
       return (hygieneDeps = realHygieneDeps({
-        home, copilotHome, state, git, hung, gitCommon, fetched, ghBin, canon, q, remove: removeClean, archiveSession, drains: () => drainTargets(home), size: sizeOf,
+        home, copilotHome, state, git, hung, gitCommon, fetch: fetchOnce, ghBin, canon, q, remove: removeClean, archiveSession, drains: () => drainTargets(home), size: sizeOf,
         open: (p) => this.open(p), quietSince: (d, ms) => this.quietSince(d, ms), dirty: (d) => this.dirty(d), protectedDirect: (d) => this.protectedDirect(d), removalLog: (r) => this.removalLog(r),
       }));
     },
