@@ -69,7 +69,7 @@ WORDS = {
     "unknown": ("Can't tell", "warn", "Housesitter can't make out its screen right now."),
 }
 
-LATE = {"Off": ("off", "turned on"), "Frozen": ("frozen", "restarted"), "Waiting for its password": ("waiting for its password", "unlocked"), "Asleep or off": ("asleep or off", "awake again")}
+LATE = {"Off": "turned on", "Frozen": "restarted", "Waiting for its password": "unlocked", "Asleep or off": "awake again"}
 
 NO_KVM = "Housesitter can't see its screen right now."
 FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "plug", "since")  # what one KVM's page passes on about its Mac
@@ -709,18 +709,17 @@ def which(about, to=None):
     return None, [{"to": k, "name": "Where %s lives" % m["agent"] if m.get("agent") else "The one that doesn’t say whose it is"} for k, m in found.items()]
 
 
-def late(mac, agent, quiet, house):
-    """What the owner is told while a message waits for a Mac that hasn't checked in for `quiet` minutes: how the Mac is, in line
-    with what the house shows for it, and when the message gets there."""
-    seen = [m for m in house if m["name"] == mac and m.get("agent") in (None, agent)]
+def named(mac, agent):
+    """Who a message is for, in what the owner reads: always the agent, since nobody writes to a Mac."""
+    return (agent or "the agent on %s" % mac).replace("'", "’")
+
+
+def late(mac, agent, house, quiet):
+    """What a message to an agent that is slow to get it waits for: its Mac's name comes up only when something has to happen to it first."""
+    mac = mac.replace("'", "’")
+    seen = [m for m in house if m["name"].replace("'", "’") == mac and m.get("agent") in (None, agent)]
     word = seen[0]["word"] if len(seen) == 1 else None
-    name, spell = mac.replace("'", "’"), "%d hours" % (quiet // 60) if quiet < 2880 else "days"
-    if word in ("Awake", "Needs a look"):
-        return ("This is taking longer than usual. %s is on and will get your message." % name if quiet < 120
-                else "%s is on, but hasn’t checked for messages for %s. It’ll get yours when it does." % (name, spell))
-    if word in LATE:
-        return "%s is %s. It’ll get your message once it’s %s." % ((name,) + LATE[word])
-    return "%s %s. It’ll get your message as soon as it’s back." % (name, "isn’t responding right now" if quiet < 120 else "hasn’t responded for " + spell)
+    return ". It will once %s is %s." % (mac, LATE[word]) if word in LATE else ". %s may need a look." % mac if quiet >= 60 else ""
 
 
 def with_mail(said):
@@ -728,18 +727,19 @@ def with_mail(said):
     now, there, sent = int(time.time() * 1000), load("macs.json", {}), mail()
     house = macs(now) if sent else []
     for m in sent:
-        mac = m["about"].replace("'", "’")
-        whose = (m["agent"] or mac).replace("'", "’")
+        whose, them, mac = (m["agent"] or m["about"]).replace("'", "’"), named(m["about"], m["agent"]), m["about"].replace("'", "’")
         to = there.get(m["to"], {})
         quiet = (now - to.get("at", 0)) // 60000
-        word = (("Taken back, but %s %s" % (whose, "has it" if m["got"] else "may have seen it") if m["out"] else "Taken back") if m["back"] else "%s has it" % whose if m["got"]
-                else "%s no longer takes messages from the app, so nobody has this." % mac if to and not to.get("takes") and not m["out"]
-                else "%s no longer takes messages from the app." % mac if to and not to.get("takes")
-                else "There are two Macs called %s, so this may not get there." % mac if quiet >= 3 and any(k != m["to"] and o.get("agent") == m["agent"] for k, o in listed(m["about"]).items())
-                else late(m["about"], m["agent"], quiet, house) if quiet >= 3
-                else "%s picked it up, but hasn’t said that %s has it" % (mac, whose if m["agent"] else "its agent") if m["out"]
-                else "Waiting for %s to pick it up" % mac)
-        rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word, "back": not m["got"] and not m["back"]}]
+        gone, twin = to and not to.get("takes"), quiet >= 3 and any(k != m["to"] and o.get("agent") == m["agent"] for k, o in listed(m["about"]).items())
+        # Once its Mac has collected it, nobody knows whether the agent has it until the Mac says so.
+        waits = "%s may not have this yet" % them if m["out"] else "%s hasn’t got this yet" % them
+        word = (("Taken back, but %s %s" % (them, "has it" if m["got"] else "may have seen it") if m["out"] else "Taken back") if m["back"] else "%s has it" % them if m["got"]
+                else "%s no longer gets messages from the app, and %s have this." % (them, "may not" if m["out"] else "doesn’t") if gone
+                else "%s may never get this, because Housesitter no longer hears from %s." % (them, mac) if not to
+                else "%s may never get this, because more than one Mac is called %s." % (them, mac) if twin
+                else waits + late(m["about"], m["agent"], house, quiet) if quiet >= 3
+                else waits)
+        rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word[0].upper() + word[1:], "back": not m["got"] and not m["back"]}]
         for row in rows + [{"from": "agent", "who": whose, **a} for a in m["answers"]]:
             said.insert(next((i for i, other in enumerate(said) if (other["at"] or "9")[:19] > row["at"][:19]), len(said)), row)
     return said
@@ -909,10 +909,12 @@ def say(body, by="The owner"):
             return 409, {"error": "More than one of your Macs is called “%s”, and they can’t be told apart, so nobody got this. Give one another name." % about}
         if choices:
             return 409, {"error": "More than one of your Macs is called “%s”. Which one do you mean?" % about, "which": choices}
-        if to != "own" and not load("macs.json", {}).get(to, {}).get("takes"):
-            return 409, {"error": "%s can’t take messages from the app, so nobody got this." % about}
+        mac = load("macs.json", {}).get(to) or load("kvms.json", {}).get(to, {}).get("mac") or {}
+        them = named(about, mac.get("agent")) if about else None
+        if to != "own" and not mac.get("takes"):
+            return 409, {"error": "%s can’t get messages from the app, so it didn’t get this." % them if mac.get("agent") else "No agent on %s gets messages from the app, so nobody got this." % about}
         if to != "own" and sum(m["to"] == to and not m["got"] and not m["back"] for m in mail()) >= 50:
-            return 409, {"error": "50 messages already wait for %s, so nobody got this one." % about}
+            return 409, {"error": "50 messages already wait for %s, so it didn’t get this one." % them}
         if not (tell(text, turn, about) if to == "own" else post(text, turn, about, to, by)):
             return 410, {"error": "You cancelled this message."}
         return 200, {"ok": True}

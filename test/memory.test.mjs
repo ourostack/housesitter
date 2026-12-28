@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { look, memoryProblems, memoryUsers, reading, realDeps, tellAgent } from '../src/memory.mjs';
+import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, stopWatching, tellAgent, WATCH, watch } from '../src/memory.mjs';
+import { installAgent } from '../src/recovery.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
 
@@ -16,10 +17,10 @@ function mac({ short = true, boxes = [], memoryBox = false, close = {} } = {}) {
   const read = () => Object.entries(m.apps).map(([app, a]) => { if (!a.paused && !a.idle) a.turns += 9; return { app, pid: a.pid, started: a.started ?? '1.0', turns: a.turns, traced: !!a.traced, stopped: !!a.paused && !a.kernel, mark: !!(a.mark || (a.paused && a.kernel)) }; });
   const deps = {
     short: async () => m.short,
-    look: async (s) => { m.looks += 1; if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
+    look: async (s) => { m.looks += 1; m.at?.(m.looks); if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
     carryOn: (pid) => { m.woken.push(pid); for (const a of Object.values(m.apps)) if (a.pid === pid && !a.stuck) a.paused = false; },
     memoryBox: async () => m.memoryBox,
-    close: async (id) => { m.closing += 1; if (m.close && !m.close.no) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
+    close: async (id) => { m.closing += 1; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
   };
   m.look = async (min, o = {}) => {
     const now = T0 + min * MIN;
@@ -164,8 +165,102 @@ test('any other box of the login window stays open, and the agent hears once aft
   assert.deepEqual([m.closing, m.boxes, m.page(90)], [0, [8], '']);
 });
 
+test('a box that the log gives no answer about is asked about again, also after the agent has heard of it', async () => {
+  const m = mac({ short: false, boxes: [9], memoryBox: null });
+  for (const min of [0, 4, 5]) await m.look(min);
+  assert.deepEqual([m.closing, m.boxes, m.sent.length], [0, [9], 1]);
+  assert.match(m.sent[0], /has not yet answered whether it is the one about memory\. Housesitter goes on asking.*left open/);
+  m.memoryBox = true;
+  await m.look(6);
+  assert.deepEqual(m.boxes, [9]);
+  await m.look(10);
+  assert.deepEqual([m.closing, m.boxes], [1, []]);
+
+  const n = mac({ short: false, boxes: [9], memoryBox: null });
+  for (const min of [0, 5]) await n.look(min);
+  n.memoryBox = false; await n.look(10);
+  n.memoryBox = true; await n.look(90);
+  assert.deepEqual([n.closing, n.boxes, n.sent.length], [0, [9], 1]);
+
+  const o = mac({ short: false, boxes: [9], memoryBox: null, close: null });
+  for (const min of [0, 5]) await o.look(min);
+  o.memoryBox = true;
+  for (const min of [10, 11, 90]) await o.look(min);
+  assert.equal(o.sent.length, 2);
+  assert.match(o.sent[1], /run out of application memory.*Never press Force Quit/);
+  assert.doesNotMatch(o.sent[1], /not yet answered/);
+});
+
+test('a box that macOS keeps up while it counts an app as paused is not called closed, and goes once the mark does', async () => {
+  const m = mac({ short: false, boxes: [9], memoryBox: true });
+  m.apps = { Orca: { pid: 3, turns: 5, mark: true } };
+  m.refuses = () => m.apps.Orca.mark;
+  await m.look(0); await m.look(5);
+  assert.deepEqual([m.closing, m.boxes, m.sent.length], [2, [9], 1]);
+  assert.match(m.sent[0], /left it open: its close button was pressed, but it was not seen to go/);
+  assert.doesNotMatch(m.page(5), /no app was quit/);
+  m.apps.Orca.mark = false; await m.look(10);
+  assert.deepEqual([m.closing, m.boxes, m.woken], [3, [], []]);
+  assert.match(m.page(10), /ran out of memory at .*no app was quit/);
+});
+
+test('a memory box that an older version told the agent about is not told again', async () => {
+  const m = mac({ short: false, boxes: [9], close: null });
+  fs.writeFileSync(path.join(m.state, 'memory.json'), JSON.stringify({ boxes: [{ id: 9, since: '2026-12-27T14:00:00Z', memory: true, said: true }], events: [] }));
+  for (const min of [0, 90]) await m.look(min);
+  assert.deepEqual([m.closing, m.sent], [2, []]);
+});
+
 test('the same program counts once among those that use the most memory', () => {
   assert.deepEqual(memoryUsers('PID MEM COMMAND\n12 1536M+ copilot \n13 512M- copilot\n14 3G  Google Chrome He\n15 2801K login'), [{ name: 'Google Chrome He', gb: 3 }, { name: 'copilot', gb: 2 }]);
+});
+
+test('a look that fails is tried again within seconds, and one that keeps failing does not run hot', async () => {
+  const waits = [], said = [], ends = ['ok', 'fails', 'ok', ...Array(7).fill('fails'), 'ok'];
+  let i = 0;
+  await watch({ turns: ends.length, once: async () => { if (ends[i++] === 'fails') throw new Error('too busy'); }, sleep: async (ms) => { waits.push(ms / 1000); }, log: (l) => said.push(l) });
+  assert.deepEqual(waits, [10, 5, 10, 5, 5, 5, 5, 5, 10, 10, 10]);
+  assert.match(said[0], /could not look at the memory: too busy/);
+});
+
+test('the job is added, reloaded only when it changed or is gone, and stays off where it was switched off', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-job-')), did = [];
+  let held = [], loaded = false;
+  const launchctl = async ([verb]) => { did.push(verb); if (verb === 'bootstrap') loaded = true; return { code: 0, stdout: '', stderr: '' }; };
+  const keep = async (program) => { did.length = 0; const r = await keepWatching({ node: '/node', program, state: '/state', loaded: async () => loaded, install: (job) => installAgent({ ...job, home, held, launchctl, uid: 1 }) }); return [r.ok, did.includes('bootstrap')]; };
+  assert.deepEqual(await keep('/a/memory.mjs'), [true, true]);
+  assert.match(fs.readFileSync(path.join(home, 'Library', 'LaunchAgents', `${WATCH}.plist`), 'utf8'), /<string>\/a\/memory\.mjs<\/string>\s*<string>--watch<\/string>\s*<string>\/state<\/string>/);
+  assert.deepEqual(await keep('/a/memory.mjs'), [true, false]);
+  assert.deepEqual(await keep('/b/memory.mjs'), [true, true]);
+  loaded = false;
+  assert.deepEqual(await keep('/b/memory.mjs'), [true, true]);
+  loaded = false; held = [WATCH];
+  assert.deepEqual(await keep('/b/memory.mjs'), [true, false]);
+});
+
+test('an app paused while another one is being watched is told to carry on without waiting for it', async () => {
+  const m = mac();
+  m.apps = { Orca: paused({ stuck: true }), Messages: { pid: 2, turns: 5 } };
+  m.at = (n) => { if (n === 3) m.apps.Messages.paused = true; }; // it ran at the second look
+  await m.look(0);
+  assert.deepEqual(m.woken, [1, 2]);
+  assert.equal(m.sent.length, 1);
+  assert.doesNotMatch(m.sent[0], /Messages/, 'whether it runs again is not known yet');
+  m.at = null;
+  await m.look(1); await m.look(6);
+  assert.match(m.sent.at(-1), /Messages was found paused at .* It runs again/);
+});
+
+test('the job goes only with the last of the jobs that add it', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-stop-')), agents = path.join(home, 'Library', 'LaunchAgents'), gone = [];
+  const file = (label) => path.join(agents, `${label}.plist`), stop = () => stopWatching({ keepers: ['check-in', 'heartbeat'], home, uninstall: async ({ label }) => { gone.push(label); return { ok: true }; } });
+  fs.mkdirSync(agents, { recursive: true });
+  for (const l of [WATCH, 'heartbeat']) fs.writeFileSync(file(l), '');
+  await stop();
+  assert.deepEqual(gone, []);
+  fs.rmSync(file('heartbeat'));
+  await stop();
+  assert.deepEqual(gone, [WATCH]);
 });
 
 // Only on a Mac nobody uses: it pauses stand-in apps, has a debugger hold one, and opens macOS's own memory box and Force Quit window.
@@ -180,6 +275,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     throw new Error(`${name} did not start`);
   })();
   const one = async (name) => { const [a, b] = (await deps.look(5)).apps.map((l) => l.find((x) => x.app === name)); return { runs: a.turns !== b.turns, traced: b.traced }; };
+  const halted = async (name) => { const [a, b] = (await deps.look(5)).apps.map((l) => l.find((x) => x.app === name)); t.diagnostic(`the stopped app: ${JSON.stringify(b)}`); return a.stopped && b.stopped && a.turns === b.turns; };
   const forceQuit = async () => { execFileSync('/usr/bin/osascript', ['-e', 'tell application "System Events" to key code 53 using {command down, option down}']); await wait(4000); };
   const stopped = await app('BlueBubbles'), held = await app('Orca');
   const debug = spawn('sudo', ['lldb', '-p', String(held)], { stdio: ['pipe', 'ignore', 'ignore'] });
@@ -189,9 +285,9 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     for (let i = 0; i < 20 && !(orca.traced && !orca.runs); i += 1) { orca = await one('Orca'); t.diagnostic(`the debugged app: ${JSON.stringify(orca)}`); }
     assert.deepEqual(orca, { runs: false, traced: true }, 'the debugger holds it');
     process.kill(stopped, 'SIGSTOP');
-    // Stopping takes the app one last turn, which a busy Mac gives it late.
+    // Stopping takes the app one last turn, which a busy Mac gives it late: until then it is still, and not yet stopped.
     let paused = false;
-    for (let i = 0; i < 20 && !paused; i += 1) paused = !(await one('BlueBubbles')).runs;
+    for (let i = 0; i < 20 && !paused; i += 1) paused = await halted('BlueBubbles');
     assert.ok(paused, 'the signal pauses it');
     const took = await again();
     t.diagnostic(`one look took ${took} ms`);

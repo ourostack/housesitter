@@ -415,6 +415,22 @@ test('the hourly job is never started by a deploy, and one picked by hand stops 
   assert.ok(!fs.existsSync(path.join(f.agents, `${label}.plist`)));
 });
 
+test('going back to a release without the memory job removes it, and a release with it keeps it', async (t) => {
+  const f = fixture(), label = 'bot.ouro.housesitter.memory';
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(f.remote, 'src'));
+  fs.writeFileSync(path.join(f.remote, 'src', 'memory.mjs'), "if (process.argv[2] === '--watch') setInterval(() => {}, 1000);\n");
+  f.publish('0.10.0');
+  writePlist(f, label, plist(label, ['/usr/local/bin/node', path.join(currentLink('housesitter', f.home), 'src', 'memory.mjs'), '--watch', '/state'], { keepAlive: true }));
+  const lc = fakeLaunchctl(new Set([label]));
+  assert.ok((await run(f, { launchctl: lc.fn })).ok);
+  assert.ok(fs.existsSync(path.join(f.agents, `${label}.plist`)));
+  const back = await run(f, { ref: 'v0.9.0', allowDowngrade: true, launchctl: lc.fn });
+  assert.equal(back.ok, true, JSON.stringify(back));
+  assert.equal(back.jobs.find((j) => j.label === label).action, 'removed');
+  assert.ok(lc.calls.includes(`bootout gui/${UID}/${label}`) && !fs.existsSync(path.join(f.agents, `${label}.plist`)));
+});
+
 test('choosing to stay on the live release is remembered, and following the newest again forgets it', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
@@ -679,7 +695,7 @@ test('a dry run prints every step and changes nothing', async () => {
 
 // launchctl with state: bootout unloads, bootstrap loads (and can be made to fail a number of times first), print reads the state.
 // `exits` gives the exit code of a label's runs (0 when absent); `keep` lists the labels that stay running.
-function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], keep = /apple-account|copilot-resume|shepherd/ } = {}) {
+function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], keep = /apple-account|copilot-resume|housesitter\.memory|shepherd/ } = {}) {
   const calls = [], runs = {};
   const fn = (a) => {
     calls.push(a.join(' '));

@@ -4,6 +4,8 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "durable_objects": { "bindings": [{ "name": "HOUSES", "class_name": "House" }] },
+  // "on" sends the notices about an agent. Until then the Worker only writes them down (README.md, "The trial").
+  "vars": { "AGENT_NOTICES": "off" },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["House"] }],
   // Its own words only: a log line for each request would hold the phone's address, which is in the path.
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
