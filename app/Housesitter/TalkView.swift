@@ -21,11 +21,9 @@ struct TalkView: View {
     @Environment(\.colorScheme) private var scheme
 
     private let sitter: Fleet.Sitter
-    /// Goes to a Mac's window, away from the conversation.
-    private let show: (Mac.ID) -> Void
 
-    init(sitter: Fleet.Sitter, about: String? = nil, show: @escaping (Mac.ID) -> Void = { _ in }) {
-        (self.sitter, self.show) = (sitter, show)
+    init(sitter: Fleet.Sitter, about: String? = nil) {
+        self.sitter = sitter
         // The address came from a KVM that answered.
         _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about))
     }
@@ -231,10 +229,7 @@ struct TalkView: View {
         case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) } footer: {
             about(said.about, said.passed)
             if said.back == true, let id = said.id {
-                HStack(spacing: 10) {
-                    if said.quiet == true, let mac = fleet.macs.first(where: { $0.name == said.about && $0.hasHousesitter }) { OuroButton("Go to \(mac.title)", size: .sm) { show(mac.id) } }
-                    OuroButton("Take back", variant: .outline, size: .sm) { Task { await talk.takeBack(id) } }
-                }
+                OuroButton("Take back", variant: .outline, size: .sm) { Task { await talk.takeBack(id) } }
             }
             if let state = said.state { Text(state == "waiting" ? "Not read yet" : "Read").font(.footnote).foregroundStyle(Paint(scheme).soft) }
         }

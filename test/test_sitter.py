@@ -277,6 +277,8 @@ class Io(unittest.TestCase):
         with open(os.path.join(self.dir, "status.json")) as f:
             st = json.load(f)
         self.assertEqual(st["name"], "studio")
+        with open(W.__file__, "rb") as source:
+            self.assertEqual(st["sitter_sha256"], hashlib.sha256(source.read()).hexdigest())
 
     def test_filevault_without_a_password_on_the_sitter_you_hear_once(self):
         sent = []
@@ -402,6 +404,13 @@ class PeerTrust(unittest.TestCase):
         self.assertEqual(os.stat(os.path.join(self.dir, "peer-trust.json")).st_mode & 0o777, 0o600)
         with open(os.path.join(self.dir, "peer-trust.json")) as f:
             self.assertNotIn(PEER_CASES["key"], f.read())
+
+    def test_status_says_a_key_is_usable_only_while_it_is_trusted(self):
+        W.peer_trust_add("mac-mini", PEER_CASES["key"], "mini", self.auth)
+        self.assertIs(W.secrets_held()["peer-mac-mini"], True)
+        with open(W.peer_trust_path(), "w") as f:
+            f.write("not json")
+        self.assertIs(W.secrets_held()["peer-mac-mini"], False)
 
     def test_signin_fails_closed_when_standing_auth_omits_it_or_sig_is_invalid(self):
         legacy_auth = {"by": "Owner", "on": "2026-11-20", "ops": ["root-key", "seal-secret"], "quote": "legacy two-op auth"}

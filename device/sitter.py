@@ -64,6 +64,11 @@ import urllib.parse
 import urllib.request
 
 VERSION = "0.3.33"
+try:
+    with open(__file__, "rb") as source:
+        SITTER_SHA256 = hashlib.sha256(source.read()).hexdigest()
+except OSError:
+    SITTER_SHA256 = None
 HOME = os.environ.get("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
 
 DEFAULTS = {
@@ -1804,6 +1809,13 @@ def peer_trust_add(kid, key_hex, mac=None, standing_auth=None, role="controller"
         json.dump(t, f)
     os.replace(tmp, peer_trust_path())
     return {"kid": kid, "keys": sorted(t["keys"]), "standing_auth": t["standing_auth"]}
+
+
+def secrets_held():
+    """Each named secret and whether it can be used. A Mac's signing key also has to be in peer-trust.json, or
+    peer_verify refuses it."""
+    trusted = peer_trust_load()["keys"]
+    return {n: has_secret(n) and (not n.startswith("peer-") or n[5:] in trusted) for n in secret_names()}
 
 
 def peer_verify(msg, now=None):
@@ -5028,8 +5040,8 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     agent = agent_status(checked)
     if resident:
         report_replies(cfg, st, agent, checked, log)
-    status = {"v": 1, "sitter": VERSION, "at": now, "name": cfg.get("name"), "state": mem["state"], "since": mem.get("since"), "obs": obs,
-              "actions": done, "can": dict(caps, unlock=caps["unlock"] or watch_types), "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": {n: has_secret(n) for n in secret_names()},
+    status = {"v": 1, "sitter": VERSION, "sitter_sha256": SITTER_SHA256, "at": now, "name": cfg.get("name"), "state": mem["state"], "since": mem.get("since"), "obs": obs,
+              "actions": done, "can": dict(caps, unlock=caps["unlock"] or watch_types), "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": secrets_held(),
               "interval_sec": cfg.get("interval_sec", 60), "budgets": budgets(st, now, dict(DEFAULTS, **cfg.get("rules", {})), dict(BOOT, **cfg.get("boot", {}))),
               "recent": [{k: e.get(k) for k in ("at", "kind", "result", "test") if k != "test" or e.get("test")} for e in (st.get("ledger") or [])[-5:]], "last_incident": st.get("last_incident"),
               "watcher": st.get("watcher"), "emails_today": emails_today(st.get("ledger"), now),

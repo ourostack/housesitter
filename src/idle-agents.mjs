@@ -1,5 +1,5 @@
 // What agents that sit idle for days leave behind, for `housesitter build-sweep` with `disk_prune.idle_agents` on: each folder in a
-// Claude Code session's scratchpad is judged by itself, whether or not the session still runs. One goes only when nothing in it
+// Claude Code session's scratchpad, and in the temp folders, is judged by itself, whether or not the session still runs. One goes only when nothing in it
 // changed for a day, no process has it open or names it or its scratchpad, and every git checkout in it is clean and pushed. Its small files and its
 // logs are copied out first. The session's own records (its history, `tasks`, `images`) and files lying loose in the scratchpad stay.
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import path from 'node:path';
 // A folder being removed is renamed first, so nothing can start using it meanwhile: to ASIDE for the last checks and the copies, which
 // a later run undoes, then to EMPTYING, which a later run finishes, so a half-empty folder never gets its own name back.
 export const ASIDE = '.housesitter-removing', EMPTYING = '.housesitter-emptying';
-export const SAVE = { file: 10 * 1048576, total: 200 * 1048576, files: 5000 }; // what is copied out of one folder at most; a folder with more small files stays
+export const SAVE = { file: 10 * 1048576, total: 200 * 1048576, files: 5000, worth: 1048576 }; // what is copied out of one folder at most, and a folder with more small files stays; one in a temp folder that would free less than `worth` beyond that stays too
 const PROTECTED = /^(AgentBundles|vault|vm-extra\.img)$/i;
 const LOG = /\.(log|jsonl)$/i;
 const has = (...p) => fs.existsSync(path.join(...p));
@@ -40,28 +40,31 @@ const PACKAGE_CLONES = { xcode: ['SourcePackages/checkouts', 'SourcePackages/rep
 const under = (p, dir) => p === dir || p.startsWith(`${dir}/`);
 
 // One walk of a folder: { why } when something in it says keep, else its build output and the package clones in that, its files outside
-// build output and git checkouts. Times are the later of modification and status change, since an unpacked or copied file can carry an
-// old modification time. `moved`: the top folder was just renamed.
-function look(top, { since, until, moved = false }) {
+// build output and git checkouts, and its size. Times are the later of modification and status change, since an unpacked or copied file can carry an
+// old modification time. `moved`: the top folder was just renamed. `sockets`: false keeps a folder with
+// one, since what listens on it may show under another name.
+function look(top, { since, until, moved = false, sockets = true }) {
   const outputs = [], clones = [], files = [], me = process.getuid?.();
-  let device;
+  let device, bytes = 0;
   const stack = [{ p: top, output: false, checkout: false }];
   while (stack.length) {
     const { p, output, checkout } = stack.pop();
-    if (Date.now() > until) return { why: 'there was no time left to check it' };
+    if (Date.now() > until) return { why: NO_TIME };
     let st; try { st = fs.lstatSync(p); } catch { return { why: 'it could not be read' }; }
     device ??= st.dev;
     if (st.dev !== device) return { why: 'another disk is mounted in it' };
     if (me != null && st.uid !== me) return { why: 'another user owns part of it' };
     if (p !== top && PROTECTED.test(path.basename(p))) return { why: 'it holds AgentBundles or a vault' };
     if (Math.max(st.mtimeMs, moved && p === top ? 0 : st.ctimeMs) >= since) return { why: 'it changed within 24 h' };
+    bytes += st.blocks * 512;
+    if (!sockets && !checkout && st.isSocket()) return { why: 'it holds a socket' };
     if (!st.isDirectory()) { if (st.isFile() && !output && !checkout) files.push({ p, size: st.size }); continue; }
     let names; try { names = fs.readdirSync(p); } catch { return { why: 'it could not be read' }; }
     const git = names.includes('.git') || ['HEAD', 'objects', 'refs'].every((n) => names.includes(n)), kind = output || git ? null : outputKind(p);
     if (kind) { outputs.push(p); clones.push(...(PACKAGE_CLONES[kind] || []).map((n) => path.join(p, n))); }
     for (const n of names) stack.push({ p: path.join(p, n), output: output || madeEntry(kind, p, n), checkout: git || (checkout && !kind) });
   }
-  return { outputs, clones, files };
+  return { outputs, clones, files, bytes };
 }
 
 // Files git ignores in the checkouts (`.env`, notes) exist nowhere else either; null when git did not say.
@@ -128,8 +131,8 @@ const says = (p, next, before = '') => new RegExp(`${before}${p.replace(/[.*+?^$
 /** Whether a running process works with the folder without holding it open: its command names it, in full or from its working folder, as
  * in `while sleep 30; do ../tools/poll.sh; done`. `processes`: [{ command, cwd }]. */
 export function namedBy(dir, processes) {
-  const me = plain(dir), end = '(?![\\w.-])', full = says(me, end);
-  return processes.some(({ command, cwd }) => full.test(command) || (cwd && plain(cwd) !== me && says(path.relative(plain(cwd), me), end, '(?<![\\w.-])').test(command)));
+  const me = plain(dir), base = path.basename(me), end = '(?![\\w.-])', full = says(me, end);
+  return processes.some(({ command, cwd }) => (command.includes(base) || (cwd && under(plain(cwd), me))) && (full.test(command) || (cwd && plain(cwd) !== me && says(path.relative(plain(cwd), me), end, '(?<![\\w.-])').test(command))));
 }
 // Whether one works in the scratchpad itself, or names it: from there it can use any folder in it.
 function inPad(pad, processes) {
@@ -137,79 +140,164 @@ function inPad(pad, processes) {
   return processes.some(({ command, cwd }) => (cwd && plain(cwd) === me) || itself.test(command));
 }
 
-/** Judges every scratch folder `deps.idle.folders()` names. Returns { removed: [{ dir, bytes, saved, left_out }], bytes }: `saved` is
- * the folder with copies of its small files and a list, `left_out` names those too big to copy. */
-export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false }) {
-  const { folders, saved, gitsIn, git, gitAt, processes, locked: fixed, rescueRoot } = deps.idle, removed = [], since = now - quiet;
-  const OPEN = 'a process has it open', USED = 'a running process names it, or works in the scratchpad itself', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
-  let bytes = 0;
-  for (const dir of folders()) {
-    if (late()) break;
-    const stay = (why) => { keep(why); if (!/changed within|no time left/.test(why)) out(`kept scratch ${dir}: ${why}`); };
-    const busy = (p) => { const all = processes(); return !all ? 'the running processes could not be listed' : inPad(path.dirname(dir), all) || namedBy(dir, all) ? USED : deps.openFresh(p) ? OPEN : null; };
-    if (dir.endsWith(EMPTYING)) { // everything in it was checked and copied out before the run that began this stopped
-      if (Date.now() > until) { stay('there was no time left to check it'); continue; }
-      const size = deps.size(dir);
-      if (deps.openFresh(dir)) { stay(OPEN); continue; }
-      if (!dry) { try { empty(dir, deps.remove); } catch (e) { stay(`what is left of it could not be removed (${e.code || e.message})`); continue; } }
-      bytes += size; removed.push({ dir, bytes: size }); out(`${dry ? 'would remove' : 'removed'} the rest of ${dir}`);
-      continue;
-    }
-    if (dir.endsWith(ASIDE)) { // nothing was removed yet: give it its name back, and judge it another day
-      const back = dir.slice(0, -ASIDE.length);
-      try { if (!dry && !fs.existsSync(back)) fs.renameSync(dir, back); } catch { /* the next run tries again */ }
-      stay('an earlier run stopped while checking it');
-      continue;
-    }
+/** `list` sorted by `key`, starting at the first entry at or after `next` and going round: what the last run had no time for comes first. */
+export function inTurn(list, next, key = (x) => x) {
+  const all = list.map((x) => [key(x), x]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)), at = next ? Math.max(0, all.findIndex(([k]) => k >= next)) : 0;
+  return [...all.slice(at), ...all.slice(0, at)].map(([, x]) => x);
+}
+
+const NO_TIME = 'there was no time left to check it';
+export const SMALL = 'it would free less than 1 MiB';
+const BATCH = 500; // folders judged before the processes and open files are listed for them all at once: a list for each takes seconds
+const GROUP = 20; // of those, how many are set aside, checked once more and removed together
+
+/** Judges every scratch folder `deps.idle.folders()` names, in turn from `next`. Returns { removed: [{ dir, bytes, saved, left_out }],
+ * bytes, next }: `saved` is the folder with copies of its small files and a list, `left_out` names those too big to copy, `next` where
+ * the next run starts when this one ran out of time. `temp`: the folders are in a temp folder, where a process working in the temp
+ * folder itself says nothing, and one that would free almost nothing beyond its copies stays. */
+export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false, temp = false, next: from = null }) {
+  const { folders, saved, gitsIn, git, gitAt, processes, locked, rescueRoot } = deps.idle, removed = [], since = now - quiet;
+  const OPEN = 'a process has it open', USED = temp ? 'a running process names it' : 'a running process names it, or works in the scratchpad itself', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+  let bytes = 0, next = null, full = false, listing = 0; // `listing`: how long the last list of processes and open files took
+  const stay = (dir, why) => { keep(why, dir); if (temp ? /could not be set aside|it is now at|could not be removed/.test(why) : !/changed within|no time left/.test(why)) out(`kept scratch ${dir}: ${why}`); };
+  const wait = (dir) => { next ??= dir; stay(dir, NO_TIME); };
+  // Asks once what runs and what is open; the answer says for each folder, now at `p`, why it is in use, or null.
+  const uses = () => {
+    const began = Date.now(), all = processes(), open = all && deps.openSnapshot(), pads = new Map();
+    listing = Date.now() - began;
+    const pad = (d) => { if (!pads.has(d)) pads.set(d, inPad(d, all)); return pads.get(d); };
+    return (dir, p = dir) => (!all ? 'the running processes could not be listed' : (!temp && pad(path.dirname(dir))) || namedBy(dir, all) || (p !== dir && namedBy(p, all)) ? USED : open(p) || open(plain(p)) ? OPEN : null);
+  };
+
+  // What the folder holds when it may go: { dir, linked, small, big }, or { why }, or { slow } when the walk was not done by `stop`.
+  const judge = (dir, stop) => {
+    const began = Date.now();
+    if (dir.endsWith(EMPTYING)) return { dir, rest: true, small: [], big: [], ms: 0 }; // everything in it was checked and copied out before the run that began this stopped
     // A shell escapes a space, and ps writes other alphabets its own way, so a command that names it could go unseen.
     const why = held(dir) || (/[^\w./@%+=:,~-]/.test(dir) ? 'its name has characters a process list may show another way' : null);
-    if (why) { stay(why); continue; }
-    const seen = look(dir, { since, until });
-    if (seen.why) { stay(seen.why); continue; }
+    if (why) return { why };
+    const seen = look(dir, { since, until: stop, sockets: !temp });
+    if (seen.why) return seen.why === NO_TIME ? { slow: true } : { why: seen.why };
+    if (temp && seen.bytes < SAVE.worth) return { why: SMALL };
     const skip = (d) => seen.clones.includes(d), ok = saved(dir, skip), gits = gitsIn(dir, skip);
-    if (ok !== true || !gits) { stay(ok === true ? 'its git checkouts could not be listed' : ok); continue; }
+    if (ok !== true || !gits) return { why: ok === true ? 'its git checkouts could not be listed' : ok };
     const hidden = gits.reduce((found, g) => found || hiddenWork(g, git), null), linked = gits.filter((g) => !g.own && !under(g.common, dir));
-    if (hidden) { stay(hidden); continue; }
-    if (linked.some((g) => has(g.gitDir, 'locked'))) { stay('a git worktree in it is locked'); continue; }
+    if (hidden) return { why: hidden };
+    if (linked.some((g) => has(g.gitDir, 'locked'))) return { why: 'a git worktree in it is locked' };
     const ignored = ignoredFiles(gits, seen.outputs, git);
-    if (!ignored) { stay('a git checkout in it could not be read'); continue; }
-    if (fixed(dir)) { stay('a file in it is locked against changes'); continue; }
+    if (!ignored) return { why: 'a git checkout in it could not be read' };
     const all = [...seen.files, ...ignored].filter((f) => path.basename(f.p) !== '.DS_Store').map((f) => ({ ...f, rel: path.relative(dir, f.p) }));
-    const fits = (f) => f.size <= SAVE.file || LOG.test(f.p), small = all.filter(fits), big = all.filter((f) => !fits(f)).map((f) => f.rel);
-    if (small.length > SAVE.files || small.reduce((a, f) => a + f.size, 0) > SAVE.total) { stay('it holds more small files than a run copies out'); continue; }
-    const size = deps.size(dir), used = busy(dir);
-    if (used) { stay(used); continue; }
-    const row = { dir, bytes: size, ...(big.length ? { left_out: big } : {}) };
-    if (!dry) {
-      const aside = dir + ASIDE, emptying = dir + EMPTYING;
-      let bad = null;
+    const fits = (f) => f.size <= SAVE.file || LOG.test(f.p), small = all.filter(fits), big = all.filter((f) => !fits(f)).map((f) => f.rel), copied = small.reduce((a, f) => a + f.size, 0);
+    if (small.length > SAVE.files || copied > SAVE.total) return { why: 'it holds more small files than a run copies out' };
+    if (temp && seen.bytes - copied < SAVE.worth) return { why: SMALL };
+    return { dir, linked, small, big, ms: Date.now() - began };
+  };
+
+  const gone = (c) => {
+    const { dir, small, big } = c;
+    bytes += c.bytes; removed.push({ dir, bytes: c.bytes, ...(big.length ? { left_out: big } : {}), ...(c.saved ? { saved: c.saved } : {}) });
+    if (c.rest) { out(`${dry ? 'would remove' : 'removed'} the rest of ${dir}`); return; }
+    out(`${dry ? 'would remove' : 'removed'} idle scratch ${dir}: ${(c.bytes / 1073741824).toFixed(1)} GiB${small.length ? `; ${plural(small.length, 'small file')} ${dry ? 'would be ' : ''}copied to ${c.saved || rescueRoot}` : ''}${big.length ? `; not copied, over ${SAVE.file / 1048576} MiB: ${big.slice(0, 5).join(', ')}${big.length > 5 ? ` and ${big.length - 5} more` : ''}` : ''}`);
+  };
+  // Gives a folder set aside its name back.
+  const back = (c, why) => {
+    const aside = c.dir + ASIDE;
+    try { if (c.saved) deps.remove(c.saved); } catch { /* a spare copy */ }
+    try { if (fs.existsSync(aside) && !fs.existsSync(c.dir)) fs.renameSync(aside, c.dir); } catch { /* the next run gives it its name back */ }
+    stay(c.dir, fs.existsSync(aside) ? `${why}; it is now at ${aside}` : why);
+  };
+  // Removes the folders of one group. Giving one its name back counts as a change to it today, so a group that was set aside is
+  // finished even when the time runs out or enough space is free meanwhile. Returns what is in use now, for the next group.
+  const clearGroup = (group) => {
+    const moved = [], loose = group.filter(({ dir }, i) => {
+      if (i && Date.now() > until) { wait(dir); return false; }
+      if (!locked(dir, Math.max(until, Date.now() + 10000))) return true;
+      stay(dir, 'a file in it is locked against changes, or it took too long to look for one');
+      return false;
+    });
+    for (const c of loose) {
+      try { if (fs.existsSync(c.dir + ASIDE)) throw new Error('that name is taken'); fs.renameSync(c.dir, c.dir + ASIDE); moved.push(c); } catch (e) { stay(c.dir, `it could not be set aside and copied (${e.code || e.message})`); }
+    }
+    if (!moved.length) return null;
+    const used = uses();
+    for (const c of moved) {
+      const { dir, small, big } = c, aside = dir + ASIDE, emptying = dir + EMPTYING;
+      let bad = used(dir, aside);
       try {
-        fs.renameSync(dir, aside);
-        bad = look(aside, { since, until, moved: true }).why || busy(aside);
-        if (!bad && all.length) {
-          row.saved = rescueFolder(rescueRoot, `scratch-${path.basename(path.resolve(dir, '../..')).slice(0, 8)}-${path.basename(dir)}-`);
-          copyOut(small, aside, path.join(row.saved, 'files'));
+        bad ||= look(aside, { since, until: Infinity, moved: true, sockets: !temp }).why;
+        if (!bad && small.length + big.length) {
+          c.saved = rescueFolder(rescueRoot, `scratch-${path.basename(path.resolve(dir, '../..')).slice(0, 8)}-${path.basename(dir)}-`);
+          copyOut(small, aside, path.join(c.saved, 'files'));
           // Written before anything goes, so a run cut short still says what was here.
-          fs.writeFileSync(path.join(row.saved, 'removed.json'), JSON.stringify({ dir, at: new Date(now).toISOString(), copied: small.map((f) => f.rel), not_copied: big }, null, 1));
+          fs.writeFileSync(path.join(c.saved, 'removed.json'), JSON.stringify({ dir, at: new Date(now).toISOString(), copied: small.map((f) => f.rel), not_copied: big }, null, 1));
         }
         if (!bad) fs.renameSync(aside, emptying);
       } catch (e) { bad = `it could not be set aside and copied (${e.code || e.message})`; }
-      if (bad) {
-        try { if (row.saved) deps.remove(row.saved); } catch { /* a spare copy */ }
-        try { if (fs.existsSync(aside) && !fs.existsSync(dir)) fs.renameSync(aside, dir); } catch { /* the next run gives it its name back */ }
-        stay(fs.existsSync(aside) ? `${bad}; it is now at ${aside}` : bad);
-        continue;
-      }
+      if (bad) { back(c, bad); continue; }
       try {
         // The checkout is out of its place, so this only drops the repository's note of it.
-        for (const g of linked) if (gitAt(g.common, ['worktree', 'remove', g.dir]).status !== 0) out(`git still lists the removed worktree ${g.dir}`);
+        for (const g of c.linked) if (gitAt(g.common, ['worktree', 'remove', g.dir]).status !== 0) out(`git still lists the removed worktree ${g.dir}`);
         empty(emptying, deps.remove);
-      } catch (e) { stay(`part of it could not be removed (${e.code || e.message}); the rest is at ${emptying}${row.saved ? `, and ${row.saved} says what it held` : ''}`); continue; }
+      } catch (e) { stay(dir, `part of it could not be removed (${e.code || e.message}); the rest is at ${emptying}${c.saved ? `, and ${c.saved} says what it held` : ''}`); continue; }
+      gone(c);
     }
-    bytes += size; removed.push(row);
-    out(`${dry ? 'would remove' : 'removed'} idle scratch ${dir}: ${(size / 1073741824).toFixed(1)} GiB${small.length ? `; ${plural(small.length, 'small file')} ${dry ? 'would be ' : ''}copied to ${row.saved || rescueRoot}` : ''}${big.length ? `; not copied, over ${SAVE.file / 1048576} MiB: ${big.slice(0, 5).join(', ')}${big.length > 5 ? ` and ${big.length - 5} more` : ''}` : ''}`);
+    return used;
+  };
+  const clear = (batch) => {
+    if (!batch.length) return;
+    let used = uses(), group = [], need = 0;
+    const finish = () => { if (group.length) { used = clearGroup(group) || used; full ||= late(); } group = []; need = 0; };
+    for (const c of batch) {
+      const { dir } = c;
+      if (full) { next ??= dir; continue; }
+      if (dir !== first && Date.now() > until) { finish(); wait(dir); continue; }
+      const why = used(dir);
+      if (why) { stay(dir, why); continue; }
+      if (dry || c.rest) {
+        c.bytes = deps.size(dir);
+        if (!dry) { try { empty(dir, deps.remove); } catch (e) { stay(dir, `what is left of it could not be removed (${e.code || e.message})`); continue; } }
+        gone(c); full = late(); continue;
+      }
+      // Sizing, looking again, copying and removing each take about as long as judging it did. The turn's first folder always gets its try.
+      const cost = 4 * c.ms, fits = () => Date.now() + 2 * listing + need + cost <= until;
+      if (group.length === GROUP || (group.length && !fits())) finish();
+      if (full) { next ??= dir; continue; }
+      if (dir !== first && !fits()) { wait(dir); continue; }
+      c.bytes = deps.size(dir); need += cost; group.push(c);
+    }
+    finish();
+  };
+
+  // What an earlier run left half done comes first, wherever the turn is and however little time there is: a folder it only set aside
+  // lost nothing yet, so that one gets its name back, and is judged another day. When something else has that name by now, it is
+  // judged like any other.
+  // Listing them can take longer than the time there is, on every run: it gets half as much again after that, or no folder would have its turn.
+  const given = until - Date.now(), all = folders();
+  until = Math.max(until, Date.now() + given / 2);
+  const aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), turn = inTurn(all.filter((d) => !aside.includes(d) && !begun.includes(d)), from), list = [...begun, ...turn], [first] = turn;
+  for (const d of aside) {
+    const own = d.slice(0, -ASIDE.length);
+    try { if (!dry) fs.renameSync(d, own); } catch { /* the next run tries again */ }
+    stay(d, 'an earlier run stopped while checking it');
   }
-  return { removed, bytes };
+  let i = 0, spent = false;
+  while (i < list.length && !spent && Date.now() <= until && !(full ||= late())) {
+    const batch = [], stop = Date.now() + (until - Date.now()) / 2; // the other half is for clearing them
+    for (; i < list.length && batch.length < BATCH && Date.now() <= stop; i++) {
+      const c = judge(list[i], stop);
+      if (c.slow) {
+        // It gets another try with nothing before it. One that doesn't fit in a run of its own must not hold up the rest.
+        if (batch.length) break;
+        if (i !== begun.length) { spent = true; break; }
+        stay(list[i], NO_TIME);
+      } else if (c.why) stay(list[i], c.why); else batch.push(c);
+    }
+    clear(batch);
+  }
+  if (i < list.length) next ??= list[i];
+  if (!full) for (; i < list.length; i++) wait(list[i]);
+  if (begun.includes(next)) next = from; // those come first anyway, so the turn keeps its place
+  return { removed, bytes, next };
 }
 
 /** Deletes simulators somebody made and left: shut down, not used for `quiet`, and named by no running command. The ones
