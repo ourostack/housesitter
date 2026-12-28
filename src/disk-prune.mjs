@@ -1325,7 +1325,7 @@ function largestKept({ deps, stayed, last, until, turn }) {
     if (bytes > 0) found.push({ dir, bytes, why: stayed.get(dir), ...(Date.now() > stop ? { at_least: true } : {}) });
   };
   for (const dir of before) if (Date.now() <= half) measure(dir, half);
-  for (const [dir, why] of stayed) if (!before.includes(dir)) rest[/no time left to check it|^out of time/.test(why) ? 'waiting' : 'measured'].push(dir);
+  for (const [dir, why] of stayed) if (!before.includes(dir)) rest[/no time left to check it|out of time; it waits/.test(why) ? 'waiting' : 'measured'].push(dir);
   for (const [name, list] of Object.entries(rest)) {
     for (const dir of inTurn(list, turn.from(name))) {
       if (Date.now() > until) { turn.cut(name, dir); break; }
