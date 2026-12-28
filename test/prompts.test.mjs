@@ -562,6 +562,7 @@ test('a real Mac: a keychain prompt stays while its program runs and closes once
     second.kill('SIGKILL');
     // macOS holds the second one's prompt back and draws it once the first has closed. Nobody waits for that one either.
     for (let i = 0, none = 0; i < 40 && none < 2; i += 1) { await wait(5); await look(); none = up.length ? 0 : none + 1; }
+    if (up.length) { console.log('WORDS', JSON.stringify(await deps.words(['SecurityAgent']))); try { console.log('DUMP', execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', 'test/probe-dump.js'], { encoding: 'utf8' })); } catch (e) { console.log('DUMP failed', String(e.stderr)); } try { execFileSync('/usr/sbin/screencapture', ['-x', 'probe.png']); } catch (e) { console.log('no picture', e.message); } }
     assert.deepEqual(up, []); assert.match(logged.join('\n'), new RegExp(`^closed the keychain prompt ${box1}, `, 'm'));
   } finally { asker.kill('SIGKILL'); second?.kill('SIGKILL'); try { sec('delete-keychain', chain); } catch { /* a runner */ } fs.rmSync(dir, { recursive: true, force: true }); }
 });
