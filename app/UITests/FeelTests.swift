@@ -128,7 +128,7 @@ import XCTest
         // iOS keeps the answer when CI tries this again on the same phone, and then there is no offer.
         let offer = app.buttons["Get told when a Mac needs you"].firstMatch
         if offer.waitForExistence(timeout: 10) {
-            for _ in 0..<4 where !offer.isHittable { app.swipeUp() }
+            scroll(to: offer)
             offer.tap()
             let allow = springboard.alerts.buttons["Allow"].firstMatch
             XCTAssertTrue(allow.waitForExistence(timeout: 20), "iOS asks")
@@ -242,9 +242,20 @@ import XCTest
         _ = see("Studio")
     }
 
+    /// Drags the page up under what isn't on the screen yet. The drag is aimed at the window, because on an open Duo
+    /// `app.swipeUp()` moved nothing: XCTest then scrolled the row up itself, and its tap could miss (ouro-ui-apple#486).
+    private func scroll(to element: XCUIElement) {
+        let window = app.windows.firstMatch
+        for _ in 0..<6 where !element.isHittable {
+            let height = window.frame.height, side = window.frame.minX
+            let finger = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: element.frame.midX - side, dy: height * 0.7))
+            finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -height * 0.35)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+    }
+
     private func openItsWork() {
         let note = see("Housesitter is working on")
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        scroll(to: note)
         note.tap()
         _ = see("Setting up the kitchen iMac")
     }
