@@ -144,7 +144,6 @@ test('an unreadable system prompt gets a private crash clue for its own first si
   report('Orchard Demo', -40, 7);
   report('Editor', 68, 1, { written: 73 });
   report('Old', -3600, 1);
-  report('Delayed', -30, 1, { written: 65 }); // Only its write time fits the second window.
   report('Tool', -1, 1, { body: { procPath: '/usr/bin/Tool' } });
   const first = await openPrompts([], { ...deps, windows }, T0);
   const both = async () => [...(await windows()), win(2, 'UserNotificationCenter')];
@@ -154,13 +153,28 @@ test('an unreadable system prompt gets a private crash clue for its own first si
   const [, a, b] = text.split('- a system prompt');
   assert.match(a, /"Orchard Demo" \(simulator\).*may be unrelated/);
   assert.match(b, /"Editor" \(Mac app\).*may be unrelated/);
-  assert.doesNotMatch(text, /private[-.]|Old|Delayed|Tool|\.ips|\/Users|\/Applications/);
+  assert.doesNotMatch(text, /private[-.]|Old|Tool|\.ips|\/Users|\/Applications/);
   assert.doesNotMatch(JSON.stringify([logged, saved, second]), /Orchard Demo|Editor|private[-.]|simulator|Mac app/);
   assert.deepEqual(saved.map((w) => w.notice), [undefined, undefined]);
   assert.equal((await send(saved)).text, undefined, 'no second notice');
   const later = await openPrompts(saved, { windows: both, words: async () => ({ 1: ['Demo quit unexpectedly.'], 2: ['Allow access?'] }) }, T0 + 20 * MIN);
   assert.deepEqual(later.up.map((w) => w.notice), [true, false]);
   assert.deepEqual(later.say, ['a system prompt is waiting on its screen']);
+});
+
+test('a delayed or unsafe report rules out a competing clue only at the time of the crash', async () => {
+  for (const name of ['Delayed', 'Unsafe@private.test']) {
+    const { deps, windows, report, send } = crashFixture();
+    report('First', -2, 1);
+    report(name, -30, 7, { written: 65 });
+    report('Second', 69, 1);
+    const first = await openPrompts([], { ...deps, windows }, T0);
+    const both = await openPrompts(first.up, { ...deps, windows: async () => [...(await windows()), win(2, 'UserNotificationCenter')] }, T0 + 70000);
+    assert.doesNotMatch((await send(first.up)).text, /"First"|Delayed|Unsafe/);
+    const { text } = await send(both.up);
+    assert.doesNotMatch(text, /"First"|Delayed|Unsafe/);
+    assert.match(text, /"Second" \(Mac app\)/);
+  }
 });
 
 test('nearby reports cannot identify a readable question, another window or an ambiguous crash', async () => {

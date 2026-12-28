@@ -132,15 +132,14 @@ function readReport(file) {
   } finally { fs.closeSync(fd); }
 }
 
-function appCrashes(dir, times) {
-  const reports = [];
+function appCrashes(dir, times, now) {
+  const reports = [], since = Math.min(...times) - MIN;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.ips') || /^(?:ExcUserFault_|JetsamEvent)/.test(entry.name)) continue;
     const file = path.join(dir, entry.name);
-    // The report can finish writing just after the first sighting. Only captureTime dates the crash.
+    // A report may finish writing minutes later. Only captureTime dates the crash.
     const { mtimeMs } = fs.lstatSync(file);
-    const sightings = times.filter((at) => mtimeMs > at - MIN && mtimeMs <= at + 5000);
-    if (!sightings.length) continue;
+    if (mtimeMs <= since || mtimeMs > now) continue;
     const text = readReport(file), split = text.indexOf('\n');
     if (split < 0) throw new Error('Missing crash report header');
     const header = JSON.parse(text.slice(0, split));
@@ -149,32 +148,32 @@ function appCrashes(dir, times) {
     if (body.isNonFatal || body.isSimulated) continue;
     const at = Date.parse(body.captureTime);
     if (!Number.isFinite(at)) throw new Error('Missing crash time');
-    if (!sightings.some((t) => near(t, at))) continue;
+    if (!times.some((t) => near(t, at))) continue;
     const { procName: name, procPath: filePath } = body;
     if (typeof filePath !== 'string' || !/\.app\/(?:Contents\/MacOS\/)?[^/]+$/.test(filePath)) continue;
     // Never forward a path, bundle identifier, arbitrary filename or free-form report text.
-    if (typeof name !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N} _+-]{0,63}$/u.test(name)
-        || path.basename(filePath) !== name || (header.app_name && header.app_name !== name)) return [];
+    const safe = typeof name === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} _+-]{0,63}$/u.test(name)
+      && path.basename(filePath) === name && (!header.app_name || header.app_name === name);
     const simulator = [7, 8, 9, 12].includes(header.platform) || filePath.includes('/CoreSimulator/Devices/');
     const kind = simulator ? 'simulator' : [1, 6].includes(header.platform) ? 'Mac app' : null;
-    reports.push({ at, app: `"${name}"${kind ? ` (${kind})` : ''}` });
+    reports.push({ at, app: safe ? `"${name}"${kind ? ` (${kind})` : ''}` : null });
   }
   return reports;
 }
 
-async function crashHints(up, due, d) {
+async function crashHints(up, due, d, now) {
   const hints = new Map();
   const unread = due.filter((w) => w.owner === 'UserNotificationCenter' && !w.earlier && w.notice === undefined);
   if (!unread.length || !d.appCrashes) return hints;
   const times = [...new Set(unread.map((w) => Date.parse(w.at)))];
   let reports;
-  try { reports = await d.appCrashes(times); } catch {
+  try { reports = await d.appCrashes(times, now); } catch {
     hints.set(unread[0].key, '  Housesitter could not check the crash reports.');
     return hints;
   }
   for (const at of times) {
     const matches = reports.filter((r) => near(at, r.at));
-    if (!matches.length || matches.some((r) => r.app !== matches[0].app)) continue;
+    if (!matches[0]?.app || matches.some((r) => r.app !== matches[0].app)) continue;
     // Two stacked notices may have appeared together. Don't give one report to two windows, including one already told.
     const possible = up.filter((w) => w.owner === 'UserNotificationCenter' && matches.some((r) => near(Date.parse(w.at), r.at)));
     if (possible.length !== matches.length || possible.some((w) => !unread.includes(w) || Date.parse(w.at) !== at)) continue;
@@ -228,7 +227,7 @@ export async function tellOfPrompts(up, tell, { name, kvm = null, deps: d = real
   up = learn(up, said, new Set(ask.map((w) => w.key)), now);
   due = up.filter((w) => !w.notice && keys.has(w.key));
   if (!due.length) return up;
-  const hints = await crashHints(up, due, d);
+  const hints = await crashHints(up, due, d, now);
   for (const w of due) {
     let by = null;
     if (w.owner in LOGGED && !w.earlier) {
@@ -306,7 +305,7 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
     windows: async () => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA], { timeoutMs: 10000 }), 'the window list')),
     words: readWords,
     log: async ({ from, to } = {}) => { const r = await run('/usr/bin/log', ['show', ...(from ? ['--start', `@${Math.floor(from / 1000)}`, '--end', `@${Math.ceil(to / 1000)}`] : ['--last', '1h']), '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs: 15000 }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
-    appCrashes: async (times) => appCrashes(diag, times),
+    appCrashes: async (times, now) => appCrashes(diag, times, now),
     crashes: async (since) => [diag, '/Library/Logs/DiagnosticReports'].flatMap((dir) => {
       try { return fs.readdirSync(dir).filter((f) => f.endsWith('.ips') && !/^(?:ExcUserFault_|JetsamEvent)/.test(f) && fs.statSync(path.join(dir, f)).mtimeMs > since).map((f) => f.replace(/-\d{4}-\d\d-\d\d-.*$/, '')); } catch { return []; }
     }),
