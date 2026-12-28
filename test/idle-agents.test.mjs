@@ -188,7 +188,7 @@ test('listing the temp folders takes longer than a run has, and every one still 
   // Measuring takes so long that a run has time for one folder.
   const size = (d, o) => { const n = m.deps.size(d, o); if (o) slowly(1100); return n; };
   try {
-    for (const n of names) write(path.join(root, n, 'big.bin'), Buffer.alloc(2 * 1048576));
+    for (const n of names) write(path.join(root, n, 'big.bin'), Buffer.alloc(n === 't9' ? SAVE.file + 1 : 2 * 1048576)); // one small enough to be copied out would free nothing
     write(path.join(root, 'a-small', 'f'));
     age(root);
     const first = await m.sweep({ ...SHORT, keptMeasure: 1000 }, {}, { idle, size, openSnapshot: () => () => false });
