@@ -283,9 +283,27 @@ async function lookAtMemory({ agent, name, cfg = loadConfig(), state = Copilot.s
 }
 
 // The release that has just gone live does this, not the older one still running this job.
-function runFromLive(args) {
-  const r = spawnSync(process.execPath, [Deploy.liveBin(fileURLToPath(import.meta.url)), ...args, '--quiet'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_JOB: 'deploy' } });
+function updateKvmsFromLive() {
+  const r = spawnSync(process.execPath, [Deploy.liveBin(fileURLToPath(import.meta.url)), 'update-kvm', '--quiet'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_JOB: 'deploy' } });
   for (const s of [r.stdout, r.stderr]) if (s?.trim()) say(s.trim());
+}
+
+// The hourly job that keeps a tool on its newest release.
+function updaterFor(name, clone) {
+  const node = Watch.stableNode(process.execPath);
+  const updater = { label: Deploy.updaterLabel(name), program: [node, path.join(Deploy.currentLink('housesitter'), Deploy.TARGETS.housesitter.bin), 'deploy', name, ...(clone ? ['--clone', path.resolve(clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(node)}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir(), ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(process.env.HOUSESITTER_CONFIG) } : {}) }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log` };
+  return { node, updater };
+}
+
+// The hourly update of Housesitter ends in `update-kvm` from the release that has just gone live, so a Mac without Shepherd
+// gets it in the same run that brings this release, before anything can report it missing.
+async function addShepherd() {
+  if (!(await shepherdJob())?.missing) return;
+  try {
+    const r = await installShepherd({ ...updaterFor('shepherd'), why: 'every Mac that updates Housesitter by itself has Shepherd', byItself: true });
+    if (!r.ok) throw new Error(`launchctl would not load ${r.label}: ${r.error}`);
+    for (const l of shepherdInstalled(r)) say(l);
+  } catch (e) { console.error(`housesitter: Shepherd was not added: ${e.message}`); }
 }
 
 // `update-kvm [mac]`: this release's sitter, page and plugin on one KVM, or on every KVM whose root key is on this Mac.
@@ -942,13 +960,11 @@ async function main() {
       const bin = path.join(Deploy.currentLink('housesitter'), Deploy.TARGETS.housesitter.bin);
       // From a clone, the first update would rewrite and stop the very job that runs it.
       if (opt.install && !fs.existsSync(bin)) throw new Refusal('input-invalid', 'deploy --install runs the live housesitter release, and there is none yet: housesitter deploy housesitter');
-      const node = Watch.stableNode(process.execPath);
-      const updater = { label, program: [node, bin, 'deploy', name, ...(opt.clone ? ['--clone', path.resolve(opt.clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(node)}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir(), ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(process.env.HOUSESITTER_CONFIG) } : {}) }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log` };
+      const { node, updater } = updaterFor(name, opt.clone);
       const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label }))
         : name === 'shepherd' ? await installShepherd({ node, updater, why: opt.why, clone: opt.clone, dry }) : await Rec.installAgent({ ...updater, dry });
       if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${r.label ?? label}: ${r.error}`);
-      if (json) emit(r); else say(r.skipped || (r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: ${name} follows its newest release, looked for every hour`));
-      if (!json && r.shepherd) say(r.shepherd.skipped ?? `${r.dry_run ? 'would write and load' : 'installed'} ${r.shepherd.plist}${r.dry_run ? '' : ' and started Shepherd'}`);
+      if (json) emit(r); else if (name === 'shepherd' && opt.install) for (const l of shepherdInstalled(r)) say(l); else say(r.skipped || (r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: ${name} follows its newest release, looked for every hour`));
       if (!json && opt.install) {
         const told = await Promise.all([Rec.AGENTS.heartbeat, Rec.AGENTS.os, Rec.AGENTS.calendar].map((a) => Rec.agentLoaded(a.label)));
         if (!told.some(Boolean)) say('  Nothing on this Mac tells its agent when an update fails. To add that: housesitter restart-copilot --install-recovery --calendar-jobs');
@@ -956,12 +972,9 @@ async function main() {
       return 0;
     }
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
-    if (name === 'housesitter' && launchdJob === Deploy.updaterLabel(name)) {
-      runFromLive(['update-kvm']);
-      if ((await shepherdJob())?.why === Agents.NOT_INSTALLED) runFromLive(['deploy', 'shepherd', '--install', '--why', 'every Mac that updates Housesitter by itself has Shepherd']);
-    }
+    if (name === 'housesitter' && launchdJob === Deploy.updaterLabel(name)) updateKvmsFromLive();
     if (opt.quiet && r.failed === 'downgrade') return 0; // someone put a newer build here than the newest release
-    if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', r.failing ? `deploy ${name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}` : r.unloaded ? `deploy ${name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}` : `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`); }
+    if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', Deploy.deployFailure(r)); }
     if (json) emit(r); else if (!opt.quiet || !r.already_live || r.steps.some((s) => s.step === 'config' && !s.ok)) say(Deploy.renderDeploy(r));
     return 0;
   }
@@ -974,7 +987,10 @@ async function main() {
   if (cmd === 'build-sweep') return buildSweepCmd();
   // The returning Mac is the `peer` in laptop-arrival.json; it has no KVM, so config.json need not list it.
   if (cmd === 'laptop-arrival') return laptopArrival();
-  if (cmd === 'update-kvm') return updateKvms();
+  if (cmd === 'update-kvm') {
+    if (process.env.HOUSESITTER_JOB === 'deploy') await addShepherd();
+    return updateKvms();
+  }
 
   need(name, `housesitter ${cmd} <mac>`);
   // A Mac that lacks the KVM's keys gets them from the agent vault first. Said on stderr, so --json stays one object.

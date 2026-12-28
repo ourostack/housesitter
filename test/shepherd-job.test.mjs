@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { currentLink, updaterLabel } from '../src/deploy.mjs';
 import { agentPath, installAgent } from '../src/recovery.mjs';
-import { doctorShepherd, installShepherd, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
+import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 
 const SHEPHERD = 'bot.ouro.shepherd', UPDATER = updaterLabel('shepherd');
 
@@ -28,7 +28,7 @@ function mac(t) {
     const bin = path.join(currentLink('shepherd', home), 'bin', 'shepherd.mjs');
     fs.mkdirSync(path.dirname(bin), { recursive: true });
     fs.writeFileSync(bin, '');
-    return { ok: true };
+    return { ok: true, ref: 'v9.9.9' };
   };
   m.add = (more) => installShepherd({ node: '/n/node', home, why: 'a test', updater: { label: UPDATER, program: ['x'], every: 3600, logName: 'u.log' }, deployed, install: (o) => installAgent({ ...o, launchctl, uid: 501, held: m.held, sleep: async () => {} }), ...more });
   m.has = (label) => fs.existsSync(agentPath(label, home));
@@ -47,6 +47,22 @@ test('a Mac without Shepherd gets a release, the hourly update and a job that fo
   m.loaded = [];
   await m.add();
   assert.deepEqual([m.deploys, m.loaded], [1, [UPDATER]], 'a running Shepherd is not restarted');
+});
+
+test('by itself, a release picked by hand stays and gets only the job, and an update that would not load is tried again', async (t) => {
+  const m = mac(t);
+  await m.add({ byItself: true });
+  for (const l of [UPDATER, SHEPHERD]) fs.rmSync(agentPath(l, m.home));
+  m.loaded = [];
+  assert.match(shepherdInstalled(await m.add({ byItself: true })).join('\n'), /picked by hand/);
+  assert.deepEqual([m.deploys, m.loaded], [1, [SHEPHERD]]);
+
+  const n = mac(t);
+  n.refuse = UPDATER;
+  assert.equal((await n.add({ byItself: true })).ok, false);
+  n.refuse = null;
+  await n.add({ byItself: true });
+  assert.deepEqual(n.loaded, [UPDATER, SHEPHERD]);
 });
 
 test('what fails is left for the next hour, and a job that is off on purpose stays off', async (t) => {
@@ -69,9 +85,23 @@ test('the page and doctor say that agents get no messages, and nothing when laun
   fs.mkdirSync(path.dirname(agentPath(SHEPHERD, m.home)), { recursive: true });
   fs.writeFileSync(agentPath(updaterLabel('housesitter'), m.home), '');
   const look = (launchctl) => shepherdJob({ home: m.home, uid: 501, held: [], launchctl });
-  const missing = await look(async () => ({ code: 0, stdout: '' }));
+  const launchd = (jobs) => async ([verb, target]) => { const out = jobs[target.split('/').pop()]; return verb === 'print-disabled' ? { code: 0, stdout: '' } : { code: out ? 0 : 113, stdout: out ?? '' }; };
+  const missing = await look(launchd({}));
   assert.match(shepherdProblems(missing).join(), /isn't installed: run housesitter doctor/);
   assert.match(doctorShepherd(missing).join('\n'), /✗ not installed.*\n.*deploy shepherd --install/);
+  const adding = await look(launchd({ [updaterLabel('housesitter')]: '\tstate = running\n' }));
+  assert.equal(adding.missing, true);
+  assert.deepEqual(shepherdProblems(adding), [], 'no alarm while the hourly run is adding it');
+
+  fs.writeFileSync(agentPath(SHEPHERD, m.home), '<key>KeepAlive</key><true/>');
+  fs.writeFileSync(agentPath(UPDATER, m.home), '');
+  const stuck = () => look(launchd({ [SHEPHERD]: '\tstate = running\n\tpid = 7\n', [UPDATER]: '\tstate = not running\n\truns = 3\n\tlast exit code = 1\n' }));
+  assert.deepEqual(shepherdProblems(await stuck()), [], 'one bad update is a stumble');
+  assert.match(doctorShepherd(await stuck()).join('\n'), /its hourly update doesn't: its last run exited 1/);
+  const log = path.join(m.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl');
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.writeFileSync(log, '{"name":"shepherd","ok":false}\n{"name":"housesitter","ok":true}\n{"name":"shepherd","ok":false}\n');
+  assert.match(shepherdProblems(await stuck()).join(), /no longer gets its updates/);
   const unknown = await look(async () => { throw new Error('busy'); });
   assert.deepEqual([shepherdProblems(unknown), doctorShepherd(unknown)], [[], []]);
 });

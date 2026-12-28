@@ -3,12 +3,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { NOT_INSTALLED, SHEPHERD, checkAgents } from './agent-health.mjs';
+import { SHEPHERD, checkAgents } from './agent-health.mjs';
 import { configPath } from './config.mjs';
-import { currentLink, deploy, TARGETS } from './deploy.mjs';
+import { currentLink, deploy, deployFailure, deploysFailing, TARGETS, updaterLabel } from './deploy.mjs';
 import { Refusal } from './hands.mjs';
 import { agentPath, installAgent, run } from './recovery.mjs';
 
+const UPDATER = updaterLabel('shepherd');
 const NOT_FOUND = 113; // launchctl print, for a job it doesn't have
 const ask = async (args) => {
   const r = await run('/bin/launchctl', args, { timeoutMs: 5000 });
@@ -16,40 +17,69 @@ const ask = async (args) => {
   return r;
 };
 
-/** Shepherd's row from the job check, or null on a Mac that isn't to have it, or when launchd couldn't be asked. */
+/** Shepherd's row from the job check, or its hourly update's when only that is failing. Null on a Mac that isn't to have it, or when launchd couldn't be asked. */
 export async function shepherdJob({ launchctl = ask, ...o } = {}) {
   if (process.platform !== 'darwin' && launchctl === ask) return null;
-  try { return (await checkAgents({ ...o, launchctl, only: SHEPHERD }))[0] ?? null; } catch { return null; }
+  try {
+    const rows = await checkAgents({ ...o, launchctl, only: [SHEPHERD, UPDATER] });
+    const job = rows.find((r) => r.label === SHEPHERD) ?? null, update = rows.find((r) => r.label === UPDATER);
+    // One bad run is a stumble, such as no network, and shows only in doctor.
+    return job?.state === 'ok' && update?.state === 'failing' ? { ...update, once: !!update.bad_run && !deploysFailing('shepherd', o.home) } : job;
+  } catch { return null; }
 }
 
-/** What this Mac's page says when its agents get no messages. */
-export const shepherdProblems = (row) => (row?.state === 'failing' && !row.no_answer ? [`Shepherd, which hands this Mac's agents their messages, ${row.why === NOT_INSTALLED ? "isn't installed" : "isn't running"}: run housesitter doctor on it`] : []);
+/** What this Mac's page says when its agents get no messages, or Shepherd no updates. */
+export function shepherdProblems(row) {
+  if (row?.state !== 'failing' || row.no_answer || row.once) return [];
+  const what = row.label === UPDATER ? 'no longer gets its updates' : row.missing ? "isn't installed" : "isn't running";
+  return [`Shepherd, which hands this Mac's agents their messages, ${what}: run housesitter doctor on it`];
+}
 
 /** The same for `housesitter doctor` on that Mac, with what to do. */
 export function doctorShepherd(row, { home = os.homedir(), uid = process.getuid() } = {}) {
   if (!row) return [];
   if (row.state === 'ok') return [`shepherd: ✓ ${row.why}`];
   if (row.state === 'off') return [`shepherd: ○ off on purpose (${row.why === 'config' ? 'launchd_disabled' : 'launchctl disable'})`];
-  const fix = row.why === NOT_INSTALLED ? 'housesitter deploy shepherd --install --why "<who asked>" adds it; the hourly update tries too, and says why it failed in ~/Library/Logs/housesitter-deploy-housesitter.launchd.log'
-    : row.why === 'not loaded' ? `launchctl bootstrap gui/${uid} '${agentPath(SHEPHERD, home)}' starts it` : 'Its log is ~/Library/Logs/shepherd-watch.launchd.log';
+  if (row.no_answer) return [`shepherd: ○ ${row.why}`];
+  const load = `launchctl bootstrap gui/${uid} '${agentPath(row.label, home)}' starts it`;
+  if (row.label === UPDATER) return [`shepherd: ✗ it runs, but its hourly update doesn't: ${row.why}`, `  ${row.why === 'not loaded' ? load : `housesitter deploy shepherd --why "<who asked>" tries it now and says what is wrong. Its log is ${row.log}`}`];
+  const fix = row.missing ? 'housesitter deploy shepherd --install --why "<who asked>" adds it; the hourly update tries too, and says why it failed in ~/Library/Logs/housesitter-deploy-housesitter.launchd.log'
+    : row.why === 'not loaded' ? load : 'Its log is ~/Library/Logs/shepherd-watch.launchd.log';
   return [`shepherd: ✗ ${row.why}, so agents here get no messages`, `  ${fix}. To go without it, add "${SHEPHERD}" to launchd_disabled in ${configPath()}`];
 }
 
 /** `deploy shepherd --install`: a release if there is none, the hourly update, and Shepherd's own job last, because the hourly run tries again until that is there. A job that is there already is left as it is. */
-export async function installShepherd({ node, updater, why, clone, home = os.homedir(), dry = false, install = installAgent, deployed = deploy }) {
-  const bin = path.join(currentLink('shepherd', home), TARGETS.shepherd.bin);
-  if (!dry && !fs.existsSync(bin)) {
+export async function installShepherd({ node, updater, why, clone, byItself = false, home = os.homedir(), dry = false, install = installAgent, deployed = deploy }) {
+  const bin = path.join(currentLink('shepherd', home), TARGETS.shepherd.bin), out = { ok: true, dry_run: dry };
+  const live = fs.existsSync(bin);
+  if (!live && !dry) {
     const r = await deployed({ name: 'shepherd', why, clone, home });
-    if (!r.ok) throw new Refusal('action-failed', `Shepherd was not installed, because its release did not go live: ${r.detail ?? r.failed}`);
+    if (!r.ok) throw new Refusal('action-failed', deployFailure({ name: 'shepherd', ...r }));
+    out.release = r.ref;
+  } else if (!live) out.release = 'its newest release';
+  // A release that is live without the hourly update was picked by hand (deploy --ref removes that job), so it stays.
+  if (byItself && live && !fs.existsSync(agentPath(updater.label, home))) out.kept_release = true;
+  else {
+    out.update = await install({ ...updater, home, dry });
+    if (!out.update.ok) return { ...out, ...out.update };
   }
-  const update = await install({ ...updater, home, dry });
-  if (!update.ok || fs.existsSync(agentPath(SHEPHERD, home))) return update;
+  if (fs.existsSync(agentPath(SHEPHERD, home))) return out;
   // As `shepherd install` writes it, but through `current`, which every later deploy moves.
   const PATH = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin', path.join(home, '.ouro-cli', 'bin')].join(':');
-  const job = await install({ label: SHEPHERD, program: [node, bin, 'watch', '--every', '60', '--quiet'], env: { PATH }, keepAlive: true, logName: 'shepherd-watch.launchd.log', home, dry });
-  if (!job.ok) {
-    fs.rmSync(job.plist, { force: true });
-    return { ...job, error: `${job.error || 'no reason given'}. The hourly update tries again` };
+  out.shepherd = await install({ label: SHEPHERD, program: [node, bin, 'watch', '--every', '60', '--quiet'], env: { PATH }, keepAlive: true, logName: 'shepherd-watch.launchd.log', home, dry });
+  if (!out.shepherd.ok) {
+    fs.rmSync(out.shepherd.plist, { force: true });
+    return { ...out, ...out.shepherd, error: `${out.shepherd.error || 'no reason given'}. The hourly update tries again` };
   }
-  return { ...update, shepherd: job };
+  return out;
+}
+
+/** What installShepherd did, or would do, a line for each. */
+export function shepherdInstalled({ dry_run: dry, release, kept_release, update, shepherd }) {
+  const lines = [];
+  if (release) lines.push(`${dry ? 'would put' : 'put'} Shepherd on this Mac: ${release}`);
+  if (kept_release) lines.push('left Shepherd on the release picked by hand: housesitter deploy shepherd --install --why "<who asked>" makes it follow the newest');
+  if (update) lines.push(update.skipped ?? (dry ? `would write and load ${update.plist}` : `installed ${update.plist} and loaded it: shepherd follows its newest release, looked for every hour`));
+  if (shepherd) lines.push(shepherd.skipped ?? (dry ? `would write and load ${shepherd.plist}` : `installed ${shepherd.plist} and started Shepherd`));
+  return lines;
 }

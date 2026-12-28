@@ -589,6 +589,17 @@ function appendLog(home, rec) {
   } catch (e) { rec.steps.push({ step: 'log', ok: false, detail: e.message }); }
 }
 
+/** Why a deploy that didn't end well failed, and whether its release is live. */
+export const deployFailure = (r) => (r.failing ? `deploy ${r.name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}`
+  : r.unloaded ? `deploy ${r.name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}`
+  : `deploy ${r.name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`);
+
+/** Did the last two logged deploys of this tool both fail? A run that found nothing to do isn't logged. */
+export function deploysFailing(name, home = os.homedir()) {
+  const oks = (readText(deployLog(home)) || '').split('\n').flatMap((l) => { try { const r = JSON.parse(l); return r.name === name ? [r.ok] : []; } catch { return []; } }).slice(-2);
+  return oks.length === 2 && !oks.some(Boolean);
+}
+
 // What the person reads: the outcome in Housesitter's voice, then each step when it is a dry run.
 export function renderDeploy(r) {
   const L = [];
