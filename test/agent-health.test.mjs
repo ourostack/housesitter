@@ -39,6 +39,15 @@ test('the jobs checked are the ones installed on this Mac, and one switched off 
   assert.match(renderAgents(agents), /jobs: 1 of 2 healthy; switched off: copilot-resume \(launchctl\), load-shed \(config\)\n  ✗ keep-awake: not loaded/);
 });
 
+test('one failed run in the middle of a long rate limit is not told, nor is the limit told again', async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-rate-')); t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const told = []; const label = 'bot.ouro.housesitter.fleet-run'; let runs = 0;
+  const limit = { label, state: 'failing', kind: 'rate-limit', why: "GitHub's rate limit has prevented fleet reads" };
+  const exit = { label, state: 'failing', why: 'its last run exited 1', bad_run: true };
+  for (const [i, a] of [limit, limit, exit, limit, exit, limit, limit].entries()) await pass({ state, now: i * EVERY_MS + 1e12, check: async () => [{ ...a, runs: ++runs }], tell: async (text) => { told.push(text); return { ok: true }; } });
+  assert.equal(told.length, 1); assert.match(told[0], /rate limit/);
+});
+
 test('a sustained fleet rate limit is reported and clears after reading resumes', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-rate-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

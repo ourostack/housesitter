@@ -157,7 +157,12 @@ test('another error between two rate limits does not restart the time since GitH
   error = limited(); await run();
   now += 60000; error = Object.assign(new Error('HTTP 502'), { status: 502 }); await assert.rejects(run(), /HTTP 502/);
   now += 60000; error = limited(); assert.equal((await run()).action, 'rate-limited');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'fleet-run-rate-limit.json'), 'utf8')).since, NOW);
+  const file = path.join(dir, 'fleet-run-rate-limit.json'); const since = () => JSON.parse(fs.readFileSync(file, 'utf8')).since;
+  assert.equal(since(), NOW);
+  now += 60000; error = Object.assign(new Error('HTTP 401'), { status: 401 }); await assert.rejects(run(), /HTTP 401/);
+  assert.equal(fs.existsSync(file), false, 'a refused sign-in is not part of the limit');
+  fs.writeFileSync(file, JSON.stringify({ since: now + 1e9, retry_at: now + 1e9 })); error = limited(); await run();
+  assert.equal(since(), now, 'a time saved with a wrong clock is not waited for');
 });
 
 test('authentication, missing gists and other errors are not mistaken for rate limits', async () => {
@@ -176,7 +181,7 @@ test('fleet run --serve exits successfully and logs a rate limit, but fails on a
     fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nprintf test-token\n', { mode: 0o755 });
     const source = `globalThis.fetch = async () => new Response(JSON.stringify({message: ${JSON.stringify(message)}}), {status: ${status}, headers: ${JSON.stringify(status === 403 ? { 'retry-after': '120' } : {})}})`;
     const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(source)}`, bin, 'fleet', 'run', '--serve', '--quiet'], {
-      encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: path.join(dir, 'config.json'), PATH: `${dir}:${process.env.PATH}` },
+      encoding: 'utf8', env: { ...process.env, GH_TOKEN: 'test-token', HOUSESITTER_CONFIG: path.join(dir, 'config.json'), PATH: `${dir}:${process.env.PATH}` },
     });
     if (status === 403) {
       assert.equal(result.status, 0, result.stderr);

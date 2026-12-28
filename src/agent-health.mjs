@@ -55,7 +55,7 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
     if (label === 'bot.ouro.housesitter.fleet-run' && agent.state === 'ok') {
       const limit = readJson(rateLimitPath(path.dirname(config)), {});
       if (Number.isFinite(limit.since) && Number.isFinite(limit.retry_at) && now - limit.since >= FLEET_LIMIT_MS) {
-        agent = { ...agent, state: 'failing', why: `GitHub's rate limit has prevented fleet reads since ${new Date(limit.since).toISOString()}; retry after ${new Date(limit.retry_at).toISOString()}` };
+        agent = { ...agent, state: 'failing', kind: 'rate-limit', why: `GitHub's rate limit has prevented fleet reads since ${new Date(limit.since).toISOString()}; retry after ${new Date(limit.retry_at).toISOString()}` };
       }
     }
     out.push({ log: text.match(/<key>StandardErrorPath<\/key>\s*<string>([^<]+)/)?.[1] ?? null, ...agent });
@@ -64,17 +64,18 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
 }
 
 // One pass, at most every EVERY_MS whoever calls. A failure is reported when the next check finds it too, and a bad run only
-// when a second run in a row went bad, so one stumble is not news. Once for each set of failures, and again when all is well.
+// when a second run in a row went bad, so one stumble is not news, in the middle of a long rate limit either. Once for each set of failures, and again when all is well.
 export async function pass({ state, now = Date.now(), tell, check = checkAgents, host = os.hostname().replace(/\.local$/, '') }) {
   const st = readJson(fileOf(state), {});
   if (st.checked_at && now - Date.parse(st.checked_at) < EVERY_MS - 15000) return null;
   const was = new Map((st.agents || []).filter((a) => a.state === 'failing').map((a) => [a.label, a]));
-  const agents = (await check()).map((a) => (a.state === 'failing' ? { ...a, since: was.get(a.label)?.since || iso(now), since_runs: was.get(a.label)?.since_runs ?? a.runs } : a));
+  const before = (a) => { const b = was.get(a.label); return b?.kind === a.kind ? b : undefined; };
+  const agents = (await check()).map((a) => (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs } : a));
   const bad = agents.filter((a) => a.state === 'failing');
-  const again = bad.filter((a) => was.has(a.label) && (!a.bad_run || a.runs !== a.since_runs));
+  const again = bad.filter((a) => before(a) && (!a.bad_run || a.runs !== a.since_runs));
   const next = { checked_at: iso(now), agents, told: st.told || '' };
   writeJson(fileOf(state), next); // before the message, which can take a minute: the other job must not send it too
-  const key = again.map((a) => `${a.label}${a.why.startsWith("GitHub's rate limit") ? ':rate-limit' : ''}`).join(',');
+  const key = again.map((a) => `${a.label}${a.kind ? `:${a.kind}` : ''}`).join(',');
   let text = null;
   const said = (a) => { const lines = a.log && /^its last run exited/.test(a.why) ? failingLines(a.log) : ''; return lines && `: ${lines}`; };
   if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${said(a)}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;

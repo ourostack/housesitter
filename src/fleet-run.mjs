@@ -29,6 +29,7 @@ import { rateLimitedUntil } from './peer.mjs';
 
 export const EXPIRES_MS = 24 * 3600 * 1000;
 export const KEEP_MS = 48 * 3600 * 1000;
+const LONGEST_WAIT_MS = 2 * 3600 * 1000;
 export const DEFAULT_TIMEOUT_SEC = 600;
 export const MAX_TIMEOUT_SEC = 3600;
 export const TAIL_LINES = 20;
@@ -196,15 +197,17 @@ export async function pass({ gh, gistId, dir, host, allow, exec = realExec, cloc
   const handled = [];
   const limitFile = rateLimitPath(dir);
   let limit = readJson(limitFile, {});
+  // GitHub's limits last an hour at most, so a time further off was saved while this Mac's clock was wrong.
+  const held = (l) => Number.isFinite(l.retry_at) && clock() < l.retry_at && l.retry_at - clock() <= LONGEST_WAIT_MS;
   const waiting = (retryAt) => ({ action: 'rate-limited', retry_at: iso(retryAt), handled });
   const checkWait = () => {
     const current = readJson(limitFile, {});
-    if (Number.isFinite(current.retry_at) && clock() < current.retry_at) throw Object.assign(new Error('GitHub rate limit'), { fleetRetryAt: current.retry_at });
+    if (held(current)) throw Object.assign(new Error('GitHub rate limit'), { fleetRetryAt: current.retry_at });
   };
   // Any other failure to write is tried again next pass, and the rest of this one goes on.
   const stopIfLimited = (e) => { if (e.fleetRetryAt != null || rateLimitedUntil(e, clock()) != null) throw e; };
   const post = async (files) => { checkWait(); return gh.put(gistId, files); };
-  if (Number.isFinite(limit.retry_at) && clock() < limit.retry_at) return waiting(limit.retry_at);
+  if (held(limit)) return waiting(limit.retry_at);
 
   try {
     for (const [id, res] of Object.entries(st.unposted)) {
@@ -264,8 +267,11 @@ export async function pass({ gh, gistId, dir, host, allow, exec = realExec, cloc
     if (e.fleetRetryAt != null) return waiting(e.fleetRetryAt);
     const now = clock();
     const until = rateLimitedUntil(e, now);
-    if (until == null) throw e;
-    writeJson(limitFile, { since: limit.since ?? now, retry_at: until });
+    if (until == null) {
+      if (e.status < 500) fs.rmSync(limitFile, { force: true }); // GitHub answered, and it wasn't the limit
+      throw e;
+    }
+    writeJson(limitFile, { since: limit.since <= now ? limit.since : now, retry_at: until });
     return waiting(until);
   }
 }
