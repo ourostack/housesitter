@@ -14,7 +14,7 @@ import { DIR } from '../src/sitter.mjs';
 import { readKvmSitter, sitterItem, tellOfUpdates, updateKvm } from '../src/kvm-update.mjs';
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
-const NEW = { 'sitter.py': 'VERSION = "0.3.33"\n# fixed\n', 'page.py': '# page\n', 'page/app.js': 'new' };
+const NEW = { 'sitter.py': 'VERSION = "0.3.33"\n# fixed: sitter_sha256\n', 'page.py': '# page\n', 'page/app.js': 'new' };
 const release = (version, files = NEW, adopt = {}) => ({
   want: { release: version, sitter: files['sitter.py'].match(/"(.*)"/)[1], files: Object.fromEntries(Object.entries(files).map(([f, s]) => [f, sha(s)])), adopt },
   contents: Object.fromEntries(Object.entries(files).map(([f, s]) => [f, Buffer.from(s).toString('base64')])),
@@ -39,7 +39,10 @@ while True:
         new = disk
     code = initial if looks == "running-old" else new or disk
     if looks != "old" or "# old" in code:
-        json.dump({"at": int(time.time() * 1000), "sitter": code.split('"')[1], "sitter_sha256": hashlib.sha256(code.encode()).hexdigest()}, open(home + "/s", "w"))
+        look = {"at": int(time.time() * 1000), "sitter": code.split('"')[1]}
+        if "sitter_sha256" in code:  # the sitters KVMs run today don't say which source they are
+            look["sitter_sha256"] = hashlib.sha256(code.encode()).hexdigest()
+        json.dump(look, open(home + "/s", "w"))
         os.replace(home + "/s", home + "/status.json")
         if looks == "taking requests":  # each one starts right after a look, and leaves only its id
             n += 1
@@ -88,7 +91,7 @@ test('it never restarts the sitter in setup mode, while the Mac starts, or durin
   const cases = {
     'setup mode': ['setup.json', { until: now + 60000 }],
     'last 10 minutes': ['state.json', { ledger: [{ kind: 'unlock', at: now - 5000, result: 'started' }] }],
-    starting: ['state.json', { boot: { pending: true } }],
+    starting: ['state.json', { boot: { pending: now - 20 * 60000, boot_at: now - 20 * 60000 } }],
     'busy with a request': ['status.json', { at: now - 200000, sitter: '0.3.33' }],
     'from the app': ['control', ''],
     'what someone asked': ['proc/42/cmdline', 'python3\0/x/sitter.py\0do\0power_cycle\0'],
@@ -104,7 +107,7 @@ test('it never restarts the sitter in setup mode, while the Mac starts, or durin
   // None of these is a reason to wait.
   const k = kvm(t);
   k.write('setup.json', { until: now - 1 });
-  k.write('state.json', { ledger: [{ kind: 'unlock', at: now - 3600000, result: 'started' }, { kind: 'notify', at: now }], boot: { boot_at: null } });
+  k.write('state.json', { ledger: [{ kind: 'unlock', at: now - 3600000, result: 'started' }, { kind: 'notify', at: now }], boot: { boot_at: null, pending: now - 2 * 3600000 } });
   k.write('proc/42/cmdline', 'python3\0/x/sitter.py\0do\0status\0');
   k.write('proc/43/cmdline', 'python3\0/x/sitter.py\0npu-worker\0/x/npu/clock.rknn\0');
   assert.equal((await k.go()).ok, true);
@@ -131,9 +134,11 @@ json.dump({"ledger": [{"kind": "power_cycle", "at": int(time.time() * 1000), "re
 
 test('a sitter that takes no look is put back, not tried again each hour, and told once', async (t) => {
   const k = kvm(t, { looks: 'old' });
-  const restart = `printf x >> '${k.home}/restarts'; printf '{"at":1}' > '${k.home}/status.json'`;
+  // Its last look is minutes old by then, and the Mac it should unlock is starting.
+  const restart = `printf x >> '${k.home}/restarts'; python3 -c 'import json, sys, time; at = int(time.time() * 1000); json.dump({"at": at - 300000, "sitter": "0.3.33"}, open(sys.argv[1] + "/status.json", "w")); json.dump({"boot": {"pending": at, "boot_at": at}}, open(sys.argv[1] + "/state.json", "w"))' '${k.home}'`;
   const r = await k.go(undefined, { restart });
   assert.match(r.text, /the old one was put back and is looking again/);
+  fs.unlinkSync(path.join(k.home, 'state.json'));
   assert.deepEqual([k.read('page/app.js'), k.restarts()], ['old', 2]);
   assert.match(k.read('sitter.py'), /# old/);
   assert.match(sitterItem(await k.look(), 'studio').text, /tried and put back/);
@@ -173,7 +178,6 @@ test('a failed update waits to roll back while the app is in use', async (t) => 
   assert.equal(k.read('sitter.py'), NEW['sitter.py']);
   assert.match(sitterItem(await k.look(), 'studio').text, /waiting to put the old one back/);
   fs.unlinkSync(path.join(k.home, 'control'));
-  k.write('status.json', { at: 1 });
   const recovered = await k.go(release('0.6.231', { ...NEW, 'sitter.py': 'VERSION = "0.3.33"\n# newer\n' }), { retry: false });
   assert.match(recovered.text, /release 0\.6\.230's sitter took no look.*old one was put back/);
   const sent = [], tell = async (s) => { sent.push(s); return { ok: true }; };
@@ -181,6 +185,42 @@ test('a failed update waits to roll back while the app is in use', async (t) => 
   assert.equal(sent.length, 1);
   assert.equal(k.restarts(), 2);
   assert.match(k.read('sitter.py'), /# old/);
+});
+
+test('a new sitter that was only slow to look is kept, not put back an hour later', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  await k.go(undefined, { restart: `printf x >> '${k.home}/restarts'; touch '${k.home}/control'` });
+  fs.unlinkSync(path.join(k.home, 'control'));
+  k.write('status.json', { at: Date.now(), sitter: '0.3.33', sitter_sha256: sha(NEW['sitter.py']) });
+  const r = await k.go(undefined, { retry: false });
+  assert.deepEqual([r.ok, r.sitter.state, k.restarts(), k.read('sitter.py')], [true, 'current', 1, NEW['sitter.py']], r.text);
+});
+
+test('a Mac on an older release puts a broken newer sitter back too', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  await k.go(release('0.6.231', { ...NEW, 'sitter.py': 'VERSION = "0.3.34"\n# broken: sitter_sha256\n' }), { restart: `touch '${k.home}/control'` });
+  assert.match(k.read('sitter.py'), /# broken/);
+  fs.unlinkSync(path.join(k.home, 'control'));
+  const r = await k.go(undefined, { retry: false });
+  assert.match(r.text, /release 0\.6\.231's sitter took no look.*put back and is looking again/);
+  assert.match(k.read('sitter.py'), /# old/);
+});
+
+test('two Macs on different releases do not take turns trying sitters that failed', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  const next = release('0.6.231', { ...NEW, 'sitter.py': 'VERSION = "0.3.33"\n# also broken\n' });
+  for (const b of [undefined, next, undefined, next]) await k.go(b, { retry: false });
+  assert.equal(k.restarts(), 4, 'two tries, each put back once');
+});
+
+test('a disk that fills during an update changes nothing the sitter runs', async (t) => {
+  const k = kvm(t);
+  fs.mkdirSync(path.join(k.home, 'page/app.js.new')); // the last file can't be written
+  const r = await k.go();
+  assert.equal(r.ok, false);
+  assert.deepEqual([k.read('sitter.py'), k.restarts()], ['VERSION = "0.3.33"\n# old\n', 0]);
+  fs.rmdirSync(path.join(k.home, 'page/app.js.new'));
+  assert.equal((await k.go()).ok, true);
 });
 
 test('an interrupted page-only update finishes without restarting the sitter', async (t) => {
@@ -196,7 +236,7 @@ test('an interrupted page-only update finishes without restarting the sitter', a
 
 test('an interrupted rollback is finished by the hourly update, not retried as a new release', async (t) => {
   const k = kvm(t, { looks: 'old' });
-  const command = `if [ -f '${k.home}/first' ]; then kill -9 $PPID; else touch '${k.home}/first'; printf '{"at":1}' > '${k.home}/status.json'; fi`;
+  const command = `if [ -f '${k.home}/first' ]; then kill -9 $PPID; else touch '${k.home}/first'; fi`;
   const interrupted = await k.go(undefined, { restart: command });
   assert.match(interrupted.text, /waiting to put the old one back/);
   assert.doesNotMatch(interrupted.text, /was tried before and put back/);
@@ -250,7 +290,7 @@ test('an adopt that replaces the Python files during the wait leaves only page a
   const adopt = spawn('python3', ['-c', `import json, os, sys, time
 home = sys.argv[1]
 time.sleep(0.5)
-open(home + "/sitter.py", "w").write('VERSION = "0.3.33"\\n# fixed\\n')
+open(home + "/sitter.py", "w").write('VERSION = "0.3.33"\\n# fixed: sitter_sha256\\n')
 json.dump({"at": int(time.time() * 1000), "sitter": "0.3.33"}, open(home + "/s", "w"))
 os.replace(home + "/s", home + "/status.json")`, k.home]);
   t.after(() => adopt.kill());
