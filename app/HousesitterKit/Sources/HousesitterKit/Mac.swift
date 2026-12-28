@@ -88,6 +88,8 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     public var plugOff: Bool { plug?.on == false && doing == nil && !lost }
     /// Something is wrong with it, whichever way: the house says so, and nothing outside is dressed up.
     public var inTrouble: Bool { needsYou || lost || plugOff }
+    /// Its KVM hasn't said yet what you may do here, which is not the same as nothing.
+    public var unheard: Bool { kvm != nil && !mayControl && !reached && !lost }
     public var address: KVM? { kvm.flatMap { KVM($0.absoluteString) } }
 
     enum CodingKeys: String, CodingKey {

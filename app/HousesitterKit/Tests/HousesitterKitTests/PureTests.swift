@@ -131,6 +131,7 @@ import Testing
         store.set(["http://127.0.0.1:9"], forKey: "kvms")
         store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
         let fleet = Fleet(store: store) { [] }
+        #expect(fleet.macs.map(\.unheard) == [true], "from the first frame")
         await fleet.refresh()
         #expect(fleet.reachedAny == nil && fleet.unnamed && !fleet.tailscaleOff)
         #expect(fleet.macs.map(\.lost) == [false])

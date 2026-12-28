@@ -99,6 +99,7 @@ struct MacView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(mac.title).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
                 if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
+                if mac.unheard, fleet.reachedAny != false { Text(connecting(mac)).foregroundStyle(house.soft) }
                 if let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
                 if mac.plug?.on == true, !mac.lost { Label("Runs from a smart plug, which is on", systemImage: "powerplug").foregroundStyle(house.soft) }
             }
@@ -119,13 +120,20 @@ struct MacView: View {
                 if mac.kvm == nil {
                     if !mac.needsYou, !mac.lost, fleet.reachedAny != false { Entry(text: mac.word, why: mac.at.map { "Last heard from it \(Date(milliseconds: $0).ago)." }) }
                     if !mac.hasHousesitter { Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft) }
-                } else if !mac.mayControl, !mac.lost, fleet.reachedAny != false {
-                    Text("Only the person who owns this Mac can see its screen, from their phone.").font(.subheadline).foregroundStyle(house.soft)
+                } else if !mac.mayControl, mac.reached {
+                    let may = "You can see how this Mac is doing, but you can’t see its screen or control it. For that, this phone would have to be signed in to Tailscale as the Mac’s owner."
+                    if mac.inTrouble { Text(may).font(.subheadline).foregroundStyle(house.soft) } else { Entry(text: mac.word, why: may) }
                 }
             }
             .padding(.horizontal, 24).padding(.vertical, 24)
         }
         .frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+    }
+
+    private func connecting(_ mac: Mac) -> String {
+        // Trouble and an empty KVM are said below, or by its name.
+        guard !mac.inTrouble, !mac.empty else { return "Connecting…" }
+        return "Connecting… Last known: \(mac.how)\(mac.at.map { ", \(Date(milliseconds: $0).ago)" } ?? "")."
     }
 
     private func looking(_ mac: Mac) -> String? {

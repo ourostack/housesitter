@@ -45,6 +45,7 @@ import Observation
         self.find = find ?? { await Tailnet.candidates() }
         added = (store.stringArray(forKey: "kvms") ?? []).compactMap { KVM($0) }
         macs = store.data(forKey: "macs").flatMap { try? JSONDecoder().decode([Mac].self, from: $0) } ?? []
+        for i in macs.indices { macs[i].reached = false } // only remembered so far
         sitter = store.data(forKey: "sitter").flatMap { try? JSONDecoder().decode(Sitter.self, from: $0) }
     }
 
