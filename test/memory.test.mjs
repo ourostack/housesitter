@@ -12,14 +12,15 @@ import { installAgent } from '../src/recovery.mjs';
 const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
 
 // A Mac whose apps have a turn at every reading, unless they are paused or idle.
-function mac({ short = true, boxes = [], memoryBox = false, close = {} } = {}) {
-  const m = { apps: {}, short, boxes, memoryBox, close, sent: [], woken: [], closing: 0, looks: 0, ok: true, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
+function mac({ short = true, boxes = [], memoryBox = false, close = {}, unmarks = false } = {}) {
+  const m = { apps: {}, short, boxes, memoryBox, close, unmarks, sent: [], woken: [], closing: 0, looks: 0, ok: true, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
   const read = () => Object.entries(m.apps).map(([app, a]) => { if (!a.paused && !a.idle) a.turns += 9; return { app, pid: a.pid, started: a.started ?? '1.0', turns: a.turns, traced: !!a.traced, stopped: !!a.paused && !a.kernel, mark: !!(a.mark || (a.paused && a.kernel)) }; });
   const deps = {
     short: async () => m.short,
     look: async (s) => { m.looks += 1; m.at?.(m.looks); if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
     carryOn: (pid) => { m.woken.push(pid); for (const a of Object.values(m.apps)) if (a.pid === pid && !a.stuck) a.paused = false; },
     memoryBox: async () => m.memoryBox,
+    unmark: async () => { if (m.unmarks) for (const a of Object.values(m.apps)) a.mark = false; return m.unmarks; },
     close: async (id) => { m.closing += 1; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
   };
   m.look = async (min, o = {}) => {
@@ -197,11 +198,23 @@ test('a box that macOS keeps up while it counts an app as paused is not called c
   m.refuses = () => m.apps.Orca.mark;
   await m.look(0); await m.look(5);
   assert.deepEqual([m.closing, m.boxes, m.sent.length], [2, [9], 1]);
-  assert.match(m.sent[0], /left it open: its close button was pressed, but it was not seen to go/);
+  assert.match(m.sent[0], /left it open: its close button was pressed, but it was not seen to go\. .*fleet check-in --install adds it/);
   assert.doesNotMatch(m.page(5), /no app was quit/);
   m.apps.Orca.mark = false; await m.look(10);
   assert.deepEqual([m.closing, m.boxes, m.woken], [3, [], []]);
   assert.match(m.page(10), /ran out of memory at .*no app was quit/);
+});
+
+test('a box that macOS keeps up goes at the first press where the job that clears the mark is installed', async () => {
+  const m = mac({ short: false, boxes: [9], memoryBox: true, unmarks: true });
+  m.apps = { Orca: { pid: 3, turns: 5, mark: true } };
+  m.refuses = () => m.apps.Orca.mark;
+  await m.look(0);
+  assert.deepEqual([m.closing, m.boxes], [1, []]);
+
+  const n = mac({ short: false, boxes: [9], memoryBox: true, unmarks: true, close: null });
+  await n.look(0);
+  assert.doesNotMatch(n.sent[0], /--install/, 'it has the job, so that is not what is missing');
 });
 
 test('a memory box that an older version told the agent about is not told again', async () => {
