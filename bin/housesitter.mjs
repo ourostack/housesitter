@@ -275,7 +275,8 @@ async function holdCmd() {
 async function lookAtMemory({ agent, name, cfg = loadConfig(), state = Copilot.stateDir() }) {
   try {
     const own = macName(os.hostname(), cfg);
-    await Memory.look({ state, name: name || os.hostname().replace(/\.local$/, ''), kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, tell: Rec.realTell({ state, agent, notice: null }), log: (l) => console.error(`${new Date().toISOString()} ${l}`) });
+    const { tell } = await Memory.look({ state, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, log: (l) => console.error(`${new Date().toISOString()} ${l}`) });
+    if (tell) Memory.startTelling({ state, agent, name: name || os.hostname().replace(/\.local$/, '') });
   } catch (e) { console.error(`housesitter: could not look at the memory: ${e.message}`); }
 }
 
@@ -574,8 +575,8 @@ async function restartCopilot() {
   }
   if (opt.heartbeat) {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
-    // First: an app that macOS paused would look frozen, and be restarted.
-    if (!opts.dry_run) await lookAtMemory({});
+    // First: an app that macOS paused would look frozen, and be restarted. Where the check-in runs, it does this.
+    if (!opts.dry_run && !await Rec.agentLoaded('bot.ouro.housesitter.check-in')) await lookAtMemory({});
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
     // After the app's own check, and never able to fail it.
