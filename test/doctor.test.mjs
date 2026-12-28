@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { adminFacts, buildDoctor, renderDoctor } from '../src/doctor.mjs';
+import { adminFacts, buildDoctor, renderDoctor, signingFacts } from '../src/doctor.mjs';
 import { loadEvening, renderEvening, replay } from '../src/evening.mjs';
 import { glimpse, painter, width } from '../src/paint.mjs';
 import { promptMatch } from '../src/frames.mjs';
@@ -601,6 +601,77 @@ test('doctor: who can get into the KVM, each way as it was tried, and a hard fai
   assert.match(bare.out, /root key: laptop none/);
   assert.deepEqual([bare.m.todo[0].cmd, bare.m.todo[0].why.split(':')[0]], ['housesitter controller add mini laptop', 'on a Mac that gets into the KVM (mini)']);
   assert.doesNotMatch(plain(buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status() }, now: NOW })), /KVM ACCESS/);
+});
+
+test('doctor: working root keys and passwords cannot stand in for controller signing keys', () => {
+  const file = path.join(os.homedir(), 'studio.json');
+  const kvm = { endpoints: [{ url: 'https://studio.example.invalid', label: 'fixture' }], admin_password: 'env:FIXTURE_ADMIN', tls_sha256: 'fixture' };
+  fs.writeFileSync(file, JSON.stringify({ macs: { studio: { kvm, controllers: ['desk', 'air'], notify: { kind: 'ntfy' } } } }));
+  const run = (command, flags, signers, exit, env = {}) => {
+    const r = spawnSync(process.execPath, ['--import', './test/fixtures/doctor-cli.mjs', 'bin/housesitter.mjs', command, 'studio', ...flags], {
+      cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', timeout: 60000,
+      env: { ...process.env, HOUSESITTER_CONFIG: file, FIXTURE_ADMIN: 'fixture', FIXTURE_SIGNERS: JSON.stringify(signers), NO_COLOR: '1', ...env },
+    });
+    assert.equal(r.stderr, '');
+    assert.equal(r.status, exit, r.stdout);
+    if (flags.includes('--json')) return JSON.parse(r.stdout);
+    assert.match(r.stdout, /root key: desk ✓, air ✓.*admin password: desk ✓, air ✓/);
+    assert.doesNotMatch(r.stdout, /peer-mac-|FIXTURE_ADMIN|undefined|NaN/);
+    return r.stdout;
+  };
+  const one = { 'peer-mac-desk': true, 'peer-mac-other': true };
+  const both = { ...one, 'peer-mac-laptop': true };
+  const unreadable = { ...one, 'peer-mac-laptop': false };
+  for (const flags of [['--private'], ['--plain']]) {
+    assert.match(run('doctor', flags, one, 3), /signing keys.*desk readable, air not listed[\s\S]*housesitter controller add studio air/);
+    assert.match(run('doctor', flags, unreadable, 3), /signing keys.*air unreadable/);
+    assert.match(run('doctor', flags, {}, 3), /signing keys.*desk not listed, air not listed[\s\S]*housesitter controller add studio desk/);
+    const ok = run('doctor', flags, both, 0);
+    assert.match(ok, /signing keys.*desk readable, air readable/);
+    assert.doesNotMatch(ok, /controller add|peer authorize/);
+  }
+  assert.match(run('status', ['--plain'], one, 0), /signing keys.*air not listed/);
+  const report = run('doctor', ['--json'], one, 3);
+  assert.deepEqual(report.signing, { state: 'incomplete', controllers: [{ where: 'desk', state: 'readable' }, { where: 'air', state: 'missing' }] });
+  assert.equal(report.access[1].self, undefined);
+  assert.equal(run('doctor', ['--json'], both, 0).signing.state, 'covered');
+  assert.equal(run('doctor', ['--json'], both, 0, { FIXTURE_HERE: 'Laptop.local' }).signing.state, 'covered', 'the local controller can be listed by alias');
+  assert.equal(run('doctor', ['--json'], { 'peer-mac-desk': true, 'peer-mac-oldair': true }, 0, { FIXTURE_KID: 'mac-oldair' }).signing.state, 'covered', 'a renamed Mac keeps the ID its key was made with');
+  const silent = { FIXTURE_NO_ID: '1' };
+  assert.deepEqual(run('doctor', ['--json'], { 'peer-mac-desk': true, 'peer-mac-air': true }, 0, silent).signing, { state: 'unchecked', controllers: [{ where: 'desk', state: 'readable' }, { where: 'air', state: 'unchecked' }] }, 'a Mac that is down has lost no key');
+  assert.equal(run('doctor', ['--json'], one, 3, silent).signing.state, 'unknown', "a leftover key is not the silent Mac's");
+  assert.equal(run('doctor', ['--json'], both, 0, { FIXTURE_ROOT: 'no' }).access[1].rootKey, 'no', 'unrelated JSON exit behavior is unchanged');
+  assert.equal(run('status', ['--json'], {}, 0).signing.state, 'incomplete');
+  assert.equal(run('doctor', ['--json', '--local'], one, 0).access.length, 1);
+});
+
+test('doctor counts distinct controller signing IDs only in current status for this KVM', () => {
+  const both = { 'peer-mac-desk': true, 'peer-mac-air': true };
+  const check = (over, controllers = ['Desk', 'air'], via = 'ssh') => {
+    const mac = { name: 'studio', controllers, kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }] } };
+    const access = [...controllers, 'vault'].map((where) => ({ where, rootKey: 'yes', password: 'yes' }));
+    const sit = { via, status: status({ name: mac.name, secrets: both, ...over }) };
+    return buildDoctor({ name: mac.name, mac, access, sit, now: NOW });
+  };
+  for (const over of [{ secrets: null }, { secrets: { ...both, 'peer-mac-air': 'true' } }, { at: NOW - 300000 }, { at: NOW + 1 }, { name: 'other' }, { tailnet: { name: 'other.example.ts.net' } }]) {
+    const m = check(over);
+    assert.equal(m.signing.state, 'unknown');
+    assert.equal(m.adminBlocked, true);
+    assert.doesNotMatch(plain(m), /controller add|peer authorize/);
+  }
+  assert.equal(check({ at: NOW - 300000 }, undefined, 'outbox (GitHub)').adminBlocked, false);
+  assert.equal(check({}, ['desk']).adminBlocked, true, 'a vault copy is not another signer');
+  assert.equal(check({}, ['desk', 'air', 'third']).adminBlocked, true, 'every listed controller matters');
+  const twins = check({ secrets: { 'peer-mac-abcdefghijklmnopqrst': true } }, ['abcdefghijklmnopqrst-1', 'abcdefghijklmnopqrst-2']);
+  assert.equal(twins.adminBlocked, true);
+  assert.match(plain(twins), /same signing ID/);
+  const lan = { name: 'studio', controllers: ['desk', 'air'], kvm: { endpoints: [{ url: 'https://studio.example.ts.net' }] } };
+  const got = signingFacts(lan, { via: 'ssh', status: status({ name: 'studio', secrets: both }) }, [{ where: 'desk.lan', signer: 'mac-desk' }, { where: 'desk', self: null }, { where: 'air', self: null }], NOW);
+  assert.deepEqual(got, { state: 'unchecked', controllers: [{ where: 'desk', state: 'readable' }, { where: 'air', state: 'unchecked' }] }, 'this Mac counts under its listed name');
+  for (const order of [['desk', 'air'], ['air', 'desk']]) {
+    const m = buildDoctor({ name: 'studio', mac: lan, now: NOW, sit: { via: 'ssh', status: status({ name: 'studio', secrets: { 'peer-mac-desk': true } }) }, access: order.map((where) => ({ where, signer: 'mac-desk', rootKey: 'yes', password: 'yes' })) });
+    assert.match(plain(m), /controller add studio air/, 'only the Mac with the copied key gets a new one, wherever doctor runs');
+  }
 });
 
 test('doctor: says when kvmd\'s streamer stops between looks, and how to keep it up', () => {
