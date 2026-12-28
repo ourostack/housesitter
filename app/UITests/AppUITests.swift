@@ -576,7 +576,7 @@ private extension XCUIElementQuery {
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
         see("Ask about it").tap()
         _ = see("Studio froze at 9:16", 3)
-        _ = see("Waiting for your conversation to update", 12)
+        _ = see("Still checking for new messages", 12)
         picture("slow")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()

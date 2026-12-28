@@ -62,7 +62,7 @@ struct TalkView: View {
                     }
                     if let sent = talk.outgoing { outgoing(sent) }
                     if let sent = talk.outgoing, sent.state == .which { which(sent) }
-                    if talk.late, !talk.said.isEmpty || talk.outgoing != nil, talk.trouble == nil { note("Waiting for your conversation to update…") }
+                    if talk.late, !talk.said.isEmpty || talk.outgoing != nil, talk.trouble == nil { note("Still checking for new messages…") }
                     ForEach(talk.asks.filter { ask in !answers.contains { $0.ask.id == ask.id } }) { ask in
                         question(ask, after: talk.said.count, open: true)
                     }
