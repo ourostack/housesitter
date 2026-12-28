@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { currentLink, defaultLaunchctl, deploy, liveBin, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
+import { currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
 
 const UID = 501;
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -413,6 +413,19 @@ test('the hourly job is never started by a deploy, and one picked by hand stops 
   assert.match(back.steps.find((s) => s.step === 'updater').detail, /To start again: housesitter deploy housesitter --install/);
   assert.ok(lc.calls.includes(`bootout gui/${UID}/${label}`));
   assert.ok(!fs.existsSync(path.join(f.agents, `${label}.plist`)));
+});
+
+test('choosing to stay on the live release is remembered, and following the newest again forgets it', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const picked = () => pickedByHand('housesitter', f.home);
+  assert.ok((await run(f)).ok);
+  assert.equal(picked(), false);
+  f.publish('0.10.0');
+  assert.equal((await run(f, { ref: 'v0.9.0' })).already_live, true);
+  assert.equal(picked(), true);
+  assert.ok((await run(f)).ok);
+  assert.equal(picked(), false);
 });
 
 test('a newer live build is kept without building the older release first', async (t) => {
