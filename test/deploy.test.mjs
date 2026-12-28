@@ -682,7 +682,7 @@ test('a dry run prints every step and changes nothing', async () => {
 
 // launchctl with state: bootout unloads, bootstrap loads (and can be made to fail a number of times first), print reads the state.
 // `exits` gives the exit code of a label's runs (0 when absent); `keep` lists the labels that stay running.
-function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], keep = /apple-account|copilot-resume|shepherd/ } = {}) {
+function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], keep = /apple-account|copilot-resume|housesitter\.memory|shepherd/ } = {}) {
   const calls = [], runs = {};
   const fn = (a) => {
     calls.push(a.join(' '));

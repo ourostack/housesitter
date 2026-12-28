@@ -361,7 +361,7 @@ async function fleetCheckIn(opt, json, password = null) {
     catch (e) { console.error(`Could not check disk space: ${e.message}. The next check-in will try again.`); }
   };
   if (opt.uninstall) await Memory.stopWatching({ keepers: MEMORY_KEEPERS });
-  else if (opt.install || job) await keepMemoryWatch();
+  else if (job) await keepMemoryWatch(); // not --install, which may yet fail and leave it without its keeper
   let kvms, net;
   const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');
   try {
