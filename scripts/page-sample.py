@@ -202,7 +202,7 @@ page.HANDS[:] = [config.get("kvmd_socket") or listen("hands", Hands), "admin", "
 
 class Garage(page.Handler):
     """The other KVM, at an address of its own that this page reaches as it would one on the tailnet."""
-    def seen(self):
+    def seen(self, owner):
         return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], housesitter="Housesitter")]}
 
 
@@ -219,7 +219,7 @@ def house(port, *macs, guest=False):
     unless nothing answers there or the Mac has no KVM. To a `guest`, who isn't their owner, no KVM says what may be done."""
     def tell(at, rows):
         class Kvm(page.Handler):
-            def seen(self):
+            def seen(self, owner):
                 now = int(time.time() * 1000)
                 return {"macs": [dict(m, at=now) for m in rows()]}
         kvm = page.http.server.ThreadingHTTPServer(("127.0.0.1", at), Kvm)
