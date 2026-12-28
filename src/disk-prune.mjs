@@ -56,7 +56,7 @@ import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
-import { inTurn, isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch, sweepIdleSimulators } from './idle-agents.mjs';
+import { inTurn, isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -1316,20 +1316,23 @@ function sweepBrowserCopies({ t, deps, now, dry, late, until, keep, out }) {
 }
 
 // The ten largest folders a sweep kept, and why. Measuring them all can take longer than the time there is, so the last run's come
-// first, with half of it, then the rest in turn. One whose walk was cut short is `at_least` that large.
+// first, with half of it, then in turn those it kept for a reason, then those that only wait. One whose walk was cut short is `at_least` that large.
 function largestKept({ deps, stayed, last, until, turn }) {
-  const before = (last || []).filter((d) => stayed.has(d)), rest = inTurn([...stayed.keys()].filter((d) => !before.includes(d)), turn.from('measured')), found = [], half = Date.now() + (until - Date.now()) / 2;
+  const before = (last || []).filter((d) => stayed.has(d)), rest = { measured: [], waiting: [] }, found = [], half = Date.now() + (until - Date.now()) / 2;
   const measure = (dir, end) => {
     if (HELD.test(dir)) return;
     const stop = Math.min(end, Date.now() + 15000), bytes = deps.size(dir, { until: stop });
     if (bytes > 0) found.push({ dir, bytes, why: stayed.get(dir), ...(Date.now() > stop ? { at_least: true } : {}) });
   };
   for (const dir of before) if (Date.now() <= half) measure(dir, half);
-  for (const dir of rest) {
-    if (Date.now() > until) { turn.cut('measured', dir); break; }
-    measure(dir, until);
+  for (const [dir, why] of stayed) if (!before.includes(dir)) rest[/no time left to check it|out of time; it waits/.test(why) ? 'waiting' : 'measured'].push(dir);
+  for (const [name, list] of Object.entries(rest)) {
+    for (const dir of inTurn(list, turn.from(name))) {
+      if (Date.now() > until) { turn.cut(name, dir); break; }
+      measure(dir, until);
+    }
+    turn.done(name);
   }
-  turn.done('measured');
   return found.sort((a, b) => b.bytes - a.bytes).slice(0, 10);
 }
 
@@ -1347,7 +1350,7 @@ function idleScratch({ t, deps, idle, folders, now, dry, late, until, turn, held
 
 // The folders agents and tools leave in the shared and the user's own temp folder, by the same rules as a session's scratch.
 function sweepTempFolders({ t, deps, now, dry, late, until, stay, turn, out }) {
-  const kept = {}, keep = (why, dir) => { kept[why] = (kept[why] || 0) + 1; stay(dir, `temp folder: ${why}`); }, idle = deps.idle();
+  const kept = {}, keep = (why, dir) => { kept[why] = (kept[why] || 0) + 1; if (why !== SMALL) stay(dir, `temp folder: ${why}`); }, idle = deps.idle();
   const held = (dir) => (USER_TEMP_SKIP.test(path.basename(dir)) ? 'macOS or a tool keeps its own files in it' : whyHeld(deps, dir));
   const s = idleScratch({ t, deps, idle, folders: () => idle.tempFolders?.() || [], now, dry, late, until, turn, held, keep, out, temp: true });
   return { removed: s.removed, bytes: s.bytes, kept };
@@ -2575,7 +2578,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         // A scratchpad that is a link leads out of the session, so it is left alone.
         folders: () => this.sessionScratch().map((d) => path.join(canon(d), 'scratchpad')).filter((d) => fs.lstatSync(d, { throwIfNoEntry: false })?.isDirectory()).flatMap(dirs),
         // This user's folders in the temp folders. Claude Code's own has its sessions in it, and those have their own rules.
-        tempFolders: () => tempRoots.flatMap(dirs).filter((d) => d !== claudeTmp && fs.lstatSync(d, { throwIfNoEntry: false })?.uid === process.getuid()),
+        // Only the shared one holds other people's. The user's own can hold hundreds of thousands, too many to ask about one by one.
+        tempFolders: () => tempRoots.flatMap((root) => dirs(root).filter((d) => d !== claudeTmp && (root === userTmp || fs.lstatSync(d, { throwIfNoEntry: false })?.uid === process.getuid()))),
         saved: (d, skip) => this.scratchSaved(d, skip), gitsIn, git, gitAt, untracked, rescueRoot, lock: path.join(state, 'idle-agents.lock'),
         // Every running process's command line and working folder; null when either could not be listed.
         processes: () => {

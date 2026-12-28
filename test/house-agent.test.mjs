@@ -69,7 +69,8 @@ const loader = `
   const exec = child.execFile;
   child.execFile = (file, args, opts, done) => {
     if (file === process.env.HOUSESITTER_OURO) return exec(file, args, opts, done);
-    if (file === '/usr/bin/osascript') return done(null, '[]', '');
+    if (args.includes('kern.memorystatus_vm_pressure_level')) return done(null, '1', '');
+    if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : '[]', '');
     note({ launchctl: args[0], what: args.at(-1) });
     if (args[0] === 'print') return done(Object.assign(new Error('not found'), { code: 113 }), '', 'Could not find service');
     if (made.failLoad && args[0] === 'bootstrap') return done(new Error('refused'), '', 'bootstrap refused');

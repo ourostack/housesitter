@@ -113,7 +113,7 @@ import Testing
     }
 
     @Test func whatAnotherMacsAgentHasIsNotWhatHousesitterIsOn() async throws {
-        let kvm = OneAnswer("200 OK", #"{"said":[{"from":"agent","text":"Hi","id":"a"},{"from":"me","text":"Look?","id":"b","about":"Studio","who":"Grace","passed":"Grace has it","back":false,"quiet":false},{"from":"agent","text":"Done","id":"c","who":"Grace"}],"working":true,"asks":[]}"#)
+        let kvm = OneAnswer("200 OK", #"{"said":[{"from":"agent","text":"Hi","id":"a"},{"from":"me","text":"Look?","id":"b","about":"Studio","who":"Grace","passed":"Grace has it","back":false},{"from":"agent","text":"Done","id":"c","who":"Grace"}],"working":true,"asks":[]}"#)
         let talk = Talk(kvm: try #require(KVM(await kvm.start().absoluteString)), store: try #require(UserDefaults(suiteName: UUID().uuidString)))
         await talk.refresh()
         #expect(talk.last?.id == "a" && !talk.slow && talk.said.map(\.who) == [nil, "Grace", "Grace"])

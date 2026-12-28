@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
-import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps, kvmAddress } from '../src/adopt.mjs';
+import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor, signingBlocked, signingFacts, signingItem } from '../src/doctor.mjs';
 import { alertFacts, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
@@ -30,6 +30,7 @@ import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
 import { agentKnows, warnOfDisk } from '../src/disk-warning.mjs';
+import * as Memory from '../src/memory.mjs';
 import * as Reap from '../src/orphan-reap.mjs';
 import * as Reins from '../src/reins-restart.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
@@ -271,6 +272,15 @@ async function holdCmd() {
   return 0;
 }
 
+// Never able to fail the job that calls it.
+async function lookAtMemory({ agent, name, cfg = loadConfig(), state = Copilot.stateDir() }) {
+  try {
+    const own = macName(os.hostname(), cfg);
+    const { tell } = await Memory.look({ state, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, log: (l) => console.error(`${new Date().toISOString()} ${l}`) });
+    if (tell) Memory.startTelling({ state, agent, name: name || os.hostname().replace(/\.local$/, '') });
+  } catch (e) { console.error(`housesitter: could not look at the memory: ${e.message}`); }
+}
+
 // The release that has just gone live updates the KVMs, not the older one still running this job.
 function updateKvmsFromLive() {
   const r = spawnSync(process.execPath, [Deploy.liveBin(fileURLToPath(import.meta.url)), 'update-kvm', '--quiet'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_JOB: 'deploy' } });
@@ -348,6 +358,8 @@ async function fleetCheckIn(opt, json, password = null) {
     try { await warnOfDisk({ state: Copilot.stateDir(), agent: diskAgent, name: fleet.name || os.hostname(), disk: cfg.disk_prune }); }
     catch (e) { console.error(`Could not check disk space: ${e.message}. The next check-in will try again.`); }
   };
+  // Beside the rest: looking at the apps takes 8 seconds, and the check-in need not wait for that.
+  const memory = job && !opt.uninstall ? lookAtMemory({ agent: diskAgent, name: fleet.name, cfg }) : null;
   let kvms, net;
   const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');
   try {
@@ -357,7 +369,7 @@ async function fleetCheckIn(opt, json, password = null) {
   } catch (e) {
     const again = job ? CheckIn.netAgain(Rec.readJson(lastNet)) : null;
     if (again) { net = again; kvms = await CheckIn.heardFrom(again.kvms, again); }
-    if (!kvms?.some((k) => k.silent)) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`); }
+    if (!kvms?.some((k) => k.silent)) { await checkDisk(); await memory; throw new Refusal('action-failed', `${e.message}, then run this again`); }
     console.error(`${e.message}. Checking in with the KVMs it named last time.`);
   }
   if (job && net.status) {
@@ -375,7 +387,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts, freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...Memory.memoryProblems(Copilot.stateDir())], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
@@ -398,6 +410,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give });
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   await checkDisk();
+  await memory;
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
@@ -611,6 +624,8 @@ async function restartCopilot() {
   }
   if (opt.heartbeat) {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
+    // First: an app that macOS paused would look frozen, and be restarted. Where the check-in runs, it does this.
+    if (!opts.dry_run && !await Rec.agentLoaded('bot.ouro.housesitter.check-in')) await lookAtMemory({});
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
     // After the app's own check, and never able to fail it.
@@ -863,7 +878,7 @@ async function main() {
     const cfg = fake ? { macs: {} } : loadConfig();
     const mac = Object.hasOwn(cfg.macs, name) ? macConfig(name, cfg) : { name, kvm: { endpoints: [] } };
     const x = {
-      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || (fake ? null : kvmAddress(mac)),
+      name, mac, macs: cfg.macs, refs: { ...defaultRefs(name), ...(mac.kvm?.admin_password ? { admin: mac.kvm.admin_password } : {}) }, address: opt.address || null,
       dryRun: !!opt['dry-run'], outbox: !!opt.outbox, notify: opt.notify, email: opt.email, watchedBy: opt['watched-by'], heartbeat: opt.heartbeat, location: opt.location, expectFingerprint: opt.fingerprint, macIfconfig: opt['this-mac'] ? hostIfconfig() : '', say,
       goodName: opt['this-mac'] && !fake ? () => cfg.fleet?.name || CheckIn.goodName(mac.about?.agent || cfg.fleet?.agent) : null,
       deps: fake ? fake.deps : { ...realDeps(name, { secrets: store, saveMac: (fn) => updateMac(name, fn) }), tell: Rec.realTell({ state: Copilot.stateDir() }) }, configFile: configPath(),
