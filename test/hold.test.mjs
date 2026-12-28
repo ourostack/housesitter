@@ -524,9 +524,12 @@ test('a job of ours that launchd starts while it is listed does nothing; run by 
   const label = 'bot.ouro.housesitter.disk-prune';
   // A stand-in for being started by launchd, whose jobs have pid 1 as their parent.
   const byLaunchd = 'data:text/javascript,Object.defineProperty(process,"ppid",{get:()=>1})';
+  // Never the real launchctl: it would unload this Mac's own job.
+  const asked = path.join(dir, 'asked');
+  fs.writeFileSync(path.join(dir, 'launchctl'), `#!/bin/sh\necho "$@" >> '${asked}'\n`, { mode: 0o755 });
   const start = (listed, parent, by = label) => {
     fs.writeFileSync(config, JSON.stringify({ launchd_disabled: listed }));
-    return spawnSync(process.execPath, [...(parent ? ['--import', parent] : []), BIN, '--version'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: by } });
+    return spawnSync(process.execPath, [...(parent ? ['--import', parent] : []), BIN, '--version'], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOUSESITTER_CONFIG: config, XPC_SERVICE_NAME: by } });
   };
   const ran = start([], null).stdout;
   assert.ok(ran.trim());
@@ -537,4 +540,11 @@ test('a job of ours that launchd starts while it is listed does nothing; run by 
   assert.equal(start([label], null).stdout, ran, 'a person can still run it');
   assert.equal(start(['bot.ouro.housesitter.build-sweep'], byLaunchd).stdout, ran, 'another job is off');
   assert.equal(start(null, byLaunchd).stdout, ran, 'no list');
+  assert.equal(fs.existsSync(asked), false, 'a job on a timer stays loaded');
+
+  const keeper = 'bot.ouro.housesitter.copilot-resume';
+  assert.equal(start([label], byLaunchd, keeper).stdout, ran);
+  assert.equal(fs.existsSync(asked), false);
+  assert.match(start([keeper], byLaunchd, keeper).stdout, /copilot-resume is listed/);
+  assert.equal(fs.readFileSync(asked, 'utf8'), `bootout gui/${process.getuid()}/${keeper}\n`, 'launchd would start it again every ten seconds');
 });

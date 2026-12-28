@@ -16,7 +16,7 @@ import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { WATCH as MEMORY } from './memory.mjs';
-import { CLEANERS } from './recovery.mjs';
+import { CLEANERS, KEEP_AWAKE } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;
@@ -216,10 +216,15 @@ function ownedLabels(agents, name) {
 
 // Decides what one job needs. Any copy of this tool's bin (the clone, an old copy, or the release) in its ProgramArguments is
 // pointed at the live release, in place; a script it runs that names such a copy is pointed there too.
-function planJob({ label, text, cur, bin, liveBinPath }) {
+function planJob({ label, text, cur, bin, liveBinPath, stopped = false }) {
   const isCopy = (p) => p.endsWith(`/${bin}`) && !p.startsWith(cur + path.sep);
   const pick = (raw) => (isCopy(raw) ? liveBinPath : raw);
   const args = programArgs(text);
+  // Before it could be listed as off, this job was caffeinate alone.
+  if (label === KEEP_AWAKE.label && args.join(' ') === '/usr/bin/caffeinate -imsu') {
+    const next = text.replace(/(<key>ProgramArguments<\/key>\s*<array>)[\s\S]*?(\s*<\/array>)/, (m, open, close) => `${open}${KEEP_AWAKE.program.map((a) => `\n    <string>${esc(a)}</string>`).join('')}${close}`);
+    return { label, rewrite: true, next, scripts: [], runsLive: false, keepAlive: true };
+  }
   const next = rewriteArgs(text, pick);
   const scripts = [];
   let runsLive = args.some((a) => pick(a).startsWith(cur + path.sep));
@@ -235,7 +240,8 @@ function planJob({ label, text, cur, bin, liveBinPath }) {
     if (out !== body) scripts.push({ file: a, next: out });
     runsLive ||= out.includes(liveBinPath);
   }
-  if (next === text && !scripts.length && !runsLive) return { label, action: 'left' };
+  // Keep-awake names no copy of this tool, but a deploy that took it out and was stopped still has to put it back.
+  if (next === text && !scripts.length && !runsLive && !(stopped && label === KEEP_AWAKE.label)) return { label, action: 'left' };
   return { label, rewrite: next !== text, next, scripts, runsLive, keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text) };
 }
 
@@ -424,7 +430,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     const loaded = isLoaded(launchctl, uid, label);
     let plan;
     try {
-      plan = planJob({ label, text: fs.readFileSync(file, 'utf8'), cur, bin: t.bin, liveBinPath });
+      plan = planJob({ label, text: fs.readFileSync(file, 'utf8'), cur, bin: t.bin, liveBinPath, stopped: !loaded && fs.existsSync(note) });
       if (plan.action === 'left') { jobs.push({ label, action: 'left', detail: 'does not run this tool from a clone, a release or an old copy' }); if (!dry) fs.rmSync(note, { force: true }); continue; }
       if (!dry && loaded && (plan.rewrite || plan.scripts.length)) noteJob(label);
       if (plan.rewrite) writeAtomic(file, plan.next, dry);
