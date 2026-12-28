@@ -35,7 +35,7 @@ struct TalkView: View {
             ScrollViewReader { page in
                 OuroMessageList("Conversation with Housesitter", sent: talk.outgoing?.id) {
                     if !talk.read, talk.said.isEmpty, talk.trouble == nil, talk.outgoing == nil {
-                        note(talk.late ? "Housesitter is slow to answer right now. Still trying…" : "Getting your conversation…")
+                        note(talk.late ? "Waiting for your conversation to load…" : "Getting your conversation…")
                     } else if talk.said.isEmpty, talk.outgoing == nil, talk.read {
                         note("Housesitter looks after your Macs. Ask how they are, or for help with one.")
                     }
@@ -64,7 +64,7 @@ struct TalkView: View {
                     }
                     if let sent = talk.outgoing { outgoing(sent) }
                     if let sent = talk.outgoing, sent.state == .which { which(sent) }
-                    if talk.late, !talk.said.isEmpty || talk.outgoing != nil, talk.trouble == nil { note("Housesitter is slow to answer right now. Still trying…") }
+                    if talk.late, !talk.said.isEmpty || talk.outgoing != nil, talk.trouble == nil { note("Waiting for your conversation to update…") }
                     ForEach(talk.asks.filter { ask in !answers.contains { $0.ask.id == ask.id } }) { ask in
                         question(ask, after: talk.said.count, open: true)
                     }

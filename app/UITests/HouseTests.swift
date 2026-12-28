@@ -7,8 +7,8 @@ import XCTest
 
     override func setUp() async throws { continueAfterFailure = true }
 
-    private func house(_ port: Int, _ more: [String] = []) {
-        app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-kvms", "(\"http://127.0.0.1:\(port)\")"] + more
+    private func house(_ port: Int, _ more: [String] = [], looked: Bool = true) {
+        app.launchArguments = ["-fresh", "YES", "-looked", looked ? "YES" : "NO", "-kvms", "(\"http://127.0.0.1:\(port)\")"] + more
         app.launch()
     }
 
@@ -132,13 +132,18 @@ import XCTest
 
     /// Without a window, a Mac in trouble is still named, with what is wrong, and opens.
     func testTroubleOnAMacWithoutAWindowIsStillTold() {
-        house(4185, ["-hour", "13"])
+        house(4185, ["-hour", "13"], looked: false)
         says("3 Macs need a look")
+        let hint = app.staticTexts["Tap a Mac to see its details. Looking won’t disturb it."].firstMatch
+        XCTAssertTrue(hint.waitForExistence(timeout: 20))
+        XCTAssertTrue(button("Studio").waitForExistence(timeout: 20), "a window is shown too")
         let note = button("Ada’s old MacBook")
         XCTAssertTrue(note.waitForExistence(timeout: 20))
         XCTAssertTrue(note.label.contains("Needs a look") && note.label.contains("Disk 3 GB free"), note.label)
+        picture("first look at a mixed house")
         note.tap()
         XCTAssertTrue(app.staticTexts["Disk 3 GB free, below 20 GB."].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(hint.exists)
         picture("a Mac without a window")
     }
 
