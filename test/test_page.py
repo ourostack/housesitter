@@ -834,24 +834,29 @@ class Mail(ServerCase):
 
     def test_it_is_kept_while_the_kvm_restarts_and_the_mac_is_away(self):
         self.send()
-        for minutes in (5, 180, 60 * 72):
+        for minutes, more in ((5, ""), (180, ". Studio may need a look."), (60 * 72, ". Studio may need a look.")):
             self.later(minutes)
-            self.assertEqual(self.said()[0]["passed"], "Ada’s agent hasn’t got this yet. Housesitter keeps trying.")
+            self.assertEqual(self.said()[0]["passed"], "Ada’s agent hasn’t got this yet" + more)
         self.assertNotIn("quiet", self.said()[0], "builds up to 20 offer that Mac's window for it, where there is nothing to do")
         self.assertEqual([m["id"] for m in self.check_in()], [self.ID], "from the file, as after a restart")
+
+    def test_a_message_for_a_mac_that_left_says_it_may_never_arrive(self):
+        self.send()
+        self.put("macs.json", {})
+        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may never get this, because Housesitter no longer hears from Studio.")
 
     def test_a_late_message_is_about_the_agent_and_names_its_mac_only_when_that_must_change(self):
         self.send()
         self.later(5)
-        for word, words in (("Awake", "Housesitter keeps trying."),
-                            ("Off", "It will once Studio is turned on."),
-                            ("Frozen", "It will once Studio is restarted."),
-                            ("Waiting for its password", "It will once Studio is unlocked."),
-                            ("Not answering", "Housesitter keeps trying.")):
+        for word, words in (("Awake", ""),
+                            ("Off", ". It will once Studio is turned on."),
+                            ("Frozen", ". It will once Studio is restarted."),
+                            ("Waiting for its password", ". It will once Studio is unlocked."),
+                            ("Not answering", "")):
             now = int(time.time() * 1000)
             row = {"name": "Studio", "kind": None, "agent": "Ada's agent", "word": word, "tone": "good" if word == "Awake" else "bad", "note": None, "at": now, "since": None}
             self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
-            self.assertEqual(self.said()[0]["passed"], "Ada’s agent hasn’t got this yet. " + words)
+            self.assertEqual(self.said()[0]["passed"], "Ada’s agent hasn’t got this yet" + words)
         row.update(word="Off", agent="Grace")
         self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
         self.assertNotIn("Studio", self.said()[0]["passed"], "a KVM's Mac with another agent is another Mac")
@@ -866,13 +871,13 @@ class Mail(ServerCase):
         self.send()
         self.assertEqual(self.said()[0]["passed"], "The agent on Studio hasn’t got this yet")
         self.post("/api/check-in", self.MAC, name="Studio", takes=False)
-        self.assertEqual(self.send("b" * 32)[1]["error"], "The agent on Studio can’t get messages from the app, so it didn’t get this.")
+        self.assertEqual(self.send("b" * 32)[1]["error"], "No agent on Studio gets messages from the app, so nobody got this.")
 
     def test_a_mac_that_joined_tailscale_again_gets_what_waited(self):
         self.send()
         self.later(5)
         self.assertEqual(self.check_in(self.OTHER), [], "for a day it may be a second Mac")
-        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may never get this.")
+        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may never get this, because more than one Mac is called Studio.")
         self.later(60 * 25)
         self.post("/api/check-in", "100.64.0.7", name="Studio", agent="Grace", takes=True)
         self.assertEqual(page.due("100.64.0.7"), [], "never another agent's Mac")
