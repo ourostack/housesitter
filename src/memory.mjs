@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, macName } from './config.mjs';
 import { agentLoaded, agentPath, hhmm, installAgent, iso, readJson, realTell, recordIncident, run, uninstallAgent, writeJson } from './recovery.mjs';
+import { clearMarks } from './memory-marks.mjs';
 import { onScreen, SCREEN } from './prompts.mjs';
 
 const PROGRAM = fileURLToPath(import.meta.url);
@@ -148,13 +149,15 @@ async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
     }
     if (box.memory && !(now - Date.parse(box.tried) < RETRY)) {
       box.tried = iso(now);
+      const cleared = await deps.unmark().catch(() => false); // or macOS keeps the box while it counts an app as paused
       const r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
       // Looked at whatever came back: the press may have worked although its answer was lost.
       const gone = r !== null && !(await deps.look(1).catch(() => ({ boxes: seen }))).boxes.includes(id);
       if (gone && r.no) continue; // somebody else closed it
       if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
       else if (!gone) box.why = r.no || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
-      else {
+      if (!gone && !cleared) box.why += '. macOS also keeps it while it counts an app as paused, and what clears that is not on this Mac: housesitter fleet check-in --install adds it, with an administrator\'s password';
+      if (gone) {
         st.closed = iso(now);
         event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. Housesitter closed it.`);
         recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
@@ -290,9 +293,10 @@ export function realDeps() {
     },
     close: async (id) => {
       let lost = false;
-      const r = await onScreen(CLOSE, [String(id)], () => { lost = true; });
+      const r = await onScreen(CLOSE, [String(id)], () => { lost = true; }, 60000); // starting a script alone has taken 9 seconds on a busy Mac
       return r ?? (lost ? { lost } : null);
     },
+    unmark: () => clearMarks(),
     users: async () => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs: 120000 })),
   };
 }
