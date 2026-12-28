@@ -2,10 +2,12 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { allowlist, channelOf, pass, realExec, requestRun, runRows, tail } from '../src/fleet-run.mjs';
 import { beatsFromGist } from '../src/fleet.mjs';
+import { gistClient } from '../src/outbox.mjs';
 
 const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
 const NOW = Date.parse('2026-11-18T06:00:00Z');
@@ -102,11 +104,78 @@ test('a result that cannot be posted is kept and posted on a later pass, without
   const g = fakeGist(); const dir = dirFor('post'); const calls = [];
   await requestRun({ gh: g, gistId: 'g', dir, from: 'mini', to: 'laptop', step: 'say-hi', now: NOW - 1000, id: '666666666666' });
   g.failPut = 1;
-  assert.equal((await serve(g, dir, calls)).handled[0].outcome, 'ok');
+  await assert.rejects(serve(g, dir, calls), /HTTP 502/);
   assert.equal(g.files['run.666666666666.res.json'], undefined);
   await serve(g, dir, calls);
   assert.equal(JSON.parse(g.files['run.666666666666.res.json']).status, 'ok');
   assert.equal(calls.length, 1);
+});
+
+test('rate limits from the real gist client persist across passes, including queued writes, until GitHub permits a retry', async () => {
+  const dir = dirFor('rate'); let now = NOW; const requests = [];
+  let limited = true;
+  const gh = gistClient({ token: 'test', fetchFn: async (_url, options) => {
+    requests.push(options.method);
+    if (limited) return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String((NOW + 120000) / 1000) } });
+    return new Response(JSON.stringify({ files: {} }), { status: 200 });
+  } });
+  const run = () => serve(gh, dir, [], { clock: () => now });
+  const first = await run();
+  assert.equal(first.action, 'rate-limited');
+  assert.equal(first.retry_at, '2026-11-18T06:02:00Z');
+  fs.writeFileSync(path.join(dir, 'fleet-run.json'), JSON.stringify({ seen: {}, unposted: { aaaaaaaaaaaa: { status: 'ok' } } }));
+  now += 119999;
+  assert.equal((await run()).action, 'rate-limited');
+  assert.deepEqual(requests, ['GET']);
+  limited = false; now++;
+  assert.equal((await run()).action, 'idle');
+  assert.deepEqual(requests, ['GET', 'PATCH', 'GET']);
+  assert.equal(fs.existsSync(path.join(dir, 'fleet-run-rate-limit.json')), false);
+});
+
+test('a limited result write stays queued and prevents further reads until retry', async () => {
+  const dir = dirFor('rate-post'); let now = NOW; const g = fakeGist(); const calls = [];
+  await requestRun({ gh: g, gistId: 'g', dir, from: 'mini', to: 'laptop', step: 'say-hi', now: NOW - 1000, id: 'aaaaaaaaaaaa' });
+  const put = g.put; let attempts = 0;
+  g.put = async (...args) => { attempts++; if (attempts === 1) throw Object.assign(new Error('rate limit'), { status: 429, retryAfter: 120 }); return put(...args); };
+  const run = () => serve(g, dir, calls, { clock: () => now });
+  assert.equal((await run()).action, 'rate-limited');
+  assert.equal(calls.length, 1);
+  const gets = g.gets;
+  now += 60000; await run();
+  assert.equal(attempts, 1); assert.equal(g.gets, gets);
+  now += 60000; await run();
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.parse(g.files['run.aaaaaaaaaaaa.res.json']).status, 'ok');
+});
+
+test('authentication, missing gists and other errors are not mistaken for rate limits', async () => {
+  for (const status of [401, 403, 404, 500]) {
+    const dir = dirFor('error');
+    const gh = gistClient({ token: 'test', fetchFn: async () => new Response(JSON.stringify({ message: 'not available' }), { status, headers: { 'x-ratelimit-remaining': '5', 'x-ratelimit-reset': String((NOW + 120000) / 1000) } }) });
+    await assert.rejects(serve(gh, dir, []), new RegExp(`HTTP ${status}`));
+    assert.equal(fs.existsSync(path.join(dir, 'fleet-run-rate-limit.json')), false);
+  }
+});
+
+test('fleet run --serve exits successfully and logs a rate limit, but fails on a refused sign-in or missing gist', () => {
+  const bin = new URL('../bin/housesitter.mjs', import.meta.url).pathname;
+  for (const [status, message] of [[403, 'API rate limit exceeded'], [401, 'Bad credentials'], [404, 'Not Found']]) {
+    const dir = dirFor('cli-rate');
+    fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nprintf test-token\n', { mode: 0o755 });
+    const source = `globalThis.fetch = async () => new Response(JSON.stringify({message: ${JSON.stringify(message)}}), {status: ${status}, headers: ${JSON.stringify(status === 403 ? { 'retry-after': '120' } : {})}})`;
+    const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(source)}`, bin, 'fleet', 'run', '--serve', '--quiet'], {
+      encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: path.join(dir, 'config.json'), PATH: `${dir}:${process.env.PATH}` },
+    });
+    if (status === 403) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /GitHub rate limit; waiting until/);
+      assert.doesNotMatch(result.stdout + result.stderr, /sign.in/);
+    } else {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, new RegExp(`HTTP ${status}`));
+    }
+  }
 });
 
 test('a timeout is killed and reported, files older than two days go, and an unchanged gist costs one conditional read', async () => {

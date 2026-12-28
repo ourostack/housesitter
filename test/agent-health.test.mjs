@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { checkAgents, EVERY_MS, judgeAgent, parseAgent, pass, renderAgents } from '../src/agent-health.mjs';
+import { checkAgents, EVERY_MS, FLEET_LIMIT_MS, judgeAgent, parseAgent, pass, renderAgents } from '../src/agent-health.mjs';
 import { agentPlist } from '../src/recovery.mjs';
 
 const print = ({ state = 'not running', runs = 3, exit = '0', pid = null }) => `gui/501/x = {\n\tstate = ${state}\n\truns = ${runs}\n${pid ? `\tpid = ${pid}\n` : ''}${exit == null ? '\tlast terminating signal = Killed: 9\n' : `\tlast exit code = ${exit}\n`}\tspawn = {\n\t\tstate = running\n\t}\n}`;
@@ -37,6 +37,32 @@ test('the jobs checked are the ones installed on this Mac, and one switched off 
   const agents = await checkAgents({ home, uid: 501, launchctl, held: ['bot.ouro.housesitter.load-shed'] });
   assert.deepEqual(agents.map((a) => [a.label.split('.').at(-1), a.state]), [['copilot-resume', 'off'], ['heartbeat', 'ok'], ['keep-awake', 'failing'], ['load-shed', 'off']]);
   assert.match(renderAgents(agents), /jobs: 1 of 2 healthy; switched off: copilot-resume \(launchctl\), load-shed \(config\)\n  ✗ keep-awake: not loaded/);
+});
+
+test('a sustained fleet rate limit is reported and clears after reading resumes', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-rate-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const launchDir = path.join(home, 'Library', 'LaunchAgents');
+  const config = path.join(home, 'config.json');
+  const limit = path.join(home, 'fleet-run-rate-limit.json');
+  const label = 'bot.ouro.housesitter.fleet-run';
+  fs.mkdirSync(launchDir, { recursive: true });
+  fs.writeFileSync(path.join(launchDir, `${label}.plist`), agentPlist({ label, program: ['x'], log: '/dev/null' }));
+  const start = Date.parse('2026-12-21T12:00:00Z');
+  fs.writeFileSync(limit, JSON.stringify({ since: start, retry_at: start + 3600000 }));
+  const launchctl = async ([verb]) => ({ code: 0, stdout: verb === 'print-disabled' ? '' : print({}) });
+  const check = (now) => checkAgents({ home, config, uid: 501, launchctl, held: [], now });
+  assert.equal((await check(start + FLEET_LIMIT_MS - 1))[0].state, 'ok');
+  assert.match((await check(start + FLEET_LIMIT_MS))[0].why, /GitHub's rate limit has prevented fleet reads/);
+  const told = [];
+  const report = async (now) => pass({ state: home, now, check: () => check(now), tell: async (text) => { told.push(text); return { ok: true }; } });
+  await report(start + FLEET_LIMIT_MS);
+  await report(start + FLEET_LIMIT_MS + EVERY_MS);
+  assert.match(told[0], /GitHub's rate limit/);
+  assert.doesNotMatch(told[0], /sign.in/);
+  fs.rmSync(limit);
+  await report(start + FLEET_LIMIT_MS + 2 * EVERY_MS);
+  assert.match(told[1], /healthy again/);
 });
 
 test('a failure is told once, on the second check that finds it, and again when every job runs', async (t) => {
