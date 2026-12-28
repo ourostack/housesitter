@@ -611,6 +611,14 @@ def told(line, turn):
     return any(turn in (e.get("turnId"), (e.get("data") or {}).get("messageId")) for e in recent(line)["events"])
 
 
+def answered(line, message):
+    """Whether one that still waits here was dealt with after all. When this page stops, the daemon cancels the turn under way and
+    calls what waited for it read, though the agent never saw it: only a turn of its own, or a completed one that read it, counts."""
+    events = recent(line)["events"]
+    read_by = {e.get("turnId") for e in events if (e.get("data") or {}).get("messageId") == message}
+    return any(e.get("turnId") == message or e.get("turnId") in read_by and e.get("type") == "turn_completed" for e in events)
+
+
 def waiting(change=None, name="waiting.json"):
     """What the owner sent while the agent worked and it hasn't read yet, oldest first. Kept on disk, so a restart loses none."""
     kept = load(name, [])
@@ -825,7 +833,7 @@ def next_up():
             return
         first, *rest = waiting()
         try:
-            begin(first["text"], first["id"], first["about"])
+            begin(first["text"], first["id"], first["about"], answered)
             waiting(lambda kept: kept[1:])
             if rest and TALKING:
                 with Agent() as line:
@@ -835,12 +843,19 @@ def next_up():
             pass  # it is restarting; the next look at the conversation tries again
 
 
-def begin(text, turn, about):
+def catch_up(wait=5):
+    """Start on what was waiting when this page last stopped, even if nobody opens the conversation."""
+    while waiting():
+        next_up()
+        time.sleep(wait)
+
+
+def begin(text, turn, about, had=told):
     """Start a turn. The daemon drops it when the line that started it closes, so this holds the line until the turn ends,
     whoever is still looking."""
     line = Agent()
     try:
-        if told(line, turn):
+        if had(line, turn):
             line.__exit__()
             return
         line.ask("session.subscribe")
@@ -962,6 +977,9 @@ def own_conversation():
                 said.append({"from": "app", "text": ENDS[kind], "at": at, "id": e["turnId"]})
     if open_turn and open_turn not in talking:
         said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None, "id": open_turn})
+    # One marked read by a turn that was cut off waits again, then starts a turn or is read by another: it's shown once, where it is now.
+    still, last = {w["id"] for w in waiting()}, {row["id"]: i for i, row in enumerate(said) if row["from"] == "me"}
+    said = [row for i, row in enumerate(said) if row["from"] != "me" or last[row["id"]] == i and not (row.get("state") == "read" and row["id"] in still)]
     heard = {row["id"] for row in said}
     said += [{"from": "me", "text": w["text"], "at": w["at"], "id": w["id"], "state": "waiting", **({"about": w["about"]} if w["about"] else {})} for w in waiting() if w["id"] not in heard]
     return {"said": said, "working": bool(talking), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
@@ -1210,6 +1228,7 @@ def main():
             time.sleep(5)
         os._exit(0)  # the sitter that started it is gone; the next one starts its own
     threading.Thread(target=with_sitter, daemon=True).start()
+    threading.Thread(target=catch_up, daemon=True).start()
     s.serve_forever()
 
 
