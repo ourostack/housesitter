@@ -2624,6 +2624,105 @@ test('build-sweep only checks Colima below the floor, before the margin and with
   assert.deepEqual(timedOut.colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
 });
 
+// Checkouts whose engine/target links to <cache>/wt-<name>. The newest finished build is `newest`, unless a test says otherwise.
+function linkedBuilds() {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-linked-'))), cache = path.join(home, '.cache', 'app-target');
+  const old = new Date(Date.now() - 5 * 3600000), g = (cwd, ...a) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' });
+  const put = (f, body = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); };
+  const age = (p, at = old) => { if (fs.lstatSync(p).isDirectory()) for (const n of fs.readdirSync(p)) age(path.join(p, n), at); fs.lutimesSync(p, at, at); }; // `recursive` would follow the links
+  const main = path.join(home, 'Projects', 'app');
+  put(path.join(main, 'engine', 'Cargo.toml')); put(path.join(main, 'engine', '.gitignore'), 'target\n');
+  g(main, 'init', '-q', '-b', 'main'); g(main, 'add', '.'); g(main, 'commit', '-qm', 'init');
+  const checkout = (name) => { const dir = path.join(home, 'elsewhere', name); g(main, 'worktree', 'add', '-q', '-b', name, dir); return dir; };
+  const build = (name, { owner, tag = true, ready = true, at } = {}) => {
+    const dir = path.join(cache, `wt-${name}`);
+    put(path.join(dir, 'debug', 'app')); if (tag) put(path.join(dir, 'CACHEDIR.TAG')); if (ready) put(path.join(dir, '.tandem-ready'), ''); if (owner) put(path.join(dir, '.tandem-checkout'), `${owner}\n`);
+    age(dir, at); return dir;
+  };
+  const link = (dir, to) => { fs.symlinkSync(to, path.join(dir, 'engine', 'target')); age(dir); };
+  const linked = (name, o) => { const dir = checkout(name), to = build(name, { owner: dir, ...o }); link(dir, to); return { checkout: dir, dir: to }; };
+  const newest = () => linked('newest', { at: new Date(Date.now() - 4 * 3600000) });
+  const sweep = async ({ free = 10, commands = [], open = () => false, protect = [], idle = null, ...opts } = {}) => {
+    const { buildSweep } = await import('../src/disk-prune.mjs');
+    const real = realDiskDeps({ home, state: path.join(home, 'st'), openFresh: open, extraProtected: protect, repoRoots: [path.join(home, 'Projects')], laneRoots: [], sharedTmp: path.join(home, 'tmp') });
+    const r = await buildSweep({ now: true, ...opts }, { ...real, usage: () => ({ free: free * GIB, size: 100 * GIB }), caches: () => [], sessionScratch: () => [], buildCommands: () => commands, size: () => GIB, idle, simulators: null, sessionImages: null, colima: null, readSweep: () => null, writeSweep: () => {}, sweepLog: () => {} });
+    return { removed: r.removed.map((x) => path.basename(x.dir)).sort(), kept: r.kept };
+  };
+  return { home, cache, main, g, put, age, checkout, build, link, linked, newest, sweep, done: () => fs.rmSync(home, { recursive: true, force: true }) };
+}
+
+test('a Rust build a checkout links to outside itself goes when idle and leaves an empty folder; in use, shared, not build output or newest finished ones stay', async () => {
+  const f = linkedBuilds();
+  try {
+    const idle = f.linked('idle'), open = f.linked('open'), building = f.linked('building'), fresh = f.linked('fresh'), shared = f.linked('shared'), notBuild = f.linked('notes', { tag: false }), launchd = f.linked('launchd'), newest = f.newest();
+    f.put(path.join(fresh.dir, 'debug', 'app'));
+    f.link(f.checkout('sharer'), shared.dir);
+    const other = f.checkout('other'); f.link(other, f.build('theirs', { owner: idle.checkout }));
+    const crate = f.linked('crate'); f.put(path.join(crate.dir, 'Cargo.toml')); f.age(crate.dir);
+    const repo = f.linked('repo'); f.put(path.join(repo.dir, 'src', '.git', 'HEAD')); f.age(repo.dir);
+    const o = { commands: [`/usr/bin/rustc --out-dir ${building.checkout}/engine/target/debug/deps`], open: (p) => p === open.dir && [42], protect: [launchd.checkout] };
+    const want = { 'launchd or Housesitter runs from it': 1, 'a process has it open': 1, 'a build is running in its checkout': 1, 'it changed within 0.5 h': 1, 'more than one link points to it': 1, 'it belongs to another checkout': 1, 'it is the newest finished build, which new checkouts copy': 1 };
+    assert.deepEqual(await f.sweep({ ...o, dry_run: true }), { removed: ['wt-idle'], kept: want });
+    assert.ok(fs.existsSync(path.join(idle.dir, 'debug', 'app')), 'a preview removes nothing');
+    assert.deepEqual(await f.sweep(o), { removed: ['wt-idle'], kept: want });
+    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')), ['.tandem-checkout'], 'the link still leads to a folder, for the next build');
+    assert.equal(fs.readFileSync(path.join(idle.dir, '.tandem-checkout'), 'utf8'), `${idle.checkout}\n`);
+    for (const x of [open, building, fresh, shared, notBuild, launchd, newest, crate, repo]) assert.ok(fs.existsSync(path.join(x.dir, 'debug', 'app')), `${x.dir} stays whole`);
+    assert.deepEqual(fs.readdirSync(f.cache).filter((n) => n.includes('.gone-')), []);
+    assert.deepEqual((await f.sweep(o)).removed, [], 'the empty folder is not taken again');
+  } finally { f.done(); }
+});
+
+test('git is asked about the link, not the folder it leads to; above the floor the checkout and the folder must both be quiet and closed', async () => {
+  const f = linkedBuilds();
+  try {
+    f.newest();
+    const idle = f.linked('idle'), busy = f.linked('busy'), fresh = f.linked('fresh'), open = f.linked('open'), unignored = f.linked('unignored');
+    f.put(path.join(busy.checkout, 'notes.txt')); f.put(path.join(fresh.dir, 'debug', 'app'));
+    f.put(path.join(unignored.checkout, 'engine', '.gitignore'), 'target/\n'); f.age(unignored.checkout);
+    // Git writes each worktree's own files when it is made; age them, or every checkout counts as just used.
+    f.age(path.join(f.main, '.git', 'worktrees'));
+    const reflogs = fs.readdirSync(path.join(f.main, '.git', 'worktrees'), { recursive: true }).filter((n) => n.endsWith('logs/HEAD')).map((n) => path.join(f.main, '.git', 'worktrees', n));
+    for (const l of reflogs) { fs.writeFileSync(l, fs.readFileSync(l, 'utf8').replace(/> \d+ /g, `> ${Math.floor(Date.now() / 1000) - 5 * 3600} `)); const at = new Date(Date.now() - 5 * 3600000); fs.utimesSync(l, at, at); }
+    const r = await f.sweep({ free: 90, open: (p) => p === open.dir && [42] });
+    assert.deepEqual(r.removed, ['wt-idle']);
+    assert.deepEqual(r.kept, { 'its checkout changed within 2 h': 2, 'a process has its checkout open': 1, 'git does not ignore it': 1, 'it is the newest finished build, which new checkouts copy': 1 });
+    void idle;
+  } finally { f.done(); }
+});
+
+test('beside linked builds, one whose recorded checkout is gone goes; no record, a checkout that is there, an unmounted volume and the newest finished stay', async () => {
+  const f = linkedBuilds();
+  try {
+    f.linked('a'); f.build('gone', { owner: path.join(f.home, 'elsewhere', 'gone') });
+    f.build('norecord'); f.build('present', { owner: f.checkout('present') }); f.build('unmounted', { owner: '/Volumes/dp-not-mounted/app' });
+    const dead = spawnSync('true').pid;
+    for (const pid of [dead, process.pid]) f.build(`cut.housesitter.gone-${pid}`, { owner: path.join(f.home, 'elsewhere', 'gone') });
+    const last = f.build('last', { owner: path.join(f.home, 'elsewhere', 'last'), at: new Date(Date.now() - 4 * 3600000) });
+    assert.deepEqual((await f.sweep()).removed, ['wt-a', `wt-cut.housesitter.gone-${dead}`, 'wt-gone']);
+    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')), ['.tandem-checkout'], 'a checkout that only moved can still build through its link');
+    assert.deepEqual(fs.readdirSync(f.cache).sort(), ['wt-a', 'wt-gone', `wt-cut.housesitter.gone-${process.pid}`, path.basename(last), 'wt-norecord', 'wt-present', 'wt-unmounted'].sort());
+  } finally { f.done(); }
+});
+
+test('a linked build stays while a command names the link, and one directly under ~/code waits 24 h in safe mode', async () => {
+  const f = linkedBuilds();
+  try {
+    const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
+    const polled = f.linked('polled'), loose = f.checkout('loose'), dir = path.join(f.home, 'code', 'loose-target');
+    f.put(path.join(dir, 'CACHEDIR.TAG')); f.age(dir); f.link(loose, dir);
+    f.newest();
+    const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
+    const taken = (safeMode) => sweepBuildOutput({ t: { ...DP, safeMode, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null, size: () => GIB }, dry: true, out: () => {}, keep: () => {}, isOpen: () => false }).removed.map((x) => x.dir).sort();
+    assert.deepEqual(taken(false), [polled.dir, dir].sort());
+    assert.deepEqual(taken(true), [polled.dir]);
+    // Above the floor only the idle agents stage takes them: git has just made these checkouts.
+    const idleSweep = (command) => f.sweep({ free: 90, dry_run: true, t: { idleAgents: true, idleAgentQuiet: 3600000 }, idle: () => ({ ...real.idle(), folders: () => [], processes: () => [{ command, cwd: '/' }] }) });
+    assert.deepEqual((await idleSweep('sleep 30')).removed, ['loose-target', 'wt-polled']);
+    assert.deepEqual((await idleSweep(`${polled.checkout}/engine/target/debug/app --poll`)).removed, ['loose-target']);
+  } finally { f.done(); }
+});
+
 test('build-sweep runs daily, and on every pass under the disk floor, where it judges each folder by itself, takes caches and stops past the floor', async () => {
   const { buildSweep, buildSweepSummary, diskPruneSettings } = await import('../src/disk-prune.mjs');
   const t = diskPruneSettings({ floor_gib: 100 });
