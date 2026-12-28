@@ -97,9 +97,9 @@ import XCTest
         sleep(1)
         check("with words typed") { app.seesLastAnswer(over: box) }
         app.buttons["Send"].firstMatch.tap()
-        // The first message asks whether answers may be sent as notifications.
-        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        if no.waitForExistence(timeout: 3) { no.tap() }
+        // The first message asks whether answers may be sent as notifications. iOS keeps the answer, and `testTappingANotification` needs a yes.
+        let yes = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch
+        if yes.waitForExistence(timeout: 3) { yes.tap() }
         XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes")
         sleep(2)
         check("once it answers") { app.seesNewAnswer(over: box) }
@@ -125,12 +125,16 @@ import XCTest
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start("13")
-        let offer = see("Get told when a Mac needs you")
-        for _ in 0..<4 where !offer.isHittable { app.swipeUp() }
-        offer.tap()
-        let allow = springboard.alerts.buttons["Allow"].firstMatch
-        if allow.waitForExistence(timeout: 20) { allow.tap() }
-        XCTAssertTrue(offer.waitForNonExistence(timeout: 20), "notifications are on")
+        // iOS keeps the answer when CI tries this again on the same phone, and then there is no offer.
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        if offer.waitForExistence(timeout: 10) {
+            for _ in 0..<4 where !offer.isHittable { app.swipeUp() }
+            offer.tap()
+            let allow = springboard.alerts.buttons["Allow"].firstMatch
+            XCTAssertTrue(allow.waitForExistence(timeout: 20), "iOS asks")
+            allow.tap()
+            XCTAssertTrue(offer.waitForNonExistence(timeout: 20), "notifications are on")
+        }
 
         let chat = app.descendants(matching: .any)["Conversation with Housesitter"].firstMatch
         for (held, leave) in [("in front", {}), ("behind the home screen", { XCUIDevice.shared.press(.home) }), ("not running", { self.app.terminate() })] as [(String, () -> Void)] {
