@@ -151,7 +151,7 @@ async function storeSecret(x, name, value) {
 // Seal this Mac's peer-link key on the KVM, with the owner's standing authorization (config peer.standing_auth) beside it,
 // so a signed request for a privileged op needs no one at a console. Used by the adopt step and `peer authorize`.
 // `keyOnly` (a second controller, `controller add`) sends the key alone: what the owner authorized on the KVM stays as it is.
-export const peerKid = () => `mac-${os.hostname().replace(/\.local$/, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'controller'}`;
+export const peerKid = (host = os.hostname()) => `mac-${host.replace(/\.local$/, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20) || 'controller'}`;
 export async function pushPeerTrust(x, { keyOnly = false } = {}) {
   const dir = path.dirname(x.configFile);
   const k = PS.ensureKey(dir, peerKid());

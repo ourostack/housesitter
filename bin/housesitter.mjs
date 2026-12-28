@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
 import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps, kvmAddress } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
-import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor } from '../src/doctor.mjs';
+import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor, signingBlocked, signingFacts, signingItem } from '../src/doctor.mjs';
 import { alertFacts, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
 import { pluginItem, readKvmPlugin } from '../src/kvm-plugin.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
@@ -361,7 +361,22 @@ async function fleetCheckIn(opt, json, password = null) {
   // Beside the rest: looking at the apps takes 8 seconds, and the check-in need not wait for that.
   const memory = job && !opt.uninstall ? lookAtMemory({ agent: diskAgent, name: fleet.name, cfg }) : null;
   let kvms, net;
-  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { await checkDisk(); await memory; throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');
+  try {
+    net = CheckIn.tailnet();
+    kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net);
+    if (net.odd) console.error(`Tailscale answered "${net.odd}" at first, and its status when asked again.`);
+  } catch (e) {
+    const again = job ? CheckIn.netAgain(Rec.readJson(lastNet)) : null;
+    if (again) { net = again; kvms = await CheckIn.heardFrom(again.kvms, again); }
+    if (!kvms?.some((k) => k.silent)) { await checkDisk(); await memory; throw new Refusal('action-failed', `${e.message}, then run this again`); }
+    console.error(`${e.message}. Checking in with the KVMs it named last time.`);
+  }
+  if (job && net.status) {
+    const now = CheckIn.lastNet(net);
+    try { if (JSON.stringify(now) !== JSON.stringify(Rec.readJson(lastNet))) fs.writeFileSync(lastNet, JSON.stringify(now)); }
+    catch (e) { console.error(`the KVMs were not saved for a check-in without Tailscale: ${e.message}`); }
+  }
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
   if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
@@ -977,28 +992,38 @@ async function main() {
     const shell = root ? await root('true') : { status: 255, stderr: 'no root key here' };
     const plugin = await readKvmPlugin(shell.status === 0 ? root : null);
     const sitter = await KvmUpdate.readKvmSitter(shell.status === 0 && !mac.kvm?.sitter_home ? root : null, sit.status);
-    const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name) });
+    const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name), signer: PeerSign.loadKey(path.dirname(configPath()))?.kid ?? null });
     const access = await Access.kvmAccess({ name, mac, mine: Access.here({ facts: admin, shell, kvmError: kvm.error }), local: Boolean(opt.local), vaultOf });
     const peers = opt.local ? null : await CheckIn.watchingKvms(targetKvm(mac, sit));
     const now = Date.now();
     const local = localChecks({ mac, cfg: loadConfig(), here: admin.here, sit, now });
     const alerts = alertFacts({ mac, sit, local, peers, now });
     const startup = startupFacts(sit.status, local.automatic);
-    if (json) { emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access, kvm_plugin: plugin, kvm_sitter: sitter, kvm_alerts: alerts, startup, ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) }); return 0; }
+    const signing = opt.local ? null : signingFacts(mac, sit, access, now);
+    const signingExit = cmd === 'doctor' && signingBlocked(signing) ? 3 : 0;
+    if (json) {
+      emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access: access.map(({ self, ...h }) => h), signing, kvm_plugin: plugin, kvm_sitter: sitter, kvm_alerts: alerts, startup,
+        ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) });
+      return signingExit;
+    }
     if (opt.plain) {
       console.log(kvm.error ? `KVM: not reached (${kvm.error})` : `KVM via ${kvm.via}: ${kvm.model || 'kvmd'}; video ${kvm.video.online ? `on, ${kvm.video.resolution}` : 'no signal'}; keyboard ${kvm.hid.keyboard_online ? 'online' : 'offline'}`);
       console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: no status (${(sit.errors || []).join('; ') || 'no route'})`);
       console.log(`KVM access: ${accessLine(access)}`);
+      if (signing) {
+        const { text, fix } = signingItem(name, signing);
+        console.log(`KVM access: ${text}${fix ? `. ${fix.cmd} (${fix.why})` : ''}`);
+      }
       console.log(KvmUpdate.sitterItem(sitter, name).text);
       console.log(pluginItem(plugin, name).text);
       for (const item of kvmAlertItems(alerts, now)) console.log(`KVM alerts: ${item.text}`);
       if (alerts.install) console.log(`On this Mac: housesitter watch-kvm ${name} --install`);
-      return 0;
+      return signingExit;
     }
     // This Mac's outbox token, as GitHub sees it now: one read of the status gist.
     const gh = mac.outbox?.gist ? O.gistClient({ token: () => (mac.outbox.token && secretStore().get(mac.outbox.token)) || O.ghCliToken() }) : null;
     if (gh) await gh.get(mac.outbox.gist).catch(() => {});
-    const model = buildDoctor({ name, mac, kvm, sit, access, plugin, sitter, outboxToken: gh?.seen, alerts, startup, now });
+    const model = buildDoctor({ name, mac, kvm, sit, access, signing, plugin, sitter, outboxToken: gh?.seen, alerts, startup, now });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
     return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked || model.agentBlocked) ? 3 : 0;
   }

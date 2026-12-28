@@ -57,7 +57,7 @@ const loader = `
     }
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
-    if (file.endsWith('/tailscale')) return made.offline ? { status: 1 } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
+    if (file.endsWith('/tailscale')) return made.offline ? { status: 1 } : made.words && (note({ tailscale: true }), fs.readFileSync(process.env.SEEN, 'utf8').split('"tailscale"').length - 1 <= made.words) ? { status: 0, stdout: 'The Tailscale CLI failed to start' } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
     if (file.endsWith('/ouro-v2')) return ['ferry', 'gull'].includes(args[2]) ? { status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) } : { status: 1, stdout: '{"ok":false}' }; // a running agent answers only to its own spelling
     if (file === '/usr/bin/sudo') return { status: 0 };
     return { status: 1, stdout: '', stderr: 'made up' };
@@ -78,6 +78,7 @@ const loader = `
   };
   syncBuiltinESMExports();
   globalThis.fetch = async (url, opts) => {
+    if (made.kvmDown) throw new Error('no route');
     if (url.endsWith(':8443/api/macs')) return Response.json({ macs: [] });
     if (url.endsWith(':8443/api/check-in')) {
       const b = JSON.parse(opts.body);
@@ -167,6 +168,22 @@ test('a failed or held minute job promises neither check-ins nor iPhone alerts',
     assert.deepEqual(r.said, []);
   }
   assert.match(held.stdout, /off on purpose/);
+});
+
+test('a check-in gets through when Tailscale answers in words, at first or every time', (t) => {
+  const m = mac(t, { name: 'Studio' }), pages = (r) => r.all.filter((x) => x.page).length;
+  const never = m.job({ words: 9 });
+  assert.deepEqual([never.status, pages(never)], [1, 0], 'with no check-in before it there is no KVM to go to');
+  assert.match(never.stderr, /answered "The Tailscale CLI failed to start"/);
+  const once = m.job({ words: 1 });
+  assert.deepEqual([once.status, pages(once)], [0, 1], once.stderr);
+  assert.match(once.stderr, /"The Tailscale CLI failed to start" at first/);
+  const still = m.job({ words: 9 });
+  assert.deepEqual([still.status, pages(still)], [0, 1], still.stderr);
+  assert.match(still.stderr, /with the KVMs it named last time/);
+  const alone = m.job({ words: 9, kvmDown: true });
+  assert.deepEqual([alone.status, pages(alone)], [1, 0]);
+  assert.match(alone.stderr, /check that it runs, then run this again/);
 });
 
 const diskSpace = (r) => r.all.find((x) => x.page).record.problems.filter((p) => p.startsWith('disk '));

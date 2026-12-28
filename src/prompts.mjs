@@ -193,7 +193,7 @@ export async function openPrompts(before = [], { windows, words, looked = [] } =
     const key = `${owner} ${id}`, known = settled(before.find((w) => w.key === key)) ?? { key, owner, at: iso(now) };
     const sooner = looked.find((w) => w.up && w.owner === owner && w.id === id && w.at < known.at);
     if (!sooner) return known;
-    const { earlier, asked, asked_at, ...rest } = known; // who asked was looked for around the later time
+    const { earlier, asked, asked_at, hour, hour_at, ...rest } = known; // who asked was looked for around the later time
     return { ...rest, at: sooner.at };
   });
   const seen = new Set(before.map((w) => w.key));
@@ -283,6 +283,7 @@ export const whyNotDeny = ({ texts, buttons, names, ps }) => {
  *  told about. `up` is what openPrompts gave; what comes back is to be saved in its place. */
 export async function closeAbandoned(up, { deps: d = realDeps({}), now = Date.now(), log = () => {} } = {}) {
   const out = [];
+  let slow = false;
   for (const was of up) {
     const w = { ...was };
     out.push(w);
@@ -291,7 +292,14 @@ export async function closeAbandoned(up, { deps: d = realDeps({}), now = Date.no
     try {
       if (w.earlier) { stays('it was there before Housesitter looked, so who asked is not known'); continue; }
       const at = Date.parse(w.at);
-      if (!w.asked?.length) {
+      // macOS logs who asked when they ask, but holds a prompt back while another is up. So one that the log around it did not
+      // settle may have been asked for long before. An hour of log is slow: it is read once, for one prompt at a check-in.
+      if (w.left && !w.hour && !slow && !resting(w, now, w.hour_at)) {
+        slow = true; w.hour_at = iso(now);
+        const text = await d.log({ from: at - HOUR, to: at + 5000, timeoutMs: 60000 });
+        if (text !== null) { w.hour = true; w.asked = keychainAskers(text); }
+        else if (!w.asked?.length) { stays("macOS's log could not be read, so who asked is not known"); continue; }
+      } else if (!w.asked?.length && !w.hour) {
         if (resting(w, now, w.asked_at)) continue;
         w.asked_at = iso(now);
         const text = await d.log({ from: at - 2 * MIN, to: at + 5000 });
@@ -414,7 +422,7 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
       await new Promise((ok) => { setTimeout(ok, 1000); }); // it takes a moment to go
       return !lost || (r && !r.no) ? r : { no: r?.no || 'the script that presses Deny gave no answer', unsure: true };
     },
-    log: async ({ from, to } = {}) => { const r = await run('/usr/bin/log', ['show', ...(from ? ['--start', `@${Math.floor(from / 1000)}`, '--end', `@${Math.ceil(to / 1000)}`] : ['--last', '1h']), '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs: 15000 }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
+    log: async ({ from, to, timeoutMs = 15000 } = {}) => { const r = await run('/usr/bin/log', ['show', ...(from ? ['--start', `@${Math.floor(from / 1000)}`, '--end', `@${Math.ceil(to / 1000)}`] : ['--last', '1h']), '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
     appCrashes: async (times, now) => appCrashes(diag, times, now),
     crashes: async (since) => [diag, '/Library/Logs/DiagnosticReports'].flatMap((dir) => {
       try { return fs.readdirSync(dir).filter((f) => f.endsWith('.ips') && !/^(?:ExcUserFault_|JetsamEvent)/.test(f) && fs.statSync(path.join(dir, f)).mtimeMs > since).map((f) => f.replace(/-\d{4}-\d\d-\d\d-.*$/, '')); } catch { return []; }

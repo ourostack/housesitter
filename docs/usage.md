@@ -45,14 +45,18 @@ housesitter plug <mac> adopt <ip>|status|prove|watch --kvm   a plug on the KVM's
 
 housesitter status <mac> [--plain|--private|--json] [--local]
                                          ALERTS says who watches this KVM and who can hear if it goes silent.
-                                         --local skips other controllers and KVMs. --json includes kvm_alerts and kvm_plugin.
+                                         --local skips other controllers and KVMs. --json includes kvm_alerts, kvm_plugin
+                                         and signing (covered, unchecked, incomplete or unknown; null for the local probe
+                                         or an outbox-only entry without controllers).
                                          sitter.oom lists the KVM kernel's memory kills and Housesitter's reply status.
                                          The plugin version is the installed copy, compared with this CLI's release.
                                          Without KVM admin access its version is unknown, not necessarily absent.
-housesitter doctor <mac> [--private]     everything in one screen: what the KVM sees, the Mac, the budgets
+housesitter doctor <mac> [--plain|--private|--json]    what the KVM sees, the Mac, the budgets
                                          (--private hides the picture, for a screenshot or a screen share)
                                          KVM ACCESS says whose root key and password get into the KVM right now, each one
-                                         tried; housesitter status says it too
+                                         tried, and whose signing key the sitter reports as readable. Doctor exits 3 if
+                                         fewer than two controllers are listed or a signing key is missing, unreadable
+                                         or unconfirmed. A Mac that doesn't answer is a warning if the KVM reads a key under its name.
 housesitter look <mac>                   one read-only look at the screen   (--picture <file>: a saved one). A sitter older than 0.6.140
                                          gives only its picture, and may nudge the pointer to take it
 housesitter screenshot <mac> [--out f.jpg] [--max-width 1280]
