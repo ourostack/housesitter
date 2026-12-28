@@ -194,6 +194,42 @@ test('fleet run --serve exits successfully and logs a rate limit, but fails on a
   }
 });
 
+test('asking about the fleet by hand names a rate limit and when it ends, and keeps the sign-in advice for a refused one', () => {
+  const bin = new URL('../bin/housesitter.mjs', import.meta.url).pathname;
+  const run = (args, fetchSource) => {
+    const dir = dirFor('cli-limit');
+    fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nprintf test-token\n', { mode: 0o755 });
+    return spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(fetchSource)}`, bin, 'fleet', ...args], {
+      encoding: 'utf8', env: { ...process.env, GH_TOKEN: 'test-token', HOUSESITTER_CONFIG: path.join(dir, 'config.json'), PATH: `${dir}:${process.env.PATH}` },
+    });
+  };
+  const reset = Math.floor(Date.now() / 1000) + 1800;
+  const limit = `new Response('{"message":"API rate limit exceeded"}', {status: 403, headers: {'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '${reset}'}})`;
+  const ends = new RegExp(`GitHub's rate limit is in force\\. Try again after ${new Date(reset * 1000).toISOString().replace('.000Z', 'Z')}`);
+  for (const args of [['run', '--status'], ['run', 'laptop', 'say-hi', '--why', 'a test'], []]) {
+    const limited = run(args, `globalThis.fetch = async () => ${limit}`);
+    assert.equal(limited.status, 1, limited.stderr);
+    assert.match(limited.stderr, ends);
+    assert.doesNotMatch(limited.stderr, /signed in/);
+    for (const [status, message] of [[401, 'Bad credentials'], [403, 'Resource not accessible by personal access token'], [404, 'Not Found']]) {
+      const refused = run(args, `globalThis.fetch = async () => new Response('{"message":"${message}"}', {status: ${status}})`);
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, new RegExp(`HTTP ${status}: ${message}.*Check that gh is signed in.*HOUSESITTER_FLEET_GIST names`));
+    }
+  }
+  // Once the request is out, no failure to read its result may send anyone to ask for the step a second time.
+  const beat = JSON.stringify(JSON.stringify({ files: { 'laptop.json': { content: JSON.stringify({ machine: 'laptop', at: new Date().toISOString() }) } } }));
+  for (const [answer, why] of [[limit, /GitHub's rate limit is in force\. To see it, run housesitter fleet run --status --id [0-9a-f]+ after /], [`new Response('{}', {status: 502})`, /HTTP 502.*To see it, run housesitter fleet run --status --id [0-9a-f]+/]]) {
+    const waited = run(['run', 'laptop', 'say-hi', '--wait', '30', '--json', '--why', 'a test'], `let asked = false; const later = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => later(f, ms === 15000 ? 1 : ms, ...a);
+      globalThis.fetch = async (_url, o) => { if (o?.method === 'PATCH') { asked = true; return new Response('{}', {status: 200}); } return asked ? ${answer} : new Response(${beat}, {status: 200}); }`);
+    assert.equal(waited.status, 1, waited.stdout + waited.stderr);
+    const { message } = JSON.parse(waited.stdout);
+    assert.match(message, /laptop was asked to run "say-hi", so don't ask again/);
+    assert.match(message, why);
+    assert.doesNotMatch(message, /signed in/);
+  }
+});
+
 test('a timeout is killed and reported, files older than two days go, and an unchanged gist costs one conditional read', async () => {
   const dir = dirFor('time'); const g = fakeGist(); const calls = [];
   await requestRun({ gh: g, gistId: 'g', dir, from: 'mini', to: 'laptop', step: 'say-hi', now: NOW - 1000, id: '777777777777' });
