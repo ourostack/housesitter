@@ -531,6 +531,9 @@ async function runRestart(opts, deps, log, run) {
   run.started = started;
   const write = (o) => {
     try {
+      // Another restart may start during a long hold, and the record is its own from then on.
+      const other = run.held && deps.restartState?.()?.started;
+      if (other && other !== started) return;
       deps.status?.({
         started, updated: new Date(deps.now()).toISOString(),
         ...(o.state === 'running' && run.runner ? { runner: run.runner } : {}),
@@ -691,7 +694,7 @@ async function restartSteps(opts, deps, log) {
   if (opts.run.stopped) return fail('stopped', 'restart cancelled');
   if (opts.safe_point) {
     const heldSince = new Date(deps.now()).toISOString();
-    const holding = (name) => { if (!opts.run.stopped) opts.run.write({ state: 'running', step: name, held_since: heldSince }); };
+    const holding = (name) => { if (!opts.run.stopped) opts.run.write({ state: 'running', step: name, held_since: heldSince }); opts.run.held = true; };
     const a = await opts.safe_point({ before, asked, lanes, report, holding });
     step(a?.what || 'sessions are at a safe point; the app is left running');
     report.ok = true;

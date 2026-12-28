@@ -209,8 +209,8 @@ test('the quiet hours with nobody at the Mac, and the install starting, each run
 });
 
 test('an overnight hold stays fresh for peer-watch, but a job that stops holding is reported, unless the Mac restarted as planned', { skip }, async () => {
-  for (const end of ['held to the end', 'job died', 'Mac restarted']) {
-    const dies = end !== 'held to the end';
+  for (const end of ['held to the end', 'job died', 'Mac restarted', 'another restart']) {
+    const dies = end === 'job died' || end === 'Mac restarted';
     let now = Date.now();
     const w = await world({ hour: 3, now: () => now });
     w.log = tonight(QUEUED, { at: now });
@@ -220,16 +220,19 @@ test('an overnight hold stays fresh for peer-watch, but a job that stops holding
     const p = { peek: async () => ({ messages: [] }), flush: async () => ({}), send: async (text) => { notices.push(text); } };
     const watch = peerWatch({ p, dir: path.join(w.root, 'peer'), restartDir: w.deps.state, clock: () => now, bootedAt: () => booted, probe: async () => true });
     const status = () => JSON.parse(fs.readFileSync(path.join(w.deps.state, 'status.json'), 'utf8'));
+    w.deps.restartState = status;
+    const theirs = { state: 'failed', step: 'failed at quit', started: 'another', updated: 'then' };
     let holdingAt;
     w.deps.sleep = async (ms) => {
       if (!w.armed.length) {
         await new Promise((resolve) => setTimeout(resolve, 1));
         return;
       }
-      assert.match(status().step, /^holding until .* for the Mac to restart$/);
+      if (status().started !== 'another') assert.match(status().step, /^holding until .* for the Mac to restart$/);
       holdingAt ??= now;
       if (dies && now - holdingAt >= 30 * 60000) throw new Error('job stopped');
       now += ms;
+      if (end === 'another restart') { if (now - holdingAt === 30 * 60000) w.deps.status(theirs); return; }
       if ((now - holdingAt) % (5 * 60000) === 0) {
         await watch.tick();
         assert.deepEqual(notices, [], 'a live hold does not trigger a restart notice');
@@ -254,7 +257,8 @@ test('an overnight hold stays fresh for peer-watch, but a job that stops holding
       assert.equal(result.decision.code, 'night');
       assert.ok(now - holdingAt >= 65 * 60000);
       assert.deepEqual(notices, []);
-      assert.equal(status().state, 'done');
+      if (end === 'another restart') assert.deepEqual(status(), theirs, 'the record of a restart that began during the hold is left alone');
+      else assert.equal(status().state, 'done');
     }
     await w.done();
   }
