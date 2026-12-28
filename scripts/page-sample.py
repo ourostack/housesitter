@@ -243,7 +243,7 @@ def existing_macs():
     """The windows a pair of already-installed Macs get, not names chosen by the test."""
     sample = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sample)
-    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")])
+    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")], timeout=50)  # inside the minute Ouro check waits, so the log names it
     for line in records.splitlines():
         body = json.loads(line)
         sample.HOME = tempfile.mkdtemp(prefix="existing-mac-")
