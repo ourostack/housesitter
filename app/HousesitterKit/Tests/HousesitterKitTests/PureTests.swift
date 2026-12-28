@@ -47,6 +47,25 @@ import Testing
 }
 
 @MainActor @Suite struct FleetTests {
+    @Test func identityFailureNeedsTheRightStatusAndMessage() {
+        let message = "Can't check your identity with Tailscale. Try again in a moment."
+        #expect(Fleet.identityFailure(KVMError(said: message, status: 503)))
+        #expect(!Fleet.identityFailure(KVMError(said: message, status: 500)))
+        #expect(!Fleet.identityFailure(KVMError(said: "Another failure", status: 503)))
+        #expect(!Fleet.identityFailure(KVMError()))
+        #expect(!Fleet.identityFailure(nil))
+    }
+
+    @Test func aKVMThatCannotCheckYouHidesNoOtherTrouble() {
+        var macs = Self.macs(#"[{"name":"A","word":"Frozen","tone":"bad","kvm":"https://a.example"},{"name":"B","word":"Awake","tone":"good","kvm":"https://b.example"}]"#)
+        macs[1].lost = true
+        let unsure: Set = [URL(string: "https://b.example")!]
+        #expect(Fleet.gable(macs, reachedAny: true, identityTrouble: unsure).words == "2 Macs need a look")
+        #expect(Fleet.gable([macs[1]], reachedAny: true, identityTrouble: unsure).words == "B’s KVM can’t check who you are")
+        #expect(Fleet.gable([macs[1]], reachedAny: true).words == "Can’t reach B")
+        #expect(Fleet.gable(macs, reachedAny: false, identityTrouble: unsure).words == "Can’t check who you are")
+    }
+
     static func macs(_ json: String) -> [Mac] { try! JSONDecoder().decode([Mac].self, from: Data(json.utf8)) }
     let studio = KVM("kvm-studio.example")!, garage = KVM("kvm-garage.example")!
 

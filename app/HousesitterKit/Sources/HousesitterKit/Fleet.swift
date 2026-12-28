@@ -10,6 +10,10 @@ import Observation
     public private(set) var reachedAny: Bool?
     /// Since when each KVM has been asked without an answer.
     private var silent: [URL: Date] = [:]
+    /// When each KVM last answered that it can't check who you are.
+    private var unsure: [URL: Date] = [:]
+    /// The KVMs that have only answered that for ``patience``: they are there, so their power and network are fine.
+    public private(set) var identityTrouble: Set<URL> = []
     static let patience: TimeInterval = 15
     /// What kept the last thing you started from reaching a KVM, until the next try.
     public private(set) var failed: [Mac.ID: String] = [:]
@@ -102,17 +106,22 @@ import Observation
                 continue
             }
             asked += next
-            await withTaskGroup(of: (KVM, Answer?).self) { group in
+            await withTaskGroup(of: (KVM, Answer?, KVMError?).self) { group in
                 for kvm in next {
                     silent[kvm.url] = silent[kvm.url] ?? .now
-                    group.addTask { (kvm, try? await kvm.ask("/api/macs", timeout: 5, as: Answer.self)) }
+                    group.addTask {
+                        do { return (kvm, try await kvm.ask("/api/macs", timeout: 5, as: Answer.self), nil) }
+                        catch { return (kvm, nil, error as? KVMError) }
+                    }
                 }
-                for await (kvm, said) in group {
+                for await (kvm, said, error) in group {
+                    if Self.identityFailure(error) { unsure[kvm.url] = .now } else if said != nil || error?.status != nil { unsure[kvm.url] = nil }
                     answers[kvm] = said?.macs
                     if let said { (silent[kvm.url], desks[kvm.url]) = (nil, said.desk); settle(asked, answers) } // one that is slow holds up no other
                 }
             }
         }
+        if !answers.isEmpty { unsure = unsure.filter { kvm, _ in asked.contains { $0.url == kvm } } } // while none does, one still being looked for is no less there
         settle(asked, answers, over: true)
         guard !answers.isEmpty else { return }
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
@@ -134,16 +143,29 @@ import Observation
     /// The first KVM to answer by the name they all ask for. It names the rest.
     private func look() async -> [KVM] {
         let places = await find()
-        (tailscaleOff, unnamed) = (places == nil, places?.isEmpty == true)
-        return await withTaskGroup(of: KVM?.self) { group in
-            for kvm in places ?? [] { group.addTask { (try? await kvm.ask("/api/macs", timeout: 5, as: Answer.self)) == nil ? nil : kvm } }
-            for await kvm in group { if let kvm { group.cancelAll(); return [kvm] } }
-            return []
+        // A KVM says it can't check who you are only to a phone that reached it through Tailscale, so one just heard saying so means it's on.
+        tailscaleOff = places == nil && !unsure.values.contains { $0 >= askedAt }
+        unnamed = places?.isEmpty == true
+        return await withTaskGroup(of: (KVM, Bool, Bool).self) { group in
+            for kvm in places ?? [] {
+                group.addTask {
+                    do { _ = try await kvm.ask("/api/macs", timeout: 5, as: Answer.self); return (kvm, true, false) }
+                    catch { return (kvm, false, Self.identityFailure(error as? KVMError)) }
+                }
+            }
+            var identityFailures: [KVM] = []
+            for await (kvm, answered, identityFailed) in group {
+                if answered { group.cancelAll(); return [kvm] }
+                if identityFailed { unsure[kvm.url] = .now; identityFailures.append(kvm) }
+            }
+            return identityFailures
         }
     }
 
     private func settle(_ asked: [KVM], _ answers: [KVM: [Mac]], over: Bool = false) {
         let old = silent.filter { -$0.value.timeIntervalSinceNow >= Self.patience }
+        // One try it doesn't answer at all is no reason yet to send anyone to its power and network.
+        identityTrouble = Set(old.keys.filter { kvm in unsure[kvm].map { -$0.timeIntervalSinceNow < Self.patience + 5 } ?? false })
         guard let merged = Self.merge(asked, answers) else {
             for i in macs.indices {
                 macs[i].reached = false
@@ -170,6 +192,23 @@ import Observation
         // Those that need a person come first; the rest keep their order.
         macs = list.filter { $0.needsYou || $0.plugOff } + list.filter { !$0.needsYou && !$0.plugOff }
         sitter = Self.sitter(added, list, was: sitter)
+    }
+
+    nonisolated static func identityFailure(_ error: KVMError?) -> Bool {
+        error?.status == 503 && error?.said == "Can't check your identity with Tailscale. Try again in a moment."
+    }
+
+    public func identityTrouble(_ mac: Mac) -> Bool {
+        mac.kvm.map { identityTrouble.contains($0) } ?? false
+    }
+
+    /// Nothing gives a usable answer, and every KVM asked says it can't check who you are: the gable says so once, for all.
+    public var identityTroubleEverywhere: Bool { reachedAny == false && !silent.isEmpty && identityTrouble.count == silent.count }
+
+    /// Why Housesitter's own word is old, or nil while its KVM answers.
+    public var sitterTrouble: String? {
+        guard reachedAny == false || sitterDown != nil else { return nil }
+        return (sitter.map { identityTrouble.contains($0.kvm) } ?? identityTroubleEverywhere) ? "Its KVM answers, but can’t check who you are" : "Can’t reach Housesitter right now"
     }
 
     /// The Mac Housesitter runs beside, when nothing there has answered for ``patience`` and another KVM does: the phone's own line is fine then.
@@ -271,7 +310,7 @@ import Observation
 
     /// How they all are, short enough for the gable, and shorter still for when a long name doesn't fit.
     public var gable: Gable {
-        Self.gable(macs, reachedAny: reachedAny, tailscaleOff: tailscaleOff, asks: asks, held: desk?.held.count ?? 0)
+        Self.gable(macs, reachedAny: reachedAny, tailscaleOff: tailscaleOff, asks: asks, held: desk?.held.count ?? 0, identityTrouble: identityTrouble)
     }
 
     public struct Gable: Equatable, Sendable {
@@ -283,11 +322,13 @@ import Observation
     }
 
     /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
-    static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0) -> Gable {
+    static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0, identityTrouble: Set<URL> = []) -> Gable {
+        if reachedAny == false, !tailscaleOff, !identityTrouble.isEmpty { return Gable(words: "Can’t check who you are") }
         if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
         let need = macs.filter(\.inTrouble)
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
         if let one = need.first {
+            if one.lost, let kvm = one.kvm, identityTrouble.contains(kvm) { return Gable(words: "\(one.title)’s KVM can’t check who you are", lines: "\(one.title)’s KVM can’t\ncheck who you are", short: "Can’t check who you are") }
             if one.lost { return Gable(words: "Can’t reach \(one.title)", lines: "Can’t reach\n\(one.title)", short: "Can’t reach one Mac") }
             return Gable(words: "\(one.title): \(one.how)", lines: one.empty ? nil : "Look in on\n\(one.title)", short: one.empty ? nil : "One Mac: \(one.how)")
         }

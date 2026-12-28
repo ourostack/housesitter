@@ -300,6 +300,7 @@ def chat(rows):
 
 answer, BUSY, ASKED, TELLS = page.Handler.do_GET, [0.0], [None], threading.Event()
 TELLS.set()
+UNSURE = threading.Event()
 checks = itertools.count(1)
 
 
@@ -307,10 +308,13 @@ def get(self):
     """Addresses for tests: how often a Mac's hands were reached for, how many seconds ago the Macs were asked for, a KVM too
     busy to give its conversation for 15 s, a conversation that is long, or not begun, answers that arrive all at
     once, and an agent that reads what is said during its next long job only once `/sample/reads` is asked for. After `/sample/macs/hold` no KVM says how its Mac is until
-    `/sample/macs/go`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
+    `/sample/macs/go`, and after `/sample/macs/unsure` none can check who asks until `/sample/macs/sure`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
     can't: only the Mac has `simctl`."""
     if self.path in ("/sample/macs/hold", "/sample/macs/go"):
         (TELLS.set if self.path.endswith("go") else TELLS.clear)()
+        return self.answer(200, {"ok": True})
+    if self.path in ("/sample/macs/unsure", "/sample/macs/sure"):
+        (UNSURE.set if self.path.endswith("unsure") else UNSURE.clear)()
         return self.answer(200, {"ok": True})
     if self.path in ("/sample/unread", "/sample/reads"):
         (READS.set if self.path.endswith("reads") else READS.clear)()
@@ -351,6 +355,8 @@ def get(self):
     if self.path == "/api/macs":
         ASKED[0] = time.time()
         TELLS.wait(120)
+        if UNSURE.is_set():
+            return self.answer(503, {"error": "Can't check your identity with Tailscale. Try again in a moment."})
     if self.path == "/sample/busy":
         BUSY[0] = time.time() + 15
         return self.answer(200, {"ok": True})

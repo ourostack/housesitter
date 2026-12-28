@@ -367,6 +367,7 @@ class Control(ServerCase):
                 run = MagicMock(side_effect=result if isinstance(result, Exception) else None,
                                 return_value=None if isinstance(result, Exception) else result)
                 self.assertIsNone(page.may_control("ada@example.com", "100.64.0.2", run))
+                self.assertLess(run.call_args.kwargs["timeout"], 5, "or a phone, which waits 5 seconds, never hears why")
         run = MagicMock(side_effect=OSError())
         self.assertIs(page.may_control("other@example.com", "100.64.0.2", run), False)
         self.assertIs(page.may_control("ada@example.com", "--help", run), False)

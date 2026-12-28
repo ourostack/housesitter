@@ -100,16 +100,16 @@ struct MacView: View {
                 Text(mac.title).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
                 if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
                 if mac.unheard, fleet.reachedAny != false { Text(connecting(mac)).foregroundStyle(house.soft) }
-                if let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
+                if !fleet.identityTrouble(mac), let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
                 if mac.plug?.on == true, !mac.lost { Label("Runs from a smart plug, which is on", systemImage: "powerplug").foregroundStyle(house.soft) }
             }
             .font(.subheadline)
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
                 // What was wrong when it last answered may not be now.
-                if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou, !mac.unheard { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if fleet.identityTrouble(mac) { Entry(text: "Its KVM answers, but can’t check who you are", why: ["Tailscale on the KVM isn’t saying who’s asking. This keeps trying.", mac.needsYou ? "Last known: \(mac.how)." : nil].compactMap(\.self).joined(separator: " "), alarm: true) } else if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou, !mac.unheard { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
                 if mac.plugOff, !mac.needsYou, !mac.unheard { Entry(text: "Its smart plug is off", alarm: true) }
-                if let news = news(mac) { Entry(text: news) }
+                if !fleet.identityTrouble(mac), let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, current: !mac.lost) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
                 if work?.now == nil, let looked = work?.lookedAt {

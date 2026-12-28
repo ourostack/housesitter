@@ -277,7 +277,7 @@ def may_control(login, address, run=subprocess.run):
     if not owner or login != owner or not re.fullmatch(r"[0-9a-fA-F.:]+", address or ""):
         return False
     try:
-        result = run(["tailscale", "whois", "--json", address], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        result = run(["tailscale", "whois", "--json", address], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4)  # less than the 5 seconds a phone waits, or it never hears why
         if result.returncode != 0:
             return None
         who = json.loads(result.stdout)
