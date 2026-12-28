@@ -26,10 +26,10 @@ const hand = async (name, mode) => {
   console.log(`RESULT ${V} | by hand: ${name} | reached: ${by(read('/tmp/got'))} | exit ${r.status} | tailscale asked ${read('/tmp/asked').length}\n   SAID ${(r.stdout + r.stderr).trim().slice(0, 600).replaceAll('\n', '\n   SAID ')}`);
   sh(`launchctl bootstrap gui/${process.getuid()} "${H}/Library/LaunchAgents/bot.ouro.housesitter.check-in.plist"`); await sleep(2);
 };
-console.log('VERSION', V); has(['a', 'b']); fs.writeFileSync('/tmp/down', '-'); fs.writeFileSync('/tmp/mode', 'words always\n');
+console.log('VERSION', V); has(['a', 'b']); fs.writeFileSync('/tmp/down', '-'); fs.writeFileSync('/tmp/mode', 'good\n');
 const r = spawnSync(hs, ['fleet', 'check-in', '--install', '--as', 'Pretend Mac', '--kind', 'personal', '--json'], { encoding: 'utf8', timeout: 240000 });
 console.log(`INSTALL exit ${r.status} ${r.stdout.slice(0, 600)} ${r.stderr.slice(0, 600)}`); console.log('JOB', sh(`launchctl print ${LABEL} | grep -E "state|program|runs|exit code"`));
-await job('words every time, no good run yet', 'words always');
+if (!sh(`launchctl print ${LABEL}`)) { console.log('NO JOB'); process.exit(1); }
 await job('Tailscale answers properly', 'good');
 await job('words once, then its status (as reported)', 'words once', '-', 3);
 await job('words every time (as reported)', 'words always', '-', 3);
@@ -42,3 +42,9 @@ await job('words every time after that', 'words always');
 await job('back to normal', 'good');
 await hand('words once', 'words once'); await hand('words every time', 'words always'); await hand('good', 'good');
 await job('the job after that, words every time', 'words always');
+await idle();
+const saved = sh(`grep -rlF kvm-b.example "${H}/.local" "${H}/.config" "${H}/.housesitter" "${H}/Library/Application Support" "${H}/Library/Caches" 2>/dev/null`).split('\n').filter((f) => f && !/node_modules/.test(f));
+console.log('SAVED IN', saved.join(' ') || 'nothing');
+for (const f of saved) fs.renameSync(f, `${f}.aside`);
+await job('words every time, nothing saved', 'words always');
+await job('good again after that', 'good');
