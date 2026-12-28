@@ -277,6 +277,8 @@ class Io(unittest.TestCase):
         with open(os.path.join(self.dir, "status.json")) as f:
             st = json.load(f)
         self.assertEqual(st["name"], "studio")
+        with open(W.__file__, "rb") as source:
+            self.assertEqual(st["sitter_sha256"], hashlib.sha256(source.read()).hexdigest())
 
     def test_filevault_without_a_password_on_the_sitter_you_hear_once(self):
         sent = []

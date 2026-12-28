@@ -55,12 +55,12 @@ export function sitterItem(s, name) {
   if (s.state === 'current' && s.adopt) return { dot: 'warn', text: `${what}, up to date with release ${s.bundled}, but its ${parts(s.adopt)} not; housesitter adopt ${name}` };
   if (s.state === 'current') return { dot: 'ok', text: `${what}, up to date with release ${s.bundled}` };
   if (s.state !== 'behind') return { dot: 'off', text: `${what}; whether it's up to date needs a Mac with the KVM's root key` };
-  return { dot: 'warn', text: `${what} is behind release ${s.bundled}${s.failed ? ', which was tried and put back because its sitter took no look' : ''}; update with housesitter update-kvm ${name}` };
+  return { dot: 'warn', text: `${what} is behind release ${s.bundled}${s.rollback ? ', waiting to put the old one back after the new sitter took no look' : s.failed ? ', which was tried and put back because its sitter took no look' : ''}; update with housesitter update-kvm ${name}` };
 }
 
 export async function updateKvm({ name, ssh, dryRun = false, retry = true, home = DIR, restart = RESTART, proc = '/proc', wait = 240, b = bundle() }) {
   let sitter = await ask(ssh, call(home, b.want));
-  if (sitter.state === 'behind' && !dryRun && (retry || !sitter.failed)) {
+  if (sitter.state === 'behind' && !dryRun && (retry || !sitter.failed || sitter.rollback)) {
     const asked = await ask(ssh, call(home, b.want, `, json.loads(${JSON.stringify(JSON.stringify(b.contents))}), ${JSON.stringify(restart)}, ${retry ? 'True' : 'False'}, ${JSON.stringify(proc)}, ${Number(wait)}`));
     // A dropped connection says nothing about what the KVM did, so look again.
     sitter = asked.state === 'unknown' && !asked.problem ? await ask(ssh, call(home, b.want)) : asked;
@@ -68,7 +68,7 @@ export async function updateKvm({ name, ssh, dryRun = false, retry = true, home 
   const reached = !sitter.unreached && sitter.state !== 'missing';
   const tools = !reached ? null : dryRun ? { plugin: await readKvmPlugin(ssh) } : await updateKvmPlugin({ name, deps: { ssh } });
   const plugin = tools?.plugin ?? null;
-  return { name, ...said({ name, sitter, tools, dryRun, release: b.want.release }), tried: b.want.files['sitter.py'].slice(0, 12), sitter, plugin };
+  return { name, ...said({ name, sitter, tools, dryRun, release: b.want.release }), tried: (sitter.failed_sitter || b.want.files['sitter.py']).slice(0, 12), sitter, plugin };
 }
 
 // `whys` has a reason for each part that isn't up to date, so news about one never repeats the other's.
@@ -76,10 +76,12 @@ function said({ name, sitter: s, tools, dryRun, release }) {
   if (s.unreached) return { ok: false, later: true, whys: { sitter: 'unreached' }, text: `${name}'s KVM did not answer over SSH, so it was not updated. To try again: housesitter update-kvm ${name}` };
   if (s.state === 'missing') return { ok: false, later: false, whys: { sitter: 'missing' }, text: `${name}'s KVM has no sitter. Run housesitter adopt ${name}` };
   const L = [];
+  release = s.failed_release || release;
   const whys = {}, again = `. To try again: housesitter update-kvm ${name}`;
-  if (s.problem === 'look') { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look after its restart, so the old one was put back${s.back ? ' and is looking again' : `, and it has taken no look either. Check it now: housesitter doctor ${name}`}${again}`); }
-  else if (s.failed && s.state === 'behind' && !dryRun) { whys.sitter = 'look'; L.push(`release ${release}'s sitter was tried before and put back, because it took no look${again}`); }
+  if (s.problem === 'look') { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look after its restart, so the old one was put back${s.back ? ' and is looking again' : `, but its look could not be confirmed. Check it now: housesitter doctor ${name}`}${again}`); }
+  else if (s.rollback) { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look; waiting to put the old one back: ${s.waiting || 'the rollback was interrupted'}${again}`); }
   else if (s.waiting) { whys.sitter = 'waiting'; L.push(`its sitter was not updated yet: ${s.waiting}${again}`); }
+  else if (s.failed && s.state === 'behind' && !dryRun) { whys.sitter = 'look'; L.push(`release ${release}'s sitter was tried before and put back, because it took no look${again}`); }
   else if (s.updated) L.push(`its sitter and page are now release ${release}'s${s.restarted ? ', and the restarted sitter has taken a look' : '; nothing needed a restart'}`);
   else if (s.state === 'current') L.push(`its sitter is up to date with release ${release}`);
   else if (s.state === 'newer') L.push(`its sitter is newer than this Mac's release ${release}, so it stays`);

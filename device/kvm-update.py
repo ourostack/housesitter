@@ -77,7 +77,12 @@ def look(home, want):
         out["adopt"] = old
     if stamp.get("failed") == digest(json.dumps(want["files"], sort_keys=True).encode()):
         out["failed"] = True
-    return dict(out, state="behind" if changed or stamp.get("pending") else "current", changed=changed)
+    if stamp.get("rollback"):
+        out["rollback"] = True
+    if out.get("failed") or out.get("rollback"):
+        out["failed_release"] = stamp.get("failed_release")
+        out["failed_sitter"] = stamp.get("failed_sitter")
+    return dict(out, state="behind" if changed or stamp.get("pending") or stamp.get("rollback") else "current", changed=changed)
 
 
 def stale(home, name, want):
@@ -179,13 +184,13 @@ def restart(command):
         return False
 
 
-def looked(home, since, version, proc, wait):
+def looked(home, since, version, proc, wait, sitter_hash=None):
     """True once the restarted sitter has written a look of its own. `wait` is longer than the safety checks before a
     power cycle, which its first look may start; an unlock gets time to finish."""
     start = time.monotonic()
     while True:
         s = load(home / "status.json", {})
-        if s.get("at", 0) >= since and s.get("sitter") == version:
+        if s.get("at", 0) >= since and s.get("sitter") == version and (sitter_hash is None or s.get("sitter_sha256") == sitter_hash):
             return True
         spent = time.monotonic() - start
         if spent > wait and not (spent < 2 * wait and busy(home, proc)):
@@ -207,11 +212,40 @@ def apply(home, want, contents, command, retry, proc, wait):
         except OSError:
             return dict(look(home, want), waiting="another Mac is updating it")
         was = look(home, want)
-        if was["state"] != "behind" or (was.get("failed") and not retry):
+        if was["state"] != "behind" or (was.get("failed") and not retry and not was.get("rollback")):
             return was
+        def rollback(stamp):
+            kept = stamp["pending"]
+            old = read(home / BEFORE / "sitter.py") if kept.get("sitter.py") else None
+            restored = old or read(home / "sitter.py")
+            version = sitter_version(restored)
+            with between_looks(home, proc, wait) as why:
+                if why:
+                    return dict(look(home, want), waiting=why)
+                if load(home / STAMP, {}) != stamp:
+                    return look(home, want)
+                for f, had in kept.items():
+                    if had:
+                        put(home / f, read(home / BEFORE / f))
+                    else:
+                        with contextlib.suppress(FileNotFoundError):
+                            (home / f).unlink()
+                since = now_ms()
+                started = restart(command)
+                done = {k: v for k, v in stamp.items() if k not in ("pending", "pending_restart", "rollback")}
+                put(home / STAMP, json.dumps(done).encode())
+            shutil.rmtree(home / BEFORE, ignore_errors=True)
+            back = started and looked(home, since, version, proc, wait, digest(restored))
+            return dict(look(home, want), problem="look", back=back,
+                        failed_release=stamp.get("failed_release"), failed_sitter=stamp.get("failed_sitter"))
+
+        stamp = load(home / STAMP, {})
+        if stamp.get("rollback"):
+            return rollback(stamp)
         # The page's files are read for each request, but which ones there are is read when it starts.
         def needs_restart(state):
-            return bool(load(home / STAMP, {}).get("pending")) or any(f.endswith(".py") or read(home / f) is None for f in state["changed"])
+            stamp = load(home / STAMP, {})
+            return bool(stamp.get("pending") and stamp.get("pending_restart", True)) or any(f.endswith(".py") or read(home / f) is None for f in state["changed"])
 
         guarded = needs_restart(was)
         with between_looks(home, proc, wait) if guarded else contextlib.nullcontext() as why:
@@ -235,7 +269,7 @@ def apply(home, want, contents, command, retry, proc, wait):
                     kept[f] = d is not None
                     if d is not None:
                         put(home / BEFORE / f, d)
-            put(home / STAMP, json.dumps(dict(stamp, pending=kept)).encode())
+            put(home / STAMP, json.dumps(dict(stamp, pending=kept, pending_restart=needs)).encode())
             old = read(home / BEFORE / "sitter.py") if kept.get("sitter.py") else None
             version = sitter_version(old or read(home / "sitter.py"))
             if old is not None:
@@ -248,26 +282,17 @@ def apply(home, want, contents, command, retry, proc, wait):
             since = now_ms()
             ok = restart(command) if needs else True
         if ok and needs:
-            ok = looked(home, since, want["sitter"], proc, wait)
+            ok = looked(home, since, want["sitter"], proc, wait, want["files"]["sitter.py"])
         if load(home / STAMP, {}).get("pending") != kept:
             return look(home, want)  # adopt has put its own files here since, and restarts the sitter itself
         if ok:
             put(home / STAMP, json.dumps({"release": want["release"]}).encode())
             shutil.rmtree(home / BEFORE, ignore_errors=True)
             return dict(look(home, want), updated=True, previous=version, restarted=needs)
-        with locked(home):
-            for f, had in kept.items():
-                if had:
-                    put(home / f, read(home / BEFORE / f))
-                else:
-                    with contextlib.suppress(FileNotFoundError):
-                        (home / f).unlink()
-            put(home / STAMP, json.dumps(dict(stamp, failed=bundle)).encode())
-            since = now_ms()
-            restart(command)
-        shutil.rmtree(home / BEFORE, ignore_errors=True)
-        back = looked(home, since, version, proc, wait)
-        return dict(look(home, want), problem="look", back=back)
+        rollback_stamp = dict(stamp, pending=kept, pending_restart=needs, rollback=True, failed=bundle,
+                              failed_release=want["release"], failed_sitter=want["files"]["sitter.py"])
+        put(home / STAMP, json.dumps(rollback_stamp).encode())
+        return rollback(rollback_stamp)
 
 
 def main(home, want, contents=None, command=None, retry=False, proc="/proc", wait=240):

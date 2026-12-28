@@ -26,13 +26,18 @@ function kvm(t, { looks = 'any', plugin = { state: 'missing' } } = {}) {
   // The version alone can't show this sitter is old: a fix can land without a new one.
   write('sitter.py', 'VERSION = "0.3.33"\n# old\n'); write('page.py', '# page\n'); write('page/app.js', 'old');
   write('config.json', { name: 'studio', interval_sec: 1 }); write('status.json', { at: Date.now(), sitter: '0.3.33' });
-  write('looks.py', `import json, os, sys, time
+  write('looks.py', `import hashlib, json, os, sys, time
 home, looks = sys.argv[1:]
 n = 0
+initial = open(home + "/sitter.py").read()
+new = None
 while True:
-    code = open(home + "/sitter.py").read()
+    disk = open(home + "/sitter.py").read()
+    if looks == "running-new" and "# fixed" in disk:
+        new = disk
+    code = initial if looks == "running-old" else new or disk
     if looks != "old" or "# old" in code:
-        json.dump({"at": int(time.time() * 1000), "sitter": code.split('"')[1]}, open(home + "/s", "w"))
+        json.dump({"at": int(time.time() * 1000), "sitter": code.split('"')[1], "sitter_sha256": hashlib.sha256(code.encode()).hexdigest()}, open(home + "/s", "w"))
         os.replace(home + "/s", home + "/status.json")
         if looks == "taking requests":  # each one starts right after a look, and leaves only its id
             n += 1
@@ -124,7 +129,8 @@ json.dump({"ledger": [{"kind": "power_cycle", "at": int(time.time() * 1000), "re
 
 test('a sitter that takes no look is put back, not tried again each hour, and told once', async (t) => {
   const k = kvm(t, { looks: 'old' });
-  const r = await k.go();
+  const restart = `printf x >> '${k.home}/restarts'; printf '{"at":1}' > '${k.home}/status.json'`;
+  const r = await k.go(undefined, { restart });
   assert.match(r.text, /the old one was put back and is looking again/);
   assert.deepEqual([k.read('page/app.js'), k.restarts()], ['old', 2]);
   assert.match(k.read('sitter.py'), /# old/);
@@ -136,8 +142,69 @@ test('a sitter that takes no look is put back, not tried again each hour, and to
   assert.equal(sent.length, 1);
   assert.match(sent[0], /To try again: housesitter update-kvm studio\.$/);
   assert.deepEqual(await tellOfUpdates([{ name: 'studio', ok: true, whys: {} }], kept, tell), {});
-  await k.go();
+  await k.go(undefined, { restart });
   assert.equal(k.restarts(), 4, 'a run by hand tries again');
+});
+
+test('a same-version old sitter still running after a failed restart is not reported as updated', async (t) => {
+  const k = kvm(t, { looks: 'running-old' });
+  const r = await k.go();
+  assert.equal(r.ok, false, r.text);
+  assert.match(r.text, /took no look/);
+  assert.match(k.read('sitter.py'), /# old/);
+});
+
+test('a same-version new sitter cannot confirm that rollback restarted the old one', async (t) => {
+  const k = kvm(t, { looks: 'running-new' });
+  const restart = `if [ -f '${k.home}/first' ]; then printf x >> '${k.home}/restarts'; else touch '${k.home}/first'; sleep 0.4; exit 1; fi`;
+  const r = await k.go(undefined, { restart });
+  assert.equal(r.sitter.back, false, r.text);
+  assert.match(k.read('sitter.py'), /# old/);
+});
+
+test('a failed update waits to roll back while the app is in use', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  const r = await k.go(undefined, { restart: `printf x >> '${k.home}/restarts'; touch '${k.home}/control'` });
+  assert.equal(r.later, false, r.text);
+  assert.match(r.text, /took no look; waiting to put the old one back: someone is using/);
+  assert.equal(k.restarts(), 1);
+  assert.equal(k.read('sitter.py'), NEW['sitter.py']);
+  assert.match(sitterItem(await k.look(), 'studio').text, /waiting to put the old one back/);
+  fs.unlinkSync(path.join(k.home, 'control'));
+  k.write('status.json', { at: 1 });
+  const recovered = await k.go(release('0.6.231', { ...NEW, 'sitter.py': 'VERSION = "0.3.33"\n# newer\n' }), { retry: false });
+  assert.match(recovered.text, /release 0\.6\.230's sitter took no look.*old one was put back/);
+  const sent = [], tell = async (s) => { sent.push(s); return { ok: true }; };
+  await tellOfUpdates([recovered], await tellOfUpdates([r], {}, tell), tell);
+  assert.equal(sent.length, 1);
+  assert.equal(k.restarts(), 2);
+  assert.match(k.read('sitter.py'), /# old/);
+});
+
+test('an interrupted page-only update finishes without restarting the sitter', async (t) => {
+  const k = kvm(t, { looks: 'none' });
+  k.write('sitter.py', NEW['sitter.py']);
+  k.write('page/app.js', NEW['page/app.js']);
+  k.write('before-update/page/app.js', 'old');
+  k.write('release.json', { pending: { 'page/app.js': true }, pending_restart: false });
+  const r = await k.go();
+  assert.equal(r.ok, true, r.text);
+  assert.equal(k.restarts(), 0);
+});
+
+test('an interrupted rollback is finished by the hourly update, not retried as a new release', async (t) => {
+  const k = kvm(t, { looks: 'old' });
+  const command = `if [ -f '${k.home}/first' ]; then kill -9 $PPID; else touch '${k.home}/first'; printf '{"at":1}' > '${k.home}/status.json'; fi`;
+  const interrupted = await k.go(undefined, { restart: command });
+  assert.match(interrupted.text, /waiting to put the old one back/);
+  assert.doesNotMatch(interrupted.text, /was tried before and put back/);
+  assert.match(k.read('sitter.py'), /# old/);
+  const recovered = await k.go(undefined, { retry: false });
+  assert.match(recovered.text, /old one was put back/);
+  assert.equal(k.restarts(), 1);
+  assert.match(k.read('sitter.py'), /# old/);
+  assert.equal((await k.go(undefined, { retry: false })).sitter.failed, true);
+  assert.equal(k.restarts(), 1);
 });
 
 test('an adopt from a newer release during the wait keeps its files', async (t) => {
