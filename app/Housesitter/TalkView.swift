@@ -7,6 +7,8 @@ struct TalkView: View {
     @State private var talk: Talk
     @State private var answering = false
     @State private var opened: Talk.Opened?
+    /// Whether the end of the conversation is in view. If not, someone is reading back in it.
+    @State private var atEnd = true
     /// Where VoiceOver goes when earlier messages open: the button it was on has moved or gone.
     @AccessibilityFocusState private var reading: Row.ID?
     /// What you answered while this was open, each with how many messages stood above it. The record doesn't keep the questions.
@@ -21,11 +23,9 @@ struct TalkView: View {
     @Environment(\.colorScheme) private var scheme
 
     private let sitter: Fleet.Sitter
-    /// Goes to a Mac's window, away from the conversation.
-    private let show: (Mac.ID) -> Void
 
-    init(sitter: Fleet.Sitter, about: String? = nil, show: @escaping (Mac.ID) -> Void = { _ in }) {
-        (self.sitter, self.show) = (sitter, show)
+    init(sitter: Fleet.Sitter, about: String? = nil) {
+        self.sitter = sitter
         // The address came from a KVM that answered.
         _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about))
     }
@@ -73,6 +73,7 @@ struct TalkView: View {
                             Text(talk.slow ? "Still working on it. After a quiet spell that can take a few minutes. You can leave: \(alerts.allowed == true && alerts.trouble == nil ? "you’ll get a notification" : "the answer will be here")." : talk.last?.from == .me ? "Has your message and is working on it" : "Working on it").font(.subheadline).foregroundStyle(Paint(scheme).soft)
                         }
                     }
+                    Color.clear.frame(height: 1).onScrollVisibilityChange(threshold: 0.5) { atEnd = $0 }
                 }
                 .onChange(of: talk.said, initial: true) { keep(); find(page) }
                 .onChange(of: alerts.turn) { find(page) }
@@ -107,6 +108,8 @@ struct TalkView: View {
             // The words end at the bar: iOS's own blur leaves a bubble smeared behind the title.
             .toolbarBackground(Paint(scheme).wall, for: .navigationBar)
             .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            // Or iOS 26 picks the title's colour by the message behind the bar: white, over a green one.
+            .toolbarColorScheme(scheme, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
         .onAppear {
@@ -148,7 +151,7 @@ struct TalkView: View {
         var id: ID, offset: Int, said: Talk.Said, day: String?, continued: Bool
     }
 
-    private var start: Int { Talk.Opened.start(talk.said, opened) }
+    private var start: Int { Talk.Opened.start(talk.said, opened, reading: !atEnd) }
 
     /// What is open stays open: an answer must not take away the words someone is reading.
     private func keep() { opened = .init(talk.said, from: start) }
@@ -231,10 +234,7 @@ struct TalkView: View {
         case .me: OuroMessage(role: .user, continued: continued) { Text(said.text) } footer: {
             about(said.about, said.passed)
             if said.back == true, let id = said.id {
-                HStack(spacing: 10) {
-                    if said.quiet == true, let mac = fleet.macs.first(where: { $0.name == said.about && $0.hasHousesitter }) { OuroButton("Go to \(mac.title)", size: .sm) { show(mac.id) } }
-                    OuroButton("Take back", variant: .outline, size: .sm) { Task { await talk.takeBack(id) } }
-                }
+                OuroButton("Take back", variant: .outline, size: .sm) { Task { await talk.takeBack(id) } }
             }
             if let state = said.state { Text(state == "waiting" ? "Not read yet" : "Read").font(.footnote).foregroundStyle(Paint(scheme).soft) }
         }

@@ -147,6 +147,7 @@ export function inTurn(list, next, key = (x) => x) {
 }
 
 const NO_TIME = 'there was no time left to check it';
+export const SMALL = 'it would free less than 1 MiB';
 const BATCH = 500; // folders judged before the processes and open files are listed for them all at once: a list for each takes seconds
 const GROUP = 20; // of those, how many are set aside, checked once more and removed together
 
@@ -156,7 +157,7 @@ const GROUP = 20; // of those, how many are set aside, checked once more and rem
  * folder itself says nothing, and one that would free almost nothing beyond its copies stays. */
 export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false, temp = false, next: from = null }) {
   const { folders, saved, gitsIn, git, gitAt, processes, locked, rescueRoot } = deps.idle, removed = [], since = now - quiet;
-  const OPEN = 'a process has it open', USED = temp ? 'a running process names it' : 'a running process names it, or works in the scratchpad itself', SMALL = 'it would free less than 1 MiB', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+  const OPEN = 'a process has it open', USED = temp ? 'a running process names it' : 'a running process names it, or works in the scratchpad itself', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
   let bytes = 0, next = null, full = false, listing = 0; // `listing`: how long the last list of processes and open files took
   const stay = (dir, why) => { keep(why, dir); if (temp ? /could not be set aside|it is now at|could not be removed/.test(why) : !/changed within|no time left/.test(why)) out(`kept scratch ${dir}: ${why}`); };
   const wait = (dir) => { next ??= dir; stay(dir, NO_TIME); };
@@ -270,7 +271,10 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   // What an earlier run left half done comes first, wherever the turn is and however little time there is: a folder it only set aside
   // lost nothing yet, so that one gets its name back, and is judged another day. When something else has that name by now, it is
   // judged like any other.
-  const all = folders(), aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), turn = inTurn(all.filter((d) => !aside.includes(d) && !begun.includes(d)), from), list = [...begun, ...turn], [first] = turn;
+  // Listing them can take longer than the time there is, on every run: it gets half as much again after that, or no folder would have its turn.
+  const given = until - Date.now(), all = folders();
+  until = Math.max(until, Date.now() + given / 2);
+  const aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), turn = inTurn(all.filter((d) => !aside.includes(d) && !begun.includes(d)), from), list = [...begun, ...turn], [first] = turn;
   for (const d of aside) {
     const own = d.slice(0, -ASIDE.length);
     try { if (!dry) fs.renameSync(d, own); } catch { /* the next run tries again */ }
