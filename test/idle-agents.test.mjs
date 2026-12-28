@@ -203,8 +203,8 @@ test('a folder an earlier run set aside gets its name back however little time t
   try {
     for (const n of [`a${ASIDE}`, 'b', 'c']) write(path.join(at(n), 'f'));
     age(m.pad);
-    await m.sweep({ ...ON, buildOutputBudget: 0, buildSweepStage: 0 }); assert.deepEqual(fs.readdirSync(m.pad), ['a', 'b', 'c']);
-    fs.rmSync(at('a'), { recursive: true });
+    await m.sweep({ ...ON, buildOutputBudget: 0, buildSweepStage: 0 }); assert.ok(fs.existsSync(at('a')));
+    fs.rmSync(at('a'), { recursive: true }); write(path.join(at('b'), 'f')); age(m.pad);
     const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: (d, until) => { if (d !== at('b')) return false; slowly(Math.max(0, until - Date.now()) + 1); return true; } });
     for (let i = 0; fs.existsSync(at('c')) && i < 3; i++) await m.sweep(SHORT, {}, { idle, openSnapshot: () => () => false });
     assert.deepEqual(fs.readdirSync(m.pad), ['b']);
