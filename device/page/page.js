@@ -319,7 +319,7 @@ function talk(m) {
       offer.append(button('Notify me when it answers', 'ouro-button-secondary', () => notify().catch(() => { trouble = "This phone didn't turn notifications on. You can in Settings, under Notifications."; }).then(paint)));
       rows.push(offer);
     }
-    if (trouble || unsure) rows.push(el('p', unsure ? `Checking with ${m.name}'s KVM whether this was sent. If this stays, check that Tailscale is on.` : trouble, 'ouro-message-note'));
+    if (trouble || unsure) rows.push(el('p', unsure ? 'Checking whether this was sent. If this stays, check that Tailscale is on.' : trouble, 'ouro-message-note'));
     $('write').querySelector('button').disabled = !!sending || !!had.asks.length;
     const next = el('div', '');
     next.append(...rows);
@@ -344,7 +344,7 @@ function talk(m) {
       }
     } catch (e) {
       if (over) return;
-      trouble = e.said || `Can't reach ${m.name}'s KVM. Check that Tailscale is on.`;
+      trouble = e.said || "Can't reach Housesitter. Check that Tailscale is on.";
     }
     paint();
     clearTimeout(timer);
@@ -364,7 +364,7 @@ function talk(m) {
       await ask(m.kvm, '/api/talk', body);
     } catch (e) {
       if (over) return;
-      if (!body.text) trouble = `Not sent. ${e.said || `Can't reach ${m.name}'s KVM.`}`;
+      if (!body.text) trouble = `Not sent. ${e.said || "Can't reach Housesitter."}`;
       else if (e.refused) notSent(e.said);
       else unsure = true;
       paint();
