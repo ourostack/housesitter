@@ -351,6 +351,21 @@ test('extension host preview uses ps start times and rejects changed process ide
   assert.deepEqual([report.hosts[0].stdin, report.hosts[0].stdout], ['unreadable', 'unreadable']);
 });
 
+test('extension pipe report reads macOS-style pipe rows without signaling', (t) => {
+  t.mock.method(process, 'kill', () => { throw Error('report must not signal processes'); });
+  const rows = [
+    { pid: 2, ppid: 1, start: 'Mon Dec 28 02:00:00 2026', command: 'runtime' },
+    { pid: 10, ppid: 2, start: 'Mon Dec 28 03:00:01 2026', command: '/bin/copilot extension_bootstrap.mjs' },
+  ];
+  const header = 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n';
+  const output = {
+    2: `${header}runtime 2 user 5u PIPE 0xc 16384 ->0x1\nruntime 2 user 6u PIPE 0xd 16384 ->0x2\n`,
+    10: `${header}copilot 10 user 0u PIPE 0x1 16384 ->0xc\ncopilot 10 user 1u PIPE 0x2 16384 ->0xd\n`,
+  };
+  const report = reportExtensionHosts({ processes: () => rows, lsof: (pid) => ({ status: 0, stdout: output[pid], stderr: '' }) });
+  assert.deepEqual([report.hosts[0].stdin, report.hosts[0].stdout], ['held', 'held']);
+});
+
 test('normal orphan reaping does not select extension hosts', async () => {
   const result = await pass({}, {
     now: () => 0, cfg: () => ({}), self: () => 999,
