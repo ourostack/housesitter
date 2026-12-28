@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { INSTALLING, OS, askText, decide, logSince, parseCompliance, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, queuedTonight, readOs, realOsDeps, renderOs, updateStage } from '../src/os-update.mjs';
 import { readState as readRun } from '../src/copilot-app.mjs';
+import { peerWatch } from '../src/peer-watch.mjs';
 import { DONE, MID_TURN, makeHome, startApp } from './fake_app.mjs';
 
 const skip = typeof WebSocket !== 'function';
@@ -205,6 +206,51 @@ test('the quiet hours with nobody at the Mac, and the install starting, each run
   assert.equal((await pass({ ...soon.opts, os: { imminentWithin: 200 } }, soon.deps)).decision.code, 'imminent');
   assert.equal(soon.armed.length, 1);
   await soon.done();
+});
+
+test('an overnight hold stays fresh for peer-watch, but a job that stops holding is reported', { skip }, async () => {
+  for (const dies of [false, true]) {
+    let now = Date.now();
+    const w = await world({ hour: 3, now: () => now });
+    w.log = tonight(QUEUED, { at: now });
+    w.deps.sql = async () => [];
+    const notices = [];
+    const p = { peek: async () => ({ messages: [] }), flush: async () => ({}), send: async (text) => { notices.push(text); } };
+    const watch = peerWatch({ p, dir: path.join(w.root, 'peer'), restartDir: w.deps.state, clock: () => now, probe: async () => true });
+    const status = () => JSON.parse(fs.readFileSync(path.join(w.deps.state, 'status.json'), 'utf8'));
+    let holdingAt;
+    w.deps.sleep = async (ms) => {
+      if (!w.armed.length) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return;
+      }
+      assert.match(status().step, /^holding until .* for the Mac to restart$/);
+      holdingAt ??= now;
+      if (dies && now - holdingAt >= 30 * 60000) throw new Error('job stopped');
+      now += ms;
+      if ((now - holdingAt) % (5 * 60000) === 0) {
+        await watch.tick();
+        assert.deepEqual(notices, [], 'a live hold does not trigger a restart notice');
+      }
+    };
+    const opts = { ...w.opts, os: { minHold: 65 * 60000, maxHold: 65 * 60000 } };
+    if (dies) {
+      await assert.rejects(pass(opts, w.deps), /job stopped/);
+      assert.match(status().step, /^holding until .* for the Mac to restart$/);
+      now += 21 * 60000;
+      await watch.tick();
+      await watch.tick();
+      assert.equal(notices.length, 1);
+      assert.match(notices[0], /stopped updating at step "holding until .* for the Mac to restart" \(the job may have died\)/);
+    } else {
+      const result = await pass(opts, w.deps);
+      assert.equal(result.decision.code, 'night');
+      assert.ok(now - holdingAt >= 65 * 60000);
+      assert.deepEqual(notices, []);
+      assert.equal(status().state, 'done');
+    }
+    await w.done();
+  }
 });
 
 test('outside every trigger, or with a person at the Mac overnight, nothing is touched', { skip }, async () => {

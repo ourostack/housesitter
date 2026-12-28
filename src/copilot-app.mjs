@@ -690,7 +690,8 @@ async function restartSteps(opts, deps, log) {
 
   if (opts.run.stopped) return fail('stopped', 'restart cancelled');
   if (opts.safe_point) {
-    const a = await opts.safe_point({ before, asked, lanes, report });
+    const heartbeat = (name) => { if (!opts.run.stopped) opts.run.write({ state: 'running', step: name }); };
+    const a = await opts.safe_point({ before, asked, lanes, report, step, heartbeat });
     step(a?.what || 'sessions are at a safe point; the app is left running');
     report.ok = true;
     report.safe_point = true;
