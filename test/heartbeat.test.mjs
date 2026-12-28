@@ -110,7 +110,7 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
   const root = fs.mkdtempSync(path.join(SCRATCH, 'root-'));
   makeHome(home, sessions);
   const app = await startApp(home, { hung, drop });
-  const w = { home, root, app, window, kills: [], opens: 0, told: [], crashes: [], procs: [{ pid: 100, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }, { pid: 101, ppid: 100, command: 'runtime --server' }], startedAt: Date.now() - 600000, facts: {}, resumed: null };
+  const w = { home, root, app, window, kills: [], opens: 0, told: [], tellOptions: [], crashes: [], procs: [{ pid: 100, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }, { pid: 101, ppid: 100, command: 'runtime --server' }], startedAt: Date.now() - 600000, facts: {}, resumed: null };
   const state = path.join(root, 'state');
   const d = realHeartbeatDeps({ home: root, copilotHome: home, state });
   Object.assign(d, {
@@ -118,6 +118,8 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
     hackamore: ['hackamore'],
     appDir: () => BUNDLE,
     appExe: async () => 'fake',
+    memory: null,
+    memoryWindows: null,
     selfPid: 999,
     loginStartedAt: async () => null,
     staleQueued: () => [],
@@ -138,7 +140,7 @@ async function world({ sessions, hung = false, window = 'ok', stubborn = true, d
     summarizeSample: (dir) => heaviestPath(fs.readFileSync(path.join(dir, 'sample-main.txt'), 'utf8')),
     crashes: () => w.crashes,
     copyFile: () => {},
-    tell: async (text) => { w.told.push(text); return { ok: true }; },
+    tell: async (text, options) => { w.told.push(text); w.tellOptions.push(options); return { ok: true }; },
     gapFacts: async () => w.facts,
     resumed: () => w.resumed,
     keepAwake: async () => { w.keptAwake = true; },
@@ -195,6 +197,24 @@ test('a healthy app: both probes answer and nothing happens', { skip }, async ()
   assert.deepEqual(w.kills, []);
   assert.deepEqual(w.told, []);
   await w.done();
+});
+
+test('memory is reported with the largest resident-memory users in an actionable agent turn', { skip }, async (t) => {
+  const w = await world({ sessions: sessions() });
+  t.after(w.done);
+  w.deps.memory = {
+    pressure: async () => ({ freePercent: 5, short: true }),
+    apps: async () => [],
+    processes: async () => [{ pid: 1, state: 'S', rssKb: 512000, command: '/System/Library/WindowServer' }],
+    probe: async () => 'ok',
+    signal: async () => assert.fail('no app should be signaled in this test'),
+    record: async () => {},
+  };
+  w.deps.memoryWindows = { windows: async () => [], words: async () => ({}), closeMemoryWarning: async () => false };
+  await w.beat();
+  assert.match(w.told[0], /ran short of memory.*WindowServer 500 MB/);
+  assert.deepEqual(w.tellOptions[0], { notice: null });
+  assert.match(JSON.parse(fs.readFileSync(path.join(w.deps.state, 'heartbeat.json'))).memory_status.problem, /short of memory/);
 });
 
 test('drill: a frozen app is never closed: the evidence is saved, the agent hears once with each session\'s last write, and it stays open', { skip }, async (t) => {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { askers, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, realDeps, renderPrompts, savedPrompts, signIn, tellOfPrompts } from '../src/prompts.mjs';
+import { askers, memoryWarningPass, MEMORY_WARNING, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, realDeps, renderPrompts, savedPrompts, signIn, tellOfPrompts } from '../src/prompts.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-23T17:00:00Z');
 const AUTH = '/Users/a/.azureauth/0.9.5/azureauth aad --client 11111111-2222 --tenant organizations --output token --mode web --scope api://secret-app-id/WorkIQAgent.Ask';
@@ -19,6 +19,43 @@ function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null,
   return m;
 }
 const win = (id, owner, width = 460) => ({ id, owner, width });
+
+test('the exact memory warning is closed only through that window’s own close button', async () => {
+  const target = { id: 12, owner: 'loginwindow', title: 'Force Quit Applications', width: 500 };
+  const closed = [];
+  const result = await memoryWarningPass({}, {
+    windows: async () => [target],
+    words: async () => ({ 12: [`${MEMORY_WARNING}.`] }),
+    closeMemoryWarning: async (owner, id) => { closed.push([owner, id]); return true; },
+  }, T0, true);
+  assert.deepEqual(closed, [['loginwindow', 12]]);
+  assert.equal(result.state['loginwindow:12'].closed, true);
+  assert.match(result.message, /using its own close button/);
+});
+
+test('a manual Force Quit window without the warning is left alone without a false alert', async () => {
+  const closed = [];
+  const result = await memoryWarningPass({}, {
+    windows: async () => [{ id: 13, owner: 'loginwindow', title: 'Force Quit Applications', width: 500 }],
+    words: async () => ({ 13: ['Force Quit Applications', 'Messages'] }),
+    closeMemoryWarning: async (...args) => { closed.push(args); return true; },
+  }, T0, true);
+  assert.deepEqual(closed, []);
+  assert.equal(result.state['loginwindow:13'], undefined);
+  assert.equal(result.message, null);
+});
+
+test('an unknown system box stays open and is reported', async () => {
+  const closed = [];
+  const result = await memoryWarningPass({}, {
+    windows: async () => [{ id: 14, owner: 'loginwindow', title: 'Other dialog', width: 500 }],
+    words: async () => null,
+    closeMemoryWarning: async (...args) => { closed.push(args); return true; },
+  }, T0, true);
+  assert.deepEqual(closed, []);
+  assert.match(result.message, /could not be identified/);
+  assert.match(result.problem, /left it open/);
+});
 
 test('the check-in tells of a prompt that waits, not of one that comes and goes', async () => {
   const look = (before, ...now) => openPrompts(before, { windows: async () => now, words: async () => null }, T0);

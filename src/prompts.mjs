@@ -82,6 +82,8 @@ export const PROMPTS = {
   'Problem Reporter': 'a crash report window',
 };
 
+export const MEMORY_WARNING = 'Your system has run out of application memory';
+
 // What asked for each kind, from the system log and the crash reports: { owner: [text] }.
 export function askers({ log, crashes = [], procs = new Map(), jobs }) {
   const out = {}, add = (k, v) => { out[k] ||= []; if (!out[k].includes(v)) out[k].push(v); };
@@ -205,6 +207,67 @@ export async function openPrompts(before = [], { windows, words, looked = [] } =
   return { up, say: [...new Set(up.filter((w) => seen.has(w.key) && !w.notice).map((w) => `${PROMPTS[w.owner]} is waiting on its screen`))] };
 }
 
+export async function memoryWarningPass(previous = {}, deps, now = Date.now(), scanAll = false) {
+  const state = { ...previous };
+  let windows;
+  try { windows = await (deps.memoryWindows || deps.windows)(); } catch {
+    return { state, problem: 'Housesitter could not check a possible system memory warning and left the window alone.', message: null };
+  }
+  const likely = windows.filter((w) => /force.?quit|memory/i.test(`${w.owner || ''} ${w.title || ''}`)
+    || (w.owner === 'loginwindow' && w.width >= 200));
+  const owners = scanAll ? windows.map((w) => w.owner) : likely.map((w) => w.owner);
+  const readWords = deps.memoryWords || deps.words;
+  const texts = owners.length
+    ? (await readWords([...new Set(owners.filter(Boolean))]).catch(() => null)) || {}
+    : {};
+  const candidates = windows.filter((w) => {
+    const ownWords = texts[w.id] || [];
+    return ownWords.some((line) => String(line).includes(MEMORY_WARNING)) || likely.includes(w);
+  });
+  const visible = {};
+  const reports = [];
+  const ignored = new Set();
+  for (const w of candidates) {
+    const key = `${w.owner}:${w.id}`;
+    const prior = state[key];
+    const words = texts[w.id] || [];
+    const identified = words.some((line) => String(line).includes(MEMORY_WARNING));
+    if (!identified && /force.?quit/i.test(`${w.title || ''} ${words.join(' ')}`)) {
+      ignored.add(key);
+      continue;
+    }
+    if (prior?.closed && now - prior.at < 10 * MIN) {
+      visible[key] = prior;
+      continue;
+    }
+    if (prior?.reportedAt && now - prior.reportedAt < T.resend && (prior.identified || !identified)) {
+      visible[key] = prior;
+      continue;
+    }
+    if (!identified) {
+      const item = { at: now, reportedAt: now, closed: false, identified: false };
+      visible[key] = item;
+      reports.push('A possible system memory warning could not be identified, so Housesitter left it open.');
+      continue;
+    }
+    let closed = false;
+    try { closed = await deps.closeMemoryWarning(w.owner, w.id); } catch { /* the warning stays open */ }
+    const item = { at: now, reportedAt: now, closed, identified: true };
+    visible[key] = item;
+    reports.push(closed
+      ? 'Housesitter identified and closed the application-memory warning using its own close button.'
+      : 'Housesitter identified the application-memory warning but could not confirm its own close button, so left it open.');
+  }
+  for (const [key, item] of Object.entries(state)) if (now - item.at < 10 * MIN && !Object.hasOwn(visible, key) && !ignored.has(key)) visible[key] = item;
+  const pending = Object.values(visible).some((w) => !w.closed);
+  const closedRecently = Object.values(visible).some((w) => w.closed && now - w.at < 10 * MIN);
+  const problem = reports.length ? reports.at(-1) : pending
+    ? 'A possible system memory warning remains open; Housesitter is checking it and has not pressed another window’s controls.'
+    : closedRecently ? 'This Mac ran short of memory; Housesitter closed the identified warning using its own close button.' : null;
+  const message = reports.length ? reports.join(' ') : null;
+  return { state: visible, problem, message };
+}
+
 /** The windows the heartbeat, or the calendar-jobs job, saw at its last look, with when each came. */
 export const lookedAt = (state) => readJson(fileOf(state), {}).windows || [];
 
@@ -263,13 +326,31 @@ const texts = (el, depth) => [...(ObjC.unwrap(get(el, "AXRole")) === "AXStaticTe
 const cg = (which) => ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(which, 0))), shown = cg(17), all = cg(0);
 const pids = {}; for (const w of shown) (pids[w.kCGWindowOwnerName] ||= new Set()).add(w.kCGWindowOwnerPID);
 const middle = (w) => [w.kCGWindowBounds.X + w.kCGWindowBounds.Width / 2, w.kCGWindowBounds.Y + w.kCGWindowBounds.Height / 2];
+const strictIdOf = (el) => { const n = Ref(), id = $._AXUIElementGetWindow(el, n) === 0 ? n[0] : 0; return shown.some((w) => w.kCGWindowNumber === id) ? id : 0; };
 const idOf = (el) => {
   const n = Ref(), id = $._AXUIElementGetWindow(el, n) === 0 ? n[0] : 0, w = all.find((x) => x.kCGWindowNumber === id);
   if (!w || shown.some((x) => x.kCGWindowNumber === id)) return id;
   const same = shown.filter((x) => x.kCGWindowOwnerPID === w.kCGWindowOwnerPID && middle(x).every((c, i) => Math.abs(c - middle(w)[i]) < 2));
   return same.length === 1 ? same[0].kCGWindowNumber : 0;
 };
-function run(owners) { return JSON.stringify($.AXIsProcessTrusted() ? Object.fromEntries(owners.flatMap((o) => [...(pids[o] || [])].flatMap((p) => list($.AXUIElementCreateApplication(p), "AXWindows").map((w) => [idOf(w), texts(w, 0).filter(Boolean)])))) : null); }`;
+function run(owners) {
+  if (!$.AXIsProcessTrusted()) return null;
+  if (owners[0] === "__close-memory-warning__") {
+    const owner = owners[1], id = Number(owners[2]), candidates = [...(pids[owner] || [])]
+      .flatMap((p) => list($.AXUIElementCreateApplication(p), "AXWindows").map((w) => ({ w, p })))
+      .filter(({ w, p }) => strictIdOf(w) === id && shown.some((v) => v.kCGWindowNumber === id && v.kCGWindowOwnerPID === p));
+    if (candidates.length !== 1) return JSON.stringify({ closed: false });
+    const { w } = candidates[0];
+    if (!texts(w, 0).filter(Boolean).some((v) => String(v).includes("Your system has run out of application memory"))) return JSON.stringify({ closed: false });
+    const button = get(w, "AXCloseButton"), names = Ref();
+    if (!button || $.AXUIElementCopyActionNames(button, names) !== 0) return JSON.stringify({ closed: false });
+    const actions = ObjC.castRefToObject(names[0]);
+    let press = false;
+    for (let i = 0; i < actions.count; i++) if (ObjC.unwrap(actions.objectAtIndex(i)) === "AXPress") press = true;
+    return JSON.stringify({ closed: press && $.AXUIElementPerformAction(button, $("AXPress")) === 0 });
+  }
+  return JSON.stringify(Object.fromEntries(owners.flatMap((o) => [...(pids[o] || [])].flatMap((p) => list($.AXUIElementCreateApplication(p), "AXWindows").map((w) => [idOf(w), texts(w, 0).filter(Boolean)])))));
+}`;
 
 // The words, or null where nothing here may read them. A launchd job has no Accessibility permission of its own. Where Orca is
 // running and was given it, a terminal of Orca's has it too, so the same script runs there, in a tab that is closed again.
@@ -304,6 +385,18 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
     jobs: async () => new Map(String((await run('/bin/launchctl', ['list'])).stdout || '').split('\n').map((l) => l.split('\t')).filter((c) => Number(c[0])).map((c) => [Number(c[0]), c[2]])),
     windows: async () => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA], { timeoutMs: 10000 }), 'the window list')),
     words: readWords,
+    memoryWords: async (owners) => {
+      const r = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', WORDS, ...owners], { timeoutMs: 4000 });
+      if (r.code !== 0) return null;
+      try { return JSON.parse(r.stdout); } catch { return null; }
+    },
+    closeMemoryWarning: async (owner, id) => {
+      if (typeof owner !== 'string' || !Number.isSafeInteger(Number(id)) || Number(id) <= 0) return false;
+      const result = await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', WORDS, '__close-memory-warning__', owner, String(id)], { timeoutMs: 4000 })
+        .then((r) => { try { return r.code === 0 ? JSON.parse(r.stdout) : null; } catch { return null; } });
+      return result?.closed === true;
+    },
+    memoryWindows: async () => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA], { timeoutMs: 4000 }), 'the memory warning window list')),
     log: async ({ from, to } = {}) => { const r = await run('/usr/bin/log', ['show', ...(from ? ['--start', `@${Math.floor(from / 1000)}`, '--end', `@${Math.ceil(to / 1000)}`] : ['--last', '1h']), '--info', '--style', 'compact', '--predicate', '(process == "securityd" AND eventMessage BEGINSWITH "displaying keychain prompt for") OR (process == "universalAccessAuthWarn" AND eventMessage CONTAINS "event=intake")'], { timeoutMs: 15000 }); return r.code === 0 ? String(r.stdout) : null; }, // null: not read, about 8 s on a busy Mac
     appCrashes: async (times, now) => appCrashes(diag, times, now),
     crashes: async (since) => [diag, '/Library/Logs/DiagnosticReports'].flatMap((dir) => {

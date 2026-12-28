@@ -322,11 +322,15 @@ async function fleetCheckIn(opt, json, password = null) {
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
+  const memoryStatus = Rec.readJson(path.join(Copilot.stateDir(), 'heartbeat.json'), {}).memory_status;
+  const memoryAt = Date.parse(memoryStatus?.at);
+  const memoryProblem = Number.isFinite(memoryAt) && memoryAt <= Date.now() && Date.now() - memoryAt <= 90000
+    ? memoryStatus.problem : null;
   // Only --install and the job add a cleaner: a check-in by hand changes nothing on this Mac.
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts, freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts, memoryProblem, freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];

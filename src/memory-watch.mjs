@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { iso } from './recovery.mjs';
+import { iso, recordIncident, run } from './recovery.mjs';
 
 export const MEMORY_APPS = ['Orca', 'BlueBubbles', 'Messages'];
 export const MEMORY_FREE_LIMIT = 10;
@@ -60,15 +60,16 @@ function appProblem(pressure, actions, unknown) {
   if (pressure?.short) {
     const action = actions.length
       ? `sent SIGCONT to ${actions.map((a) => a.app).join(', ')}`
+      : unknown ? 'could not confirm app state and sent no signal'
       : 'is checking listed apps and will only resume a stopped app after repeated failed checks';
     return `This Mac ran short of memory. Housesitter ${action}. No apps were quit.`;
   }
-  if (!pressure && unknown) return 'Housesitter could not read memory or app state, so it sent no signal and left apps alone.';
+  if (unknown) return 'Housesitter could not confirm memory or app state, so it sent no signal and left apps alone.';
   return null;
 }
 
 export async function memoryPass(previous = {}, deps, now = Date.now()) {
-  const state = { ...previous, apps: { ...(previous.apps || {}) }, lastSignals: { ...(previous.lastSignals || {}) } };
+  const state = { ...previous, apps: { ...(previous.apps || {}) }, lastSignals: { ...(previous.lastSignals || {}) }, lastAttempts: { ...(previous.lastAttempts || {}) } };
   const [pressure, apps, processes] = await Promise.all([
     Promise.resolve().then(() => deps.pressure()).catch(() => null),
     Promise.resolve().then(() => deps.apps()).catch(() => null),
@@ -76,41 +77,45 @@ export async function memoryPass(previous = {}, deps, now = Date.now()) {
   ]);
   const users = largestResidents(processes || []);
   const signals = [];
-  const unknown = !pressure || !apps || !processes;
+  const failedSignals = [];
+  const candidates = [];
+  let unknown = !pressure || !apps || !processes;
 
-  for (const name of MEMORY_APPS) {
+  const checks = await Promise.all(MEMORY_APPS.map(async (name) => {
     const app = appNamed(apps || [], name);
     const proc = app && processOf(processes || [], app);
+    if (!app || !proc) return { name };
+    const checked = await Promise.resolve().then(() => deps.probe(name, app.pid)).catch(() => 'unavailable');
+    return { name, app, proc, checked };
+  }));
+
+  for (const { name, app, proc, checked } of checks) {
     if (!app || !proc) {
+      if (app && !proc) unknown = true;
       delete state.apps[name];
       continue;
     }
 
     const key = identity(app, proc);
-    const checked = await Promise.resolve().then(() => deps.probe(name, app.pid)).catch(() => 'unavailable');
     if (checked === 'ok') {
       delete state.apps[name];
       continue;
     }
     if (checked !== 'unresponsive') {
+      if (checked === 'unavailable') unknown = true;
       delete state.apps[name];
       continue;
     }
 
     const prior = state.apps[name];
-    const consecutive = sameIdentity(prior, key) && now - prior.lastAt <= BEAT_GAP;
+    const consecutive = sameIdentity(prior, key) && now >= prior.lastAt && now - prior.lastAt <= BEAT_GAP;
     const streak = { ...key, count: consecutive ? prior.count + 1 : 1, lastAt: now };
     state.apps[name] = streak;
     if (streak.count < 2 || !pressure?.short || !stopped(proc)) continue;
-    if (Number.isSafeInteger(state.lastSignals[name]) && now - state.lastSignals[name] < MEMORY_SIGNAL_GAP) continue;
-
-    const [liveApps, liveProcesses] = await Promise.all([
-      Promise.resolve().then(() => deps.apps()).catch(() => null),
-      Promise.resolve().then(() => deps.processes()).catch(() => null),
-    ]);
-    const liveApp = appNamed(liveApps || [], name);
-    const liveProcess = liveApp && processOf(liveProcesses || [], liveApp);
-    if (!sameIdentity(key, liveApp && liveProcess && identity(liveApp, liveProcess)) || !stopped(liveProcess)) continue;
+    const lastSignal = state.lastSignals[name] || 0;
+    const lastAttempt = state.lastAttempts[name] || 0;
+    if (lastSignal && now - lastSignal < MEMORY_SIGNAL_GAP) continue;
+    if (lastAttempt && now - lastAttempt < 30000) continue;
 
     const event = {
       kind: 'memory-sigcont',
@@ -120,27 +125,110 @@ export async function memoryPass(previous = {}, deps, now = Date.now()) {
       started: proc.started,
       free_percent: pressure.freePercent,
       resident_mb: Math.round(proc.rssKb / 1024),
+      process_state: proc.state,
     };
-    await deps.record(event);
-    if (await deps.signal(app.pid)) {
-      state.lastSignals[name] = now;
-      signals.push(event);
+    state.lastAttempts[name] = now;
+    await deps.record({ ...event, kind: 'memory-sigcont-attempt' });
+    candidates.push({ name, app, proc, key, event });
+  }
+
+  if (candidates.length) {
+    const [finalPressure, finalApps, finalProcesses] = await Promise.all([
+      Promise.resolve().then(() => deps.pressure()).catch(() => null),
+      Promise.resolve().then(() => deps.apps()).catch(() => null),
+      Promise.resolve().then(() => deps.processes()).catch(() => null),
+    ]);
+    for (const { name, app, key, event } of candidates) {
+      const finalApp = appNamed(finalApps || [], name);
+      const finalProcess = finalApp && processOf(finalProcesses || [], finalApp);
+      if (!finalPressure?.short || !sameIdentity(key, finalApp && finalProcess && identity(finalApp, finalProcess)) || !stopped(finalProcess)) continue;
+      if (await deps.signal(app.pid)) {
+        state.lastSignals[name] = now;
+        signals.push(event);
+        try { await deps.record({ ...event, kind: 'memory-sigcont-sent' }); } catch { unknown = true; }
+      } else {
+        failedSignals.push(name);
+        unknown = true;
+      }
     }
   }
 
-  const shouldTell = Boolean(pressure?.short)
-    && (!Number.isSafeInteger(state.toldAt) || now - state.toldAt >= MEMORY_SIGNAL_GAP);
+  const shouldTell = Boolean(pressure?.short) && (signals.length > 0 || failedSignals.length > 0
+    || !Number.isSafeInteger(state.toldAt) || now - state.toldAt >= MEMORY_SIGNAL_GAP);
   const message = shouldTell
-    ? `This Mac ran short of memory (free memory ${pressure.freePercent}%). Largest resident-memory users: ${users.map((u) => `${u.process} ${u.resident_mb} MB`).join('; ') || 'not known'}. ${signals.length ? `Housesitter sent SIGCONT to ${signals.map((s) => s.app).join(', ')} after repeated failed app checks.` : 'Housesitter sent no signal because no stopped app met the checks.'} No apps were quit.`
+    ? `This Mac ran short of memory (free memory ${pressure.freePercent}%). Largest resident-memory users: ${users.map((u) => `${u.process} ${u.resident_mb} MB`).join('; ') || 'not known'}. ${signals.length ? `Housesitter sent SIGCONT to ${signals.map((s) => s.app).join(', ')} after repeated failed app checks.` : failedSignals.length ? `Housesitter tried SIGCONT for ${failedSignals.join(', ')} but could not confirm it was sent.` : unknown ? 'Housesitter could not confirm all app checks and sent no signal.' : 'Housesitter sent no signal because no stopped app met the checks.'} No apps were quit.`
     : null;
   if (shouldTell) state.toldAt = now;
+  let problem = appProblem(pressure, signals, unknown);
+  if (problem) state.pageProblem = { at: now, text: problem };
+  else if (state.pageProblem && now - state.pageProblem.at < MEMORY_SIGNAL_GAP) {
+    problem = state.pageProblem.text.replace('This Mac ran short', 'This Mac recently ran short');
+  } else delete state.pageProblem;
   return {
     state,
     pressure,
     users,
     signals,
+    failedSignals,
     message,
-    problem: appProblem(pressure, signals, unknown),
+    problem,
     unknown,
+  };
+}
+
+const APPLICATIONS = `ObjC.import("AppKit");
+const apps = $.NSWorkspace.sharedWorkspace.runningApplications, out = [];
+for (let i = 0; i < apps.count; i++) {
+  const app = apps.objectAtIndex(i);
+  if (!app.localizedName || !app.bundleURL || !app.executableURL) continue;
+  const name = ObjC.unwrap(app.localizedName);
+  if (["Orca", "BlueBubbles", "Messages"].includes(name)) out.push({
+    name, pid: Number(app.processIdentifier), bundle: ObjC.unwrap(app.bundleURL.path),
+    executable: ObjC.unwrap(app.executableURL.path)
+  });
+}
+JSON.stringify(out);`;
+
+const ACCESSIBILITY = `ObjC.import("ApplicationServices");
+function run(argv) {
+  const app = $.AXUIElementCreateApplication(Number(argv[0]));
+  $.AXUIElementSetMessagingTimeout(app, 2.0);
+  const value = Ref(), code = Number($.AXUIElementCopyAttributeValue(app, $("AXWindows"), value));
+  return JSON.stringify({ code });
+}`;
+
+const TRUST = `ObjC.import("ApplicationServices"); Boolean($.AXIsProcessTrusted());`;
+
+export function realMemoryDeps({ state } = {}) {
+  const osascript = async (script, args = [], timeoutMs = 5000) => run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, ...args], { timeoutMs });
+  return {
+    pressure: async () => {
+      const r = await run('/usr/bin/memory_pressure', [], { timeoutMs: 2500 });
+      return parseMemoryPressure(r.stdout, r.code);
+    },
+    apps: async () => {
+      const r = await osascript(APPLICATIONS, [], 3000);
+      if (r.code !== 0) return null;
+      try { return JSON.parse(r.stdout); } catch { return null; }
+    },
+    processes: async () => {
+      const r = await run('/bin/ps', ['-axo', 'pid=,state=,rss=,lstart=,command='], { timeoutMs: 2500 });
+      return r.code === 0 ? parseProcesses(r.stdout) : null;
+    },
+    probe: async (_name, pid) => {
+      const trusted = await osascript(TRUST, [], 1000);
+      if (trusted.code !== 0 || !/^(?:true|1)$/i.test(trusted.stdout.trim())) return 'unavailable';
+      const r = await osascript(ACCESSIBILITY, [String(pid)], 2500);
+      if (r.timedOut) return 'unresponsive';
+      if (r.code !== 0) return 'unavailable';
+      try {
+        const code = JSON.parse(r.stdout).code;
+        return code === 0 ? 'ok' : code === -25204 ? 'unresponsive' : 'unavailable';
+      } catch { return 'unavailable'; }
+    },
+    signal: async (pid) => {
+      try { process.kill(pid, 'SIGCONT'); return true; } catch { return false; }
+    },
+    record: async (event) => recordIncident(state, event),
   };
 }

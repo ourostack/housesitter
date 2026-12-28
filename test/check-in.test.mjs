@@ -63,6 +63,12 @@ test('a prompt that waits on the screen is one of its problems', () => {
   assert.deepEqual(record({ hostname: 'x', freeGb: 200, prompts: ['a system prompt is waiting on its screen'] }).problems, ['a system prompt is waiting on its screen']);
 });
 
+test('a Mac page says when memory ran short and what Housesitter did', () => {
+  const text = 'This Mac ran short of memory. Housesitter sent SIGCONT to Messages. No apps were quit.';
+  assert.deepEqual(record({ hostname: 'x', memoryProblem: text }).problems, [text]);
+  assert.deepEqual(record({ hostname: 'x', memoryProblem: 'x'.repeat(301) }).problems, []);
+});
+
 test('a Mac whose Tailscale runs as its user alone still checks in, through Tailscale itself', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-tailnet-')), pem = (f) => path.join(dir, f);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
