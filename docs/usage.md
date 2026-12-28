@@ -56,7 +56,7 @@ housesitter doctor <mac> [--plain|--private|--json]    what the KVM sees, the Ma
                                          KVM ACCESS says whose root key and password get into the KVM right now, each one
                                          tried, and whose signing key the sitter reports as readable. Doctor exits 3 if
                                          fewer than two controllers are listed or a signing key is missing, unreadable
-                                         or unconfirmed. A Mac that doesn't answer is a warning while two Macs' keys work.
+                                         or unconfirmed. A Mac that doesn't answer is a warning if the KVM reads a key under its name.
 housesitter look <mac>                   one read-only look at the screen   (--picture <file>: a saved one). A sitter older than 0.6.140
                                          gives only its picture, and may nudge the pointer to take it
 housesitter screenshot <mac> [--out f.jpg] [--max-width 1280]

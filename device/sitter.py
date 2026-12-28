@@ -1806,6 +1806,13 @@ def peer_trust_add(kid, key_hex, mac=None, standing_auth=None, role="controller"
     return {"kid": kid, "keys": sorted(t["keys"]), "standing_auth": t["standing_auth"]}
 
 
+def secrets_held():
+    """Each named secret and whether it can be used. A Mac's signing key also has to be in peer-trust.json, or
+    peer_verify refuses it."""
+    trusted = peer_trust_load()["keys"]
+    return {n: has_secret(n) and (not n.startswith("peer-") or n[5:] in trusted) for n in secret_names()}
+
+
 def peer_verify(msg, now=None):
     """Who really sent this message and whether its op is authorized: {verified, authorized, kid?, mac?, op?, reason?}.
     Unsigned, an unknown key, a bad signature, a stale message or an op nobody authorized: not authorized, never an
@@ -5029,7 +5036,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if resident:
         report_replies(cfg, st, agent, checked, log)
     status = {"v": 1, "sitter": VERSION, "at": now, "name": cfg.get("name"), "state": mem["state"], "since": mem.get("since"), "obs": obs,
-              "actions": done, "can": dict(caps, unlock=caps["unlock"] or watch_types), "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": {n: has_secret(n) for n in secret_names()},
+              "actions": done, "can": dict(caps, unlock=caps["unlock"] or watch_types), "incident": mem.get("incident"), "password": password_gate().get("trust"), "secrets": secrets_held(),
               "interval_sec": cfg.get("interval_sec", 60), "budgets": budgets(st, now, dict(DEFAULTS, **cfg.get("rules", {})), dict(BOOT, **cfg.get("boot", {}))),
               "recent": [{k: e.get(k) for k in ("at", "kind", "result", "test") if k != "test" or e.get("test")} for e in (st.get("ledger") or [])[-5:]], "last_incident": st.get("last_incident"),
               "watcher": st.get("watcher"), "emails_today": emails_today(st.get("ledger"), now),

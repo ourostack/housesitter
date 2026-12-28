@@ -19,6 +19,7 @@ const clip = (t) => String(t || '').trim().split('\n').at(-1).slice(0, 140);
 export function here({ facts, shell, kvmError }) {
   return {
     where: facts.here,
+    ...(facts.signer === undefined ? {} : { signer: facts.signer }),
     rootKey: facts.rootKey === null ? 'none' : shellState(shell),
     password: facts.password === null ? 'unknown' : !facts.password ? 'none' : loginState(kvmError),
     ...(facts.password === null ? { why: 'its Keychain is shut to this session: the admin password needs the desktop session' } : shell.status !== 0 && facts.rootKey !== null ? { why: clip(shell.stderr) } : kvmError && facts.password ? { why: clip(kvmError) } : {}),

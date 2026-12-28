@@ -403,6 +403,13 @@ class PeerTrust(unittest.TestCase):
         with open(os.path.join(self.dir, "peer-trust.json")) as f:
             self.assertNotIn(PEER_CASES["key"], f.read())
 
+    def test_status_says_a_key_is_usable_only_while_it_is_trusted(self):
+        W.peer_trust_add("mac-mini", PEER_CASES["key"], "mini", self.auth)
+        self.assertIs(W.secrets_held()["peer-mac-mini"], True)
+        with open(W.peer_trust_path(), "w") as f:
+            f.write("not json")
+        self.assertIs(W.secrets_held()["peer-mac-mini"], False)
+
     def test_signin_fails_closed_when_standing_auth_omits_it_or_sig_is_invalid(self):
         legacy_auth = {"by": "Owner", "on": "2026-11-20", "ops": ["root-key", "seal-secret"], "quote": "legacy two-op auth"}
         W.peer_trust_add("mac-mini", PEER_CASES["key"], "mini", legacy_auth)

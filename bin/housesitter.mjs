@@ -925,7 +925,7 @@ async function main() {
     const root = fs.existsSync(sshKeyPath(name)) ? sshRunner(name, kvmHost(mac), { check: true }) : null;
     const shell = root ? await root('true') : { status: 255, stderr: 'no root key here' };
     const plugin = await readKvmPlugin(shell.status === 0 ? root : null);
-    const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name) });
+    const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name), signer: PeerSign.loadKey(path.dirname(configPath()))?.kid ?? null });
     const access = await Access.kvmAccess({ name, mac, mine: Access.here({ facts: admin, shell, kvmError: kvm.error }), local: Boolean(opt.local), vaultOf });
     const peers = opt.local ? null : await CheckIn.watchingKvms(targetKvm(mac, sit));
     const now = Date.now();

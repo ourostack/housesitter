@@ -29,30 +29,32 @@ const MARK = { yes: '✓', no: '✗', none: 'none', unknown: '?' };
 const LABEL = { rootKey: 'root key', password: 'admin password' };
 export const accessLine = (homes) => Object.entries(LABEL).map(([k, label]) => `${label}: ${homes.map((h) => `${h.where} ${MARK[h[k]]}`).join(', ')}`).join(' · ');
 
-// Status reports whether each sealed key opens on the KVM, not who holds it or what the owner authorized.
-// Match the Mac's own name, not its SSH alias. Two names can collapse to the same shortened signing ID.
+// Status reports whether the sitter would accept each Mac's key, not who holds it or what the owner authorized.
+// A key keeps the ID it was made with, so each Mac says its own (null: it has no key). A housesitter too old to say is
+// matched by the Mac's name, never its SSH alias. Two names can collapse to the same shortened ID.
 export function signingFacts(mac, sit, access, now) {
   if (!mac.controllers && !mac.kvm?.endpoints?.length) return null;
   const listed = new Set((mac.controllers || []).map(macHost));
   const homes = access.filter((h) => h.where !== 'vault' && (h.self || listed.has(macHost(h.where))));
-  const ids = homes.map((h) => h.self === null ? null : `peer-${peerKid(h.self || h.where)}`);
-  const flags = currentStatus(mac, sit, now) ? sit.status.secrets : null;
-  const reported = ids.some((id) => id && typeof flags?.[id] === 'boolean');
-  const controllers = homes.map(({ where }, i) => {
+  const ids = homes.map((h) => h.signer === null ? null : `peer-${h.signer || peerKid(h.self || h.where)}`);
+  const secrets = currentStatus(mac, sit, now) ? sit.status.secrets : null;
+  const flags = secrets && typeof secrets === 'object' && !Array.isArray(secrets) ? secrets : null;
+  const controllers = homes.map(({ where, self }, i) => {
     const id = ids[i];
-    if (!id) return { where, state: 'unchecked' };
     let state = 'unknown';
-    if (ids.indexOf(id) !== ids.lastIndexOf(id)) state = 'ambiguous';
-    else if (reported && !Object.hasOwn(flags, id)) state = 'missing';
-    else if (flags?.[id] === true) state = 'readable';
-    else if (flags?.[id] === false) state = 'unreadable';
+    if (!flags) state = 'unknown';
+    else if (id && ids.indexOf(id) !== ids.lastIndexOf(id)) state = 'ambiguous';
+    // It didn't answer, so its alias is the only name to go by: enough for a warning, never for "missing".
+    else if (self === null) state = flags[id] === true ? 'unchecked' : 'unknown';
+    else if (!id || !Object.hasOwn(flags, id)) state = 'missing';
+    else if (flags[id] === true) state = 'readable';
+    else if (flags[id] === false) state = 'unreadable';
     return { where, state };
   });
   const incomplete = controllers.length < 2 || controllers.some((c) => c.state === 'missing' || c.state === 'unreadable');
   const covered = controllers.every((c) => c.state === 'readable');
-  // A Mac that is down or slow has lost no key: with this one confirmed and another Mac's key readable, that is a warning.
-  const spare = controllers.every((c) => c.state === 'readable' || c.state === 'unchecked') && controllers.some((c) => c.state === 'readable')
-    && Object.entries(flags || {}).filter(([id, ok]) => id.startsWith('peer-mac-') && ok === true).length >= 2;
+  // A Mac that is down or slow has lost no key.
+  const spare = controllers.some((c) => c.state === 'readable') && controllers.every((c) => c.state === 'readable' || c.state === 'unchecked');
   return { state: incomplete ? 'incomplete' : covered ? 'covered' : spare ? 'unchecked' : 'unknown', controllers };
 }
 
@@ -62,7 +64,7 @@ export function signingItem(name, { state, controllers }) {
   const details = controllers.map((c) => `${c.where} ${{ missing: 'not listed', unchecked: 'not checked' }[c.state] || c.state}`).join(', ');
   const text = `signing keys on the KVM: ${details || 'no controllers listed'}`;
   if (state === 'covered') return { dot: 'ok', text };
-  if (state === 'unchecked') return { dot: 'warn', text: `${text}. The KVM reads at least two Macs' keys, but a Mac that didn't answer can't confirm which is its own` };
+  if (state === 'unchecked') return { dot: 'warn', text: `${text}. A Mac didn't answer; the KVM reads a key under its name` };
   if (controllers.length < 2) return { dot: 'bad', text: `${text}; need two controllers`, fix: { cmd: `housesitter controller add ${name} <host>`, why: 'from a Mac that administers the KVM, add a second Mac' } };
   const missing = controllers.find((c) => c.state === 'missing' || c.state === 'unreadable');
   if (missing) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${missing.where}`, why: `from another controller, have ${missing.where} seal its signing key` } };
@@ -101,10 +103,10 @@ export function accessSection(name, homes, { watchOnly = false } = {}) {
 
 // This Mac's own half. `has(ref)` asks the Keychain (null: it can't tell), `exists(path)` the disk; a root key works when `shell` is true:
 // `ssh … true` with it exited 0. The sitter answering is not enough: a watch-only key answers status.
-export function adminFacts({ name, mac = {}, shell = false, has, exists, here, keyPath }) {
+export function adminFacts({ name, mac = {}, shell = false, has, exists, here, keyPath, signer }) {
   const passwordRef = mac.kvm?.admin_password || `keychain:housesitter/${name}-kvm-admin`;
   const rootKey = !exists(keyPath) ? null : shell === true;
-  return { here, password: has(passwordRef), passwordRef, rootKey, keyPath };
+  return { here, password: has(passwordRef), passwordRef, rootKey, keyPath, ...(signer === undefined ? {} : { signer }) };
 }
 
 // One line for an outbox token, from what GitHub last said of it (`seen`: { expires, rejected }); null when nothing did.

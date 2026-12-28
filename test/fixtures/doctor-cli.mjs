@@ -23,7 +23,7 @@ const exists = fs.existsSync, read = fs.readFileSync;
 fs.existsSync = (file) => String(file).endsWith('/housesitter-studio-ecdsa') || exists(file);
 fs.readFileSync = (file, ...args) => {
   if (String(file).endsWith('/housesitter-studio-known_hosts')) return 'fixture';
-  if (String(file).endsWith('/peer-key.json')) return denied();
+  if (String(file).endsWith('/peer-key.json')) return JSON.stringify({ kid: process.env.FIXTURE_HERE ? 'mac-laptop' : 'mac-desk', key: '0'.repeat(64) });
   return read(file, ...args);
 };
 os.hostname = () => process.env.FIXTURE_HERE || 'desk.local';
@@ -44,7 +44,7 @@ child.execFile = (file, args, opts, done) => {
   const host = args.at(-2);
   if (file !== '/usr/bin/ssh' || !['desk', 'air'].includes(host) || !args.at(-1).endsWith("'doctor' 'studio' '--json' '--local'")) return denied();
   const where = host === 'desk' ? 'desk' : 'Laptop.local';
-  const access = process.env.FIXTURE_NO_ID ? [] : [{ where, rootKey: process.env.FIXTURE_ROOT || 'yes', password: 'yes' }];
+  const access = process.env.FIXTURE_NO_ID ? [] : [{ where, rootKey: process.env.FIXTURE_ROOT || 'yes', password: 'yes', ...(process.env.FIXTURE_KID && host === 'air' ? { signer: process.env.FIXTURE_KID } : {}) }];
   done(null, JSON.stringify({ access }), '');
   return {};
 };

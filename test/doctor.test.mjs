@@ -625,7 +625,7 @@ test('doctor: working root keys and passwords cannot stand in for controller sig
   for (const flags of [['--private'], ['--plain']]) {
     assert.match(run('doctor', flags, one, 3), /signing keys.*desk readable, air not listed[\s\S]*housesitter controller add studio air/);
     assert.match(run('doctor', flags, unreadable, 3), /signing keys.*air unreadable/);
-    assert.match(run('doctor', flags, {}, 3), /signing keys.*unknown[\s\S]*housesitter status studio/);
+    assert.match(run('doctor', flags, {}, 3), /signing keys.*desk not listed, air not listed[\s\S]*housesitter controller add studio desk/);
     const ok = run('doctor', flags, both, 0);
     assert.match(ok, /signing keys.*desk readable, air readable/);
     assert.doesNotMatch(ok, /controller add|peer authorize/);
@@ -636,12 +636,12 @@ test('doctor: working root keys and passwords cannot stand in for controller sig
   assert.equal(report.access[1].self, undefined);
   assert.equal(run('doctor', ['--json'], both, 0).signing.state, 'covered');
   assert.equal(run('doctor', ['--json'], both, 0, { FIXTURE_HERE: 'Laptop.local' }).signing.state, 'covered', 'the local controller can be listed by alias');
+  assert.equal(run('doctor', ['--json'], { 'peer-mac-desk': true, 'peer-mac-oldair': true }, 0, { FIXTURE_KID: 'mac-oldair' }).signing.state, 'covered', 'a renamed Mac keeps the ID its key was made with');
   const silent = { FIXTURE_NO_ID: '1' };
-  assert.deepEqual(run('doctor', ['--json'], both, 0, silent).signing, { state: 'unchecked', controllers: [{ where: 'desk', state: 'readable' }, { where: 'air', state: 'unchecked' }] }, 'a Mac that is down has lost no key');
-  assert.equal(run('doctor', ['--json'], { 'peer-mac-desk': true }, 3, silent).signing.state, 'unknown', 'one readable key is one home');
-  assert.equal(run('doctor', ['--json'], { ...both, 'peer-mac-desk': false }, 3, silent).signing.state, 'incomplete', 'a silent Mac hides no broken key');
+  assert.deepEqual(run('doctor', ['--json'], { 'peer-mac-desk': true, 'peer-mac-air': true }, 0, silent).signing, { state: 'unchecked', controllers: [{ where: 'desk', state: 'readable' }, { where: 'air', state: 'unchecked' }] }, 'a Mac that is down has lost no key');
+  assert.equal(run('doctor', ['--json'], one, 3, silent).signing.state, 'unknown', "a leftover key is not the silent Mac's");
   assert.equal(run('doctor', ['--json'], both, 0, { FIXTURE_ROOT: 'no' }).access[1].rootKey, 'no', 'unrelated JSON exit behavior is unchanged');
-  assert.equal(run('status', ['--json'], {}, 0).signing.state, 'unknown');
+  assert.equal(run('status', ['--json'], {}, 0).signing.state, 'incomplete');
   assert.equal(run('doctor', ['--json', '--local'], one, 0).access.length, 1);
 });
 
