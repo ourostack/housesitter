@@ -182,37 +182,104 @@ export const TEMP_CWD = /^(\/private)?\/(tmp|var\/folders)(\/|$)/;
 export const CACHES = ['.npm/_cacache', '.cache/gh', 'Library/Caches/ms-playwright', 'Library/Caches/pip', 'Library/Caches/go-build', 'Library/Caches/pnpm'];
 const POOL_RESERVED = /^(keeper-|copilot-prewarm-)/;
 
-// Read raw Git objects from the default branch, never the checkout's copy, filters or install script.
-const originHead = (read) => read('for-each-ref', '--format=%(refname) %(symref) %(objecttype) %(objectname)', 'refs/remotes/origin/HEAD');
-function installChecksums(read, checkout) {
-  const head = originHead(read);
-  const tip = head?.match(/^refs\/remotes\/origin\/HEAD refs\/remotes\/origin\/\S+ commit ([0-9a-f]{40,64})\n$/)?.[1];
-  if (!tip) return null;
-  const entryAt = (commit) => read('ls-tree', '--full-name', commit, '--', '.housesitter-generated.sha256');
-  const current = checksumFiles(read, entryAt(tip));
-  if (!current) return null;
-  if (checkout === tip) return { files: current, head };
+// Read raw Git objects, never the checkout's copy, filters or install script.
+const originRef = (read, name) => read('for-each-ref', '--format=%(refname) %(symref) %(objecttype) %(objectname)', `refs/remotes/origin/${name}`);
+function regularBlob(read, commit, name) {
+  const entry = read('ls-tree', '--full-name', commit, '--', name);
+  if (entry === '') return ''; // Absent, unlike an unreadable or malformed entry.
+  const row = entry?.match(/^100644 blob ([0-9a-f]{40,64})\t(.+)\n$/);
+  return row && row[2] === name ? row[1] : null;
+}
 
+function installRevision(read, tip, checkout) {
+  if (checkout === tip) return tip;
   // A merge can make a topic's own declaration reachable. Only a unique fork point on
   // the default branch's first-parent chain can supply a historical declaration.
   if (read('rev-parse', '--is-shallow-repository') !== 'false\n') return null;
   const base = read('merge-base', '--all', tip, checkout)?.match(/^([0-9a-f]{40,64})\n$/)?.[1];
   if (!base) return null;
-  if (base === tip) return { files: current, head };
+  if (base === tip) return tip;
   // Exclude the parents of the fork point so a recent checkout needs only a short walk.
   const history = read('rev-list', '--first-parent', tip, '--not', `${base}^@`);
-  if (!history?.endsWith(`\n${base}\n`)) return null;
-  const entry = entryAt(base);
-  // An older checkout may predate the repository's first published list. A malformed list
-  // is not absence, and two versions of the list must never be combined.
-  const files = entry === '' ? current : checksumFiles(read, entry);
-  return files && { files, head };
+  return history?.endsWith(`\n${base}\n`) ? base : null;
 }
 
-function checksumFiles(read, entry) {
-  const blob = entry?.match(/^100644 blob ([0-9a-f]{40,64})\t\.housesitter-generated\.sha256\n$/)?.[1];
-  if (!blob) return null;
-  const text = read('cat-file', 'blob', blob);
+const INSTALL_WORKFLOW = '.github/workflows/install-outputs.yml';
+function verifiedInstallList(gh, home, revision, text, bundle) {
+  const name = `${revision}.sha256`, proof = `${revision}.sigstore.json`;
+  let dir;
+  try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'housesitter-attest-'));
+    fs.writeFileSync(path.join(dir, name), text, { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(path.join(dir, proof), bundle, { flag: 'wx', mode: 0o600 });
+    const r = sh(gh, ['attestation', 'verify', name, '--bundle', proof, '--repo', 'ourostack/ouro-ui',
+      '--signer-workflow', `ourostack/ouro-ui/${INSTALL_WORKFLOW}@refs/heads/main`, '--source-ref', 'refs/heads/main',
+      '--deny-self-hosted-runners', '--format', 'json'], {
+      cwd: dir, timeout: 30000, killSignal: 'SIGKILL',
+      env: { HOME: home, PATH: '/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin', GH_CONFIG_DIR: dir, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
+    });
+    if (r.error || r.status !== 0) return false;
+    // One main run can sign several older installs. gh checks the digest, not the
+    // install revision: both must belong to the same subject in its verified result.
+    const results = JSON.parse(r.stdout);
+    if (!Array.isArray(results) || results.length !== 1) return false;
+    const subjects = results[0]?.verificationResult?.statement?.subject;
+    if (!Array.isArray(subjects)) return false;
+    const named = subjects.filter(s => s?.name === name);
+    return named.length === 1 && named[0].digest?.sha256 === createHash('sha256').update(text).digest('hex');
+  } catch (e) {
+    if (e.code || e instanceof SyntaxError) return false;
+    throw e;
+  } finally {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function installChecksums(read, checkout, gh, home) {
+  const head = originRef(read, 'HEAD');
+  const match = head?.match(/^refs\/remotes\/origin\/HEAD refs\/remotes\/origin\/(\S+) commit ([0-9a-f]{40,64})\n$/);
+  if (!match) return null;
+  const [, branch, tip] = match;
+  const unchanged = () => originRef(read, 'HEAD') === head;
+  const entryAt = commit => regularBlob(read, commit, '.housesitter-generated.sha256');
+  const entry = entryAt(tip);
+  if (entry !== '') {
+    const current = entry && checksumFiles(read('cat-file', 'blob', entry));
+    if (!current) return null;
+    const revision = installRevision(read, tip, checkout);
+    if (!revision) return null;
+    const old = revision === tip ? '' : entryAt(revision);
+    const files = old === '' ? current : old && checksumFiles(read('cat-file', 'blob', old));
+    return files && { files, unchanged };
+  }
+
+  // Only Ouro UI publishes separate lists. The branch transports the pair; it
+  // cannot authorize a list, even when the branch commit itself is signed.
+  if (branch !== 'main' || !regularBlob(read, tip, INSTALL_WORKFLOW)) return null;
+  const remote = () => {
+    const configured = read('config', '--get-all', 'remote.origin.url');
+    return configured && configured === read('remote', 'get-url', '--all', 'origin') ? configured : null;
+  };
+  const url = remote();
+  if (!url || !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)ourostack\/ouro-ui(?:\.git)?\n$/.test(url)) return null;
+  const publication = () => originRef(read, 'install-outputs');
+  const ref = publication();
+  const commit = ref?.match(/^refs\/remotes\/origin\/install-outputs  commit ([0-9a-f]{40})\n$/)?.[1];
+  if (!commit) return null;
+  const revision = installRevision(read, tip, checkout);
+  if (!revision) return null;
+  const prefix = `${revision.slice(0, 2)}/${revision}`;
+  const list = regularBlob(read, commit, `${prefix}.sha256`);
+  const proof = regularBlob(read, commit, `${prefix}.sigstore.json`);
+  if (!list || !proof) return null;
+  const text = read('cat-file', 'blob', list);
+  const files = checksumFiles(text);
+  const bundle = read('cat-file', 'blob', proof);
+  if (!files || !bundle || bundle.includes('\ufffd') || !verifiedInstallList(gh, home, revision, text, bundle)) return null;
+  return { files, unchanged: () => unchanged() && publication() === ref && remote() === url };
+}
+
+function checksumFiles(text) {
   if (!text || text.includes('\ufffd')) return null;
   const files = new Map();
   for (const line of text.replace(/\n$/, '').split('\n')) {
@@ -1559,9 +1626,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     const head = checkout();
     if (!head || !/^[0-9a-f]{40,64}\n(?:HEAD|refs\/heads\/\S+)\n$/.test(head)) return null;
     if (names.length) {
-      const declared = allowInstall && installChecksums(read, head.split('\n')[0]);
+      const declared = allowInstall && installChecksums(read, head.split('\n')[0], ghBin, home);
       if (!declared) return null;
-      const unchanged = () => originHead(read) === declared.head && snapshot() === status && checkout() === head;
+      const unchanged = () => declared.unchanged() && snapshot() === status && checkout() === head;
       if (!matchesInstallOutputs(d, names, declared.files, unchanged)) return null;
     }
     return { config, env: isolated, head };
