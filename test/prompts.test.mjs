@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { askers, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, renderPrompts, savedPrompts, signIn, tellOfPrompts } from '../src/prompts.mjs';
+import { askers, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, realDeps, renderPrompts, savedPrompts, signIn, tellOfPrompts } from '../src/prompts.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-23T17:00:00Z');
 const AUTH = '/Users/a/.azureauth/0.9.5/azureauth aad --client 11111111-2222 --tenant organizations --output token --mode web --scope api://secret-app-id/WorkIQAgent.Ask';
@@ -111,6 +111,109 @@ test('a notice that a program quit is not a prompt', async () => {
   const after = await tellOfPrompts(unread.up, tell, { name: 'mini', deps: { words }, now: T0 + 10 * MIN });
   assert.equal(sent.length, 1);
   assert.deepEqual((await look(after, [both[0]])).say, []);
+});
+
+function crashFixture() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-crashes-'));
+  const dir = path.join(home, 'Library', 'Logs', 'DiagnosticReports');
+  fs.mkdirSync(dir, { recursive: true });
+  const deps = { appCrashes: realDeps({ home }).appCrashes, words: async () => null };
+  const report = (name, seconds, platform, { header, body, written = seconds } = {}) => {
+    const file = path.join(dir, `private-filename-${fs.readdirSync(dir).length}.ips`);
+    const procPath = platform === 7 ? `/Users/private-user/Library/Developer/CoreSimulator/Devices/private-id/data/${name}.app/${name}` : `/Applications/${name}.app/Contents/MacOS/${name}`;
+    const captureTime = new Date(T0 + seconds * 1000).toISOString().replace('T', ' ').replace('Z', '0 +0000');
+    fs.writeFileSync(file, `${JSON.stringify({ bug_type: '309', app_name: name, bundleID: 'private.bundle', platform, ...header })}\n${JSON.stringify({ procName: name, procPath, captureTime, asi: { details: ['private-text'] }, ...body })}`);
+    fs.utimesSync(file, T0 / 1000 + written, T0 / 1000 + written);
+    return file;
+  };
+  const windows = async () => [win(1, 'UserNotificationCenter')];
+  const send = async (up, ok = true) => {
+    const sent = [];
+    const saved = await tellOfPrompts(up, async (text, { logged, quiet }) => {
+      assert.equal(quiet, true);
+      sent.push({ text, logged });
+      return { ok };
+    }, { name: 'Orchard', deps, now: T0 + 10 * MIN });
+    return { ...sent[0], saved };
+  };
+  return { deps, report, send, windows };
+}
+
+test('an unreadable system prompt gets a private crash clue for its own first sighting, never a diagnosis', async () => {
+  const { deps, windows, report, send } = crashFixture();
+  report('Orchard Demo', -40, 7);
+  report('Editor', 68, 1, { written: 73 });
+  report('Old', -3600, 1);
+  report('Tool', -1, 1, { body: { procPath: '/usr/bin/Tool' } });
+  const first = await openPrompts([], { ...deps, windows }, T0);
+  const both = async () => [...(await windows()), win(2, 'UserNotificationCenter')];
+  const second = await openPrompts(first.up, { ...deps, windows: both }, T0 + 70000);
+  const { text, logged, saved } = await send(second.up);
+  assert.match(text, /2 prompts are waiting/);
+  const [, a, b] = text.split('- a system prompt');
+  assert.match(a, /"Orchard Demo" \(simulator\).*may be unrelated/);
+  assert.match(b, /"Editor" \(Mac app\).*may be unrelated/);
+  assert.doesNotMatch(text, /private[-.]|Old|Tool|\.ips|\/Users|\/Applications/);
+  assert.doesNotMatch(JSON.stringify([logged, saved, second]), /Orchard Demo|Editor|private[-.]|simulator|Mac app/);
+  assert.deepEqual(saved.map((w) => w.notice), [undefined, undefined]);
+  assert.equal((await send(saved)).text, undefined, 'no second notice');
+  const later = await openPrompts(saved, { windows: both, words: async () => ({ 1: ['Demo quit unexpectedly.'], 2: ['Allow access?'] }) }, T0 + 20 * MIN);
+  assert.deepEqual(later.up.map((w) => w.notice), [true, false]);
+  assert.deepEqual(later.say, ['a system prompt is waiting on its screen']);
+});
+
+test('nearby reports cannot identify a readable question, another window or an ambiguous crash', async () => {
+  const { deps, windows, report, send } = crashFixture();
+  const { up } = await openPrompts([], { ...deps, windows }, T0);
+  report('Orchard Demo', -2, 6);
+  const second = { ...up[0], key: 'UserNotificationCenter 2' };
+  for (const group of [[{ ...up[0], earlier: true }], [{ ...up[0], notice: false, known: true }], [...up, second], [...up, { ...second, notice: true }]]) {
+    assert.doesNotMatch((await send(group)).text, /Orchard Demo/);
+  }
+  deps.words = async () => ({ 1: ['Would you allow access?'] });
+  assert.doesNotMatch((await send(up)).text, /Orchard Demo/);
+  deps.words = async () => null;
+  assert.match((await send(up)).text, /"Orchard Demo" \(Mac app\)/);
+  report('Orchard Demo', -30, 6);
+  assert.match((await send([...up, second])).text, /"Orchard Demo" \(Mac app\)/, 'both reports name the same app');
+  report('Other', -3, 7);
+  const { text } = await send([...up, second, { ...second, key: 'UserNotificationCenter 3' }]);
+  assert.match(text, /What asked for it isn't known/);
+  assert.doesNotMatch(text, /Orchard Demo|Other/);
+});
+
+test('an iOS app need not be a simulator app, and an incomplete search does not single it out', async () => {
+  const { deps, windows, report, send } = crashFixture();
+  const { up } = await openPrompts([], { ...deps, windows }, T0);
+  const app = report('Sketch', -2, 2, { body: { procPath: '/Applications/Sketch.app/Sketch' } });
+  fs.symlinkSync(app, `${app}.ips`);
+  const { text } = await send(up);
+  assert.match(text, /"Sketch".*may be unrelated/);
+  assert.doesNotMatch(text, /simulator|Mac app/);
+  const broken = report('Broken', -3, 1);
+  fs.writeFileSync(broken, '{"bug_type":"309"}\n{');
+  fs.utimesSync(broken, T0 / 1000, T0 / 1000);
+  const incomplete = await send(up);
+  assert.match(incomplete.text, /could not check the crash reports/);
+  assert.doesNotMatch(incomplete.text, /Sketch|Broken|private[-.]/);
+});
+
+test('stale, unsafe and non-crash reports leave the prompt unknown and eligible for retry', async () => {
+  for (const args of [
+    ['Old', -61, 1, { written: 0 }], ['After', 2, 1],
+    ['Stackshot', -2, 1, { header: { bug_type: '288' } }],
+    ['StillRunning', -2, 1, { body: { isNonFatal: true } }],
+    ['Simulated', -2, 7, { body: { isSimulated: true } }],
+    ['Unsafe\nprivate-text', -2, 1], ['Someone@private.test', -2, 1],
+  ]) {
+    const { deps, windows, report, send } = crashFixture();
+    const { up } = await openPrompts([], { ...deps, windows }, T0);
+    report(...args);
+    const { text, logged, saved } = await send(up, false);
+    assert.match(text, /What asked for it isn't known/);
+    assert.doesNotMatch(JSON.stringify([text, logged, saved]), /Old|After|Stackshot|StillRunning|Simulated|Unsafe|private[-.]/);
+    assert.ok(saved[0].tried_at);
+  }
 });
 
 test('a crash notice that could not be read stops counting once its words can be, before and after the message', async () => {
