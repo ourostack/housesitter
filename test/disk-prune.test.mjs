@@ -2686,11 +2686,20 @@ test('a Rust build a checkout links to outside itself goes when idle and leaves 
     assert.deepEqual(await f.sweep({ ...o, dry_run: true }), { removed: ['wt-idle'], kept: want });
     assert.ok(fs.existsSync(path.join(idle.dir, 'debug', 'app')), 'a preview removes nothing');
     assert.deepEqual(await f.sweep(o), { removed: ['wt-idle'], kept: want });
-    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')), ['.tandem-checkout'], 'the link still leads to a folder, for the next build');
+    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')).sort(), ['.tandem-checkout', 'CACHEDIR.TAG'], 'the link still leads to a folder, for the next build');
     assert.equal(fs.readFileSync(path.join(idle.dir, '.tandem-checkout'), 'utf8'), `${idle.checkout}\n`);
     for (const x of [open, building, fresh, shared, notBuild, launchd, newest, crate, repo]) assert.ok(fs.existsSync(path.join(x.dir, 'debug', 'app')), `${x.dir} stays whole`);
     assert.deepEqual(fs.readdirSync(f.cache).filter((n) => n.includes('.gone-')), []);
     assert.deepEqual((await f.sweep(o)).removed, [], 'the empty folder is not taken again');
+    f.put(path.join(idle.dir, 'notes.md')); f.age(idle.dir);
+    assert.deepEqual((await f.sweep(o)).removed, [], "nor somebody's own files put there since");
+    const rebuild = () => { f.put(path.join(idle.dir, '.rustc_info.json')); f.put(path.join(idle.dir, 'debug', 'app')); f.age(idle.dir); }; // cargo writes no tag into a folder that is there
+    fs.rmSync(path.join(idle.dir, 'notes.md')); rebuild();
+    assert.deepEqual((await f.sweep(o)).removed, ['wt-idle'], 'the next build goes too');
+    rebuild(); fs.rmSync(idle.checkout, { recursive: true });
+    fs.rmSync(path.join(other, 'engine', 'target')); // it names the same checkout as its owner
+    fs.rmSync(path.join(f.cache, 'wt-theirs'), { recursive: true });
+    assert.deepEqual((await f.sweep(o)).removed, ['wt-idle'], 'and so does one whose checkout has gone since');
   } finally { f.done(); }
 });
 
@@ -2721,7 +2730,7 @@ test('beside linked builds, one whose recorded checkout is gone goes; no record,
     for (const pid of [dead, process.pid]) f.build(`cut.housesitter.gone-${pid}`, { owner: path.join(f.home, 'elsewhere', 'gone') });
     const last = f.build('last', { owner: path.join(f.home, 'elsewhere', 'last'), at: new Date(Date.now() - 4 * 3600000) });
     assert.deepEqual((await f.sweep()).removed, ['wt-a', `wt-cut.housesitter.gone-${dead}`, 'wt-gone']);
-    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')), ['.tandem-checkout'], 'a checkout that only moved can still build through its link');
+    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')).sort(), ['.tandem-checkout', 'CACHEDIR.TAG'], 'a checkout that only moved can still build through its link');
     assert.deepEqual(fs.readdirSync(f.cache).sort(), ['wt-a', 'wt-gone', `wt-cut.housesitter.gone-${process.pid}`, path.basename(last), 'wt-norecord', 'wt-present', 'wt-unmounted'].sort());
   } finally { f.done(); }
 });
@@ -2741,6 +2750,11 @@ test('a linked build stays while a command names the link, and one directly unde
     const idleSweep = (command) => f.sweep({ free: 90, dry_run: true, t: { idleAgents: true, idleAgentQuiet: 3600000 }, idle: () => ({ ...real.idle(), folders: () => [], processes: () => [{ command, cwd: '/' }] }) });
     assert.deepEqual((await idleSweep('sleep 30')).removed, ['loose-target', 'wt-polled']);
     assert.deepEqual((await idleSweep(`${polled.checkout}/engine/target/debug/app --poll`)).removed, ['loose-target']);
+    assert.deepEqual((await f.sweep()).removed, ['loose-target', 'wt-polled']);
+    fs.rmSync(path.join(loose, 'engine', 'target')); f.put(path.join(dir, 'notes.md')); f.age(dir);
+    assert.deepEqual(standaloneCargoTargetsIn(path.dirname(dir)), [], "somebody's own files in the folder it left stay");
+    f.put(path.join(dir, '.rustc_info.json'));
+    assert.deepEqual(standaloneCargoTargetsIn(path.dirname(dir)).map((x) => x.dir), [dir]);
   } finally { f.done(); }
 });
 
