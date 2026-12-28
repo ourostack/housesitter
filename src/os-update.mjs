@@ -341,7 +341,7 @@ export async function pass(opts, deps, say = () => {}) {
   let safeAt = null;
   const appKey = async () => (await appGeneration(opts, deps)).key || null;
   let askedIn = null;
-  const hold = async ({ before, asked: a }) => {
+  const hold = async ({ before, asked: a, holding }) => {
     asked = a || [];
     askedIn = await appKey();
     deps.owed?.set(before.filter((s) => s.state === 'busy').map((s) => s.id), `the reboot for ${why}`);
@@ -351,9 +351,12 @@ export async function pass(opts, deps, say = () => {}) {
     deps.expectReboot?.(`the ${why} reboot`);
     if (d.code === 'manual') await deps.tell(`Ready for the restart: every working session is at a safe point. Install ${update.title || update.label} now: press Restart Now (or Update Now) in System Settings > General > Software Update. macOS asks for the Mac's password there: the sitter types its copy (sitter_type_secret, name "mac"). ${appRestores(deps) ? 'Ten minutes after the app is back I name any session that did not carry on' : 'The sessions resume by themselves afterwards'}. If it has not restarted within ${Math.round(t.manualWait / 60000)} minutes I stand down.`);
     const until = Math.max(d.until, deps.now() + (d.hold || 0));
-    out(`safe point reached (${d.code}); holding until ${hhmm(until)} for the Mac to restart`);
-    for (let armed = deps.now(), looked = armed; deps.now() < until;) {
+    const waiting = `holding until ${hhmm(until)} for the Mac to restart`;
+    holding(waiting);
+    out(`safe point reached (${d.code}); ${waiting}`);
+    for (let armed = deps.now(), looked = armed, lastBeat = armed; deps.now() < until;) {
       await deps.sleep(10000);
+      if (deps.now() - lastBeat >= 60000) { lastBeat = deps.now(); holding(waiting); }
       if (deps.now() - looked >= t.relook) { looked = deps.now(); await look(); }
       if (deps.now() - armed >= t.rearm) { armed = deps.now(); deps.expectReboot?.(`the ${why} reboot`); }
     }
