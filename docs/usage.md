@@ -129,7 +129,7 @@ housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start 
                                          what still is not right; on a Mac without the heartbeat, look for piled-up sign-ins and prompts;
                                          then check for missed calendar runs and overdue interval jobs;
                                          installed by --install-recovery at login and every 5 min. Output mtime is a proxy, not proof of a run.
-housesitter restart-copilot --cancel   call off the restart that is running (before the quit it touches nothing and tells the sessions it asked to carry on)
+housesitter restart-copilot --cancel   call off a foreground or detached restart. Before Quit, tell the sessions to carry on only if the original app is still running
 housesitter restart-copilot --install-keeper [--dry-run]   write and load the launchd agent (bot.ouro.housesitter.copilot-resume)
                                          that runs --resume-only --watch --open-at-login at login and keeps it running
 housesitter restart-copilot --plugin-updates [--defer-until <ISO time>] [--dry-run]   one pass: when a plugin the app loaded is older than the

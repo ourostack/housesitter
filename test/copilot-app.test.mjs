@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { send } from '@ouro.bot/shepherd';
 import { afterStart, beforeQuit } from '../src/queued-sends.mjs';
-import { appRestores, liveSessions, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, render, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
+import { appRestores, liveSessions, cancelRun, clearDeadScratch, configPath, detach, family, findMain, installKeeper, KEEPER_LABEL, parsePs, plan, quitItem, readState, realDeps, render, renderState, lastReply, readSkipConfig, recheckAfter, recheckText, restart, resumeOnly, windowFromLs, runInProgress, stopped, settleVerdict, watch, settleText } from '../src/copilot-app.mjs';
 import { DONE, FINISHED, MID_TURN, haveSqlite, makeHome, startApp } from './fake_app.mjs';
 
 const skip = typeof WebSocket !== 'function';
@@ -713,6 +713,62 @@ test('restart: a session that goes quiet is cut off after the quiet window, not 
   assert.deepEqual(r.interrupted_at_quit.sort(), [A, C]);
 });
 
+for (const replacement of [null, 200, 100]) {
+  test(`restart: the app exits during settle ${replacement ? `and comes back with pid ${replacement}` : 'with only a helper left'}`, { skip }, async (t) => {
+    const w = await world({ sessions: sessions() });
+    t.after(w.done);
+    w.startedAt = Date.now() - 600000;
+    w.deps.restartSnapshot = async () => ({ sessions: [{ id: A }, { id: B }] });
+    const sleep = w.deps.sleep;
+    let passes = 0;
+    w.deps.sleep = async (ms) => {
+      if (ms !== 5000) return sleep(ms);
+      assert.equal(++passes, 1, 'do not wait another pass for a session in a dead app');
+      fs.appendFileSync(w.deps.historyPath(A), `${ev('session.shutdown')}\n`);
+      w.procs = replacement ? [{ ...w.procs[0], pid: replacement }] : [{ pid: 102, ppid: 1, command: `${BUNDLE}/Contents/MacOS/helper` }];
+      w.startedAt = Date.now();
+    };
+    if (replacement) w.deps.windowOpen = async () => false;
+    const r = await restart({ ...w.opts, also: [B], skip: [C], sigterm: replacement === 100 }, w.deps);
+    assert.equal(r.ok, true, JSON.stringify(r.failed));
+    assert.equal(passes, 1);
+    assert.deepEqual(r.interrupted_at_quit, [A]);
+    assert.deepEqual(r.resume.map((s) => [s.id, s.outcome]).sort(), [[A, 'resumed'], [B, 'resumed']]);
+    assert.match(r.steps.map((s) => s.step).join(' '), /exited on its own/);
+    assert.equal(w.opens, replacement ? 0 : 1);
+    assert.deepEqual(w.kills, []);
+    assert.ok(!w.hk.includes('do menu'));
+    assert.equal(w.deps.restartState().quit_sent, false);
+    assert.equal((await resumeOnly(w.opts, w.deps)).skipped, 'already resumed');
+  });
+}
+
+test('restart: losing the app during the retry pause ends the wait without asking the replacement', { skip }, async (t) => {
+  const w = await world({ sessions: [sessions()[0]], appOpts: { refuse: [A] } });
+  t.after(w.done);
+  w.deps.sleep = async (ms) => {
+    assert.ok(ms <= 5000);
+    w.procs = [{ ...w.procs[0], pid: 200 }];
+  };
+  const r = await restart({ ...w.opts, resume: false }, w.deps);
+  assert.ok(r.ok);
+  assert.equal(w.app.received.length, 1);
+  assert.deepEqual(w.kills, []);
+  assert.equal(w.opens, 0);
+});
+
+test('restart: an unreadable start time is not proof that the app exited', { skip }, async (t) => {
+  const w = await world({ sessions: [sessions()[0]] });
+  t.after(w.done);
+  w.startedAt = Date.now() - 600000;
+  w.deps.sleep = async () => { w.startedAt = NaN; };
+  const r = await restart({ ...w.opts, resume: false, t: { settleMax: 0 } }, w.deps);
+  assert.equal(r.failed?.stage, 'quit');
+  assert.deepEqual(w.kills, []);
+  assert.ok(!w.hk.includes('do menu'));
+  assert.equal(w.opens, 0);
+});
+
 test('restart: when the quit is refused the app is untouched, and the sessions that were asked to stop are told to carry on', { skip }, async () => {
   const w = await world({ sessions: sessions(), person: 1000 });
   w.opts.t.person = 100;
@@ -1101,6 +1157,65 @@ test('detach cannot boot out a live restart even before it writes status', async
   assert.deepEqual(calls, ['print']);
 });
 
+test('cancel stops only the recorded foreground restart and reports when the app has already exited', { skip }, async (t) => {
+  const w = await world({ sessions: [sessions()[0]] });
+  t.after(w.done);
+  const run = {}, runner = { pid: 777, ppid: 1, command: 'node /bin/housesitter.mjs restart-copilot --why private' };
+  w.deps.selfPid = runner.pid;
+  w.procs.push(runner);
+  let start = Date.now() - 10000;
+  w.deps.startedAt = async (pid) => pid === runner.pid ? start : start - 600000;
+  w.deps.kill = (pid, sig) => {
+    w.kills.push([pid, sig]);
+    void stopped({ sig, run, deps: w.deps });
+    return true;
+  };
+  const cancel = () => cancelRun({ stateDir: w.state, deps: w.deps, uid: 501, tries: 2, sleep: async () => run.stopping,
+    launchctl: async () => ({ code: 1, stderr: 'no such job' }) });
+  w.deps.sleep = async () => {
+    assert.doesNotMatch(JSON.stringify(w.deps.restartState()), /private/);
+    w.procs = [runner];
+    start++;
+    assert.equal((await cancel()).ok, false, 'same command under a reused pid');
+    start--;
+    w.procs = [{ ...runner, command: 'node unrelated.mjs' }];
+    assert.equal((await cancel()).ok, false, 'a different command');
+    assert.deepEqual(w.kills, []);
+    w.procs = [runner];
+    const result = await cancel();
+    assert.ok(result.ok, result.why);
+    assert.match(result.state.failed.why, /no longer running/);
+    assert.doesNotMatch(result.state.failed.why, /was not touched|were told/);
+  };
+  await restart(w.opts, w.deps, () => {}, run);
+  assert.deepEqual(w.kills, [[777, 'SIGTERM']]);
+  assert.equal(w.opens, 0);
+  assert.deepEqual(w.deps.restartState().told_to_carry_on, []);
+  assert.equal(w.app.received.length, 1, 'only the checkpoint request');
+});
+
+test('cancel stops a matching launchd job through launchctl and counts only accepted messages', { skip }, async (t) => {
+  const w = await world({ sessions: sessions(), appOpts: { refuse: [C] } });
+  t.after(w.done);
+  w.startedAt = Date.now() - 600000;
+  w.procs.push({ pid: w.deps.selfPid, ppid: 1, command: 'node /a path/housesitter.mjs restart-copilot --resume' });
+  const run = {}, calls = [];
+  const launchctl = async ([op]) => {
+    calls.push(op);
+    if (op === 'bootout') await stopped({ sig: 'SIGTERM', run, deps: w.deps });
+    return { code: 0, stdout: '\tpid = 999\n' };
+  };
+  w.deps.sleep = async () => {
+    const result = await cancelRun({ stateDir: w.state, deps: w.deps, uid: 501, launchctl, tries: 1, sleep: async () => {} });
+    assert.ok(result.ok, result.why);
+    assert.match(result.state.failed.why, /1 of 2/);
+  };
+  await restart(w.opts, w.deps, () => {}, run);
+  assert.deepEqual(calls, ['print', 'bootout']);
+  assert.deepEqual(w.kills, []);
+  assert.deepEqual(w.deps.restartState().told_to_carry_on, [A]);
+});
+
 test('an external stop cancels a refused retry but keeps a Quit accepted in flight', { skip }, async (t) => {
   for (const person of [1, 0]) {
     const w = await world({ sessions: [sessions()[0]], person });
@@ -1440,7 +1555,9 @@ test('stopped: a job stopped by hand keeps its start time and the sessions it as
   const before = await stopped({ sig: 'SIGTERM', run: { started: '2026-11-25T07:04:21.000Z', asked: [A, B] }, deps });
   assert.equal(before.started, '2026-11-25T07:04:21.000Z', 'the start time is not overwritten with the stop time');
   assert.deepEqual(before.asked, [A, B]);
-  assert.match(before.failed.why, /before it quit the app: the app was not touched, and the 2 sessions it asked were told to carry on/);
+  assert.match(before.failed.why, /before it quit the app/);
+  assert.deepEqual(before.told_to_carry_on, []);
+  assert.doesNotMatch(before.failed.why, /were told to carry on/);
   const after = await stopped({ sig: 'SIGTERM', run: { started: 'x', asked: [A], quitting: true }, deps });
   assert.match(after.failed.why, /after it sent the quit/);
   assert.equal(after.told_to_carry_on, undefined, 'after the quit nobody is told to carry on');
