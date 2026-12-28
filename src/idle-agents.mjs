@@ -224,20 +224,21 @@ export function sweepIdleSimulators({ sims, processes, now, quiet, dry, keep, ou
     const named = ({ command }) => [d.udid, d.name].some((n) => command.toLowerCase().includes(n.toLowerCase()));
     return !all ? 'the running processes could not be listed' : all.some(named) ? 'a running process names it' : null;
   };
-  let bytes = 0;
+  let bytes = 0, spent = false;
   const found = sims.list();
   if (!found) { keep('they could not be listed'); out('kept all simulators: they could not be listed'); return { removed, bytes }; }
   for (let d of found) {
     if (late()) break;
     const { udid } = d;
-    if (Date.now() > until) { keep('there was no time left to check it'); continue; }
+    if (Date.now() > until) { keep('there was no time left to check it'); if (!spent) out('kept the simulators it had not checked yet: there was no time left'); spent = true; continue; }
     let kept = why(d, []), all;
+    const unused = !kept;
     if (!kept) kept = why(d, all = processes());
     if (!kept && !dry) { // listed again last thing: somebody may have started it since
       d = (sims.list() || []).find((x) => x.udid === udid);
       kept = d ? why(d, all) : 'it could not be listed again';
     }
-    if (kept) { keep(kept); continue; }
+    if (kept) { keep(kept); if (unused) out(`kept simulator ${found.find((x) => x.udid === udid).name} (${udid}): ${kept}`); continue; }
     if (!dry && !sims.remove(udid)) { keep('simctl would not delete it'); out(`simctl would not delete simulator ${d.name} (${udid})`); continue; }
     bytes += d.bytes; removed.push({ dir: d.dir, simulator: d.name, bytes: d.bytes });
     out(`${dry ? 'would delete' : 'deleted'} idle simulator ${d.name} (${udid}): ${(d.bytes / 1073741824).toFixed(1)} GiB`);
