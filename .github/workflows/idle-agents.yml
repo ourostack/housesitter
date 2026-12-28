@@ -26,6 +26,8 @@ jobs:
         with:
           node-version: 22
       - run: npm install --omit=dev --no-audit --no-fund
-      - run: node --test --test-reporter=spec --test-name-pattern=simctl.deletes test/idle-agents.test.mjs
+      - run: node --import ./test/probe-slow.mjs --test --test-reporter=spec --test-name-pattern=simctl.deletes test/idle-agents.test.mjs
         env:
           REAL_BUILDS: '1'
+      - if: always()
+        run: sleep 60; cat /tmp/stuck.log || echo no lsof was stuck
