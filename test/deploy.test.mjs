@@ -526,6 +526,23 @@ test('a deploy stopped part way through its jobs is finished by the next one', a
   assert.ok(!off.calls.some((c) => c.startsWith('bootstrap')));
 });
 
+test('a deploy stopped while it gives keep-awake its new program is finished by the next one', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const { label } = KEEP_AWAKE, loaded = new Set([label]);
+  writePlist(f, label, plist(label, ['/usr/bin/caffeinate', '-imsu'], { keepAlive: true }));
+  const dies = statefulLaunchctl(loaded);
+  await assert.rejects(run(f, { launchctl: (a) => { if (a[0] === 'bootstrap') throw new Error('killed'); return dies.fn(a); } }), /killed/);
+  assert.ok(!loaded.has(label));
+  const r = await run(f, { launchctl: statefulLaunchctl(loaded).fn, sleep: () => {} });
+  assert.ok(r.ok && loaded.has(label), JSON.stringify(r));
+  // With nothing left to finish, one somebody unloaded stays unloaded.
+  loaded.delete(label);
+  await run(f, { launchctl: statefulLaunchctl(loaded).fn, sleep: () => {} });
+  assert.ok(!loaded.has(label));
+});
+
 test('no deploy loads a disk cleaner that is not loaded, even one whose last run on a release failed', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
@@ -699,7 +716,7 @@ test('a dry run prints every step and changes nothing', async () => {
 
 // launchctl with state: bootout unloads, bootstrap loads (and can be made to fail a number of times first), print reads the state.
 // `exits` gives the exit code of a label's runs (0 when absent); `keep` lists the labels that stay running.
-function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], keep = /apple-account|copilot-resume|housesitter\.memory|shepherd/ } = {}) {
+function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], keep = /apple-account|copilot-resume|keep-awake|housesitter\.memory|shepherd/ } = {}) {
   const calls = [], runs = {};
   const fn = (a) => {
     calls.push(a.join(' '));
