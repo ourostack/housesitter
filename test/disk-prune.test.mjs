@@ -2724,14 +2724,14 @@ test('git is asked about the link, not the folder it leads to; above the floor t
 test('deleting ignored folders from an idle checkout leaves its build to go; a new or missing file Git knows of, or anything it cannot judge, keeps it', async () => {
   const f = linkedBuilds();
   try {
-    f.put(path.join(f.main, '.gitignore'), 'node_modules\ncache\n'); f.put(path.join(f.main, 'docs', 'only.md'));
+    f.put(path.join(f.main, '.gitignore'), 'node_modules\ncache\n'); f.put(path.join(f.main, 'docs', 'only.md')); f.put(path.join(f.main, 'engine', 'src', 'lib.rs'));
     f.g(f.main, 'add', '.'); f.g(f.main, 'commit', '-qm', 'more');
     const at = (h) => new Date(Date.now() - h * 3600000);
     const names = ['idle', 'untracked', 'edited', 'deleted', 'folder', 'moved', 'emptydir', 'ignoredin', 'nested', 'broken'];
     const all = Object.fromEntries(names.map((n) => [n, f.linked(n)])), newest = f.newest();
     const inn = (n, ...p) => path.join(all[n].checkout, ...p), quietly = (dir, act) => { act(); fs.utimesSync(dir, at(5), at(5)); };
     for (const n of names) f.put(inn(n, 'node_modules', 'dep', 'package.json'));
-    f.put(inn('untracked', 'docs', 'mine.md')); fs.rmSync(inn('untracked', 'engine', 'Cargo.toml')); // both long ago, in other folders
+    f.put(inn('untracked', 'docs', 'mine.md')); fs.rmSync(inn('untracked', 'engine', 'src', 'lib.rs')); // both long ago, in other folders
     f.put(inn('ignoredin', 'cache', 'a')); f.put(inn('nested', 'cache', 'repo', '.git', 'HEAD')); f.put(inn('nested', 'cache', 'repo', 'b'));
     for (const x of [...Object.values(all), newest]) f.age(x.checkout);
     const logs = path.join(f.main, '.git', 'worktrees'); // the checkouts were made long ago too
@@ -2740,7 +2740,7 @@ test('deleting ignored folders from an idle checkout leaves its build to go; a n
 
     for (const n of ['idle', 'untracked']) fs.rmSync(inn(n, 'node_modules'), { recursive: true });
     f.put(inn('edited', 'engine', 'Cargo.toml'), 'changed');
-    fs.rmSync(inn('deleted', 'engine', 'Cargo.toml'));
+    fs.rmSync(inn('deleted', 'engine', 'src', 'lib.rs')); // without Cargo.toml it would not be taken for a build at all
     fs.rmSync(inn('folder', 'docs'), { recursive: true });
     f.put(inn('moved', 'in.txt')); fs.utimesSync(inn('moved', 'in.txt'), at(5), at(5));
     quietly(inn('emptydir'), () => fs.mkdirSync(inn('emptydir', 'new')));
@@ -2749,7 +2749,7 @@ test('deleting ignored folders from an idle checkout leaves its build to go; a n
     quietly(inn('broken'), () => fs.writeFileSync(inn('broken', '.git'), 'gitdir: /nowhere\n')); fs.utimesSync(inn('broken', '.git'), at(5), at(5));
     fs.rmSync(inn('broken', 'node_modules'), { recursive: true });
 
-    assert.deepEqual((await f.sweep({ free: 90 })).removed, ['wt-idle', 'wt-untracked']);
+    assert.deepEqual(await f.sweep({ free: 90 }), { removed: ['wt-idle', 'wt-untracked'], kept: { 'its checkout changed within 2 h': 8, 'it is the newest finished build, which new checkouts copy': 1 } });
     for (const n of names.slice(2)) assert.ok(fs.existsSync(path.join(all[n].dir, 'debug', 'app')), `${n} keeps its build`);
   } finally { f.done(); }
 });
