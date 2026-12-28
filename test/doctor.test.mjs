@@ -60,6 +60,40 @@ test('uncolored status names the sitter read route separately from the KVM conne
   }
 });
 
+test('KVM memory kills identify processes, while only fresh replies show Housesitter answered', async () => {
+  const kills = [
+    { uptime_ms: 12000, at: NOW - 660000, pid: 42, process: 'node' },
+    { uptime_ms: 652000, at: NOW - 20000, pid: 81, process: 'node' },
+  ];
+  const copy = status({ oom: { kills, checked_at: NOW - 9000, agent_response: 'replied' },
+    agent: { checked_at: NOW - 10000, pending: 0, daemon: true, last_reply_created_at: NOW - 15000, last_reply_at: NOW - 14000 } });
+  const gh = { get: async () => ({ body: { files: { 'studio.sitter.json': { content: JSON.stringify(copy) } } } }) };
+  const report = async (now, response, message) => {
+    const sit = await sitterClient({ name: 'studio', outbox: { gist: 'fake' } }, { deps: { gh, now: () => now } }).status();
+    assert.equal(sit.status.oom.agent_response, response);
+    for (const text of [describeStatus('studio', sit.status, now), plain(buildDoctor({ name: 'studio', sit, now }))]) {
+      assert.match(text, /out of memory.*node \(PID 42\).*2026-11-09 02:20:00 UTC/);
+      assert.match(text, /out of memory.*node \(PID 81\).*2026-11-09 02:30:40 UTC/);
+      assert.match(text, /service unknown/);
+      assert.doesNotMatch(text, /killed Housesitter|Housesitter restarted|killed.*daemon/);
+      assert.match(text, message);
+    }
+  };
+  await report(NOW, 'replied', /Housesitter replied 15 s ago, after the last recorded kill/);
+  await report(NOW + 240000, 'unknown', /Housesitter.*current response unknown.*last reply 4 min ago/);
+  Object.assign(copy.agent, { pending: 1, oldest_at: NOW - 720000 });
+  await report(NOW, 'stalled', /Housesitter.*overdue/);
+  delete copy.agent;
+  await report(NOW, 'unknown', /Housesitter.*current response unknown/);
+});
+
+test('status distinguishes a missing kernel log from a clean check and handles an unset KVM clock', () => {
+  const show = (oom) => describeStatus('studio', status({ oom }), NOW);
+  assert.doesNotMatch(show({ kills: [], checked_at: NOW }), /out of memory|kernel log/i);
+  assert.match(show({ error: 'kernel log unavailable', kills: [] }), /kernel log unavailable/);
+  assert.match(show({ kills: [{ process: 'worker', pid: 87, at: null, uptime_ms: 17000 }] }), /worker \(PID 87\).*17 s after boot/);
+});
+
 test('status and doctor show overdue replies with processes up, and distinguish a stale copy from idle', async () => {
   const agent = { checked_at: NOW - 10000, pending: 2, oldest_at: NOW - 900000, daemon: true, watcher: true, last_reply_at: NOW - 60000 };
   let copy = status({ agent });
@@ -181,6 +215,8 @@ print(json.dumps([empty, unknown, web, app, silent, handler.seen()]))`], {
       if (url.endsWith(':8443/api/check-in') && opts.method === 'POST') return Response.json({ ok: true });
       if (url !== 'https://api.github.com/gists/fixture' || opts.method !== 'GET') throw new Error('unexpected request');
       const content = JSON.stringify({ name: 'studio', at: Date.now(), state: 'healthy', watcher: null, secrets: { mac: true }, password: 'unverified',
+        oom: { kills: [{ process: 'node', pid: 83, at: Date.now() - 90000, uptime_ms: 70000 }] },
+        agent: { checked_at: Date.now() - 5000, pending: 0, last_reply_created_at: Date.now() - 12000, last_reply_at: Date.now() - 10000 },
         lessons: { boot: 0, lock: 1 }, lock_policy: 'on_request', obs: { screen: 'desktop' }, tailnet: { name: 'studio.example.ts.net', state: 'Running' } });
       return Response.json({ files: { 'studio.sitter.json': { content } } });
     };`;
@@ -202,11 +238,14 @@ print(json.dumps([empty, unknown, web, app, silent, handler.seen()]))`], {
   assert.match(run(unknown), /KVM desk watches this KVM.*registration unknown on desk/);
   const result = JSON.parse(run(app, '--json'));
   assert.equal(result.sitter.name, 'studio');
+  assert.equal(result.sitter.oom.agent_response, 'replied');
+  assert.equal(result.sitter.oom.kills[0].pid, 83);
   assert.equal(result.sitter_via, 'outbox (GitHub)');
   assert.equal(result.kvm_alerts.peers[0].app, true);
   assert.equal(result.startup.skip_boot_advice, false);
   assert.match(run(silent), /KVM desk watches this KVM.*last answer 8 min ago.*registered with desk/);
   const here = run(app, '--local', '--private');
+  assert.match(here, /kernel killed node \(PID 83\)[\s\S]*Housesitter replied/);
   assert.match(here, /other KVMs.*unknown/i);
   assert.match(here, /FileVault off.*automatic login/);
   assert.doesNotMatch(here, /--trial|--filevault/);

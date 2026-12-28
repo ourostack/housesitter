@@ -107,6 +107,17 @@ test('unsupported previews and conflicting check-in options refuse before effect
   assert.match(installPreview.stdout, /would write/);
 });
 
+test('answering a plugin notice cannot request a restart or run another job', () => {
+  for (const flags of [['--why', 'test'], ['--plugin-updates', '--detach'], ['--plugin-updates', '--heartbeat']]) {
+    const r = run(['restart-copilot', ...flags, '--defer-until', '2030-01-01T12:00Z', '--json']);
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(JSON.parse(r.stdout).message, /without other restart options/);
+  }
+  const r = run(['restart-copilot', '--plugin-updates', '--defer-until', 'noon', '--json']);
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(JSON.parse(r.stdout).message, /future ISO time/);
+});
+
 test('--install-recovery installs only the jobs named by their own flag', () => {
   const jobs = (...flags) => JSON.parse(run(['restart-copilot', '--install-recovery', ...flags, '--dry-run', '--json']).stdout).agents.map((a) => a.label.split('.').at(-1));
   assert.deepEqual(jobs('--calendar-jobs'), ['calendar-jobs']);

@@ -13,7 +13,7 @@
     },
     {
       "id": "cli:doctor", "group": "mac-screen", "effect": "write",
-      "when": "When setting up or debugging: the whole picture in one screen, with who can administer the KVM. Puts back KVM keys this Mac lacks from the agent vault; replaces nothing.",
+      "when": "To see all that matters about a Mac and its KVM. Puts back KVM keys this Mac lacks from the agent vault; replaces nothing. With no name: this computer's setup, and whether anything cleans its disk.",
       "errors": [
         { "code": "input-invalid", "means": "The config has no Mac by the name doctor was given; the message lists the known ones.", "fix": "Name one of the configured Macs, or run doctor with no name for this computer's own setup." }
       ]
@@ -48,7 +48,7 @@
       "when": "From a controller Mac, to press at a point read off the last saved screenshot, right or double with a flag.",
       "errors": [
         { "code": "needs-why", "means": "click acts where other people see it, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would do." },
-        { "code": "input-invalid", "means": "x or y isn't a number, or the point is outside the picture housesitter screenshot takes.", "fix": "Take a screenshot and pass a point inside its width and height, in its pixels." },
+        { "code": "input-invalid", "means": "x or y isn't a number, this session has taken no screenshot of the Mac, or the point is outside the last one it took.", "fix": "Take a new screenshot, then pass a point inside its width and height, in its pixels." },
         { "code": "action-failed", "means": "No route reached the Mac's KVM, directly or through the outbox.", "fix": "Check the KVM with housesitter status, then click again." },
         { "code": "action-unavailable", "means": "Through the outbox, the sitter refused the click: the screen isn't a desktop.", "fix": "Unlock first with housesitter unlock, then click again." }
       ]
@@ -88,7 +88,7 @@
       "errors": [
         { "code": "needs-why", "means": "computer acts where other people see it, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\"." },
         { "code": "action-unavailable", "means": "The action isn't one Housesitter runs, or over the outbox it is direct-only (mouse_move, press-and-hold); available lists the ones that work.", "fix": "Use one of the actions in available." },
-        { "code": "input-invalid", "means": "A click action came without coordinate, or the point is off the last screenshot.", "fix": "Pass coordinate as [x, y] inside the last screenshot." },
+        { "code": "input-invalid", "means": "A click action came without coordinate, this session has taken no screenshot of the Mac, or the point is off the last one it took.", "fix": "Take a screenshot, then pass coordinate as [x, y] in its pixels." },
         { "code": "action-failed", "means": "No route reached the KVM, or the action's JSON couldn't be read.", "fix": "Pass one JSON object, and check the KVM with housesitter status." }
       ]
     },
@@ -156,7 +156,7 @@
     },
     {
       "id": "cli:fleet check-in", "group": "fleet", "effect": "write",
-      "when": "To put this Mac on the fleet page the person opens on their phone; --install keeps it there, checking in every minute, and keeps Spotlight out of the folders agents fill.",
+      "when": "To put this Mac on the fleet page on the person's phone. --install checks in every minute, keeps Spotlight out of agents' folders and adds build-sweep, a disk cleaner, if none was ever here.",
       "errors": [
         { "code": "input-invalid", "means": "--kind is neither personal nor work.", "fix": "Pass --kind personal or --kind work." },
         { "code": "action-failed", "means": "Tailscale isn't answering on this Mac, or launchctl wouldn't load the job.", "fix": "Open Tailscale and sign in, then run the command again." }
@@ -388,7 +388,7 @@
     },
     {
       "id": "cli:build-sweep", "group": "sitter-control", "effect": "write",
-      "when": "When disk is tight on an agent Mac: frees build output in idle worktrees no process has open. --dry-run lists it; --install runs it daily, and every 10 min under the disk floor.",
+      "when": "When disk is tight on an agent Mac: frees build output in idle worktrees no process has open. --dry-run lists it, idle agents' too; --install runs it daily, and every 10 min under the floor.",
       "errors": [
         { "code": "needs-why", "means": "build-sweep removes files, so a run someone asked for needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would remove." },
         { "code": "action-failed", "means": "With --install, launchctl would not load the job; the message carries its error.", "fix": "Read the error, then run housesitter build-sweep --install again." }

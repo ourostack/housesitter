@@ -99,6 +99,7 @@ struct MacView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(mac.title).font(.largeTitle.bold()).foregroundStyle(house.ink).accessibilityAddTraits(.isHeader)
                 if let whose = mac.whose { Text(whose).foregroundStyle(house.soft) }
+                if mac.unheard, fleet.reachedAny != false { Text(connecting(mac)).foregroundStyle(house.soft) }
                 if let looking = looking(mac) { Label(looking, systemImage: "eye").foregroundStyle(house.soft) }
                 if mac.plug?.on == true, !mac.lost { Label("Runs from a smart plug, which is on", systemImage: "powerplug").foregroundStyle(house.soft) }
             }
@@ -106,8 +107,8 @@ struct MacView: View {
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
                 // What was wrong when it last answered may not be now.
-                if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
-                if mac.plugOff, !mac.needsYou { Entry(text: "Its smart plug is off", alarm: true) }
+                if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou, !mac.unheard { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if mac.plugOff, !mac.needsYou, !mac.unheard { Entry(text: "Its smart plug is off", alarm: true) }
                 if let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, current: !mac.lost) }
                 ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
@@ -119,13 +120,19 @@ struct MacView: View {
                 if mac.kvm == nil {
                     if !mac.needsYou, !mac.lost, fleet.reachedAny != false { Entry(text: mac.word, why: mac.at.map { "Last heard from it \(Date(milliseconds: $0).ago)." }) }
                     if !mac.hasHousesitter { Text("Housesitter can’t see this Mac’s screen. It hears how it is from the Mac itself.").font(.subheadline).foregroundStyle(house.soft) }
-                } else if !mac.mayControl, !mac.lost, fleet.reachedAny != false {
-                    Text("Only the person who owns this Mac can see its screen, from their phone.").font(.subheadline).foregroundStyle(house.soft)
+                } else if !mac.mayControl, mac.answered, !mac.lost {
+                    let may = "You can check on this Mac here, but you can’t see its screen or control it. Only its owner can, from a phone signed in to their own Tailscale account."
+                    if mac.inTrouble { Text(may).font(.subheadline).foregroundStyle(house.soft) } else { Entry(text: mac.word, why: may) }
                 }
             }
             .padding(.horizontal, 24).padding(.vertical, 24)
         }
         .frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+    }
+
+    private func connecting(_ mac: Mac) -> String {
+        guard !mac.empty else { return "Connecting…" }
+        return "Connecting… Last known: \(mac.how)\(mac.at.map { ", \(Date(milliseconds: $0).ago)" } ?? "")."
     }
 
     private func looking(_ mac: Mac) -> String? {

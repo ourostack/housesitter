@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { secretStore } from './config.mjs';
 import * as O from './outbox.mjs';
-import { replyState } from './watchdog.mjs';
+import { oomResponse, replyState } from './watchdog.mjs';
 
 export const DIR = '/etc/kvmd/user/housesitter';
 
@@ -18,19 +18,21 @@ export const knownHostsPath = (name, home = os.homedir()) => path.join(home, '.s
 
 export function kvmHost(mac) {
   const e = mac.kvm?.endpoints?.[0];
-  return e ? new URL(e.url).hostname : null;
+  return e ? new URL(e.url).hostname.replace(/\.ts\.net\.$/, '.ts.net') : null;
 }
 
 // To find out whether one key gets in: only that key (not ssh-agent's, nor a connection already open), and only to the pinned KVM.
 export const checkArgs = (key, knownHosts, alias = null) => [...(alias ? ['-o', `HostKeyAlias=${alias}`] : []), '-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ControlPath=none', '-o', `UserKnownHostsFile=${knownHosts}`, '-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
+
+export const pinArgs = (alias) => ['-o', `HostKeyAlias=${alias}`, '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'VerifyHostKeyDNS=no', '-o', 'KnownHostsCommand=none', '-o', 'UpdateHostKeys=no'];
 
 // Root SSH to the KVM with housesitter's own key. Returns run(cmd, input) -> { status, stdout, stderr }.
 export function sshRunner(name, address, { run = spawnSync, home = os.homedir(), key = null, check = false, pinAs = null } = {}) {
   // No address (a Mac whose config has only an outbox, as on a second Mac while the controller is down): ssh would try a
   // host called "null". Say so, and name what still reaches the sitter.
   if (!address) return async () => ({ status: 255, stdout: '', stderr: `no KVM address for ${name} in this Mac's config, so nothing here can reach it over SSH (housesitter adopt records one). Through the outbox: housesitter status ${name}, housesitter screenshot ${name}` });
-  const args = check || pinAs ? checkArgs(key || sshKeyPath(name, home), knownHostsPath(name, home), pinAs) : ['-i', key || sshKeyPath(name, home), '-o', `UserKnownHostsFile=${knownHostsPath(name, home)}`, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
-  if (pinAs) args.push('-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'VerifyHostKeyDNS=no', '-o', 'KnownHostsCommand=none', '-o', 'UpdateHostKeys=no');
+  const args = check || pinAs ? checkArgs(key || sshKeyPath(name, home), knownHostsPath(name, home)) : ['-i', key || sshKeyPath(name, home), '-o', `UserKnownHostsFile=${knownHostsPath(name, home)}`, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'LogLevel=ERROR'];
+  if (pinAs) args.push(...pinArgs(pinAs));
   return async (cmd, input) => {
     const r = run('/usr/bin/ssh', [...args, `root@${address}`, cmd], { encoding: 'utf8', input: input ?? '', timeout: 120000, maxBuffer: 64 << 20 });
     return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
@@ -48,10 +50,60 @@ function lanFallback(mac, primary) {
   return null;
 }
 
-// Adopt pins the LAN address before it learns the tailnet name. Select one pin before either connection.
+const findHost = (file, host, run) => run('/usr/bin/ssh-keygen', ['-F', host, '-f', file], { encoding: 'utf8', timeout: 5000 });
+
+// A successful HostKeyAlias check identifies the key only when the alias has one distinct pin.
+// Let OpenSSH match hashed names too, but never turn a wildcard, CA or revocation into a host key.
+function hostPin(file, host, run) {
+  const { status, stdout, stderr } = findHost(file, host, run);
+  if (status === 1 && !stdout && !stderr) return null;
+  if (status !== 0 || stderr || !stdout) return false;
+  const keys = new Set();
+  for (const line of stdout.split('\n')) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue;
+    const [hosts, type, key] = line.trim().split(/\s+/);
+    if (!hosts.startsWith('|1|') && !hosts.toLowerCase().split(',').includes(host)) return false;
+    if (!type || !key) return false;
+    keys.add(`${type} ${key}`);
+  }
+  return keys.size === 1 ? [...keys][0] : false;
+}
+
+// A previous adopt may already have made an unpinned name the only route away from home.
+// Use the saved LAN address as a key lookup, never as a second connection.
+export function adoptionPin(name, address, mac, { home, run = spawnSync } = {}) {
+  const file = knownHostsPath(name, home);
+  const host = address.toLowerCase().replace(/\.$/, '');
+  if (!host.endsWith('.ts.net')) return mac.kvm?.tls_sha256 || fs.existsSync(file) ? host : null;
+  const fallback = mac.kvm?.endpoints?.find((e) => e.fallback === true);
+  const lan = fallback && new URL(fallback.url).hostname;
+  const primary = hostPin(file, host, run);
+  const local = lan ? hostPin(file, lan, run) : null;
+  if (primary === false || local === false || (!primary && !local) || (primary && local && primary !== local)) {
+    throw new Error(`cannot verify the SSH host key for ${name}'s KVM. Check the saved LAN and tailnet pins, then run housesitter adopt ${name} again`);
+  }
+  return primary ? host : lan;
+}
+
+export async function pinHost(name, from, to, { home, run = spawnSync } = {}) {
+  const file = knownHostsPath(name, home);
+  if (!fs.existsSync(file)) return false;
+  const before = fs.readFileSync(file);
+  const key = hostPin(file, from, run);
+  if (!key) return false;
+  const existing = hostPin(file, to, run);
+  if (existing !== null && existing !== key) return false;
+  // Check the new address itself, without a HostName override or a fallback to the LAN.
+  const ssh = sshRunner(name, to, { home, pinAs: from, run: (bin, args, opts) => run(bin, ['-F', '/dev/null', ...args], opts) });
+  if ((await ssh('true')).status !== 0 || !before.equals(fs.readFileSync(file))) return false;
+  if (!existing) fs.appendFileSync(file, `${before.at(-1) === 10 ? '' : '\n'}${to} ${key}\n`, { mode: 0o600 });
+  return true;
+}
+
+// Older adoptions pinned only the LAN address. Select one pin before either connection.
 function pinnedName(name, primary, lan, home, run) {
   for (const host of [primary, lan]) {
-    const p = run('/usr/bin/ssh-keygen', ['-F', host, '-f', knownHostsPath(name, home)], { encoding: 'utf8', timeout: 5000 });
+    const p = findHost(knownHostsPath(name, home), host, run);
     if (p.status === 0) return host;
     if (p.status !== 1 || p.stdout || p.stderr) break;
   }
@@ -96,7 +148,7 @@ export function sitterClient(mac, { deps = {} } = {}) {
   const key = mac.kvm?.ssh_key ? mac.kvm.ssh_key.replace(/^~(?=\/)/, os.homedir()) : sshKeyPath(mac.name);
   if (deps.ssh || (host && fs.existsSync(key))) {
     const sh = deps.ssh || sshRunner(mac.name, host, { key, run: deps.run });
-    const read = !deps.ssh && lanFallback(mac, host) ? pinnedSsh(mac, { key, run: deps.run }) : sh;
+    const read = !deps.ssh && host?.endsWith('.ts.net') ? pinnedSsh(mac, { key, run: deps.run }) : sh;
     routes.push({
       via: `ssh ${host}`,
       async status(reportVia) {
@@ -129,15 +181,18 @@ export function sitterClient(mac, { deps = {} } = {}) {
           let via = r.via;
           const s = await r.status((route) => { via = route; });
           if (!s) { errors.push(`${via}: no status yet`); continue; }
+          const now = (deps.now || Date.now)();
+          const status = { ...s };
           if (s.agent) {
-            const now = (deps.now || Date.now)();
             const at = s.agent.at ?? s.at;
             const maxAge = r.via.startsWith('outbox') ? ((mac.outbox.beat_min || 10) + 1) * 60000 : 3 * (s.interval_sec || 60) * 1000;
             // A delayed copy cannot establish either a recovery or a new stall.
             const state = Number.isSafeInteger(at) && at <= now && now - at <= maxAge ? replyState(s.agent, now) : 'stale';
-            return { via, status: { ...s, agent: { ...s.agent, state } } };
+            status.agent = { ...s.agent, state };
           }
-          return { via, status: s };
+          const last = s.oom?.kills?.at(-1);
+          if (last) status.oom = { ...s.oom, agent_response: oomResponse(status.agent, last.at, now) };
+          return { via, status };
         } catch (e) { errors.push(`${r.via}: ${e.message}`); }
       }
       return { via: null, status: null, errors };
@@ -169,6 +224,29 @@ export function tailscaledItem(service, now) {
   return { dot, text: `tailscaled: ${state} · ${age}${last ? ` · ${last.result} ${ageText(now - last.at)} ago` : ''}` };
 }
 
+export function oomItems(st, now) {
+  const items = [];
+  const oom = st?.oom;
+  if (oom?.error) items.push({ dot: 'warn', text: 'KVM memory: kernel log unavailable' });
+  if (!oom?.kills?.length) return items;
+  for (const { process, pid, at, uptime_ms } of oom.kills) {
+    const when = Number.isSafeInteger(at) && at > 0 && at <= now
+      ? `around ${new Date(at).toISOString().slice(0, 19).replace('T', ' ')} UTC`
+      : `${Math.round(uptime_ms / 1000)} s after boot`;
+    items.push({ dot: 'warn', text: `KVM: out of memory · kernel killed ${process} (PID ${pid}) ${when} · service unknown` });
+  }
+  const response = oomResponse(st.agent, oom.kills.at(-1).at, now);
+  const { last_reply_created_at: created, last_reply_at: delivered } = st.agent || {};
+  if (response === 'replied') items.push({ dot: 'ok', text: `Housesitter replied ${ageText(now - created)} ago, after the last recorded kill` });
+  else if (response === 'stalled') items.push({ dot: 'bad', text: 'Housesitter has overdue replies' });
+  else {
+    const last = Number.isSafeInteger(created) && Number.isSafeInteger(delivered) && created > 0 && created <= delivered && delivered <= now
+      ? `last reply ${ageText(now - created)} ago` : 'no recent reply confirmed';
+    items.push({ dot: 'off', text: `Housesitter: current response unknown · ${last}` });
+  }
+  return items;
+}
+
 export function replyItem(agent, now) {
   if (!agent) return null;
   const { state, pending, oldest_at, last_wake_at } = agent;
@@ -193,6 +271,6 @@ export function describeStatus(name, st, now = Date.now()) {
   const signs = Object.entries(o).filter(([k, v]) => v != null && !k.endsWith('_error')).map(([k, v]) => `${k}=${v}`).join(' ');
   const can = Object.entries(st.can || {}).filter(([, v]) => v).map(([k]) => k).join(', ') || 'nothing';
   const ts = st.tailnet?.name ? `\n  tailnet: ${st.tailnet.name} (${st.tailnet.state})` : '';
-  const details = [tailscaledItem(st.tailscaled, now), replyItem(st.agent, now)].filter(Boolean).map((item) => `\n  ${item.text}`).join('');
+  const details = [tailscaledItem(st.tailscaled, now), ...oomItems(st, now), replyItem(st.agent, now)].filter(Boolean).map((item) => `\n  ${item.text}`).join('');
   return `${name} is ${st.state}${st.since ? ` since ${new Date(st.since).toLocaleString()}` : ''} (seen by its sitter ${ageText(now - st.at)} ago)\n  signs: ${signs || 'none'}\n  it can: ${can}${ts}${details}`;
 }

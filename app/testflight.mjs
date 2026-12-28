@@ -66,7 +66,8 @@ const does = {
     const passed = (sha) => green.has(sha) && gh(`repos/${repo}/actions/runs/${green.get(sha)}/jobs?per_page=100`).jobs.some((j) => / on iPhone Duo/.test(j.name) && j.conclusion === "success");
     const changed = (a, b) => run("git", ["diff", "--name-only", "--no-renames", a, b]).split("\n");
     const { sha = "", why } = choose({ commits, passed, changed, tries: attempts() });
-    console.error(sha ? `sending ${sha}: ${why}` : `no build: ${why}`);
+    // The title is what the list of waits goes by: ourostack/.github tools/waiting/waiting.mjs.
+    console.error(sha ? `sending ${sha}: ${why}` : `::notice title=Nothing to do::No build: ${why}`);
     console.log(sha);
   },
   async start(sha) {

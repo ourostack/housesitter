@@ -219,6 +219,7 @@ export function renderClear(v, { file, via } = {}) {
   for (const r of v.reasons) out.push(`  - ${r}`);
   for (const d of v.dialogs.slice(0, 15)) out.push(`  ${d.kind}: "${d.text}"${d.at ? ` at ${d.at.join(',')}` : ''}`);
   if (v.code_prompt.length) out.push(`  Apple's code prompt is up (not clutter): "${v.code_prompt[0]}"`);
+  if (file) out.push('  To click, take a housesitter screenshot and use its pixels, not this picture\'s.');
   if (v.notifications) out.push(`  notifications: ${v.notifications} line(s), like "${v.notification_lines[0]}"`);
   out.push(v.actors.length ? '  acting on this screen in the last 5 minutes:' : '  no one has acted on this screen through housesitter in the last 5 minutes');
   for (const a of v.actors) out.push(`    ${a.actor}${a.mine ? ' (you)' : ''}: ${a.count} action(s), last at ${a.last}: ${a.actions.map((x) => `${x.action}${x.x != null ? ` ${x.x},${x.y}` : ''}${x.combo ? ` ${x.combo}` : ''}`).join('; ')}`);

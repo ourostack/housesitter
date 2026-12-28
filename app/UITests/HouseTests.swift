@@ -74,6 +74,45 @@ import XCTest
         }
     }
 
+    /// A Mac's page opened before its KVM has answered told its own owner that only the owner can see its screen (#1792).
+    func testAMacNotHeardFromYetIsOnlyConnecting() async throws {
+        func sample(_ what: String) async throws { _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/\(what)")!) }
+        func line(_ words: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", words)).firstMatch }
+        for (port, who) in [(4181, "its owner"), (4187, "someone else")] {
+            house(port, ["-hour", "13"])
+            says("All is well")
+            sleep(2)
+            app.terminate()
+
+            try await sample("hold")
+            app.launchArguments = ["-looked", "YES", "-hour", "13", "-kvms", "(\"http://127.0.0.1:\(port)\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+            app.launch()
+            XCTAssertTrue(button("Ada’s Mac mini").waitForExistence(timeout: 30), "it remembers the Mac")
+            button("Ada’s Mac mini").tap()
+            // Coming back starts its patience over, so a slow simulator still sees it connecting.
+            XCUIDevice.shared.press(.home)
+            app.activate()
+            XCTAssertTrue(app.staticTexts["Ada’s Mac mini"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(line("owner").exists || line("who owns").exists, "nothing about who may see it, to \(who)")
+            XCTAssertTrue(line("Connecting… Last known: awake").exists, "it says what it knows, to \(who)")
+            picture("not heard from yet, to \(who)")
+
+            try await sample("go")
+            if port == 4181 {
+                XCTAssertTrue(app.buttons["Control Ada’s Mac mini"].firstMatch.waitForExistence(timeout: 30), "it is theirs")
+                XCTAssertFalse(line("owner").exists || line("who owns").exists)
+            } else {
+                XCTAssertTrue(line("You can check on this Mac here").waitForExistence(timeout: 30), "it says what someone else can do")
+                XCTAssertFalse(app.buttons["Control Ada’s Mac mini"].exists)
+            }
+            XCTAssertFalse(line("Connecting").exists)
+            sleep(2)
+            picture("heard from, to \(who)")
+        }
+    }
+
+    override func tearDown() async throws { _ = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/go")!) }
+
     func testExistingMacsHaveOneRecognizableCaptionEach() {
         house(4184, ["-hour", "13", "-tailnet", "()"])
         says("All is well")
@@ -101,6 +140,28 @@ import XCTest
         note.tap()
         XCTAssertTrue(app.staticTexts["Disk 3 GB free, below 20 GB."].firstMatch.waitForExistence(timeout: 20))
         picture("a Mac without a window")
+    }
+
+    /// What you would see at midnight on New Year's Eve with every Mac well: the show over the house, and it goes on.
+    func testFireworksAtMidnightWithEveryMacWell() {
+        house(4182, ["-date", "2027-01-01T00:00"])
+        says("All is well")
+        same(["Ada’s Mac mini", "Grace’s Mac mini"])
+        let fireworks = app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch
+        XCTAssertTrue(fireworks.waitForExistence(timeout: 10), "fireworks with every Mac well")
+        sleep(8)
+        XCTAssertTrue(fireworks.exists, "still there once every Mac has answered")
+        says("All is well")
+        picture("two at midnight on new year's eve")
+    }
+
+    /// Trouble is never dressed up, and a plug that is off is trouble too, even while its Mac says it is well.
+    func testNoFireworksWhileAPlugIsOff() {
+        house(4186, ["-date", "2027-01-01T00:00"])
+        says("Grace’s Mac mini: its plug is off", lines: "Look in on\nGrace’s Mac mini")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "Fireworks").firstMatch.waitForNonExistence(timeout: 10), "fireworks over a Mac whose plug is off")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "Spent rockets").firstMatch.exists)
+        picture("a plug is off at midnight on new year's eve")
     }
 
     /// A phone kept dark by day has a dark sky, without a moon.

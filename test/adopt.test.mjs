@@ -9,6 +9,7 @@ import { DEFAULT_STANDING_OPS, loadKey, signMac } from '../src/peer-sign.mjs';
 import { spawnSync } from 'node:child_process';
 import { needsWhy, parseCall } from '../src/cli-table.mjs';
 import { adopt, defaultRefs, authorizeKey, fakeDeps, INSTALL_SITTER, kvmAddress, newPassword, parseIfconfig, realDeps, TAILSCALE_ON } from '../src/adopt.mjs';
+import { knownHostsPath, kvmHost, sshKeyPath } from '../src/sitter.mjs';
 
 const run = async (opts = {}, extra = {}, flags = { notify: 'ntfy' }) => {
   const f = fakeDeps(opts);
@@ -211,6 +212,133 @@ test('with one stored key, a KVM joins the tailnet with nothing in its config; o
     assert.match(there.r.detail, /^comet-studio\.example\.ts\.net/);
     assert.equal(there.ups.length, 0);
   }
+});
+
+const lan = '192.168.1.50', dns = 'studio.example.ts.net';
+const hostKey = (byte) => `ssh-ed25519 ${Buffer.concat([Buffer.from('0000000b7373682d6564323535313900000020', 'hex'), Buffer.alloc(32, byte)]).toString('base64')}`;
+const trusted = hostKey(1), other = hostKey(2);
+const original = `# keep this\n192.168.1.51 ${other}\n${lan} ${trusted} LAN`;
+
+function tailnetFixture({ pins = original, presented = trusted, host = dns, away = false } = {}) {
+  const name = 'studio', home = fs.mkdtempSync(path.join(os.tmpdir(), 'adopt-'));
+  const file = knownHostsPath(name, home);
+  fs.mkdirSync(path.dirname(file));
+  if (pins !== null) fs.writeFileSync(file, pins, { mode: 0o600 });
+  const read = () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  const f = fakeDeps({ apiClosed: false });
+  if (away) f.s.saved = { location: 'away', kvm: { endpoints: [{ url: `https://${dns}` }, { url: `https://${lan}`, fallback: true }] } };
+  f.s.tailnet = { BackendState: 'Running', Self: { DNSName: `${host}.`, Tags: ['tag:kvm'] } };
+  const probes = [];
+  const run = (bin, args, opts) => {
+    if (bin === '/usr/bin/ssh-keygen' && args[0] === '-F' && args.at(-1) === file) return spawnSync(bin, args, opts);
+    assert.equal(bin, '/usr/bin/ssh');
+    assert.deepEqual(args.slice(-2), [`root@${dns}`, 'true']);
+    assert.equal(opts.input, '');
+    for (const opt of ['StrictHostKeyChecking=yes', 'ControlPath=none', `UserKnownHostsFile=${file}`,
+      'GlobalKnownHostsFile=/dev/null', 'VerifyHostKeyDNS=no', 'KnownHostsCommand=none', 'UpdateHostKeys=no']) assert.ok(args.includes(opt), opt);
+    if (!args.includes('PubkeyAuthentication=no')) {
+      for (const opt of ['BatchMode=yes', 'IdentityAgent=none', 'IdentitiesOnly=yes', sshKeyPath(name, home)]) assert.ok(args.includes(opt), opt);
+    }
+    const alias = args.find((a) => a.startsWith('HostKeyAlias='))?.split('=')[1];
+    probes.push({ alias, pins: read() });
+    if (!presented) return { status: null, stderr: 'timeout' };
+    const ok = read()?.split('\n').some((l) => l.split(/\s+/).slice(0, 3).join(' ') === `${alias ?? dns} ${presented}`);
+    return ok ? { status: 0 } : { status: 255, stderr: 'Host key verification failed.' };
+  };
+  const local = realDeps(name, { home, run });
+  f.deps.bind = local.bind;
+  f.deps.pinHost = local.pinHost;
+  const go = () => adopt({ name, refs: defaultRefs(name), mac: structuredClone(f.s.saved), address: kvmAddress(f.s.saved) || lan, deps: f.deps, notify: 'ntfy', say: () => {} });
+  const status = () => {
+    const config = path.join(home, 'config.json');
+    const mac = structuredClone(f.s.saved);
+    mac.kvm.admin_password = 'env:FAKE_UNUSED';
+    fs.writeFileSync(config, JSON.stringify({ macs: { [name]: mac } }));
+    const r = spawnSync(process.execPath, ['--import', './test/fixtures/kvm-plugin-cli.mjs', 'bin/housesitter.mjs', 'status', name, '--local', '--json'], {
+      cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8',
+      env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: config, FAKE_HOST_KEY: presented, FAKE_PLUGIN: path.join(home, 'plugin') },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  return { go, status, read, probes, saved: f.s.saved, local };
+}
+
+test('adopt verifies the tailnet name against the LAN pin before saving it, so strict status can confirm root', async () => {
+  const f = tailnetFixture();
+  const results = await f.go();
+  assert.deepEqual(results.filter((r) => !r.ok), []);
+  assert.equal(results.at(-1).id, 'next');
+  assert.equal(kvmHost(f.saved), dns);
+  const report = f.status();
+  assert.equal(report.access[0].rootKey, 'yes', report.access[0].why);
+  assert.equal(report.sitter_via, `ssh ${dns}`);
+  assert.deepEqual(f.probes, [{ alias: lan, pins: original }]);
+  assert.equal(f.read(), `${original}\n${dns} ${trusted}\n`);
+  assert.deepEqual((await f.go()).filter((r) => !r.ok), []);
+  assert.equal(f.read(), `${original}\n${dns} ${trusted}\n`);
+  assert.deepEqual(f.saved.kvm.endpoints.map((e) => e.url), [`https://${dns}`, `https://${lan}`]);
+});
+
+test('adopt keeps the LAN endpoint and existing trust when the tailnet key cannot be proved', async () => {
+  for (const opts of [{ presented: other }, { presented: null }, { pins: null }, { pins: `192.168.1.51 ${trusted}\n` },
+    { pins: `${original}\n${dns} ${other}\n` }, { pins: `${original}\n${lan} ${other}\n` },
+    { pins: `@revoked ${lan} ${trusted}\n` }, { host: `${dns}\nother` }]) {
+    const f = tailnetFixture(opts);
+    const before = f.read();
+    const result = (await f.go()).at(-1);
+    assert.equal(result.id, 'tailnet');
+    assert.equal(result.ok, false, result.detail);
+    assert.equal(result.stop, true);
+    assert.match(result.detail, /housesitter adopt studio/);
+    assert.equal(kvmHost(f.saved), lan);
+    assert.equal(f.read(), before);
+  }
+});
+
+test('away status never enrolls an unverified tailnet name before checking root', () => {
+  for (const host of [dns, `${dns}.`]) {
+    const f = tailnetFixture({ away: true, presented: other });
+    f.saved.kvm.endpoints[0].url = `https://${host}`;
+    const report = f.status();
+    assert.equal(report.access[0].rootKey, 'unknown', host);
+    assert.match(report.access[0].why, /Host key verification failed/);
+    assert.equal(f.read(), original);
+  }
+});
+
+test('re-adopting away refuses conflicting LAN and tailnet pins before using either one', async () => {
+  const pins = `${original}\n${dns} ${other}\n`;
+  const f = tailnetFixture({ away: true, pins, presented: other });
+  const before = structuredClone(f.saved);
+  const result = (await f.go()).at(-1);
+  assert.equal(result.ok, false);
+  assert.match(result.detail, /SSH host key/);
+  assert.deepEqual(f.probes, []);
+  assert.deepEqual(f.saved, before);
+  assert.equal(f.read(), pins);
+});
+
+test('re-adopting away repairs an already saved name using the LAN pin without contacting the LAN', async () => {
+  const f = tailnetFixture({ away: true });
+  const results = await f.go();
+  assert.deepEqual(results.filter((r) => !r.ok), []);
+  assert.equal(results.at(-1).id, 'next');
+  assert.deepEqual(f.probes, [{ alias: lan, pins: original }]);
+  f.saved.kvm.endpoints[0].url = `https://${dns}.`;
+  const report = f.status();
+  assert.equal(report.access[0].rootKey, 'yes');
+  assert.equal(report.sitter_via, `ssh ${dns}`);
+});
+
+test('neither SSH enrollment route trusts an unpinned tailnet name on first use', async () => {
+  const f = tailnetFixture({ away: true, presented: other });
+  const x = { address: dns, mac: f.saved, refs: defaultRefs('studio') };
+  f.local.bind(x);
+  assert.equal((await f.local.ssh('true')).status, 255);
+  assert.equal((await f.local.sshPassword(x, 'true')).status, 255);
+  assert.deepEqual(f.probes.map((p) => p.alias), [lan, lan]);
+  assert.equal(f.read(), original);
 });
 
 test('location: away makes the sitter tailnet-only; anything but home or away is refused', async () => {

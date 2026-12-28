@@ -259,3 +259,13 @@ test('only what login itself starts in the desktop session counts', () => {
   const no = [{}, { StartCalendarInterval: { Minute: 3 } }, { KeepAlive: { PathState: { '/x': true } } }, { KeepAlive: { AfterInitialDemand: true } }, { RunAtLoad: true, LimitLoadToSessionType: 'LoginWindow' }, { KeepAlive: false }];
   assert.deepEqual([yes.every(startsAtLogin), no.some(startsAtLogin)], [true, false]);
 });
+
+test('a disk cleaner that is not loaded comes without the command that loads it', async (t) => {
+  const label = 'bot.ouro.housesitter.build-sweep';
+  const w = mac(t, { [label]: { plist: { RunAtLoad: true } }, 'com.example.lost': { plist: { RunAtLoad: true } } });
+  for (let m = 0; m <= 60; m += 5) await w.pass(m);
+  const line = (l) => w.told[0].split('\n').find((x) => x.startsWith(`- ${l}`));
+  assert.match(line(label), /not loaded.*deletes files, so don't load it unless whoever looks after this Mac wants it/);
+  assert.doesNotMatch(line(label), /bootstrap/);
+  assert.match(line('com.example.lost'), /bootstrap/);
+});

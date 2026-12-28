@@ -8,6 +8,7 @@ From three cables to a desktop, two commands do it: `housesitter adopt`, then `h
 | Keyboard Setup Assistant, which opens on the first desktop because macOS doesn't know the KVM's keyboard | No, and nothing needs it | Its Quit button is grey. The keyboard works with the window open |
 | Homebrew, developer tools, git, dotfiles, Dock and preferences | Yes, by a setup script | They are commands, and can be run again |
 | Spotlight kept out of agents' folders | Yes, by `housesitter adopt --this-mac` or `housesitter fleet check-in --install` on the Mac | [What it skips](../README.md#every-mac-at-a-glance). It needs the Mac's password once. Where `adopt` ran on another computer, run the second one on the Mac: `sudo` asks for it in Terminal. Not yet tried with System Integrity Protection on; if macOS refuses, the command says so |
+| Idle build output cleaned off the disk | Yes, by `housesitter adopt --this-mac` or `housesitter fleet check-in --install` on the Mac | [What adds it, and how to go without](../README.md#every-mac-at-a-glance) |
 | The setup script's first `sudo` | By the sitter | `type_secret` types the sealed password at a prompt an agent names. It isn't part of `set-up`: which prompts to answer depends on your script |
 | Signing in to an Apple Account | No | Apple sends a code to another device, and a person reads it. App Store apps, Xcode among them, wait for it |
 | GitHub and other device-code sign-ins | No | A person approves the code. An agent can open the page and enter it |

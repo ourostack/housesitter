@@ -125,10 +125,10 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
-export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, prompts = [], run = spawnSync }) {
+export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, cleaner = null, prompts = [], run = spawnSync }) {
   // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
   const names = !fleet.name && fleet.agent && !gone ? goodNames(fleet.agent, run) : [];
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), ...(names.length ? { display_names: names } : {}), kind: fleet.kind || null, agent: fleet.agent || fleet.tell || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(spotlight ? [spotlight] : [])] };
+  return { name: fleet.name || hostname.replace(/\.local$/, ''), ...(names.length ? { display_names: names } : {}), kind: fleet.kind || null, agent: fleet.agent || fleet.tell || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])] };
 }
 
 /** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,
@@ -251,7 +251,7 @@ export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
 // ---------- messages the owner sends this Mac's agent from the app ----------
 
 const ID = /^[0-9a-f-]{32,36}$/;
-const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
+export const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
 
 /** Does this Mac's agent take messages from the app? Only ouro-v2 promises to run one that comes twice once. */
 export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(path.join(home, '.local', 'bin', 'ouro-v2')) && fs.existsSync(ouroDb(agent, home));

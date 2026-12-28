@@ -8,6 +8,19 @@
     {"name": "clock went back", "now": 1000000, "sample": {"checked_at": 1000001, "pending": 0}, "state": "stale"},
     {"name": "no receipt time", "now": 1000000, "sample": {"checked_at": 990000, "pending": 2}, "state": "unknown"}
   ],
+  "oom_response": [
+    {"name": "a fresh delivered reply after the last kill", "now": 1000000, "killed_at": 920000, "agent": {"checked_at": 990000, "pending": 0, "last_reply_created_at": 940000, "last_reply_at": 950000}, "response": "replied"},
+    {"name": "idle with running processes and a completed turn proves no reply", "now": 1000000, "killed_at": 920000, "agent": {"checked_at": 990000, "pending": 0, "daemon": true, "watcher": true, "last_turn_at": 980000, "last_reply_created_at": 900000, "last_reply_at": 910000}, "response": "unknown"},
+    {"name": "a reply queued before the kill and delivered later", "now": 1000000, "killed_at": 920000, "agent": {"checked_at": 990000, "pending": 0, "last_reply_created_at": 910000, "last_reply_at": 950000}, "response": "unknown"},
+    {"name": "an older watcher knows only the delivery time", "now": 1000000, "killed_at": 920000, "agent": {"checked_at": 990000, "pending": 0, "last_reply_at": 950000}, "response": "unknown"},
+    {"name": "another reply does not clear an overdue message", "now": 1000000, "killed_at": 920000, "agent": {"checked_at": 990000, "pending": 1, "oldest_at": 300000, "last_reply_created_at": 940000, "last_reply_at": 950000}, "response": "stalled"},
+    {"name": "a check before the kill cannot establish a current stall", "now": 1000000, "killed_at": 920000, "agent": {"checked_at": 910000, "pending": 1, "oldest_at": 300000}, "response": "unknown"},
+    {"name": "a stale inbox cannot confirm a response", "now": 1000000, "killed_at": 700000, "agent": {"checked_at": 800000, "pending": 0, "last_reply_created_at": 770000, "last_reply_at": 780000}, "response": "unknown"},
+    {"name": "a fresh inbox cannot make an old reply current", "now": 1000000, "killed_at": 700000, "agent": {"checked_at": 990000, "pending": 0, "last_reply_created_at": 770000, "last_reply_at": 780000}, "response": "unknown"},
+    {"name": "a future reply is not evidence", "now": 1000000, "killed_at": 920000, "agent": {"checked_at": 990000, "pending": 0, "last_reply_created_at": 940000, "last_reply_at": 1010000}, "response": "unknown"},
+    {"name": "the clock has not synced", "now": 1000000, "killed_at": null, "agent": {"checked_at": 990000, "pending": 0, "last_reply_created_at": 940000, "last_reply_at": 950000}, "response": "unknown"},
+    {"name": "no agent sample", "now": 1000000, "killed_at": 920000, "agent": null, "response": "unknown"}
+  ],
   "scenarios": [
     {
       "name": "a KVM set up before its Mac says nothing until the Mac is plugged in, then watches it as usual",

@@ -29,6 +29,7 @@ import { describeStatus, knownHostsPath, kvmHost, pinnedSsh, sitterClient, sshKe
 import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
+import { agentKnows, warnOfDisk } from '../src/disk-warning.mjs';
 import * as Reap from '../src/orphan-reap.mjs';
 import * as Reins from '../src/reins-restart.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
@@ -36,12 +37,13 @@ import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
 import * as AfterBoot from '../src/after-boot.mjs';
 import * as Prompts from '../src/prompts.mjs';
-import { saveShot, sweepShots } from '../src/shots.mjs';
+import { lastPicture, saveShot, sweepShots } from '../src/shots.mjs';
 import * as CalendarJobs from '../src/calendar-jobs.mjs';
 import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import * as Reply from '../src/app-reply.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
@@ -119,7 +121,12 @@ let emitted = false;
 const emit = (o) => { emitted = true; console.log(JSON.stringify(o)); };
 
 async function hands(mac) {
-  return open(mac.name, { deps: { mac, sitter: sitterClient(mac) } });
+  return open(mac.name, { deps: { mac, sitter: sitterClient(mac), last: lastPicture(mac.name) } });
+}
+
+// Once a picture is saved, a later command's click is read in it. A picture nobody got never counts.
+function remember(mac, h) {
+  try { lastPicture(mac.name).write(h.picture); } catch (e) { console.error(`housesitter: could not remember this picture's size, so don't click in it from another command: ${e.message}`); }
 }
 
 async function kvmLook(mac) {
@@ -244,9 +251,11 @@ async function holdCmd() {
   if (labels !== null && !Array.isArray(labels)) throw new Refusal('input-invalid', `launchd_disabled in ${configPath()} must be a list of launchd labels`);
   // The installed job passes --quiet and stays silent; a person who runs it with no list is told where to add one.
   if (labels === null && !dry && !quiet) throw new Refusal('input-invalid', Hold.NO_LIST);
-  const rows = labels ? Hold.holdDisabled(labels, { dry }) : [];
+  const unfinished = path.join(Copilot.stateDir(), 'hold.json');
+  const asked = Rec.readJson(unfinished, {});
+  const rows = labels ? Hold.holdDisabled(labels, { dry, asked }) : [];
   const failed = rows.some((r) => r.error);
-  const text = labels === null ? Hold.NO_LIST : Hold.acted(rows).length ? Hold.renderHold(rows) : Hold.ALL_OFF(rows.length);
+  const text = labels === null ? Hold.NO_LIST : Hold.renderHold(rows) || Hold.ALL_OFF(rows.length);
   if (dry) {
     if (json) emit({ ok: !failed, ...(failed ? { code: 'action-failed', message: 'launchctl would not turn some jobs off: see the rows' } : {}), dry_run: true, nothing_done: true, rows, message: `${text}\n${Hold.PREVIEW}` });
     else console.log(`${text}\n${Hold.PREVIEW}`);
@@ -256,6 +265,7 @@ async function holdCmd() {
   if (json) emit({ ok: !failed, ...(failed ? { code: 'action-failed', message: 'launchctl would not turn some jobs off: see the rows' } : {}), rows });
   else if (Hold.acted(rows).length) say(text);
   else if (labels !== null && !quiet) say(text);
+  if (labels) Rec.writeJson(unfinished, asked); // after the rows, so a full disk can't hide them
   if (failed) throw new Refusal('action-failed', 'launchctl would not turn some jobs off: see the rows above');
   return 0;
 }
@@ -271,6 +281,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
+    if (await dropCleaner()) say("✓ removed build-sweep, which cleaned this Mac's disk: a check-in had added it");
   }
   const cfg = loadConfig();
   // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
@@ -296,26 +307,36 @@ async function fleetCheckIn(opt, json, password = null) {
   const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
   if (spotlight?.changed) say(opt.uninstall ? '✓ nothing adds to the folders Spotlight skips any more; those on its list stay' : "✓ Spotlight stays out of agents' folders, and is kept out");
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
+  // A fleet display name alone is not a destination for private folder names.
+  const diskAgent = fleet.tell || process.env.HOUSESITTER_AGENT || cfg.agent;
+  const checkDisk = async () => {
+    if (!job || opt.uninstall || !diskAgent) return;
+    try { await warnOfDisk({ state: Copilot.stateDir(), agent: diskAgent, name: fleet.name || os.hostname(), disk: cfg.disk_prune }); }
+    catch (e) { console.error(`Could not check disk space: ${e.message}. The next check-in will try again.`); }
+  };
   let kvms, net;
-  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
+  if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
-  const rec = CheckIn.record({ fleet, prompts, freeGb: CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  // Only --install and the job add a cleaner: a check-in by hand changes nothing on this Mac.
+  const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
+  if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
+  if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
+  const rec = CheckIn.record({ fleet, prompts, freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
-  if (house) {
-    const all = CheckIn.housePhones(known, answers);
-    if (opt.house && !json) {
-      say((await CheckIn.stillHere(all)).received ? '✓ your iPhone hears once if the whole house goes quiet, and once when it is back'
-        : `○ this Mac will check in for the house each minute, but ${all.length ? 'the Worker has not confirmed your iPhone yet; a KVM names it each minute' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
-    }
-    if (JSON.stringify(all) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(all), { mode: 0o600 });
-  }
+  const allPhones = house ? CheckIn.housePhones(known, answers) : [];
+  if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
+  // After the check-in, which must not wait for the log or the screen.
+  const open = job && !opt.uninstall && !unread ? await Prompts.closeAbandoned(up, { log: (l) => console.log(`${new Date().toISOString()} ${l}`) }) : up;
+  keepPrompts(open, up);
   if (fleet.tell && !opt.uninstall) {
     const own = macName(os.hostname(), cfg);
-    if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), up);
+    if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), open);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
@@ -327,14 +348,21 @@ async function fleetCheckIn(opt, json, password = null) {
   const give = Reply.giver(mailDir, { agent: fleet.tell });
   const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give });
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
+  await checkDisk();
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
-    say('✓ this Mac now checks in every minute');
-    const report = house && !r.held ? CheckIn.agentReport(fleet.agent) : null; // the job goes on saying it from here
-    if (report) say((await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
-      : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
+    say(r.held ? Rec.recoveryLine(r) : '✓ this Mac now checks in every minute');
+    if (house && !r.held) {
+      if (opt.house && !json) {
+        say((await CheckIn.stillHere(allPhones)).received ? '✓ your iPhone hears once if the whole house goes quiet, and once when it is back'
+          : `○ this Mac will check in for the house each minute, but ${allPhones.length ? 'the Worker has not confirmed your iPhone yet; a KVM names it each minute' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
+      }
+      const report = CheckIn.agentReport(fleet.agent); // the job goes on saying it from here
+      if (report) say((await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
+        : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
+    }
   }
   if (json) emit({ told, ...(spotlight ? { spotlight } : {}) });
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
@@ -358,15 +386,16 @@ async function fleetAnswer() {
   return 0;
 }
 
+// build-sweep's launchd job, which `build-sweep --install` and a check-in both add.
+const sweepJob = () => ({ label: Rec.SWEEP, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'build-sweep', '--if-due', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 600, logName: 'housesitter-build-sweep.launchd.log' });
+
 // `build-sweep`: only disk-prune's build-output stage (src/disk-prune.mjs `buildSweep`), over the worktrees of every repository
 // under `disk_prune.repo_roots`. --install writes its launchd job, which runs it with --if-due every ten minutes.
 async function buildSweepCmd() {
   if (opt.install || opt.uninstall) {
-    const label = 'bot.ouro.housesitter.build-sweep';
-    const dry = !!opt['dry-run'];
-    const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'build-sweep', '--if-due', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 600, logName: 'housesitter-build-sweep.launchd.log', dry });
-    if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
-    if (json) emit(r); else say(r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: a run each day, and every 10 min under the disk floor`);
+    const r = await sweepByHand({ job: { ...sweepJob(), dry: !!opt['dry-run'] }, remove: !!opt.uninstall });
+    if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${r.label}: ${r.error}`);
+    if (json) emit(r); else say(r.held ? `not installed: ${r.skipped}` : r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: a run each day, and every 10 min under the disk floor`);
     return 0;
   }
   if (!opt.now && !opt['if-due'] && !opt['dry-run']) throw new Refusal('input-invalid', 'build-sweep removes files, so say when: --now runs it now, --dry-run lists what it would remove, --install runs it daily, and every 10 min under the disk floor (disk_prune.floor_gib).');
@@ -451,7 +480,7 @@ async function restartCopilot() {
     const busy = Copilot.runInProgress(stateDir);
     if (!busy) { if (json) emit({ ok: true, cancelled: false, why: 'no restart is running' }); else say('no restart is running; nothing to call off'); return 0; }
     const r = await Copilot.cancelRun({ stateDir });
-    if (json) { if (r.ok) emit(r); } else say(r.ok ? `called off: ${r.state.step}${r.state.told_to_carry_on ? `; ${r.state.told_to_carry_on.length} asked sessions told to carry on` : ''}` : `✗ ${r.why}`);
+    if (json) { if (r.ok) emit(r); } else say(r.ok ? `called off: ${r.state.failed.why}` : `✗ ${r.why}`);
     if (!r.ok) throw new Refusal('action-failed', r.why);
     return 0;
   }
@@ -515,7 +544,10 @@ async function restartCopilot() {
     let r;
     try { r = await Disk.pass({ ...opts, progress, force: !!opt.now, t }, dd, (l) => { if (!json && !opt.quiet) console.log(l); }); } finally { unguard(); }
     if (json) emit({ ...r, orphans, reins_restart: reins }); else if (!opt.quiet) say(`disk prune: ${r.action}${r.after != null ? ` (${Disk.gib(r.before)} -> ${Disk.gib(r.after)} free)` : ` (${Disk.gib(r.free)} free)`}${r.reclaimedBytes ? `; reclaimed ${Disk.gib(r.reclaimedBytes)}` : ''}`);
-    return 0;
+    // Someone decides from a preview, so one that couldn't finish must not look like a finished one. A real pass tries again by itself.
+    const incomplete = opts.dry_run ? Disk.previewErrors(r) : [];
+    if (incomplete.length) console.error(`housesitter: this preview is incomplete: ${incomplete.join('; ')}`);
+    return incomplete.length ? 1 : 0;
   }
   if (opt['os-updates']) {
     const od = OsUp.realOsDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)), mac: opt.mac || 'mini', listing: opt.listing ? path.resolve(opt.listing) : null });
@@ -547,8 +579,9 @@ async function restartCopilot() {
   }
   if (opt['plugin-updates']) {
     const pd = Plugins.realPluginDeps({ copilotHome: opt['copilot-home'] || undefined, state: stateDir });
-    const r = await Plugins.pass(opts, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
+    const r = await Plugins.pass({ ...opts, defer_until: opt['defer-until'] }, pd, !!opt.quiet || json || opts.dry_run ? () => {} : (l) => console.log(l));
     if (json) emit(r); else if (opts.dry_run) say(Plugins.renderPass(r));
+    if (opt['defer-until'] && r.decision.action !== 'defer') return 1; // nothing was deferred, and the reason was printed
     return r.decision.action === 'tell' && !r.told && !opts.dry_run ? 1 : 0;
   }
   if (opt['install-keeper']) {
@@ -676,6 +709,9 @@ async function main() {
   opt = call.input;
   json = call.json;
   const words = call.command.name.split(' ');
+  if (opt['defer-until'] != null && (!opt['plugin-updates'] || Object.keys(opt).some((k) => !['plugin-updates', 'defer-until', 'dry-run', 'json', 'quiet', 'why'].includes(k)))) {
+    throw new Refusal('input-invalid', 'Nothing was deferred. Use housesitter restart-copilot --plugin-updates --defer-until <ISO time with zone> without other restart options.');
+  }
   if (call.command.name === 'laptop-arrival' && opt.status && (opt.install || opt.uninstall)) {
     throw new Refusal('input-invalid', 'laptop-arrival: --status cannot be combined with --install or --uninstall; nothing was changed.');
   }
@@ -765,7 +801,9 @@ async function main() {
       if (r.status === 0) lines.push(`agent host ${h}: ssh ✓`);
       else { unreachable++; lines.push(`agent host ${h}: ssh ✗ (${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').pop().slice(0, 140)}). Fix: turn on Tailscale SSH there, or install this Mac's agent key and add a ${h} host alias to ~/.ssh/config`); }
     }
-    if (json) emit({ lines }); else console.log(lines.join('\n'));
+    const cleaner = await doctorCleaner();
+    if (cleaner) lines.push(...cleaner.lines);
+    if (json) emit({ lines, ...(cleaner ? { disk_cleaner: cleaner.state } : {}) }); else console.log(lines.join('\n'));
     return unreachable || broken.length ? 1 : 0;
   }
 
@@ -837,7 +875,7 @@ async function main() {
       const bin = path.join(Deploy.currentLink('housesitter'), Deploy.TARGETS.housesitter.bin);
       // From a clone, the first update would rewrite and stop the very job that runs it.
       if (opt.install && !fs.existsSync(bin)) throw new Refusal('input-invalid', 'deploy --install runs the live housesitter release, and there is none yet: housesitter deploy housesitter');
-      const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'deploy', name, ...(opt.clone ? ['--clone', path.resolve(opt.clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(Watch.stableNode(process.execPath))}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir() }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log`, dry });
+      const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'deploy', name, ...(opt.clone ? ['--clone', path.resolve(opt.clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(Watch.stableNode(process.execPath))}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir(), ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(process.env.HOUSESITTER_CONFIG) } : {}) }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log`, dry });
       if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
       if (json) emit(r); else say(r.skipped || (r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: ${name} follows its newest release, looked for every hour`));
       if (!json && opt.install) {
@@ -849,7 +887,7 @@ async function main() {
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
     if (opt.quiet && r.failed === 'downgrade') return 0; // someone put a newer build here than the newest release
     if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', r.failing ? `deploy ${name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}` : r.unloaded ? `deploy ${name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}` : `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`); }
-    if (json) emit(r); else if (!opt.quiet || !r.already_live) say(Deploy.renderDeploy(r));
+    if (json) emit(r); else if (!opt.quiet || !r.already_live || r.steps.some((s) => s.step === 'config' && !s.ok)) say(Deploy.renderDeploy(r));
     return 0;
   }
   if (cmd === 'apple-account') return appleAccount();
@@ -1004,8 +1042,12 @@ async function main() {
     if (cmd === 'ls') { console.log(JSON.stringify(scr, null, json ? 0 : 2)); return 0; }
     const action = rest[0];
     const input = rest[1] ? JSON.parse(rest[1]) : {};
-    const out = await R.run(name, action, input, { scr, hands: () => hands(mac), sitter: sitterClient(mac) });
-    if (out.result?.type === 'image') out.result = { ...out.result, source: { ...out.result.source, data: `<${out.result.source.data.length} base64 characters>` }, file: saveShot(name, Buffer.from(out.result.source.data, 'base64')) };
+    let h;
+    const out = await R.run(name, action, input, { scr, hands: async () => (h = await hands(mac)), sitter: sitterClient(mac) });
+    if (out.result?.type === 'image') {
+      out.result = { ...out.result, source: { ...out.result.source, data: `<${out.result.source.data.length} base64 characters>` }, file: saveShot(name, Buffer.from(out.result.source.data, 'base64')) };
+      remember(mac, h);
+    }
     emit(out);
     return 0;
   }
@@ -1013,7 +1055,7 @@ async function main() {
   if (['click', 'type', 'key', 'scroll', 'computer'].includes(cmd)) othersActing(mac);
   const h = await hands(mac);
   if (cmd === 'screen-clear') {
-    const s = await h.screenshot({ maxWidth: 3840 });
+    const s = await h.screenshot({ maxWidth: 3840 }); // not remembered: run between a screenshot and a click, it must not move the click
     const f = opt.out || saveShot(name, s.image);
     if (opt.out) fs.writeFileSync(f, s.image);
     const lines = ScreenClear.visionText(f);
@@ -1026,6 +1068,7 @@ async function main() {
     const s = await h.screenshot({ maxWidth: Number(opt['max-width']) || undefined });
     const f = opt.out || saveShot(name, s.image);
     if (opt.out) fs.writeFileSync(f, s.image);
+    remember(mac, h);
     const src = frameSource(s.frame);
     // A frame the sitter marked "offline" was taken without kvmd confirming live video, so it may be a stale buffered
     // frame or a placeholder, not the Mac's screen now. Never present it as a live picture.
@@ -1034,13 +1077,13 @@ async function main() {
     else say(`${f}  ${s.width}x${s.height} (the Mac drives ${s.real.width}x${s.real.height}) via ${s.via}${offline ? '\n  ⚠ taken WITHOUT live video — this may be a stale or placeholder frame, not the Mac\'s screen now' : ''}`);
     return 0;
   }
-  if (cmd === 'click') { const r = await h.click(Number(rest[0]), Number(rest[1]), { button: opt.right ? 'right' : 'left', double: !!opt.double }); json ? emit(r) : say(`clicked via ${r.via}`); return 0; }
+  if (cmd === 'click') { const r = await h.click(Number(rest[0]), Number(rest[1]), { button: opt.right ? 'right' : 'left', double: !!opt.double }); json ? emit(r) : say(`clicked ${rest[0]},${rest[1]} in the ${r.picture.width}x${r.picture.height} screenshot via ${r.via}`); return 0; }
   if (cmd === 'type') { const r = await h.type(rest.join(' ')); json ? emit(r) : say(`typed via ${r.via}`); return 0; }
   if (cmd === 'key') { const r = await h.key(rest[0]); json ? emit(r) : say(`pressed ${rest[0]} via ${r.via}`); return 0; }
   if (cmd === 'scroll') { const r = await h.scroll(null, null, { direction: rest[0] || 'down', amount: Number(rest[1]) || 3 }); json ? emit(r) : say(`scrolled via ${r.via}`); return 0; }
   if (cmd === 'computer') {
     const out = await h.computer(JSON.parse(rest[0] || '{}'));
-    if (out.type === 'image') { const f = saveShot(name, Buffer.from(out.source.data, 'base64')); emit(opt.base64 ? out : { ...out, source: { ...out.source, data: `<${out.source.data.length} base64 characters>` }, file: f }); } else emit(out);
+    if (out.type === 'image') { const f = saveShot(name, Buffer.from(out.source.data, 'base64')); remember(mac, h); emit(opt.base64 ? out : { ...out, source: { ...out.source, data: `<${out.source.data.length} base64 characters>` }, file: f }); } else emit(out);
     return 0;
   }
   throw new Refusal('action-unavailable', `unknown command ${cmd} (housesitter help)`);

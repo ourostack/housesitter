@@ -293,20 +293,22 @@ test('installing the page puts its server and every file it serves on the KVM', 
 });
 
 // A made-up ouro-v2 with a real journal: it writes the message's key before its turn, as the real one does, then does `then`.
+// Both rows come at once: a test that sees the key counts the turn too.
 function madeUpOuro(t, then = '') {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mail-')), db = path.join(home, 'AgentBundles', 'ada.ouro', 'state', 'ouro.db'), bin = path.join(home, '.local', 'bin', 'ouro-v2');
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   assert.equal(takes('ada', home), false, 'no ouro-v2 here');
   for (const f of [db, bin]) fs.mkdirSync(path.dirname(f), { recursive: true });
-  spawnSync('/usr/bin/sqlite3', [db, 'create table inbound_journal (idempotency_key text primary key); create table turns (words text)']);
+  spawnSync('/usr/bin/sqlite3', [db, 'create table inbound_journal (idempotency_key text primary key); create table turns (words text); create trigger ran after insert on inbound_journal begin insert into turns values (new.idempotency_key); end']);
   fs.writeFileSync(bin, `#!/bin/bash
-while [ $# -gt 0 ]; do case $1 in --inbound-key) key=$2;; --message) words=$2;; esac; shift; done
+while [ $# -gt 0 ]; do case $1 in --inbound-key) key=$2;; --message) words=$2;; --session) session=$2;; esac; shift; done
+echo "$session" >> '${home}/sessions'
 echo "$words" >> '${home}/given'
-/usr/bin/sqlite3 '${db}' '.timeout 3000' "insert into inbound_journal values ('$key')" && /usr/bin/sqlite3 '${db}' '.timeout 3000' "insert into turns values ('ran')" || exit 0
+/usr/bin/sqlite3 '${db}' '.timeout 3000' "insert into inbound_journal values ('$key')" || exit 0
 ${then}
 `, { mode: 0o755 });
   assert.deepEqual([takes('ada', home), takes(undefined, home)], [true, false]);
-  return { home, bin, turns: () => Number(spawnSync('/usr/bin/sqlite3', [db, 'select count(*) from turns'], { encoding: 'utf8' }).stdout), given: () => fs.readFileSync(path.join(home, 'given'), 'utf8') };
+  return { home, bin, turns: () => Number(spawnSync('/usr/bin/sqlite3', [db, 'select count(*) from turns'], { encoding: 'utf8' }).stdout), given: () => fs.readFileSync(path.join(home, 'given'), 'utf8'), sessions: () => fs.readFileSync(path.join(home, 'sessions'), 'utf8') };
 }
 const KVM = 'kvm-a.example.ts.net', MAIL = { id: '11111111-2222-4333-8444-555555555555', text: "it's slow\nlook?", about: 'Studio', at: '2026-12-24T10:00:00Z', by: 'Ada Example' };
 const mailDir = (o) => path.join(o.home, 'state', 'app-mail');
@@ -321,6 +323,9 @@ test('the owner\'s message counts as delivered once ouro-v2 has it, whatever bec
     assert.ok(Date.now() - from < 5000, 'the check-in never waits for the turn');
     assert.deepEqual(said, [[`https://${KVM}:8443/api/mail`, { message: MAIL.id }]]);
     assert.match(o.given(), /Ada Example's own message to you.*about this Mac \(Studio\).*December 24/s);
+    assert.equal(o.sessions(), 'housesitter-app\n', 'every message from the app is one conversation');
+    assert.ok(o.given().includes(`The KVM at ${KVM} checked with Tailscale that it came from Ada Example's own phone or tablet.`), 'the agent knows how the sender was checked');
+    assert.ok(o.given().includes('Your reply to this is what Ada Example reads: Housesitter puts it in the app as yours, word for word'), 'and that its reply is the answer');
     assert.ok(o.given().includes(MAIL.text) && o.given().includes(`fleet answer ${MAIL.id} --kvm ${KVM} <<'ANSWER'`));
   }
 });

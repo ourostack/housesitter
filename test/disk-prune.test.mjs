@@ -4,10 +4,13 @@ import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { sessionIndex } from '../src/session-index.mjs';
+import { whyKeepTip } from '../src/worktree-hygiene.mjs';
 import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
@@ -303,7 +306,28 @@ test('free space is recorded about hourly, and the biggest growers are named whe
   assert.equal(f.log.ledger.length, 1, 'a second pass in the same hour adds no row');
   const g = fake({ freeGib: 60, breakdown: bd, wts: { '/w/r/a': { ageMs: 2 * DAY } } });
   await pass({}, g.d);
-  assert.match(g.log.told[0], /Biggest sources: session 93a4d349 40.0 GiB \(\+6.0 GiB in a day\)/);
+  assert.match(g.log.told[0], /Biggest sources: session 93a4d349 40.0 GiB \(\+6.0 GiB since an earlier breakdown, time unknown\)/);
+});
+
+test('growth messages keep the previous breakdown time, even when the measurement is reused', async () => {
+  for (const earlier of [NOW - 3 * DAY, NOW - 7 * 3600000, null]) {
+    const bd = { top: [{ name: 'swap used', size: 60 * GIB, grew: 49 * GIB }] };
+    const f = fake({ freeGib: 60, breakdown: bd });
+    f.log.state = { lastFree: 70 * GIB, breakdown: { ...(earlier == null ? {} : { at: earlier }), roots: {} }, retentionAt: NOW };
+    const rows = []; f.d.passLog = (row) => rows.push(row);
+    await pass({}, f.d);
+    const since = earlier == null ? null : new Date(earlier).toISOString().replace('.000Z', 'Z');
+    const text = `swap used 60.0 GiB (+49.0 GiB since ${since ?? 'an earlier breakdown, time unknown'})`;
+    assert.ok(f.log.told[0].includes(text), f.log.told[0]);
+    assert.equal(rows[0].breakdown.since, since);
+    assert.equal(f.log.state.breakdown.since, since);
+
+    f.d.now = () => NOW + 3600000;
+    f.d.breakdown = () => { throw new Error('the measurement should be reused'); };
+    f.log.state.toldAt = 0;
+    await pass({ force: true }, f.d);
+    assert.ok(f.log.told[1].includes(text), f.log.told[1]);
+  }
 });
 
 test('a pass that found nothing safe rests an hour before it scans again', async () => {
@@ -1544,6 +1568,219 @@ test('keepIgnored counts ignored data (.env) as unsaved work, but not rebuildabl
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+function installOutputs() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-install-'));
+  const repo = path.join(home, 'repo'), wt = path.join(home, 'worktree'), manifest = '.housesitter-generated.sha256';
+  const git = (cwd, ...args) => execFileSync('/usr/bin/git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
+  git(home, 'init', '-q', '-b', 'trunk', repo);
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'docs/*.md\nregistry.json\ntest/generated/\nnode_modules/\n.env\n');
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { postinstall: 'touch ran-postinstall' } }));
+  git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'install');
+  git(repo, 'worktree', 'add', '-q', '-b', 'topic', wt);
+  const outputs = { 'docs/quick start.md': 'generated\n', 'registry.json': '{}\n', 'test/generated/nested/data': Buffer.from([0, 255, 1]) };
+  const write = (name, data) => {
+    const file = path.join(wt, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, data);
+  };
+  for (const [name, data] of Object.entries(outputs)) write(name, data);
+  write('node_modules/pkg/index.js', 'dependency');
+  const sums = Object.entries(outputs).map(([name, data]) => `${createHash('sha256').update(data).digest('hex')}  ${name}\n`).join('');
+  const declare = (text) => {
+    fs.writeFileSync(path.join(repo, manifest), text);
+    git(repo, 'add', manifest); git(repo, 'commit', '-qm', 'declare outputs');
+    git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  };
+  declare(sums);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  return { home, wt, repo, git, manifest, sums, declare, write, deps: realDiskDeps({ home, keepIgnored: true }) };
+}
+
+test('keepIgnored accepts exact install outputs from the default branch, including a collapsed ignored folder', () => {
+  const { wt, repo, git, write, deps } = installOutputs();
+  const checkout = { dir: wt, sha: git(wt, 'rev-parse', 'HEAD'), branch: 'topic', prs: [] };
+  const keep = () => whyKeepTip(deps.hygieneDeps().tip(repo, checkout));
+  assert.equal(keep(), null);
+  assert.deepEqual(deps.git(wt), { dirty: false, unpushed: false, unknown: false });
+  write('test/generated/nested/data', Buffer.from([0, 254, 1]));
+  assert.match(keep(), /unsaved ignored/, 'even a one-byte edit inside the folder is unsaved');
+  assert.equal(deps.git(wt).dirty, true);
+  write('test/generated/nested/data', Buffer.from([0, 255, 1]));
+  write('test/generated/nested/notes', 'generated\n');
+  assert.equal(deps.dirty(wt), true, 'a checksum for another path does not cover a sibling');
+  assert.equal(fs.existsSync(path.join(wt, 'ran-postinstall')), false);
+});
+
+test('keepIgnored refuses a checkout that can run a clean filter during status', () => {
+  const { home, wt, git, write, deps } = installOutputs();
+  fs.writeFileSync(path.join(home, 'ignore'), '.DS_Store\n');
+  git(wt, 'config', '--file', path.join(home, '.gitconfig'), 'core.excludesFile', '~/ignore');
+  write('.DS_Store', 'marker');
+  assert.equal(deps.dirty(wt), false, 'the host ignore list still applies to ordinary build and OS markers');
+  git(wt, 'config', 'filter.install.clean', './install');
+  assert.equal(deps.dirty(wt), true, 'a configured filter could execute code from the checkout');
+});
+
+// Intercept the destructive commands outside the checkout. Report whether Git could see a host
+// filter there, without ever invoking a filter or removing a worktree.
+function simulatedRemoval(home) {
+  const gitPath = path.join(home, 'git'), calls = path.join(home, 'attempts');
+  fs.writeFileSync(gitPath, `#!/bin/sh
+case " $* " in
+  *" worktree remove "*)
+    if HOME='${home}' /usr/bin/git config --global --get filter.install.process >/dev/null; then echo exposed; else echo isolated; fi >> '${calls}'
+    exit 1 ;;
+  *" worktree prune "*) exit 1 ;;
+esac
+exec /usr/bin/git "$@"
+`, { mode: 0o755 });
+  const d = realDiskDeps({ home, gitPath, keepIgnored: true });
+  return { d, attempts: () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [] };
+}
+
+test('keepIgnored rechecks files and the default declaration at the last step of every worktree removal', async () => {
+  const { home, repo, wt, write, declare } = installOutputs();
+  const { d, attempts } = simulatedRemoval(home);
+  assert.equal(d.dirty(wt), false);
+  write('registry.json', 'late edit');
+  d.hygieneDeps().remove(repo, wt);
+  write('registry.json', '{}\n');
+  assert.equal(d.dirty(wt), false);
+  declare('no longer declared\n');
+  d.removeLanded(wt);
+  assert.deepEqual(attempts(), []);
+
+  const f = installOutputs(), unused = simulatedRemoval(f.home);
+  const session = fake({ wts: { [f.wt]: { ageMs: 2 * DAY } }, used: [f.wt], done: [f.wt] });
+  const result = await pass({ t: { keepUnsaved: true } }, {
+    ...session.d, git: unused.d.git, removeWorktree: unused.d.removeWorktree,
+    archiveSessions: async () => { f.write('test/generated/late', 'unsaved'); return { ok: true }; },
+  });
+  assert.deepEqual(unused.attempts(), []);
+  assert.deepEqual(result.reclaimed.worktrees, []);
+});
+
+test('keepIgnored isolates the final Git check from host filters', () => {
+  const { home, repo, wt, git } = installOutputs();
+  const { d, attempts } = simulatedRemoval(home);
+  git(wt, 'config', '--file', path.join(home, '.gitconfig'), 'filter.install.process', './install');
+  assert.equal(d.dirty(wt), false);
+  d.hygieneDeps().remove(repo, wt);
+  d.removeLanded(wt);
+  d.removeWorktree(wt);
+  assert.deepEqual(attempts(), ['isolated', 'isolated', 'isolated']);
+});
+
+test('keepIgnored rejects a default ref pointing directly to a tree instead of a commit', () => {
+  const { repo, wt, git, deps } = installOutputs();
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD^{tree}');
+  assert.equal(deps.dirty(wt), true);
+});
+
+test('keepIgnored leaves gitlinks alone before status could run a submodule filter', () => {
+  const { wt, git, deps } = installOutputs();
+  git(wt, 'update-index', '--add', '--cacheinfo', `160000,${git(wt, 'rev-parse', 'HEAD')},library`);
+  git(wt, 'commit', '-qm', 'gitlink');
+  fs.mkdirSync(path.join(wt, 'library'));
+  assert.equal(deps.dirty(wt), true);
+});
+
+// Change the checkout as the last generated file is read, without depending on wall-clock timing.
+function duringChecksum(t) {
+  const read = fs.readSync;
+  let change;
+  t.mock.method(fs, 'readSync', (fd, bytes, ...args) => {
+    const n = read(fd, bytes, ...args);
+    if (change && bytes.equals(Buffer.from([0, 255, 1]))) {
+      const run = change;
+      change = null;
+      run();
+    }
+    return n;
+  });
+  return (mutate, check) => {
+    change = mutate;
+    const result = check();
+    assert.equal(change, null, 'the change happened during verification');
+    return result;
+  };
+}
+
+test('keepIgnored catches new ignored paths and edits that arrive during the final checksum pass', (t) => {
+  const { home, wt, write } = installOutputs();
+  const { d, attempts } = simulatedRemoval(home);
+  assert.equal(d.dirty(wt), false);
+  const during = duringChecksum(t);
+  for (const name of ['.env', 'test/generated/nested/draft', 'registry.json']) {
+    during(() => write(name, 'unsaved'), () => d.removeLanded(wt));
+    assert.deepEqual(attempts(), [], name);
+    if (name !== 'registry.json') fs.unlinkSync(path.join(wt, name));
+  }
+});
+
+test('keepIgnored rejects a different branch or a new detached commit even when the files still match', (t) => {
+  const { home, repo, wt, git } = installOutputs();
+  const { d, attempts } = simulatedRemoval(home);
+  const listed = { head: git(wt, 'rev-parse', 'HEAD'), branch: 'topic' };
+  assert.equal(d.dirty(wt), false);
+  git(wt, 'switch', '-q', '--detach');
+  d.removeLanded(wt);
+  assert.deepEqual(attempts(), [], 'the branch changed after the landing check');
+  assert.equal(d.dirty(wt), false);
+  d.hygieneDeps().remove(repo, wt, listed);
+  assert.deepEqual(attempts(), [], 'the branch changed after the worktree listing');
+  const during = duringChecksum(t);
+  during(() => git(wt, 'commit', '--allow-empty', '-qm', 'new unpublished work'), () => d.removeWorktree(wt));
+  assert.deepEqual(attempts(), [], 'the detached tip advanced during the final file check');
+});
+
+test('keepIgnored rechecks filter configuration before a second status during verification', (t) => {
+  const { wt, git, deps } = installOutputs();
+  const during = duringChecksum(t);
+  assert.equal(during(() => git(wt, 'config', 'filter.install.process', './install'), () => deps.dirty(wt)), true);
+});
+
+test('keepIgnored never takes declarations from the candidate, a guessed default or an invalid manifest', () => {
+  const { wt, repo, git, manifest, sums, declare, write, deps } = installOutputs();
+  write(manifest, sums);
+  git(wt, 'add', manifest); git(wt, 'commit', '-qm', 'candidate declaration');
+  git(wt, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(wt, 'symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+  assert.equal(deps.dirty(wt), true, 'no default is known');
+  git(wt, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/heads/topic');
+  assert.equal(deps.dirty(wt), true, 'a local branch is not proof');
+  git(wt, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'trunk~1');
+  assert.equal(deps.dirty(wt), true, 'the producer has not published a declaration, even though the candidate has one');
+  for (const bad of [sums + 'invalid\n', sums + sums, sums.replace('registry.json', '../registry.json')]) {
+    declare(bad);
+    assert.equal(deps.dirty(wt), true);
+  }
+  declare(sums);
+  fs.writeFileSync(path.join(repo, manifest), 'uncommitted');
+  assert.equal(deps.dirty(wt), false, 'only the committed default counts');
+  write('registry.json', '[]\n');
+  write(manifest, sums.replace(createHash('sha256').update('{}\n').digest('hex'), createHash('sha256').update('[]\n').digest('hex')));
+  git(wt, 'commit', '-qam', 'claim an edit is generated');
+  assert.equal(deps.dirty(wt), true);
+});
+
+test('keepIgnored still keeps links, unrelated ignored data, untracked files and tracked edits', () => {
+  const { wt, write, deps } = installOutputs();
+  assert.equal(deps.dirty(wt), false);
+  const file = path.join(wt, 'registry.json');
+  fs.renameSync(file, path.join(wt, 'node_modules', 'copy'));
+  fs.symlinkSync('node_modules/copy', file);
+  assert.equal(deps.dirty(wt), true, 'a link to identical bytes is not the generated file');
+  fs.unlinkSync(file);
+  fs.renameSync(path.join(wt, 'node_modules', 'copy'), file);
+  for (const name of ['.env', 'notes', 'package.json']) {
+    write(name, 'keep');
+    assert.equal(deps.dirty(wt), true, name);
+    fs.unlinkSync(path.join(wt, name));
+  }
+});
+
 test('safeMode leaves session files, scratch, loose work, worktrees, clones, lane output and hooks alone; a failed lsof means open', async () => {
   const landed = { '/w/r/ok': {}, '/h/AgentBundles/x': {}, '/h/vault/y': {}, '/w/r/vault/z': {} };
   const { d, log } = fake({
@@ -1728,14 +1965,41 @@ test('under the floor, a cache a live process holds a file open in, or works in,
   const live = (script, dir) => new Promise((res) => { const c = spawn(process.execPath, ['-e', `${script}; console.log('up'); setInterval(() => {}, 1e6)`], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] }); c.stdout.once('data', () => res(c)); });
   const kids = [await live(`require('fs').openSync(${JSON.stringify(path.join(held, 'f'))}, 'r')`, '/'), await live('0', cwd)], rows = [];
   try {
-    const d = { ...realDiskDeps({ home, state: path.join(home, 'st') }), usage: () => ({ free: 60 * GIB, size: 460 * GIB }), buildOutputs: () => [], buildCommands: () => [], sweepLog: (r) => rows.push(r) };
+    const d = { ...realDiskDeps({ home, state: path.join(home, 'st') }), usage: () => ({ free: 60 * GIB, size: 460 * GIB }), buildOutputs: () => [], buildCommands: () => [], sessionScratch: () => [], sweepLog: (r) => rows.push(r) };
     await buildSweep({ if_due: true }, d);
     assert.deepEqual([held, cwd, idle].map((x) => fs.existsSync(path.join(x, 'f'))), [true, true, false]);
     assert.deepEqual(rows[0].open, [{ dir: held, pids: [kids[0].pid] }, { dir: cwd, pids: [kids[1].pid] }]);
   } finally { for (const k of kids) k.kill(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-test('under the floor, only quiet scratch of an ended session with its git work saved goes, and a linked worktree goes through git', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
+test('scratch stays when a live Claude process has no working folder, even if the folder only goes missing at removal', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-cwd-')), dir = path.join(home, 'tmp', '-p', 'ended');
+  const logs = path.join(home, '.claude', 'projects', '-p');
+  for (const d of [dir, logs, path.join(home, '.claude', 'sessions')]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(logs, 'ended.jsonl'), '{}');
+  const sessionProbe = {
+    ps: () => ({ status: 0, stdout: '  42 /opt/claude/versions/1\n' }),
+    lsof: () => ({ status: 0, stdout: 'p42\nfcwd\nn/elsewhere\n' }),
+    alive: (pid) => pid === 42,
+  };
+  const d = realDiskDeps({ home, sessionProbe });
+  d.quietSince = () => true;
+  assert.equal(d.sessionKeep(dir, DAY), null);
+  sessionProbe.lsof = () => ({ status: 0, stdout: 'p42\nfcwd\n' });
+  assert.throws(() => d.removeSession(dir), /working folder.*pid 42/);
+  assert.ok(fs.existsSync(dir));
+  assert.match(d.sessionKeep(dir, DAY), /working folder.*pid 42/);
+  sessionProbe.lsof = () => ({ status: 1, stdout: 'p42\nfcwd\nn/elsewhere\n' });
+  assert.match(d.sessionKeep(dir, DAY), /working folder.*pid 42/, 'a failed lsof can leave partial output');
+  sessionProbe.alive = () => false;
+  assert.equal(d.sessionKeep(dir, DAY), null, 'a process that exited after ps no longer holds the folder');
+  sessionProbe.ps = () => ({ status: 1, stdout: '  11 node\n' });
+  assert.match(d.sessionKeep(dir, DAY), /could not be listed/);
+  sessionProbe.ps = () => ({ status: 0, stdout: '' });
+  assert.match(d.sessionKeep(dir, DAY), /could not be listed/);
+});
+
+test('under the floor, only quiet scratch of an ended session with its git work saved goes, and a linked worktree goes through git', async () => {
   const { buildSweep } = await import('../src/disk-prune.mjs');
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-ses-'))), tmp = path.join(home, 'tmp'), reg = path.join(home, '.claude', 'sessions'), ids = {};
   const g = (d, ...a) => execFileSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' }).toString();
@@ -1746,14 +2010,13 @@ test('under the floor, only quiet scratch of an ended session with its git work 
     return dir;
   };
   const log = (name) => path.join(home, '.claude', 'projects', '-p', ids[name]);
-  let claude;
   try {
     fs.mkdirSync(reg, { recursive: true });
     const origin = path.join(home, 'origin.git'), main = path.join(home, 'main');
     execFileSync('git', ['init', '-q', '--bare', origin]); execFileSync('git', ['init', '-q', main]); fs.writeFileSync(path.join(main, 'a'), 'a');
     g(main, 'add', '.'); g(main, 'commit', '-qm', 'a'); g(main, 'remote', 'add', 'origin', origin); g(main, 'push', '-q', 'origin', 'HEAD:refs/heads/x'); g(main, 'fetch', '-q');
     const dirs = Object.fromEntries(['ended', 'linked', 'locked', 'unsaved', 'bare', 'parent', 'running', 'talking', 'agent', 'nolog', 'fresh'].map((n) => [n, mk(n)]));
-    dirs.unlisted = mk('unlisted', home.replace(/[^a-zA-Z0-9]/g, '-'));
+    dirs.unlisted = mk('unlisted', '-work-project');
     for (const n of ['linked', 'locked', 'unsaved']) g(main, 'worktree', 'add', '-q', '--detach', path.join(dirs[n], 'node_modules', 'wt'));
     g(main, 'worktree', 'lock', path.join(dirs.locked, 'node_modules', 'wt'));
     fs.writeFileSync(path.join(dirs.unsaved, 'node_modules', 'wt', 'new'), 'n');
@@ -1762,11 +2025,13 @@ test('under the floor, only quiet scratch of an ended session with its git work 
     fs.mkdirSync(path.join(log('agent'), 'subagents'), { recursive: true });
     age(tmp); age(path.join(home, '.claude', 'projects'));
     fs.writeFileSync(path.join(log('agent'), 'subagents', 'a.jsonl'), '{}'); fs.writeFileSync(`${log('talking')}.jsonl`, '{}'); fs.rmSync(`${log('nolog')}.jsonl`); fs.writeFileSync(path.join(dirs.fresh, 'f'), 'y');
-    fs.writeFileSync(path.join(reg, 'me.json'), JSON.stringify({ pid: process.pid, sessionId: ids.running }));
-    fs.symlinkSync(process.execPath, path.join(home, 'claude'));
-    claude = spawn(path.join(home, 'claude'), ['-e', "console.log('up'); setInterval(() => {}, 1e6)"], { cwd: home, stdio: ['ignore', 'pipe', 'ignore'] });
-    await new Promise((res) => claude.stdout.once('data', res));
-    const rows = [], d = { ...realDiskDeps({ home, state: path.join(home, 'st'), claudeTmp: tmp }), usage: () => ({ free: 60 * GIB, size: 460 * GIB }), buildOutputs: () => [], buildCommands: () => [], caches: () => [], sweepLog: (r) => rows.push(r) };
+    fs.writeFileSync(path.join(reg, 'me.json'), JSON.stringify({ pid: 101, sessionId: ids.running }));
+    const sessionProbe = {
+      ps: () => ({ status: 0, stdout: '  101 node\n  102 /bin/claude\n' }),
+      lsof: (pid) => { assert.equal(pid, 102); return { status: 0, stdout: 'p102\nfcwd\nn/work/project\n' }; },
+      alive: assert.fail,
+    };
+    const rows = [], d = { ...realDiskDeps({ home, state: path.join(home, 'st'), claudeTmp: tmp, sessionProbe, openFresh: () => false }), usage: () => ({ free: 60 * GIB, size: 460 * GIB }), buildOutputs: () => [], buildCommands: () => [], caches: () => [], sweepLog: (r) => rows.push(r) };
     const left = () => Object.keys(dirs).filter((n) => fs.existsSync(dirs[n])), all = left();
     await buildSweep({ dry_run: true }, d);
     await buildSweep({ if_due: true }, { ...d, usage: () => ({ free: 130 * GIB, size: 460 * GIB }) });
@@ -1776,10 +2041,10 @@ test('under the floor, only quiet scratch of an ended session with its git work 
     assert.deepEqual(left(), all.filter((n) => !['ended', 'linked'].includes(n)));
     assert.doesNotMatch(g(main, 'worktree', 'list'), new RegExp(ids.linked), 'git no longer lists the worktree');
     const why = Object.fromEntries(rows.at(-1).scratch_kept.map((x) => [Object.keys(dirs).find((n) => dirs[n] === x.dir), x.why]));
-    assert.deepEqual(why, { locked: 'git would not remove a worktree in it', unsaved: 'a git checkout in it has uncommitted or untracked changes', bare: 'a git checkout in it could not be read', parent: 'a git repository in it has a worktree elsewhere', running: `its session is running (pid ${process.pid})`, nolog: 'its transcript could not be found', unlisted: `an unlisted Claude session is running in its project (pid ${claude.pid})` });
+    assert.deepEqual(why, { locked: 'git would not remove a worktree in it', unsaved: 'a git checkout in it has uncommitted or untracked changes', bare: 'a git checkout in it could not be read', parent: 'a git repository in it has a worktree elsewhere', running: 'its session is running (pid 101)', nolog: 'its transcript could not be found', unlisted: 'an unlisted Claude session is running in its project (pid 102)' });
     assert.equal(rows.at(-1).kept['session scratch: its transcript changed within 6 h'], 2);
     assert.equal(rows.at(-1).kept['session scratch: it changed within 6 h'], 1);
-  } finally { claude?.kill(); fs.rmSync(home, { recursive: true, force: true }); }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('hang guard: a pass stuck past hangAfter records a hung row naming its phase and ends; one that finishes clears it', async () => {
@@ -1797,6 +2062,129 @@ test('hang guard: a pass stuck past hangAfter records a hung row naming its phas
   await pass({ progress: p }, fake().d);
   assert.ok(p.phase);
   assert.equal(typeof p.phases, 'object');
+});
+
+function breakdownFixture(t, folders, du, state = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-state-'))) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-bd-'));
+  for (const folder of folders) fs.mkdirSync(path.join(home, folder), { recursive: true });
+  const exists = fs.existsSync;
+  t.mock.method(fs, 'existsSync', (p) => p === '/usr/sbin/taskpolicy' || exists(p));
+  t.mock.method(childProcess, 'spawnSync', (cmd, args, opts) => {
+    if (!args.includes('/usr/bin/du')) return { status: 1, stdout: '' }; // No host volume or swap readings.
+    return du(path.basename(args.at(-1)), opts.timeout, [cmd, ...args.slice(0, -1)]);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  return (prev, budget) => realDiskDeps({ home, state }).breakdown(prev, budget);
+}
+
+test('the daily breakdown can measure a previously stalled cache when macOS holds back background reads', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/five', 'Library/Caches/nine'], (name, timeout, command) => {
+    if (command.includes('/usr/sbin/taskpolicy')) return { status: null, signal: 'SIGKILL', stdout: '' };
+    assert.deepEqual(command, ['/usr/bin/nice', '-n', '10', '/usr/bin/du', '-sk']);
+    assert.equal(timeout, name === 'five' ? 60000 : 600000);
+    return { status: 0, stdout: `${name === 'five' ? 5120 : 9216}\t${name}\n` };
+  });
+  const b = breakdown({ stalled: ['Caches/five'] }, DP.breakdownBudget);
+  assert.equal(b.roots.caches, 14 * 1048576);
+  assert.equal(b.stalled, undefined);
+});
+
+test('the daily row names missing cache sizes, keeps measured siblings and compares only complete totals', async (t) => {
+  let failed = true;
+  const breakdown = breakdownFixture(t, ['Library/Caches/five', 'Library/Caches/nine', 'Library/Caches/empty'], (name, timeout) => {
+    if (name === 'five' && failed) return { status: 1, stdout: '' };
+    if (name === 'five') assert.equal(timeout, 60000);
+    return { status: 0, stdout: `${{ five: 5120, nine: 9216, empty: 0 }[name]}\t${name}\n` };
+  });
+  const f = fake({ freeGib: 690 }), rows = [];
+  f.log.state = { breakdown: { at: NOW - DAY, roots: { caches: 14 * 1048576 } } };
+  f.d.breakdown = breakdown;
+  f.d.passLog = (row) => rows.push(row);
+  await pass({ t: { growRow: 1 } }, f.d);
+  assert.equal(rows[0].breakdown.why, 'daily');
+  assert.deepEqual(rows[0].breakdown.stalled, ['Caches/five']);
+  assert.deepEqual(rows[0].breakdown.grew, []);
+  const partial = f.log.state.breakdown;
+  assert.equal(partial.roots.caches, 9 * 1048576);
+  failed = false;
+  const next = breakdown(partial, DP.breakdownBudget);
+  assert.equal(next.roots.caches, 14 * 1048576);
+  assert.equal(next.stalled, undefined);
+  assert.equal(next.top.find((x) => x.name === 'caches').grew, 0);
+});
+
+test('a cache walk that times out within the remaining budget cannot report an empty cache', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (name, timeout) => {
+    assert.ok(timeout > 0 && timeout <= 5000);
+    return { status: null, signal: 'SIGKILL', stdout: `0\t${name}\n` };
+  });
+  const b = breakdown(undefined, 5000);
+  assert.deepEqual(b.stalled, ['Caches/slow']);
+  assert.deepEqual(b.unmeasured, ['caches']);
+  assert.equal('caches' in b.roots, false);
+});
+
+test('a cache the walk never reached keeps its full allowance next time', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/late'], (name, timeout) => {
+    assert.equal(timeout, 600000);
+    return { status: 0, stdout: `1024\t${name}\n` };
+  });
+  const skipped = breakdown(undefined, 0);
+  assert.equal(skipped.stalled, undefined);
+  assert.ok(skipped.unmeasured.includes('caches'));
+  assert.equal(breakdown(skipped, DP.breakdownBudget).roots.caches, 1048576);
+});
+
+test('a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
+  const folders = ['code', 'Library/Caches/partial', '.copilot/session-state/abc'];
+  let partial = true;
+  const breakdown = breakdownFixture(t, folders, (name) => ({
+    status: partial ? 1 : 0, stdout: `${partial ? 1024 : 5120}\t${name}\n`,
+  }));
+  const b = breakdown({ roots: { code: 5 * 1048576, caches: 5 * 1048576, sessions: 5 * 1048576 }, sessionSizes: { abc: 5 * 1048576 } });
+  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/partial']);
+  assert.equal(b.stalled, undefined);
+  assert.equal(b.roots.caches, 1048576);
+  assert.ok(b.top.every((x) => x.grew === 0));
+  partial = false;
+  const next = breakdown(b);
+  assert.equal(next.sessionSizes.abc, 5 * 1048576);
+  assert.ok(next.top.every((x) => x.grew === 0));
+});
+
+test('the breakdown rebuilds a null session index from the folders on disk', (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-state-'));
+  fs.writeFileSync(path.join(state, 'session-index.json'), 'null');
+  const breakdown = breakdownFixture(t, ['.copilot/session-state/abc'], () => ({ status: 0, stdout: '5120\tabc\n' }), state);
+  assert.equal(breakdown().roots.sessions, 5 * 1048576);
+});
+
+test('the breakdown retries an unanswered session instead of saving zero in its index', (t) => {
+  let failed = true;
+  const breakdown = breakdownFixture(t, ['code', '.copilot/session-state/abc'], (name) => {
+    if (failed) return { status: 1, stdout: name === 'abc' ? '' : '  \n' };
+    return { status: 0, stdout: `5120\t${name}\n` };
+  });
+  const first = breakdown();
+  assert.deepEqual(first.unmeasured, ['sessions', 'code']);
+  assert.equal('code' in first.roots, false);
+  assert.equal('abc' in first.sessionSizes, false);
+  failed = false;
+  const second = breakdown(first);
+  assert.equal(second.roots.sessions, 5 * 1048576);
+  assert.equal(second.sessionSizes.abc, 5 * 1048576);
+  assert.equal(second.top.find((x) => x.name === 'session abc').grew, 0);
+});
+
+test('a session missing from a full shortlist has no baseline when larger sessions go unread', (t) => {
+  const prior = Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`big${i}`, 3 * GIB]));
+  const breakdown = breakdownFixture(t, ['.copilot/session-state/big0', '.copilot/session-state/small'], (id) =>
+    id === 'big0' ? { status: 1, stdout: '' } : { status: 0, stdout: `2097152\t${id}\n` });
+  const growth = (sessionSizes) => breakdown({ sessionSizes }).top.find((x) => x.name === 'session small').grew;
+  assert.equal(growth(prior), 0);
+  assert.equal(growth({ small: GIB }), GIB);
+  assert.equal(growth({}), 2 * GIB);
 });
 
 test('breakdown budget: roots the walk did not reach are named unmeasured, not counted as empty', () => {
@@ -1949,7 +2337,8 @@ function colimaSweep(t, env = {}) {
   t.mock.method(fs, 'lstatSync', (p, opts) => {
     const st = entries.get(p);
     if (st instanceof Error) throw st;
-    if (st || opts?.throwIfNoEntry === false) return st;
+    if (st) return { ...st }; // lstat returns a snapshot, not a live view of a changing file.
+    if (opts?.throwIfNoEntry === false) return undefined;
     throw Object.assign(new Error(p), { code: 'ENOENT' });
   });
   t.mock.method(fs, 'readdirSync', (p) => {
@@ -1964,6 +2353,112 @@ function colimaSweep(t, env = {}) {
   };
   return { home, lima, volume, agents, entries, put, disk, d, rows, lines, probes, writes };
 }
+
+function disposableColima(t) {
+  const fixture = colimaSweep(t), { d, disk, entries } = fixture;
+  const permissions = new Map(), instances = [], effects = [];
+  const mark = (profile) => {
+    const dir = disk(profile, { birthtimeNs: 1n });
+    const { dev, ino, birthtimeNs } = entries.get(`${dir}/datadisk`);
+    permissions.set(profile, { profile, disposable: true, dev, ino, birthtimeNs });
+    return dir;
+  };
+  d.colima.simulation = { permissions, inventory: { complete: true, instances }, record: (name) => effects.push(name) };
+  return { ...fixture, mark, permissions, instances, effects };
+}
+
+test('build-sweep simulates only an explicitly disposable Colima disk, and never counts it as freed', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, disk, mark, instances, effects, probes, rows, lines } = disposableColima(t);
+  const unmarked = disk('throwaway-test', { birthtimeNs: 1n }), marked = mark('sample');
+  instances.push({ name: 'colima-other', disks: ['colima-spare'] });
+  await buildSweep({ dry_run: true }, d);
+  assert.deepEqual([effects, rows], [[], []]);
+  assert.deepEqual(probes, [unmarked, marked].map((dir) => `${dir}/datadisk`));
+  probes.length = 0;
+  const run = await buildSweep({}, d, (s) => lines.push(s));
+  assert.deepEqual(effects, ['colima-sample']);
+  assert.deepEqual(probes, [unmarked, marked, marked].map((dir) => `${dir}/datadisk`));
+  assert.deepEqual(run.colima, { retained_disks: 2, allocated_bytes: 6 * GIB, incomplete: false });
+  assert.equal(run.freed, 0);
+  assert.deepEqual(run.removed, []);
+  assert.doesNotMatch(JSON.stringify([rows, lines]), /throwaway-test|sample|fixture/);
+});
+
+test('build-sweep keeps Colima disks with stale permission, a profile, a link or a reference from another instance', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, permissions, instances, put, home, lima, effects, entries } = disposableColima(t);
+  mark('restored'); put(`${home}/restored`);
+  mark('stopped'); put(`${lima}/colima-stopped`);
+  put(`${mark('linked')}/in_use_by`, 'link');
+  mark('shared'); instances.push({ name: 'colima-other', disks: ['colima-shared'] });
+  mark('unconfirmed'); permissions.get('unconfirmed').disposable = 'true';
+  mark('wrong'); permissions.set('wrong', { ...permissions.get('wrong'), profile: 'another' });
+  const reused = mark('reused');
+  entries.get(`${reused}/datadisk`).birthtimeNs++;
+  const unknown = mark('unknown');
+  delete entries.get(`${unknown}/datadisk`).ino;
+  delete permissions.get('unknown').ino;
+  await buildSweep({}, d);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep rechecks Colima ownership, all instances, open handles and disk identity before the simulated effect', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, permissions, instances, put, home, lima, entries, effects } = disposableColima(t);
+  const changes = {
+    revoked: () => { permissions.delete('revoked'); },
+    restored: () => { put(`${home}/restored`); },
+    stopped: () => { put(`${lima}/colima-stopped`); },
+    linked: (dir) => { put(`${dir}/in_use_by`, 'link'); },
+    referenced: () => { instances.push({ name: 'colima-other', disks: ['colima-referenced'] }); },
+    replaced: (dir) => { put(`${dir}/datadisk`, 'file', { ino: 999n }); },
+    changed: (dir) => { entries.get(`${dir}/datadisk`).ctimeNs++; },
+    opened: () => [42],
+    unknown: () => true,
+    withdrawn: () => { delete d.colima.simulation; },
+  };
+  const pending = new Map(Object.entries(changes).map(([profile, change]) => [mark(profile), change]));
+  const seen = new Set();
+  d.openFresh = (file) => {
+    const dir = path.dirname(file);
+    if (!seen.has(dir)) { seen.add(dir); return false; }
+    const change = pending.get(dir);
+    pending.delete(dir);
+    return change(dir) ?? false;
+  };
+  await buildSweep({}, d);
+  assert.equal(pending.size, 0);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep checks handles after the last Colima protection probe', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, effects } = disposableColima(t);
+  mark('sample');
+  let checks = 0;
+  const { protection } = d.colima;
+  d.colima.protection = (...args) => { checks++; return protection(...args); };
+  d.openFresh = () => checks > 1 ? [42] : false;
+  await buildSweep({}, d);
+  assert.equal(checks, 2);
+  assert.deepEqual(effects, []);
+});
+
+test('build-sweep keeps disposable Colima data on an incomplete instance inventory or uncertain protection', async (t) => {
+  const { buildSweep } = await import('../src/disk-prune.mjs');
+  const { d, mark, effects, agents, put } = disposableColima(t);
+  mark('sample');
+  const { simulation } = d.colima, { inventory } = simulation;
+  for (const state of [null, { complete: false }, { instances: null }, { instances: [{ name: 'other' }] }]) {
+    simulation.inventory = state && { ...inventory, ...state };
+    await buildSweep({}, d);
+  }
+  simulation.inventory = inventory;
+  put(`${agents}/other.plist`, 'file');
+  await buildSweep({}, d);
+  assert.deepEqual(effects, []);
+});
 
 test('build-sweep reports allocated Colima data without counting it as freed, even when the sweep removes nothing', async (t) => {
   const { buildSweep, buildSweepSummary } = await import('../src/disk-prune.mjs');
@@ -2148,6 +2643,144 @@ test('build-sweep only checks Colima below the floor, before the margin and with
   assert.deepEqual(probes, []);
   const timedOut = await run({}, { openFresh: (p, { until }) => { assert.equal(until, now + 100); now = until; return false; } });
   assert.deepEqual(timedOut.colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+});
+
+// Checkouts whose engine/target links to <cache>/wt-<name>. The newest finished build is `newest`, unless a test says otherwise.
+function linkedBuilds() {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-linked-'))), cache = path.join(home, '.cache', 'app-target');
+  const old = new Date(Date.now() - 5 * 3600000), g = (cwd, ...a) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' });
+  const put = (f, body = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, body); };
+  const age = (p, at = old) => { if (fs.lstatSync(p).isDirectory()) for (const n of fs.readdirSync(p)) age(path.join(p, n), at); fs.lutimesSync(p, at, at); }; // `recursive` would follow the links
+  const main = path.join(home, 'Projects', 'app');
+  put(path.join(main, 'engine', 'Cargo.toml')); put(path.join(main, 'engine', '.gitignore'), 'target\n');
+  g(main, 'init', '-q', '-b', 'main'); g(main, 'add', '.'); g(main, 'commit', '-qm', 'init');
+  const checkout = (name) => { const dir = path.join(home, 'elsewhere', name); g(main, 'worktree', 'add', '-q', '-b', name, dir); return dir; };
+  const build = (name, { owner, tag = true, ready = true, at } = {}) => {
+    const dir = path.join(cache, `wt-${name}`);
+    put(path.join(dir, 'debug', 'app')); if (tag) put(path.join(dir, 'CACHEDIR.TAG')); if (ready) put(path.join(dir, '.tandem-ready'), ''); if (owner) put(path.join(dir, '.tandem-checkout'), `${owner}\n`);
+    age(dir, at); return dir;
+  };
+  const link = (dir, to) => { fs.symlinkSync(to, path.join(dir, 'engine', 'target')); age(dir); };
+  const linked = (name, o) => { const dir = checkout(name), to = build(name, { owner: dir, ...o }); link(dir, to); return { checkout: dir, dir: to }; };
+  const newest = () => linked('newest', { at: new Date(Date.now() - 4 * 3600000) });
+  const sweep = async ({ free = 10, commands = [], open = () => false, protect = [], idle = null, ...opts } = {}) => {
+    const { buildSweep } = await import('../src/disk-prune.mjs');
+    const real = realDiskDeps({ home, state: path.join(home, 'st'), openFresh: open, extraProtected: protect, repoRoots: [path.join(home, 'Projects')], laneRoots: [], sharedTmp: path.join(home, 'tmp') });
+    const r = await buildSweep({ now: true, ...opts }, { ...real, usage: () => ({ free: free * GIB, size: 100 * GIB }), caches: () => [], sessionScratch: () => [], buildCommands: () => commands, size: () => GIB, idle, simulators: null, sessionImages: null, colima: null, readSweep: () => null, writeSweep: () => {}, sweepLog: () => {} });
+    return { removed: r.removed.map((x) => path.basename(x.dir)).sort(), kept: r.kept };
+  };
+  return { home, cache, main, g, put, age, checkout, build, link, linked, newest, sweep, done: () => fs.rmSync(home, { recursive: true, force: true }) };
+}
+
+test('a Rust build a checkout links to outside itself goes when idle and leaves an empty folder; in use, shared, not build output or newest finished ones stay', async () => {
+  const f = linkedBuilds();
+  try {
+    const idle = f.linked('idle'), open = f.linked('open'), building = f.linked('building'), fresh = f.linked('fresh'), shared = f.linked('shared'), notBuild = f.linked('notes', { tag: false }), launchd = f.linked('launchd'), newest = f.newest();
+    f.put(path.join(fresh.dir, 'debug', 'app'));
+    f.link(f.checkout('sharer'), shared.dir);
+    const other = f.checkout('other'); f.link(other, f.build('theirs', { owner: idle.checkout }));
+    const crate = f.linked('crate'); f.put(path.join(crate.dir, 'Cargo.toml')); f.age(crate.dir);
+    const repo = f.linked('repo'); f.put(path.join(repo.dir, 'src', '.git', 'HEAD')); f.age(repo.dir);
+    const o = { commands: [`/usr/bin/rustc --out-dir ${building.checkout}/engine/target/debug/deps`], open: (p) => p === open.dir && [42], protect: [launchd.checkout] };
+    const want = { 'launchd or Housesitter runs from it': 1, 'a process has it open': 1, 'a build is running in its checkout': 1, 'it changed within 0.5 h': 1, 'more than one link points to it': 1, 'it belongs to another checkout': 1, 'it is the newest finished build, which new checkouts copy': 1 };
+    assert.deepEqual(await f.sweep({ ...o, dry_run: true }), { removed: ['wt-idle'], kept: want });
+    assert.ok(fs.existsSync(path.join(idle.dir, 'debug', 'app')), 'a preview removes nothing');
+    assert.deepEqual(await f.sweep(o), { removed: ['wt-idle'], kept: want });
+    assert.deepEqual(fs.readdirSync(path.join(idle.checkout, 'engine', 'target')), ['.tandem-checkout'], 'the link still leads to a folder, for the next build');
+    assert.equal(fs.readFileSync(path.join(idle.dir, '.tandem-checkout'), 'utf8'), `${idle.checkout}\n`);
+    for (const x of [open, building, fresh, shared, notBuild, launchd, newest, crate, repo]) assert.ok(fs.existsSync(path.join(x.dir, 'debug', 'app')), `${x.dir} stays whole`);
+    assert.deepEqual(fs.readdirSync(f.cache).filter((n) => n.includes('.gone-')), []);
+    assert.deepEqual((await f.sweep(o)).removed, [], 'the empty folder is not taken again');
+  } finally { f.done(); }
+});
+
+test('git is asked about the link, not the folder it leads to; above the floor the checkout and the folder must both be quiet and closed', async () => {
+  const f = linkedBuilds();
+  try {
+    f.newest();
+    const idle = f.linked('idle'), busy = f.linked('busy'), fresh = f.linked('fresh'), open = f.linked('open'), unignored = f.linked('unignored');
+    f.put(path.join(busy.checkout, 'notes.txt')); f.put(path.join(fresh.dir, 'debug', 'app'));
+    f.put(path.join(unignored.checkout, 'engine', '.gitignore'), 'target/\n'); f.age(unignored.checkout);
+    // Git writes each worktree's own files when it is made; age them, or every checkout counts as just used.
+    f.age(path.join(f.main, '.git', 'worktrees'));
+    const reflogs = fs.readdirSync(path.join(f.main, '.git', 'worktrees'), { recursive: true }).filter((n) => n.endsWith('logs/HEAD')).map((n) => path.join(f.main, '.git', 'worktrees', n));
+    for (const l of reflogs) { fs.writeFileSync(l, fs.readFileSync(l, 'utf8').replace(/> \d+ /g, `> ${Math.floor(Date.now() / 1000) - 5 * 3600} `)); const at = new Date(Date.now() - 5 * 3600000); fs.utimesSync(l, at, at); }
+    const r = await f.sweep({ free: 90, open: (p) => p === open.dir && [42] });
+    assert.deepEqual(r.removed, ['wt-idle']);
+    assert.deepEqual(r.kept, { 'its checkout changed within 2 h': 2, 'a process has its checkout open': 1, 'git does not ignore it': 1, 'it is the newest finished build, which new checkouts copy': 1 });
+    void idle;
+  } finally { f.done(); }
+});
+
+test('beside linked builds, one whose recorded checkout is gone goes; no record, a checkout that is there, an unmounted volume and the newest finished stay', async () => {
+  const f = linkedBuilds();
+  try {
+    f.linked('a'); f.build('gone', { owner: path.join(f.home, 'elsewhere', 'gone') });
+    f.build('norecord'); f.build('present', { owner: f.checkout('present') }); f.build('unmounted', { owner: '/Volumes/dp-not-mounted/app' });
+    const dead = spawnSync('true').pid;
+    for (const pid of [dead, process.pid]) f.build(`cut.housesitter.gone-${pid}`, { owner: path.join(f.home, 'elsewhere', 'gone') });
+    const last = f.build('last', { owner: path.join(f.home, 'elsewhere', 'last'), at: new Date(Date.now() - 4 * 3600000) });
+    assert.deepEqual((await f.sweep()).removed, ['wt-a', `wt-cut.housesitter.gone-${dead}`, 'wt-gone']);
+    assert.deepEqual(fs.readdirSync(path.join(f.cache, 'wt-gone')), ['.tandem-checkout'], 'a checkout that only moved can still build through its link');
+    assert.deepEqual(fs.readdirSync(f.cache).sort(), ['wt-a', 'wt-gone', `wt-cut.housesitter.gone-${process.pid}`, path.basename(last), 'wt-norecord', 'wt-present', 'wt-unmounted'].sort());
+  } finally { f.done(); }
+});
+
+test('a linked build stays while a command names the link, and one directly under ~/code waits 24 h in safe mode', async () => {
+  const f = linkedBuilds();
+  try {
+    const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
+    const polled = f.linked('polled'), loose = f.checkout('loose'), dir = path.join(f.home, 'code', 'loose-target');
+    f.put(path.join(dir, 'CACHEDIR.TAG')); f.age(dir); f.link(loose, dir);
+    f.newest();
+    const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
+    const taken = (safeMode) => sweepBuildOutput({ t: { ...DP, safeMode, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null, size: () => GIB }, dry: true, out: () => {}, keep: () => {}, isOpen: () => false }).removed.map((x) => x.dir).sort();
+    assert.deepEqual(taken(false), [polled.dir, dir].sort());
+    assert.deepEqual(taken(true), [polled.dir]);
+    // Above the floor only the idle agents stage takes them: git has just made these checkouts.
+    const idleSweep = (command) => f.sweep({ free: 90, dry_run: true, t: { idleAgents: true, idleAgentQuiet: 3600000 }, idle: () => ({ ...real.idle(), folders: () => [], processes: () => [{ command, cwd: '/' }] }) });
+    assert.deepEqual((await idleSweep('sleep 30')).removed, ['loose-target', 'wt-polled']);
+    assert.deepEqual((await idleSweep(`${polled.checkout}/engine/target/debug/app --poll`)).removed, ['loose-target']);
+  } finally { f.done(); }
+});
+
+test('a slow search for build output still leaves its removals their own time, and folders that got none are counted', async (ctx) => {
+  const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
+  let clock = Date.now(); ctx.mock.method(Date, 'now', () => clock);
+  const sweep = (t, stageEnd) => {
+    const kept = [], pause = (ms) => { clock += ms; };
+    const buildOutputs = ({ until }) => { if (stageEnd) pause(until - Date.now()); else { assert.ok(until > Date.now() + 1000, 'the search has its own limit'); pause(60); } return ['a', 'b'].map((n) => ({ dir: `/w/${n}/target`, checkout: `/w/${n}` })); };
+    const deps = { buildOutputs, buildCommands: () => [], quietSince: () => true, ignored: () => true, size: () => GIB, remove: () => pause(60) };
+    const r = sweepBuildOutput({ t: { ...DP, ...t }, deps, dry: false, out: () => {}, keep: (_, why) => kept.push(why), isOpen: () => false, stageEnd });
+    return { removed: r.removed.map((x) => x.dir), kept };
+  };
+  assert.deepEqual(sweep({ buildOutputBudget: 40 }), { removed: ['/w/a/target'], kept: ['out of time; it waits for the next run'] });
+  assert.deepEqual(sweep({}, Date.now() + 2000).removed, ['/w/a/target', '/w/b/target'], 'with one end for both, a search that uses all its time leaves some');
+});
+
+test('when the search for links is cut short, every linked build stays; a checkout already searched is not searched again', async () => {
+  const f = linkedBuilds();
+  try {
+    const { buildOutputsIn, linkedBuildsIn } = await import('../src/disk-prune.mjs');
+    const idle = f.linked('idle'); f.build('gone', { owner: path.join(f.home, 'elsewhere', 'gone') }); f.newest();
+    const links = [path.join(idle.checkout, 'engine', 'target')], keeps = (o) => linkedBuildsIn(links, o).map((x) => [path.basename(x.dir), x.keep]).sort();
+    assert.deepEqual(keeps({}), [['wt-gone', undefined], ['wt-idle', undefined]]);
+    const why = 'the search for other links to it ran out of time';
+    assert.deepEqual(keeps({ partial: true }), [['wt-gone', why], ['wt-idle', why]]);
+    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'));
+    for (const n of ['sharer-a', 'sharer-b']) f.link(f.checkout(n), loose);
+    const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
+    const keepOf = (o) => real.buildOutputs(o).find((x) => x.dir === loose).keep;
+    assert.equal(keepOf(), 'more than one link points to it');
+    assert.equal(keepOf({ until: 0 }), why, 'its links were not found, so it only looks unshared');
+
+    const inside = path.join(f.home, 'elsewhere', 'newest', 'sub'), alias = path.join(f.home, 'alias');
+    for (const n of ['sharer-a', 'sharer-b']) fs.rmSync(path.join(f.home, 'elsewhere', n), { recursive: true });
+    f.put(path.join(inside, 'Cargo.toml')); f.put(path.join(inside, 'target', 'CACHEDIR.TAG')); fs.symlinkSync(path.join(f.home, 'elsewhere'), alias);
+    const search = (skip) => { const found = []; const dirs = buildOutputsIn(alias, { links: found, skip }); return { dirs, links: found }; };
+    assert.deepEqual(search(new Set()), { dirs: [path.join(alias, 'newest', 'sub', 'target')], links: ['idle', 'newest'].map((n) => path.join(alias, n, 'engine', 'target')) });
+    assert.deepEqual(search(new Set([path.join(f.home, 'elsewhere', 'newest')])), { dirs: [], links: [path.join(alias, 'idle', 'engine', 'target')] });
+  } finally { f.done(); }
 });
 
 test('build-sweep runs daily, and on every pass under the disk floor, where it judges each folder by itself, takes caches and stops past the floor', async () => {

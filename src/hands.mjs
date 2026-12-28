@@ -10,7 +10,8 @@
 //   await mac.computer({ action: 'left_click', coordinate: [640, 400] });  // Anthropic computer-use tool input
 //
 // Coordinates are always in the picture you last saw: a screenshot shrunk to 1280 px wide maps back to the Mac's
-// real resolution, so an agent never does the scaling arithmetic itself.
+// real resolution, so an agent never does the scaling arithmetic itself. The command line starts a process per command, so
+// it hands in `last` (lastPicture in shots.mjs): the size of the picture an earlier command took.
 //
 // Transports (pluggable: registerTransport(kind, factory)):
 //   direct  kvmd's HTTPS API at a configured endpoint (LAN, or the tailnet): ~0.2-1 s an action. Pinned certificate.
@@ -118,6 +119,7 @@ export function passivePicture(r, name) {
     throw new Refusal(r?.code || 'action-failed', `passive picture failed: ${typeof r?.result === 'string' ? r.result : 'the sitter did not return a valid reply'}`);
   }
   const file = r.files?.[`${name}.screen.jpg.b64`];
+  if (file?.cutOff) throw new Refusal('action-failed', `the KVM sent the picture, but it did not arrive whole. ${file.cutOff}. The video is not the problem; try again`);
   const b64 = typeof file === 'string' ? file : file?.content;
   const source = frameSource(r.result?.frame);
   const frame = typeof r.result?.frame === 'string' ? r.result.frame.split('.') : [];
@@ -154,24 +156,33 @@ export function outboxTransport(name, { send }) {
 
 // With a mac name, every action that touches the screen goes in this Mac's action log (src/screen-clear.mjs), so another
 // session can see who is acting on the screen before it reads or clicks. Typed text is logged by its length only.
-export function driver(t, { mac = null, log = recordAction } = {}) {
+export function driver(t, { mac = null, log = recordAction, last = null } = {}) {
   const note = (action, detail) => { if (mac && log) log(mac, action, { via: t.via, ...detail }); };
   let seen = null;   // the last screenshot's size: coordinates come in this space
   let real = null;   // the Mac's real output size: what the KVM maps to
   let cursor = null;
   const space = async () => {
-    if (!seen) { const s = await api.screenshot(); seen = { width: s.width, height: s.height }; }
+    if (!seen && last) {
+      // Never a guess at the size: the point was read in some picture, and a new one may not match it.
+      const p = last.read();
+      if (!p) throw new Refusal('input-invalid', `this session has taken no screenshot of ${mac || 'this Mac'} to click in: take one, then give a point in its pixels. If you just did, set HOUSESITTER_ACTOR to the same name for both commands`, { path: '$.coordinate' });
+      seen = { width: p.width, height: p.height };
+      real = p.real;
+    }
+    if (!seen) await api.screenshot();
     return seen;
   };
   const toReal = async (x, y) => {
     const s = await space();
     if (!(Number.isFinite(x) && Number.isFinite(y))) throw new Refusal('input-invalid', 'coordinates must be numbers', { path: '$.coordinate' });
-    if (x < 0 || y < 0 || x >= s.width || y >= s.height) throw new Refusal('input-invalid', `point ${x},${y} is off the ${s.width}x${s.height} screenshot`, { path: '$.coordinate' });
+    if (x < 0 || y < 0 || x >= s.width || y >= s.height) throw new Refusal('input-invalid', `point ${x},${y} is off the ${s.width}x${s.height} screenshot, the last one taken here. If you read it in a picture of another size, take a new screenshot and use its pixels`, { path: '$.coordinate' });
     const r = real || s;
     return { x: Math.round((x * r.width) / s.width), y: Math.round((y * r.height) / s.height), w: r.width, h: r.height };
   };
   const api = {
     get via() { return t.via; },
+    // The size of the picture coordinates are in now, for whoever carries it to another process.
+    get picture() { return seen && { ...seen, real: real || seen }; },
     async screenshot({ maxWidth } = {}) {
       const s = await t.screenshot({ maxWidth });
       seen = { width: s.width, height: s.height };
@@ -184,7 +195,7 @@ export function driver(t, { mac = null, log = recordAction } = {}) {
       await t.click({ ...p, button, count });
       note('click', { x, y, button, count });
       cursor = [x, y];
-      return { ok: true, via: t.via };
+      return { ok: true, via: t.via, picture: { ...seen } };
     },
     async move(x, y) { const p = await toReal(x, y); await t.move(p); note('move', { x, y }); cursor = [x, y]; return { ok: true, via: t.via }; },
     async drag(from, to) {
@@ -281,7 +292,7 @@ export async function open(name, { transport = 'auto', deps = {} } = {}) {
   for (const kind of order) {
     const f = transports.get(kind);
     if (!f) { errors.push(`${kind}: no such transport`); continue; }
-    try { return driver(await f(mac, deps), { mac: mac.name, ...(deps.log !== undefined ? { log: deps.log } : {}) }); } catch (e) { errors.push(`${kind}: ${e.message}`); }
+    try { return driver(await f(mac, deps), { mac: mac.name, ...(deps.log !== undefined ? { log: deps.log } : {}), ...(deps.last ? { last: deps.last } : {}) }); } catch (e) { errors.push(`${kind}: ${e.message}`); }
   }
   throw new Refusal('action-failed', `no route to ${name}'s KVM (${errors.join('; ')})`);
 }

@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
 import { test } from 'node:test';
-import { askers, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, renderPrompts, savedPrompts, signIn, tellOfPrompts } from '../src/prompts.mjs';
+import { askers, closeAbandoned, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, realDeps, renderPrompts, savedPrompts, signIn, tellOfPrompts, whyNotDeny } from '../src/prompts.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-23T17:00:00Z');
 const AUTH = '/Users/a/.azureauth/0.9.5/azureauth aad --client 11111111-2222 --tenant organizations --output token --mode web --scope api://secret-app-id/WorkIQAgent.Ask';
@@ -15,7 +16,7 @@ const session = (n, age = '00:23') => `${2000 + n} 1031 01:00 /Users/a/.config/a
 function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null, told = true } = {}) {
   const m = { ps, windows, log, crashes, compliance, told, sent: [], logReads: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-prompts-')) };
   const deps = { host: 'mini', uid: 501, ps: async () => m.ps, jobs: async () => new Map([[700, 'com.microsoft.agency.session-manager'], [1031, 'application.com.github.githubapp.1']]), windows: async () => { if (m.windows instanceof Error) throw m.windows; return m.windows; }, log: async () => { m.logReads += 1; return m.log; }, crashes: async () => m.crashes, compliance: () => m.compliance };
-  m.pass = (min, o = {}) => pass({ state: m.state, now: T0 + min * MIN, deps, tell: async (t) => { m.sent.push(t); return { ok: m.told }; }, ...o });
+  m.pass = (min, o = {}) => pass({ state: m.state, now: T0 + min * MIN, deps, tell: async (t, o2) => { assert.equal(o2?.quiet, true, 'the reply is not kept'); m.sent.push(t); return { ok: m.told }; }, ...o });
   return m;
 }
 const win = (id, owner, width = 460) => ({ id, owner, width });
@@ -36,7 +37,7 @@ test('the agent hears once about each prompt that stays up, with where, how long
   const logs = [];
   const beat = async (min, ...windows) => {
     ({ up } = await openPrompts(up, { windows: async () => windows, words: deps.words, looked }, T0 + min * MIN));
-    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t, { logged }) => { sent.push(t); logs.push(logged); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
+    up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t, { logged, quiet }) => { assert.equal(quiet, true, 'its reply is never kept, whether or not the words were read'); sent.push(t); logs.push(logged); return { ok }; }, { name: "Ada's Mac mini", deps, now: T0 + min * MIN });
   };
   for (let i = 0; i < 5; i += 1) await beat(i, win(1, 'SecurityAgent'));
   assert.equal(sent.length, 0, 'a person may still be answering it');
@@ -111,6 +112,199 @@ test('a notice that a program quit is not a prompt', async () => {
   const after = await tellOfPrompts(unread.up, tell, { name: 'mini', deps: { words }, now: T0 + 10 * MIN });
   assert.equal(sent.length, 1);
   assert.deepEqual((await look(after, [both[0]])).say, []);
+});
+
+function crashFixture() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-crashes-'));
+  const dir = path.join(home, 'Library', 'Logs', 'DiagnosticReports');
+  fs.mkdirSync(dir, { recursive: true });
+  const deps = { appCrashes: realDeps({ home }).appCrashes, words: async () => null };
+  const report = (name, seconds, platform, { header, body, written = seconds } = {}) => {
+    const file = path.join(dir, `private-filename-${fs.readdirSync(dir).length}.ips`);
+    const procPath = platform === 7 ? `/Users/private-user/Library/Developer/CoreSimulator/Devices/private-id/data/${name}.app/${name}` : `/Applications/${name}.app/Contents/MacOS/${name}`;
+    const captureTime = new Date(T0 + seconds * 1000).toISOString().replace('T', ' ').replace('Z', '0 +0000');
+    fs.writeFileSync(file, `${JSON.stringify({ bug_type: '309', app_name: name, bundleID: 'private.bundle', platform, ...header })}\n${JSON.stringify({ procName: name, procPath, captureTime, asi: { details: ['private-text'] }, ...body })}`);
+    fs.utimesSync(file, T0 / 1000 + written, T0 / 1000 + written);
+    return file;
+  };
+  const windows = async () => [win(1, 'UserNotificationCenter')];
+  const send = async (up, ok = true) => {
+    const sent = [];
+    const saved = await tellOfPrompts(up, async (text, { logged, quiet }) => {
+      assert.equal(quiet, true);
+      sent.push({ text, logged });
+      return { ok };
+    }, { name: 'Orchard', deps, now: T0 + 10 * MIN });
+    return { ...sent[0], saved };
+  };
+  return { deps, report, send, windows };
+}
+
+test('an unreadable system prompt gets a private crash clue for its own first sighting, never a diagnosis', async () => {
+  const { deps, windows, report, send } = crashFixture();
+  report('Orchard Demo', -40, 7);
+  report('Editor', 68, 1, { written: 73 });
+  report('Old', -3600, 1);
+  report('Tool', -1, 1, { body: { procPath: '/usr/bin/Tool' } });
+  const first = await openPrompts([], { ...deps, windows }, T0);
+  const both = async () => [...(await windows()), win(2, 'UserNotificationCenter')];
+  const second = await openPrompts(first.up, { ...deps, windows: both }, T0 + 70000);
+  const { text, logged, saved } = await send(second.up);
+  assert.match(text, /2 prompts are waiting/);
+  const [, a, b] = text.split('- a system prompt');
+  assert.match(a, /"Orchard Demo" \(simulator\).*may be unrelated/);
+  assert.match(b, /"Editor" \(Mac app\).*may be unrelated/);
+  assert.doesNotMatch(text, /private[-.]|Old|Tool|\.ips|\/Users|\/Applications/);
+  assert.doesNotMatch(JSON.stringify([logged, saved, second]), /Orchard Demo|Editor|private[-.]|simulator|Mac app/);
+  assert.deepEqual(saved.map((w) => w.notice), [undefined, undefined]);
+  assert.equal((await send(saved)).text, undefined, 'no second notice');
+  const later = await openPrompts(saved, { windows: both, words: async () => ({ 1: ['Demo quit unexpectedly.'], 2: ['Allow access?'] }) }, T0 + 20 * MIN);
+  assert.deepEqual(later.up.map((w) => w.notice), [true, false]);
+  assert.deepEqual(later.say, ['a system prompt is waiting on its screen']);
+});
+
+test('a delayed or unsafe report rules out a competing clue only at the time of the crash', async () => {
+  for (const name of ['Delayed', 'Unsafe@private.test']) {
+    const { deps, windows, report, send } = crashFixture();
+    report('First', -2, 1);
+    report(name, -30, 7, { written: 65 });
+    report('Second', 69, 1);
+    const first = await openPrompts([], { ...deps, windows }, T0);
+    const both = await openPrompts(first.up, { ...deps, windows: async () => [...(await windows()), win(2, 'UserNotificationCenter')] }, T0 + 70000);
+    assert.doesNotMatch((await send(first.up)).text, /"First"|Delayed|Unsafe/);
+    const { text } = await send(both.up);
+    assert.doesNotMatch(text, /"First"|Delayed|Unsafe/);
+    assert.match(text, /"Second" \(Mac app\)/);
+  }
+});
+
+test('nearby reports cannot identify a readable question, another window or an ambiguous crash', async () => {
+  const { deps, windows, report, send } = crashFixture();
+  const { up } = await openPrompts([], { ...deps, windows }, T0);
+  report('Orchard Demo', -2, 6);
+  const second = { ...up[0], key: 'UserNotificationCenter 2' };
+  for (const group of [[{ ...up[0], earlier: true }], [{ ...up[0], notice: false, known: true }], [...up, second], [...up, { ...second, notice: true }]]) {
+    assert.doesNotMatch((await send(group)).text, /Orchard Demo/);
+  }
+  deps.words = async () => ({ 1: ['Would you allow access?'] });
+  assert.doesNotMatch((await send(up)).text, /Orchard Demo/);
+  deps.words = async () => null;
+  assert.match((await send(up)).text, /"Orchard Demo" \(Mac app\)/);
+  report('Orchard Demo', -30, 6);
+  assert.match((await send([...up, second])).text, /"Orchard Demo" \(Mac app\)/, 'both reports name the same app');
+  report('Other', -3, 7);
+  const { text } = await send([...up, second, { ...second, key: 'UserNotificationCenter 3' }]);
+  assert.match(text, /What asked for it isn't known/);
+  assert.doesNotMatch(text, /Orchard Demo|Other/);
+});
+
+test('an iOS app need not be a simulator app, and an incomplete search does not single it out', async () => {
+  const { deps, windows, report, send } = crashFixture();
+  const { up } = await openPrompts([], { ...deps, windows }, T0);
+  const app = report('Sketch', -2, 2, { body: { procPath: '/Applications/Sketch.app/Sketch' } });
+  fs.symlinkSync(app, `${app}.ips`);
+  const { text } = await send(up);
+  assert.match(text, /"Sketch".*may be unrelated/);
+  assert.doesNotMatch(text, /simulator|Mac app/);
+  const broken = report('Broken', -3, 1);
+  fs.writeFileSync(broken, '{"bug_type":"309"}\n{');
+  fs.utimesSync(broken, T0 / 1000, T0 / 1000);
+  const incomplete = await send(up);
+  assert.match(incomplete.text, /could not check the crash reports/);
+  assert.doesNotMatch(incomplete.text, /Sketch|Broken|private[-.]/);
+});
+
+test('stale, unsafe and non-crash reports leave the prompt unknown and eligible for retry', async () => {
+  for (const args of [
+    ['Old', -61, 1, { written: 0 }], ['After', 2, 1],
+    ['Stackshot', -2, 1, { header: { bug_type: '288' } }],
+    ['StillRunning', -2, 1, { body: { isNonFatal: true } }],
+    ['Simulated', -2, 7, { body: { isSimulated: true } }],
+    ['Unsafe\nprivate-text', -2, 1], ['Someone@private.test', -2, 1],
+  ]) {
+    const { deps, windows, report, send } = crashFixture();
+    const { up } = await openPrompts([], { ...deps, windows }, T0);
+    report(...args);
+    const { text, logged, saved } = await send(up, false);
+    assert.match(text, /What asked for it isn't known/);
+    assert.doesNotMatch(JSON.stringify([text, logged, saved]), /Old|After|Stackshot|StillRunning|Simulated|Unsafe|private[-.]/);
+    assert.ok(saved[0].tried_at);
+  }
+});
+
+test('a crash notice that could not be read stops counting once its words can be, before and after the message', async () => {
+  const quit = ['Example quit unexpectedly.'], ask = ['Example would like to find devices.'], both = [win(1, 'UserNotificationCenter'), win(2, 'UserNotificationCenter')];
+  for (const none of [null, {}, { 1: [], 2: [] }]) {
+    for (const readable of [3, 7, 300, 1450]) {
+      let reads = 0, up = [], say, sent = 0;
+      const beat = async (min) => {
+        const words = async () => { reads += 1; return min < readable ? none : { 1: quit, 2: ask }; }, now = T0 + min * MIN;
+        const saved = JSON.stringify(up), was = up;
+        ({ up, say } = await openPrompts(up, { windows: async () => both, words }, now));
+        assert.equal(JSON.stringify(was), saved, 'the check-in saves only what differs from this');
+        up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async () => { sent += 1; return { ok: true }; }, { name: 'mini', deps: { words }, now });
+      };
+      for (let i = 0; i < readable; i += 1) await beat(i);
+      assert.deepEqual(up.map((w) => w.notice), [undefined, undefined]);
+      assert.ok(reads < 40, `${reads} reads: each can open a tab in Orca`);
+      for (let i = readable; i < readable + 61; i += 1) await beat(i);
+      assert.deepEqual(up.map((w) => w.notice), [true, false], `readable at minute ${readable}`);
+      assert.equal(say.length, 1, 'the question still counts');
+      assert.deepEqual((await openPrompts(up.slice(0, 1), { windows: async () => both.slice(0, 1), words: async () => null }, T0 + 999 * MIN)).say, []);
+      assert.equal(sent, 1);
+      const settled = reads;
+      await beat(readable + 200);
+      assert.equal(reads, settled, 'once known, never read again');
+    }
+  }
+});
+
+test('a crash notice an older release saved as a question is read again, also when the first read fails', async () => {
+  const old = { key: 'UserNotificationCenter 1', owner: 'UserNotificationCenter', at: new Date(T0).toISOString(), notice: false, told: new Date(T0 + 5 * MIN).toISOString() };
+  const look = (before, min, words) => openPrompts(before, { windows: async () => [win(1, 'UserNotificationCenter')], words: async () => words }, T0 + min * MIN);
+  const quit = { 1: ['Example quit unexpectedly.'] };
+  const once = await look([old], 60, quit);
+  assert.deepEqual([once.say, once.up[0].notice, once.up[0].told], [[], true, old.told]);
+  const failed = await look([old], 60, null), later = await look(failed.up, 91, quit);
+  assert.deepEqual([failed.say.length, later.say], [1, []]);
+});
+
+test('words that come with another prompt are used at once', async () => {
+  const both = [win(1, 'UserNotificationCenter'), win(2, 'UserNotificationCenter')], quit = { 1: ['Example quit unexpectedly.'] };
+  const waiting = { key: 'UserNotificationCenter 1', owner: 'UserNotificationCenter', at: new Date(T0).toISOString(), read_at: new Date(T0 + 100 * MIN).toISOString(), told: new Date(T0).toISOString() };
+  const other = { key: 'UserNotificationCenter 2', owner: 'UserNotificationCenter', at: new Date(T0 + 101 * MIN).toISOString() };
+  const r = await openPrompts([waiting, other], { windows: async () => both, words: async () => quit }, T0 + 102 * MIN);
+  assert.deepEqual(r.up.map((w) => w.notice), [true, undefined]);
+});
+
+test('the one message has the words if they can be read by then, however lately a read failed', async () => {
+  for (const ahead of [0, 0.5, 1, 1.5, 1.9]) {
+    const looked = [{ id: 1, owner: 'UserNotificationCenter', at: new Date(T0 - ahead * MIN).toISOString(), up: true }], sent = [];
+    let up = [];
+    for (let i = 0; i < 8; i += 1) {
+      const words = async () => (i < 4 ? null : { 1: ['Example asks for something.'] }), now = T0 + i * MIN;
+      ({ up } = await openPrompts(up, { windows: async () => [win(1, 'UserNotificationCenter')], words, looked }, now));
+      up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words }, now });
+    }
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /Example asks for something/, `seen ${ahead} minutes earlier`);
+  }
+});
+
+test('a message that keeps failing does not read the words each time', async () => {
+  for (const owner of ['UserNotificationCenter', 'SecurityAgent']) {
+    let up = [], reads = 0, tries = 0, said = null, text;
+    const words = async () => { reads += 1; return said; };
+    const beat = async (min) => {
+      ({ up } = await openPrompts(up, { windows: async () => [win(1, owner)], words }, T0 + min * MIN));
+      up = await tellOfPrompts(JSON.parse(JSON.stringify(up)), async (t) => { tries += 1; text = t; return { ok: false }; }, { name: 'mini', deps: { words, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + min * MIN });
+    };
+    for (let i = 0; i < 600; i += 1) await beat(i);
+    assert.ok(tries > 100 && reads < 30, `${owner}: ${tries} tries, ${reads} reads`);
+    said = { 1: ['Example asks for something.'] };
+    for (let i = 600; i < 670; i += 1) await beat(i);
+    assert.match(text, /Example asks for something/, 'and they are in the message once they can be read');
+  }
 });
 
 test('sign-ins that one app keeps opening are told once, with what opens them and why they cannot finish', async () => {
@@ -259,4 +453,129 @@ test('the status shows the prompts on the screen now: closed ones are gone, a ne
   assert.match(await now(two, async () => { throw new Error('not allowed'); }), /2 on the screen[^\n]*$/, 'without the words, the prompts are still listed');
   assert.match(await now(async () => []), /none on the screen/);
   assert.match(await now(async () => { throw new Error('no window server'); }), /1 on the screen/, 'the last look stands');
+});
+
+// One keychain prompt that came at T0, looked at `min` minutes later. `ps` is what runs then, `last` what runs right before the press.
+function box({ log = 'securityd[1] displaying keychain prompt for /usr/bin/security(61)', ps = '', last = null, says = {}, closes = true, names = {}, buttons = ['Always Allow', 'Deny', 'Allow'], up = [{ key: 'SecurityAgent 1', owner: 'SecurityAgent', at: new Date(T0).toISOString() }] } = {}) {
+  const b = { log, ps, last, says, closes, up, pressed: [], ranges: [], logged: [], open: up.map((w) => Number(w.key.split(' ')[1])) }; // `names` is the program each prompt says is asking
+  const deps = { log: async (range) => { b.ranges.push(range); return b.log; }, programs: async () => b.ps, windows: async () => { if (b.blind) throw new Error('no window server'); return b.open.map((id) => win(id, 'SecurityAgent')); },
+    deny: async (id, by) => {
+      const no = whyNotDeny({ texts: ['An icon', `\u201c${names[id] || 'security'}\u201d wants to use your confidential information stored in "x" in your keychain.`], buttons, names: by, ps: b.last ?? b.ps });
+      if (no) return { no };
+      b.pressed.push(id);
+      if (b.closes) b.open = b.open.filter((x) => x !== id);
+      return b.says;
+    } };
+  b.look = async (min) => { b.up = JSON.parse(JSON.stringify(await closeAbandoned(b.up, { deps, now: T0 + min * MIN, log: (l) => b.logged.push(l) }))); return b.up.length; };
+  return b;
+}
+// One line of ps as macOS prints it: the program's real name, cut at 16 letters, then what it calls itself.
+const runs = (pid, age, comm, real = path.basename(comm)) => `${String(pid).padStart(5)} ${age.padStart(11)} ${real.slice(0, 16).padEnd(16)} ${comm}`;
+const SEC = '/usr/bin/security';
+const staysOpen = async (o, why) => { const b = box(o); assert.equal(await b.look(3), b.open.length); assert.deepEqual([b.open.length, b.pressed], [b.up.length, []]); if (why) assert.match(b.logged.join('\n'), why); else assert.deepEqual(b.logged, []); return b; };
+
+test('a keychain prompt closes by itself once the program that asked has ended, and stays while it runs', async () => {
+  const b = box({ ps: runs(61, '01:10', SEC) });
+  for (let i = 1; i < 9; i += 1) assert.equal(await b.look(i), 1);
+  assert.deepEqual([b.pressed, b.ranges], [[], [{ from: T0 - 2 * MIN, to: T0 + 5000 }]], 'the log is read once');
+  assert.deepEqual(b.logged, ['left the keychain prompt 1 open: security (61) asked, and it or another copy of it is still running'], 'said once');
+  b.ps = runs(61, '00:10', '/bin/another'); // its number, taken by a program that started since
+  assert.equal(await b.look(9), 0);
+  assert.deepEqual(b.pressed, [1]);
+  assert.match(b.logged.at(-1), /^closed the keychain prompt 1, up since .*: security \(61\) asked and has ended, so Deny was pressed$/);
+});
+
+test('a keychain prompt stays when who asked is not certain, and another kind is never touched', async () => {
+  await staysOpen({ log: null }, /could not be read/);
+  await staysOpen({ log: '' }, /does not say who asked/);
+  await staysOpen({ names: { 1: 'codesign' } }, /does not name it/);
+  await staysOpen({ buttons: ['OK', 'Cancel'] }, /no Deny button/);
+  await staysOpen({ log: asks('/Applications/Foo Bar.app/Contents/MacOS/foo', 5), ps: runs(70, '09:00', '/Applications/Foo Bar.app/Contents/Helpers/other') }, /Foo Bar \(5\) asked, and it or another copy/);
+  await staysOpen({ ps: runs(61, '02:56', 'renamed') }, /still running/); // started after the prompt was first seen, in the time the log covers
+  await staysOpen({ up: [{ key: 'SecurityAgent 1', owner: 'SecurityAgent', at: new Date(T0).toISOString(), earlier: true }] }, /before Housesitter looked/);
+  for (const owner of ['universalAccessAuthWarn', 'UserNotificationCenter']) await staysOpen({ up: [{ key: `${owner} 1`, owner, at: new Date(T0).toISOString() }] });
+  const fresh = box(); await fresh.look(0.2); assert.deepEqual([fresh.pressed, fresh.ranges], [[], []], 'its line may not be in the log yet');
+});
+
+const TWO = [1, 2].map((id) => ({ key: `SecurityAgent ${id}`, owner: 'SecurityAgent', at: new Date(T0).toISOString() }));
+const asks = (path_, pid) => `securityd[1] displaying keychain prompt for ${path_}(${pid})`;
+
+test('of two keychain prompts only the one the ended program asked for closes, and both stay when they cannot be told apart', async () => {
+  const two = { up: TWO, log: `${asks(SEC, 61)}\n${asks('/usr/bin/codesign', 70)}`, ps: runs(70, '03:10', '/usr/bin/codesign'), names: { 1: 'security', 2: 'codesign' } };
+  const b = box(two); assert.equal(await b.look(3), 1); assert.deepEqual([b.open, b.pressed], [[2], [1]]); assert.match(b.logged.join('\n'), /closed the keychain prompt 1.*\n.*\nleft the keychain prompt 2 open: .*does not name it/);
+  // Both say "security", and one of the two that asked still runs. A copy elsewhere shows the same name.
+  for (const other of [SEC, '/opt/x/security']) {
+    const same = await staysOpen({ ...two, log: `${asks(SEC, 61)}\n${asks(other, 70)}`, ps: runs(70, '03:10', other), names: { 1: 'security', 2: 'security' } }, /still running/);
+    const sent = []; await tellOfPrompts(same.up, async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + 6 * MIN });
+    assert.match(sent.join(), /2 prompts are waiting/);
+  }
+});
+
+test('a keychain prompt stays when its program has started again, whatever it calls itself, up to the moment of the press', async () => {
+  await staysOpen({ ps: runs(90, '01:00', SEC) }, /still running/);
+  await staysOpen({ last: runs(90, '00:01', SEC) }, /has just started again/);
+  const node = { log: asks('/opt/homebrew/Cellar/node/22/bin/node', 61), names: { 1: 'node' } };
+  await staysOpen({ ...node, ps: runs(90, '01:00', 'npm', 'node') }, /still running/);
+  await staysOpen({ ...node, last: runs(90, '00:01', 'npm', 'node') }, /has just started again/);
+  await staysOpen({ log: asks('/Applications/Café.app/Contents/MacOS/Café', 61), names: { 1: 'Café' }, ps: runs(90, '01:00', '/Applications/CafM-CM-).app/Contents/MacOS/CafM-CM-)') }, /could be missed/);
+  await staysOpen({ log: asks('/Applications/Docker (1).app/Contents/MacOS/com.docker.backend', 61), names: { 1: 'Docker' }, ps: runs(61, '03:10', '/Applications/Docker (1).app/Contents/MacOS/com.docker.backend') }, /still running/);
+  await staysOpen({ log: asks('/Applications/Docker (1).app/Contents/MacOS/com.docker.backend', 61), names: { 1: 'Docker' } }, /not certain/);
+  await staysOpen({ ps: runs(90, '01:00', '/USR/BIN/SECURITY') }, /still running/);
+  await staysOpen({ last: runs(90, '00:01', '/USR/BIN/SECURITY') }, /has just started again/);
+  await staysOpen({ log: asks('/opt/bin/a-name-longer-than-sixteen', 61), ps: runs(90, '01:00', 'x', 'a-name-longer-than-sixteen') }, /still running/);
+});
+
+test('a keychain prompt that Deny could not close stays for the agent, and is tried ever less often', async () => {
+  for (const [o, why] of [[{ says: null, closes: false }, /Accessibility/], [{ says: { no: 'its window could not be found' }, closes: false }, /could not be found/], [{ closes: false }, /did not close/]]) {
+    const b = box(o), sent = [];
+    for (let i = 1; i < 120; i += 1) {
+      assert.equal(await b.look(i), 1);
+      b.up = await tellOfPrompts(b.up, async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + i * MIN });
+    }
+    assert.ok(b.pressed.length > 1 && b.pressed.length < 15, `${b.pressed.length} tries: each can open a tab in Orca`);
+    assert.equal(b.logged.length, 2); assert.match(b.logged[0], /^looking to press Deny/); assert.match(b.logged[1], why);
+    assert.equal(sent.length, 1); assert.match(sent[0], b.says?.no || !b.says ? /has changed nothing about this prompt, and/ : /pressed Deny on .* did not close/);
+    assert.equal(b.ranges.length, 1, 'telling the agent keeps who asked');
+  }
+});
+
+test('the log and the notice never claim what is not known about a press', async () => {
+  const lost = { no: 'the script that presses Deny gave no answer', unsure: true };
+  const gone = async (says) => { const b = box({ says }); assert.equal(await b.look(2), 0); return b.logged.at(-1); };
+  assert.match(await gone(lost), /^the keychain prompt 1 is gone .* not known$/);
+  for (const says of [null, { no: 'the prompt does not name it' }]) assert.match(await gone(says), /went away without Housesitter pressing anything$/);
+  const later = box({ closes: false }); await later.look(2); later.open = []; later.says = { no: 'its window could not be found' };
+  assert.equal(await later.look(20), 0); assert.match(later.logged.at(-1), /is gone since Housesitter first looked to press Deny, .* not known$/, 'an earlier press');
+  for (const [says, told] of [[{}, /looked to press Deny on .* can't tell whether it did/], [lost, /looked to press Deny on .* can't tell whether it did/], [null, /has changed nothing about this prompt/]]) {
+    const b = box({ says }), sent = []; b.blind = true;
+    assert.equal(await b.look(2), 1); assert.match(b.logged.at(-1), /could not be read$/);
+    await tellOfPrompts(b.up, async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + 6 * MIN });
+    assert.match(sent.join(), told);
+  }
+});
+
+// .github/workflows/prompts.yml runs this: a made-up item in a keychain of its own, and the prompt macOS really draws for it.
+test('a real Mac: a keychain prompt stays while its program runs and closes once it has ended', { skip: !process.env.REAL_PROMPT && 'set REAL_PROMPT=1 on a Mac nobody uses' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-keychain-')), chain = path.join(dir, 't.keychain-db'), sec = (...a) => execFileSync('/usr/bin/security', a, { stdio: 'pipe' });
+  const deps = realDeps({ state: dir }), logged = [], wait = (s) => new Promise((ok) => { setTimeout(ok, s * 1000); });
+  sec('create-keychain', '-p', 'made-up', chain); sec('unlock-keychain', '-p', 'made-up', chain); sec('add-generic-password', '-a', 'a', '-s', 'housesitter-test', '-w', 'made-up', '-T', '', chain);
+  const asker = spawn('/usr/bin/security', ['find-generic-password', '-s', 'housesitter-test', '-w', chain], { stdio: 'ignore' }), ended = new Promise((ok) => { asker.once('exit', ok); });
+  let up = [], second;
+  const look = async () => { ({ up } = await openPrompts(up, { ...deps, looked: [] })); up = await closeAbandoned(up, { deps, log: (l) => { console.log(l); logged.push(l); } }); };
+  try {
+    for (let i = 0; i < 30 && !up.length; i += 1) { await wait(2); await look(); }
+    assert.equal(up.length, 1, 'macOS drew the prompt'); console.log('it says:', JSON.stringify(await deps.words(['SecurityAgent'])));
+    await wait(35); await look();
+    assert.equal(up.length, 1); assert.equal(asker.exitCode, null, 'the prompt was not answered'); assert.match(logged.join('\n'), /security \(\d+\) asked, and it or another copy of it is still running/);
+    asker.kill('SIGKILL'); await ended; await wait(3);
+    assert.equal((await openPrompts(up, { ...deps, looked: [] })).up.length, 1, 'macOS leaves it up');
+    const box1 = Number(up[0].key.split(' ')[1]);
+    second = spawn('/usr/bin/security', ['find-generic-password', '-s', 'housesitter-test', '-w', chain], { stdio: 'ignore' }); await wait(5);
+    assert.deepEqual(await deps.deny(box1, ['security']), { no: 'it has just started again' }, 'the last look, right before the press');
+    await look(); assert.equal(second.exitCode, null); assert.ok(up.some((w) => w.key === `SecurityAgent ${box1}`)); console.log('with a second asker:', JSON.stringify(up));
+    second.kill('SIGKILL');
+    // macOS holds the second one's prompt back and draws it once the first has closed. Nobody waits for that one either.
+    for (let i = 0, none = 0; i < 40 && none < 2; i += 1) { await wait(5); await look(); none = up.length ? 0 : none + 1; }
+    assert.deepEqual(up, []); assert.match(logged.join('\n'), new RegExp(`^closed the keychain prompt ${box1}, `, 'm'));
+  } finally { asker.kill('SIGKILL'); second?.kill('SIGKILL'); try { sec('delete-keychain', chain); } catch { /* a runner */ } fs.rmSync(dir, { recursive: true, force: true }); }
 });

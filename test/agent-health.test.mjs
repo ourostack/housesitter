@@ -67,3 +67,32 @@ test('one bad run seen twice is one stumble: it is told when the next run goes b
   runs = 5; await step();
   assert.match(told[0], /hold: its last run exited 1/);
 });
+
+test('a job whose runs fail is named with the line it failed on, and only from that run', async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const log = path.join(state, 'hold.log');
+  const alarm = async (text) => {
+    fs.rmSync(path.join(state, 'agents.json'), { force: true });
+    fs.writeFileSync(log, text);
+    let now = Date.parse('2026-12-21T12:00:00Z'), runs = 0, told;
+    for (let i = 0; i < 2; i++) await pass({ state, now: now += EVERY_MS, check: async () => [{ ...judgeAgent({ label: 'hold', a: { loaded: true, runs: ++runs, exit: 1 } }), log }], tell: async (m) => { told = m; return { ok: true }; } });
+    return told;
+  };
+  const end = 'housesitter: launchctl would not turn some jobs off: see the rows above\n';
+  assert.match(await alarm(`✗ com.example.old: gone\n${end}com.example.a: unload it\n✗ com.example.b: still loaded\n${end}`), /hold: its last run exited 1: com\.example\.b: still loaded \(its log: /);
+  assert.match(await alarm(`✗ com.example.old: gone\n${end}com.example.a: unload it\n`), /hold: its last run exited 1 \(its log: /);
+});
+
+test('the agent is not sent to load a disk cleaner somebody may have unloaded to keep files', async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  for (const [label, warned] of [['bot.ouro.housesitter.build-sweep', true], ['bot.ouro.housesitter.disk-prune', true], ['bot.ouro.housesitter.heartbeat', false]]) {
+    const told = [];
+    let now = Date.parse('2026-12-21T12:00:00Z');
+    fs.rmSync(path.join(state, 'agents.json'), { force: true });
+    for (let i = 0; i < 2; i++) { now += EVERY_MS; await pass({ state, now, check: async () => [judgeAgent({ label, a: { loaded: false } })], tell: async (m) => { told.push(m); return { ok: true }; } }); }
+    assert.equal(told.length, 1);
+    assert.equal(/don't load one again unless whoever looks after this Mac wants it/.test(told[0]), warned, label);
+  }
+});

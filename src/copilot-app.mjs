@@ -24,6 +24,7 @@
 // Everything that touches the Mac goes through `deps`, so tests run the whole sequence against a pretend Mac.
 
 import { execFile, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -121,9 +122,7 @@ export const settleText = ({ by, stallSec, why, what = 'the GitHub Copilot app r
 export const recheckText = ({ by, why }) => `Recheck for the restart${why ? ` for ${why}` : ''}: have you saved a checkpoint yet? Put a line of its own, ${READY} or ${DEFER}: <n> lanes running, about <m> min again, and keep working normally until the restart happens; do not sit idle waiting. The restart goes ahead at about ${hhmm(by)} whatever the answers.`;
 export const cancelText = ({ why }) => `The restart${why ? ` for ${why}` : ''} was called off: the app did not quit and is still running, so nothing was stopped. Carry on with what you were doing; there is nothing to resume.`;
 
-// The job was stopped from outside (SIGTERM, SIGINT, `restart-copilot --cancel`). Before the quit nothing was touched, so the
-// sessions it asked to reach a safe point are told to carry on, as when the quit itself fails. The status keeps when the job
-// started and which sessions it asked.
+// Only the original app can take a cancellation message saying that nothing stopped.
 export function stopped(args) {
   if (!args.run) return finishStop(args);
   return args.run.stopping ??= finishStop(args);
@@ -137,8 +136,9 @@ async function finishStop({ sig, run, opts = {}, deps, log = () => {} }) {
   const at = new Date(deps.now()).toISOString();
   const asked = run?.asked || [];
   const beforeQuit = !run?.quitting;
+  const stillRunning = beforeQuit && run?.sameApp && await run.sameApp();
   let told = [];
-  if (beforeQuit && asked.length) {
+  if (stillRunning && asked.length) {
     let timeout;
     told = await Promise.race([
       Promise.all(asked.map((id) => sendTo(deps, id, cancelText({ why: opts.why }), 15000).then((r) => ({ id, ok: Boolean(r.ok) }), () => ({ id, ok: false })))),
@@ -146,28 +146,62 @@ async function finishStop({ sig, run, opts = {}, deps, log = () => {} }) {
     ]).finally(() => clearTimeout(timeout));
     log(told ? `restart called off: told ${told.filter((r) => r.ok).length} of ${asked.length} asked sessions to carry on` : 'restart called off: the sessions did not all answer in time');
   }
+  const confirmed = (told || []).filter((r) => r.ok).map((r) => r.id);
+  let why = `the job received ${sig} before it quit the app`;
+  if (!beforeQuit) why = `the job received ${sig} after it sent the quit; the app may be half restarted: read the run log`;
+  else if (stillRunning === false) why += '; the original app was no longer running';
+  else if (!stillRunning) why += '; could not confirm the original app was running';
+  else if (asked.length) why += `; the app accepted messages to carry on for ${confirmed.length} of ${asked.length} sessions`;
   const o = {
     started: run?.started || at, updated: at, state: 'failed', step: `stopped by ${sig}`,
     ...(run?.intent ? { intent: run.intent } : {}),
     ...(run?.queued_sends ? { queued_sends: run.queued_sends } : {}),
     ...(asked.length ? { asked } : {}),
-    ...(beforeQuit && asked.length ? { told_to_carry_on: (told || []).filter((r) => r.ok).map((r) => r.id) } : {}),
-    failed: { stage: 'stopped', why: beforeQuit ? `the job received ${sig} before it quit the app: the app was not touched${asked.length ? `, and the ${asked.length} sessions it asked were told to carry on` : ''}` : `the job received ${sig} after it sent the quit; the app may be half restarted: read the run log` },
+    ...(beforeQuit && asked.length ? { told_to_carry_on: confirmed } : {}),
+    failed: { stage: 'stopped', why },
   };
   try { deps.status?.(o); } catch { /* the log has it */ }
   return o;
 }
 
-// Call off a restart that is running: stopping its launchd job sends it SIGTERM, which `stopped` answers. Waits for the status.
-export async function cancelRun({ stateDir: dir = stateDir(), launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), tries = 90 } = {}) {
-  const r = await launchctl(['bootout', `gui/${uid}/${LABEL}`]);
-  if (r.code !== 0 && !runInProgress(dir)) return { ok: true, state: readState(dir) };
+// The command can contain private arguments. Keep only enough to recognise it again.
+async function runnerIdentity(pid, procs, deps) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+  const command = procs.find((p) => p.pid === pid)?.command;
+  if (!command || !/(?:^|[ /])housesitter(?:\.mjs)?\s+(?:.*\s)?restart-copilot(?:\s|$)/.test(command)) return null;
+  const startedAt = await deps.startedAt(pid);
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return null;
+  return { pid, startedAt, commandHash: createHash('sha256').update(command).digest('hex') };
+}
+
+export async function cancelRun({ stateDir: dir = stateDir(), deps = realDeps({ state: dir }), launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid(), sleep = sleepReal, tries = 90 } = {}) {
+  const label = `gui/${uid}/${LABEL}`;
+  const status = () => readJson(path.join(dir, 'status.json'));
+  const job = status();
+  const changed = { ok: false, why: 'could not confirm the same restart is still running; check housesitter restart-copilot --status' };
+  if (job?.state !== 'running' || !job.started || runInProgress(dir)?.started !== job.started) return changed;
+  const owner = job.runner;
+  if (owner) {
+    const service = await launchctl(['print', label]);
+    const running = await runnerIdentity(owner.pid, await deps.ps({ checked: true }) || [], deps);
+    const current = status();
+    if (!running || running.startedAt !== owner.startedAt || running.commandHash !== owner.commandHash ||
+        current?.state !== 'running' || current.started !== job.started || current.runner?.pid !== owner.pid) return changed;
+    const detached = service.code === 0 && Number(/^\s*pid = (\d+)\s*$/m.exec(service.stdout)?.[1]) === owner.pid;
+    if (!detached && !deps.kill(owner.pid, 'SIGTERM')) return changed;
+    if (detached && (await launchctl(['bootout', label])).code !== 0) return changed;
+  } else {
+    // Older jobs recorded no process. Never infer a foreground pid from a name.
+    const r = await launchctl(['bootout', label]);
+    if (r.code !== 0) return { ok: false, why: `could not stop the restart: ${r.stderr.trim()}; check housesitter restart-copilot --status` };
+  }
   for (let i = 0; i < tries; i++) {
     const s = readState(dir);
-    if (s.state !== 'running') return { ok: true, state: s };
+    if (s.started !== job.started) return changed;
+    if (s.state !== 'running') return s.failed?.stage === 'stopped' ? { ok: true, state: s } : changed;
     await sleep(1000);
   }
-  return { ok: false, why: `the job was told to stop but its status still says running; read it with restart-copilot --status${r.code !== 0 ? ` (launchctl: ${r.stderr.trim()})` : ''}` };
+  return { ok: false, why: 'the job was told to stop but its status still says running; read it with housesitter restart-copilot --status' };
 }
 
 // When to ask a deferring session again: its own estimate, kept between recheckMin and recheckMax.
@@ -268,7 +302,11 @@ export function realDeps({ copilotHome = path.join(os.homedir(), '.copilot'), ho
     keepOpen: () => loadConfig().keep_app_open === true,
     now: () => Date.now(),
     sleep: sleepReal,
-    ps: async () => parsePs((await run('/bin/ps', ['-axo', 'pid=,ppid=,command='])).stdout),
+    ps: async ({ checked = false } = {}) => {
+      const r = await run('/bin/ps', ['-axo', 'pid=,ppid=,command=']);
+      const ps = parsePs(r.stdout);
+      return checked && (r.code !== 0 || !ps.length) ? null : ps;
+    },
     footprintMb: async (pids) => { const m = parseFootprints((await run('/usr/bin/footprint', [...pids.flatMap((p) => ['-p', String(p)]), '--noCategories'])).stdout); return m.size ? Math.round([...m.values()].reduce((a, b) => a + b, 0)) : null; },
     startedAt: async (pid) => Date.parse((await run('/bin/ps', ['-o', 'lstart=', '-p', String(pid)])).stdout.trim()),
     // The app's database, histories and socket: Shepherd's.
@@ -457,6 +495,21 @@ export function pendingRestart(deps, app) {
     (s.state === 'running' && deps.now() - Date.parse(s.updated) > 600000) ? p : null;
 }
 
+export function hubWait(problems) {
+  if (problems.includes('steer-busy')) return 'Another Agency Hub check is in progress';
+  if (problems.includes('hub-restarting')) return 'Agency Hub keeps restarting';
+  if (problems.includes('hub-starting')) return 'Agency Hub is still starting';
+  if (problems.includes('repair-wait')) return 'Agency Hub is waiting for the next repair check';
+  if (problems.length === 1 && problems[0] === 'service-unread') return 'Agency Hub has not confirmed this Mac is back online';
+  return null;
+}
+
+export function steeringStep({ ok, why }) {
+  if (ok) return 'Agency Hub still tracks every session (the laptop can see and drive them)';
+  const wait = typeof why === 'string' && hubWait(why.split(', '));
+  return wait ? `${wait}; check again with housesitter steer` : `Agency Hub's route is not intact: ${why}`;
+}
+
 // Runs the sequence and keeps status.json current (state running|done|failed, the step, when), which the Mac's peer
 // watch reads: a job that dies mid-way leaves "running" with an old time, and that is how someone learns of it.
 // `run` is filled in as the job goes (who it asked, whether it has sent the quit) so that a job stopped from outside can say
@@ -480,6 +533,7 @@ async function runRestart(opts, deps, log, run) {
     try {
       deps.status?.({
         started, updated: new Date(deps.now()).toISOString(),
+        ...(o.state === 'running' && run.runner ? { runner: run.runner } : {}),
         ...(run.asked?.length ? { asked: run.asked } : {}),
         ...(o.state === 'running' && run.intent ? { intent: run.intent } : {}),
         ...(run.queued_sends ? { queued_sends: run.queued_sends } : {}),
@@ -550,8 +604,18 @@ async function restartSteps(opts, deps, log) {
   if (!p.running && !opts.safe_point) return fail('before', `${app} is not running: nothing to restart: open it first`);
   if (p.running && p.quit.method === 'unavailable' && !opts.safe_point) return fail('before', p.quit.why);
   const procs0 = p.running ? await deps.ps() : [];
+  if (!opts.safe_point) opts.run.runner = await runnerIdentity(deps.selfPid, procs0, deps);
   const mainBefore = findMain(procs0, dir, await deps.appExe?.(dir)) || { pid: null };
   const oldStart = mainBefore.pid ? await deps.startedAt(mainBefore.pid) : null;
+  // An unreadable start time proves neither that the original app died nor that it is safe to quit.
+  const same = async (ps) => {
+    if (!ps) return null;
+    if (!ps.some((x) => x.pid === mainBefore.pid && x.command === mainBefore.command)) return false;
+    if (!oldStart) return true;
+    const start = await deps.startedAt(mainBefore.pid);
+    return start ? start === oldStart : null;
+  };
+  opts.run.sameApp = async () => same(await deps.ps({ checked: true }));
   const before = opts.stand_in || !p.running ? [] : liveSessions(deps, await snapshot(deps, undefined, skipOf(opts, deps)), oldStart);
   report.before = before.map(({ id, title, mode, state, why, interrupted }) => ({ id, title, mode, state, why, interrupted }));
   step('snapshot', { sessions: before.length, busy: before.filter((s) => s.state === 'busy').length, pid: mainBefore.pid });
@@ -562,19 +626,29 @@ async function restartSteps(opts, deps, log) {
   // 1. Ask the working sessions to reach a safe point. Each answers ready or defer (with its lanes); a deferring session is asked
   // again when its estimate is up. The wait ends when every session is ready, its turn ended or it went quiet, or at the ceiling.
   const lanes = new Map();
+  let exited = false;
   if (asked.length) {
+    // An interrupted turn can still look busy after the process that owned it died.
+    const stillSettling = async () => {
+      if (!opts.safe_point && !opts.run.stopped && await opts.run.sameApp() === false) exited = true;
+      return !exited && !opts.run.stopped;
+    };
     const firstAskedAt = deps.now();
     const by = firstAskedAt + t.settleMax;
     const askAll = () => Promise.all(asked.map((s) => sendTo(deps, s.id, settleText({ by, stallSec: Math.round(t.settle / 1000), why: opts.why, what: opts.what, own: appRestores(deps) }), 30000).then((r) => ({ id: s.id, ...r }))));
     let sent = await askAll();
     // A busy laptop can be slow to take a message while its menu still answers: that is a slow app, not a frozen one, and quitting it
     // would stop every working session without a safe point. Ask again a few times, then call the restart off with nothing touched.
-    for (let n = 2; !sent.some((r) => r.ok) && p.quit.method === 'menu' && n <= t.sendTries; n++) {
-      step(`no session took the message but the app's menu answers: it is slow, not frozen; asking again in ${Math.round(t.sendPause / 1000)} s`, { try: n - 1, of: t.sendTries });
-      await deps.sleep(t.sendPause);
+    for (let n = 1; !sent.some((r) => r.ok) && p.quit.method === 'menu' && await stillSettling(); n++) {
+      if (n >= t.sendTries) return fail('settle', `none of the ${asked.length} working sessions took the message in ${t.sendTries} tries, though the app's menu answers; nothing was quit, so the sessions carry on. It will try again later`);
+      step(`no session took the message but the app's menu answers: it is slow, not frozen; asking again in ${Math.round(t.sendPause / 1000)} s`, { try: n, of: t.sendTries });
+      for (let left = t.sendPause; left > 0; left -= 5000) {
+        await deps.sleep(Math.min(left, 5000));
+        if (!await stillSettling()) break;
+      }
+      if (exited || opts.run.stopped) break;
       sent = await askAll();
     }
-    if (!sent.some((r) => r.ok) && p.quit.method === 'menu') return fail('settle', `none of the ${asked.length} working sessions took the message in ${t.sendTries} tries, though the app's menu answers; nothing was quit, so the sessions carry on. It will try again later`);
     step('asked to reach a safe point', { asked: asked.length, accepted: sent.filter((r) => r.ok).length, refused: sent.filter((r) => !r.ok).map((r) => `${short(r.id)}: ${r.error || r.reply}`), ceiling: new Date(by).toISOString() });
     // A session that did not take the message has nothing to answer: it counts from the ask like the rest. When none took it,
     // the app is not answering (a frozen app refuses every send): nobody can reach a safe point, so waiting only delays the fix.
@@ -582,8 +656,9 @@ async function restartSteps(opts, deps, log) {
     if (unreachable) step('no session took the message: the app is not answering, so the restart does not wait', { refused: sent.length });
     const st = new Map(asked.map((s) => [s.id, { askedAt: firstAskedAt, outcome: unreachable ? 'unreachable' : null, deferred: null, next: null }]));
     let beat = deps.now();
-    for (let open = asked.map((s) => s.id); open.length; open = open.filter((id) => !st.get(id).outcome)) {
+    for (let open = asked.map((s) => s.id); open.length && !exited && !opts.run.stopped; open = open.filter((id) => !st.get(id).outcome)) {
       await deps.sleep(Math.min(5000, Math.max(250, t.recheckMin / 4)));
+      if (!await stillSettling()) break;
       const now = deps.now();
       const states = new Map((await snapshot(deps, undefined, skipOf(opts, deps))).map((x) => [x.id, x.state]));
       for (const id of open) {
@@ -607,12 +682,13 @@ async function restartSteps(opts, deps, log) {
     const of = (...k) => asked.filter((s) => k.includes(st.get(s.id).outcome)).map((s) => s.id);
     report.settled = of('idle', 'ready');
     report.said_ready = of('ready');
-    report.interrupted_at_quit = of('stalled', 'capped', 'unreachable');
+    report.interrupted_at_quit = of('stalled', 'capped', 'unreachable', null);
     for (const s of asked) if (st.get(s.id).deferred && st.get(s.id).outcome !== 'ready') lanes.set(s.id, { lanes: st.get(s.id).deferred.lanes, minutes: st.get(s.id).deferred.minutes });
     report.deferred_at_quit = [...lanes].map(([id, l]) => ({ id, ...l }));
     step('settle ended', { settled: report.settled.length, said_ready: report.said_ready.length, went_quiet: of('stalled').map(short), ...(of('unreachable').length ? { unreachable: of('unreachable').map(short) } : {}), out_of_time: of('capped').map(short), still_deferring: report.deferred_at_quit.map((d) => `${short(d.id)}: ${d.lanes} lanes`) });
   }
 
+  if (opts.run.stopped) return fail('stopped', 'restart cancelled');
   if (opts.safe_point) {
     const a = await opts.safe_point({ before, asked, lanes, report });
     step(a?.what || 'sessions are at a safe point; the app is left running');
@@ -635,9 +711,13 @@ async function restartSteps(opts, deps, log) {
   if (deps.restartSnapshot) {
     try { writeJson(path.join(deps.restartDir, 'restart-quit-state.json'), { ...await deps.restartSnapshot(), started: opts.run.started }); } catch { /* reported at verification */ }
   }
+  if (asked.length && (exited || await opts.run.sameApp() === false)) {
+    if (opts.run.stopped) return fail('stopped', 'restart cancelled');
+    step('the app exited on its own while sessions settled; skipping Quit', { pid: mainBefore.pid });
+    return relaunch({ opts, deps, log, report, step, fail, t, app, dir, mainBefore, before, lanes, exited: true, oldStart });
+  }
   if (p.quit.method === 'sigterm') await checkSends();
   const psAtQuit = await deps.ps();
-  const same = async (ps) => ps.some((x) => x.pid === mainBefore.pid && x.command === mainBefore.command) && !(oldStart && oldStart !== await deps.startedAt(mainBefore.pid));
   if (!mainBefore.pid || mainBefore.pid === deps.selfPid || !await same(psAtQuit)) return fail('quit', 'the app changed while sessions settled; nothing was quit');
   const familyPids = family(psAtQuit, mainBefore.pid, dir, deps.selfPid);
   const cmdAt = new Map(psAtQuit.map((x) => [x.pid, x.command]));
@@ -646,7 +726,7 @@ async function restartSteps(opts, deps, log) {
     let q;
     if (p.quit.method === 'sigterm') {
       q = deps.kill(mainBefore.pid, 'SIGTERM') === false ? { ok: false, why: 'could not send SIGTERM to the app' } : { ok: true, method: 'sigterm', pid: mainBefore.pid, ...(p.quit.fallback ? { fallback: p.quit.fallback } : {}) };
-    } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why, run: opts.run, checkSends, same: async () => same(await deps.ps()) });
+    } else q = await hackamoreQuit(deps, app, { personWaitMs: t.person, log, why: opts.why, run: opts.run, checkSends, same: opts.run.sameApp });
     if (!q.ok) return q;
     opts.run.quitting = true;
     if (oldStart && !opts.stand_in && !opts.while_down) {
@@ -662,7 +742,7 @@ async function restartSteps(opts, deps, log) {
   const q = await opts.run.quitPending;
   if (opts.run.stopped) return fail('stopped', 'restart cancelled');
   if (!q.ok) {
-    // The app is untouched: tell the sessions that were asked to stop that nothing happened.
+    if (!await opts.run.sameApp() || opts.run.stopped) return fail('quit', q.why);
     const cancel = await Promise.all(asked.map((x) => sendTo(deps, x.id, cancelText({ why: opts.why }), 30000)));
     step('restart called off: told the sessions to carry on', { told: cancel.filter((r) => r.ok).length, of: asked.length });
     return fail('quit', q.why);
@@ -728,27 +808,45 @@ async function restartSteps(opts, deps, log) {
   return relaunch({ opts, deps, log, report, step, fail, t, app, dir, mainBefore, before, lanes });
 }
 
-async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, mainBefore, before, lanes }) {
+async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, mainBefore, before, lanes, exited = false, oldStart }) {
   // 3. Relaunch, and do not stop until the app's socket answers and a window is open: retried, and a person is told only
   // when it still will not come back.
   const tries = Math.max(1, t.relaunchTries || 3);
+  const readMain = async () => {
+    const exe = await deps.appExe?.(dir);
+    const ps = await deps.ps({ checked: exited });
+    if (!ps) return undefined;
+    const main = findMain(ps, dir, exe);
+    // A helper can outlive a crash in the same MacOS folder.
+    if (exited && exe && !`${main?.command} `.startsWith(`${dir}/Contents/MacOS/${exe} `)) return null;
+    return main;
+  };
   let main = null, ready = false, startedAt, lastWhy = '';
   for (let n = 1; n <= tries && !ready; n++) {
-    main = findMain(await deps.ps(), dir, await deps.appExe?.(dir));
+    main = await readMain();
+    if (opts.run.stopped) return fail('stopped', 'restart cancelled');
+    if (main === undefined) return fail('relaunch', 'could not check whether the app is already back; check housesitter restart-copilot --status');
+    const alreadyBack = exited && Boolean(main);
     if (!main) {
       const opened = await deps.open(app, { background: opts.background !== false });
       if (opened.code !== 0) { lastWhy = `open -a "${app}" failed: ${opened.stderr.trim().slice(0, 200)}`; step(`relaunch try ${n} of ${tries}: ${lastWhy}`); await deps.sleep(t.relaunchPause ?? 5000); continue; }
-      for (const end = deps.now() + t.up; !main && deps.now() < end;) { main = findMain(await deps.ps(), dir, await deps.appExe?.(dir)); if (!main) await deps.sleep(1000); }
+      for (const end = deps.now() + t.up; !main && deps.now() < end;) { main = await readMain(); if (!main) await deps.sleep(1000); }
       if (!main) { lastWhy = `${app} did not start within ${Math.round(t.up / 1000)} s`; step(`relaunch try ${n} of ${tries}: ${lastWhy}`); continue; }
     }
-    startedAt = (await deps.startedAt(main.pid)) || deps.now();
+    startedAt = await deps.startedAt(main.pid);
+    if (alreadyBack && main.pid === mainBefore.pid && (!oldStart || !startedAt || startedAt === oldStart)) {
+      return fail('relaunch', 'could not confirm that the original app exited; check housesitter restart-copilot --status');
+    }
+    startedAt ||= deps.now();
     if (opts.run.intent) opts.run.intent.to = `${main.pid}:${startedAt}`;
     report.restarted_at = new Date(startedAt).toISOString();
-    step('relaunched', { pid: main.pid, from: mainBefore.pid, try: n });
+    step(alreadyBack ? 'the app is already back' : 'relaunched', { pid: main.pid, from: mainBefore.pid, try: n });
     if (opts.stand_in) { report.ok = true; return report; }
     for (const end = deps.now() + t.up; !ready && deps.now() < end;) { ready = await appReady(deps); if (!ready) await deps.sleep(2000); }
-    if (!ready) { lastWhy = `${app} is running but its socket did not answer within ${Math.round(t.up / 1000)} s`; step(`relaunch try ${n} of ${tries}: ${lastWhy}`); 
-      if (n < tries) { deps.kill(main.pid, 'SIGTERM'); await deps.sleep(t.relaunchPause ?? 5000); } }
+    if (opts.run.stopped) return fail('stopped', 'restart cancelled');
+    if (ready && alreadyBack) return finishResumes({ opts, deps, log, report, step, t, before, lanes, startedAt });
+    if (!ready) { lastWhy = `${app} is running but its socket did not answer within ${Math.round(t.up / 1000)} s`; step(`relaunch try ${n} of ${tries}: ${lastWhy}`);
+      if (!alreadyBack && n < tries) { deps.kill(main.pid, 'SIGTERM'); await deps.sleep(t.relaunchPause ?? 5000); } }
   }
   if (!ready) {
     report.not_resumed = before.filter((s) => s.state === 'busy').map((s) => s.id);
@@ -778,7 +876,7 @@ async function relaunch({ opts, deps, log, report, step, fail, t, app, dir, main
   if (deps.steering) {
     const sr = await deps.steering().catch((e) => ({ ok: false, why: String(e.message || e).slice(0, 120) }));
     report.steering = sr;
-    step(sr.ok ? 'Agency Hub still tracks every session (the laptop can see and drive them)' : `Agency Hub's route is not intact: ${sr.why}`);
+    step(steeringStep(sr));
   }
   return finishResumes({ opts, deps, log, report, step, t, before, lanes, startedAt });
 }

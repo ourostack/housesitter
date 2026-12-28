@@ -6,8 +6,10 @@ With --config '<json>', the sitter's config, its controls work a KVM (test/page-
 import base64
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
+import re
 import socketserver
 import struct
 import subprocess
@@ -129,6 +131,8 @@ class Video(Socket):
 
 
 SAID, SAYS = [], []
+READS = threading.Event()  # cleared while a test keeps the agent from reading what is said during a long job
+READS.set()
 
 
 class Daemon(socketserver.StreamRequestHandler):
@@ -154,15 +158,18 @@ class Daemon(socketserver.StreamRequestHandler):
             if q["method"] == "turn.start":
                 self.note("user_message", p["turnId"], text=p["message"])
                 if "one by one" in p["message"]:  # a long job: ten Macs, a few seconds each, and it hears you before each
-                    for done in range(10):
+                    done, began = 0, time.time()
+                    while not SAYS and time.time() - began < (40 if READS.is_set() else 300):
                         time.sleep(4)
-                        if SAYS:
-                            time.sleep(4)  # or one said just before it looks is read before a test can see it unread
-                            break
+                        done += 1
+                    if SAYS and not READS.is_set():
+                        READS.wait(300)  # until the test has seen it unread
+                    elif SAYS:
+                        time.sleep(4)  # or one said just before it looks is read before a person can see it unread
                     for said in SAYS:
                         self.note("user_message", p["turnId"], text=said["message"], messageId=said["messageId"])
                     del SAYS[:]
-                    self.note("assistant_delivery", p["turnId"], text="Stopped. I had looked at %d of 10." % (done + 1))
+                    self.note("assistant_delivery", p["turnId"], text="Stopped. I had looked at %d of 10." % min(done, 10))
                     self.note("turn_completed", p["turnId"])
                     continue
                 time.sleep(2)
@@ -207,9 +214,9 @@ heard = page.kvm_macs
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
 
 
-def house(port, *macs):
+def house(port, *macs, guest=False):
     """A house of its own for the app's pictures: its first Mac's KVM is at `port`, and every other Mac's at one of its own,
-    unless nothing answers there or the Mac has no KVM."""
+    unless nothing answers there or the Mac has no KVM. To a `guest`, who isn't their owner, no KVM says what may be done."""
     def tell(at, rows):
         class Kvm(page.Handler):
             def seen(self):
@@ -220,7 +227,8 @@ def house(port, *macs):
         return "http://127.0.0.1:%d/" % kvm.server_address[1]
 
     def own(m):
-        return dict({k: v for k, v in m.items() if k != "kvm"}, here=True, action=["power_cycle", "Restart"] if m["word"] == "Frozen" else None, housesitter="Housesitter")
+        seen = dict({k: v for k, v in m.items() if k != "kvm"}, here=True)
+        return seen if guest else dict(seen, action=["power_cycle", "Restart"] if m["word"] == "Frozen" else None, housesitter="Housesitter")
 
     rows = [own(macs[0])]
     for m in macs[1:]:
@@ -237,7 +245,7 @@ def existing_macs():
     """The windows a pair of already-installed Macs get, not names chosen by the test."""
     sample = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sample)
-    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")])
+    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")], timeout=50)  # inside the minute Ouro check waits, so the log names it
     for line in records.splitlines():
         body = json.loads(line)
         sample.HOME = tempfile.mkdtemp(prefix="existing-mac-")
@@ -259,6 +267,8 @@ if not config and args[:1] != ["0"]:  # on any free port others may run beside i
     house(4184, *existing_macs())
     house(4185, dict(ADA), dict(GRACE), mac("Studio", "Ada", "Frozen", "bad", note="It has power but isn't answering.", since=ago(40)),
           mac("Attic Mac", "Ada", kvm="gone"), mac("Kitchen iMac", "Grace"), dict(LAPTOP, word="Needs a look", tone="warn", note="Disk 3 GB free, below 20 GB."))
+    house(4186, dict(ADA), dict(GRACE, plug={"on": False, "mac": True}))  # well by its own word, with its plug off
+    house(4187, dict(ADA), guest=True)
 
 LONG = (  # as agents write: long, and in Markdown
     (None, "how's everything today?"),
@@ -288,21 +298,53 @@ def chat(rows):
             SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
 
 
-answer, BUSY, ASKED = page.Handler.do_GET, [0.0], [None]
+answer, BUSY, ASKED, TELLS = page.Handler.do_GET, [0.0], [None], threading.Event()
+TELLS.set()
+checks = itertools.count(1)
 
 
 def get(self):
     """Addresses for tests: how often a Mac's hands were reached for, how many seconds ago the Macs were asked for, a KVM too
-    busy to give its conversation for 15 s, and a conversation that is long, or not begun."""
+    busy to give its conversation for 15 s, a conversation that is long, or not begun, and an agent that reads what is said
+    during its next long job only once `/sample/reads` is asked for. After `/sample/macs/hold` no KVM says how its Mac is until
+    `/sample/macs/go`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
+    can't: only the Mac has `simctl`."""
+    if self.path in ("/sample/macs/hold", "/sample/macs/go"):
+        (TELLS.set if self.path.endswith("go") else TELLS.clear)()
+        return self.answer(200, {"ok": True})
+    if self.path in ("/sample/unread", "/sample/reads"):
+        (READS.set if self.path.endswith("reads") else READS.clear)()
+        return self.answer(200, {"ok": True})
     if self.path in ("/sample/chat/long", "/sample/chat/new"):
         chat(LONG if self.path.endswith("long") else ())
         return self.answer(200, {"ok": True})
+    if self.path == "/sample/chat/brief":  # so short that all the phone opens with may fit on its screen
+        chat([(None, "Word %d" % i) for i in range(40)])
+        return self.answer(200, {"ok": True})
+    if self.path in ("/sample/chat/8", "/sample/chat/264"):
+        # 33 copies use 396 of the 400 events the page reads. Even two visits to the same size must
+        # end differently: the phone can show the last 60 saved messages while the rest are coming.
+        # A question for another Mac ends the sample's chat, so every one here is for the agent.
+        rows = tuple((None, text) for _, text in LONG) * (33 if self.path.endswith("/264") else 1)
+        check = next(checks)
+        first, latest = "Start check number %d." % check, "Studio answered check number %d." % check
+        earlier = "I checked the network for message %d." % check
+        if len(rows) > 8:
+            rows = rows[:-13] + ((None, earlier),) + rows[-12:]
+        chat(((None, first),) + rows[1:-1] + ((None, latest),))
+        return self.answer(200, {"first": first, "latest": latest, "earlier": earlier})
     if self.path == "/sample/hands":
         return self.answer(200, {"took": TOOK[0]})
+    push = re.fullmatch(r"/sample/push/([0-9A-F-]{36})/([a-z-]+)", self.path)
+    if push:
+        words = {"aps": {"alert": {"title": "Housesitter", "body": "Answered while the app was " + push[2].replace("-", " ")}}, "kind": "answer", "turn": "sample-1"}
+        sent = subprocess.run(["xcrun", "simctl", "push", push[1], "bot.ouro.housesitter", "-"], input=json.dumps(words), capture_output=True, text=True)
+        return self.answer(200, {"ok": sent.returncode == 0, "said": sent.stderr.strip()})
     if self.path == "/sample/asked":
         return self.answer(200, {"macs_asked_for_seconds_ago": ASKED[0] and round(time.time() - ASKED[0], 1)})
     if self.path == "/api/macs":
         ASKED[0] = time.time()
+        TELLS.wait(120)
     if self.path == "/sample/busy":
         BUSY[0] = time.time() + 15
         return self.answer(200, {"ok": True})

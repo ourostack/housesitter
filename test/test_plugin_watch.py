@@ -197,6 +197,7 @@ class WatchTest(PluginCase):
         sample = self.w.tick()["agent"]
         self.assertEqual((sample["pending"], sample["oldest_at"]), (1, first))
         self.assertIsNotNone(sample["last_reply_at"])
+        self.assertEqual(sample["last_reply_created_at"], first + 30000, "flushing a queued reply preserves when it was written")
         self.assertNotIn("dummy", json.dumps(sample))
         self.assertNotIn("aa01", json.dumps(sample))
         peer.send("last reply", re_id="aa01", ts=self.now)
