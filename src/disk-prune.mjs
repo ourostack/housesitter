@@ -56,7 +56,7 @@ import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
-import { isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch, sweepIdleSimulators } from './idle-agents.mjs';
+import { inTurn, isXcodeOutput, namedBy, oneAtATime, sweepIdleScratch, sweepIdleSimulators } from './idle-agents.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -119,13 +119,14 @@ export const DP = {
   buildSweepLowQuiet: 30 * 60000,
   sessionScratchQuiet: 6 * 3600000, // under the floor, a Claude session's scratch goes once it and the transcript were untouched this long
   buildSweepEvery: 24 * 3600000,
-  idleAgents: false, // opt-in: build-sweep also judges each build folder and each scratch folder of a session by itself, so an idle agent keeps neither (idle-agents.mjs)
+  idleAgents: false, // opt-in: build-sweep also judges each build folder, each scratch folder of a session and each folder in the temp folders by itself, so an idle agent keeps none of them (idle-agents.mjs)
   idleSimulators: false, // opt-in: build-sweep also deletes simulators somebody made that nobody used for `idleAgentQuiet`
   sessionImages: false, // opt-in: build-sweep also removes disk images finished Copilot sessions left (session-images.mjs)
   sessionImageQuiet: 6 * 3600000, // the image and its session's history must both be unchanged this long
   idleAgentQuiet: 24 * 3600000, // ... once nothing in that folder changed for this long
   buildSweepBudget: 30 * 60000, // one build-sweep, all its stages together
   buildSweepStage: 5 * 60000, // ... of which each stage after the build output is left at least this much, so a slow one can't use up the time of those after it
+  keptMeasure: 60000, // at its end a build-sweep spends this long measuring what it kept, to name the largest
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
   safeUserTempQuiet: 24 * 3600000, // in safe mode with pruneUserTemp, $TMPDIR scratch waits a full day untouched
@@ -1015,6 +1016,7 @@ export function measureFolders({ home = os.homedir(), budget, onFolder = () => {
   return { sizes, atLeast, missed };
 }
 
+// Without `device`, a walk that `until` cuts short returns what it had counted.
 const sizeOf = (p, { device, until, clock } = {}) => {
   const seen = new Set();
   let total = 0;
@@ -1022,6 +1024,7 @@ const sizeOf = (p, { device, until, clock } = {}) => {
   while (stack.length) {
     const cur = stack.pop();
     if (device != null && clock() >= until) throw new Error('object store measurement timed out');
+    if (device == null && Date.now() > until) break;
     let st; try { st = fs.lstatSync(cur); } catch (e) { if (device != null) throw e; continue; }
     if (device != null && (st.dev !== device || st.isSymbolicLink() || !Number.isSafeInteger(st.blocks))) throw new Error('cannot verify object store allocation');
     if (st.nlink > 1 && !st.isDirectory()) {
@@ -1046,16 +1049,17 @@ const sizeOf = (p, { device, until, clock } = {}) => {
 // no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open in
 // (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
 // the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
+// With `turn` (`sweepTurns`), each list starts where the last run ran out of time, package caches after the builds.
 // Returns { removed, bytes, open, scratchKept }: `open` names the processes that kept a folder, `scratchKept` why quiet scratch stayed.
-export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false, stageEnd: givenEnd }) {
+export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () => false, stageEnd: givenEnd, turn = null }) {
   const K = 'idle build output', removed = [], open = [], scratchKept = [], quiet = new Map(), began = Date.now();
   let bytes = 0, waiting = 0, stageEnd = givenEnd ?? began + t.buildOutputBudget;
-  const wait = () => { waiting++; keep(K, 'out of time; it waits for the next run'); };
+  const wait = (dir) => { waiting++; keep(K, 'out of time; it waits for the next run', dir); };
   const held = (dir) => (PROTECTED_PATH.test(dir) ? 'it is under AgentBundles or a vault' : (deps.protectedDirect || deps.protectedBy)?.(dir) ? 'launchd or Housesitter runs from it' : null);
   // Sized first, so the open-file check is the last thing before the removal.
   const take = (dir, what, scope = dir, whose = 'it', remove = deps.remove, link = null) => {
     const n = deps.size(dir), by = isOpen(scope) || (scope !== dir && !dir.startsWith(`${scope}/`) && isOpen(dir)) || (link && deps.named?.(link)), pids = [by].flat().filter(Number.isInteger);
-    if (by) { keep(K, `a process has ${whose} open`); open.push({ dir, pids }); out(`kept ${what} ${dir}: ${pids.length ? `pid ${pids.join(', ')} has` : 'a process may have'} ${whose} open`); return; }
+    if (by) { keep(K, `a process has ${whose} open`, dir); open.push({ dir, pids }); out(`kept ${what} ${dir}: ${pids.length ? `pid ${pids.join(', ')} has` : 'a process may have'} ${whose} open`); return; }
     if (!dry) { try { remove(dir); } catch (e) { out(`could not remove ${what} ${dir}: ${e.message}`); return e.message; } }
     bytes += n; removed.push({ dir, bytes: n });
     out(`${dry ? 'would remove' : 'removed'} ${what} ${dir}: ${gib(n)}`);
@@ -1063,40 +1067,50 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   for (const x of deps.tandemCacheTemps?.() || []) {
     if (late()) break;
     const why = held(x.dir) || (x.alive ? 'its seeder process is still alive' : null);
-    if (why) { keep(K, why); continue; }
-    if (Date.now() > stageEnd) { wait(); continue; }
+    if (why) { keep(K, why, x.dir); continue; }
+    if (Date.now() > stageEnd) { wait(x.dir); continue; }
     take(x.dir, `stale tandem cache temp (pid ${x.pid} gone)`);
   }
   // With one end for both, the search leaves the removals a quarter of the time.
-  const outputs = deps.buildOutputs?.({ until: givenEnd ? givenEnd - Math.max(0, givenEnd - Date.now()) / 4 : Date.now() + t.buildSearchBudget }) || [];
+  const search = { until: givenEnd ? givenEnd - Math.max(0, givenEnd - Date.now()) / 4 : Date.now() + t.buildSearchBudget };
+  let outputs = deps.buildOutputs?.(turn ? { ...search, from: turn.from('search'), onCut: (dir) => turn.cut('search', dir) } : search) || [];
+  turn?.done('search');
+  const keyOf = (x) => (x.cache ? '~' : '') + x.dir;
+  if (turn) {
+    const from = turn.from('builds'), caches = outputs.filter((x) => x.cache), builds = outputs.filter((x) => !x.cache);
+    outputs = from?.startsWith('~') ? [...inTurn(caches, from, keyOf), ...builds] : [...inTurn(builds, from, keyOf), ...caches];
+  }
   stageEnd = givenEnd ?? Date.now() + t.buildOutputBudget;
   const cmds = outputs.length ? deps.buildCommands?.() : [];
   if (!cmds) keep(K, 'ps did not answer');
   for (const x of cmds ? outputs : []) {
-    if (late()) break;
+    if (late()) { turn?.cut('builds', keyOf(x)); break; }
     const root = x.checkout || x.dir, scope = t.folderOnly ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
     const building = (d) => cmds.some((c) => c.includes(`${d}/`) || c.endsWith(d) || c.includes(`${d} `));
     const why = held(x.dir) || (x.link && held(x.link)) || x.keep || (building(root) || (x.link && building(x.dir)) ? `a build is running in ${x.checkout ? 'its checkout' : 'it'}` : null);
-    if (why) { keep(K, why); continue; }
-    if (Date.now() > stageEnd) { wait(); continue; }
+    if (why) { keep(K, why, x.dir); continue; }
+    if (Date.now() > stageEnd) { turn?.cut('builds', keyOf(x)); wait(x.dir); continue; }
     const quietMs = (x.standalone || x.loose) && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
     const isQuiet = (d) => {
       if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs) : deps.quietFor(d, quietMs) >= quietMs);
       return quiet.get(d);
     };
-    if (!isQuiet(scope) || (x.link && !isQuiet(x.dir))) { keep(K, `${what} changed within ${quietMs / 3600000} h`); continue; }
+    if (!isQuiet(scope) || (x.link && !isQuiet(x.dir))) { keep(K, `${what} changed within ${quietMs / 3600000} h`, x.dir); continue; }
     // For a linked build, git is asked about the link: that is what the checkout holds.
-    if (!x.standalone && !x.owner && !deps.ignored?.(x.link || x.dir)) { keep(K, 'git does not ignore it'); continue; }
+    if (!x.standalone && !x.owner && !deps.ignored?.(x.link || x.dir)) { keep(K, 'git does not ignore it', x.dir); continue; }
     take(x.dir, x.owner ? 'build of a checkout that is gone' : 'idle build output', scope, what, x.link || x.owner ? () => removeLinkedBuild(x, deps.remove) : undefined, x.link);
   }
-  for (const dir of (t.folderOnly && deps.sessionScratch?.()) || []) {
-    if (late()) break;
-    if (Date.now() > stageEnd) { wait(); continue; }
+  if (cmds) turn?.done('builds');
+  const scratch = (t.folderOnly && deps.sessionScratch?.()) || [];
+  for (const dir of turn ? inTurn(scratch, turn.from('sessions')) : scratch) {
+    if (late()) { turn?.cut('sessions', dir); break; }
+    if (Date.now() > stageEnd) { turn?.cut('sessions', dir); wait(dir); continue; }
     const kept = held(dir) || deps.sessionKeep(dir, t.sessionScratchQuiet), why = kept || take(dir, 'quiet session scratch', dir, 'it', (d) => deps.removeSession(d));
     if (!why) continue;
-    keep(K, `session scratch: ${why}`);
+    keep(K, `session scratch: ${why}`, dir);
     if (!/ changed within /.test(why)) { scratchKept.push({ dir, why }); out(`kept session scratch ${dir}: ${why}`); }
   }
+  if (t.folderOnly && deps.sessionScratch) turn?.done('sessions');
   if (removed.length) out(`${dry ? 'would reclaim' : 'reclaimed'} ${gib(bytes)} from ${removed.length} idle folder(s)`);
   if (waiting) out(`build output stage ended after ${Math.max(0, Math.round((stageEnd - began) / 60000))} min; ${waiting} folder(s) wait for the next run`);
   return { removed, bytes, open, scratchKept };
@@ -1213,35 +1227,45 @@ function retainedColima(deps, until, simulation) {
 // `housesitter build-sweep`: only the idle-build-output stage, for a Mac that runs no full disk prune. With `if_due` (its launchd
 // job, every ten minutes) it runs daily, and every time free space is under the floor. There an agent sitting in a checkout does not
 // keep a build nobody uses: each folder, package caches included, is judged by itself after `buildSweepLowQuiet`, until free space is
-// back at floor + margin; quiet scratch of ended Claude sessions goes last. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
+// back at floor + margin; quiet scratch of ended Claude sessions goes last. Each search goes on in the next run from where the time ran out, and
+// the row names the largest folders that stayed. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
-  const now = deps.now(), before = deps.usage(), last = deps.readSweep()?.at || 0, floor = floorOf(t, before.size), given = deps, sources = deps.buildOutputs;
+  const now = deps.now(), before = deps.usage(), memory = deps.readSweep() || {}, last = memory.at || 0, floor = floorOf(t, before.size), given = deps, sources = deps.buildOutputs;
   const low = before.free < floor, due = low ? `free space ${gib(before.free)} is under ${gib(floor)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
   if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
   if (low) {
     Object.assign(t, { buildOutputQuiet: t.buildSweepLowQuiet, folderOnly: true });
     const caches = deps.caches().filter((c) => before.free < t.urgent || !COSTLY_CACHES.some((x) => c.endsWith(x)));
-    deps = { ...deps, buildOutputs: (o) => [...sources(o), ...caches.map((dir) => ({ dir, standalone: true }))] };
+    deps = { ...deps, buildOutputs: (o) => [...sources(o), ...caches.map((dir) => ({ dir, standalone: true, cache: true }))] };
   }
   const late = () => low && opts.if_due && deps.usage().free >= floor + marginOf(t, before.size);
-  const keeps = {};
-  const keep = (_, why) => { keeps[why] = (keeps[why] || 0) + 1; };
+  const keeps = {}, stayed = new Map(), turns = sweepTurns(memory.next);
+  const stay = (dir, why) => { if (dir) stayed.set(dir, why); };
+  const keep = (_, why, dir) => { keeps[why] = (keeps[why] || 0) + 1; stay(dir, why); };
   const out = (m) => say(`${iso(now)} build-sweep: ${m}`), dry = opts.dry_run, preview = {};
   const counter = (kept) => (why) => { kept[why] = (kept[why] || 0) + 1; };
   // What a stage removed counts when its setting is on; a preview keeps the others' apart, to say what they would remove.
   const stages = [
-    { name: 'idle_agents', label: 'idle agents', on: t.idleAgents, has: given.idle, run: (until, say) => sweepIdleAgents({ t, deps: given, now, dry, late, stageEnd: until, done: r.removed, out: say }) },
+    { name: 'idle_agents', label: 'temp folder', on: t.idleAgents, has: given.idle, run: (until, say) => sweepTempFolders({ t, deps: given, now, dry, late, until, stay, turn: turns('temp_'), out: say }) },
+    { name: 'idle_agents', label: 'idle agents', on: t.idleAgents, has: given.idle, run: (until, say) => sweepIdleAgents({ t, deps: given, now, dry, late, stageEnd: until, done: [...r.removed, ...(preview.idle_agents?.removed || [])], stay, turn: turns('idle_'), out: say }) },
     { name: 'idle_simulators', label: 'simulator', on: t.idleSimulators, has: given.simulators, run: (until, say, kept) => sweepIdleSimulators({ sims: given.simulators, processes: given.idle().processes, now, quiet: t.idleAgentQuiet, dry, late, until, keep: counter(kept), out: say }) },
     { name: 'session_images', label: 'disk image', on: t.sessionImages, has: given.sessionImages, run: (until, say, kept) => sweepSessionImages({ deps: { processes: given.idle().processes, ...given.sessionImages }, now, quiet: t.sessionImageQuiet, dry, held: (p) => HELD.test(p), late, until, keep: counter(kept), out: say }) },
   ].filter((s) => s.has && (s.on || dry)).sort((a, b) => Number(b.on) - Number(a.on)); // a preview does what is on first: nobody waits for the rest to see it
   // Every stage leaves the ones after it their share, and has its own from when it starts, however long a slow call before it took.
   const end = Date.now() + t.buildOutputBudget, share = Math.min(t.buildSweepStage, t.buildOutputBudget / (stages.length + 1));
   const until = (after) => Math.max(end - after * share, Date.now() + share);
-  const r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length) });
+  const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: until(stages.length), keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
+  const r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length), turn: turns('') });
+  r.removed.unshift(...browsers.removed); r.bytes += browsers.bytes;
   for (const [i, s] of stages.entries()) {
     const kept = {}, x = { kept, ...s.run(until(stages.length - 1 - i), s.on ? out : (m) => out(`with disk_prune.${s.name} on: ${m}`), kept) };
-    if (!s.on) { preview[s.name] = x; continue; }
+    if (!s.on) {
+      const p = preview[s.name] ??= { ...x, removed: [], bytes: 0, kept: {} };
+      p.removed.push(...x.removed); p.bytes += x.bytes;
+      for (const [k, v] of Object.entries(x.kept)) p.kept[s.label === 'temp folder' ? `temp folder: ${k}` : k] = v;
+      continue;
+    }
     r.removed.push(...x.removed); r.bytes += x.bytes; r.open.push(...(x.open || []));
     for (const [k, v] of Object.entries(x.kept)) keeps[`${s.label}: ${k}`] = v;
   }
@@ -1255,27 +1279,92 @@ export async function buildSweep(opts, deps, say = () => {}) {
       out(`${kept}${c.incomplete ? 'Colima check incomplete. ' : ''}${check}`);
     }
   }
+  if (!dry) {
+    const largest = largestKept({ deps: given, stayed, last: memory.largest, until: Date.now() + t.keptMeasure, turn: turns('') });
+    if (largest.length) row.largest_kept = largest;
+    for (const x of largest.slice(0, 3)) out(`one of the largest kept: ${x.dir}, ${x.at_least ? 'at least ' : ''}${gib(x.bytes)}: ${x.why}`);
+  }
   const { idle_agents: idle, idle_simulators: sims, session_images: images } = preview;
   if (dry) return { action: 'preview', ...row, ...(idle?.removed.length || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}), ...(images?.removed.length ? { with_session_images: images } : {}) };
-  deps.writeSweep({ at: now }); deps.sweepLog(row);
+  deps.writeSweep({ at: now, next: turns.all(), largest: (row.largest_kept || []).map((x) => x.dir) }); deps.sweepLog(row);
   return { action: 'swept', ...row };
+}
+
+// Where each list of a sweep starts: at the entry the last run ran out of time at. A list that wasn't gone through keeps its place.
+function sweepTurns(last = {}) {
+  const next = {}, turns = (p) => ({ from: (n) => last?.[p + n] ?? null, cut: (n, key) => { next[p + n] ??= key; }, done: (n) => { next[p + n] ??= null; } });
+  turns.all = () => ({ ...last, ...next });
+  return turns;
+}
+
+// Chromium browsers leave a copy of themselves in the user's temp folder at each launch: one goes when unchanged for an hour and closed.
+function sweepBrowserCopies({ t, deps, now, dry, late, until, keep, out }) {
+  const removed = [];
+  let bytes = 0, open = null, at = 0;
+  for (const dir of deps.leakedClones?.({ own: true }) || []) {
+    if (late()) break;
+    if (Date.now() > until) { keep('out of time; it waits for the next run', dir); continue; }
+    if (now - (deps.mtimeOf?.(dir) ?? deps.changedAt(dir)) < t.leakedCloneQuiet) { keep('it changed within 1 h', dir); continue; }
+    if (!open || Date.now() - at > t.openSnapshotFresh) { open = deps.cloneOpenSnapshot(); at = Date.now(); }
+    if (open(dir)) { keep('a browser has it open', dir); continue; }
+    const n = deps.size(dir);
+    if (!dry) { try { deps.remove(dir); } catch (e) { keep('it could not be removed', dir); out(`could not remove browser copy ${dir}: ${e.message}`); continue; } }
+    bytes += n; removed.push({ dir, bytes: n });
+  }
+  if (removed.length) out(`${dry ? 'would remove' : 'removed'} ${removed.length} old browser cop${removed.length === 1 ? 'y' : 'ies'}: ${gib(bytes)}`);
+  return { removed, bytes };
+}
+
+// The ten largest folders a sweep kept, and why. Measuring them all can take longer than the time there is, so the last run's come
+// first, with half of it, then the rest in turn. One whose walk was cut short is `at_least` that large.
+function largestKept({ deps, stayed, last, until, turn }) {
+  const before = (last || []).filter((d) => stayed.has(d)), rest = inTurn([...stayed.keys()].filter((d) => !before.includes(d)), turn.from('measured')), found = [], half = Date.now() + (until - Date.now()) / 2;
+  const measure = (dir, end) => {
+    if (HELD.test(dir)) return;
+    const stop = Math.min(end, Date.now() + 15000), bytes = deps.size(dir, { until: stop });
+    if (bytes > 0) found.push({ dir, bytes, why: stayed.get(dir), ...(Date.now() > stop ? { at_least: true } : {}) });
+  };
+  for (const dir of before) if (Date.now() <= half) measure(dir, half);
+  for (const dir of rest) {
+    if (Date.now() > until) { turn.cut('measured', dir); break; }
+    measure(dir, until);
+  }
+  turn.done('measured');
+  return found.sort((a, b) => b.bytes - a.bytes).slice(0, 10);
+}
+
+const whyHeld = (deps, dir) => (HELD.test(dir) ? 'it is under AgentBundles or a vault' : deps.protectedDirect(dir) ? 'launchd or Housesitter runs from it' : null);
+
+// `sweepIdleScratch`, unless another run is at it.
+function idleScratch({ t, deps, idle, folders, now, dry, late, until, turn, held, keep, out, temp = false }) {
+  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, next: turn.from('scratch') });
+  const s = dry ? work() : oneAtATime(idle.lock, pidNumAlive, work);
+  if (!s) { keep('another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); return { removed: [], bytes: 0 }; }
+  if (s.next) turn.cut('scratch', s.next);
+  turn.done('scratch');
+  return s;
+}
+
+// The folders agents and tools leave in the shared and the user's own temp folder, by the same rules as a session's scratch.
+function sweepTempFolders({ t, deps, now, dry, late, until, stay, turn, out }) {
+  const kept = {}, keep = (why, dir) => { kept[why] = (kept[why] || 0) + 1; stay(dir, `temp folder: ${why}`); }, idle = deps.idle();
+  const held = (dir) => (USER_TEMP_SKIP.test(path.basename(dir)) ? 'macOS or a tool keeps its own files in it' : whyHeld(deps, dir));
+  const s = idleScratch({ t, deps, idle, folders: () => idle.tempFolders?.() || [], now, dry, late, until, turn, held, keep, out, temp: true });
+  return { removed: s.removed, bytes: s.bytes, kept };
 }
 
 // The `disk_prune.idle_agents` part of a sweep: an agent that sits idle for days keeps its session running and its checkout open, so
 // here a scratch folder or a build folder is judged by itself.
-function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, out }) {
-  const kept = {}, keep = (why) => { kept[why] = (kept[why] || 0) + 1; }, idle = deps.idle(), gone = done.map((x) => x.dir);
+function sweepIdleAgents({ t, deps, now, dry, late, stageEnd, done, stay, turn, out }) {
+  const kept = {}, keep = (why, dir) => { kept[why] = (kept[why] || 0) + 1; stay(dir, `idle agents: ${why}`); }, idle = deps.idle(), gone = done.map((x) => x.dir);
   const listed = (dir) => gone.some((g) => dir === g || dir.startsWith(`${g}/`));
-  const held = (dir) => (HELD.test(dir) ? 'it is under AgentBundles or a vault' : deps.protectedDirect(dir) ? 'launchd or Housesitter runs from it' : null);
   // Scratch first: taking a build out of a checkout in it would count as a change today.
-  const scratch = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders: () => idle.folders().filter((d) => !listed(d)) } }, now, quiet: t.idleAgentQuiet, dry, held, keep: (why) => keep(`scratch: ${why}`), out, until: stageEnd, late });
-  let s = dry ? scratch() : oneAtATime(idle.lock, pidNumAlive, scratch);
-  if (!s) { s = { removed: [], bytes: 0 }; keep('scratch: another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); }
+  const s = idleScratch({ t, deps, idle, folders: () => idle.folders().filter((d) => !listed(d)), now, dry, late, until: stageEnd, turn, held: (dir) => whyHeld(deps, dir), keep: (why, dir) => keep(`scratch: ${why}`, dir), out });
   gone.push(...s.removed.map((x) => x.dir));
   const buildOutputs = (o) => deps.buildOutputs({ ...o, xcode: true }).filter((x) => !x.standalone && !listed(x.dir));
   // Xcode's output is known by what it holds, so it may go without a .gitignore line as long as nothing in it is committed.
   const ignored = (d) => deps.ignored(d) || (isXcodeOutput(d) && idle.untracked(d));
-  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, named: (d) => { const all = idle.processes(); return !all || namedBy(d, all); }, tandemCacheTemps: null, sessionScratch: null }, dry, out, keep: (_, why) => keep(why), isOpen: (d) => { const all = idle.processes(); return !all || namedBy(d, all) || deps.openFresh(d); }, late, stageEnd });
+  const b = sweepBuildOutput({ t: { ...t, folderOnly: true, buildOutputQuiet: t.idleAgentQuiet }, deps: { ...deps, buildOutputs, ignored, named: (d) => { const all = idle.processes(); return !all || namedBy(d, all); }, tandemCacheTemps: null, sessionScratch: null }, dry, out, turn, keep: (_, why, dir) => keep(why, dir), isOpen: (d) => { const all = idle.processes(); return !all || namedBy(d, all) || deps.openFresh(d); }, late, stageEnd });
   return { removed: [...s.removed, ...b.removed], bytes: s.bytes + b.bytes, open: b.open, kept };
 }
 
@@ -1591,7 +1680,15 @@ const realSessionProbe = {
   alive: pidNumAlive,
 };
 
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+// This user's own temp folder ($TMPDIR unless something changed that), or null: any other answer would have the sweep judge the wrong folder.
+export function realUserTmp(ask = () => sh('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { timeout: 10000 })) {
+  try {
+    const r = ask(), dir = r.status === 0 && r.stdout.trim(), real = dir && path.isAbsolute(dir) && fs.realpathSync(dir);
+    return real && /^\/private\/var\/folders\/[^/]+\/[^/]+\/T$/.test(real) ? real : null;
+  } catch { return null; }
+}
+
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -1865,15 +1962,18 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
     // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
     // each with its checkout; plus the Rust builds those checkouts link to, and standalone Cargo target folders directly under ~/code.
-    buildOutputs: ({ until = Infinity, xcode } = {}) => {
-      const seen = new Set(), out = [], links = [], skip = new Set();
+    // With `from`, the search starts at that place and goes round; `onCut` hears where the next one should start when `until` cut this one short.
+    buildOutputs: ({ until = Infinity, xcode, from, onCut } = {}) => {
+      const seen = new Set(), out = [], links = [];
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      for (const w of worktreesOf(reposUnder(repoRoots))) {
-        for (const dir of buildOutputsIn(w.dir, { until, xcode, links, skip })) add({ dir, checkout: w.dir });
-        skip.add(canon(w.dir));
-      }
-      for (const root of [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp]) {
-        for (const dir of buildOutputsIn(root, { maxDepth: 7, until, xcode, links, skip })) { const checkout = checkoutOf(dir); if (checkout) add({ dir, checkout }); }
+      const trees = worktreesOf(reposUnder(repoRoots)).map((w) => ({ dir: w.dir, tree: true })), turned = from !== undefined, skip = new Set(turned ? trees.map((w) => canon(w.dir)) : []);
+      const roots = [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp].map((dir) => ({ dir }));
+      const all = [...trees, ...roots], places = turned ? inTurn(all, from, (p) => p.dir) : all;
+      for (const [i, p] of places.entries()) {
+        for (const dir of buildOutputsIn(p.dir, { ...(p.tree ? {} : { maxDepth: 7 }), until, xcode, links, skip })) { const checkout = p.tree ? p.dir : checkoutOf(dir); if (checkout) add({ dir, checkout }); }
+        if (p.tree) skip.add(canon(p.dir)); // searched, or in its turn
+        // One too big for a search of its own must not hold up the rest.
+        if (turned && Date.now() >= until) { const next = places[i || 1]; if (next) onCut?.(next.dir); break; }
       }
       const partial = Date.now() >= until;
       for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
@@ -1932,10 +2032,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return out;
     },
     // Chromium's code-sign clones: <per-user folder>/X/<bundle id>.code_sign_clone/code_sign_clone.<random>, one folder per launch.
-    leakedClones: () => {
-      const u = sh('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR']).stdout.trim();
-      if (!u) return [];
-      const out = [], x = path.join(fs.realpathSync(u), '..', 'X');
+    // `own`: none for a home folder that isn't this account's.
+    leakedClones: ({ own = false } = {}) => {
+      const tmp = userTmp || (own ? null : realUserTmp());
+      if (!tmp) return [];
+      const out = [], x = path.join(tmp, '..', 'X');
       try {
         for (const b of fs.readdirSync(x)) {
           if (!b.endsWith('.code_sign_clone')) continue;
@@ -2467,12 +2568,14 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       },
       openFresh: realOpenFresh, remove: (f) => fs.unlinkSync(f),
     },
-    // What `sweepIdleScratch` asks: every folder in a session's scratchpad, and the git and process questions about one.
+    // What `sweepIdleScratch` asks: every folder in a session's scratchpad and in the temp folders, and the git and process questions about one.
     idle() {
       const dirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)); } catch { return []; } };
       return {
         // A scratchpad that is a link leads out of the session, so it is left alone.
         folders: () => this.sessionScratch().map((d) => path.join(canon(d), 'scratchpad')).filter((d) => fs.lstatSync(d, { throwIfNoEntry: false })?.isDirectory()).flatMap(dirs),
+        // This user's folders in the temp folders. Claude Code's own has its sessions in it, and those have their own rules.
+        tempFolders: () => tempRoots.flatMap(dirs).filter((d) => d !== claudeTmp && fs.lstatSync(d, { throwIfNoEntry: false })?.uid === process.getuid()),
         saved: (d, skip) => this.scratchSaved(d, skip), gitsIn, git, gitAt, untracked, rescueRoot, lock: path.join(state, 'idle-agents.lock'),
         // Every running process's command line and working folder; null when either could not be listed.
         processes: () => {
@@ -2482,7 +2585,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
           return ps.stdout.split('\n').map((l) => l.match(/^\s*(\d+)\s(.*)$/)).filter(Boolean).map((m) => ({ command: m[2], cwd: at.get(m[1]) }));
         },
         // A file marked unchangeable would stop the removal half way.
-        locked: (d) => { if (process.platform !== 'darwin') return false; const r = sh('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: 120000 }); return Boolean(r.error || r.status !== 0 || r.stdout); },
+        // True too when it can't be looked through by `until`.
+        locked: (d, until = Infinity) => {
+          if (process.platform !== 'darwin') return false;
+          const r = sh('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: Math.max(1, Math.min(120000, until - Date.now())) });
+          return Boolean(r.error || r.status !== 0 || r.stdout);
+        },
       };
     },
     // Why a session's scratch stays, or null: the session (its transcript too) must be quiet and ended, and its git work saved.
