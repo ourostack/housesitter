@@ -349,7 +349,22 @@ async function fleetCheckIn(opt, json, password = null) {
     catch (e) { console.error(`Could not check disk space: ${e.message}. The next check-in will try again.`); }
   };
   let kvms, net;
-  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');
+  try {
+    net = CheckIn.tailnet();
+    kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net);
+    if (net.odd) console.error(`Tailscale answered "${net.odd}" at first, and its status when asked again.`);
+  } catch (e) {
+    const again = job ? CheckIn.netAgain(Rec.readJson(lastNet)) : null;
+    if (again) { net = again; kvms = await CheckIn.heardFrom(again.kvms, again); }
+    if (!kvms?.some((k) => k.silent)) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`); }
+    console.error(`${e.message}. Checking in with the KVMs it named last time.`);
+  }
+  if (job && net.status) {
+    const now = CheckIn.lastNet(net);
+    try { if (JSON.stringify(now) !== JSON.stringify(Rec.readJson(lastNet))) fs.writeFileSync(lastNet, JSON.stringify(now)); }
+    catch (e) { console.error(`the KVMs were not saved for a check-in without Tailscale: ${e.message}`); }
+  }
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
   if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
