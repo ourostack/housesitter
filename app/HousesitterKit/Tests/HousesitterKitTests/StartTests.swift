@@ -111,9 +111,9 @@ private final class IdentityKVM: @unchecked Sendable {
         #expect(fleet.gable.words == "Can’t check who you are")
     }
 
-    /// The phone's own look finds no tailnet, yet the KVM it knows answers: only Tailscale could have carried that.
+    /// The phone's own look finds no tailnet, yet the KVM it knows answers: only Tailscale could have carried that. Once it stops, Tailscale is off.
     @Test func aKVMThatCannotCheckYouProvesTailscaleIsOn() async throws {
-        let address = await IdentityKVM().start()
+        let server = IdentityKVM(), address = await server.start()
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
         store.set([address], forKey: "kvms")
         let fleet = Fleet(store: store) { nil }
@@ -121,6 +121,23 @@ private final class IdentityKVM: @unchecked Sendable {
         try await Task.sleep(for: .seconds(16))
         await fleet.refresh()
         #expect(!fleet.tailscaleOff)
+        #expect(fleet.gable.words == "Can’t check who you are")
+        server.set(0)
+        await fleet.refresh()
+        #expect(fleet.tailscaleOff)
+        #expect(fleet.gable.words == "Tailscale is off")
+    }
+
+    /// It misses the first try of a round and answers the second: it was heard, so it isn't silent.
+    @Test func whatALaterLookHearsCounts() async throws {
+        let server = IdentityKVM(), address = await server.start(), kvm = try #require(KVM(address))
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        store.set([address], forKey: "kvms")
+        let fleet = Fleet(store: store) { server.set(503); return [kvm] }
+        await fleet.refresh()
+        try await Task.sleep(for: .seconds(21))
+        server.set(0)
+        await fleet.refresh()
         #expect(fleet.gable.words == "Can’t check who you are")
     }
 
