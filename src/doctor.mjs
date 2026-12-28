@@ -7,6 +7,7 @@ import { peerKid } from './adopt.mjs';
 import { macHost } from './config.mjs';
 import { alertFacts, currentStatus } from './kvm-alerts.mjs';
 import { pluginItem } from './kvm-plugin.mjs';
+import { sitterItem } from './kvm-update.mjs';
 import { watchOnly } from './kvm-vault.mjs';
 import { oomItems, replyItem, tailscaledItem } from './sitter.mjs';
 
@@ -158,7 +159,7 @@ export function kvmAlertItems({ mac, external, external_configured, peers, plug,
   return items;
 }
 
-export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, signing = access && signingFacts(mac, sit, access, now), plugin, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
+export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, signing = access && signingFacts(mac, sit, access, now), plugin, sitter, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
   const st = sit?.status || null;
   const todo = [];
   const sec = [];
@@ -229,6 +230,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   }
   const replies = replyItem(st?.agent, now);
   if (replies) kItems.push(replies);
+  if (sitter) kItems.push(sitterItem(sitter, name));
   if (plugin) kItems.push(pluginItem(plugin, name));
   if (st?.agent?.stops_idle === false) {
     kItems.push({ dot: 'warn', text: 'its agent stays in memory when idle, so the agent\'s own updates may never find enough' });
