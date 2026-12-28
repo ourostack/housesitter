@@ -111,6 +111,19 @@ private final class IdentityKVM: @unchecked Sendable {
         #expect(fleet.gable.words == "Can’t check who you are")
     }
 
+    /// The phone's own look finds no tailnet, yet the KVM it knows answers: only Tailscale could have carried that.
+    @Test func aKVMThatCannotCheckYouProvesTailscaleIsOn() async throws {
+        let address = await IdentityKVM().start()
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        store.set([address], forKey: "kvms")
+        let fleet = Fleet(store: store) { nil }
+        await fleet.refresh()
+        try await Task.sleep(for: .seconds(16))
+        await fleet.refresh()
+        #expect(!fleet.tailscaleOff)
+        #expect(fleet.gable.words == "Can’t check who you are")
+    }
+
     /// A new phone: Tailscale is off, then on. Of the names a KVM may have, some are nobody's.
     @Test func findsYourMacsWithNothingTyped() async throws {
         let kvm = try #require(KVM(await SlowKVM().start())), nobody = try #require(KVM("http://127.0.0.1:9"))

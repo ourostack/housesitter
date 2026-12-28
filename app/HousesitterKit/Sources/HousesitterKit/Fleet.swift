@@ -31,7 +31,9 @@ import Observation
     private var started: [URL: (doing: String, at: Date)] = [:]
     private var askedAt = Date.distantPast
     /// Tailscale is off on this phone, or signed out. Only looked at while no KVM answers.
-    public private(set) var tailscaleOff = false
+    /// A KVM can say it can't check who you are only to a phone that reached it through Tailscale, so hearing that means it's on.
+    public var tailscaleOff: Bool { noTailnet && identityTrouble.isEmpty }
+    private var noTailnet = false
     /// Tailscale is on, but nothing on this phone says which network it is on, so there is nowhere to look.
     public private(set) var unnamed = false
     private let store: UserDefaults
@@ -143,7 +145,7 @@ import Observation
     /// The first KVM to answer by the name they all ask for. It names the rest.
     private func look() async -> [KVM] {
         let places = await find()
-        (tailscaleOff, unnamed) = (places == nil, places?.isEmpty == true)
+        (noTailnet, unnamed) = (places == nil, places?.isEmpty == true)
         return await withTaskGroup(of: (KVM, Bool, Bool).self) { group in
             for kvm in places ?? [] {
                 group.addTask {
@@ -172,7 +174,7 @@ import Observation
             reachedAny = !old.isEmpty && old.count == silent.count ? false : nil
             return
         }
-        (reachedAny, tailscaleOff) = (true, false)
+        (reachedAny, noTailnet) = (true, false)
         // One that hasn't answered this time keeps what it said of itself; only `lost` says it has been too long.
         let waiting = asked.contains { answers[$0] == nil && old[$0.url] == nil }
         let list = Self.keep(merged, macs, added: added, waiting: waiting).map { mac in
@@ -321,7 +323,7 @@ import Observation
 
     /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
     static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0, identityTrouble: Set<URL> = []) -> Gable {
-        if reachedAny == false, !tailscaleOff, !identityTrouble.isEmpty { return Gable(words: "Can’t check who you are") }
+        if reachedAny == false, !identityTrouble.isEmpty { return Gable(words: "Can’t check who you are") }
         if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
         let need = macs.filter(\.inTrouble)
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
