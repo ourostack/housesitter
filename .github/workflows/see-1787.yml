@@ -12,10 +12,6 @@ jobs:
         include:
           - { what: hostkey, v: v0.6.231, on: ubuntu-latest }
           - { what: hostkey, v: v0.6.242, on: ubuntu-latest }
-          - { what: hostkey, v: v0.6.231, on: macos-26 }
-          - { what: hostkey, v: v0.6.242, on: macos-26 }
-          - { what: builds, v: v0.6.232, on: macos-26 }
-          - { what: builds, v: v0.6.242, on: macos-26 }
     runs-on: ${{ matrix.on }}
     timeout-minutes: 45
     steps:

@@ -103,12 +103,13 @@ def joins_later(h):
 def repair_away(h):
     net(); adopt(h, '--address', LAN, cmd=BEFORE); saved(h); status(h)
     print('-- this release, away from home'); net(lan=False); adopt(h); saved(h); status(h)
+    print('-- and by its tailnet name'); adopt(h, '--address', NAME); saved(h); status(h)
 def repair_home(h):
     net(); adopt(h, '--address', LAN, cmd=BEFORE)
     print('-- this release, at home, by the LAN address'); adopt(h, '--address', LAN); saved(h); status(h)
 def repair_wrong_key(h):
     net(); adopt(h, '--address', LAN, cmd=BEFORE)
-    print('-- this release, away, and the name now shows a different key'); net(lan=False, name='different'); adopt(h); saved(h); status(h)
+    print('-- this release, away, and the name now shows a different key'); net(lan=False, name='different'); adopt(h); adopt(h, '--address', NAME); saved(h); status(h)
 
 for n, f in [('matching-key', matching), ('different-key', different), ('no-answer', no_answer), ('away-first', away_first), ('joins-later', joins_later), ('left-by-v0.6.231-away', repair_away), ('left-by-v0.6.231-home', repair_home), ('left-by-v0.6.231-wrong-key', repair_wrong_key)]: case(n, f)
 print('\ncommands the pretend KVM did not know:', sorted({json.loads(l)['cmd'][:70] for l in open(S + '/ssh.log') if not json.loads(l)['known']}))
