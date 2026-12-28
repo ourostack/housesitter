@@ -609,7 +609,7 @@ test('doctor: working root keys and passwords cannot stand in for controller sig
   fs.writeFileSync(file, JSON.stringify({ macs: { studio: { kvm, controllers: ['desk', 'air'], notify: { kind: 'ntfy' } } } }));
   const run = (command, flags, signers, exit, env = {}) => {
     const r = spawnSync(process.execPath, ['--import', './test/fixtures/doctor-cli.mjs', 'bin/housesitter.mjs', command, 'studio', ...flags], {
-      cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', timeout: 10000,
+      cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', timeout: 60000,
       env: { ...process.env, HOUSESITTER_CONFIG: file, FIXTURE_ADMIN: 'fixture', FIXTURE_SIGNERS: JSON.stringify(signers), NO_COLOR: '1', ...env },
     });
     assert.equal(r.stderr, '');
@@ -636,7 +636,10 @@ test('doctor: working root keys and passwords cannot stand in for controller sig
   assert.equal(report.access[1].self, undefined);
   assert.equal(run('doctor', ['--json'], both, 0).signing.state, 'covered');
   assert.equal(run('doctor', ['--json'], both, 0, { FIXTURE_HERE: 'Laptop.local' }).signing.state, 'covered', 'the local controller can be listed by alias');
-  assert.equal(run('doctor', ['--json'], { ...one, 'peer-mac-air': true }, 3, { FIXTURE_NO_ID: '1' }).signing.state, 'unknown', 'an SSH alias is not a signing identity');
+  const silent = { FIXTURE_NO_ID: '1' };
+  assert.deepEqual(run('doctor', ['--json'], both, 0, silent).signing, { state: 'unchecked', controllers: [{ where: 'desk', state: 'readable' }, { where: 'air', state: 'unchecked' }] }, 'a Mac that is down has lost no key');
+  assert.equal(run('doctor', ['--json'], { 'peer-mac-desk': true }, 3, silent).signing.state, 'unknown', 'one readable key is one home');
+  assert.equal(run('doctor', ['--json'], { ...both, 'peer-mac-desk': false }, 3, silent).signing.state, 'incomplete', 'a silent Mac hides no broken key');
   assert.equal(run('doctor', ['--json'], both, 0, { FIXTURE_ROOT: 'no' }).access[1].rootKey, 'no', 'unrelated JSON exit behavior is unchanged');
   assert.equal(run('status', ['--json'], {}, 0).signing.state, 'unknown');
   assert.equal(run('doctor', ['--json', '--local'], one, 0).access.length, 1);

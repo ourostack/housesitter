@@ -40,7 +40,7 @@ export function signingFacts(mac, sit, access, now) {
   const reported = ids.some((id) => id && typeof flags?.[id] === 'boolean');
   const controllers = homes.map(({ where }, i) => {
     const id = ids[i];
-    if (!id) return { where, state: 'unknown' };
+    if (!id) return { where, state: 'unchecked' };
     let state = 'unknown';
     if (ids.indexOf(id) !== ids.lastIndexOf(id)) state = 'ambiguous';
     else if (reported && !Object.hasOwn(flags, id)) state = 'missing';
@@ -50,13 +50,19 @@ export function signingFacts(mac, sit, access, now) {
   });
   const incomplete = controllers.length < 2 || controllers.some((c) => c.state === 'missing' || c.state === 'unreadable');
   const covered = controllers.every((c) => c.state === 'readable');
-  return { state: incomplete ? 'incomplete' : covered ? 'covered' : 'unknown', controllers };
+  // A Mac that is down or slow has lost no key: with this one confirmed and another Mac's key readable, that is a warning.
+  const spare = controllers.every((c) => c.state === 'readable' || c.state === 'unchecked') && controllers.some((c) => c.state === 'readable')
+    && Object.entries(flags || {}).filter(([id, ok]) => id.startsWith('peer-mac-') && ok === true).length >= 2;
+  return { state: incomplete ? 'incomplete' : covered ? 'covered' : spare ? 'unchecked' : 'unknown', controllers };
 }
 
+export const signingBlocked = (signing) => Boolean(signing) && !['covered', 'unchecked'].includes(signing.state);
+
 export function signingItem(name, { state, controllers }) {
-  const details = controllers.map((c) => `${c.where} ${c.state === 'missing' ? 'not listed' : c.state}`).join(', ');
+  const details = controllers.map((c) => `${c.where} ${{ missing: 'not listed', unchecked: 'not checked' }[c.state] || c.state}`).join(', ');
   const text = `signing keys on the KVM: ${details || 'no controllers listed'}`;
   if (state === 'covered') return { dot: 'ok', text };
+  if (state === 'unchecked') return { dot: 'warn', text: `${text}. The KVM reads at least two Macs' keys, but a Mac that didn't answer can't confirm which is its own` };
   if (controllers.length < 2) return { dot: 'bad', text: `${text}; need two controllers`, fix: { cmd: `housesitter controller add ${name} <host>`, why: 'from a Mac that administers the KVM, add a second Mac' } };
   const missing = controllers.find((c) => c.state === 'missing' || c.state === 'unreadable');
   if (missing) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${missing.where}`, why: `from another controller, have ${missing.where} seal its signing key` } };
@@ -228,7 +234,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     if (fix && !adm.todo.some((t) => t.cmd === fix.cmd)) adm.todo.push(fix);
   }
   if (adm.items.length) { sec.push({ label: 'KVM ACCESS', items: adm.items }); todo.push(...adm.todo); }
-  const adminBlocked = adm.blocked || (signing !== null && signing.state !== 'covered');
+  const adminBlocked = adm.blocked || signingBlocked(signing);
 
   // the password gate
   const pItems = [];

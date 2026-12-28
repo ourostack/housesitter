@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, updateMac } from '../src/config.mjs';
 import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps, kvmAddress } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
-import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor, signingFacts, signingItem } from '../src/doctor.mjs';
+import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor, signingBlocked, signingFacts, signingItem } from '../src/doctor.mjs';
 import { alertFacts, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
 import { pluginItem, readKvmPlugin } from '../src/kvm-plugin.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
@@ -933,7 +933,7 @@ async function main() {
     const alerts = alertFacts({ mac, sit, local, peers, now });
     const startup = startupFacts(sit.status, local.automatic);
     const signing = opt.local ? null : signingFacts(mac, sit, access, now);
-    const signingExit = cmd === 'doctor' && signing && signing.state !== 'covered' ? 3 : 0;
+    const signingExit = cmd === 'doctor' && signingBlocked(signing) ? 3 : 0;
     if (json) {
       emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access: access.map(({ self, ...h }) => h), signing, kvm_plugin: plugin, kvm_alerts: alerts, startup,
         ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) });
