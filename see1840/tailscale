@@ -1,0 +1,16 @@
+#!/bin/sh
+# The first word of /tmp/mode is what to answer, the second is how often: once (JSON after that) or always.
+read -r m often < /tmp/mode
+echo "$m" >> /tmp/asked
+n=$(wc -l < /tmp/asked | tr -d ' ')
+if [ "$m" != good ] && { [ "$often" = always ] || [ "$n" = 1 ]; }; then
+  case $m in
+    words) echo "The Tailscale CLI failed to start: made up"; exit 0;;
+    empty) exit 0;;
+    cut) printf '{"BackendState":"Running","TUN":true,"Peer":{"a":{"DNSNa'; exit 0;;
+    exit1) echo "failed to connect to local tailscaled" >&2; exit 1;;
+    stderr) echo "The Tailscale CLI failed to start: on stderr" >&2; exit 0;;
+    hangs) exec sleep 14;;
+  esac
+fi
+cat /tmp/status.json

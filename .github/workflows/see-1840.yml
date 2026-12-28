@@ -1,0 +1,25 @@
+name: see 1840
+on:
+  push:
+    branches: ["probe/see-1840"]
+permissions: { contents: read }
+jobs:
+  see:
+    name: "check-in, ${{ matrix.v }}"
+    strategy: { fail-fast: false, matrix: { v: ["v0.6.246", "v0.6.250"] } }
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - run: npm install -g --no-audit --no-fund "github:ourostack/housesitter#${{ matrix.v }}" && housesitter --version
+      - run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout /tmp/k.pem -out /tmp/c.pem -subj /CN=kvm-a.example.ts.net -addext subjectAltName=DNS:kvm-a.example.ts.net,DNS:kvm-b.example.ts.net,DNS:kvm-c.example.ts.net
+          echo "127.0.0.1 kvm-a.example.ts.net kvm-b.example.ts.net kvm-c.example.ts.net" | sudo tee -a /etc/hosts
+          sudo mkdir -p /usr/local/bin && sudo install -m 755 see1840/tailscale /usr/local/bin/tailscale
+          launchctl setenv NODE_EXTRA_CA_CERTS /tmp/c.pem
+          echo - > /tmp/down
+          node see1840/kvms.mjs &
+          sleep 2
+          NODE_EXTRA_CA_CERTS=/tmp/c.pem node see1840/run.mjs "$(which housesitter)"
