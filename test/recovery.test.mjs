@@ -120,11 +120,9 @@ test('a message to an agent on ouro-v2 is sent as a turn; a turn that cannot sta
   script('.local/bin/ouro-v2', 'echo "args: $*"');
   assert.equal((await tell('two')).ok, true);
   assert.match(fs.readFileSync(path.join(state, 'told-replies.log'), 'utf8'), /args: run-turn --bundle .*ouroboros\.ouro --session housesitter --message two\n\nThis is a notice: reply in one line, take no action\.\n$/);
-  assert.equal((await tell('act on this', { notice: null })).ok, true);
-  assert.match(fs.readFileSync(path.join(state, 'told-replies.log'), 'utf8'), /args: run-turn --bundle .*ouroboros\.ouro --session housesitter --message act on this\n$/);
   script('.local/bin/ouro-v2', 'echo "no credential" >&2; exit 2');
   assert.deepEqual(await tell('three'), { ok: false, error: 'no credential' });
-  assert.deepEqual(fs.readFileSync(path.join(state, 'told.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).ok), [false, true, true, false]);
+  assert.deepEqual(fs.readFileSync(path.join(state, 'told.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).ok), [false, true, false]);
   await realTell({ state, home: path.join(state, 'nobody'), agent: 'sam' })('the private words', { logged: 'without them' });
   const kept = fs.readFileSync(path.join(state, 'told.log'), 'utf8');
   assert.match(kept, /without them/);

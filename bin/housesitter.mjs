@@ -30,6 +30,7 @@ import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
 import { agentKnows, warnOfDisk } from '../src/disk-warning.mjs';
+import * as Memory from '../src/memory.mjs';
 import * as Reap from '../src/orphan-reap.mjs';
 import * as Reins from '../src/reins-restart.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
@@ -270,6 +271,14 @@ async function holdCmd() {
   return 0;
 }
 
+// Never able to fail the job that calls it.
+async function lookAtMemory({ agent, name, cfg = loadConfig(), state = Copilot.stateDir() }) {
+  try {
+    const own = macName(os.hostname(), cfg);
+    await Memory.look({ state, name: name || os.hostname().replace(/\.local$/, ''), kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, tell: Rec.realTell({ state, agent, notice: null }), log: (l) => console.error(`${new Date().toISOString()} ${l}`) });
+  } catch (e) { console.error(`housesitter: could not look at the memory: ${e.message}`); }
+}
+
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
 async function fleetCheckIn(opt, json, password = null) {
   if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
@@ -314,30 +323,31 @@ async function fleetCheckIn(opt, json, password = null) {
     try { await warnOfDisk({ state: Copilot.stateDir(), agent: diskAgent, name: fleet.name || os.hostname(), disk: cfg.disk_prune }); }
     catch (e) { console.error(`Could not check disk space: ${e.message}. The next check-in will try again.`); }
   };
+  // Beside the rest: looking at the apps takes 8 seconds, and the check-in need not wait for that.
+  const memory = job && !opt.uninstall ? lookAtMemory({ agent: diskAgent, name: fleet.name, cfg }) : null;
   let kvms, net;
-  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`); }
+  try { net = CheckIn.tailnet(); kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net); } catch (e) { await checkDisk(); await memory; throw new Refusal('action-failed', `${e.message}, then run this again`); }
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
   if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
-  const memoryStatus = Rec.readJson(path.join(Copilot.stateDir(), 'heartbeat.json'), {}).memory_status;
-  const memoryAt = Date.parse(memoryStatus?.at);
-  const memoryProblem = Number.isFinite(memoryAt) && memoryAt <= Date.now() && Date.now() - memoryAt <= 90000
-    ? memoryStatus.problem : null;
   // Only --install and the job add a cleaner: a check-in by hand changes nothing on this Mac.
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts, memoryProblem, freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...Memory.memoryProblems(Copilot.stateDir())], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
+  // After the check-in, which must not wait for the log or the screen.
+  const open = job && !opt.uninstall && !unread ? await Prompts.closeAbandoned(up, { log: (l) => console.log(`${new Date().toISOString()} ${l}`) }) : up;
+  keepPrompts(open, up);
   if (fleet.tell && !opt.uninstall) {
     const own = macName(os.hostname(), cfg);
-    if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), up);
+    if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), open);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
@@ -350,6 +360,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give });
   for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   await checkDisk();
+  await memory;
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
     const r = await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'fleet', 'check-in', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 60, logName: 'housesitter-check-in.launchd.log' });
@@ -563,6 +574,8 @@ async function restartCopilot() {
   }
   if (opt.heartbeat) {
     const hd = Beat.realHeartbeatDeps({ copilotHome: opt['copilot-home'] || undefined, hackamore: opt.hackamore, state: stateDir, bin: Deploy.liveBin(fileURLToPath(import.meta.url)) });
+    // First: an app that macOS paused would look frozen, and be restarted.
+    if (!opts.dry_run) await lookAtMemory({});
     const r = await Beat.pass(opts, hd, (l) => { if (!json) console.log(l); });
     if (!opts.dry_run) await agentsPass();
     // After the app's own check, and never able to fail it.

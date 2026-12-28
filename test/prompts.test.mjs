@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
 import { test } from 'node:test';
-import { askers, memoryWarningPass, MEMORY_WARNING, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, realDeps, renderPrompts, savedPrompts, signIn, tellOfPrompts } from '../src/prompts.mjs';
+import { askers, closeAbandoned, nameOf, openPrompts, openerOf, parsePs, pass, readPrompts, readPromptsNow, realDeps, renderPrompts, savedPrompts, signIn, tellOfPrompts, whyNotDeny } from '../src/prompts.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-23T17:00:00Z');
 const AUTH = '/Users/a/.azureauth/0.9.5/azureauth aad --client 11111111-2222 --tenant organizations --output token --mode web --scope api://secret-app-id/WorkIQAgent.Ask';
@@ -19,43 +20,6 @@ function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null,
   return m;
 }
 const win = (id, owner, width = 460) => ({ id, owner, width });
-
-test('the exact memory warning is closed only through that window’s own close button', async () => {
-  const target = { id: 12, owner: 'loginwindow', title: 'Force Quit Applications', width: 500 };
-  const closed = [];
-  const result = await memoryWarningPass({}, {
-    windows: async () => [target],
-    words: async () => ({ 12: [`${MEMORY_WARNING}.`] }),
-    closeMemoryWarning: async (owner, id) => { closed.push([owner, id]); return true; },
-  }, T0, true);
-  assert.deepEqual(closed, [['loginwindow', 12]]);
-  assert.equal(result.state['loginwindow:12'].closed, true);
-  assert.match(result.message, /using its own close button/);
-});
-
-test('a manual Force Quit window without the warning is left alone without a false alert', async () => {
-  const closed = [];
-  const result = await memoryWarningPass({}, {
-    windows: async () => [{ id: 13, owner: 'loginwindow', title: 'Force Quit Applications', width: 500 }],
-    words: async () => ({ 13: ['Force Quit Applications', 'Messages'] }),
-    closeMemoryWarning: async (...args) => { closed.push(args); return true; },
-  }, T0, true);
-  assert.deepEqual(closed, []);
-  assert.equal(result.state['loginwindow:13'], undefined);
-  assert.equal(result.message, null);
-});
-
-test('an unknown system box stays open and is reported', async () => {
-  const closed = [];
-  const result = await memoryWarningPass({}, {
-    windows: async () => [{ id: 14, owner: 'loginwindow', title: 'Other dialog', width: 500 }],
-    words: async () => null,
-    closeMemoryWarning: async (...args) => { closed.push(args); return true; },
-  }, T0, true);
-  assert.deepEqual(closed, []);
-  assert.match(result.message, /could not be identified/);
-  assert.match(result.problem, /left it open/);
-});
 
 test('the check-in tells of a prompt that waits, not of one that comes and goes', async () => {
   const look = (before, ...now) => openPrompts(before, { windows: async () => now, words: async () => null }, T0);
@@ -489,4 +453,129 @@ test('the status shows the prompts on the screen now: closed ones are gone, a ne
   assert.match(await now(two, async () => { throw new Error('not allowed'); }), /2 on the screen[^\n]*$/, 'without the words, the prompts are still listed');
   assert.match(await now(async () => []), /none on the screen/);
   assert.match(await now(async () => { throw new Error('no window server'); }), /1 on the screen/, 'the last look stands');
+});
+
+// One keychain prompt that came at T0, looked at `min` minutes later. `ps` is what runs then, `last` what runs right before the press.
+function box({ log = 'securityd[1] displaying keychain prompt for /usr/bin/security(61)', ps = '', last = null, says = {}, closes = true, names = {}, buttons = ['Always Allow', 'Deny', 'Allow'], up = [{ key: 'SecurityAgent 1', owner: 'SecurityAgent', at: new Date(T0).toISOString() }] } = {}) {
+  const b = { log, ps, last, says, closes, up, pressed: [], ranges: [], logged: [], open: up.map((w) => Number(w.key.split(' ')[1])) }; // `names` is the program each prompt says is asking
+  const deps = { log: async (range) => { b.ranges.push(range); return b.log; }, programs: async () => b.ps, windows: async () => { if (b.blind) throw new Error('no window server'); return b.open.map((id) => win(id, 'SecurityAgent')); },
+    deny: async (id, by) => {
+      const no = whyNotDeny({ texts: ['An icon', `\u201c${names[id] || 'security'}\u201d wants to use your confidential information stored in "x" in your keychain.`], buttons, names: by, ps: b.last ?? b.ps });
+      if (no) return { no };
+      b.pressed.push(id);
+      if (b.closes) b.open = b.open.filter((x) => x !== id);
+      return b.says;
+    } };
+  b.look = async (min) => { b.up = JSON.parse(JSON.stringify(await closeAbandoned(b.up, { deps, now: T0 + min * MIN, log: (l) => b.logged.push(l) }))); return b.up.length; };
+  return b;
+}
+// One line of ps as macOS prints it: the program's real name, cut at 16 letters, then what it calls itself.
+const runs = (pid, age, comm, real = path.basename(comm)) => `${String(pid).padStart(5)} ${age.padStart(11)} ${real.slice(0, 16).padEnd(16)} ${comm}`;
+const SEC = '/usr/bin/security';
+const staysOpen = async (o, why) => { const b = box(o); assert.equal(await b.look(3), b.open.length); assert.deepEqual([b.open.length, b.pressed], [b.up.length, []]); if (why) assert.match(b.logged.join('\n'), why); else assert.deepEqual(b.logged, []); return b; };
+
+test('a keychain prompt closes by itself once the program that asked has ended, and stays while it runs', async () => {
+  const b = box({ ps: runs(61, '01:10', SEC) });
+  for (let i = 1; i < 9; i += 1) assert.equal(await b.look(i), 1);
+  assert.deepEqual([b.pressed, b.ranges], [[], [{ from: T0 - 2 * MIN, to: T0 + 5000 }]], 'the log is read once');
+  assert.deepEqual(b.logged, ['left the keychain prompt 1 open: security (61) asked, and it or another copy of it is still running'], 'said once');
+  b.ps = runs(61, '00:10', '/bin/another'); // its number, taken by a program that started since
+  assert.equal(await b.look(9), 0);
+  assert.deepEqual(b.pressed, [1]);
+  assert.match(b.logged.at(-1), /^closed the keychain prompt 1, up since .*: security \(61\) asked and has ended, so Deny was pressed$/);
+});
+
+test('a keychain prompt stays when who asked is not certain, and another kind is never touched', async () => {
+  await staysOpen({ log: null }, /could not be read/);
+  await staysOpen({ log: '' }, /does not say who asked/);
+  await staysOpen({ names: { 1: 'codesign' } }, /does not name it/);
+  await staysOpen({ buttons: ['OK', 'Cancel'] }, /no Deny button/);
+  await staysOpen({ log: asks('/Applications/Foo Bar.app/Contents/MacOS/foo', 5), ps: runs(70, '09:00', '/Applications/Foo Bar.app/Contents/Helpers/other') }, /Foo Bar \(5\) asked, and it or another copy/);
+  await staysOpen({ ps: runs(61, '02:56', 'renamed') }, /still running/); // started after the prompt was first seen, in the time the log covers
+  await staysOpen({ up: [{ key: 'SecurityAgent 1', owner: 'SecurityAgent', at: new Date(T0).toISOString(), earlier: true }] }, /before Housesitter looked/);
+  for (const owner of ['universalAccessAuthWarn', 'UserNotificationCenter']) await staysOpen({ up: [{ key: `${owner} 1`, owner, at: new Date(T0).toISOString() }] });
+  const fresh = box(); await fresh.look(0.2); assert.deepEqual([fresh.pressed, fresh.ranges], [[], []], 'its line may not be in the log yet');
+});
+
+const TWO = [1, 2].map((id) => ({ key: `SecurityAgent ${id}`, owner: 'SecurityAgent', at: new Date(T0).toISOString() }));
+const asks = (path_, pid) => `securityd[1] displaying keychain prompt for ${path_}(${pid})`;
+
+test('of two keychain prompts only the one the ended program asked for closes, and both stay when they cannot be told apart', async () => {
+  const two = { up: TWO, log: `${asks(SEC, 61)}\n${asks('/usr/bin/codesign', 70)}`, ps: runs(70, '03:10', '/usr/bin/codesign'), names: { 1: 'security', 2: 'codesign' } };
+  const b = box(two); assert.equal(await b.look(3), 1); assert.deepEqual([b.open, b.pressed], [[2], [1]]); assert.match(b.logged.join('\n'), /closed the keychain prompt 1.*\n.*\nleft the keychain prompt 2 open: .*does not name it/);
+  // Both say "security", and one of the two that asked still runs. A copy elsewhere shows the same name.
+  for (const other of [SEC, '/opt/x/security']) {
+    const same = await staysOpen({ ...two, log: `${asks(SEC, 61)}\n${asks(other, 70)}`, ps: runs(70, '03:10', other), names: { 1: 'security', 2: 'security' } }, /still running/);
+    const sent = []; await tellOfPrompts(same.up, async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + 6 * MIN });
+    assert.match(sent.join(), /2 prompts are waiting/);
+  }
+});
+
+test('a keychain prompt stays when its program has started again, whatever it calls itself, up to the moment of the press', async () => {
+  await staysOpen({ ps: runs(90, '01:00', SEC) }, /still running/);
+  await staysOpen({ last: runs(90, '00:01', SEC) }, /has just started again/);
+  const node = { log: asks('/opt/homebrew/Cellar/node/22/bin/node', 61), names: { 1: 'node' } };
+  await staysOpen({ ...node, ps: runs(90, '01:00', 'npm', 'node') }, /still running/);
+  await staysOpen({ ...node, last: runs(90, '00:01', 'npm', 'node') }, /has just started again/);
+  await staysOpen({ log: asks('/Applications/Café.app/Contents/MacOS/Café', 61), names: { 1: 'Café' }, ps: runs(90, '01:00', '/Applications/CafM-CM-).app/Contents/MacOS/CafM-CM-)') }, /could be missed/);
+  await staysOpen({ log: asks('/Applications/Docker (1).app/Contents/MacOS/com.docker.backend', 61), names: { 1: 'Docker' }, ps: runs(61, '03:10', '/Applications/Docker (1).app/Contents/MacOS/com.docker.backend') }, /still running/);
+  await staysOpen({ log: asks('/Applications/Docker (1).app/Contents/MacOS/com.docker.backend', 61), names: { 1: 'Docker' } }, /not certain/);
+  await staysOpen({ ps: runs(90, '01:00', '/USR/BIN/SECURITY') }, /still running/);
+  await staysOpen({ last: runs(90, '00:01', '/USR/BIN/SECURITY') }, /has just started again/);
+  await staysOpen({ log: asks('/opt/bin/a-name-longer-than-sixteen', 61), ps: runs(90, '01:00', 'x', 'a-name-longer-than-sixteen') }, /still running/);
+});
+
+test('a keychain prompt that Deny could not close stays for the agent, and is tried ever less often', async () => {
+  for (const [o, why] of [[{ says: null, closes: false }, /Accessibility/], [{ says: { no: 'its window could not be found' }, closes: false }, /could not be found/], [{ closes: false }, /did not close/]]) {
+    const b = box(o), sent = [];
+    for (let i = 1; i < 120; i += 1) {
+      assert.equal(await b.look(i), 1);
+      b.up = await tellOfPrompts(b.up, async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + i * MIN });
+    }
+    assert.ok(b.pressed.length > 1 && b.pressed.length < 15, `${b.pressed.length} tries: each can open a tab in Orca`);
+    assert.equal(b.logged.length, 2); assert.match(b.logged[0], /^looking to press Deny/); assert.match(b.logged[1], why);
+    assert.equal(sent.length, 1); assert.match(sent[0], b.says?.no || !b.says ? /has changed nothing about this prompt, and/ : /pressed Deny on .* did not close/);
+    assert.equal(b.ranges.length, 1, 'telling the agent keeps who asked');
+  }
+});
+
+test('the log and the notice never claim what is not known about a press', async () => {
+  const lost = { no: 'the script that presses Deny gave no answer', unsure: true };
+  const gone = async (says) => { const b = box({ says }); assert.equal(await b.look(2), 0); return b.logged.at(-1); };
+  assert.match(await gone(lost), /^the keychain prompt 1 is gone .* not known$/);
+  for (const says of [null, { no: 'the prompt does not name it' }]) assert.match(await gone(says), /went away without Housesitter pressing anything$/);
+  const later = box({ closes: false }); await later.look(2); later.open = []; later.says = { no: 'its window could not be found' };
+  assert.equal(await later.look(20), 0); assert.match(later.logged.at(-1), /is gone since Housesitter first looked to press Deny, .* not known$/, 'an earlier press');
+  for (const [says, told] of [[{}, /looked to press Deny on .* can't tell whether it did/], [lost, /looked to press Deny on .* can't tell whether it did/], [null, /has changed nothing about this prompt/]]) {
+    const b = box({ says }), sent = []; b.blind = true;
+    assert.equal(await b.look(2), 1); assert.match(b.logged.at(-1), /could not be read$/);
+    await tellOfPrompts(b.up, async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + 6 * MIN });
+    assert.match(sent.join(), told);
+  }
+});
+
+// .github/workflows/prompts.yml runs this: a made-up item in a keychain of its own, and the prompt macOS really draws for it.
+test('a real Mac: a keychain prompt stays while its program runs and closes once it has ended', { skip: !process.env.REAL_PROMPT && 'set REAL_PROMPT=1 on a Mac nobody uses' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-keychain-')), chain = path.join(dir, 't.keychain-db'), sec = (...a) => execFileSync('/usr/bin/security', a, { stdio: 'pipe' });
+  const deps = realDeps({ state: dir }), logged = [], wait = (s) => new Promise((ok) => { setTimeout(ok, s * 1000); });
+  sec('create-keychain', '-p', 'made-up', chain); sec('unlock-keychain', '-p', 'made-up', chain); sec('add-generic-password', '-a', 'a', '-s', 'housesitter-test', '-w', 'made-up', '-T', '', chain);
+  const asker = spawn('/usr/bin/security', ['find-generic-password', '-s', 'housesitter-test', '-w', chain], { stdio: 'ignore' }), ended = new Promise((ok) => { asker.once('exit', ok); });
+  let up = [], second;
+  const look = async () => { ({ up } = await openPrompts(up, { ...deps, looked: [] })); up = await closeAbandoned(up, { deps, log: (l) => { console.log(l); logged.push(l); } }); };
+  try {
+    for (let i = 0; i < 30 && !up.length; i += 1) { await wait(2); await look(); }
+    assert.equal(up.length, 1, 'macOS drew the prompt'); console.log('it says:', JSON.stringify(await deps.words(['SecurityAgent'])));
+    await wait(35); await look();
+    assert.equal(up.length, 1); assert.equal(asker.exitCode, null, 'the prompt was not answered'); assert.match(logged.join('\n'), /security \(\d+\) asked, and it or another copy of it is still running/);
+    asker.kill('SIGKILL'); await ended; await wait(3);
+    assert.equal((await openPrompts(up, { ...deps, looked: [] })).up.length, 1, 'macOS leaves it up');
+    const box1 = Number(up[0].key.split(' ')[1]);
+    second = spawn('/usr/bin/security', ['find-generic-password', '-s', 'housesitter-test', '-w', chain], { stdio: 'ignore' }); await wait(5);
+    assert.deepEqual(await deps.deny(box1, ['security']), { no: 'it has just started again' }, 'the last look, right before the press');
+    await look(); assert.equal(second.exitCode, null); assert.ok(up.some((w) => w.key === `SecurityAgent ${box1}`)); console.log('with a second asker:', JSON.stringify(up));
+    second.kill('SIGKILL');
+    // macOS holds the second one's prompt back and draws it once the first has closed. Nobody waits for that one either.
+    for (let i = 0, none = 0; i < 40 && none < 2; i += 1) { await wait(5); await look(); none = up.length ? 0 : none + 1; }
+    assert.deepEqual(up, []); assert.match(logged.join('\n'), new RegExp(`^closed the keychain prompt ${box1}, `, 'm'));
+  } finally { asker.kill('SIGKILL'); second?.kill('SIGKILL'); try { sec('delete-keychain', chain); } catch { /* a runner */ } fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,6 +1,5 @@
 // `housesitter restart-copilot --heartbeat`: a look at the GitHub Copilot app that spends no model tokens, run by launchd
-// every 30 s. It never closes or limits the Copilot app. Under measured low memory it can continue a listed app only after
-// that app's own check repeatedly fails and its unchanged process is stopped, not traced.
+// every 30 s. It never closes or limits the app: memory and freezes are the app's own bugs, and go to its issues.
 //
 //   the app is gone       → on a Mac that keeps it open: open it, every time. Elsewhere: only after a crash report, or when
 //                           sessions were working and it has been gone 5 min. A quit by a person stays quit.
@@ -14,11 +13,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { atomicState } from './calendar-jobs.mjs';
 import { appGeneration, appReady, appRestores, findMain, finishResumes, isDone, pendingRestart, restart, resumeSummary, runInProgress, skipOf, snapshot, stateDir, T, unheldResults, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
-import { memoryPass, realMemoryDeps } from './memory-watch.mjs';
-import { memoryWarningPass, realDeps as realPromptDeps } from './prompts.mjs';
 import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
 import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, withoutMessages, writeJson } from './recovery.mjs';
 
@@ -149,15 +145,11 @@ export function realHeartbeatDeps({ home = os.homedir(), copilotHome, hackamore,
   const file = path.join(state, 'heartbeat.json');
   const diag = path.join(home, 'Library', 'Logs', 'DiagnosticReports');
   const tell = realTell({ state, home });
-  const memory = realMemoryDeps({ state });
-  const memoryWindows = realPromptDeps({ state, home });
   const d = {
     ...base,
     state, bin, node, userHome: home,
     readState: () => readJson(file, {}),
-    writeState: (o) => { fs.mkdirSync(state, { recursive: true }); atomicState(file, o); },
-    memory,
-    memoryWindows,
+    writeState: (o) => writeJson(file, o),
     runInProgress: () => Boolean(runInProgress(state)),
     // How many sessions the app says are running: one cheap query, so a gone app can be told from one a person quit.
     busyCount: async () => Number((await d.sql('SELECT COUNT(*) AS n FROM sessions WHERE is_running = 1 AND archived_at IS NULL'))[0]?.n || 0),
@@ -322,41 +314,6 @@ export async function pass(opts, deps, say = () => {}) {
   const save = (extra = {}) => { if (!opts.dry_run) deps.writeState({ ...st, ...extra, beat_at: iso(deps.now()) }); };
   const gap = st.beat_at ? now - Date.parse(st.beat_at) : 0;
   const stall = gap >= t.stall ? { from: Date.parse(st.beat_at), to: now } : null;
-
-  if (!opts.dry_run && deps.memory) {
-    const notices = [];
-    let memory = null, warning = null, memoryError = null;
-    try {
-      memory = await memoryPass(st.memory_watch, deps.memory, now);
-      st.memory_watch = memory.state;
-      if (memory.message) notices.push(memory.message);
-    } catch (e) {
-      out(`could not check memory recovery safely: ${String(e.message || e).slice(0, 160)}`);
-      memoryError = 'Housesitter could not check memory safely, so it sent no signal.';
-      notices.push(memoryError);
-    }
-    if (deps.memoryWindows) {
-      try {
-        const pendingWarning = Object.values(st.memory_warnings || {}).some((item) => !item.closed);
-        warning = await memoryWarningPass(st.memory_warnings, deps.memoryWindows, now, memory?.pressure?.short === true || pendingWarning);
-        st.memory_warnings = warning.state;
-        if (warning.message) {
-          const users = memory?.users?.map((u) => `${u.process} ${u.resident_mb} MB`).join('; ');
-          notices.push(`${warning.message}${users ? ` Largest resident-memory users: ${users}.` : ''}`);
-        }
-      } catch {
-        warning = { problem: 'Housesitter could not check a possible system memory warning and left windows alone.' };
-      }
-    }
-    const problems = [memory?.problem, warning?.problem, memoryError].filter(Boolean);
-    st.memory_status = { at: iso(now), problem: problems.join(' ') || null };
-    if (notices.length) st.memory_notice_pending = notices.join(' ');
-    if (st.memory_notice_pending) {
-      const told = await deps.tell(st.memory_notice_pending, { notice: null }).catch(() => ({ ok: false }));
-      if (told?.ok === false) out('memory notice was not accepted by the agent; it will be tried again');
-      else delete st.memory_notice_pending;
-    }
-  }
 
   // The Mac's own gap first: it is recorded whatever else happens in this run.
   if (!opts.dry_run) {
