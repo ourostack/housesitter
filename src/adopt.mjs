@@ -77,8 +77,9 @@ export const defaultRefs = (name) => ({ admin: `keychain:housesitter/${name}-kvm
 export function kvmAddress({ kvm, location } = {}) {
   const all = kvm?.endpoints || [];
   const e = all.find((v) => Boolean(v.fallback) === (location !== 'away')) || all[0];
-  return e?.url.replace(/^https:\/\//, '') || null;
+  return e ? bare(e.url) : null;
 }
+const bare = (url) => url.replace(/^https:\/\//, '');
 
 const endpointHost = (url) => new URL(url).hostname.toLowerCase().replace(/\.$/, '');
 const fingerprintKey = (pin) => pin?.toUpperCase().replace(/:/g, '');
@@ -207,31 +208,37 @@ export function steps() {
         const conflict = (reason) => ({ ok: false, stop: true, detail: `${reason}. Check the per-Mac config and run housesitter adopt ${x.name} --address <its KVM address> again` });
         const existing = pairingConflict(x.name, x.mac, x.macs, x.address);
         if (existing) return conflict(existing);
-        if (!x.address && Object.keys(x.macs || {}).some((name) => name !== x.name)) {
+        const pinned = x.mac.kvm?.tls_sha256;
+        // The usual saved address first. Away from home only the tailnet name answers, and the pin says whether it is the KVM.
+        const usual = kvmAddress(x.mac), saved = !usual ? [] : [...new Set([usual, ...(pinned ? x.mac.kvm.endpoints.map(({ url }) => bare(url)) : [])])];
+        if (!x.address && !saved.length && Object.keys(x.macs || {}).some((name) => name !== x.name)) {
           return conflict('another Mac is already configured; automatic KVM discovery is disabled for this adoption');
         }
-        const cands = x.address ? [x.address] : await x.deps.candidates();
+        const cands = x.address ? [x.address] : saved.length ? saved : await x.deps.candidates();
+        const others = [];
         for (const a of cands) {
+          let apiClosed = false, inited = null;
           try {
             const r = await x.deps.request({ url: `https://${a}/api/init/is_inited`, pin: null, timeoutMs: 4000 });
             if (r.status === 404) {
               const home = await x.deps.request({ url: `https://${a}/`, pin: null, timeoutMs: 4000 }).catch(() => null);
               if (!home || !/glkvm|gl\.inet|pikvm|kvm/i.test(home.body.toString('utf8'))) continue;
-              x.apiClosed = true;
-            } else if (r.status === 401 || r.status === 403) { x.inited = true; } // PiKVM: no first-run API, auth required
+              apiClosed = true;
+            } else if (r.status === 401 || r.status === 403) { inited = true; } // PiKVM: no first-run API, auth required
             else if (r.status !== 200) continue;
-            if (!x.apiClosed && x.inited == null) x.inited = Boolean(JSON.parse(r.body.toString('utf8')).result?.is_inited);
+            if (!apiClosed && inited == null) inited = Boolean(JSON.parse(r.body.toString('utf8')).result?.is_inited);
             const duplicate = pairingConflict(x.name, x.mac, x.macs, a, r.fingerprint);
             if (duplicate) return conflict(duplicate);
-            x.address = a; x.fingerprint = r.fingerprint;
-            const pinned = x.mac.kvm?.tls_sha256;
-            if (pinned != null && pinned !== x.fingerprint) return { ok: false, stop: true, detail: `the KVM at ${a} did not show its pinned certificate. Check the address and certificate before running housesitter adopt ${x.name} again` };
+            if (pinned != null && pinned !== r.fingerprint) { others.push(a); continue; }
+            Object.assign(x, { address: a, fingerprint: r.fingerprint, ...(apiClosed ? { apiClosed } : { inited }) });
             const want = x.expectFingerprint && x.expectFingerprint.toUpperCase().replace(/[^0-9A-F]/g, '');
             if (x.expectFingerprint && want !== x.fingerprint.replace(/:/g, '')) return { ok: false, stop: true, detail: `the KVM at ${a} shows certificate ${x.fingerprint}, not the one you read on the KVM itself (--fingerprint). Stopping: something else may be answering` };
             return { ok: true, detail: `KVM at ${a} (${x.apiClosed ? 'its REST API is off, as GL.iNet ships it' : x.inited ? 'already set up' : 'new, not set up yet'}); certificate ${x.fingerprint}${want ? ', the one you read on the KVM itself' : ' (trusted on first use: adopt on a network you trust, or pass --fingerprint with the one the KVM shows itself; docs/security.md)'}` };
           } catch { /* next */ }
         }
-        return { ok: false, stop: true, detail: `no KVM answered (${cands.length} candidate${cands.length === 1 ? '' : 's'}: ${cands.join(', ') || 'none'}). Check its Ethernet and power lights, or pass --address <ip> from your router's client list.` };
+        const tailnet = cands.find((a) => !others.includes(a) && /\.ts\.net\.?$/i.test(a));
+        if (others.length) return { ok: false, stop: true, detail: `the device at ${others[0]} did not show its pinned certificate${tailnet ? `, and ${tailnet} did not answer. Away from home, check that Tailscale is on here. Otherwise check` : '. Check'} the address and certificate before running housesitter adopt ${x.name} again` };
+        return { ok: false, stop: true, detail: `no KVM answered (${cands.length} candidate${cands.length === 1 ? '' : 's'}: ${cands.join(', ') || 'none'}). ${tailnet ? 'Away from home, check that Tailscale is on here. At home, check the KVM\'s' : 'Check its'} Ethernet and power lights, or pass --address <ip> from your router's client list.` };
       },
     },
     {
