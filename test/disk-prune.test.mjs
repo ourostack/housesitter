@@ -2721,35 +2721,36 @@ test('git is asked about the link, not the folder it leads to; above the floor t
   } finally { f.done(); }
 });
 
-test('removing node_modules leaves an idle Rust build removable; recent source edits and tracked deletions keep builds', async () => {
+test('deleting ignored folders from an idle checkout leaves its build to go; a new or missing file Git knows of, or anything it cannot judge, keeps it', async () => {
   const f = linkedBuilds();
   try {
-    const idle = f.linked('idle'), changed = f.linked('changed'), deleted = f.linked('deleted'), moved = f.linked('moved');
-    const newest = f.newest();
-    const modules = path.join(idle.checkout, 'node_modules');
-    f.put(path.join(modules, 'dep', 'package.json'));
-    f.put(path.join(f.main, '.git', 'info', 'exclude'), 'node_modules/\n');
-    for (const x of [idle, changed, deleted, moved, newest]) f.age(x.checkout);
-    f.age(path.join(f.main, '.git', 'worktrees'));
-    const at = new Date(Date.now() - 5 * 3600000);
-    const reflogs = fs.readdirSync(path.join(f.main, '.git', 'worktrees'), { recursive: true }).filter((n) => n.endsWith('logs/HEAD')).map((n) => path.join(f.main, '.git', 'worktrees', n));
-    for (const log of reflogs) {
-      fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replace(/> \d+ /g, `> ${Math.floor(at.getTime() / 1000)} `));
-      fs.utimesSync(log, at, at);
-    }
-    fs.rmSync(modules, { recursive: true });
-    f.put(path.join(changed.checkout, 'engine', 'Cargo.toml'), 'changed');
-    fs.rmSync(path.join(deleted.checkout, 'engine', 'Cargo.toml'));
-    const movedFile = path.join(moved.checkout, 'moved-in.txt');
-    f.put(movedFile);
-    fs.utimesSync(movedFile, at, at);
+    f.put(path.join(f.main, '.gitignore'), 'node_modules\ncache\n'); f.put(path.join(f.main, 'docs', 'only.md'));
+    f.g(f.main, 'add', '.'); f.g(f.main, 'commit', '-qm', 'more');
+    const at = (h) => new Date(Date.now() - h * 3600000);
+    const names = ['idle', 'untracked', 'edited', 'deleted', 'folder', 'moved', 'emptydir', 'ignoredin', 'nested', 'broken'];
+    const all = Object.fromEntries(names.map((n) => [n, f.linked(n)])), newest = f.newest();
+    const inn = (n, ...p) => path.join(all[n].checkout, ...p), quietly = (dir, act) => { act(); fs.utimesSync(dir, at(5), at(5)); };
+    for (const n of names) f.put(inn(n, 'node_modules', 'dep', 'package.json'));
+    f.put(inn('untracked', 'docs', 'mine.md')); fs.rmSync(inn('untracked', 'engine', 'Cargo.toml')); // both long ago, in other folders
+    f.put(inn('ignoredin', 'cache', 'a')); f.put(inn('nested', 'cache', 'repo', '.git', 'HEAD')); f.put(inn('nested', 'cache', 'repo', 'b'));
+    for (const x of [...Object.values(all), newest]) f.age(x.checkout);
+    const logs = path.join(f.main, '.git', 'worktrees'); // the checkouts were made long ago too
+    for (const n of fs.readdirSync(logs)) { const log = path.join(logs, n, 'logs', 'HEAD'); fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replace(/> \d+ /g, `> ${Math.floor(at(5) / 1000)} `)); }
+    f.age(logs);
 
-    const result = await f.sweep({ free: 90 });
-    assert.deepEqual(result.removed, ['wt-idle']);
-    assert.ok(fs.existsSync(changed.dir), 'a recent tracked file change keeps its build');
-    assert.ok(fs.existsSync(deleted.dir), 'a tracked file deletion keeps its build');
-    assert.ok(fs.existsSync(moved.dir), 'a moved-in file is found in Git status even with an old mtime');
-    assert.ok(fs.existsSync(newest.dir), 'the newest finished build remains available');
+    for (const n of ['idle', 'untracked']) fs.rmSync(inn(n, 'node_modules'), { recursive: true });
+    f.put(inn('edited', 'engine', 'Cargo.toml'), 'changed');
+    fs.rmSync(inn('deleted', 'engine', 'Cargo.toml'));
+    fs.rmSync(inn('folder', 'docs'), { recursive: true });
+    f.put(inn('moved', 'in.txt')); fs.utimesSync(inn('moved', 'in.txt'), at(5), at(5));
+    quietly(inn('emptydir'), () => fs.mkdirSync(inn('emptydir', 'new')));
+    fs.rmSync(inn('ignoredin', 'cache', 'a'));
+    fs.rmSync(inn('nested', 'cache', 'repo', 'b'));
+    quietly(inn('broken'), () => fs.writeFileSync(inn('broken', '.git'), 'gitdir: /nowhere\n')); fs.utimesSync(inn('broken', '.git'), at(5), at(5));
+    fs.rmSync(inn('broken', 'node_modules'), { recursive: true });
+
+    assert.deepEqual((await f.sweep({ free: 90 })).removed, ['wt-idle', 'wt-untracked']);
+    for (const n of names.slice(2)) assert.ok(fs.existsSync(path.join(all[n].dir, 'debug', 'app')), `${n} keeps its build`);
   } finally { f.done(); }
 });
 

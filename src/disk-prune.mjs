@@ -1092,7 +1092,8 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
     if (Date.now() > stageEnd) { turn?.cut('builds', keyOf(x)); wait(x.dir); continue; }
     const quietMs = (x.standalone || x.loose) && t.safeMode ? t.safeBuildOutputQuiet : t.buildOutputQuiet;
     const isQuiet = (d) => {
-      if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs, true) : deps.quietFor(d, quietMs) >= quietMs);
+      // Deleting its node_modules must not keep an idle checkout's build another two hours; anything else is judged by every time in it.
+      if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs, { ignoredDeletes: Boolean(x.checkout) && d === x.checkout }) : deps.quietFor(d, quietMs) >= quietMs);
       return quiet.get(d);
     };
     if (!isQuiet(scope) || (x.link && !isQuiet(x.dir))) { keep(K, `${what} changed within ${quietMs / 3600000} h`, x.dir); continue; }
@@ -1720,6 +1721,27 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     return r;
   };
   const git = (d, args, o) => runGit(d, ['-C', d], args, o);
+  // Whether the folders in `touched`, whose own times are all that is new in checkout d, can only have lost something Git ignores.
+  // A missing tracked file or an untracked one there may be older than that, but then it holds the build only until the folder's time is old.
+  const onlyIgnoredWent = (d, touched) => {
+    const inside = (p, dir) => p === dir || p.startsWith(`${dir}/`), nfc = (p) => p.normalize('NFC'), folders = new Set(touched.map(nfc));
+    const list = (...a) => {
+      const r = git(d, ['--no-optional-locks', 'ls-files', '-z', ...a]);
+      return r.status === 0 && !r.error ? r.stdout.split('\0').filter(Boolean).map((n) => path.join(d, n).replace(/\/$/, '')) : null;
+    };
+    // Git says nothing of what is in its own folder, a repository inside this one or a submodule.
+    for (const p of touched) for (let q = p; q !== d; q = path.dirname(q)) if (path.basename(q) === '.git' || fs.existsSync(path.join(q, '.git'))) return false;
+    const gone = list('--deleted'), untracked = gone && list('--others', '--exclude-standard', '--directory'), ignored = untracked && list('--others', '--ignored', '--exclude-standard', '--directory');
+    if (!ignored) return false;
+    for (const p of gone) {
+      let q = path.dirname(p);
+      while (q !== d && !fs.existsSync(q)) q = path.dirname(q);
+      if (folders.has(nfc(q))) return false;
+    }
+    if (untracked.some((p) => folders.has(nfc(path.dirname(p))))) return false;
+    const hidden = [...untracked, ...ignored].map(nfc);
+    return ![...folders].some((f) => hidden.some((p) => inside(f, p)));
+  };
   const gitAt = (common, args, o) => runGit(common, ['--git-dir', common], args, o);
   // A clean result carries the same Git settings into the final check Git does during removal.
   const cleanWithIgnored = (d, allowInstall = true) => {
@@ -2463,28 +2485,14 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const sessionSizes = Object.fromEntries(largest.slice(0, limit));
       return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
-    // True when nothing in d changed for `ms`: directory mtimes are ignored, since removing children updates them.
-    quietSince: (d, ms, checkGitChanges = false) => {
-      const cutoff = Date.now() - ms;
+    // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.
+    // With `ignoredDeletes`, d is a checkout, and a folder's own new time doesn't count when all Git can say of it is that something ignored went from it.
+    quietSince: (d, ms, { ignoredDeletes = false } = {}) => {
+      const cutoff = Date.now() - ms, touched = [];
       let st; try { st = fs.lstatSync(d); } catch { return false; }
-      if (Math.max(st.isDirectory() ? 0 : st.mtimeMs, gitActivity(d)) >= cutoff) return false;
+      const counts = (p, x) => x.mtimeMs >= cutoff && !(ignoredDeletes && x.isDirectory() && touched.push(p));
+      if (counts(d, st) || gitActivity(d) >= cutoff) return false;
       if (!st.isDirectory()) return true;
-      if (checkGitChanges && fs.existsSync(path.join(d, '.git'))) {
-        const status = git(d, ['--no-optional-locks', 'status', '--porcelain=v1', '-z']);
-        if (status.error || status.status !== 0) return false;
-        const changed = status.stdout.split('\0').some((entry) => {
-          const code = entry.slice(0, 2);
-          if (['A', 'D', 'R', 'C'].includes(code[0]) || ['A', 'D', 'R', 'C'].includes(code[1])) return true;
-          if (code !== '??') return false;
-          const untracked = path.resolve(d, entry.slice(3));
-          try {
-            if (!fs.lstatSync(untracked).isSymbolicLink()) return true;
-            const relative = path.relative(fs.realpathSync(d), fs.realpathSync(untracked));
-            return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-          } catch { return true; }
-        });
-        if (changed) return false;
-      }
       const stack = [d];
       while (stack.length) {
         const cur = stack.pop();
@@ -2492,11 +2500,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         for (const e of ents) {
           const p = path.join(cur, e.name);
           let est; try { est = fs.lstatSync(p); } catch { return false; }
+          if (counts(p, est)) return false;
           if (est.isDirectory()) stack.push(p);
-          else if (est.mtimeMs >= cutoff) return false;
         }
       }
-      return true;
+      return !touched.length || onlyIgnoredWent(d, touched);
     },
     // The folder's own modification time: a clone is created whole and never touched, so its age is its folder's.
     mtimeOf: (d) => { try { return fs.statSync(d).mtimeMs; } catch { return Date.now(); } },
