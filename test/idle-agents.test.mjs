@@ -182,6 +182,24 @@ test('more idle scratch than one run can check has all been checked after a few 
   } finally { m.done(); }
 });
 
+test('listing the temp folders takes longer than a run has, and every one still gets its turn; the largest one kept for a reason is named', async () => {
+  const m = mac(), root = path.join(m.home, 'shared'), names = Array.from({ length: 10 }, (_, i) => `t${i}`), checked = [];
+  const idle = () => { const real = m.deps.idle(); return { ...real, processes: () => [], locked: () => false, tempFolders: () => { slowly(2500); return real.tempFolders(); }, saved: (d) => { checked.push(path.basename(d)); slowly(300); return d.endsWith('t9') || 'it is not saved'; } }; };
+  // Measuring takes so long that a run has time for one folder.
+  const size = (d, o) => { if (o) slowly(150); return m.deps.size(d, o); };
+  try {
+    for (const n of names) write(path.join(root, n, 'big.bin'), Buffer.alloc(2 * 1048576));
+    write(path.join(root, 'a-small', 'f'));
+    age(root);
+    const first = await m.sweep({ ...SHORT, keptMeasure: 100 }, {}, { idle, size, openSnapshot: () => () => false });
+    assert.ok(checked.length && checked.length < names.length, 'some were checked, not all');
+    assert.deepEqual(first.largest_kept.map((x) => [path.basename(x.dir), x.why]), [['t0', 'temp folder: it is not saved']]);
+    for (let i = 0; fs.existsSync(path.join(root, 't9')) && i < 12; i++) await m.sweep(SHORT, {}, { idle, openSnapshot: () => () => false });
+    assert.deepEqual(fs.readdirSync(root).sort(), ['a-small', ...names.slice(0, -1)]);
+    assert.deepEqual([...new Set(checked)], names);
+  } finally { m.done(); }
+});
+
 test('a run that ends while it clears folders gives none of them a new change time, and every folder goes in the end', async () => {
   const m = mac(), names = Array.from({ length: 50 }, (_, i) => `s${String(i).padStart(2, '0')}`), left = () => fs.readdirSync(m.pad);
   const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: () => true });
