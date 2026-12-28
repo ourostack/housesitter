@@ -2,10 +2,11 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AGENTS, agentPath, agentPlist, installAgent, readRecovery, realTell, recoveryLine, renderRecovery, retireAgents, RETIRED, startTurn, withoutMessages } from '../src/recovery.mjs';
+import { AGENTS, agentPath, agentPlist, installAgent, KEEP_AWAKE, readRecovery, realTell, recoveryLine, renderRecovery, retireAgents, RETIRED, startTurn, withoutMessages } from '../src/recovery.mjs';
 
 test('the calendar check is installed at login and by the clock, since launchd holds interval jobs until a login finishes', () => {
   const a = AGENTS.calendar;
@@ -58,6 +59,21 @@ test('installAgent leaves a label in launchd_disabled alone', async () => {
   const calls = [];
   const r = await installAgent({ label: 'x.held', program: ['n'], env: {}, every: 60, logName: 'x.log', home: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-held-')), launchctl: async (a) => { calls.push(a); return { code: 0, stderr: '' }; }, held: ['x.held'] });
   assert.equal(r.held, true); assert.equal(calls.length, 0); assert.equal(fs.existsSync(r.plist), false);
+});
+
+test('keep-awake holds the Mac awake unless it is listed as off, and then it says so and unloads itself', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keep awake-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, 'config.json'), put = (name, text) => fs.writeFileSync(path.join(dir, name), text, { mode: 0o755 });
+  for (const name of ['launchctl', 'caffeinate']) put(name, `#!/bin/sh\necho ${name} "$@"\n`);
+  if (process.platform !== 'darwin') put('plutil', `#!${process.execPath}\nconst v = JSON.parse(require('fs').readFileSync(process.argv.at(-1), 'utf8'))[process.argv[3]];\nif (!v) process.exit(1);\nprocess.stdout.write(JSON.stringify(v));\n`);
+  const start = (text) => {
+    if (text === null) fs.rmSync(config, { force: true }); else fs.writeFileSync(config, text);
+    return spawnSync(KEEP_AWAKE.program[0], KEEP_AWAKE.program.slice(1), { encoding: 'utf8', env: { PATH: `${dir}:/usr/bin:/bin`, HOUSESITTER_CONFIG: config } }).stdout;
+  };
+  const list = (...labels) => JSON.stringify({ launchd_disabled: labels });
+  for (const on of [null, '{}', list(), list('com.example.job', `${KEEP_AWAKE.label}-2`), '{ "launchd_disabled": [']) assert.equal(start(on), 'caffeinate -imsu\n', String(on));
+  assert.match(start(list('com.example.job', KEEP_AWAKE.label)), new RegExp(`^\\S+Z ${KEEP_AWAKE.label} is listed under launchd_disabled in .*config\\.json, so it did nothing\\nlaunchctl bootout gui/\\d+/${KEEP_AWAKE.label}\\n$`));
 });
 
 test('installAgent loads a job that was mid-run once launchd has let go of it', async () => {

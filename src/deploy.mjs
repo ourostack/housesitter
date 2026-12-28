@@ -16,7 +16,7 @@ import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { WATCH as MEMORY } from './memory.mjs';
-import { CLEANERS } from './recovery.mjs';
+import { CLEANERS, KEEP_AWAKE } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;
@@ -210,6 +210,11 @@ function planJob({ label, text, cur, bin, liveBinPath }) {
   const isCopy = (p) => p.endsWith(`/${bin}`) && !p.startsWith(cur + path.sep);
   const pick = (raw) => (isCopy(raw) ? liveBinPath : raw);
   const args = programArgs(text);
+  // Before it could be listed as off, this job was caffeinate alone.
+  if (label === KEEP_AWAKE.label && args.join(' ') === '/usr/bin/caffeinate -imsu') {
+    const next = text.replace(/(<key>ProgramArguments<\/key>\s*<array>)[\s\S]*?(\s*<\/array>)/, (m, open, close) => `${open}${KEEP_AWAKE.program.map((a) => `\n    <string>${esc(a)}</string>`).join('')}${close}`);
+    return { label, rewrite: true, next, scripts: [], runsLive: false, keepAlive: true };
+  }
   const next = rewriteArgs(text, pick);
   const scripts = [];
   let runsLive = args.some((a) => pick(a).startsWith(cur + path.sep));

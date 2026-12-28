@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { KEEP_AWAKE } from '../src/recovery.mjs';
 import { currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
 
 const UID = 501;
@@ -94,6 +95,8 @@ test('a good deploy swaps current, rewrites and reloads the clone-pointing jobs,
   assert.ok(lc.calls.includes(`bootout gui/${UID}/bot.ouro.housesitter.heartbeat`) && lc.calls.some((c) => c.startsWith(`bootstrap gui/${UID} `) && c.includes('heartbeat.plist')));
   assert.ok(lc.calls.includes(`kickstart -k gui/${UID}/bot.ouro.housesitter.copilot-resume`), 'a KeepAlive job on the release is kicked');
   assert.ok(!lc.calls.some((c) => c.includes('keep-awake') && c.startsWith('kickstart')), 'a job that does not run this code is not restarted');
+  assert.deepEqual(programArgs(readPlist(f, KEEP_AWAKE.label)), KEEP_AWAKE.program, 'a keep-awake from before it could be listed as off gets the one that can');
+  assert.ok(lc.calls.includes(`bootout gui/${UID}/${KEEP_AWAKE.label}`), 'and is reloaded to run it');
   const watch = readPlist(f, 'bot.ouro.housesitter.watch-kvm.mini');
   assert.ok(watch.includes(liveBinPath) && !watch.includes(cloneBin), 'an unloaded job is rewritten, so it loads the live release');
   assert.ok(!lc.calls.some((c) => c.includes('watch-kvm') && !c.startsWith('print')), 'and nothing is reloaded for it');
@@ -104,6 +107,7 @@ test('a good deploy swaps current, rewrites and reloads the clone-pointing jobs,
   assert.equal(again.ok, true);
   assert.equal(again.already_live, true);
   assert.ok(!lc2.calls.some((c) => c.startsWith('bootout') && c.includes('heartbeat')), 'a job already on the release is not reloaded again');
+  assert.ok(!lc2.calls.some((c) => c.startsWith('bootout') && c.includes('keep-awake')), 'nor is a keep-awake that already checks the list');
   assert.equal(liveBin('/clone/bin/housesitter.mjs', { home: f.home }), liveBinPath, 'the installers write the live bin once a current link exists');
   fs.rmSync(f.base, { recursive: true, force: true });
 });

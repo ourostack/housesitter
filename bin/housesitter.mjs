@@ -1544,6 +1544,8 @@ const listedOff = () => { try { return loadConfig().launchd_disabled.includes(la
 async function run() {
   if (!launchdJob || !listedOff()) return main();
   console.log(`${new Date().toISOString()} ${launchdJob} is listed under launchd_disabled in ${configPath()}, so it did nothing`);
+  // launchd restarts this one whenever it ends, every ten seconds for as long as it's loaded.
+  if (launchdJob === Copilot.KEEPER_LABEL) spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/${launchdJob}`]);
   return 0;
 }
 run().then((code) => exit(launchdJob ? 0 : code ?? 0)).catch((e) => {
