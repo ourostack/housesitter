@@ -544,7 +544,9 @@ test('the log and the notice never claim what is not known about a press', async
   const gone = async (says) => { const b = box({ says }); assert.equal(await b.look(2), 0); return b.logged.at(-1); };
   assert.match(await gone(lost), /^the keychain prompt 1 is gone .* not known$/);
   for (const says of [null, { no: 'the prompt does not name it' }]) assert.match(await gone(says), /went away without Housesitter pressing anything$/);
-  for (const [says, told] of [[{}, /tried to press Deny on .* could not tell/], [lost, /tried to press Deny on .* could not tell/], [null, /has changed nothing about this prompt/]]) {
+  const later = box({ closes: false }); await later.look(2); later.open = []; later.says = { no: 'its window could not be found' };
+  assert.equal(await later.look(20), 0); assert.match(later.logged.at(-1), /is gone since Housesitter first looked to press Deny, .* not known$/, 'an earlier press');
+  for (const [says, told] of [[{}, /looked to press Deny on .* can't tell whether it did/], [lost, /looked to press Deny on .* can't tell whether it did/], [null, /has changed nothing about this prompt/]]) {
     const b = box({ says }), sent = []; b.blind = true;
     assert.equal(await b.look(2), 1); assert.match(b.logged.at(-1), /could not be read$/);
     await tellOfPrompts(b.up, async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + 6 * MIN });
