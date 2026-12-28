@@ -331,9 +331,12 @@ async function fleetCheckIn(opt, json, password = null) {
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
+  // After the check-in, which must not wait for the log or the screen.
+  const open = job && !opt.uninstall && !unread ? await Prompts.closeAbandoned(up, { log: (l) => console.log(`${new Date().toISOString()} ${l}`) }) : up;
+  keepPrompts(open, up);
   if (fleet.tell && !opt.uninstall) {
     const own = macName(os.hostname(), cfg);
-    if (!unread) keepPrompts(await Prompts.tellOfPrompts(up, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), up);
+    if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), open);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
