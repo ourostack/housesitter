@@ -214,9 +214,9 @@ heard = page.kvm_macs
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
 
 
-def house(port, *macs):
+def house(port, *macs, guest=False):
     """A house of its own for the app's pictures: its first Mac's KVM is at `port`, and every other Mac's at one of its own,
-    unless nothing answers there or the Mac has no KVM."""
+    unless nothing answers there or the Mac has no KVM. To a `guest`, who isn't their owner, no KVM says what may be done."""
     def tell(at, rows):
         class Kvm(page.Handler):
             def seen(self):
@@ -227,7 +227,8 @@ def house(port, *macs):
         return "http://127.0.0.1:%d/" % kvm.server_address[1]
 
     def own(m):
-        return dict({k: v for k, v in m.items() if k != "kvm"}, here=True, action=["power_cycle", "Restart"] if m["word"] == "Frozen" else None, housesitter="Housesitter")
+        seen = dict({k: v for k, v in m.items() if k != "kvm"}, here=True)
+        return seen if guest else dict(seen, action=["power_cycle", "Restart"] if m["word"] == "Frozen" else None, housesitter="Housesitter")
 
     rows = [own(macs[0])]
     for m in macs[1:]:
@@ -267,6 +268,7 @@ if not config and args[:1] != ["0"]:  # on any free port others may run beside i
     house(4185, dict(ADA), dict(GRACE), mac("Studio", "Ada", "Frozen", "bad", note="It has power but isn't answering.", since=ago(40)),
           mac("Attic Mac", "Ada", kvm="gone"), mac("Kitchen iMac", "Grace"), dict(LAPTOP, word="Needs a look", tone="warn", note="Disk 3 GB free, below 20 GB."))
     house(4186, dict(ADA), dict(GRACE, plug={"on": False, "mac": True}))  # well by its own word, with its plug off
+    house(4187, dict(ADA), guest=True)
 
 LONG = (  # as agents write: long, and in Markdown
     (None, "how's everything today?"),
@@ -296,15 +298,20 @@ def chat(rows):
             SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
 
 
-answer, BUSY, ASKED = page.Handler.do_GET, [0.0], [None]
+answer, BUSY, ASKED, TELLS = page.Handler.do_GET, [0.0], [None], threading.Event()
+TELLS.set()
 checks = itertools.count(1)
 
 
 def get(self):
     """Addresses for tests: how often a Mac's hands were reached for, how many seconds ago the Macs were asked for, a KVM too
     busy to give its conversation for 15 s, a conversation that is long, or not begun, and an agent that reads what is said
-    during its next long job only once `/sample/reads` is asked for. `/sample/push/<simulator>/<how>` sends that simulator the
-    notification of an answer, which a UI test can't: only the Mac has `simctl`."""
+    during its next long job only once `/sample/reads` is asked for. After `/sample/macs/hold` no KVM says how its Mac is until
+    `/sample/macs/go`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
+    can't: only the Mac has `simctl`."""
+    if self.path in ("/sample/macs/hold", "/sample/macs/go"):
+        (TELLS.set if self.path.endswith("go") else TELLS.clear)()
+        return self.answer(200, {"ok": True})
     if self.path in ("/sample/unread", "/sample/reads"):
         (READS.set if self.path.endswith("reads") else READS.clear)()
         return self.answer(200, {"ok": True})
@@ -337,6 +344,7 @@ def get(self):
         return self.answer(200, {"macs_asked_for_seconds_ago": ASKED[0] and round(time.time() - ASKED[0], 1)})
     if self.path == "/api/macs":
         ASKED[0] = time.time()
+        TELLS.wait(120)
     if self.path == "/sample/busy":
         BUSY[0] = time.time() + 15
         return self.answer(200, {"ok": True})
