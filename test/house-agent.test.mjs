@@ -303,6 +303,13 @@ test('an urgent retry after the clock moves back identifies the earlier swap rea
   assert.match(told[0].text, /9\.0 GiB free, nearly full.*before the clock changed.*Swap in use then: 37\.0 GiB \(\+6\.0 GiB since /i);
 });
 
+test('a follow-up at the same clock time still identifies the earlier swap reading', (t) => {
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const warning = (swap) => m.job({ minute: 0, free: 10, swap }).all.find((x) => x.agent).text;
+  assert.match(warning(37), /Swap in use: 37\.0 GiB\..*sizes follow/);
+  assert.match(warning(35), /At .*Swap in use then: 37\.0 GiB\./);
+});
+
 test('a check-in stopped while it sends a warning sends it again later', (t) => {
   const m = mac(t, { ...on, tell: 'ferry' });
   m.job({ minute: 0, free: 650 });
