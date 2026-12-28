@@ -12,6 +12,7 @@ import { CLEANERS, iso, readJson, run, writeJson } from './recovery.mjs';
 export const EVERY_MS = 5 * 60000;
 export const FLEET_LIMIT_MS = 30 * 60000;
 const OURS = /^bot\.ouro\.(housesitter|shepherd)/; // the jobs housesitter deploy moves between releases
+export const SHEPHERD = 'bot.ouro.shepherd', NOT_INSTALLED = 'not installed';
 const fileOf = (dir) => path.join(dir, 'agents.json');
 
 // `launchctl print gui/<uid>/<label>`, and `launchctl print-disabled gui/<uid>`.
@@ -39,16 +40,19 @@ export function judgeAgent({ label, held, disabled, keepAlive, a }) {
   return a.exit === 0 ? row('ok', 'its last run exited 0') : row('failing', 'its last run was stopped by a signal', { bad_run: true });
 }
 
-export async function checkAgents({ home = os.homedir(), uid = process.getuid(), launchctl = (a) => run('/bin/launchctl', a), held = loadConfig().launchd_disabled, config = configPath(), now = Date.now() } = {}) {
+export async function checkAgents({ home = os.homedir(), uid = process.getuid(), launchctl = (a) => run('/bin/launchctl', a), held = loadConfig().launchd_disabled, config = configPath(), now = Date.now(), only = null } = {}) {
   const dir = path.join(home, 'Library', 'LaunchAgents');
-  const labels = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => OURS.test(f) && f.endsWith('.plist')).map((f) => f.slice(0, -6)).sort() : [];
+  const labels = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => OURS.test(f) && f.endsWith('.plist')).map((f) => f.slice(0, -6)).filter((l) => !only || l === only).sort() : [];
+  // A Mac that updates Housesitter by itself has Shepherd too (shepherd-job.mjs), so its absence is a failure as well.
+  const lacksShepherd = !labels.includes(SHEPHERD) && (!only || only === SHEPHERD) && fs.existsSync(path.join(dir, 'bot.ouro.housesitter.deploy-housesitter.plist'));
   const off = String((await launchctl(['print-disabled', `gui/${uid}`])).stdout || '');
+  const switchedOff = (label) => ({ held: Array.isArray(held) && held.includes(label), disabled: off.includes(`"${label}" => disabled`) });
   const out = [];
   for (const label of labels) {
     const r = await launchctl(['print', `gui/${uid}/${label}`]);
     const text = fs.readFileSync(path.join(dir, `${label}.plist`), 'utf8');
     let agent = judgeAgent({
-      label, held: Array.isArray(held) && held.includes(label), disabled: off.includes(`"${label}" => disabled`),
+      label, ...switchedOff(label),
       keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text),
       a: r.code === 0 ? parseAgent(r.stdout) : { loaded: false },
     });
@@ -59,6 +63,10 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
       }
     }
     out.push({ log: text.match(/<key>StandardErrorPath<\/key>\s*<string>([^<]+)/)?.[1] ?? null, ...agent });
+  }
+  if (lacksShepherd) {
+    const row = judgeAgent({ label: SHEPHERD, ...switchedOff(SHEPHERD), a: { loaded: false } });
+    out.push({ log: null, ...row, ...(row.state === 'off' ? {} : { why: NOT_INSTALLED }) });
   }
   return out;
 }

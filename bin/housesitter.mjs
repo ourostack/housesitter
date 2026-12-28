@@ -44,6 +44,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import { doctorShepherd, installShepherd, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import * as Reply from '../src/app-reply.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
@@ -281,9 +282,9 @@ async function lookAtMemory({ agent, name, cfg = loadConfig(), state = Copilot.s
   } catch (e) { console.error(`housesitter: could not look at the memory: ${e.message}`); }
 }
 
-// The release that has just gone live updates the KVMs, not the older one still running this job.
-function updateKvmsFromLive() {
-  const r = spawnSync(process.execPath, [Deploy.liveBin(fileURLToPath(import.meta.url)), 'update-kvm', '--quiet'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_JOB: 'deploy' } });
+// The release that has just gone live does this, not the older one still running this job.
+function runFromLive(args) {
+  const r = spawnSync(process.execPath, [Deploy.liveBin(fileURLToPath(import.meta.url)), ...args, '--quiet'], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_JOB: 'deploy' } });
   for (const s of [r.stdout, r.stderr]) if (s?.trim()) say(s.trim());
 }
 
@@ -387,7 +388,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...Memory.memoryProblems(Copilot.stateDir())], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob())], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, mail: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
@@ -867,7 +868,9 @@ async function main() {
     }
     const cleaner = await doctorCleaner();
     if (cleaner) lines.push(...cleaner.lines);
-    if (json) emit({ lines, ...(cleaner ? { disk_cleaner: cleaner.state } : {}) }); else console.log(lines.join('\n'));
+    const shepherd = await shepherdJob();
+    lines.push(...doctorShepherd(shepherd));
+    if (json) emit({ lines, ...(cleaner ? { disk_cleaner: cleaner.state } : {}), ...(shepherd ? { shepherd: shepherd.state } : {}) }); else console.log(lines.join('\n'));
     return unreachable || broken.length ? 1 : 0;
   }
 
@@ -939,9 +942,13 @@ async function main() {
       const bin = path.join(Deploy.currentLink('housesitter'), Deploy.TARGETS.housesitter.bin);
       // From a clone, the first update would rewrite and stop the very job that runs it.
       if (opt.install && !fs.existsSync(bin)) throw new Refusal('input-invalid', 'deploy --install runs the live housesitter release, and there is none yet: housesitter deploy housesitter');
-      const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label })) : await Rec.installAgent({ label, program: [Watch.stableNode(process.execPath), bin, 'deploy', name, ...(opt.clone ? ['--clone', path.resolve(opt.clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(Watch.stableNode(process.execPath))}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir(), ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(process.env.HOUSESITTER_CONFIG) } : {}) }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log`, dry });
-      if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${label}: ${r.error}`);
+      const node = Watch.stableNode(process.execPath);
+      const updater = { label, program: [node, bin, 'deploy', name, ...(opt.clone ? ['--clone', path.resolve(opt.clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(node)}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir(), ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(process.env.HOUSESITTER_CONFIG) } : {}) }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log` };
+      const r = opt.uninstall ? (dry ? { ok: true, dry_run: true, label, plist: Rec.agentPath(label) } : await Rec.uninstallAgent({ label }))
+        : name === 'shepherd' ? await installShepherd({ node, updater, why: opt.why, clone: opt.clone, dry }) : await Rec.installAgent({ ...updater, dry });
+      if (!r.ok) throw new Refusal('action-failed', `launchctl would not load ${r.label ?? label}: ${r.error}`);
       if (json) emit(r); else say(r.skipped || (r.dry_run ? `would ${opt.uninstall ? 'unload and remove' : 'write and load'} ${r.plist}` : opt.uninstall ? `removed ${r.plist}` : `installed ${r.plist} and loaded it: ${name} follows its newest release, looked for every hour`));
+      if (!json && r.shepherd) say(r.shepherd.skipped ?? `${r.dry_run ? 'would write and load' : 'installed'} ${r.shepherd.plist}${r.dry_run ? '' : ' and started Shepherd'}`);
       if (!json && opt.install) {
         const told = await Promise.all([Rec.AGENTS.heartbeat, Rec.AGENTS.os, Rec.AGENTS.calendar].map((a) => Rec.agentLoaded(a.label)));
         if (!told.some(Boolean)) say('  Nothing on this Mac tells its agent when an update fails. To add that: housesitter restart-copilot --install-recovery --calendar-jobs');
@@ -949,7 +956,10 @@ async function main() {
       return 0;
     }
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
-    if (name === 'housesitter' && launchdJob === Deploy.updaterLabel(name)) updateKvmsFromLive();
+    if (name === 'housesitter' && launchdJob === Deploy.updaterLabel(name)) {
+      runFromLive(['update-kvm']);
+      if ((await shepherdJob())?.why === Agents.NOT_INSTALLED) runFromLive(['deploy', 'shepherd', '--install', '--why', 'every Mac that updates Housesitter by itself has Shepherd']);
+    }
     if (opt.quiet && r.failed === 'downgrade') return 0; // someone put a newer build here than the newest release
     if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', r.failing ? `deploy ${name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}` : r.unloaded ? `deploy ${name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}` : `deploy ${name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`); }
     if (json) emit(r); else if (!opt.quiet || !r.already_live || r.steps.some((s) => s.step === 'config' && !s.ok)) say(Deploy.renderDeploy(r));

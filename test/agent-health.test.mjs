@@ -39,6 +39,23 @@ test('the jobs checked are the ones installed on this Mac, and one switched off 
   assert.match(renderAgents(agents), /jobs: 1 of 2 healthy; switched off: copilot-resume \(launchctl\), load-shed \(config\)\n  ✗ keep-awake: not loaded/);
 });
 
+test('a Mac that updates Housesitter by itself fails the check without Shepherd, unless that is off on purpose; another computer is not asked', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, 'Library', 'LaunchAgents');
+  fs.mkdirSync(dir, { recursive: true });
+  const put = (n) => fs.writeFileSync(path.join(dir, `${n}.plist`), agentPlist({ label: n, program: ['x'], log: '/dev/null' }));
+  const check = async (held, disabled = '') => (await checkAgents({ home, uid: 501, held, launchctl: async ([verb]) => (verb === 'print-disabled' ? { code: 0, stdout: disabled } : { code: 0, stdout: print({}) }) })).filter((a) => a.label === 'bot.ouro.shepherd').map((a) => [a.state, a.why]);
+  put('bot.ouro.housesitter.heartbeat');
+  assert.deepEqual(await check([]), []);
+  put('bot.ouro.housesitter.deploy-housesitter');
+  assert.deepEqual(await check([]), [['failing', 'not installed']]);
+  assert.deepEqual(await check(['bot.ouro.shepherd']), [['off', 'config']]);
+  assert.deepEqual(await check([], '\t"bot.ouro.shepherd" => disabled\n'), [['off', 'launchctl']]);
+  put('bot.ouro.shepherd');
+  assert.deepEqual(await check([]), [['ok', 'its last run exited 0']]);
+});
+
 test('one failed run in the middle of a long rate limit is not told, nor is the limit told again', async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-rate-')); t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   const told = []; const label = 'bot.ouro.housesitter.fleet-run'; let runs = 0;
