@@ -62,7 +62,7 @@ def try_it(mode, floor):
     s0 = size()
     dry = sh('housesitter', 'build-sweep', '--dry-run', env=env, timeout=1500); print('$ housesitter build-sweep --dry-run\n' + dry.stdout[:3500] + dry.stderr[:800])
     print('a dry run removed nothing:', all(whole(n) for n in where))
-    r = sh('housesitter', 'build-sweep', '--now', env=env, timeout=1500); print(f'$ housesitter build-sweep --now -> exit {r.returncode}\n' + r.stdout[:3500] + r.stderr[:800])
+    r = sh('housesitter', 'build-sweep', '--now', '--why', 'a check of the released fix on a throwaway runner', env=env, timeout=1500); print(f'$ housesitter build-sweep --now -> exit {r.returncode}\n' + r.stdout[:3500] + r.stderr[:800])
     for n in where:
         note = ''
         if n in links and os.path.isdir(links[n]): note = 'link leads to a folder: ' + str(os.path.isdir(links[n] + '/engine/target'))

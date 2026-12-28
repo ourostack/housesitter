@@ -5,16 +5,18 @@ on:
 permissions: { contents: read }
 jobs:
   try:
-    name: "${{ matrix.what }}, ${{ matrix.v }}"
+    name: "${{ matrix.what }}, ${{ matrix.v }}, ${{ matrix.on }}"
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { what: hostkey, v: v0.6.231 }
-          - { what: hostkey, v: v0.6.242 }
-          - { what: builds, v: v0.6.232 }
-          - { what: builds, v: v0.6.242 }
-    runs-on: macos-26
+          - { what: hostkey, v: v0.6.231, on: ubuntu-latest }
+          - { what: hostkey, v: v0.6.242, on: ubuntu-latest }
+          - { what: hostkey, v: v0.6.231, on: macos-26 }
+          - { what: hostkey, v: v0.6.242, on: macos-26 }
+          - { what: builds, v: v0.6.232, on: macos-26 }
+          - { what: builds, v: v0.6.242, on: macos-26 }
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +24,7 @@ jobs:
         with: { node-version: 24 }
       - name: Install the release from its tag
         run: |
-          sw_vers
+          sw_vers || uname -a
           # v0.6.242 the way the README says; an older one as `housesitter deploy` builds it: its tag, with its packages.
           if [ "${{ matrix.v }}" = v0.6.242 ]; then npm install -g "github:ourostack/housesitter#v0.6.242"
           else git clone -q --depth 1 --branch "${{ matrix.v }}" https://github.com/ourostack/housesitter "$HOME/release"; (cd "$HOME/release" && npm install --omit=dev --no-audit --no-fund && npm link); fi

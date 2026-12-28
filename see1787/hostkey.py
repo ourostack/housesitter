@@ -1,10 +1,11 @@
 # adopt, then status, against a pretend KVM with a LAN address and a tailnet name, each a real sshd on this machine.
-import json, os, shutil, subprocess, time
+import json, os, shutil, subprocess, sys, time
+MAC = sys.platform == 'darwin'
 HERE = os.path.dirname(os.path.abspath(__file__))
 S, LAN, TS, NAME = '/tmp/see', '192.168.77.10', '100.64.0.9', 'housesitter.example.ts.net'
 BEFORE = ['node', os.path.expanduser('~/before/bin/housesitter.mjs')]
 def sh(*a, **k): return subprocess.run(a, capture_output=True, text=True, **k)
-def sudo(*a): return sh('sudo', *a)
+def sudo(*a, **k): return sh('sudo', *a, **k)
 
 os.makedirs(S + '/state', exist_ok=True)
 sh('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3', '-subj', '/CN=pretend', '-keyout', S + '/key.pem', '-out', S + '/cert.pem')
@@ -12,9 +13,14 @@ open(S + '/cert.sha', 'w').write(sh('openssl', 'x509', '-in', S + '/cert.pem', '
 for k in ('own', 'other'): sh('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', f'{S}/{k}')
 shutil.copy(HERE + '/kvm-answers.py', S + '/answers.py'); os.chmod(S + '/answers.py', 0o755)
 def conf(name, key, addrs):
-    open(f'{S}/{name}.conf', 'w').write('Port 22\n' + ''.join(f'ListenAddress {a}\n' for a in addrs) + f'HostKey {S}/{key}\nAuthorizedKeysFile {S}/state/authorized_keys\nPermitRootLogin yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nStrictModes no\nUsePAM no\nPidFile {S}/{name}.pid\nForceCommand {S}/answers.py\n')
+    open(f'{S}/{name}.conf', 'w').write('Port 22\n' + ''.join(f'ListenAddress {a}\n' for a in addrs) + f'HostKey {S}/{key}\nAuthorizedKeysFile {S}/state/authorized_keys\nPermitRootLogin yes\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\nStrictModes no\nUsePAM yes\nPidFile {S}/{name}.pid\nForceCommand {S}/answers.py\n')
 conf('lan', 'own', [LAN]); conf('same', 'own', [TS]); conf('different', 'other', [TS])
-sudo('launchctl', 'bootout', 'system/com.openssh.sshd')
+if MAC:
+    sudo('launchctl', 'bootout', 'system/com.openssh.sshd'); print('root password:', sudo('dscl', '.', '-passwd', '/Users/root', 'pretend-pass'))
+else:
+    sudo('systemctl', 'stop', 'ssh.socket', 'ssh.service'); sudo('mkdir', '-p', '/run/sshd')
+    print('root password:', sudo('chpasswd', input='root:pretend-pass\n').returncode)
+open(S + '/ssh.log', 'w').close(); os.chmod(S + '/ssh.log', 0o666)
 subprocess.run(['sudo', 'tee', '-a', '/etc/hosts'], input=f'{TS} {NAME}\n', text=True, stdout=subprocess.DEVNULL)
 
 def net(lan=True, name='same'):
@@ -23,8 +29,12 @@ def net(lan=True, name='same'):
         if os.path.exists(f'{S}/{n}.pid'): sudo('kill', open(f'{S}/{n}.pid').read().strip())
     time.sleep(1)
     for n in ('lan', 'same', 'different'): sudo('rm', '-f', f'{S}/{n}.pid')
-    sudo('ifconfig', 'lo0', 'alias', TS, '255.255.255.255')
-    sudo('ifconfig', 'lo0', *( ['alias', LAN, '255.255.255.255'] if lan else ['-alias', LAN]))
+    if MAC:
+        sudo('ifconfig', 'lo0', 'alias', TS, '255.255.255.255')
+        sudo('ifconfig', 'lo0', *( ['alias', LAN, '255.255.255.255'] if lan else ['-alias', LAN]))
+    else:
+        sudo('ip', 'addr', 'replace', TS + '/32', 'dev', 'lo')
+        sudo('ip', 'addr', 'replace' if lan else 'del', LAN + '/32', 'dev', 'lo')
     time.sleep(1)
     for n in (['lan'] if lan else []) + ([name] if name != 'none' else []):
         r = sudo('/usr/sbin/sshd', '-f', f'{S}/{n}.conf', '-E', f'{S}/{n}.log')
@@ -70,6 +80,13 @@ def case(name, fn):
     try: fn(h)
     except Exception as e: print('   TEST BROKE:', type(e).__name__, str(e)[:400])
 
+def preflight():
+    # Does the stand-in itself take the admin password, as a real KVM does? If not, nothing below says anything about the release.
+    net(); open('/tmp/see/ask', 'w').write('#!/bin/sh\necho pretend-pass\n'); os.chmod('/tmp/see/ask', 0o755)
+    r = sh('/usr/bin/ssh', '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'PreferredAuthentications=password,keyboard-interactive', '-o', 'PubkeyAuthentication=no', f'root@{LAN}', 'true', env={**os.environ, 'SSH_ASKPASS': '/tmp/see/ask', 'SSH_ASKPASS_REQUIRE': 'force', 'DISPLAY': ':0'})
+    print('stand-in takes the admin password:', r.returncode == 0, r.stderr[-400:])
+    if r.returncode: print(sudo('tail', '-20', S + '/lan.log').stdout); sys.exit('the stand-in does not work here')
+preflight()
 def matching(h):
     net(); adopt(h, '--address', LAN); saved(h); status(h)
     print('-- then away from home'); net(lan=False); status(h)
