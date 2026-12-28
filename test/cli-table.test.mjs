@@ -257,6 +257,7 @@ const WHY = ['--why', 'Riley-asked'];
 const VERBS = [
   ['demo night', 'demo', { name: 'night' }],
   ['adopt mini --address 10.0.0.5 --heartbeat https://gist.github.com/x --notify ntfy --dry-run', 'adopt', { mac: 'mini', address: '10.0.0.5', heartbeat: 'https://gist.github.com/x', notify: 'ntfy', 'dry-run': true }],
+  ['update-kvm mini --dry-run', 'update-kvm', { mac: 'mini', 'dry-run': true }],
   [`set-up mini --full-name Ada --short-name ada --region Canada ${WHY.join(' ')}`, 'set-up', { mac: 'mini', 'full-name': 'Ada', 'short-name': 'ada', region: 'Canada' }],
   ['secret mini kvm-admin', 'secret', { mac: 'mini', kind: 'kvm-admin' }],
   ['controller add mini laptop --receive --dry-run', 'controller add', { mac: 'mini', host: 'laptop', receive: true, 'dry-run': true }],

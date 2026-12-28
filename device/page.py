@@ -226,6 +226,14 @@ def hear(kvms, here, now):
     save("kvms.json", known)
 
 
+def note_control():
+    try:
+        with open(os.path.join(HOME, "control"), "a") as f:
+            os.utime(f.fileno())
+    except OSError:
+        pass  # a full disk must not end anybody's control
+
+
 def save(name, value):
     path = os.path.join(HOME, name)
     with open(path + ".new", "w") as f:
@@ -1023,8 +1031,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 head = ["GET %s HTTP/1.1" % request, "Host: localhost", "Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13",
                         "Sec-WebSocket-Key: %s" % self.headers.get("Sec-WebSocket-Key")] + list(headers)
                 kvm.sendall(("\r\n".join(head) + "\r\n\r\n").encode("utf-8"))
-                heard = time.monotonic()
+                heard, noted = time.monotonic(), -60
                 while time.monotonic() - heard < 20:
+                    if time.monotonic() - noted > 10:  # an update waits while somebody has the Mac's screen open (kvm-update.py)
+                        noted = time.monotonic()
+                        note_control()
                     for end in select.select([phone, kvm], [], [], 5)[0]:
                         data = end.recv(65536)
                         if not data:

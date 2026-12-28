@@ -284,6 +284,14 @@
       ]
     },
     {
+      "id": "cli:update-kvm", "group": "kvm-upkeep", "effect": "write",
+      "when": "To bring a KVM's sitter, page and plugin to this release, or preview with --dry-run. With no Mac named, updates the KVMs this Mac can reach with its root keys.",
+      "errors": [
+        { "code": "input-invalid", "means": "The named Mac is unknown or its sitter is in a separate folder that update-kvm does not update.", "fix": "Name a configured Mac whose sitter uses the standard folder." },
+        { "code": "action-failed", "means": "The KVM has no root key or address on this Mac, or its update did not finish.", "fix": "Follow the result's instructions, then run housesitter update-kvm again." }
+      ]
+    },
+    {
       "id": "cli:adopt", "group": "sitter-control", "effect": "write",
       "when": "When a new KVM sits next to a Mac and the three cables are in, to set the KVM up for it; --dry-run says what would be set up.",
       "errors": [

@@ -3,8 +3,11 @@
 // next. Every line comes from a live read (the KVM's API, the sitter's status) or says that it couldn't read it.
 
 import { age, beside, clock, glimpse, painter, rows, wordmark } from './paint.mjs';
-import { alertFacts } from './kvm-alerts.mjs';
+import { peerKid } from './adopt.mjs';
+import { macHost } from './config.mjs';
+import { alertFacts, currentStatus } from './kvm-alerts.mjs';
 import { pluginItem } from './kvm-plugin.mjs';
+import { sitterItem } from './kvm-update.mjs';
 import { watchOnly } from './kvm-vault.mjs';
 import { oomItems, replyItem, tailscaledItem } from './sitter.mjs';
 
@@ -26,6 +29,56 @@ const short = (r, n = 70) => { const t = String(r).replace(/ \([^)]*\)?.*$/, '')
 const MARK = { yes: '✓', no: '✗', none: 'none', unknown: '?' };
 const LABEL = { rootKey: 'root key', password: 'admin password' };
 export const accessLine = (homes) => Object.entries(LABEL).map(([k, label]) => `${label}: ${homes.map((h) => `${h.where} ${MARK[h[k]]}`).join(', ')}`).join(' · ');
+
+// Status reports whether the sitter would accept each Mac's key, not who holds it or what the owner authorized.
+// A key keeps the ID it was made with, so each Mac says its own (null: it has no key). A housesitter too old to say is
+// matched by the Mac's name, never its SSH alias. Two names can collapse to the same shortened ID.
+export function signingFacts(mac, sit, access, now) {
+  if (!mac.controllers && !mac.kvm?.endpoints?.length) return null;
+  const listed = new Set((mac.controllers || []).map(macHost));
+  const isListed = (h) => h.where !== 'vault' && (h.self || listed.has(macHost(h.where)));
+  // This Mac under a name that isn't listed (desk.lan for desk) is the listed Mac whose name made its key's ID.
+  const me = access[0];
+  const mine = me?.signer && !isListed(me) ? access.find((h) => h.self === null && peerKid(h.where) === me.signer) : null;
+  const homes = access.filter(isListed).map((h) => h === mine ? { ...me, where: h.where, self: me.where } : h);
+  const ids = homes.map((h) => h.signer === null ? null : `peer-${h.signer || peerKid(h.self || h.where)}`);
+  const secrets = currentStatus(mac, sit, now) ? sit.status.secrets : null;
+  const flags = secrets && typeof secrets === 'object' && !Array.isArray(secrets) ? secrets : null;
+  const controllers = homes.map(({ where, self, signer }, i) => {
+    const id = ids[i];
+    let state = 'unknown';
+    if (!flags) state = 'unknown';
+    else if (id && ids.indexOf(id) !== ids.lastIndexOf(id)) state = 'ambiguous';
+    // It didn't answer, so its alias is the only name to go by: enough for a warning, never for "missing".
+    else if (self === null) state = flags[id] === true ? 'unchecked' : 'unknown';
+    else if (!id || !Object.hasOwn(flags, id)) state = 'missing';
+    else if (flags[id] === true) state = 'readable';
+    else if (flags[id] === false) state = 'unreadable';
+    return { where, state, ...(state === 'ambiguous' && signer && signer !== peerKid(self || where) ? { copied: true } : {}) };
+  });
+  const incomplete = controllers.length < 2 || controllers.some((c) => c.state === 'missing' || c.state === 'unreadable');
+  const covered = controllers.every((c) => c.state === 'readable');
+  // A Mac that is down or slow has lost no key.
+  const spare = controllers.some((c) => c.state === 'readable') && controllers.every((c) => c.state === 'readable' || c.state === 'unchecked');
+  return { state: incomplete ? 'incomplete' : covered ? 'covered' : spare ? 'unchecked' : 'unknown', controllers };
+}
+
+export const signingBlocked = (signing) => Boolean(signing) && !['covered', 'unchecked'].includes(signing.state);
+
+export function signingItem(name, { state, controllers }) {
+  const details = controllers.map((c) => `${c.where} ${{ missing: 'not listed', unchecked: 'not checked' }[c.state] || c.state}`).join(', ');
+  const text = `signing keys on the KVM: ${details || 'no controllers listed'}`;
+  if (state === 'covered') return { dot: 'ok', text };
+  if (state === 'unchecked') return { dot: 'warn', text: `${text}. A Mac didn't answer; the KVM reads a key under its name` };
+  if (controllers.length < 2) return { dot: 'bad', text: `${text}; need two controllers`, fix: { cmd: `housesitter controller add ${name} <host>`, why: 'from a Mac that administers the KVM, add a second Mac' } };
+  const missing = controllers.find((c) => c.state === 'missing' || c.state === 'unreadable');
+  if (missing) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${missing.where}`, why: `from another controller, have ${missing.where} seal its signing key` } };
+  // Only the Mac whose ID isn't its own name's needs a new key: a new one for the other would replace a key that works.
+  const twins = controllers.filter((c) => c.state === 'ambiguous');
+  const copy = twins.find((c) => c.copied);
+  if (twins.length) return { dot: 'bad', text, fix: { cmd: `housesitter controller add ${name} ${(copy || twins.at(-1)).where}`, why: `two Macs have the same signing ID. First, on ${(copy || twins.at(-1)).where}, ${copy ? '' : "give it a hostname that differs from the other's in the first 20 characters and "}move peer-key.json out of its housesitter config folder; then run this from the other Mac` } };
+  return { dot: 'bad', text, fix: { cmd: `housesitter status ${name}`, why: 'check the controller names and get a fresh report from the sitter' } };
+}
 
 export function accessSection(name, homes, { watchOnly = false } = {}) {
   const items = [];
@@ -58,10 +111,10 @@ export function accessSection(name, homes, { watchOnly = false } = {}) {
 
 // This Mac's own half. `has(ref)` asks the Keychain (null: it can't tell), `exists(path)` the disk; a root key works when `shell` is true:
 // `ssh … true` with it exited 0. The sitter answering is not enough: a watch-only key answers status.
-export function adminFacts({ name, mac = {}, shell = false, has, exists, here, keyPath }) {
+export function adminFacts({ name, mac = {}, shell = false, has, exists, here, keyPath, signer }) {
   const passwordRef = mac.kvm?.admin_password || `keychain:housesitter/${name}-kvm-admin`;
   const rootKey = !exists(keyPath) ? null : shell === true;
-  return { here, password: has(passwordRef), passwordRef, rootKey, keyPath };
+  return { here, password: has(passwordRef), passwordRef, rootKey, keyPath, ...(signer === undefined ? {} : { signer }) };
 }
 
 // One line for an outbox token, from what GitHub last said of it (`seen`: { expires, rejected }); null when nothing did.
@@ -106,7 +159,7 @@ export function kvmAlertItems({ mac, external, external_configured, peers, plug,
   return items;
 }
 
-export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, plugin, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
+export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, signing = access && signingFacts(mac, sit, access, now), plugin, sitter, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
   const st = sit?.status || null;
   const todo = [];
   const sec = [];
@@ -177,6 +230,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   }
   const replies = replyItem(st?.agent, now);
   if (replies) kItems.push(replies);
+  if (sitter) kItems.push(sitterItem(sitter, name));
   if (plugin) kItems.push(pluginItem(plugin, name));
   if (st?.agent?.stops_idle === false) {
     kItems.push({ dot: 'warn', text: 'its agent stays in memory when idle, so the agent\'s own updates may never find enough' });
@@ -185,8 +239,13 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   sec.push({ label: 'THE KVM', items: kItems });
 
   const adm = accessSection(name, access, { watchOnly: Boolean(access?.length) && watchOnly(mac, access[0].where) });
+  if (signing) {
+    const { fix, ...item } = signingItem(name, signing);
+    adm.items.push(item);
+    if (fix && !adm.todo.some((t) => t.cmd === fix.cmd)) adm.todo.push(fix);
+  }
   if (adm.items.length) { sec.push({ label: 'KVM ACCESS', items: adm.items }); todo.push(...adm.todo); }
-  const adminBlocked = adm.blocked;
+  const adminBlocked = adm.blocked || signingBlocked(signing);
 
   // the password gate
   const pItems = [];
@@ -299,7 +358,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     const beat = st.obs?.heartbeat_age_min;
     scr.push(['answers', st.obs?.answers === true ? (beat != null ? `yes: its heartbeat is ${beat} min old` : 'yes, on the network') : st.obs?.answers === false ? (beat != null ? `NO: its heartbeat is ${beat} min old` : 'NO') : probeless ? 'no probe set: "up" is a desktop whose clock moves' : 'the probe can\'t tell right now']);
   }
-  return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, adminBlocked, agentBlocked: replies?.dot === 'bad' };
+  return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, signing, adminBlocked, agentBlocked: replies?.dot === 'bad' };
 }
 
 export function renderDoctor(model, { color = false, now = Date.now(), hidePicture = false } = {}) {

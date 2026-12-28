@@ -11,6 +11,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 
 
 MANIFEST = ".claude-plugin/plugin.json"
@@ -146,7 +147,30 @@ def check(root, release, files):
     return result
 
 
-def main(release, files=None):
+def old_tools(root, proc):
+    """How many of this plugin's tools started before its files were last replaced, so still run the old code. A tool that
+    started in the old folder still has it as its own folder, under the name the swap gave it."""
+    count = 0
+    try:
+        up = float((proc / "uptime").read_text().split()[0])
+        replaced = time.time() - (root / MANIFEST).stat().st_mtime
+    except (OSError, ValueError, IndexError):
+        return count
+    for p in proc.glob("[0-9]*"):
+        try:
+            args = [a for a in (p / "cmdline").read_bytes().decode("utf-8", "replace").split("\0") if a.endswith(".py")]
+            cwd = os.readlink(p / "cwd")
+            started = int((p / "stat").read_text().rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
+        except (OSError, ValueError, IndexError):
+            continue
+        swapped = "/.housesitter-" in cwd and "/next" in cwd
+        ours = any(os.path.join(cwd, a).startswith("%s/" % root) for a in args)
+        if args and (swapped or (ours and up - started > replaced + 1)):
+            count += 1
+    return count
+
+
+def main(release, files=None, proc="/proc"):
     root = Path(sys.argv[1])
     lock = None
     try:
@@ -158,6 +182,9 @@ def main(release, files=None):
             lock = os.open(root.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = check(root, release, files)
+        old = old_tools(root, Path(proc))
+        if old:
+            result["old_tools"] = old
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         result = {"state": "unknown"}
     finally:

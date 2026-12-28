@@ -85,12 +85,12 @@ test('status and doctor report the installed plugin, keep alert facts and never 
       const text = read(command, flags);
       assert.match(text, /Housesitter plugin: 0\.6\.131 installed \(behind\).*bundled/);
       assert.ok(text.includes(release));
-      assert.match(text, /housesitter adopt studio/);
+      assert.match(text, /housesitter update-kvm studio/);
     }
   }
   assert.equal(json('status', { FAKE_NO_ADMIN: '1' }).kvm_plugin.state, 'unknown');
   kvm.install('0.6.131', { ...local, HOUSESITTER_MAC: '${HOUSESITTER_MAC:-fixture-private}' });
-  assert.match(read('doctor', ['--plain']), /fallback in \.mcp\.json: HOUSESITTER_MAC.*explicitly.*housesitter adopt studio/);
+  assert.match(read('doctor', ['--plain']), /fallback in \.mcp\.json: HOUSESITTER_MAC.*explicitly.*housesitter update-kvm studio/);
   assert.equal(JSON.parse(kvm.read(manifest)).version, '0.6.131');
   assert.equal(kvm.read('mcp/server.py'), '# old code');
 });
@@ -246,7 +246,7 @@ test('an ambiguous heartbeat fallback keeps the existing plugin and names only t
     const step = results.find((r) => r.id === 'plugin');
     assert.equal(step.ok, false);
     assert.ok(!step.decision && step.detail.includes(key));
-    assert.match(step.detail, /fallback.*\.mcp\.json.*housesitter adopt studio/i);
+    assert.match(step.detail, /fallback.*\.mcp\.json.*housesitter update-kvm studio/i);
     const probe = await kvm.inspect();
     assert.deepEqual(probe.fallback, [key]);
     assert.doesNotMatch(JSON.stringify([kvm.lines, results, probe]), /fixture-/);
@@ -295,7 +295,7 @@ sys.addaudithook(deny)
   assert.ok(!step.ok && !step.decision);
   const reason = { 'interrupted transfer': /could not confirm/i, 'failed swap': /atomic exchange/i, 'local edit during staging': /changed during/i };
   assert.match(step.detail, reason[fault]);
-  assert.match(step.detail, /housesitter adopt studio/);
+  assert.match(step.detail, /housesitter update-kvm studio/);
   assert.doesNotMatch(JSON.stringify([kvm.lines, results]), /fixture-/);
   assert.equal(JSON.parse(kvm.read(manifest)).version, '0.6.131');
   assert.equal(kvm.read('mcp/server.py'), '# old code');

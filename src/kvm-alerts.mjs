@@ -30,9 +30,9 @@ function conflicts(mac, sit) {
   return Boolean(host?.endsWith('.ts.net') && reported && reported !== host);
 }
 
-function current(mac, sit, now) {
+export function currentStatus(mac, sit, now) {
   const status = sit?.status;
-  if (!status || status.name !== mac.name || !Number.isSafeInteger(status.at) || status.at <= 0 || status.at > now) return false;
+  if (!status || status.name !== mac.name || conflicts(mac, sit) || !Number.isSafeInteger(status.at) || status.at <= 0 || status.at > now) return false;
   const window_ms = sit.via === 'outbox (GitHub)' ? ((mac.outbox?.beat_min ?? 10) + 1) * 60000 : undefined;
   return Watch.fresh({ status, window_ms }, now).ok;
 }
@@ -41,7 +41,7 @@ export function targetKvm(mac, sit, now = Date.now()) {
   if (conflicts(mac, sit)) return null;
   const host = kvmHost(mac);
   if (host?.endsWith('.ts.net')) return host;
-  return current(mac, sit, now) ? sit.status.tailnet?.name : null;
+  return currentStatus(mac, sit, now) ? sit.status.tailnet?.name : null;
 }
 
 export function startupFacts(st, automatic) {
@@ -56,7 +56,7 @@ export function localChecks({ mac, cfg, here, sit, now = Date.now() }, {
   const { name } = mac;
   if (platform !== 'darwin' || !safeName(name) || conflicts(mac, sit)) return {};
   const matches = Object.entries(cfg.macs).filter(([key, m]) => macHost(m?.watch?.by ?? key) === macHost(here));
-  const own = matches.length === 1 && matches[0][0] === name && macName(here, cfg) === name && current(mac, sit, now);
+  const own = matches.length === 1 && matches[0][0] === name && macName(here, cfg) === name && currentStatus(mac, sit, now);
   const read = (file, args) => run(file, args, { encoding: 'utf8', timeout: 2000 });
   const value = (file, args) => {
     const r = read(file, args);
@@ -119,7 +119,7 @@ export function alertFacts({ mac = {}, sit, local = {}, peers = null, now = Date
   const watch = local.watch ?? reported;
   const probe = st?.probes?.watched_by ?? st?.probes?.heartbeat;
   const configured = Boolean(mac.watched_by?.url || mac.heartbeat?.url);
-  const external = current(mac, sit, now) && typeof probe === 'boolean' ? probe : null;
+  const external = currentStatus(mac, sit, now) && typeof probe === 'boolean' ? probe : null;
   const plug = local.plug ?? null;
   let fleet = null;
   if (local.fleet) {
