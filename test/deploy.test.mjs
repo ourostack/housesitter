@@ -204,6 +204,24 @@ test('deploy previews and keeps every installed release of either tool on this M
   }
 });
 
+test('the README\'s first-time steps check out the newest release from a clone that is missing its tag', (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  // Release tags a copy of the tested commit, so the newest tag is beside main, not on it.
+  git(f.remote, ['checkout', '-q', '--detach']);
+  const newest = f.publish('0.10.0');
+  git(f.remote, ['checkout', '-q', 'main']);
+  const fresh = path.join(f.base, 'housesitter-new');
+  git(f.base, ['clone', '-q', '--single-branch', `file://${f.remote}`, fresh]);
+  assert.equal(git(fresh, ['tag', '--list']), 'v0.9.0');
+  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const step = readme.match(/^3\. Get a fresh copy that knows the setting: .+$/m)[0];
+  const commands = [...step.matchAll(/`(git (?!clone )[^`]+)`/g)].map((m) => m[1]);
+  const r = spawnSync('sh', ['-ec', commands.join('\n')], { cwd: fresh, encoding: 'utf8', env: GIT_ENV });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(git(fresh, ['rev-parse', 'HEAD']).slice(0, 12), newest);
+});
+
 test('without the setting even a fifth release not fetched yet leaves three, as previewed', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
