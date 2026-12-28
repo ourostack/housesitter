@@ -27,7 +27,7 @@ print(on('mac-a', 'readlink -f "$(which housesitter)"; echo WHICH COPY $(housesi
 def config(macs):
     for m in MACS: on(m, 'cat > /root/.config/housesitter/config.json', json.dumps({'macs': {'studio': {'unlock': False, 'controllers': macs, 'kvm': {'endpoints': [{'label': 'LAN', 'url': 'https://kvm'}], 'tls_sha256': fp, 'admin_password': 'keychain:housesitter/studio-kvm-admin'}}}}))
 def use(box, v): on(box, f'ln -sf /rel/{v}/bin/housesitter.mjs /usr/local/bin/housesitter && chmod 755 /rel/{v}/bin/housesitter.mjs')
-def stop_sitter(): on('kvm', "pkill -f 'sitter.py run'; sleep 1; true")
+def stop_sitter(): on('kvm', "pkill -f '[s]itter.py run'; sleep 1; true")
 def start_sitter(v=RUN):
     """The release's own sitter as the KVM's service, and wait for its next report."""
     stop_sitter(); t = time.time() * 1000
