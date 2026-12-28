@@ -43,6 +43,21 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Install the README release and adopt over an older plugin
+        run: |
+          prefix=$(mktemp -d "$RUNNER_TEMP/release.XXXXXX")
+          export HOME="$prefix" npm_config_prefix="$prefix" npm_config_cache="$prefix/cache"
+          command=$(grep -E "^npm install -g 'github:ourostack/housesitter#semver:\\*'$" README.md)
+          test -n "$command"
+          bash -c "$command"
+          latest=$(git ls-remote --tags --refs https://github.com/ourostack/housesitter.git |
+            sed -nE 's@.*refs/tags/(v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$@\1@p' |
+            sort -V | tail -1)
+          test -n "$latest"
+          test "$("$prefix/bin/housesitter" --version)" = "${latest#v}"
+          export RELEASE_PACKAGE="$prefix/lib/node_modules/@ouro.bot/housesitter"
+          test -d "$RELEASE_PACKAGE"
+          node --test test/install-release.test.mjs
       - run: npm install --omit=dev --no-audit --no-fund
       # Every tracked source file, not only what the tests import: a syntax error in an unimported module must fail CI too.
       - run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
