@@ -518,6 +518,10 @@ test('a keychain prompt stays when its program has started again, whatever it ca
   await staysOpen({ ...node, ps: runs(90, '01:00', 'npm', 'node') }, /still running/);
   await staysOpen({ ...node, last: runs(90, '00:01', 'npm', 'node') }, /has just started again/);
   await staysOpen({ log: asks('/Applications/Café.app/Contents/MacOS/Café', 61), names: { 1: 'Café' }, ps: runs(90, '01:00', '/Applications/CafM-CM-).app/Contents/MacOS/CafM-CM-)') }, /could be missed/);
+  await staysOpen({ log: asks('/Applications/Docker (1).app/Contents/MacOS/com.docker.backend', 61), names: { 1: 'Docker' }, ps: runs(61, '03:10', '/Applications/Docker (1).app/Contents/MacOS/com.docker.backend') }, /still running/);
+  await staysOpen({ log: asks('/Applications/Docker (1).app/Contents/MacOS/com.docker.backend', 61), names: { 1: 'Docker' } }, /not certain/);
+  await staysOpen({ ps: runs(90, '01:00', '/USR/BIN/SECURITY') }, /still running/);
+  await staysOpen({ last: runs(90, '00:01', '/USR/BIN/SECURITY') }, /has just started again/);
   await staysOpen({ log: asks('/opt/bin/a-name-longer-than-sixteen', 61), ps: runs(90, '01:00', 'x', 'a-name-longer-than-sixteen') }, /still running/);
 });
 
@@ -535,9 +539,17 @@ test('a keychain prompt that Deny could not close stays for the agent, and is tr
   }
 });
 
-test('the log never claims what is not known about a press whose answer was lost', async () => {
-  for (const says of [null, { no: 'Deny could not be pressed (-25204)' }]) { const b = box({ says }); assert.equal(await b.look(2), 0); assert.match(b.logged.at(-1), /^the keychain prompt 1 is gone .* not known$/); }
-  const b = box({ says: {} }); b.blind = true; assert.equal(await b.look(2), 1); assert.match(b.logged.at(-1), /could not be read$/); assert.ok(!b.up[0].pressed);
+test('the log and the notice never claim what is not known about a press', async () => {
+  const lost = { no: 'the script that presses Deny gave no answer', unsure: true };
+  const gone = async (says) => { const b = box({ says }); assert.equal(await b.look(2), 0); return b.logged.at(-1); };
+  assert.match(await gone(lost), /^the keychain prompt 1 is gone .* not known$/);
+  for (const says of [null, { no: 'the prompt does not name it' }]) assert.match(await gone(says), /went away without Housesitter pressing anything$/);
+  for (const [says, told] of [[{}, /tried to press Deny on .* could not tell/], [lost, /tried to press Deny on .* could not tell/], [null, /has changed nothing about this prompt/]]) {
+    const b = box({ says }), sent = []; b.blind = true;
+    assert.equal(await b.look(2), 1); assert.match(b.logged.at(-1), /could not be read$/);
+    await tellOfPrompts(b.up, async (t) => { sent.push(t); return { ok: true }; }, { name: 'mini', deps: { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() }, now: T0 + 6 * MIN });
+    assert.match(sent.join(), told);
+  }
 });
 
 // .github/workflows/prompts.yml runs this: a made-up item in a keychain of its own, and the prompt macOS really draws for it.
