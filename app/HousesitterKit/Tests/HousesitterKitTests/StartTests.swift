@@ -83,8 +83,12 @@ private final class IdentityKVM: @unchecked Sendable {
         await fleet.refresh()
         let mac = try #require(fleet.macs.first)
         #expect(fleet.identityTrouble(mac))
-        #expect(fleet.gable.words.contains("here") && fleet.gable.words.contains("check who you are"))
+        #expect(fleet.gable.words == "Can’t check who you are")
+        #expect(fleet.sitterTrouble?.contains("can’t check who you are") == true, "nor does Housesitter's own page say it can't be reached")
         server.set(0)
+        await fleet.refresh()
+        #expect(fleet.identityTrouble(mac), "one try it misses says nothing yet")
+        try await Task.sleep(for: .seconds(21))
         await fleet.refresh()
         #expect(fleet.identityTrouble.isEmpty)
         #expect(fleet.gable.words == "Can’t reach home")
@@ -93,6 +97,18 @@ private final class IdentityKVM: @unchecked Sendable {
         #expect(fleet.macs.first?.reached == true)
         #expect(fleet.identityTrouble.isEmpty)
         #expect(!fleet.gable.words.contains("check who you are"))
+    }
+
+    @Test func aNewPhoneWhoseOnlyKVMCannotCheckYouSaysSo() async throws {
+        let failing = try #require(KVM(await IdentityKVM().start()))
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let fleet = Fleet(store: store) { [failing] }
+        await fleet.refresh()
+        #expect(fleet.macs.isEmpty && store.data(forKey: "macs") == nil)
+        try await Task.sleep(for: .seconds(16))
+        await fleet.refresh()
+        #expect(fleet.identityTroubleEverywhere)
+        #expect(fleet.gable.words == "Can’t check who you are")
     }
 
     /// A new phone: Tailscale is off, then on. Of the names a KVM may have, some are nobody's.

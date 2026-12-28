@@ -68,11 +68,15 @@ test('a persistent identity failure is not silence, and clears on silence and re
   p.advance(15001);
   await p.refresh();
   p.open(remembered.page);
-  assert.match(p.text('summary'), /KVM is here.*can't check who you are/);
-  assert.match(p.text('about'), /KVM is here.*can't check who you are/);
+  assert.match(p.text('summary'), /KVM answers.*can't check who you are/);
+  assert.match(p.text('about'), /KVM answers.*can't check who you are/);
   assert.doesNotMatch(p.text('about'), /power|network|can't reach/i);
   assert.doesNotMatch(p.text('about'), /Restart|Take over/);
   p.replies.delete('kvm.example');
+  p.advance(5000);
+  await p.refresh();
+  assert.doesNotMatch(p.text('about'), /power and network/, 'one try it misses says nothing yet');
+  p.advance(15001);
   await p.refresh();
   assert.match(p.text('summary'), /Can't reach any KVM/);
   assert.match(p.text('about'), /power and network/);
@@ -91,10 +95,34 @@ test('an identity failure is visible alongside a healthy KVM, but another 503 is
   p.advance(15001);
   await p.refresh();
   p.open(remembered.page);
-  assert.match(p.text('summary'), /KVM is here.*can't check/);
-  assert.match(p.text('about'), /KVM is here.*can't check/);
+  assert.equal(p.text('summary'), "Studio's KVM can't check who you are.");
+  assert.match(p.text('about'), /KVM answers.*can't check/);
   p.replies.set('kvm.example', { status: 503, body: { error: 'Another failure' } });
   await p.refresh();
   assert.doesNotMatch(p.text('summary'), /can't check who you are/);
   assert.match(p.text('about'), /power and network/);
+});
+
+test('one KVM that cannot check you hides no other trouble, nor what is known of its own Mac', async (t) => {
+  const garage = { name: 'Garage', word: 'Frozen', tone: 'bad', page: 'http://other.example/' };
+  const p = await page(t, [garage, remembered]);
+  p.replies.set('kvm.example', { status: 200, body: { macs: [{ ...remembered, here: true, word: 'Off', tone: 'bad' }, garage] } });
+  p.replies.set('other.example', identity);
+  await p.refresh();
+  p.advance(15001);
+  await p.refresh();
+  assert.equal(p.text('summary'), "Studio: off. 1 other needs a look. Garage's KVM can't check who you are.");
+  p.open(garage.page);
+  assert.match(p.text('about'), /Frozen.*can't check who you are.*last that was heard/);
+});
+
+test('a KVM that is no longer on the list is not spoken of', async (t) => {
+  const p = await page(t, [remembered, { name: 'Garage', word: 'Up', tone: 'good', page: 'http://other.example/' }]);
+  p.replies.set('kvm.example', { status: 200, body: { macs: [{ ...remembered, here: true }] } });
+  p.replies.set('other.example', identity);
+  await p.refresh();
+  p.advance(15001);
+  await p.refresh();
+  await p.refresh();
+  assert.equal(p.text('summary'), 'All well.');
 });

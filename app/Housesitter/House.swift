@@ -101,6 +101,11 @@ extension Mac {
     }
 }
 
+extension Fleet {
+    /// The line under a Mac's window.
+    func news(_ mac: Mac) -> String? { identityTrouble(mac) ? "Its KVM can’t check who you are" : mac.news }
+}
+
 extension Date {
     init(milliseconds: Double) { self.init(timeIntervalSince1970: milliseconds / 1000) }
 

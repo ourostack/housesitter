@@ -51,8 +51,11 @@ const failed = {}; // what kept the last thing you started from reaching a KVM, 
 // Tailscale takes a moment to wake, so a KVM is only called unreachable once it has been asked for 15 seconds.
 const silent = new Map();
 const lost = (kvm) => Date.now() - (silent.get(kvm) ?? Date.now()) >= 15000;
-const identity = new Set();
-const identityMessage = "The KVM is here, but can't check who you are. Try again in a moment.";
+// When each KVM last answered that it can't check who you are. It is there, so nobody is sent to its power and network,
+// not even after one try it doesn't answer at all.
+const unsure = new Map();
+const identity = (kvm) => lost(kvm) && Date.now() - (unsure.get(kvm) ?? -Infinity) < 20000;
+const UNSURE = "answers, but can't check who you are: Tailscale on it isn't saying who's asking. This keeps trying.";
 
 function gather() {
   const [from, list] = [...answers].find(([, macs]) => macs) || [];
@@ -85,11 +88,11 @@ async function round() {
       if (!answers.has(kvm)) answers.set(kvm, null); // keeps this page's own first
       if (!silent.has(kvm)) silent.set(kvm, Date.now());
       answers.set(kvm, await ask(kvm, '/api/macs', null, 5000).then((a) => {
-        identity.delete(kvm);
+        unsure.delete(kvm);
         return a.macs;
       }, (e) => {
-        if (e.status === 503 && e.said === "Can't check your identity with Tailscale. Try again in a moment.") identity.add(kvm);
-        else identity.delete(kvm);
+        if (e.status === 503 && e.said === "Can't check your identity with Tailscale. Try again in a moment.") unsure.set(kvm, Date.now());
+        else if (e.status) unsure.delete(kvm);
         return null;
       }));
       if (answers.get(kvm)) silent.delete(kvm);
@@ -98,11 +101,12 @@ async function round() {
     }));
   }
   clearTimeout(wait);
+  for (const kvm of unsure.keys()) if (!asked.has(kvm)) unsure.delete(kvm);
   draw();
   if ([...silent.keys()].some((kvm) => !lost(kvm))) setTimeout(() => { if (!document.hidden) refresh(); }, 1000);
   if ([...answers.values()].some(Boolean)) localStorage.setItem('macs', JSON.stringify(known.map(({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }) => ({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }))));
   else if (![...asked].every(lost)) say('summary', 'Connecting…');
-  else say('summary', [...identity].some(lost) ? identityMessage : "Can't reach any KVM. Check that Tailscale is on; this is what they last said.");
+  else say('summary', [...asked].some(identity) ? `Your KVM ${UNSURE}` : "Can't reach any KVM. Check that Tailscale is on; this is what they last said.");
 }
 
 const DOING = { unlock: 'Unlocking it…', power_cycle: "Making sure it's really frozen. This takes about two minutes, then it restarts.", power_on: 'Turning it on…' };
@@ -112,8 +116,9 @@ function draw() {
   const same = need.filter((m) => m.word === need[0].word);
   const rest = need.length - same.length;
   const names = same.length > 2 ? `${same[0].name} and ${same.length - 1} others` : same.map((m) => m.name).join(' and ');
-  say('summary', !known.length ? 'Looking for your Macs…' : !need.length ? 'All well.' : `${names}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`);
-  if ([...identity].some(lost)) say('summary', identityMessage);
+  const unknown = known.filter((m) => m.page && identity(kvmOf(m)));
+  const who = unknown.length && ` ${unknown.length > 1 ? `${unknown.length} KVMs` : `${unknown[0].name}'s KVM`} can't check who you are.`;
+  say('summary', ((!known.length ? 'Looking for your Macs…' : !need.length ? (who ? '' : 'All well.') : `${names}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`) + (who || '')).trim());
   const chat = sitter();
   redraw('sitter', chat ? [row(Object.assign(new Image(), { src: '/icon-180.png', alt: '' }), 'Housesitter', [el('span', 'Ask about your Macs')], () => go('talk'))] : []);
   redraw('macs', known.map((m) => row(picture(m), m.name, [el('span', m.word, m.tone), m.since ? ` since ${when(m.since)}` : [cap(m.kind), m.agent].filter(Boolean).map((x) => ` · ${x}`).join('')], () => go('mac', idOf(m)))));
@@ -164,7 +169,7 @@ function picture(m) {
 function mac() {
   const m = known.find((k) => idOf(k) === view.id);
   if (!m) return;
-  const identityFailed = m.page && m.reach === false && identity.has(kvmOf(m));
+  const identityFailed = m.page && m.reach === false && identity(kvmOf(m));
   say('name', m.name);
   const parts = [];
   const yours = 'action' in m && !identityFailed;
@@ -175,10 +180,11 @@ function mac() {
     parts.push(shot, el('p', got ? `Its screen at ${when(got.at)}` : m.kind === 'personal' ? 'Getting its screen…' : 'Its screen shows when you take over.', 'foot'));
   }
   const p = el('p', '');
-  if (!identityFailed) p.append(el('strong', `${m.word}${m.since ? ` since ${when(m.since)}` : ''}${m.note ? '.' : ''}`, m.tone), m.note ? ` ${m.note}` : '');
+  const bad = ['bad', 'warn'].includes(m.tone);
+  if (!identityFailed || bad) p.append(el('strong', `${m.word}${m.since ? ` since ${when(m.since)}` : ''}${m.note ? '.' : ''}`, m.tone), m.note ? ` ${m.note}` : '');
   const news = m.doing ? DOING[m.doing] : failed[m.kvm] || m.did && Date.now() - m.did.at < 600000 && m.did.text;
   if (news && !identityFailed) p.append(el('br', ''), news);
-  if (identityFailed) p.append(identityMessage);
+  if (identityFailed) p.append(...(bad ? [el('br', '')] : []), `Its KVM ${UNSURE}${bad ? ' Until then, this is the last that was heard.' : ''}`);
   else if (m.page && m.reach === false) p.append(el('br', ''), "Your phone can't reach its KVM, so this is the last that was heard. Check Tailscale, then the KVM's power and network.");
   parts.push(p);
   if (yours) {

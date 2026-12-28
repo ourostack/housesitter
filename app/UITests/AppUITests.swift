@@ -535,6 +535,24 @@ private extension XCUIElementQuery {
         newYear("2026-12-31T12:00", "new year's eve at noon", fireworks: false, rockets: false)
     }
 
+    /// A KVM that answers but can't check who you are is there: nobody is sent to its power or its network.
+    func testSaysWhenAKVMCannotCheckWhoYouAre() throws {
+        let sure = URL(string: sample + "/sample/macs/sure")!
+        addTeardownBlock { _ = try? Data(contentsOf: sure) }
+        launch()
+        _ = see("Garage mini")
+        _ = try Data(contentsOf: URL(string: sample + "/sample/macs/unsure")!)
+        _ = see("Can’t check who you are", 60)
+        picture("no KVM can check who you are")
+        see("Garage mini").tap()
+        _ = see("Its KVM answers, but can’t check who you are")
+        _ = see("Last known: frozen")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Can’t reach")).firstMatch.exists)
+        picture("its KVM can’t check who you are")
+        _ = try Data(contentsOf: sure)
+        XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 60))
+    }
+
     /// Trouble is never dressed up: at midnight on New Year's Eve, with a Mac frozen, the sky is as on any other night.
     func testNoFireworksWhileAMacNeedsYou() {
         launch(["-date", "2027-01-01T00:00"])
