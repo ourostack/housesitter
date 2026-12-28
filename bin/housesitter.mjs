@@ -361,12 +361,14 @@ async function fleetCheckIn(opt, json, password = null) {
   const house = fleet.house === 'on' && !opt.uninstall && !notHouse, phones = path.join(path.dirname(configPath()), 'house.json');
   const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
   // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
-  // would go on saying it, and five minutes later the phone would hear that the agent can't answer.
+  // would go on saying it, and 15 minutes later the phone would hear that the agent can't answer.
   const job = launchdJob === label;
   const retired = opt.uninstall || (job && notHouse !== CheckIn.UNSAID) ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
-  const { known } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
+  const heldFile = path.join(path.dirname(phones), 'agent-notices-not-sent.json');
+  const { known, held } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
+  CheckIn.keepHeld(heldFile, held);
   // The rest can take minutes when an agent is slow to take a message, and launchd starts no second run meanwhile.
-  if (job && house && fleet.agent) setInterval(() => CheckIn.stillHere(Rec.readJson(phones) ?? [], { report: CheckIn.agentReport(fleet.agent) }), 60000).unref();
+  if (job && house && fleet.agent) setInterval(async () => CheckIn.keepHeld(heldFile, (await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report: CheckIn.agentReport(fleet.agent) })).held), 60000).unref();
   const spotlight = opt.install || opt.uninstall ? setSpotlightJob({ remove: !!opt.uninstall, password }) : null;
   if (spotlight?.changed) say(opt.uninstall ? '✓ nothing adds to the folders Spotlight skips any more; those on its list stay' : "✓ Spotlight stays out of agents' folders, and is kept out");
   if (spotlight && !spotlight.ok) say(`✗ Spotlight job ${opt.uninstall ? 'not removed' : "not installed, so Spotlight still indexes agents' folders"}: ${spotlight.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
@@ -441,7 +443,9 @@ async function fleetCheckIn(opt, json, password = null) {
           : `○ this Mac will check in for the house each minute, but ${allPhones.length ? 'the Worker has not confirmed your iPhone yet; a KVM names it each minute' : 'no KVM has your iPhone yet: open the Housesitter app on it and allow notifications'}`);
       }
       const report = CheckIn.agentReport(fleet.agent); // the job goes on saying it from here
-      if (report) say((await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report })).watched ? `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for five minutes; on this one it ${report.ready ? 'can' : "can't"} now`
+      const { watched, held } = report ? await CheckIn.stillHere(Rec.readJson(phones) ?? [], { report }) : {};
+      if (report?.ready === null) say(`○ couldn't find out now whether ${fleet.agent} can answer; this Mac asks again each minute`);
+      else if (report) say(watched ? `${held ? `○ your iPhone isn't told yet when ${fleet.agent} can't answer: the Worker only writes that down for now` : `✓ your iPhone hears if ${fleet.agent} can't answer on any of its Macs for 15 minutes`}; on this one it ${report.ready ? 'can' : "can't"} now`
         : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
     }
   }
