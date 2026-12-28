@@ -184,8 +184,10 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
   const stopped = await app('BlueBubbles'), held = await app('Orca');
   const debug = spawn('sudo', ['lldb', '-p', String(held)], { stdio: ['pipe', 'ignore', 'ignore'] });
   try {
-    for (let i = 0; i < 20 && !(await one('Orca')).traced; i += 1) await wait(1000);
-    assert.deepEqual(await one('Orca'), { runs: false, traced: true }, 'the debugger holds it');
+    // It counts as traced from the start of the attach, which halts it a little later.
+    let orca = {};
+    for (let i = 0; i < 20 && !(orca.traced && !orca.runs); i += 1) { orca = await one('Orca'); t.diagnostic(`the debugged app: ${JSON.stringify(orca)}`); }
+    assert.deepEqual(orca, { runs: false, traced: true }, 'the debugger holds it');
     process.kill(stopped, 'SIGSTOP');
     assert.equal((await one('BlueBubbles')).runs, false);
     const took = await again();
