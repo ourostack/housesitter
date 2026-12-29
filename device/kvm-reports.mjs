@@ -18,6 +18,7 @@ function trustEnvironment(home) {
     if (/[;|&`()<>\\]/.test(assignment[2])) throw new Error('environment requires shell execution');
     const value = assignment[2].replace(/^(['"])(.*)\1$/, '$2');
     if (/['"]/.test(value) || (value === assignment[2] && /\s/.test(value))) throw new Error('environment requires shell execution');
+    if (value.replace(/\$[A-Za-z_][A-Za-z_0-9]*/g, '').includes('$')) throw new Error('environment requires shell execution');
     if (assignment[1] !== 'OURO_OPERATOR_TRUST_DIR') continue;
     if (!line.startsWith('export ')) throw new Error('trust root export state unknown');
     if (value && !/^\/[A-Za-z0-9_./-]+$/.test(value)) throw new Error('trust root requires shell execution');

@@ -108,9 +108,14 @@ test('Doctor reads the configured trust environment without executing shell comm
     assert.deepEqual(await failureRecipients({ home, load }), { state: 'missing' });
   }
   for (const line of ['OURO_OPERATOR_TRUST_DIR=/synthetic/trust', '. /some/other/environment', 'export OURO_OPERATOR_TRUST_DIR="$HOME/trust"', 'if true; then export OURO_OPERATOR_TRUST_DIR=/synthetic/trust; fi',
-    'export HOME=/unused OURO_OPERATOR_TRUST_DIR=/synthetic/trust', 'export HOME=/unused; export OURO_OPERATOR_TRUST_DIR=/synthetic/trust']) {
+    'export HOME=/unused OURO_OPERATOR_TRUST_DIR=/synthetic/trust', 'export HOME=/unused; export OURO_OPERATOR_TRUST_DIR=/synthetic/trust',
+    'export OURO_OPERATOR_TRUST_DIR=\nOTHER=${OURO_OPERATOR_TRUST_DIR:=/synthetic/trust}']) {
     fs.writeFileSync(env, `${line}\n`);
-    assert.deepEqual(await failureRecipients({ home, load }), { state: 'unknown' });
+    const before = process.env.OURO_OPERATOR_TRUST_DIR;
+    const noLoad = mock.fn(() => { throw new Error('must not load grant API'); });
+    assert.deepEqual(await failureRecipients({ home, load: noLoad }), { state: 'unknown' });
+    assert.equal(noLoad.mock.callCount(), 0);
+    assert.equal(process.env.OURO_OPERATOR_TRUST_DIR, before);
   }
   fs.unlinkSync(env);
   assert.deepEqual(await failureRecipients({ home, load }), { state: 'unknown' });
