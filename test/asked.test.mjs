@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { asked, askedOf, live, ownerOf, partsOf, tellAsked } from '../src/asked.mjs';
+import { asked, askedOf, isPaused, live, ownerOf, partsOf, tellAsked } from '../src/asked.mjs';
 
 const NOW = Date.parse('2026-12-29T18:00:00Z'), MIN = 60000;
 const OWNER = { id: 'owner', trustLevel: 'family', kind: 'human', externalIds: [{ provider: 'local', externalId: 'ada' }] };
@@ -28,6 +28,18 @@ test('a job that will not run again has nothing', () => {
   const watch = (m) => live(task({ status: 'watching' }), { wakes: 0, max_wakes: 3, ...m });
   assert.deepEqual([live(task()), live(task({ status: 'active', next_run_ms: NOW })), watch(), watch({ wake: { reason: 'finished' } })], [true, true, true, true]);
   assert.deepEqual([live(task({ enabled: false })), live(task({ status: 'done' })), live(task({ status: 'active' })), live(task({ trust: 'stranger' })), live(task({ status: 'watching' })), watch({ ended: true }), watch({ wakes: 3 }), watch({ wake: { reason: 'expired' } })], Array(8).fill(false));
+});
+
+test('a watch that is done or past its deadline has nothing, but one that woke in time does', () => {
+  const watch = (m) => live(task({ status: 'watching' }), { wakes: 0, max_wakes: 3, expires_at_ms: NOW + 1, ...m }, { now: NOW });
+  assert.deepEqual([watch(), watch({ expires_at_ms: NOW, wake: { reason: 'finished' } })], [true, true]);
+  assert.deepEqual([watch({ done: true }), watch({ done: true, wake: { reason: 'finished' } }), watch({ expires_at_ms: NOW })], [false, false, false]);
+});
+
+test('while the agent is paused only a job already running has a part', () => {
+  const who = (t) => parts(all({ paused: true, tasks: [task(t)] }))[1].who;
+  assert.deepEqual([who(), who({ status: 'active', next_run_ms: NOW + MIN })], [{ now: true, next: null }, undefined]);
+  assert.deepEqual([isPaused(), isPaused({ paused: 1, at: 5 }), isPaused({ paused: 1, at: 5 }, { paused: false, at_ms: 6 }), isPaused({ paused: 0, at: 5 }, { paused: true, at_ms: 5 }), isPaused(undefined, { paused: true, at_ms: 1 })], [false, true, false, false, true]);
 });
 
 test('each part says whether it is being done now, later or by no one listed', () => {
@@ -66,7 +78,7 @@ test("it is read from ouro's own database and the newest card of the agent's des
   assert.throws(() => askedOf('ada', file, { home }), 'no database is not the same as nothing asked');
   fs.mkdirSync(path.join(bundle, 'state'));
   const sql = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'`;
-  const made = spawnSync('/usr/bin/sqlite3', [path.join(bundle, 'state', 'ouro.db'), `create table obligations (body); create table scheduled_tasks (id, body); create table arc_records (kind, id, body); create table approvals (body); create table runtime_blobs (key, body);
+  const made = spawnSync('/usr/bin/sqlite3', [path.join(bundle, 'state', 'ouro.db'), `create table obligations (body); create table scheduled_tasks (id, body); create table arc_records (kind, id, body); create table approvals (body); create table runtime_blobs (key, body); create table control_flags (name, value, changed_at_ms);
 insert into obligations values (${sql(ask({ keptBy: 'garden/shed', words: "it's\ntwo lines" }))}), (${sql(ask({ id: 'old', status: 'done' }))});
 insert into scheduled_tasks values ('j1', ${sql(task({ status: 'watching', machine_id: 'm1' }))}), ('j2', ${sql(task({ machine_id: 'm2' }))});
 insert into arc_records values ('job_monitors', 'j1', '{"wakes":0,"max_wakes":2}');
@@ -75,6 +87,8 @@ insert into runtime_blobs values ('machine', '"m1"');`], { encoding: 'utf8' });
   const { asks } = askedOf('ada', file, { home, now: NOW });
   assert.deepEqual(asks.map((a) => [a.id, a.words, a.waits, a.parts[1].who]), [['a1', "it's\ntwo lines", true, { now: false, next: null }]]);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).looked, NOW);
+  put(path.join(bundle, 'state', 'pause.json'), '{"paused":true,"at_ms":1}');
+  assert.equal(askedOf('ada', file, { home, now: NOW }).asks[0].parts[1].who, undefined, 'paused beside the database');
 });
 
 test("only a KVM of the owner's own is told", async () => {

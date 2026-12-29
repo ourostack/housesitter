@@ -311,9 +311,10 @@ def hear_asked(body, device, now=None):
         macs = load("macs.json", {})
         if device not in macs:
             return "check in first"
+        said["for"] = load("config.json", {}).get("owner")  # a KVM can be given a new owner, who must never read the last one's
         # Mostly the same each minute, so the long part is written only when it changes.
         kept, at = load("asked.json", {}), load("asked-at.json", {})
-        now_kept = dict({k: v for k, v in kept.items() if k in macs}, **{device: said})
+        now_kept = dict({k: v for k, v in kept.items() if k in macs and v.get("for") == said["for"]}, **{device: said})
         if now_kept != kept:
             save("asked.json", now_kept)
         save("asked-at.json", dict({k: v for k, v in at.items() if k in macs}, **{device: now}))
@@ -323,9 +324,9 @@ def hear_asked(body, device, now=None):
 def asked_for(now=None):
     """What the owner asked each Mac's agent for, as that Mac last said it, and when. `quiet` is by this KVM's clock: a phone's may be wrong."""
     now = now or int(time.time() * 1000)
-    macs, at = load("macs.json", {}), load("asked-at.json", {})
-    return {"macs": [dict(said, mac=macs[k]["name"], at=at[k], quiet=now - at[k] > QUIET_MS, takes=macs[k].get("takes") is True)
-                     for k, said in load("asked.json", {}).items() if k in macs and k in at]}
+    macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
+    return {"macs": [dict({f: v for f, v in said.items() if f != "for"}, mac=macs[k]["name"], at=at[k], quiet=now - at[k] > QUIET_MS, takes=macs[k].get("takes") is True)
+                     for k, said in load("asked.json", {}).items() if k in macs and k in at and said.get("for") == owner]}
 
 
 def may_control(login, address, run=subprocess.run):

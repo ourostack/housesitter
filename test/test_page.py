@@ -901,6 +901,18 @@ class Mail(ServerCase):
         with patch.object(page, "may_control", lambda *a, **k: False):
             self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
 
+    def test_a_new_owner_never_reads_what_the_last_one_asked(self):
+        new = "new@example.com"
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.put("config.json", {"owner": new})
+        self.assertEqual(page.asked_for(), {"macs": []})
+        self.check_in(self.OTHER, "Studio B")
+        self.assertEqual(self.tell_asked(self.OTHER, {"Tailscale-User-Login": new})[0], 200)
+        self.assertEqual([m["mac"] for m in page.asked_for()["macs"]], ["Studio B"])
+        self.assertNotIn(self.MAC, page.load("asked.json", {}), "nor is it kept")
+
     def test_it_waits_for_its_mac_and_is_answered_there(self):
         self.assertEqual(self.send(), (200, {"ok": True}))
         self.assertEqual(self.send(), (200, {"ok": True}), "sent again after a lost reply")

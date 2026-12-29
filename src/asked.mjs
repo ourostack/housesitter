@@ -24,13 +24,21 @@ export const partsOf = (prompt) => [...new Set(String(prompt ?? '').split('\n').
   return m ? [`${m[1]}#${Number(m[2])}`] : [];
 }))];
 
-/** Whether a job is still going to do its work, as ouro decides it (`live_on_board` and `assigned_steps`). */
-export function live(task, monitor) {
+/** Whether a job is still going to do its work, as ouro decides it (`live_on_board` and `assigned_steps`). While the agent is paused, only one already running is. */
+export function live(task, monitor, { paused = false, now = Date.now() } = {}) {
   if (!task.enabled || !LIVE.includes(task.status) || GUESTS.includes(task.trust) || (!task.trust && task.id.startsWith('refusal-'))) return false;
   if (task.status === 'active' && task.next_run_ms == null) return false;
+  if (paused && task.status !== 'running') return false;
   if (!monitor) return task.status !== 'watching' || /^(wake-)?handoff-/.test(task.id);
+  if (monitor.done) return false;
   if (monitor.wake) return monitor.wake.reason !== 'expired';
-  return !monitor.ended && monitor.wakes < monitor.max_wakes;
+  return !monitor.ended && monitor.wakes < monitor.max_wakes && !(now >= monitor.expires_at_ms);
+}
+
+/** Whether the agent is paused. A pause chosen while its database was stuck is saved beside it, and the later choice stands. */
+export function isPaused(saved, beside) {
+  const last = beside && !(saved?.at >= beside.at_ms) ? beside : saved;
+  return !!last?.paused;
 }
 
 /** Every record needed, in one read. Throws when it can't be read: no list is not the same as an empty one. */
@@ -38,14 +46,15 @@ export function records(agent, { home = os.homedir(), run = spawnSync } = {}) {
   const sql = `select json_object('t', 'ask', 'b', json(body)) from obligations where json_valid(body) and json_extract(body, '$.status') = 'asked'
 union all select json_object('t', 'task', 'b', json(s.body), 'm', json(a.body)) from scheduled_tasks s left join arc_records a on a.kind = 'job_monitors' and a.id = s.id where s.body like '%Promise-Step: %' and json_valid(s.body) and json_extract(s.body, '$.enabled') and json_extract(s.body, '$.status') in ('active', 'running', 'watching')
 union all select json_object('t', 'leave', 'b', json(body)) from approvals where json_valid(body)
-union all select json_object('t', 'machine', 'b', json(body)) from runtime_blobs where key = 'machine' and json_valid(body);`;
+union all select json_object('t', 'machine', 'b', json(body)) from runtime_blobs where key = 'machine' and json_valid(body)
+union all select json_object('t', 'pause', 'b', json_object('paused', value = 1, 'at', changed_at_ms)) from control_flags where name = 'paused';`;
   const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), sql], { encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
   if (r.status !== 0) throw new Error(String(r.stderr || r.error?.message || 'sqlite3 gave no answer').trim());
   const rows = r.stdout.split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const of = (t) => rows.filter((x) => x.t === t);
   const dir = path.join(home, 'AgentBundles', `${agent}.ouro`, 'friends');
   const friends = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => readJson(path.join(dir, f))) : [];
-  return { asks: of('ask').map((x) => x.b), tasks: of('task').map((x) => ({ ...x.b, monitor: x.m })), leave: of('leave').map((x) => x.b), machine: of('machine')[0]?.b ?? null, friends };
+  return { asks: of('ask').map((x) => x.b), tasks: of('task').map((x) => ({ ...x.b, monitor: x.m })), leave: of('leave').map((x) => x.b), machine: of('machine')[0]?.b ?? null, paused: isPaused(of('pause')[0]?.b, readJson(path.join(path.dirname(ouroDb(agent, home)), 'pause.json'))), friends };
 }
 
 /** The status of the desk card that keeps an ask, from whichever of the agent's desks has the card, the latest word when more than one does. */
@@ -63,13 +72,13 @@ export function cardStatus(card, desks) {
 /** What to tell the KVMs, and what to remember for the next look. A part's finish has no time of its own in the records, only
  *  the ask's last change. So `at` is that change for a part seen to finish between two close looks, and `by`, the latest it
  *  can have been, for any other. */
-export function asked({ asks, tasks, leave, machine, friends }, { was = null, now = Date.now(), status = () => null } = {}) {
+export function asked({ asks, tasks, leave, machine, paused, friends }, { was = null, now = Date.now(), status = () => null } = {}) {
   const owner = ownerOf(friends);
   if (!owner) return { report: null, memory: was };
   const close = !!was && now - was.looked < WATCHED_MS;
   const has = new Map();
   for (const t of tasks) {
-    if ((t.machine_id && machine && t.machine_id !== machine) || !live(t, t.monitor)) continue; // each Mac says only what it does itself
+    if ((t.machine_id && machine && t.machine_id !== machine) || !live(t, t.monitor, { paused, now })) continue; // each Mac says only what it does itself
     for (const part of partsOf(t.prompt)) {
       const next = t.status === 'active' && t.next_run_ms > now ? t.next_run_ms : null, before = has.get(part);
       has.set(part, { now: t.status === 'running' || !!before?.now, next: [next, before?.next].filter(Boolean).sort((a, b) => a - b)[0] ?? null });
