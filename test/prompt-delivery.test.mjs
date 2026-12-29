@@ -280,12 +280,14 @@ test('health callers return after starting prompt work, not after its login look
   const state = stateOf(t), launched = [];
   const before = Date.now();
   for (const kind of ['heartbeat', 'check-in']) startPromptJob(state, { kind }, (file, args, options) => {
-    launched.push({ file, args, options });
+    const log = fs.statSync(path.join(state, 'prompt-job.log')).ino;
+    launched.push({ options, logged: options.stdio.slice(1).map((fd) => Number.isInteger(fd) && fs.fstatSync(fd).ino === log) });
     return { on() { return this; }, unref() {} };
   });
   assert.equal(launched.length, 2);
   assert.ok(Date.now() - before < 1000);
   assert.ok(launched.every(({ options }) => options.detached && options.stdio[0] === 'ignore'));
+  assert.deepEqual(launched.map((l) => l.logged), [[true, true], [true, true]], 'a slow worker writes to its own log and holds none of its caller\'s output open');
 });
 
 test('the check-in worker retains prompt learning, sends once and retries a timed-out notice', async (t) => {
@@ -767,6 +769,21 @@ test('heartbeat learning retains unreadable-word backoff and failed admission re
   await beat(95);
   assert.equal(reads.at(-1), T0 + 95 * MIN, 'an unreadable window is not classified permanently');
   assert.doesNotMatch(fs.readFileSync(path.join(state, 'prompt-delivery.json'), 'utf8'), /Synthetic private/);
+});
+
+test('the newest unreadable look counts, whether the caller or the ledger holds it', (t) => {
+  const state = stateOf(t), at = (minute) => 1800000000000 + minute * 60000, iso = (minute) => new Date(at(minute)).toISOString();
+  const box = { key: 'UserNotificationCenter 1', owner: 'UserNotificationCenter', at: iso(0) };
+  const look = (minute, learned) => {
+    const delivery = promptDelivery({ state, now: at(minute), causes: [] });
+    const [selection] = delivery.groups([{ ...box, ...learned }]);
+    delivery.remember(selection, selection.windows);
+    return selection.windows[0];
+  };
+  assert.equal(look(1, { read_at: iso(1) }).read_at, iso(1));
+  assert.equal(look(5, { read_at: iso(5), tried_at: iso(5) }).read_at, iso(5), 'a later look is not put back to the first');
+  const stale = look(6, { read_at: iso(1), tried_at: iso(1) });
+  assert.deepEqual([stale.read_at, stale.tried_at], [iso(5), iso(5)], 'a caller that looked earlier does not put it back either');
 });
 
 test('cached check-in classification cannot cross a confirmed recurrence or login boundary', async (t) => {

@@ -26,6 +26,12 @@ const digest = (value) => createHash('sha256').update(JSON.stringify(value)).dig
 const identifier = (v) => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v);
 const learnedFields = ['notice', 'known', 'read_at', 'tried_at'];
 const learningOf = (w) => Object.fromEntries(learnedFields.filter((k) => w[k] !== undefined).map((k) => [k, w[k]]));
+// The caller or the ledger may have looked last. The later time wins, or each look would restart the wait before the next read.
+const newestLearning = (current, saved) => {
+  const learning = { ...learningOf(current), ...learningOf(saved) };
+  for (const k of ['read_at', 'tried_at']) if (Date.parse(current[k]) > Date.parse(saved[k])) learning[k] = current[k];
+  return learning;
+};
 const validIdentity = (value) => {
   try {
     const decoded = JSON.parse(value);
@@ -245,7 +251,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
           if (sighting.downAt !== undefined && Date.parse(w.at) <= sighting.downAt) {
             for (const k of learnedFields) delete current[k];
           }
-          return { ...current, ...learningOf(sighting.learning ?? {}) };
+          return { ...current, ...newestLearning(current, sighting.learning ?? {}) };
         }),
         loginSession: session, sightings: windows.map((w) => {
           const s = ledger.sightings.find((s) => s.key === w.key && s.up);

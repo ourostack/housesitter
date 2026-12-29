@@ -209,8 +209,8 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
       process.stderr.write('attempted');
       done(process.env.SEND === 'yes' ? null : { code: 1 }, '', '');
     };
-    child.spawn = (file, args) => {
-      process.stderr.write('\\nstarts ' + args[0].split('/').pop() + '\\n');
+    child.spawn = (file, args, options) => {
+      process.stderr.write('\\nstarts ' + JSON.stringify({ file, args, detached: options?.detached }) + '\\n');
       return { on() { return this; }, unref() {} };
     };
     syncBuiltinESMExports();
@@ -225,11 +225,13 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
         lessons: { boot: 0, lock: 1 }, lock_policy: 'on_request', obs: { screen: 'desktop' }, tailnet: { name: 'studio.example.ts.net', state: 'Running' } });
       return Response.json({ files: { 'studio.sitter.json': { content } } });
     };`;
-  const cli = (response, args, env) => {
+  const cli = (response, args, env, starts = []) => {
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), ...args], {
       encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: file, FIXTURE: 'fake', NO_COLOR: '1', PAGE: JSON.stringify(response), ...env },
     });
     assert.equal(r.status, 0, r.stderr);
+    const started = (r.stderr.match(/^starts .*/gm) || []).map((l) => JSON.parse(l.slice(7)));
+    assert.deepEqual(started.map(({ file, args: [program, state, options, ...more], detached }) => [file, program, state, JSON.parse(options).kind, ...more, detached]), starts, 'only a check-in asks for the prompt worker, once, and it never really runs in a test');
     return r;
   };
   const run = (response, ...flags) => {
@@ -265,11 +267,8 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
   assert.equal(read(empty).active, true);
   assert.equal(read(other).active, null, "another Mac's check-in is not this one's");
   assert.equal(read(silent).send_recorded, null, 'no ledger yet');
-  const send = (SEND) => {
-    const r = cli(silent, ['fleet', 'check-in', '--quiet'], { HOUSESITTER_OURO: '/fake/ouro', SEND });
-    assert.deepEqual(r.stderr.match(/^starts .*/gm), ['starts prompt-job.mjs'], 'the prompt worker is asked for once, and never really runs in a test');
-    return r;
-  };
+  const worker = [process.execPath, fileURLToPath(new URL('../src/prompt-job.mjs', import.meta.url)), path.join(os.homedir(), 'Library/Caches/housesitter/restart-copilot'), 'check-in', true];
+  const send = (SEND) => cli(silent, ['fleet', 'check-in', '--quiet'], { HOUSESITTER_OURO: '/fake/ouro', SEND }, [worker]);
   assert.match(send('no').stderr, /attempted/);
   assert.equal(fs.existsSync(path.join(path.dirname(file), 'silent-kvms.json')), false);
   assert.equal(read(silent).send_recorded, null);
