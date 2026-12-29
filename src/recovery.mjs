@@ -106,12 +106,18 @@ function configuredAgent() {
 }
 
 // An unknown send can still arrive later. Keep its identity until a receipt, without retaining its words.
-function pendingNotice(state, identity) {
-  const dir = path.join(state, 'pending-notices');
+const noticeHash = (identity) => createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+const noticeDirectory = (state, scope) => path.join(state, 'pending-notices', noticeHash(scope));
+function savedNotice(file) {
+  const key = fs.readFileSync(file, 'utf8');
+  if (!/^housesitter-notice:[0-9a-f-]{36}$/.test(key)) throw new Error('invalid pending notice identity');
+  return { key, received: () => { try { fs.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; } } };
+}
+function pendingNotice(state, scope, identity) {
+  const dir = noticeDirectory(state, scope);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, createHash('sha256').update(JSON.stringify(identity)).digest('hex'));
+  const file = path.join(dir, noticeHash(identity));
   if (!fs.existsSync(file)) {
-    if (fs.readdirSync(dir).filter((f) => /^[0-9a-f]{64}$/.test(f)).length >= 256) throw new Error('too many notices awaiting receipts');
     const tmp = `${file}.${randomUUID()}.new`;
     const key = `housesitter-notice:${randomUUID()}`;
     try {
@@ -120,19 +126,22 @@ function pendingNotice(state, identity) {
       try { fs.linkSync(tmp, file); } catch (e) { if (e.code !== 'EEXIST') throw e; }
     } finally { fs.unlinkSync(tmp); }
   }
-  const key = fs.readFileSync(file, 'utf8');
-  if (!/^housesitter-notice:[0-9a-f-]{36}$/.test(key)) throw new Error('invalid pending notice identity');
-  return { key, received: () => { try { fs.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; } } };
+  return savedNotice(file);
 }
 
 export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice,
   messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }) } = {}) {
+  const log = (row) => {
+    try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`); } catch { /* the log is a courtesy */ }
+  };
   // `logged` is what told.log keeps in place of a text with something private in it. The answer to such a text, and an error
   // that came with it, can repeat it, so neither is kept in any log: only whether it was sent, and the exit code. Its turn is
   // a conversation of its own, or the reply to a later, ordinary message could repeat it too.
-  return async (text, { logged = text, quiet = logged !== text, inboundKey } = {}) => {
+  const scopeOf = (scope, quiet) => [agent, scope, quiet, notice === undefined ? NOTICE : notice];
+  const tell = async (text, { logged = text, quiet = logged !== text, inboundKey, noticeId = text, noticeScope = noticeId } = {}) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
+    let deliveryKey;
     // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.
     const v2 = localV2(agent, home);
     if (ouro && !v2) r = await messageRun(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000, env: { ...process.env, PATH: `${process.env.PATH || '/usr/bin:/bin'}:${path.dirname(process.execPath)}` } });
@@ -140,8 +149,9 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
     const usingV2 = v2 || (!r.timedOut && ON_V2(r));
     if (usingV2) {
       try {
-        const pending = inboundKey ? null : pendingNotice(state, [agent, text, quiet, notice === undefined ? NOTICE : notice]);
+        const pending = inboundKey ? null : pendingNotice(state, scopeOf(noticeScope, quiet), noticeId);
         const key = inboundKey || pending.key;
+        deliveryKey = key;
         let taken = false, unreadable = false;
         const accepted = () => {
           try { taken ||= has(key) === true; } catch { unreadable = true; }
@@ -156,11 +166,40 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
         // Receipt and filesystem failures can contain private paths or message text.
         r = { code: 1, stderr: 'could not confirm the notice receipt; check ouro-v2 status --agent <agent> --json' };
       }
-    } else if (r.code !== 0) r.stderr = r.timedOut ? 'ouro msg took too long' : quiet ? `ouro msg exited ${r.code}` : r.stderr || `ouro msg exited ${r.code}`;
+    } else if (r.code !== 0) r.stderr = r.timedOut ? 'ouro msg took too long' : quiet ? `ouro msg exited ${r.code}` : r.stderr;
+    if (quiet && r.code === 0) r.stderr = '';
     if (quiet && usingV2 && r.code !== 0) r.stderr = r.timedOut ? 'no receipt from ouro-v2 before the wait ended' : `no receipt from ouro-v2 (exit ${r.code})`;
-    try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text: logged, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
-    return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200) };
+    const detail = String(r.stderr || '').trim().slice(0, 200) || (usingV2 ? 'no receipt from ouro-v2' : `ouro msg exited ${r.code}`);
+    const error = r.code === 0 ? null : detail;
+    log({ ok: r.code === 0, text: logged, ...(deliveryKey ? { inboundKey: deliveryKey } : {}), note: r.code === 0 && r.stderr ? detail : undefined, error: error ?? undefined });
+    return { ok: r.code === 0, error };
   };
+  // A retired failure can be accepted late. Observe it without sending obsolete news again.
+  tell.received = (inboundKey) => {
+    let received;
+    try { received = has(inboundKey) === true; } catch { return false; }
+    if (received) log({ ok: true, text: 'An earlier notice was accepted', inboundKey });
+    return received;
+  };
+  tell.receivedFor = (scope) => {
+    const dir = noticeDirectory(state, scopeOf(scope, false));
+    let files;
+    try { files = fs.readdirSync(dir); } catch (e) {
+      if (e.code !== 'ENOENT') log({ ok: false, text: 'Notice receipt check', error: 'could not read pending notice identities' });
+      return false;
+    }
+    let received = false;
+    for (const file of files.filter((f) => /^[0-9a-f]{64}$/.test(f))) {
+      try {
+        const pending = savedNotice(path.join(dir, file));
+        if (tell.received(pending.key)) { pending.received(); received = true; }
+      } catch {
+        log({ ok: false, text: 'Notice receipt check', error: 'could not confirm a pending notice receipt' });
+      }
+    }
+    return received;
+  };
+  return tell;
 }
 
 // ---------- launchd agents ----------

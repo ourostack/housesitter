@@ -131,23 +131,60 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
   const before = (a) => { const b = was.get(a.label); return b?.kind === a.kind ? b : undefined; };
   const toldOf = (l) => (st.told || '').split(',').includes(l);
   // One already told keeps its row while the hourly run tries again, so the set of failures stays the same.
-  const agents = (await check()).map((a) => (adding(a) && toldOf(a.label) && was.get(a.label)) || (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs } : a));
+  const agents = (await check()).map((a) => (adding(a) && toldOf(a.label) && was.get(a.label)) || (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs, episode: was.get(a.label)?.episode || randomUUID() } : a));
   const bad = agents.filter((a) => a.state === 'failing');
   const again = bad.filter((a) => before(a) && !adding(a) && (!a.bad_run || a.runs !== a.since_runs));
-  const next = { checked_at: iso(now), agents, told: st.told || '', ...(st.notice ? { notice: st.notice } : {}) };
+  const next = { checked_at: iso(now), agents, told: st.told || '', ...(st.told_generation ? { told_generation: st.told_generation } : {}) };
+  if (next.told && !next.told_generation) {
+    const told = new Set(next.told.split(','));
+    next.told_generation = bad.filter((a) => told.has(`${a.label}${a.kind ? `:${a.kind}` : ''}`)).map((a) => a.episode).join(',') || 'legacy';
+  }
+  const received = (notice, current) => {
+    if (notice.for) {
+      if (current || !next.told) { next.told = notice.for; next.told_generation = notice.episodes.join(','); }
+    } else if (notice.recovers === (next.told_generation || '')) {
+      next.told = '';
+      delete next.told_generation;
+    }
+  };
+  const unconfirmed = [];
+  for (const notice of st.unconfirmed || []) {
+    if (await tell.received?.(notice.key) === true) received(notice, false);
+    else unconfirmed.push(notice);
+  }
+  let pending = st.notice;
+  if (pending && await tell.received?.(pending.key) === true) {
+    received(pending, true);
+    pending = null;
+  }
+  // Never resend an obsolete failure, but keep its key so a late receipt still gets a recovery.
+  if (pending && (pending.for ? !pending.episodes.every((e) => bad.some((a) => a.episode === e)) : bad.length > 0)) {
+    unconfirmed.push(pending);
+    pending = null;
+  }
   const key = again.map((a) => `${a.label}${a.kind ? `:${a.kind}` : ''}`).join(',');
+  const episodes = again.map((a) => a.episode);
+  const generation = episodes.join(',');
   let text = null;
   const said = (a) => { const lines = a.log && /^its last run exited/.test(a.why) ? failingLines(a.log) : ''; return lines && `: ${lines}`; };
-  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.missing ? ' (housesitter doctor says how to add it)' : ''}${said(a)}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;
+  if (key && (key !== next.told || (next.told_generation && generation !== next.told_generation))) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.missing ? ' (housesitter doctor says how to add it)' : ''}${said(a)}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;
   else if (!bad.length && next.told) text = `Every Housesitter job on ${host} is healthy again.`;
   if (text) {
-    next.notice = st.notice?.for === key ? st.notice : { for: key, key: `housesitter-health:${randomUUID()}` };
+    const recovers = key ? undefined : next.told_generation || '';
+    if (pending && (pending.for !== key || pending.episodes.join(',') !== generation || pending.recovers !== recovers)) {
+      unconfirmed.push(pending);
+      pending = null;
+    }
+    pending ||= { for: key, key: `housesitter-health:${randomUUID()}`, episodes, ...(key ? {} : { recovers }) };
   }
+  if (pending) next.notice = pending;
+  if (unconfirmed.length) next.unconfirmed = unconfirmed;
   writeJson(fileOf(state), next); // Retain pacing and retry identity before the send.
   if (text) {
     if ((await tell(text, { inboundKey: next.notice.key })).ok === true) {
+      received(next.notice, true);
       delete next.notice;
-      writeJson(fileOf(state), { ...next, told: bad.length ? key : '' });
+      writeJson(fileOf(state), next);
     }
   }
   return next;

@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EVERY_MS, pass } from '../src/agent-health.mjs';
-import { hasIt, tellOfSilence } from '../src/check-in.mjs';
-import { realTell, startTurn } from '../src/recovery.mjs';
+import { pathToFileURL } from 'node:url';
+
+const source = (name) => process.env.RELEASE_PACKAGE ? pathToFileURL(path.join(process.env.RELEASE_PACKAGE, 'src', name)) : new URL(`../src/${name}`, import.meta.url);
+const { EVERY_MS, pass } = await import(source('agent-health.mjs'));
+const { hasIt, tellOfSilence } = await import(source('check-in.mjs'));
+const { realTell, startTurn } = await import(source('recovery.mjs'));
 
 function receiver(t, { local = true } = {}) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.parse('2026-12-29T12:00:00Z') });
@@ -204,6 +207,44 @@ test('an unconfirmed health episode cannot lend its old key to a later failure',
   assert.notEqual(f.attempts[1].key, old);
 });
 
+test('a retired failure accepted after the first healthy pass still gets a recovery without a stale resend', async (t) => {
+  const f = receiver(t);
+  f.delay = 20 * 60000;
+  await f.pass();
+  f.advance(); await f.pass(60000);
+  f.bad = false;
+  f.advance(); await f.pass();
+  assert.equal(f.attempts.length, 1);
+  f.advance(20 * 60000);
+  f.delay = 0;
+  await f.pass();
+  f.advance(); await f.pass();
+  assert.equal(f.attempts.length, 2);
+  assert.equal(f.delivered.length, 2);
+  assert.match(f.delivered[1].text, /healthy again/);
+});
+
+test('a late receipt for an earlier recovery cannot erase a newly reported failure', async (t) => {
+  const f = receiver(t);
+  await f.pass();
+  f.advance(); await f.pass();
+  f.bad = false;
+  f.accept = false;
+  f.advance(); await f.pass(60000);
+  const recovery = f.attempts[1].key;
+  f.bad = true;
+  f.accept = true;
+  f.advance(); await f.pass();
+  f.advance(); await f.pass();
+  f.journal.add(recovery);
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 2);
+  f.bad = false;
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 3);
+  assert.match(f.delivered[2].text, /healthy again/);
+});
+
 test('an outage keeps its notice identity when retry wording reports a different age', async (t) => {
   const f = receiver(t);
   f.receipt = 'missing';
@@ -236,4 +277,43 @@ test('obsolete pending notices do not prevent an unrelated notice reaching a rec
   for (let i = 0; i < 256; i++) fs.writeFileSync(path.join(dir, i.toString(16).padStart(64, '0')), `housesitter-notice:${String(i).padStart(36, '0')}`);
   assert.equal((await f.send('new notice after recovery')).ok, true);
   assert.equal(f.delivered.length, 1);
+});
+
+test('pre-receipt health state still reports a new failure when the previous recovery was never received', async (t) => {
+  const f = receiver(t);
+  fs.mkdirSync(f.state);
+  fs.writeFileSync(path.join(f.state, 'agents.json'), JSON.stringify({
+    checked_at: new Date(Date.now() - EVERY_MS).toISOString(),
+    told: 'test-job', agents: [{ label: 'test-job', state: 'failing', why: 'not loaded' }],
+  }));
+  await f.pass();
+  assert.equal(f.attempts.length, 0, 'upgrading must not repeat the ongoing reported failure');
+  f.bad = false;
+  f.accept = false;
+  f.advance(); await f.pass(60000);
+  f.bad = true;
+  f.accept = true;
+  f.advance(); await f.pass();
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 1);
+  assert.match(f.delivered[0].text, /is failing/);
+});
+
+test('a late KVM-silence receipt gets one recovery even when the next observation already answers', async (t) => {
+  const f = receiver(t);
+  f.receipt = 'missing';
+  f.exit = 0;
+  const kvm = 'silent.example.ts.net';
+  const rows = [{ kvm: 'observer.example.ts.net', silent: [{ name: 'Test Mac', silent: { kvm, since: Date.now() - 600000 } }] }];
+  const pending = await f.settle(tellOfSilence(rows, {}, f.tell()));
+  f.receipt = 'matching';
+  f.advance();
+  const answers = [{ kvm, mac: { name: 'Test Mac' } }];
+  const recovered = await f.settle(tellOfSilence(answers, pending, f.tell()));
+  assert.deepEqual(recovered, {});
+  assert.equal(f.delivered.length, 2);
+  assert.match(f.delivered[1].text, /answers again/);
+  await f.settle(tellOfSilence(answers, recovered, f.tell()));
+  assert.equal(f.delivered.length, 2);
+  assert.ok(f.logs().some((row) => row.ok && row.inboundKey === f.attempts[0].key));
 });
