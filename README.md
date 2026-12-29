@@ -71,6 +71,18 @@ So housesitter types only where it sees the password prompt on its own picture, 
 
 ## housesitter doctor
 
+**Login keychain health (on this Mac):** bare `housesitter doctor` reports a bounded,
+non-interactive status check, also made by the existing scheduled checks. It reads
+only status metadata, never a keychain item. A confirmed lock produces one
+pending incident and an unlocked status produces one pending recovery update.
+Delivery requires the durable admission adapter owned by #1649; until that is
+connected, scheduled checks explicitly report pending delivery, not a sent notice.
+A timeout or failed check means **unknown**, not locked or a
+revoked sign-in. The incident time is when the lock was first observed, not when
+it began; a changed `securityd` process is reported only after two observations.
+Housesitter does not unlock, restart or change authentication. Native no-prompt
+acceptance remains unverified; synthetic checks do not establish it.
+
 **The KVM agent's plugin:** `housesitter status <mac>` and `housesitter doctor <mac>` compare the installed Housesitter plugin with the one bundled with this CLI. If it's behind, run `housesitter update-kvm <mac>` from a controller with KVM admin access. It updates an existing plugin without creating an agent or restarting its tools. Tools already running keep the old code until the KVM's agent starts them again, and `status` says how many do. [How to keep the KVM's heartbeat settings](docs/agent-setup.md#3-plugin-bundle-repo-and-lanes).
 
 **If the KVM runs out of memory**, `status` and `doctor` show the last three processes the sitter saw the kernel kill this boot. Each has a name, PID and estimated UTC time, or time since boot while the clock is unset. A name like `node` doesn't identify the service. The next line says whether Housesitter has replied recently since the latest kill, has overdue replies or lacks fresh evidence. A reply queued before the kill and delivered later doesn't count.

@@ -36,6 +36,7 @@ import * as Reins from '../src/reins-restart.mjs';
 import * as RestartGuards from '../src/restart-guards.mjs';
 import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
+import * as KeychainHealth from '../src/keychain-health.mjs';
 import * as AfterBoot from '../src/after-boot.mjs';
 import * as Prompts from '../src/prompts.mjs';
 import { lastPicture, saveShot, sweepShots } from '../src/shots.mjs';
@@ -423,6 +424,10 @@ async function fleetCheckIn(opt, json, password = null) {
   const open = job && !opt.uninstall && !unread ? await Prompts.closeAbandoned(up, { log: (l) => console.log(`${new Date().toISOString()} ${l}`) }) : up;
   keepPrompts(open, up);
   if (fleet.tell && !opt.uninstall) {
+    if (job) {
+      try { await KeychainHealth.pass({ state: Copilot.stateDir(), deliver: true }); }
+      catch (e) { console.error(`housesitter: could not observe the login keychain: ${e.message}`); }
+    }
     const own = macName(os.hostname(), cfg);
     if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), open);
     const f = silentKvmsPath();
@@ -883,11 +888,14 @@ async function main() {
 
   if (cmd === 'doctor' && !name) {
     const cfg = loadConfig();
+    const keychain = await KeychainHealth.pass({ state: Copilot.stateDir(), force: true });
     const store = secretStore();
     const lines = [`node ${process.version}${Number(process.versions.node.split('.')[0]) >= 20 ? ' ✓' : ' ✗ (needs 20+)'}`, `config ${configPath()}${fs.existsSync(configPath()) ? '' : ' (none yet: housesitter adopt makes it)'}`];
+    lines.push(KeychainHealth.renderHealth(keychain));
+    if (keychain.pending.length) lines.push(`login keychain notices: ${keychain.pending.length} pending; durable admission is not confirmed`);
     for (const [n, m] of Object.entries(cfg.macs || {})) {
       const refs = [['KVM admin password', m.kvm?.admin_password], ['Mac password', m.mac_password], ['outbox token', m.outbox?.token]].filter(([, r]) => r);
-      lines.push(`${n}: ${m.kvm?.endpoints?.length || 0} endpoint(s)${m.kvm?.tls_sha256 ? ', pinned' : ', NOT pinned'}; ${refs.map(([l, r]) => `${l} ${store.has(r) ? '✓' : '✗'}`).join(', ') || 'no secrets referenced'}; power ${m.power?.kind || 'none'}; notify ${m.notify?.kind || 'none'}`);
+      lines.push(`${n}: ${m.kvm?.endpoints?.length || 0} endpoint(s)${m.kvm?.tls_sha256 ? ', pinned' : ', NOT pinned'}; ${refs.map(([l, r]) => `${l} ${r.startsWith('keychain:') && process.platform === 'darwin' && keychain.status !== 'unlocked' ? '(not checked: login keychain status is ' + keychain.status + ')' : store.has(r) ? '✓' : '✗'}`).join(', ') || 'no secrets referenced'}; power ${m.power?.kind || 'none'}; notify ${m.notify?.kind || 'none'}`);
     }
     const broken = Deploy.brokenReleases();
     lines.push(...broken);
@@ -901,8 +909,8 @@ async function main() {
     if (cleaner) lines.push(...cleaner.lines);
     const shepherd = await shepherdJob();
     lines.push(...doctorShepherd(shepherd));
-    if (json) emit({ lines, ...(cleaner ? { disk_cleaner: cleaner.state } : {}), ...(shepherd ? { shepherd: shepherd.state } : {}) }); else console.log(lines.join('\n'));
-    return unreachable || broken.length ? 1 : 0;
+    if (json) emit({ lines, keychain_health: keychain, ...(cleaner ? { disk_cleaner: cleaner.state } : {}), ...(shepherd ? { shepherd: shepherd.state } : {}) }); else console.log(lines.join('\n'));
+    return unreachable || broken.length || keychain.status === 'locked' || (process.platform === 'darwin' && keychain.status === 'unknown') ? 1 : 0;
   }
 
   if (cmd === 'adopt') {
@@ -1548,6 +1556,7 @@ const exit = (code) => process.stdout.write('', () => process.exit(code));
 // Asked by the heartbeat, the OS-update job and the KVM watch, so each is checked by the others. It never fails the job asking.
 async function agentsPass(state = Copilot.stateDir()) {
   if (!launchdJob) return;
+  try { await KeychainHealth.pass({ state, deliver: true }); } catch (e) { console.error(`housesitter: could not observe the login keychain: ${e.message}`); }
   try { await Agents.pass({ state, tell: Rec.realTell({ state }) }); } catch (e) { console.error(`housesitter: could not check the launchd jobs: ${e.message}`); }
 }
 
