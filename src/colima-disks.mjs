@@ -84,6 +84,101 @@ function ambiguousCommand(job, resolved) {
   return true;
 }
 
+function commandWords(s) {
+  const words = [];
+  let word = '', quote = '', active = false;
+  const flush = () => { if (active) words.push(word); word = ''; active = false; };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i], next = s[i + 1];
+    if (c === '\\' && quote !== "'" && next !== undefined && (quote !== '"' || /["\\$`\n]/.test(next))) {
+      if (next !== '\n') { word += next; active = true; }
+      i++; continue;
+    }
+    if (c === quote) { quote = ''; continue; }
+    if (!quote && (c === '"' || c === "'")) { quote = c; active = true; continue; }
+    if (!quote && /\s/.test(c)) {
+      flush();
+      if (c === '\n') words.push(';');
+      continue;
+    }
+    if (!quote && /[;|&()<>]/.test(c)) {
+      flush();
+      let operator = c;
+      while (/[;|&()<>]/.test(s[i + 1] || '\0')) operator += s[++i];
+      words.push(operator); continue;
+    }
+    if (!quote && c === '#' && !active) {
+      while (i + 1 < s.length && s[i + 1] !== '\n') i++;
+      continue;
+    }
+    word += c; active = true;
+  }
+  flush();
+  return words;
+}
+// Colima 0.10.3's start options: their values are not positional profile names.
+const PROFILE_VALUES = new Set(('runtime r cpus c cpu cpu-type memory m disk d root-disk arch a hostname disk-image i port-forwarder ' +
+  'network-mode network-interface vm-type t model-runner gateway-address editor mount V mount-type ssh-port kubernetes-version ' +
+  'kubernetes-disable k3s-arg k3s-listen-port env dns n dns-host downloader').split(' '));
+const PROFILE_SWITCHES = new Set(('activate foreground f force-disk-image template network-host-addresses network-address network-preferred-route ' +
+  'vz-rosetta nested-virtualization z binfmt edit e save-config mount-inotify ssh-agent s ssh-config kubernetes k with-kubernetes ' +
+  'force data json quiet q help h version verbose v very-verbose').split(' '));
+
+function referencedProfiles(job, shell) {
+  const profiles = [], args = Array.isArray(job.ProgramArguments) ? job.ProgramArguments.filter((s) => typeof s === 'string') : [];
+  const words = [job.Program ?? args[0], ...args.slice(1)].filter((s) => typeof s === 'string')
+    .flatMap((s, i, all) => shell && /^-[^-]*c|^--command$/.test(all[i - 1] || '') ? commandWords(s) : [s]);
+  const add = (name, lima = false) => {
+    if (typeof name === 'string' && NAME.test(name)) profiles.push(lima ? name.replace(/^colima-/i, '') : name);
+  };
+  const command = /(?:^|[/\\])(?:colima|limactl|lima)$/i;
+  let launcher, subcommand = '', positional = false, options = true, ambiguous = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (/^[;|&()]+$/.test(word)) {
+      launcher = undefined; subcommand = ''; positional = ambiguous = false; options = true;
+      continue;
+    }
+    if (/^(?:&>|[<>])/.test(word)) { i++; continue; }
+    if (/^\d+$/.test(word) && /^(?:&>|[<>])/.test(words[i + 1] || '')) { i += 2; continue; }
+    const assignment = word.match(/^(COLIMA_PROFILE|LIMA_INSTANCE)=(.*)$/);
+    if (assignment) { add(assignment[2], assignment[1] === 'LIMA_INSTANCE'); continue; }
+    if (!launcher) {
+      if (command.test(word)) {
+        launcher = word; subcommand = /(?:^|[/\\])lima$/i.test(word) ? 'command' : '';
+      }
+      continue;
+    }
+    if (options && word === '--') { options = false; continue; }
+    if (options && word.startsWith('-')) {
+      if (word === '--profile') add(words[++i]);
+      else if (word.startsWith('--profile=')) add(word.slice('--profile='.length));
+      else if (/^-[^-]/.test(word)) {
+        for (let j = 1; j < word.length; j++) {
+          const flag = word[j], value = word.slice(j + 1).replace(/^=/, '');
+          if (flag === 'p') { add(value || words[++i]); break; }
+          if (PROFILE_VALUES.has(flag)) { if (!value) i++; break; }
+          if (!PROFILE_SWITCHES.has(flag)) { ambiguous = true; break; }
+        }
+      }
+      else {
+        const flag = word.replace(/^--?/, '').split('=')[0];
+        if (PROFILE_VALUES.has(flag)) { if (!word.includes('=')) i++; }
+        else if (!PROFILE_SWITCHES.has(flag) && !word.includes('=')) ambiguous = true;
+      }
+      continue;
+    }
+    const lima = /(?:limactl|lima)$/i.test(launcher), multiple = lima && /^(stop|delete)$/.test(subcommand);
+    if (!subcommand || (lima && subcommand === 'disk')) { subcommand = word.toLowerCase(); continue; }
+    if (/^(command|completion|help|list|ls|version|info|schema|man|nerdctl|docker|kubectl)$/.test(subcommand)) continue;
+    if (!positional || multiple || ambiguous) add(word, lima);
+    positional = true;
+  }
+  add(job.EnvironmentVariables?.COLIMA_PROFILE);
+  add(job.EnvironmentVariables?.LIMA_INSTANCE, true);
+  return profiles;
+}
+
 export function colimaJobProtection({ home, root, dirs, readJob, stat, until, paths = [] }) {
   const result = { paths: [...paths], incomplete: !dirs.length, evidence: '' }, observed = [], checks = [];
   // An unreadable job rules out handoff, but other jobs can still identify protected paths for the report.
@@ -152,20 +247,41 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
         }
       };
       collect(job);
+      const protectPath = (file, original) => {
+        if (!path.isAbsolute(file)) return;
+        const target = probe(() => reference(file));
+        if (!target) result.incomplete = true;
+        else if (original !== undefined) resolved.set(original, target);
+      };
       for (const s of strings) {
         if (s.includes('\0')) { result.incomplete = true; continue; }
         if (/[$`]/.test(s) || /^(?:~[^/]|\.{1,2}\/)/.test(s)) result.incomplete = true;
         const expanded = s.replace(/^~(?=\/|$)/, home);
         if (/colima|limactl|(?:^|[/\s])lima(?:$|[/\s])|(?:^|[/\s])docker(?:$|[/\s])/i.test(expanded)) {
-          // A job may invoke a script or choose a profile indirectly. Relevant jobs never vouch for an orphan.
-          result.paths.push(root);
+          // Relevance refuses handoff, not measurement of every unrelated disk. Concrete references still protect paths.
+          result.incomplete = true;
         }
-        if (!path.isAbsolute(expanded)) continue;
-        const target = probe(() => reference(expanded));
-        if (!target) result.incomplete = true;
-        else resolved.set(s, target);
+        protectPath(expanded, s);
+        if (/^(?:[a-zA-Z_][a-zA-Z0-9_]*|--[^=]+)=/.test(expanded)) {
+          protectPath(expanded.slice(expanded.indexOf('=') + 1).replace(/^~(?=\/|$)/, home));
+        }
       }
-      if (!result.incomplete && ambiguousCommand(job, resolved)) result.incomplete = true;
+      const args = job.ProgramArguments;
+      const shell = Array.isArray(args) && args.every((s) => typeof s === 'string') && ambiguousCommand(job, resolved);
+      if (shell) {
+        result.incomplete = true;
+        for (let i = 1; i < args.length; i++) {
+          if (!/^-[^-]*c|^--command$/.test(args[i - 1])) continue;
+          for (const candidate of commandWords(args[i])) {
+            let file = candidate.replace(/^~(?=\/|$)/, home);
+            if (!path.isAbsolute(file) && file.includes('=')) file = file.slice(file.indexOf('=') + 1).replace(/^~(?=\/|$)/, home);
+            protectPath(file);
+          }
+        }
+      }
+      for (const profile of referencedProfiles(job, shell)) {
+        result.paths.push(path.join(root, '_lima', '_disks', `colima-${profile}`));
+      }
       if (!probe(() => unchanged(file, beforeFile))) result.incomplete = true;
       observed.push([file, snapshot(beforeFile), job]);
     }
