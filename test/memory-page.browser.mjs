@@ -55,9 +55,39 @@ test('phone-first real Mac page agrees with the synthetic notice, including unav
                 return { width: node.clientWidth, content: node.scrollWidth, left: bounds.left, right: bounds.right, screen: innerWidth };
               });
               assert.ok(layout.content <= layout.width + 1 && layout.left >= 0 && layout.right <= layout.screen + 1, JSON.stringify(layout));
-              await about.evaluate((node) => { node.scrollTop = node.scrollHeight; });
-              assert.ok(await about.evaluate((node) => node.scrollTop + node.clientHeight >= node.scrollHeight - 1));
-              await about.evaluate((node) => { node.scrollTop = 0; });
+              await page.keyboard.press(zoom === 100 ? 'Tab' : 'Shift+Tab');
+              assert.ok(await page.getByRole('button', { name: 'Back to Macs', exact: true }).evaluate((node) => node === document.activeElement));
+              const edge = await about.evaluate((node) => ({
+                x: node.getBoundingClientRect().left,
+                y: document.querySelector('#mac > header').getBoundingClientRect().bottom + 8,
+                width: 2,
+                height: 32,
+              }));
+              const unfocused = await page.screenshot({ clip: edge });
+              await page.keyboard.press('Tab');
+              assert.ok(await about.evaluate((node) => node === document.activeElement && node.matches(':focus-visible')));
+              const ring = await about.evaluate((node) => {
+                const style = getComputedStyle(node);
+                return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset, color: style.outlineColor };
+              });
+              assert.equal(ring.style, 'solid');
+              assert.ok(parseFloat(ring.width) >= 2 && parseFloat(ring.offset) <= -2, JSON.stringify(ring));
+              assert.notDeepEqual(await page.screenshot({ clip: edge }), unfocused, `No painted focus at ${stem}-${zoom}`);
+              await page.keyboard.press('Home');
+              await page.waitForFunction(() => document.getElementById('about').scrollTop === 0);
+              if (await about.evaluate((node) => node.scrollHeight > node.clientHeight)) {
+                await page.keyboard.press('ArrowDown');
+                await page.waitForFunction(() => document.getElementById('about').scrollTop > 0);
+              }
+              await page.keyboard.press('End');
+              await page.waitForFunction(() => {
+                const node = document.getElementById('about');
+                return node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+              });
+              await page.keyboard.press('Home');
+              await page.waitForFunction(() => document.getElementById('about').scrollTop === 0);
+              assert.ok(await about.evaluate((node) => node === document.activeElement && node.matches(':focus-visible')));
+              fs.writeFileSync(path.join(evidence, `${stem}-${zoom}-focus.json`), JSON.stringify({ layout, edge, ring, keyboardScroll: 'top and bottom reached' }, null, 2));
               await page.screenshot({ path: path.join(evidence, `${stem}-${zoom}.png`), fullPage: true });
             }
             assert.deepEqual(refused, []);
