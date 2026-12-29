@@ -279,7 +279,12 @@ for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders 
     const idle = () => ({
       ...real, folders: () => [], processes: () => { tick(2000); return [{ command: `tool ${at('y-named')}` }]; },
       locked: (d) => d === at('y-locked'),
-      saved: (d, skip) => { checked.push({ pass: summaries.length + 1, name: path.basename(d) }); if (checkouts.includes(path.basename(d))) tick(15000); return real.saved(d, skip); },
+      saved: (d, skip) => {
+        if (checkouts.includes(path.basename(d))) tick(15000);
+        const verdict = real.saved(d, skip);
+        checked.push({ pass: summaries.length + 1, name: path.basename(d), verdict });
+        return verdict;
+      },
     });
     const emptyCount = () => fs.readdirSync(root).filter((n) => n.includes('-empty-')).length;
     let remaining = emptyCount();
@@ -290,14 +295,14 @@ for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders 
         openSnapshot: () => (d) => { if (path.dirname(d) === root) tick(500); return d === at('y-open') || d === at('y-open') + ASIDE; },
       });
       const left = emptyCount();
-      summaries.push({ pass, removed_without_files: r.removed_without_files || 0, empty_remaining: left, decisions: checked.filter((x) => x.pass === pass).map((x) => x.name), elapsed_ms: Date.now() - began });
+      summaries.push({ pass, removed_without_files: r.removed_without_files || 0, empty_remaining: left, decisions: checked.filter((x) => x.pass === pass), elapsed_ms: Date.now() - began });
       t.diagnostic(JSON.stringify(summaries.at(-1)));
       assert.ok(left < remaining && left > 0, 'eligible empty folders keep declining without consuming the whole backlog');
       assert.ok(Date.now() - began <= budget + 20000, 'the same overall budget, allowing one in-flight checkout check');
       remaining = left;
     }
     for (const n of large) {
-      assert.ok(checked.some((x) => x.name === n), `${n} actually reached the saved-work decision within two sweeps`);
+      assert.ok(checked.some((x) => x.name === n && x.verdict === true), `${n} actually passed the saved-work decision within two sweeps`);
     }
     assert.ok(m.rows.some((r) => r.removed.some((x) => x.dir === at('z-large-48'))), 'the largest went through the real removal path');
     for (const [n, before] of protectedFiles) assert.deepEqual(fingerprint(n), before, `${n} stayed intact`);
