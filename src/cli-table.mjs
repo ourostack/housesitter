@@ -175,7 +175,6 @@ const COMMANDS = [
     quiet: { type: 'boolean', description: 'suppress routine output' },
     'dry-run': { type: 'boolean', description: 'not supported; refuses without sending or installing' },
   }, examples: ['housesitter fleet check-in', 'housesitter fleet check-in --install --as "Studio" --kind personal --agent Slugger'] }),
-  cmd({ name: 'fleet answer', summary: 'add to the reply to a message the owner sent this Mac\'s agent from the app; the message gives the exact command', effect: 'private', flags: { kvm: { type: 'string', description: 'the KVM the message came from' } }, args: [word('message', 'the message\'s id'), word('text', 'the answer; without one it is read from stdin', { required: false, rest: true })], examples: ['housesitter fleet answer <message> --kvm <kvm> "Done."'] }),
   cmd({ name: 'fleet run', summary: 'ask another Mac to run one allowlisted step (through the fleet gist), or read the results', effect: 'others', args: [word('host', 'the Mac that runs it, as its name in the fleet gist', { required: false }), word('step', 'the step\'s name; it must be on that Mac\'s allowlist', { required: false })], examples: ['housesitter fleet run laptop copilot-pins', 'housesitter fleet run --status'] }),
   cmd({ name: 'tailnet-policy', summary: 'a Tailscale policy where the KVM reaches nothing', effect: 'private', readOnly: true, examples: ['housesitter tailnet-policy'] }),
   cmd({ name: 'version', summary: 'print the version', effect: 'private', readOnly: true, examples: ['housesitter version'] }),
