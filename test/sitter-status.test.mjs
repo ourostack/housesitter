@@ -6,11 +6,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readSitterStatus, sitterClient } from '../src/sitter.mjs';
+import { gistClient } from '../src/outbox.mjs';
 
 const host = 'demo-kvm.example.ts.net';
 const mac = { name: 'studio', kvm: { endpoints: [{ url: `https://${host}` }] } };
 const timeout = `ssh: connect to host ${host} port 22: Operation timed out`;
-const privateDetails = /synthetic-(?:private|token|password|quoted|owner|key|clipboard|access|client)|truncated credential|Synthetic|Owner|Private Key|SYNTHETIC_CLIENT|controller key|O'Brien|c3ludGhldGljOnNlY3JldA==|ghp_|PRIVATE KEY|\\u001b/;
+const privateDetails = /synthetic-(?:private|token|password|quoted|owner|key|clipboard|access|client|credential)|truncated credential|Synthetic|Owner|Private Key|SYNTHETIC_CLIENT|controller key|Brien|c3ludGhldGljOnNlY3JldA==|ghp_|PRIVATE KEY|\\u001b/;
 const answerWith = (ssh, config = mac) => readSitterStatus(config, { deps: { secrets: {}, ssh } });
 const reply = (result, extra = {}) => ({ status: 0, stdout: JSON.stringify({ ok: true, result }), ...extra });
 
@@ -61,7 +62,8 @@ test('unconfigured, configured without a usable key, and construction failure ar
   assert.equal(thrown.reading.state, 'unknown');
   assert.match(thrown.errors.join('; '), /synthetic client construction failure/);
   for (const [kvm, reason] of [[{ ...mac.kvm, ssh_key: 7 }, /configured SSH key must be a path/],
-    [{ endpoints: [{ url: 'not a URL' }] }, /invalid KVM endpoint URL/]]) {
+    [{ endpoints: [{ url: 'not a URL' }] }, /invalid KVM endpoint URL/],
+    ...[0, false].map((ssh_key) => [{ ssh_key }, /configured SSH key must be a path/])]) {
     const invalid = await readSitterStatus({ ...mac, kvm }, { deps: { secrets: {} } });
     assert.equal(invalid.reading.state, 'unknown');
     assert.match(invalid.errors.join('; '), reason);
@@ -84,10 +86,13 @@ synthetic-private-material
     'Load key "C:\\Users\\O\'Brien\\SYNTHETIC_CLIENT\\.ssh\\controller key": Permission denied',
     'Connection reset: api-key=synthetic-key',
     'Authorization: Basic c3ludGhldGljOnNlY3JldA==',
+    ...['token', 'NTLM', 'Negotiate'].map((scheme) => `Authorization: ${scheme} synthetic-credential-material`),
     'Warning: Identity file /Users/Synthetic Owner/.ssh/controller key not accessible: No such file or directory.',
     'Warning: Identity file C:\\Users\\Synthetic Owner\\.ssh\\controller key not accessible: No such file or directory.',
     "Load key /Users/O'Brien/SYNTHETIC_CLIENT/.ssh/controller key: Permission denied",
     "Warning: Identity file C:\\Users\\O'Brien\\SYNTHETIC_CLIENT\\.ssh\\controller key not accessible: No such file or directory.",
+    "ENOENT: no such file or directory, open '/Users/Synthetic O'Brien/.ssh/controller key'",
+    "ENOENT: no such file or directory, open 'C:\\Users\\Synthetic O'Brien\\.ssh\\controller key'",
     'synthetic-owner@example.invalid \x1b]52;c;synthetic-clipboard\x07\x1b[31mred\x1b[0m',
     'bounded diagnostic '.repeat(1000),
   ];
@@ -127,6 +132,21 @@ test('healthy direct and outbox fallback readings keep their status and route, n
   }
 });
 
+test('outbox HTTP failures retain their distinct status without exposing the private request path', async () => {
+  for (const status of [401, 403, 404, 429, 500, 502, 503]) {
+    const config = { name: 'studio', outbox: { gist: 'synthetic-private-gist' } };
+    const gh = gistClient({ token: 'synthetic-fixture-token',
+      fetchFn: async () => new Response('synthetic non-JSON reply', { status }),
+    });
+    const answer = await readSitterStatus(config, { deps: { secrets: {}, gh } });
+    assert.equal(answer.status, null);
+    assert.equal(answer.via, null);
+    assert.equal(answer.reading.state, 'unknown');
+    assert.match(answer.errors.join('; '), new RegExp(`HTTP ${status}\\b`));
+    assert.doesNotMatch(JSON.stringify(answer), /synthetic-private-gist|\/gists\//);
+  }
+});
+
 test('LAN fallback keeps a healthy reading and identifies the failing fallback route without replaying actions', async () => {
   const key = path.join(process.env.TMPDIR, 'stand-in-key');
   fs.writeFileSync(key, 'synthetic placeholder, not a key');
@@ -158,7 +178,8 @@ test('actual ls, status and do preserve failed SSH diagnoses without inventing s
   const config = path.join(home, 'config.json');
   const run = (command, mode, flags = []) => spawnSync(process.execPath, ['--import', FIXTURE, BIN, command, 'studio', ...flags], {
     encoding: 'utf8', timeout: 30000,
-    env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: config, FIXTURE_STATUS_MODE: mode, NO_COLOR: '1' },
+    env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: config, FIXTURE_STATUS_MODE: mode,
+      SITTER_STATUS_FIXTURE_TOKEN: 'synthetic-fixture-token', NO_COLOR: '1' },
   });
   fs.writeFileSync(config, JSON.stringify({ macs: { studio: { kvm: { endpoints: [{ url: `https://${host}` }], admin_password: 'env:UNSET' } } } }));
   for (const [mode, reason] of [['timeout', /Operation timed out/], ['throw', /Connection reset by peer/],
@@ -204,8 +225,27 @@ test('actual ls, status and do preserve failed SSH diagnoses without inventing s
   assert.equal(status.status, 0, status.stderr || status.stdout);
   assert.deepEqual(JSON.parse(status.stdout).sitter_read, none.state.sitter_read);
 
+  fs.writeFileSync(config, JSON.stringify({ macs: { studio: {
+    outbox: { gist: 'synthetic-private-gist', token: 'env:SITTER_STATUS_FIXTURE_TOKEN' },
+  } } }));
+  for (const code of [401, 403, 404, 429, 500, 502, 503]) {
+    for (const [command, flags, exit] of [['ls', [], 0], ['status', ['--local'], 0],
+      ['do', ['unlock', '--why', 'synthetic regression'], 2]]) {
+      const r = run(command, `outbox-${code}`, [...flags, '--json']);
+      assert.equal(r.status, exit, r.stderr || r.stdout);
+      assert.match(r.stdout, new RegExp(`HTTP ${code}\\b`));
+      assert.doesNotMatch(r.stdout, privateDetails);
+      if (command !== 'do') {
+        const out = JSON.parse(r.stdout);
+        assert.equal((out.state || out).sitter, null);
+        assert.equal((out.state || out).sitter_read.state, 'unknown');
+      }
+    }
+  }
+
   for (const [kvm, reason] of [[{ ...mac.kvm, ssh_key: 7 }, /configured SSH key must be a path/],
-    [{ endpoints: [{ url: 'not a URL' }] }, /invalid KVM endpoint URL/]]) {
+    [{ endpoints: [{ url: 'not a URL' }] }, /invalid KVM endpoint URL/],
+    ...[0, false].map((ssh_key) => [{ ssh_key }, /configured SSH key must be a path/])]) {
     fs.writeFileSync(config, JSON.stringify({ macs: { studio: { kvm } } }));
     for (const [command, flags, exit] of [['ls', [], 0], ['status', ['--local'], 0],
       ['do', ['unlock', '--why', 'synthetic regression'], 2]]) {

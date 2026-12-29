@@ -115,10 +115,13 @@ const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 function statusError(error) {
   const text = typeof error === 'string' ? error : error?.message || 'status read failed';
-  const scrubbed = text.replace(/(["']?\b[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|auth[-_]?key|authorization)[A-Za-z0-9_-]*["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|(?:Basic|Bearer)\s+\S+|\S+)/gi, '$1[redacted]');
+  const headers = text.replace(/(["']?\b(?:proxy[-_])?authorization["']?[ \t]*:[ \t]*)[A-Za-z][A-Za-z0-9_-]*[ \t]+[^\r\n]*/gi, '$1[redacted]');
+  const scrubbed = headers.replace(/(["']?\b[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|auth[-_]?key|authorization)[A-Za-z0-9_-]*["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|\S+)/gi, '$1[redacted]');
   return tail(scrubbed, { lines: Infinity, chars: Infinity })
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
-    .replace(/"(?:[A-Za-z]:[\\/]|~?\/)[^"\r\n]*"?|'(?:[A-Za-z]:[\\/]|~?\/)[^'\r\n]*'?/g, '[path]')
+    .replace(/(["'])(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*?\1(?=:[ \t]|[ \t]*(?:not accessible\b|->|$))/gm, '[path]')
+    // A secret gist's request path is private; its HTTP status is the failure reason.
+    .replace(/(\bGitHub [A-Z]+ )\/[^\r\n]*?(?= -> HTTP \d{3}\b)/g, '$1[path]')
     .replace(/(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*(?=:\s)/g, '[path]')
     .replace(/(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*?(?=\s+(?:not accessible\b|E[A-Z][A-Z0-9_]+\b)|$)/gm, '[path]')
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[address]')
@@ -126,7 +129,7 @@ function statusError(error) {
 }
 
 function failedStatus(mac, errors) {
-  const configured = Boolean(mac.kvm?.endpoints?.length || mac.kvm?.ssh_key || mac.outbox?.gist);
+  const configured = Boolean(mac.kvm?.endpoints?.length || (mac.kvm?.ssh_key != null && mac.kvm.ssh_key !== '') || mac.outbox?.gist);
   errors = errors.map(statusError);
   return { via: null, status: null, errors, reading: {
     state: configured ? 'unknown' : 'unconfigured', errors,

@@ -22,7 +22,12 @@ const denied = () => { throw new Error('unexpected host operation in sitter stat
 const exists = fs.existsSync;
 fs.existsSync = (file) => process.env.FIXTURE_STATUS_MODE !== 'unconfigured' && String(file).replace(/\\/g, '/').endsWith('/housesitter-studio-ecdsa') || exists(file);
 os.hostname = () => 'synthetic-controller.local';
-globalThis.fetch = https.request = child.spawn = child.execFile = denied;
+https.request = child.spawn = child.execFile = denied;
+globalThis.fetch = async (url) => {
+  const code = /^outbox-(401|403|404|429|500|502|503)$/.exec(process.env.FIXTURE_STATUS_MODE)?.[1];
+  if (code && url === 'https://api.github.com/gists/synthetic-private-gist') return new Response('synthetic non-JSON reply', { status: Number(code) });
+  return denied();
+};
 child.spawnSync = (file, args) => {
   if (file === '/usr/bin/security') return { status: 44, stdout: '', stderr: '' };
   if (file !== '/usr/bin/ssh') return denied();
@@ -42,6 +47,8 @@ child.spawnSync = (file, args) => {
       'Connection reset by peer',
       'api-key=synthetic-key',
       'Authorization: Basic c3ludGhldGljOnNlY3JldA==',
+      ...['token', 'NTLM', 'Negotiate'].map((scheme) => `Authorization: ${scheme} synthetic-credential-material`),
+      "ENOENT: no such file or directory, open 'C:\\Users\\Synthetic O'Brien\\.ssh\\controller key'",
       'Warning: Identity file /Users/Synthetic Owner/.ssh/controller key not accessible: No such file or directory.',
       "Warning: Identity file C:\\Users\\O'Brien\\SYNTHETIC_CLIENT\\.ssh\\controller key not accessible: No such file or directory.",
     ].join('\n') };
