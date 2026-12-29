@@ -45,6 +45,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import * as MacJobs from '../src/mac-jobs.mjs';
 import { askedOf, tellAsked } from '../src/asked.mjs';
 import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
@@ -338,6 +339,16 @@ async function updateKvms() {
   return results.every((r) => r.ok) ? 0 : 1;
 }
 
+// The job that does what Housesitter asks of this Mac, on one whose owner said so. Never able to fail the check-in, which tries again.
+async function keepHands(on) {
+  try {
+    const live = Deploy.liveBin(fileURLToPath(import.meta.url));
+    const r = on ? await MacJobs.keepHands({ node: Watch.stableNode(process.execPath), program: path.join(path.dirname(live), '..', 'src', 'mac-jobs.mjs') })
+      : fs.existsSync(Rec.agentPath(MacJobs.HANDS)) ? await Rec.uninstallAgent({ label: MacJobs.HANDS }) : { ok: true };
+    if (!r.ok) throw new Error(r.error);
+  } catch (e) { console.error(`housesitter: could not ${on ? 'add' : 'remove'} ${MacJobs.HANDS}, which does what Housesitter asks of this Mac: ${e.message}`); }
+}
+
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
 async function fleetCheckIn(opt, json, password = null) {
   if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
@@ -345,6 +356,8 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'fleet check-in: choose --install or --uninstall, not both.');
   if (opt.house != null && !['on', 'off'].includes(opt.house)) throw new Refusal('input-invalid', `--house is on or off; got ${opt.house}`);
   if (opt.house && !opt.install) throw new Refusal('input-invalid', `--house ${opt.house} is saved for the job that checks in every minute, so give it with --install`);
+  if (opt.hands != null && !['on', 'off'].includes(opt.hands)) throw new Refusal('input-invalid', `--hands is on or off; got ${opt.hands}`);
+  if (opt.hands && !opt.install) throw new Refusal('input-invalid', `--hands ${opt.hands} is saved for the job that checks in every minute, so give it with --install`);
   const label = CHECK_IN;
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
@@ -354,7 +367,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const cfg = loadConfig();
   // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
   const as = opt.as || (opt.install && !cfg.fleet?.name && !cfg._generated ? CheckIn.goodName(opt.agent || cfg.fleet?.agent) : null);
-  const said = Object.fromEntries(Object.entries({ name: as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
+  const said = Object.fromEntries(Object.entries({ name: as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house, hands: opt.hands }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
   if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
     throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
@@ -389,6 +402,10 @@ async function fleetCheckIn(opt, json, password = null) {
   };
   if (opt.uninstall) await Memory.stopWatching({ keepers: MEMORY_KEEPERS });
   else if (job) await keepMemoryWatch(); // not --install, which may yet fail and leave it without its keeper
+  // Saved first: what comes next can stop at a Tailscale that is down, and the job that runs each minute goes by what is saved.
+  const hands = opt.uninstall ? 'off' : opt.hands;
+  if (hands && !cfg._generated && (cfg.fleet?.hands ?? 'off') !== hands) saveConfig({ ...loadConfig(), fleet: { ...cfg.fleet, hands } });
+  if (opt.uninstall || opt.install || job) await keepHands(!opt.uninstall && fleet.hands === 'on');
   let kvms, net;
   const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');
   try {
@@ -417,7 +434,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json'))], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json'))], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];

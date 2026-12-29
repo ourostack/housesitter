@@ -394,6 +394,12 @@ import Testing
         #expect(thing.moved == .init(at: Date(timeIntervalSince1970: 7), seen: true))
     }
 
+    /// Whoever has a part isn't always who waits.
+    @Test func saysWhichAgentWaits() throws {
+        let thing = try #require(Wanted([try report("one", ask("x", waits: true, open)), try report("two", ask("x", now))]).things.first)
+        #expect(thing.group == .needsYou && thing.waiting.map(\.mac) == ["one"] && thing.holders.map(\.agent.mac) == ["two"])
+    }
+
     /// What a Mac said before it went quiet is never shown as now, nor counted as needing you.
     @Test func keepsOldNewsApart() throws {
         let leave = #"{"id": "l", "tool": "shell", "until": 9000}"#

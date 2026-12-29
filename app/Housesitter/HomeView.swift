@@ -512,7 +512,7 @@ private struct Arrival: View {
         .modifier(Grounds())
         .task(id: fleet.tailscaleOff) {
             long = false
-            try? await Task.sleep(for: .seconds(15))
+            try? await Task.sleep(for: .seconds(Fleet.patience))
             long = !Task.isCancelled
         }
     }

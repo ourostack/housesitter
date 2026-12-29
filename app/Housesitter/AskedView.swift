@@ -47,12 +47,19 @@ struct AskedView: View {
             group(wanted, .now, "Being worked on now")
             group(wanted, .later, "Carries on later")
             group(wanted, .nobody, "No one listed")
-            if !wanted.quiet.isEmpty {
+            let silent = wanted.quiet.filter { $0.heard == nil }
+            if silent.count < wanted.quiet.count {
                 heading("Not heard from lately")
                 ForEach(wanted.quiet, id: \.self) { agent in
-                    Entry(text: fleet.macs.title(of: agent.mac), why: agent.heard.map { "Last heard from \($0.ago). What \(agent.name.typeset) has there may have changed, and something may be waiting for you." } ?? "It doesn’t say what you asked \(agent.name.typeset) for, so something may be waiting for you.")
+                    if let heard = agent.heard { Entry(text: fleet.macs.title(of: agent.mac), why: "Last heard from \(heard.ago). What \(agent.name.typeset) has there may have changed, and something may be waiting for you.") }
                 }
                 things(wanted, .old)
+            }
+            if !silent.isEmpty {
+                heading("Not telling yet")
+                ForEach(silent, id: \.self) { agent in
+                    Entry(text: fleet.macs.title(of: agent.mac), why: "It doesn’t say what you asked \(agent.name.typeset) for, so something may be waiting for you.")
+                }
             }
         } else {
             Text("Asking your Macs…").font(.subheadline).foregroundStyle(Paint(scheme).soft)
@@ -170,7 +177,7 @@ private struct ThingView: View {
     /// Opens the chat with Housesitter, or nil when none can be reached.
     private func chat(_ thing: Wanted.Thing, _ part: Wanted.Part? = nil) -> (() -> Void)? {
         guard let sitter = fleet.sitter else { return nil }
-        let whole = "“\(thing.words.short)”", mac = ((part?.first ?? thing.first)?.agent ?? thing.keepers.first)?.mac
+        let whole = "“\(thing.words.short)”", mac = (part?.first?.agent ?? thing.waiting.first ?? thing.first?.agent ?? thing.keepers.first)?.mac
         return { asking = Asking(sitter: sitter, about: mac, starting: "About \(part.map { "“\($0.text.short)”, part of \(whole)" } ?? whole): ") }
     }
 }
@@ -184,7 +191,9 @@ extension Wanted {
 
     func nothingWaits(_ macs: [Mac]) -> String {
         guard let one = quiet.first else { return "Nothing you asked for is waiting for you" }
-        return quiet.count == 1 ? "\(macs.title(of: one.mac)) \(one.heard == nil ? "doesn’t say what you asked for" : "was \(one.since)")" : "\(quiet.count) Macs haven’t been heard from lately"
+        if quiet.count == 1 { return "\(macs.title(of: one.mac)) \(one.heard == nil ? "doesn’t say what you asked for" : "was \(one.since)")" }
+        let silent = quiet.count { $0.heard == nil }
+        return "\(quiet.count) Macs " + (silent == 0 ? "haven’t been heard from lately" : silent == quiet.count ? "don’t say what you asked for" : "haven’t said lately what you asked for")
     }
 }
 
@@ -220,7 +229,7 @@ private extension Wanted.Thing {
 
     /// Who has it, for its row: one name, and how many more.
     func whoHasIt(_ macs: [Mac]) -> String? {
-        if group == .needsYou { return "\((first?.agent ?? keepers.first { !$0.quiet })?.name.typeset ?? "Its agent") is waiting for you" }
+        if group == .needsYou { return "\(waiting.first?.name.typeset ?? "Its agent") is waiting for you" }
         guard let first else { return nil }
         let others = Set(holders.map(\.agent.name)).count - 1
         return first.said(macs) + (others < 1 ? "" : others == 1 ? ", and one more agent has a part" : ", and \(others) more agents have parts")

@@ -174,6 +174,24 @@ test('a failed or held minute job promises neither check-ins nor iPhone alerts',
   assert.match(held.stdout, /off on purpose/);
 });
 
+test('Housesitter works on this Mac only while its owner lets it, also when Tailscale is down', (t) => {
+  const m = mac(t, { name: 'Studio' }), plist = path.join(path.dirname(m.plist), 'bot.ouro.housesitter.hands.plist'), saved = () => JSON.parse(fs.readFileSync(m.config)).fleet.hands;
+  m.job();
+  assert.ok(!fs.existsSync(plist), 'off until somebody turns it on');
+  assert.equal(m.run(['--install', '--hands', 'on']).status, 0);
+  assert.match(fs.readFileSync(plist, 'utf8'), /src\/mac-jobs\.mjs<\/string>/);
+  assert.equal(saved(), 'on');
+  m.job();
+  assert.ok(fs.existsSync(plist));
+  assert.equal(m.run(['--install', '--hands', 'off'], { words: 9, kvmDown: true }).status, 1, 'no KVM heard it');
+  m.job();
+  assert.deepEqual([fs.existsSync(plist), saved()], [false, 'off'], 'and it is off all the same');
+  m.run(['--install', '--hands', 'on']);
+  m.run(['--uninstall']);
+  assert.deepEqual([fs.existsSync(plist), saved()], [false, 'off'], 'a later --install does not bring it back');
+  assert.match(m.run(['--hands', 'on']).stderr, /give it with --install/);
+});
+
 test('a check-in gets through when Tailscale answers in words, at first or every time', (t) => {
   const m = mac(t, { name: 'Studio' }), pages = (r) => r.all.filter((x) => x.page).length;
   const never = m.job({ words: 9 });

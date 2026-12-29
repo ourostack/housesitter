@@ -17,6 +17,7 @@ import { TAILNET_UNAVAILABLE_EXIT } from './check-in.mjs';
 import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { WATCH as MEMORY } from './memory.mjs';
+import { HANDS } from './mac-jobs.mjs';
 import { CLEANERS, KEEP_AWAKE } from './recovery.mjs';
 
 export const KEEP = 3;
@@ -423,7 +424,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     const file = path.join(agents, `${label}.plist`);
     const note = path.join(notes, label);
     // Going back to a release from before this job: it would only end and be started again, for good. A newer one adds it again.
-    if (label === MEMORY && dir && fs.existsSync(dir) && !readText(path.join(dir, 'src', 'memory.mjs'))?.includes("'--watch'")) {
+    if (dir && fs.existsSync(dir) && (label === MEMORY && !readText(path.join(dir, 'src', 'memory.mjs'))?.includes("'--watch'") || label === HANDS && !fs.existsSync(path.join(dir, 'src', 'mac-jobs.mjs')))) {
       if (!dry) { launchctl(['bootout', target(label)]); for (const x of [file, note]) fs.rmSync(x, { force: true }); }
       jobs.push({ label, action: dry ? 'would-remove' : 'removed', detail: `${want} has no such job` });
       continue;

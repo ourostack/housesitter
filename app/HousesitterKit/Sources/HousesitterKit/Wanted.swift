@@ -53,7 +53,8 @@ public struct Wanted: Equatable, Sendable {
         public var id: String
         public var words: String
         public var asked: Date?
-        public var waits: Bool
+        /// Who waits for you, as their Macs last said.
+        public var waiting: [Agent]
         public var parts: [Part]
         /// Whose records it is in.
         public var keepers: [Agent]
@@ -67,7 +68,7 @@ public struct Wanted: Equatable, Sendable {
         }
         public var group: Group {
             if keepers.allSatisfy(\.quiet) { return .old }
-            if waits { return .needsYou }
+            if !waiting.isEmpty { return .needsYou }
             let live = holders.filter { !$0.agent.quiet }
             return live.contains(where: \.now) ? .now : !live.isEmpty ? .later : holders.isEmpty ? .nobody : .old
         }
@@ -128,7 +129,7 @@ public struct Wanted: Equatable, Sendable {
                 }
                 return out
             }
-            return Thing(id: id, words: newest.words, asked: newest.asked.map(Self.date), waits: word.contains { $0.1.changed == newest.changed && $0.1.waits }, parts: parts, keepers: all.map(\.0))
+            return Thing(id: id, words: newest.words, asked: newest.asked.map(Self.date), waiting: word.filter { $0.1.changed == newest.changed && $0.1.waits }.map(\.0), parts: parts, keepers: all.map(\.0))
         }
         .sorted { a, b in
             let seen = (a.moved?.seen == true, b.moved?.seen == true)
