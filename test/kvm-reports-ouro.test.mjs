@@ -95,6 +95,7 @@ test('supported setup grant records only the chosen recipient; real report reach
     }
     finally { for (const guard of guards) guard.mock.restore(); }
     assert.equal(fs.readFileSync(grantFile, 'utf8'), saved);
+    process.env.OURO_OPERATOR_TRUST_DIR = path.join(home, 'trust');
     server = await startA2AServer({
       agentName: 'Clover', agentRoot: root, host: '127.0.0.1', port: 0, identity: agentIdentity, turnRunner: deny,
     });
@@ -111,6 +112,7 @@ test('supported setup grant records only the chosen recipient; real report reach
       assert.equal(received.length, peer.id === chosen.id ? 1 : 0);
       if (received.length) assert.equal(received[0].meta.reportId, filed.reportId);
     }
+    delete process.env.OURO_OPERATOR_TRUST_DIR;
     fs.writeFileSync(grantFile, '{');
     assert.deepEqual(await failureRecipients({ home }), { state: 'untrusted' });
     for (const entries of [

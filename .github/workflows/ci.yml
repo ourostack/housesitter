@@ -90,13 +90,16 @@ jobs:
         id: proof
         env:
           OURO_REPORTS_PACKAGE: ${{ runner.temp }}/recipient-runtime/node_modules/@ouro.bot/cli
+        shell: bash
         run: node --test test/kvm-reports.test.mjs test/kvm-reports-ouro.test.mjs | tee "$RUNNER_TEMP/recipient-proof.tap"
       - name: Record actual proof totals
         if: always()
         run: |
-          echo '| Recipient proof | Actual result |' >> "$GITHUB_STEP_SUMMARY"
-          echo '| --- | --- |' >> "$GITHUB_STEP_SUMMARY"
-          awk '/^# (tests|pass|fail|skipped) / {printf "| %s | %s |\n", $2, $3}' "$RUNNER_TEMP/recipient-proof.tap" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '| Recipient proof | Actual result |'
+            echo '| --- | --- |'
+            awk '/^# (tests|pass|fail|skipped) / {printf "| %s | %s |\n", $2, $3}' "$RUNNER_TEMP/recipient-proof.tap"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
   ci:
     name: ci
     if: always()
