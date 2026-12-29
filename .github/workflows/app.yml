@@ -1,9 +1,10 @@
 name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
+  workflow_dispatch:
   push:
     branches: [main]
-    paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
+    paths: &paths [app/**, device/page.py, scripts/page-sample.py, scripts/check-duo.mjs, .github/workflows/app.yml]
   pull_request:
     paths: *paths
 permissions:
@@ -115,6 +116,7 @@ jobs:
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
         cd app && xcodegen -q
+      after: node scripts/check-duo.mjs
   # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this.
   feel:
     permissions: { contents: read, issues: write } # a phone that stalls goes on an issue here (ouro-ui-apple#558)
