@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { which } from './peer-watch.mjs';
 import { loadConfig } from './config.mjs';
+import { authorizedPromptTell } from './prompt-delivery.mjs';
 
 export const incidentsDir = (home = os.homedir()) => path.join(home, 'Library', 'Logs', 'housesitter', 'incidents');
 
@@ -103,11 +104,22 @@ function configuredAgent() {
   try { return loadConfig().agent; } catch { return null; }
 }
 
-export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice } = {}) {
+export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice, recipient, promptExecute } = {}) {
   // `logged` is what told.log keeps in place of a text with something private in it. The answer to such a text, and an error
   // that came with it, can repeat it, so neither is kept in any log: only whether it was sent, and the exit code. Its turn is
   // a conversation of its own, or the reply to a later, ordinary message could repeat it too.
-  return async (text, { logged = text, quiet = logged !== text } = {}) => {
+  return async (text, { logged = text, quiet = logged !== text, actionable = false, inboundKey } = {}) => {
+    if (actionable) {
+      let route = recipient;
+      if (route === undefined) {
+        try { route = loadConfig().prompt_delivery; } catch { return { ok: false, blocked: true, error: 'Prompt delivery held: configuration could not be read; no trust was changed' }; }
+      }
+      const r = await authorizedPromptTell({ recipient: route, agent, execute: promptExecute })(text, { inboundKey });
+      fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+      fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.ok, text: logged === text ? 'Prompt episode notice (content not kept)' : logged, error: r.error, inboundKey })}\n`, { mode: 0o600 });
+      if (!r.ok) console.error(r.error);
+      return r;
+    }
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.

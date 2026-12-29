@@ -1,0 +1,187 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { atomicState } from './calendar-jobs.mjs';
+
+const PROTOCOL = 'housesitter-prompt/1', RETRY = 5 * 60000;
+const identifier = (v) => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v);
+const read = (file, absent) => {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (e) { if (e.code === 'ENOENT') return absent; throw new Error(`Cannot read ${path.basename(file)}; prompt delivery is held`); }
+};
+
+// Detection supplies membership and recovery. Window type, words and age cannot identify a shared cause.
+export function readPromptCauses(state) {
+  const observation = read(path.join(state, 'prompt-causes.json'), { causes: [] });
+  if (!observation || !Array.isArray(observation.causes) || observation.causes.length > 256 || observation.causes.some((c) =>
+    !c || !identifier(c.key) || !identifier(c.episode) || !['active', 'unknown', 'recovered'].includes(c.status)
+    || !Array.isArray(c.windows) || c.windows.length > 256 || c.windows.some((w) => !w || typeof w.owner !== 'string'
+      || /[\p{Cc}\p{Cs}]/u.test(w.owner) || !Number.isSafeInteger(w.id) || w.id <= 0))
+    || new Set(observation.causes.map((c) => `${c.key}|${c.episode}`)).size !== observation.causes.length) {
+    throw new Error('Invalid prompt-causes.json; prompt delivery is held');
+  }
+  return observation.causes;
+}
+
+export function promptDelivery({ state, now = Date.now(), observedAt = now, causes = readPromptCauses(state) }) {
+  const file = path.join(state, 'prompt-delivery.json');
+  const locked = (work) => {
+    fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+    const lock = path.join(state, 'prompt-delivery.lock');
+    let fd;
+    try { fd = fs.openSync(lock, 'wx', 0o600); }
+    catch (e) { if (e.code === 'EEXIST') throw new Error('Prompt delivery ledger is busy; retry after its writer ends. A lock left by a stopped writer needs operator review'); throw e; }
+    try {
+      const ledger = read(file, { episodes: [] });
+      if (!ledger || !Array.isArray(ledger.episodes) || ledger.episodes.some((e) =>
+        !e || typeof e.identity !== 'string' || !identifier(e.inboundKey) || !['pending', 'accepted', 'recovered'].includes(e.status))) {
+        throw new Error('Invalid prompt-delivery.json; prompt delivery is held');
+      }
+      ledger.sightings ??= [];
+      if (!Array.isArray(ledger.sightings) || ledger.sightings.some((s) => !s || typeof s.key !== 'string'
+        || !identifier(s.generation) || typeof s.up !== 'boolean' || !Number.isFinite(s.seenAt)
+        || (s.cause && (!identifier(s.cause.key) || !identifier(s.cause.episode))))) {
+        throw new Error('Invalid prompt sightings; prompt delivery is held');
+      }
+      const before = JSON.stringify(ledger), result = work(ledger);
+      if (before !== JSON.stringify(ledger)) atomicState(file, ledger);
+      return result;
+    } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+  };
+  const identity = (w, ledger, learn = true) => {
+    const matches = learn ? causes.filter((c) => c.status !== 'recovered' && c.windows.some((m) => `${m.owner} ${m.id}` === w.key)) : [];
+    if (matches.length > 1) throw new Error('Ambiguous prompt cause membership; prompt delivery is held');
+    const sighting = ledger.sightings.find((s) => s.key === w.key && s.up);
+    let cause = matches[0] ?? sighting?.cause;
+    if (learn && cause && causes.some((c) => c.key === cause.key && c.episode === cause.episode && c.status === 'recovered')) cause = null;
+    if (learn && sighting) {
+      if (cause) sighting.cause = { key: cause.key, episode: cause.episode };
+      else delete sighting.cause;
+    }
+    return cause ? JSON.stringify(['cause', cause.key, cause.episode])
+      : sighting ? JSON.stringify(['window', w.key, sighting.generation]) : null;
+  };
+  return {
+    groups(windows) { return locked((ledger) => {
+      if (!Number.isFinite(observedAt)) throw new Error('Unknown prompt observation time; prompt delivery is held');
+      if (observedAt < (ledger.observedAt ?? 0)) return [];
+      ledger.observedAt = observedAt;
+      const groups = new Map(), present = new Set(windows.map((w) => w.key));
+      for (const s of ledger.sightings) if (!present.has(s.key) && observedAt > s.seenAt) s.up = false;
+      for (const w of windows) {
+        let sighting = ledger.sightings.find((s) => s.key === w.key);
+        if (!sighting) { sighting = { key: w.key, generation: randomUUID(), up: true, seenAt: observedAt }; ledger.sightings.push(sighting); }
+        else if (observedAt > sighting.seenAt) {
+          if (!sighting.up) { sighting.generation = randomUUID(); delete sighting.cause; }
+          sighting.up = true; sighting.seenAt = observedAt;
+        }
+      }
+      for (const w of windows) {
+        const next = identity(w, ledger), sighting = ledger.sightings.find((s) => s.key === w.key && s.up);
+        const prior = sighting && JSON.stringify(['window', w.key, sighting.generation]);
+        if (next === prior || ledger.episodes.some((e) => e.identity === next)) continue;
+        const seen = ledger.episodes.find((e) => e.identity === prior && e.status !== 'recovered');
+        if (seen) seen.identity = next; // Later evidence must not turn an admitted sighting into a second notice.
+      }
+      for (const e of ledger.episodes) {
+        let decoded;
+        try { decoded = JSON.parse(e.identity); } catch { throw new Error('Invalid prompt episode identity; prompt delivery is held'); }
+        if (!Array.isArray(decoded) || !['window', 'cause'].includes(decoded[0])) throw new Error('Invalid prompt episode identity; prompt delivery is held');
+        const [kind, key, episode] = decoded;
+        const recovered = kind === 'window' ? !ledger.sightings.some((s) => s.key === key && s.generation === episode && s.up)
+          : causes.some((c) => c.key === key && c.episode === episode && c.status === 'recovered');
+        if (recovered) e.status = 'recovered';
+      }
+      for (const w of windows) {
+        const key = identity(w, ledger), e = ledger.episodes.find((r) => r.identity === key);
+        if (!key) continue;
+        if (e?.status === 'accepted' || e?.status === 'recovered' || now - (e?.attemptedAt ?? 0) < RETRY) continue;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(w);
+      }
+      return [...groups.entries()].map(([identity, windows]) => ({
+        identity, windows, sightings: windows.map((w) => {
+          const s = ledger.sightings.find((s) => s.key === w.key && s.up);
+          return { key: w.key, generation: s?.generation };
+        }),
+      }));
+    }); },
+    async send(selection, text, tell, options) {
+      const inboundKey = locked((ledger) => {
+        if (selection.sightings.some((selected) =>
+          !ledger.sightings.some((s) => s.key === selected.key && s.generation === selected.generation && s.up))) return null;
+        const key = identity(selection.windows[0], ledger, false);
+        if (!key || key !== selection.identity) return null;
+        let e = ledger.episodes.find((r) => r.identity === key);
+        if (!e) { e = { identity: key, inboundKey: randomUUID(), status: 'pending', attempts: 0 }; ledger.episodes.push(e); }
+        if (e.status !== 'pending' || now - (e.attemptedAt ?? 0) < RETRY) return null;
+        e.attemptedAt = now; e.attempts += 1; e.outcome = 'unconfirmed';
+        return e.inboundKey;
+      }); // Before the recipient can accept it, including when the caller is cancelled.
+      if (!inboundKey) return { ok: false };
+      const r = await tell(text, { ...options, actionable: true, inboundKey });
+      locked((ledger) => {
+        const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
+        if (r.ok) { if (e.status !== 'recovered') e.status = 'accepted'; e.acceptedAt = now; e.outcome = 'accepted'; }
+        else e.outcome = r.blocked ? 'blocked' : 'unconfirmed';
+      });
+      return r;
+    },
+  };
+}
+
+// An operator supplies an existing authorized door, not a command to grant trust.
+// Fixed argv, no shell; the prompt is a JSON field on stdin, never executable input.
+export function runPromptRecipient(program, request, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    let output = '', ended = false, failed = false;
+    const grouped = process.platform !== 'win32';
+    const child = spawn(program[0], program.slice(1), { stdio: ['pipe', 'pipe', 'ignore'], shell: false, detached: grouped });
+    let escalation;
+    const stop = (signal) => {
+      if (!child.pid) return;
+      try { if (grouped) process.kill(-child.pid, signal); else child.kill(signal); }
+      catch (e) { if (e.code !== 'ESRCH') throw e; }
+    };
+    const finish = (result) => { if (ended) return; ended = true; clearTimeout(timer); clearTimeout(escalation); resolve(result); };
+    const terminate = () => {
+      if (failed) return;
+      failed = true;
+      stop('SIGTERM');
+      escalation = setTimeout(() => stop('SIGKILL'), 250);
+    };
+    const timer = setTimeout(terminate, timeoutMs);
+    child.on('error', () => finish(null));
+    child.stdin.on('error', () => {}); // The exit/error event determines the result.
+    child.stdout.on('data', (chunk) => {
+      output += chunk;
+      if (Buffer.byteLength(output) > 8192) terminate();
+    });
+    child.on('close', (code) => {
+      if (failed || code !== 0) return finish(null);
+      try { finish(JSON.parse(output)); } catch { finish(null); }
+    });
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+export function authorizedPromptTell({ recipient, agent, execute = runPromptRecipient }) {
+  return async (text, { inboundKey } = {}) => {
+    const program = recipient?.program;
+    if (recipient?.protocol !== PROTOCOL || !Array.isArray(program) || !program.length
+      || !program.every((a) => typeof a === 'string' && !a.includes('\0')) || !path.isAbsolute(program[0]) || !identifier(inboundKey)) {
+      return { ok: false, blocked: true, error: 'Prompt delivery held: configure prompt_delivery with an existing authorized, idempotent recipient; no trust was changed' };
+    }
+    const scope = { protocol: PROTOCOL, agent, inbound_key: inboundKey };
+    const capabilities = await execute(program, { ...scope, kind: 'capabilities' });
+    if (capabilities?.protocol !== PROTOCOL || capabilities.authorized !== true || capabilities.can_act !== true || capabilities.idempotent !== true) {
+      return { ok: false, blocked: true, error: 'Prompt recipient cannot confirm authorized same-turn access and idempotent admission; nothing was sent' };
+    }
+    const receipt = await execute(program, { ...scope, kind: 'deliver', message: text });
+    if (receipt?.protocol !== PROTOCOL || receipt.inbound_key !== inboundKey || receipt.accepted !== true) {
+      return { ok: false, error: 'Prompt delivery unconfirmed; the same inbound key will be checked again, never sent through a different route' };
+    }
+    return { ok: true, admitted: true, inboundKey, error: null };
+  };
+}
