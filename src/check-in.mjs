@@ -207,8 +207,16 @@ export function agentReport(name, { run = spawnSync, home = os.homedir() } = {})
   }
   // Ouroboros says the same `ready: false` for a daemon that is starting, or runs and was too slow to answer it.
   if (['starting', 'not_answering'].includes(data.status)) return { agent, ready: null };
+  if (data.daemon_running !== true || data.ready !== true) return { agent, ready: false };
+  if (data.can_answer === null) return { agent, ready: null };
+  if (data.can_answer === false) {
+    const { reason, last_ms_ago: age } = data.cannot_answer ?? {};
+    // A refusal can outlive the problem; a waiting message retries about once a minute.
+    if (reason === 'sign_in' && !(typeof age === 'number' && age >= 0 && age < 5 * 60000)) return { agent, ready: null };
+    return { agent, ready: false };
+  }
   // A pause is the person's own choice, and stops only what the agent sends unprompted, never its replies.
-  return { agent, ready: data.daemon_running === true && data.ready === true };
+  return { agent, ready: true };
 }
 
 // Upgrade a hash from an older KVM once. Keep the same copy even if its tailnet address changes.

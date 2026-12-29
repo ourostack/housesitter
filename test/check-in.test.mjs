@@ -254,6 +254,27 @@ test('only a matching, answering daemon counts, not a live Mac or an offline bun
   assert.equal(agentReport(null, { run: () => assert.fail('no agent configured') }), null);
 });
 
+test('answerability uses the last reply, without alerting on an old or unknown sign-in refusal', () => {
+  const up = { agent: 'ferry', ready: true, daemon_running: true };
+  const ask = (patch) => agentReport('Ferry', { home: '/fixture', run: () => ({
+    status: 0, stdout: JSON.stringify({ data: { ...up, ...patch } }),
+  }) }).ready;
+  assert.equal(ask({ can_answer: true, cannot_answer: null }), true, 'a working fallback answers');
+  assert.equal(ask({ can_answer: false, cannot_answer: { reason: 'sign_in', last_ms_ago: 0 } }), false);
+  assert.equal(ask({ can_answer: false, cannot_answer: { reason: 'sign_in', last_ms_ago: 299999 } }), false);
+  assert.equal(ask({ can_answer: false, cannot_answer: { reason: 'sign_in', last_ms_ago: 300000 } }), null, 'an old refusal may have cleared');
+  for (const last_ms_ago of [undefined, null, -1, '1000']) {
+    assert.equal(ask({ can_answer: false, cannot_answer: { reason: 'sign_in', last_ms_ago } }), null);
+  }
+  for (const reason of ['credential_store', 'bundle', 'not_running']) {
+    assert.equal(ask({ can_answer: false, cannot_answer: { reason } }), false, reason);
+  }
+  assert.equal(ask({ can_answer: null, cannot_answer: null }), null);
+  assert.equal(ask({}), true, 'an older release has no answerability field');
+  assert.equal(ask({ daemon_running: false, can_answer: null }), false, 'a stopped daemon cannot answer');
+  assert.equal(ask({ ready: false, can_answer: true }), false, 'a broken bundle cannot answer');
+});
+
 test("a Mac that can't find out says so: too slow, failed, or a daemon too busy to answer", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-busy-'));
   fs.mkdirSync(path.join(home, 'AgentBundles', 'ferry.ouro'), { recursive: true });
