@@ -115,7 +115,7 @@ const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 function statusError(error) {
   const text = typeof error === 'string' ? error : error?.message || 'status read failed';
-  const headers = text.replace(/(["']?\b(?:proxy[-_])?authorization["']?[ \t]*:[ \t]*)[A-Za-z][A-Za-z0-9_-]*[ \t]+[^\r\n]*/gi, '$1[redacted]');
+  const headers = text.replace(/(["']?\b(?:proxy[-_])?authorization["']?[ \t]*[:=][ \t]*)[A-Za-z][A-Za-z0-9_-]*[ \t]+[^\r\n]*/gi, '$1[redacted]');
   const scrubbed = headers.replace(/(["']?\b[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|auth[-_]?key|authorization)[A-Za-z0-9_-]*["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|\S+)/gi, '$1[redacted]');
   return tail(scrubbed, { lines: Infinity, chars: Infinity })
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
