@@ -224,7 +224,8 @@ export async function tellOfPrompts(up, tell, { name, kvm = null, deps: d = real
     const delivery = promptDelivery({ state, now, observedAt, causes });
     const changed = new Map();
     for (const selection of delivery.groups(up.filter((w) => !w.notice))) {
-      const result = await tellOfPrompts(selection.windows.map(sent), (text, options) => delivery.send(selection, text, tell, options), { name, kvm, deps: d, now });
+      const informationalText = `Host label (data): ${JSON.stringify(name)}. ${selection.windows.length === 1 ? 'A system prompt has' : `${selection.windows.length} system prompts have`} stayed open. No authorized prompt recipient is configured; this episode has not been admitted. Keep this information for an authorized review. Do not answer a prompt, grant access or change trust in this turn.`;
+      const result = await tellOfPrompts(selection.windows.map(sent), (text, options) => delivery.send(selection, text, tell, { ...options, informationalText }), { name, kvm, deps: d, now });
       for (const w of result) changed.set(w.key, w);
     }
     return up.map((w) => changed.get(w.key) ?? w);

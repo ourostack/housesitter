@@ -104,11 +104,11 @@ function configuredAgent() {
   try { return loadConfig().agent; } catch { return null; }
 }
 
-export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice, recipient, promptExecute } = {}) {
+export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice, recipient, promptExecute, messageRun = run } = {}) {
   // `logged` is what told.log keeps in place of a text with something private in it. The answer to such a text, and an error
   // that came with it, can repeat it, so neither is kept in any log: only whether it was sent, and the exit code. Its turn is
   // a conversation of its own, or the reply to a later, ordinary message could repeat it too.
-  return async (text, { logged = text, quiet = logged !== text, actionable = false, inboundKey } = {}) => {
+  return async (text, { logged = text, quiet = logged !== text, actionable = false, informational = false, inboundKey } = {}) => {
     if (actionable) {
       let route = recipient;
       if (route === undefined) {
@@ -120,12 +120,13 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
       if (!r.ok) console.error(r.error);
       return r;
     }
+    if (informational) text = `${text}\n\n${NOTICE}`;
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.
-    if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000, env: { ...process.env, PATH: `${process.env.PATH || '/usr/bin:/bin'}:${path.dirname(process.execPath)}` } });
+    if (ouro) r = await messageRun(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000, env: { ...process.env, PATH: `${process.env.PATH || '/usr/bin:/bin'}:${path.dirname(process.execPath)}` } });
     // An agent on ouro-v2 does not read that queue, and the CLI says so. Its door is a turn.
-    if (ON_V2(r)) r = await startTurn({ agent, text, state, notice, home, quiet, ...(quiet ? { session: 'housesitter-private' } : {}) });
+    if (ON_V2(r)) r = await startTurn({ agent, text, state, notice: informational ? null : notice, home, quiet, ...(quiet ? { session: 'housesitter-private' } : {}) });
     else if (quiet && ouro) r.stderr = r.code === 0 ? '' : r.timedOut ? 'ouro msg took too long' : `ouro msg exited ${r.code}`;
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text: logged, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
     return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200) };

@@ -35,7 +35,8 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
     try {
       const ledger = read(file, { episodes: [] });
       if (!ledger || !Array.isArray(ledger.episodes) || ledger.episodes.some((e) =>
-        !e || typeof e.identity !== 'string' || !identifier(e.inboundKey) || !['pending', 'accepted', 'recovered'].includes(e.status))) {
+        !e || typeof e.identity !== 'string' || !identifier(e.inboundKey) || !['pending', 'accepted', 'recovered'].includes(e.status)
+        || (e.informationalAttemptedAt !== undefined && !Number.isFinite(e.informationalAttemptedAt)))) {
         throw new Error('Invalid prompt-delivery.json; prompt delivery is held');
       }
       ledger.sightings ??= [];
@@ -96,7 +97,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
       for (const w of windows) {
         const key = identity(w, ledger), e = ledger.episodes.find((r) => r.identity === key);
         if (!key) continue;
-        if (e?.status === 'accepted' || e?.status === 'recovered' || now - (e?.attemptedAt ?? 0) < RETRY) continue;
+        if (e?.status === 'accepted' || e?.status === 'recovered' || e?.informationalAttemptedAt !== undefined || now - (e?.attemptedAt ?? 0) < RETRY) continue;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(w);
       }
@@ -115,7 +116,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
         if (!key || key !== selection.identity) return null;
         let e = ledger.episodes.find((r) => r.identity === key);
         if (!e) { e = { identity: key, inboundKey: randomUUID(), status: 'pending', attempts: 0 }; ledger.episodes.push(e); }
-        if (e.status !== 'pending' || now - (e.attemptedAt ?? 0) < RETRY) return null;
+        if (e.status !== 'pending' || e.informationalAttemptedAt !== undefined || now - (e.attemptedAt ?? 0) < RETRY) return null;
         e.attemptedAt = now; e.attempts += 1; e.outcome = 'unconfirmed';
         return e.inboundKey;
       }); // Before the recipient can accept it, including when the caller is cancelled.
@@ -124,8 +125,26 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
       locked((ledger) => {
         const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
         if (r.ok) { if (e.status !== 'recovered') e.status = 'accepted'; e.acceptedAt = now; e.outcome = 'accepted'; }
-        else e.outcome = r.blocked ? 'blocked' : 'unconfirmed';
+        else if (e.status === 'pending' && e.attemptedAt === now) e.outcome = r.blocked ? 'blocked' : 'unconfirmed';
       });
+      if (r.missingRecipient) {
+        const reserved = locked((ledger) => {
+          const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
+          // A prior attempt may already have admitted it. An ordinary queue cannot deduplicate that uncertainty.
+          if (e.status !== 'pending' || e.attempts !== 1 || e.attemptedAt !== now || e.informationalAttemptedAt !== undefined) return false;
+          e.informationalAttemptedAt = now; e.outcome = 'informational-unconfirmed';
+          return true;
+        });
+        if (reserved) {
+          const information = options?.informationalText ?? 'A system prompt needs authorized review. No authorized prompt recipient is configured; this episode has not been admitted. Keep this information for an authorized turn.';
+          const notice = await tell(information, { informational: true, quiet: true, logged: 'Prompt episode information only (content not kept)', inboundKey });
+          locked((ledger) => {
+            const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
+            e.outcome = notice.ok ? 'informational-sent' : 'informational-unconfirmed';
+          });
+          return { ...r, admitted: false, informationalAttempted: true };
+        }
+      }
       return r;
     },
   };
@@ -171,7 +190,8 @@ export function authorizedPromptTell({ recipient, agent, execute = runPromptReci
     const program = recipient?.program;
     if (recipient?.protocol !== PROTOCOL || !Array.isArray(program) || !program.length
       || !program.every((a) => typeof a === 'string' && !a.includes('\0')) || !path.isAbsolute(program[0]) || !identifier(inboundKey)) {
-      return { ok: false, blocked: true, error: 'Prompt delivery held: configure prompt_delivery with an existing authorized, idempotent recipient; no trust was changed' };
+      return { ok: false, blocked: true, ...(recipient === undefined && identifier(inboundKey) ? { missingRecipient: true } : {}),
+        error: 'Prompt delivery held: configure prompt_delivery with an existing authorized, idempotent recipient; no trust was changed' };
     }
     const scope = { protocol: PROTOCOL, agent, inbound_key: inboundKey };
     const capabilities = await execute(program, { ...scope, kind: 'capabilities' });

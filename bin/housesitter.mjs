@@ -420,10 +420,21 @@ async function fleetCheckIn(opt, json, password = null) {
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
   // After the check-in, which must not wait for the log or the screen.
-  const open = up; // The recipient decides; a script must not answer by age or prompt type.
+  let current = { up, observedAt };
+  if (job && !opt.uninstall && !unread) {
+    const d = Prompts.realDeps({});
+    let after = null;
+    const open = await Prompts.closeAbandoned(up, { deps: { ...d, windows: async () => {
+      const at = Date.now(), windows = await d.windows(); after = { windows, at }; return windows;
+    } }, log: (l) => console.log(`${new Date().toISOString()} ${l}`) });
+    // Reuse the actual post-press snapshot, including replacements, never an invented empty observation.
+    current = after ? await Prompts.openPrompts(open, { ...d, windows: async () => after.windows, looked: Prompts.lookedAt(Copilot.stateDir()) }, after.at) : { up: open, observedAt };
+  }
+  const open = current.up;
+  keepPrompts(open, up);
   if (fleet.tell && !opt.uninstall) {
     const own = macName(os.hostname(), cfg);
-    if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, observedAt, state: Copilot.stateDir() }), open);
+    if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, observedAt: current.observedAt, state: Copilot.stateDir() }), open);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
