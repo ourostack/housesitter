@@ -316,22 +316,27 @@ test('the home environment is not a disk reference, but a job watching that same
   assert.equal((await buildSweep({}, f.d)).colima, undefined);
 });
 
-for (const kind of ['direct', 'linked', 'wrapped']) test(`combined shell options are ambiguous with a ${kind} executable`, async (t) => {
+for (const kind of ['direct', 'linked', 'wrapped', 'PATH']) test(`combined shell options are ambiguous with a ${kind} executable`, async (t) => {
   const f = fixture(t), grant = await f.designate('sample');
   f.orphan('sample');
   fs.symlinkSync(path.join(f.disks, 'colima-sample'), path.join(f.home, 'storage'), 'junction');
-  const program = kind === 'linked' ? path.join(f.home, 'runner') : '/bin/zsh';
-  if (kind === 'linked') fs.symlinkSync('/bin/zsh', program);
-  const args = [program, '-lc', 'test -f ~/storage/datadisk'];
-  if (kind === 'wrapped') args.unshift('/usr/bin/nice');
-  f.job('shell', { ...unrelated, EnvironmentVariables: { HOME: f.home }, ProgramArguments: args });
+  const bin = path.join(f.home, 'bin'), link = path.join(bin, 'runner');
+  fs.mkdirSync(bin);
+  fs.symlinkSync('/bin/zsh', link);
+  const programs = { direct: ['/bin/zsh'], linked: [link], wrapped: ['/usr/bin/nice', '/bin/zsh'], PATH: ['/usr/bin/env', 'runner'] };
+  const args = [...programs[kind], '-lc', 'test -f ~/storage/datadisk'];
+  f.job('shell', { ...unrelated, EnvironmentVariables: { HOME: f.home, PATH: bin }, ProgramArguments: args });
   const row = await buildSweep({}, f.d);
   assert.equal(row.colima.incomplete, true);
   assert.deepEqual(f.effects, []);
   assert.equal(f.permissions.get('sample'), grant);
 });
 
-for (const args of [['/usr/bin/grep', '-c', 'zsh', '/etc/shells'], ['/usr/bin/env', '/usr/bin/grep', '-c', 'root', '/etc/shells']]) test(`a search using ${args[0]} is not a shell command`, async (t) => {
+for (const args of [
+  ['/usr/bin/grep', '-c', 'zsh', '/etc/shells'],
+  ['/usr/bin/grep', '-e', 'zsh', '-c', '/etc/shells'],
+  ['/usr/bin/env', '/usr/bin/grep', '-c', 'root', '/etc/shells'],
+]) test(`a search using ${args.join(' ')} is not a shell command`, async (t) => {
   const f = fixture(t);
   await f.designate('sample');
   f.orphan('sample');
