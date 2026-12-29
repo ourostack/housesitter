@@ -12,7 +12,7 @@ permissions:
   contents: read
 jobs:
   fixtures:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
@@ -20,7 +20,9 @@ jobs:
         with:
           node-version: 22
       - run: npm install --omit=dev --no-audit --no-fund
-      - name: Creation binding, installed jobs, two checks and no reuse
+      - name: Real Mac job folders, creation binding, two checks and no reuse
+        env:
+          COLIMA_SYSTEM_JOB_TEST: '1'
         run: node --test test/colima-disks.test.mjs
       - name: Existing report-only sweep controls
         run: node --test --test-name-pattern='Colima|colima|installed job' test/disk-prune.test.mjs

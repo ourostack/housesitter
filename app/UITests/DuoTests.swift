@@ -159,13 +159,14 @@ import XCTest
 
 @MainActor extension XCTestCase {
     /// Taps a window as a person does, once its middle is clear of "Ask Housesitter". XCTest calls a window under that box tappable, and its tap opens the chat.
-    /// Only for the upright phone: an open Duo counts as turned, and there a drag measured from the app's corner lands somewhere else.
+    /// The drag is measured from the app's window: an open Duo counts as turned, and one from the app's own corner moves nothing there.
     func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
         let box = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
         for _ in 0..<4 where window.frame.midY > box.frame.minY - 10 {
             let from = box.frame.minY - 20, by = min(window.frame.midY - box.frame.minY / 2, from - 60)
-            let finger = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.frame.midX - app.frame.minX, dy: from - app.frame.minY))
+            let screen = app.windows.firstMatch
+            let finger = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.frame.midX - screen.frame.minX, dy: from - screen.frame.minY))
             // Held at the end, so the house stops where the finger does.
             finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -by)), withVelocity: .default, thenHoldForDuration: 0.3)
         }
