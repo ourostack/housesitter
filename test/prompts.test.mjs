@@ -364,6 +364,8 @@ test('standing prompts are reported independently without inventing a shared cau
   assert.equal(m.sent.length, 0);
   m.windows.push(win(3, 'Problem Reporter'));
   await m.pass(6);
+  assert.equal(m.sent.length, 1);
+  await m.pass(6.5);
   assert.equal(m.sent.length, 2);
   for (let i = 4; i < 10; i += 1) await m.pass(i * 2);
   assert.equal(m.sent.length, 2);
@@ -435,6 +437,8 @@ test('a pile does not schedule a duplicate aggregate report', async () => {
   await m.pass(2.5);
   assert.deepEqual([m.logReads, m.sent.length], [0, 0]);
   await m.pass(6);
+  assert.equal(m.sent.length, 1);
+  await m.pass(6.5);
   assert.equal(m.sent.length, 2);
   await m.pass(12);
   assert.equal(m.sent.length, 2);

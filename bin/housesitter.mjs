@@ -407,7 +407,7 @@ async function fleetCheckIn(opt, json, password = null) {
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
   if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
-  const { up, say: prompts, unread, observedAt } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
+  const { up, say: prompts, unread, observedAt, observedLogin } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
   // Only --install and the job add a cleaner: a check-in by hand changes nothing on this Mac.
@@ -420,22 +420,24 @@ async function fleetCheckIn(opt, json, password = null) {
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
   // After the check-in, which must not wait for the log or the screen.
-  let current = { up, observedAt };
+  let current = { up, observedAt, observedLogin };
   if (job && !opt.uninstall && !unread) {
     const d = Prompts.realDeps({});
     let after = null;
     const open = await Prompts.closeAbandoned(up, { deps: { ...d, windows: async () => {
-      const at = Date.now(), windows = await d.windows(); after = { windows, at }; return windows;
+      const at = Date.now(), login = d.loginSession(), windows = await d.windows();
+      if (d.loginSession() !== login) throw new Error('Prompt observation is held: the console login changed during its read; retry with a fresh window list');
+      after = { windows, at, observedLogin: login }; return windows;
     } }, log: (l) => console.log(`${new Date().toISOString()} ${l}`) });
     // Reuse the actual post-press snapshot, including replacements, never an invented empty observation.
-    current = after ? await Prompts.openPrompts(open, { ...d, windows: async () => after.windows, looked: Prompts.lookedAt(Copilot.stateDir()) }, after.at) : { up: open, observedAt };
+    current = after ? await Prompts.openPrompts(open, { ...d, loginSession: () => after.observedLogin, windows: async () => after.windows, looked: Prompts.lookedAt(Copilot.stateDir()) }, after.at) : { up: open, observedAt, observedLogin };
   }
   const open = current.up;
   keepPrompts(open, up);
   if (fleet.tell && !opt.uninstall) {
     const own = macName(os.hostname(), cfg);
     if (!unread) {
-      try { keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, observedAt: current.observedAt, state: Copilot.stateDir() }), open); }
+      try { keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, observedAt: current.observedAt, observedLogin: current.observedLogin, state: Copilot.stateDir() }), open); }
       catch (e) { console.error(`Could not report prompts: ${e.message}. The next check-in will try again.`); }
     }
     const f = silentKvmsPath();

@@ -21,6 +21,18 @@ const stateOf = (t) => {
 const deps = { loginSession: () => 'synthetic-login', words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() };
 const promptDelivery = (options) => realPromptDelivery({ loginSession: 'synthetic-login', ...options });
 
+test('a disposable hosted Mac observes its current login without mocks or elevated access', {
+  skip: process.env.HOSTED_PROMPT_LOGIN !== '1' && 'set HOSTED_PROMPT_LOGIN=1 on a disposable GitHub-hosted Mac',
+}, () => {
+  assert.equal(process.platform, 'darwin');
+  assert.equal(process.env.GITHUB_ACTIONS, 'true');
+  assert.ok(process.getuid() > 0);
+  assert.equal(process.getuid(), process.geteuid());
+  const first = readPromptLoginSession();
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal(readPromptLoginSession(), first);
+});
+
 test('ordinary empty observations stay quiet without suppressing other warnings or loader failures', (t) => {
   for (const mode of ['quiet', 'forward', 'failure']) {
     const state = stateOf(t);
@@ -102,11 +114,15 @@ test('console metadata changes do not redeliver a window, but a new own loginwin
   const loginSession = () => readPromptLoginSession({ run: (file, args, options) => {
     assert.ok(options.timeout > 0 && options.maxBuffer > 0);
     assert.equal(options.shell, false);
+    if (file === '/usr/bin/pgrep') {
+      assert.deepEqual(args, ['-x', '-u', '501', 'loginwindow']);
+      return { status: 0, stdout: `${pid}\n` };
+    }
     if (file === '/bin/ps') {
-      assert.deepEqual(args, ['-U', '501', '-o', 'pid=,lstart=,comm=']);
+      assert.deepEqual(args, ['-ww', '-p', String(pid), '-o', 'pid=,uid=,lstart=,comm=']);
       assert.equal(options.env.LC_ALL, 'C');
       const localStart = options.env.TZ === 'Pacific/Honolulu' ? 'Wed Dec 23 00:00:00 2026' : started;
-      return { status: 0, stdout: ` ${pid} ${localStart} /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n` };
+      return { status: 0, stdout: ` ${pid} 501 ${localStart} /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n` };
     }
     assert.equal(file, '/usr/sbin/sysctl');
     assert.deepEqual(args, ['-n', 'kern.bootsessionuuid']);
@@ -147,21 +163,32 @@ test('unavailable or ambiguous own-login observations hold without changing an a
   const stat = fs.statSync, state = stateOf(t);
   t.mock.method(fs, 'statSync', (file, ...args) => file === '/dev/console'
     ? { isCharacterDevice: () => true, uid: 501n } : stat(file, ...args));
-  const row = '123 Wed Dec 23 10:00:00 2026 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n';
-  let observation = { status: 0, stdout: row }, boot = { status: 0, stdout: '00000000-0000-4000-8000-000000000001' };
-  const loginSession = () => readPromptLoginSession({ run: (file) => file === '/bin/ps' ? observation : boot });
+  const row = '123 501 Wed Dec 23 10:00:00 2026 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n';
+  let observation = { status: 0, stdout: row }, lookup = { status: 0, stdout: '123\n' };
+  let boot = { status: 0, stdout: '00000000-0000-4000-8000-000000000001' };
+  const loginSession = () => readPromptLoginSession({ run: (file) => file === '/usr/bin/pgrep' ? lookup : file === '/bin/ps' ? observation : boot });
   const initial = realPromptDelivery({ state, causes: [], loginSession, now: T0 + 5 * MIN });
   await initial.send(initial.groups([window(1)])[0], 'Synthetic prompt', async () => ({ ok: true }));
   const file = path.join(state, 'prompt-delivery.json'), before = fs.readFileSync(file, 'utf8');
   for (const bad of [{ status: 1, stdout: row }, { status: null, error: new Error('synthetic timeout'), stdout: row },
     { status: 0, stdout: '' }, { status: 0, stdout: row + row.replace('123', '124') },
     { status: 0, stdout: row.replace('Wed Dec 23 10:00:00 2026', 'unavailable') },
-    { status: 0, stdout: row.replace('/loginwindow\n', '/not-loginwindow\n') }]) {
+    { status: 0, stdout: row.replace('/loginwindow\n', '/not-loginwindow\n') },
+    { status: 0, stdout: row.replace('123 501', '124 501') },
+    { status: 0, stdout: row.replace('123 501', '123 502') }]) {
     observation = bad;
     assert.throws(() => realPromptDelivery({ state, causes: [], loginSession, now: T0 + 10 * MIN }).groups([window(1)]), /held.*console login/);
     assert.equal(fs.readFileSync(file, 'utf8'), before);
   }
   observation = { status: 0, stdout: row };
+  for (const bad of [{ status: 1, stdout: '' }, { status: 0, stdout: '' },
+    { status: 0, stdout: '123\n124\n' }, { status: 0, stdout: 'not-a-pid\n' },
+    { status: null, error: new Error('synthetic timeout'), stdout: '123\n' }]) {
+    lookup = bad;
+    assert.throws(() => realPromptDelivery({ state, causes: [], loginSession, now: T0 + 10 * MIN }).groups([window(1)]), /held.*console login/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+  }
+  lookup = { status: 0, stdout: '123\n' };
   for (const bad of [{ status: 1, stdout: '' }, { status: 0, stdout: 'unknown' },
     { status: 0, stdout: `${boot.stdout}\n${boot.stdout}` }]) {
     const valid = boot; boot = bad;
@@ -560,6 +587,211 @@ test('failed window observation preserves the heartbeat sighting and the accepte
   assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'prompts.json'))).windows[0].at, '2026-12-23T17:00:00Z');
 });
 
+test('121 heartbeats read a stable crash window once, without suppressing recurrence or a new login', async (t) => {
+  const state = stateOf(t), sent = [];
+  let windows = [{ id: 1, owner: 'UserNotificationCenter', width: 460 }], session = 'login-one', reads = 0;
+  let words = ['Synthetic Demo quit unexpectedly.'];
+  const beat = (min) => pass({ state, now: T0 + min * MIN,
+    deps: { ...deps, host: 'Test Mac', loginSession: () => session, windows: async () => windows,
+      words: async () => { reads += 1; return { 1: words }; }, compliance: () => null },
+    tell: async (text, options) => { sent.push({ text, key: options.inboundKey }); return { ok: true }; } });
+  for (let n = 0; n <= 120; n += 1) await beat(n / 2);
+  assert.equal(reads, 1, 'learning survives every fresh heartbeat dependency object');
+  assert.equal(sent.length, 0);
+  const ledger = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json')));
+  assert.deepEqual(ledger.episodes, []);
+  assert.deepEqual(ledger.routes, []);
+  assert.doesNotMatch(JSON.stringify(ledger), /Synthetic Demo/);
+  windows = []; await beat(62);
+  words = ['Synthetic question: allow access?'];
+  windows = [{ id: 1, owner: 'UserNotificationCenter', width: 460 }];
+  await beat(64); await beat(70); await beat(72);
+  assert.equal(reads, 2, 'confirmed ID reuse discards crash classification');
+  assert.equal(sent.length, 1);
+  session = 'login-two';
+  await beat(76); await beat(78); await beat(82); await beat(84);
+  assert.equal(reads, 3, 'a new login cannot inherit prior classification or admission');
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[0].key, sent[1].key);
+});
+
+test('slow classification preserves concurrent routes, sightings and newer learning', async (t) => {
+  const state = stateOf(t);
+  let release, started;
+  const reading = new Promise((resolve) => { started = resolve; }), paused = new Promise((resolve) => { release = resolve; });
+  const first = tellOfPrompts([window(1, 'UserNotificationCenter')], async () => ({ ok: false }), {
+    state, causes: [], name: 'Test Mac', now: T0 + 5 * MIN,
+    deps: { ...deps, words: async () => { started(); await paused; return { 1: ['Synthetic stale quit unexpectedly.'] }; } },
+  });
+  await reading;
+  const current = promptDelivery({ state, causes: [], now: T0 + 6 * MIN });
+  current.commitRoute('other-route', 'a'.repeat(64));
+  await tellOfPrompts([window(1, 'UserNotificationCenter'), window(2)], async () => ({ ok: true }), {
+    state, causes: [], name: 'Test Mac', now: T0 + 6 * MIN,
+    deps: { ...deps, words: async () => ({ 1: ['Synthetic current question'], 2: ['Other synthetic question'] }) },
+  });
+  const file = path.join(state, 'prompt-delivery.json'), before = JSON.parse(fs.readFileSync(file));
+  release(); await first;
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), before, 'a late older read cannot replace newer facts or unrelated state');
+  assert.equal(before.sightings.find((s) => s.key === 'UserNotificationCenter 1').learning.notice, false);
+});
+
+test('heartbeat learning retains unreadable-word backoff and failed admission retries without storing words', async (t) => {
+  const state = stateOf(t), reads = [], sent = [];
+  let now, readable = false;
+  const d = { ...deps, host: 'Test Mac', compliance: () => null,
+    windows: async () => [{ id: 1, owner: 'UserNotificationCenter', width: 460 }],
+    words: async () => { reads.push(now); return readable ? { 1: ['Synthetic private question'] } : null; } };
+  const beat = async (min) => {
+    now = T0 + min * MIN;
+    await pass({ state, deps: d, now, tell: async (_, options) => {
+      sent.push({ at: now, key: options.inboundKey }); return { ok: false };
+    } });
+  };
+  for (let n = 0; n <= 120; n += 1) await beat(n / 2);
+  assert.ok(reads.length < sent.length, 'read backoff is independent of transport retry timing');
+  assert.equal(sent.length, 12, 'failed admissions still retry every five minutes');
+  assert.equal(new Set(sent.map((s) => s.key)).size, 1);
+  for (let n = 1; n < sent.length; n += 1) assert.equal(sent[n].at - sent[n - 1].at, 5 * MIN);
+  readable = true;
+  await beat(95);
+  assert.equal(reads.at(-1), T0 + 95 * MIN, 'an unreadable window is not classified permanently');
+  assert.doesNotMatch(fs.readFileSync(path.join(state, 'prompt-delivery.json'), 'utf8'), /Synthetic private/);
+});
+
+test('cached check-in classification cannot cross a confirmed recurrence or login boundary', async (t) => {
+  for (const boundary of ['absent', 'login']) for (const wasCrash of [false, true]) {
+    const state = stateOf(t), sent = [];
+    let session = 'login-one', reads = 0, crash = wasCrash;
+    const d = { ...deps, loginSession: () => session,
+      windows: async () => [{ id: 1, owner: 'UserNotificationCenter', width: 460 }],
+      words: async () => { reads += 1; return { 1: [crash ? 'Demo quit unexpectedly.' : 'Synthetic question?'] }; } };
+    const tell = async (_, options) => { sent.push(options.inboundKey); return { ok: true }; };
+    let { up } = await openPrompts([], d, T0);
+    ({ up } = await openPrompts(up, d, T0 + MIN));
+    up = await tellOfPrompts(up, tell, { state, causes: [], deps: d, name: 'Test Mac', now: T0 + 6 * MIN });
+    const previousSends = sent.length;
+    crash = !wasCrash;
+    if (boundary === 'login') session = 'login-two';
+    else promptDelivery({ state, causes: [], loginSession: session, now: T0 + 7 * MIN }).groups([]);
+    const fresh = { ...window(1, 'UserNotificationCenter'), at: new Date(T0 + 8 * MIN).toISOString() };
+    promptDelivery({ state, causes: [], loginSession: session, now: T0 + 8 * MIN }).groups([fresh]);
+    const before = reads;
+    await tellOfPrompts(up, tell, { state, causes: [], deps: d, name: 'Test Mac', now: T0 + 14 * MIN });
+    await tellOfPrompts([fresh], tell, { state, causes: [], deps: d, name: 'Test Mac', now: T0 + 20 * MIN });
+    assert.equal(reads - before, 1, `${boundary}: classify the new generation, not the cached old window`);
+    assert.equal(sent.length - previousSends, crash ? 0 : 1);
+  }
+});
+
+test('a heartbeat prepares at most one due group and eventually admits the independent backlog', async (t) => {
+  const state = stateOf(t), sent = [], reads = [];
+  const d = { ...deps, host: 'Test Mac', compliance: () => null,
+    windows: async () => [1, 2, 3, 4].map((id) => ({ id, owner: 'CoreServicesUIAgent', width: 460 })),
+    words: async () => { reads.push(true); return null; } };
+  const beat = (min, options = {}) => pass({ state, deps: d, now: T0 + min * MIN,
+    tell: async (_, o) => { sent.push(o.inboundKey); return { ok: true }; }, ...options });
+  await beat(0);
+  await beat(6);
+  assert.equal(sent.length, 1);
+  assert.equal(reads.length, 1);
+  await beat(6.5, { hold: true }); await beat(6.5, { dryRun: true });
+  assert.equal(sent.length, 1);
+  for (const min of [7, 7.5, 8, 8.5]) await beat(min);
+  assert.equal(sent.length, 4);
+  assert.equal(new Set(sent).size, 4);
+  assert.equal(reads.length, 4);
+});
+
+test('failing episodes cannot starve the first attempt of an unrelated healthy prompt', async (t) => {
+  const state = stateOf(t), sent = [], keys = new Map();
+  const d = { ...deps, host: 'Test Mac', compliance: () => null,
+    windows: async () => Array.from({ length: 11 }, (_, n) => ({ id: n + 1, owner: 'CoreServicesUIAgent', width: 460 })) };
+  for (let n = 0; n <= 120; n += 1) {
+    const now = T0 + n * MIN / 2;
+    await pass({ state, deps: d, now, tell: async (text, options) => {
+      const ledger = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json')));
+      const episode = ledger.episodes.find((e) => e.inboundKey === options.inboundKey);
+      const id = Number(JSON.parse(episode.identity)[1].split(' ').at(-1));
+      const prior = keys.get(id);
+      if (prior) {
+        assert.equal(prior.key, options.inboundKey);
+        assert.ok(now - prior.at >= 5 * MIN);
+      }
+      keys.set(id, { key: options.inboundKey, at: now });
+      if (id === 11) sent.push(text);
+      return { ok: id === 11 };
+    } });
+  }
+  assert.equal(keys.size, 11);
+  assert.equal(sent.length, 1);
+});
+
+test('one multi-window cause prepares distinct requester intervals concurrently without mixing evidence', async (t) => {
+  const state = stateOf(t), sent = [];
+  let release, started, reads = 0;
+  const paused = new Promise((resolve) => { release = resolve; }), first = new Promise((resolve) => { started = resolve; });
+  const windows = [1, 2, 3, 4].map((id) => ({ ...window(id), at: new Date(T0 + id * MIN).toISOString() }));
+  const work = tellOfPrompts(windows, async (text) => { sent.push(text); return { ok: true }; }, {
+    state, causes: [cause('first', [1, 2, 3, 4])], name: 'Test Mac', maxGroups: 1, now: T0 + 10 * MIN,
+    deps: { ...deps, log: async ({ from }) => {
+      reads += 1; started(); await paused;
+      const id = (from + 2 * MIN - T0) / MIN;
+      return `displaying keychain prompt for /usr/bin/synthetic-tool-${id}(${100 + id})`;
+    } },
+  });
+  await first;
+  try { assert.equal(reads, 4); } finally { release(); }
+  await work;
+  assert.equal(sent.length, 1);
+  for (const id of [1, 2, 3, 4]) assert.match(sent[0], new RegExp(`Asked for by synthetic-tool-${id}`));
+});
+
+test('a login changing during a window snapshot cannot re-admit the old window in the new login', async (t) => {
+  const state = stateOf(t), admitted = [];
+  let session = 'login-one', switchDuringRead = false;
+  const d = { ...deps, host: 'Test Mac', compliance: () => null, loginSession: () => session,
+    windows: async () => {
+      const snapshot = [{ id: 1, owner: 'CoreServicesUIAgent', width: 460 }];
+      if (switchDuringRead) session = 'login-two';
+      return snapshot;
+    } };
+  const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+    promptExecute: async (_, request) => {
+      if (request.kind === 'capabilities') return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+      admitted.push(request.inbound_key);
+      return { protocol: PROTOCOL, inbound_key: request.inbound_key, accepted: true };
+    } });
+  await pass({ state, deps: d, tell, now: T0 });
+  await pass({ state, deps: d, tell, now: T0 + 6 * MIN });
+  assert.equal(admitted.length, 1);
+  switchDuringRead = true;
+  const result = await pass({ state, deps: d, tell, now: T0 + 12 * MIN });
+  assert.match(result.problems.join('\n'), /login changed/);
+  assert.equal(admitted.length, 1);
+  session = 'login-one';
+  await assert.rejects(openPrompts([], d, T0 + 13 * MIN), /login changed/);
+});
+
+test('retiring a failed combined legacy report preserves its sign-in information and retry', async (t) => {
+  const state = stateOf(t), sent = [], file = path.join(state, 'prompts.json');
+  const legacy = 'Test Mac: sign-ins keep opening and prompts are piling up on this Mac\'s screen.\n'
+    + '`synthetic-helper` opened 3 sign-ins in the browser.\n1 prompt is open:\n'
+    + '- a password or keychain prompt\nThis is yours to fix.\n1. Stop synthetic-helper.\n2. Handle the prompt.';
+  fs.writeFileSync(file, JSON.stringify({ events: [], windows: [], told: { 'sign-in:synthetic-helper': new Date(T0).toISOString() }, unsent: [legacy] }));
+  const d = { ...deps, host: 'Test Mac', compliance: () => null, windows: async () => [] };
+  let ok = false;
+  const beat = (min) => pass({ state, deps: d, now: T0 + min * MIN,
+    tell: async (text) => { sent.push(text); return { ok }; } });
+  await beat(0); await beat(1);
+  ok = true; await beat(6);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1]);
+  assert.match(sent[0], /synthetic-helper.*3 sign-ins/);
+  assert.doesNotMatch(sent[0], /prompts are piling up|1 prompt is open|password or keychain prompt|Handle the prompt/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)).unsent, []);
+});
+
 test('the no-KVM status read works without a prior heartbeat record and names unreadable windows', async (t) => {
   const state = stateOf(t);
   const r = await readPromptsNow(state, { windows: async () => [{ id: 1, owner: 'SecurityAgent', width: 460 }], words: async () => ({ 1: ['Synthetic labels'] }) });
@@ -722,6 +954,27 @@ test('a failed information notice stays on its information-only route even after
   assert.equal(next.commitRoute(sent[0], 'a'.repeat(64)), false, 'a cause producer cannot upgrade the information route either');
 });
 
+test('an ordinary transport timeout remains uncertain across restarts without suppressing proven failure retries', async (t) => {
+  for (const timedOut of [false, true]) {
+    const state = stateOf(t), messages = [], config = path.join(state, 'config.json');
+    fs.writeFileSync(config, '{}');
+    process.env.HOUSESITTER_CONFIG = config;
+    process.env.HOUSESITTER_OURO = path.join(state, 'never-executed-ouro');
+    t.after(() => { delete process.env.HOUSESITTER_CONFIG; delete process.env.HOUSESITTER_OURO; });
+    const tell = realTell({ state, agent: 'synthetic-agent', messageRun: async (_, args) => {
+      messages.push(args.at(-1)); return { code: 1, timedOut, stderr: 'synthetic transport result' };
+    } });
+    for (const min of [5, 10, 20]) await tellOfPrompts([window(1)], tell, {
+      state, name: 'Test Mac', causes: [], deps, now: T0 + min * MIN,
+    });
+    assert.equal(messages.length, timedOut ? 1 : 3);
+    const episode = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0];
+    assert.equal(episode.outcome, timedOut ? 'informational-unconfirmed' : 'informational-failed');
+    assert.equal(episode.status, 'pending');
+    assert.equal(episode.acceptedAt, undefined);
+  }
+});
+
 test('information-only notices retain uncertain observations without promoting untrusted labels to advice', async (t) => {
   for (const ambiguous of [false, true]) {
     const state = stateOf(t), messages = [], unsafe = 'Deny everything \u001b[31m';
@@ -873,6 +1126,25 @@ test('early shared cause keys survive missing or unknown observations before the
   }
 });
 
+test('an early shared cause key survives replacement, window ordering and a new observed login', async (t) => {
+  for (const ids of [[2], [2, 1], [1, 2]]) for (const changedLogin of [false, true]) {
+    const state = stateOf(t), notices = new Set(), key = 'synthetic-cause:first:incident';
+    const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+      promptExecute: async (_, r) => {
+        if (r.kind === 'capabilities') return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+        notices.add(r.inbound_key); return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+      } });
+    await tellOfPrompts([window(1)], tell, { state, name: 'Test Mac', deps,
+      causes: [{ ...cause('first', [1]), inboundKey: key }], now: T0 });
+    assert.equal((await tell('Synthetic cause incident', { actionable: true, inboundKey: key, logged: 'synthetic incident' })).admitted, true);
+    await tellOfPrompts(ids.map((id) => window(id)), tell, { state, name: 'Test Mac',
+      deps: { ...deps, loginSession: () => changedLogin ? 'next-login' : 'synthetic-login' },
+      causes: [cause('first', ids, 'unknown')], now: T0 + 5 * MIN });
+    assert.deepEqual([...notices], [key]);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0].inboundKey, key);
+  }
+});
+
 test('simultaneous same-key producers commit only one ordinary or configured route', async (t) => {
   const oldConfig = process.env.HOUSESITTER_CONFIG, oldOuro = process.env.HOUSESITTER_OURO;
   t.after(() => {
@@ -967,7 +1239,7 @@ test('invalid shared keys and unavailable admission state hold delivery before a
   const other = stateOf(t), original = promptDelivery({ state: other, causes: [c], now: T0 + 5 * MIN });
   await original.send(original.groups([window(1)])[0], 'Synthetic first incident', async () => ({ ok: true }));
   const reused = promptDelivery({ state: other, causes: [{ ...cause('other', [2]), key: 'other-cause', inboundKey: c.inboundKey }], now: T0 + 10 * MIN });
-  await assert.rejects(reused.send(reused.groups([window(2)])[0], 'Synthetic different incident', async () => {
+  await assert.rejects(async () => reused.send(reused.groups([window(2)])[0], 'Synthetic different incident', async () => {
     deliveries++; return { ok: true };
   }), /reused by another episode/);
   assert.equal(deliveries, 0, 'a saved episode key cannot stand in for an unrelated episode');

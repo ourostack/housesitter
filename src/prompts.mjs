@@ -189,7 +189,8 @@ async function crashHints(up, due, d, now) {
 // since may be a person's own, being answered. A crash report waits for nobody, nor does a notice that a program quit; telling
 // that notice from a question takes its words, which are read until they have been seen once, and not kept (`notice`). `looked` is what the heartbeat
 // saw: it may have seen a prompt before the first check-in did.
-export async function openPrompts(before = [], { windows, words, looked = [] } = realDeps({}), now = Date.now()) {
+export async function openPrompts(before = [], { windows, words, looked = [], loginSession } = realDeps({}), now = Date.now()) {
+  const observedLogin = loginSession?.();
   let up = promptsIn(await windows()).filter((w) => w.owner !== 'Problem Reporter').map(({ owner, id }) => {
     const key = `${owner} ${id}`, known = settled(before.find((w) => w.key === key)) ?? { key, owner, at: iso(now) };
     const sooner = looked.find((w) => w.up && w.owner === owner && w.id === id && w.at < known.at);
@@ -203,7 +204,8 @@ export async function openPrompts(before = [], { windows, words, looked = [] } =
     const said = await words(['UserNotificationCenter']).catch(() => null);
     up = learn(up, said, new Set(ask.map((w) => w.key)), now);
   }
-  return { up, observedAt: now, say: [...new Set(up.filter((w) => seen.has(w.key) && !w.notice).map((w) => `${PROMPTS[w.owner]} is waiting on its screen`))] };
+  if (observedLogin !== undefined && loginSession() !== observedLogin) throw new Error('Prompt observation is held: the console login changed during its read; retry with a fresh window list');
+  return { up, observedAt: now, ...(observedLogin === undefined ? {} : { observedLogin }), say: [...new Set(up.filter((w) => seen.has(w.key) && !w.notice).map((w) => `${PROMPTS[w.owner]} is waiting on its screen`))] };
 }
 
 /** The windows the heartbeat, or the calendar-jobs job, saw at its last look, with when each came. */
@@ -219,12 +221,16 @@ const sent = ({ told, tried_at, ...w }) => w;
 
 /** Tells this Mac's agent about each prompt that has stayed up for five minutes, once. `up` is what openPrompts gave, and
  *  what comes back is to be saved in its place. `kvm` is this Mac's name in the config, where the config has a KVM for it. A message that fails is tried again five minutes later. */
-export async function tellOfPrompts(up, tell, { name, kvm = null, deps: d = realDeps({}), now = Date.now(), observedAt = now, state, causes }) {
+export async function tellOfPrompts(up, tell, { name, kvm = null, deps: d = realDeps({}), now = Date.now(), observedAt = now, observedLogin, state, causes, maxGroups = Infinity }) {
   if (state) {
-    const delivery = promptDelivery({ state, now, observedAt, causes, loginSession: d.loginSession });
+    const delivery = promptDelivery({ state, now, observedAt, observedLogin, causes, loginSession: d.loginSession });
     const changed = new Map();
-    for (const selection of delivery.groups(up.filter((w) => !w.notice))) {
-      const result = await tellOfPrompts(selection.windows.map(sent), (text, options) => delivery.send(selection, text, tell, options), { name, kvm, deps: d, now });
+    let prepared = 0;
+    for (const selection of delivery.groups(up)) {
+      const due = selection.windows.some((w) => !w.notice && now - Date.parse(w.at) >= T.stays && !(now - Date.parse(w.tried_at || 0) < T.resend));
+      if (due && prepared++ >= maxGroups) break;
+      const result = await tellOfPrompts(selection.windows.map(({ told, ...w }) => w), (text, options) => delivery.send(selection, text, tell, options), { name, kvm, deps: d, now });
+      delivery.remember(selection, result);
       for (const w of result) changed.set(w.key, w);
     }
     return up.map((w) => changed.get(w.key) ?? w);
@@ -240,13 +246,16 @@ export async function tellOfPrompts(up, tell, { name, kvm = null, deps: d = real
   due = up.filter((w) => !w.notice && keys.has(w.key));
   if (!due.length) return up;
   const hints = await crashHints(up, due, d, now);
+  const requesterReads = new Map();
+  for (const w of due) if (w.owner in LOGGED && !w.earlier && !requesterReads.has(w.at)) {
+    const at = Date.parse(w.at);
+    requesterReads.set(w.at, Promise.resolve().then(async () => askers({
+      log: await d.log({ from: at - 2 * MIN, to: at + 5000 }), procs: parsePs(await d.ps()), jobs: await d.jobs(),
+    })).catch(() => ({})));
+  }
+  const requesters = new Map(await Promise.all([...requesterReads].map(async ([at, result]) => [at, await result])));
   for (const w of due) {
-    let by = null;
-    if (w.owner in LOGGED && !w.earlier) {
-      // Only the log around the minute it came: another prompt of its kind may have been asked for by something else.
-      const at = Date.parse(w.at);
-      try { by = askers({ log: await d.log({ from: at - 2 * MIN, to: at + 5000 }), procs: parsePs(await d.ps()), jobs: await d.jobs() })[w.owner]; } catch { /* the message matters more than who asked */ }
-    }
+    const by = requesters.get(w.at)?.[w.owner];
     const mins = Math.round((now - Date.parse(w.at)) / MIN), when = `${hhmm(Date.parse(w.at))} on ${new Date(w.at).toDateString()}`;
     const fact = `- ${PROMPTS[w.owner]} (${w.owner}), up for ${w.earlier ? 'at least ' : ''}${mins < 120 ? `${mins} minutes` : `${Math.round(mins / 60)} hours`}, since ${w.earlier ? 'before ' : ''}${when}.`;
     lines.push(`${fact} ${by ? `Asked for by ${by.join('; or by ')}.` : "What asked for it isn't known."}`);
@@ -472,7 +481,13 @@ export async function pass({ state, now = Date.now(), dryRun = false, tell, deps
   const retired = st.unsent.filter((text) => typeof text === 'string' && text.includes('prompts are piling up'));
   if (retired.length && !dryRun) {
     log('Retired queued pile notices: current prompts now use the shared episode ledger, not a second delivery path');
-    st.unsent = st.unsent.filter((text) => !retired.includes(text));
+    st.unsent = st.unsent.flatMap((text) => {
+      if (!retired.includes(text)) return [text];
+      if (!text.includes('sign-ins keep opening')) return [];
+      const signIns = text.split(/\n\d+ prompts? (?:is open:|are open:|came up;)/)[0]
+        .replace('sign-ins keep opening and prompts are piling up', 'sign-ins keep opening');
+      return [`${signIns}\nThis earlier sign-in report has not been delivered. Inspect current sign-ins with: housesitter restart-copilot --status. Prompt windows are reported separately through the episode ledger; this report authorizes no prompt action.`];
+    });
   }
   const before = JSON.stringify(st);
   const save = () => { if (!dryRun && JSON.stringify(st) !== before) { fs.mkdirSync(state, { recursive: true }); atomicState(file, st); } };
@@ -493,16 +508,19 @@ export async function pass({ state, now = Date.now(), dryRun = false, tell, deps
   }
   st.events = within(st.events, now, DAY);
 
-  if (!st.windows_at || now - Date.parse(st.windows_at) >= T.windowsEvery || now < Date.parse(st.windows_at)) {
+  if (!st.windows_at || (d.loginSession && !st.windows_login) || now - Date.parse(st.windows_at) >= T.windowsEvery || now < Date.parse(st.windows_at)) {
     try {
+      const observedLogin = d.loginSession?.();
       const up = promptsIn(await d.windows());
-      const present = new Set(st.windows.filter((w) => w.up).map((w) => `${w.owner} ${w.id}`));
+      if (observedLogin !== undefined && d.loginSession() !== observedLogin) throw new Error('Prompt observation is held: the console login changed during its read; retry with a fresh window list');
+      const present = new Set(st.windows.filter((w) => w.up && (observedLogin === undefined || st.windows_login === observedLogin)).map((w) => `${w.owner} ${w.id}`));
       for (const w of st.windows) w.up = false;
       for (const w of up) {
         const known = st.windows.find((x) => x.id === w.id && x.owner === w.owner);
         if (known) Object.assign(known, { up: true, seen: iso(now), ...(!present.has(`${w.owner} ${w.id}`) ? { at: iso(now) } : {}) }); else st.windows.push({ id: w.id, owner: w.owner, at: iso(now), seen: iso(now), up: true });
       }
       delete st.windows_failed;
+      st.windows_login = observedLogin;
       st.windows = st.windows.filter((w) => w.up || now - Date.parse(w.seen) <= HOUR);
     } catch (e) { problems.push(e.message); st.windows_failed ||= { since: iso(now), why: e.message }; }
     st.windows_at = iso(now);
@@ -542,7 +560,7 @@ export async function pass({ state, now = Date.now(), dryRun = false, tell, deps
   if (!dryRun && !hold && !st.windows_failed) {
     const current = st.windows.filter((w) => w.up && w.owner !== 'Problem Reporter')
       .map((w) => ({ key: `${w.owner} ${w.id}`, owner: w.owner, at: w.at }));
-    await tellOfPrompts(current, tell, { name: d.host, deps: d, now, observedAt: Date.parse(st.windows_at), state });
+    await tellOfPrompts(current, tell, { name: d.host, deps: d, now, observedAt: Date.parse(st.windows_at), observedLogin: st.windows_login, state, maxGroups: 1 });
   }
   if (hold) return { action: 'held', causes: news.map((c) => c.key), problems };
   return { action: news.length ? 'told' : 'checked', causes: news.map((c) => c.key), problems };

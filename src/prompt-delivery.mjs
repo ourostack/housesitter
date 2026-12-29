@@ -20,6 +20,8 @@ const sqlite = () => {
 };
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const identifier = (v) => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v);
+const learnedFields = ['notice', 'known', 'read_at', 'tried_at'];
+const learningOf = (w) => Object.fromEntries(learnedFields.filter((k) => w[k] !== undefined).map((k) => [k, w[k]]));
 const validIdentity = (value) => {
   try {
     const decoded = JSON.parse(value);
@@ -57,21 +59,25 @@ export function readPromptLoginSession({ run = spawnSync } = {}) {
     };
     ownedConsole();
     const options = { encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024, shell: false, windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } };
-    const ps = run('/bin/ps', ['-U', String(uid), '-o', 'pid=,lstart=,comm='], options);
+    // loginwindow's real user remains root; pgrep selects its effective user.
+    const found = run('/usr/bin/pgrep', ['-x', '-u', String(uid), 'loginwindow'], options);
+    if (found.status !== 0 || found.error || found.signal || !/^[1-9]\d*$/.test(found.stdout.trim())) throw new Error('Own login process is unavailable or ambiguous');
+    const pid = found.stdout.trim();
+    const ps = run('/bin/ps', ['-ww', '-p', pid, '-o', 'pid=,uid=,lstart=,comm='], options);
     if (ps.status !== 0 || ps.error || ps.signal) throw new Error('Login process observation unavailable');
     const windows = ps.stdout.split('\n').filter((line) => /\s\/System\/Library\/CoreServices\/loginwindow\.app\/Contents\/MacOS\/loginwindow\s*$/.test(line));
-    const match = windows.length === 1 && /^\s*([1-9]\d*)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+\//.exec(windows[0]);
-    if (!match) throw new Error('Own login process is unavailable or ambiguous');
+    const match = windows.length === 1 && /^\s*([1-9]\d*)\s+(\d+)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+\//.exec(windows[0]);
+    if (!match || match[1] !== pid || Number(match[2]) !== uid) throw new Error('Own login process is unavailable or ambiguous');
     const boot = run('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], options);
     if (boot.status !== 0 || boot.error || boot.signal || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(boot.stdout.trim())) throw new Error('Boot identity unavailable');
     ownedConsole();
-    return digest(['loginwindow', uid, match[1], match[2].replace(/\s+/g, ' '), boot.stdout.trim().toLowerCase()]);
+    return digest(['loginwindow', uid, match[1], match[3].replace(/\s+/g, ' '), boot.stdout.trim().toLowerCase()]);
   } catch (e) {
     throw new Error('Prompt delivery is held: the current console login could not be observed; retry after login', { cause: e });
   }
 }
 
-export function promptDelivery({ state, now = Date.now(), observedAt = now, causes = readPromptCauses(state), loginSession = readPromptLoginSession }) {
+export function promptDelivery({ state, now = Date.now(), observedAt = now, observedLogin, causes = readPromptCauses(state), loginSession = readPromptLoginSession }) {
   const file = path.join(state, 'prompt-delivery.json');
   const currentLogin = () => typeof loginSession === 'function' ? loginSession() : loginSession;
   const locked = (work) => {
@@ -103,6 +109,10 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
       if (!Array.isArray(ledger.sightings) || ledger.sightings.some((s) => !s || typeof s.key !== 'string'
         || !identifier(s.generation) || typeof s.up !== 'boolean' || !Number.isFinite(s.seenAt)
         || (s.downAt !== undefined && !Number.isFinite(s.downAt))
+        || (s.learning !== undefined && (!s.learning || !Number.isFinite(s.learning.updatedAt)
+          || Object.keys(s.learning).some((k) => k !== 'updatedAt' && !learnedFields.includes(k))
+          || ['notice', 'known'].some((k) => s.learning[k] !== undefined && typeof s.learning[k] !== 'boolean')
+          || ['read_at', 'tried_at'].some((k) => s.learning[k] !== undefined && !Number.isFinite(Date.parse(s.learning[k])))))
         || (s.cause && (!identifier(s.cause.key) || !identifier(s.cause.episode)
           || (s.cause.inboundKey !== undefined && !identifier(s.cause.inboundKey)))))) {
         throw new Error('Invalid prompt sightings; prompt delivery is held');
@@ -111,6 +121,12 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
       if (!Array.isArray(ledger.routes) || ledger.routes.some((r) => !r || !identifier(r.inboundKey) || typeof r.fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(r.fingerprint))
         || new Set(ledger.routes.map((r) => r.inboundKey)).size !== ledger.routes.length) {
         throw new Error('Invalid prompt route commitments; prompt delivery is held');
+      }
+      ledger.causeKeys ??= [];
+      if (!Array.isArray(ledger.causeKeys) || ledger.causeKeys.some((c) => !c || !identifier(c.key) || !identifier(c.episode) || !identifier(c.inboundKey))
+        || new Set(ledger.causeKeys.map((c) => JSON.stringify([c.key, c.episode]))).size !== ledger.causeKeys.length
+        || new Set(ledger.causeKeys.map((c) => c.inboundKey)).size !== ledger.causeKeys.length) {
+        throw new Error('Invalid prompt cause key commitments; prompt delivery is held');
       }
       const before = JSON.stringify(ledger), result = work(ledger);
       if (before !== JSON.stringify(ledger)) atomicState(file, ledger);
@@ -126,10 +142,15 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
     if (learn && cause) {
       const observed = causes.find((c) => c.key === cause.key && c.episode === cause.episode);
       const prior = sighting?.cause;
-      const retained = prior?.key === cause.key && prior.episode === cause.episode ? prior.inboundKey : undefined;
+      const established = ledger.causeKeys.find((c) => c.key === cause.key && c.episode === cause.episode);
+      const retained = established?.inboundKey ?? (prior?.key === cause.key && prior.episode === cause.episode ? prior.inboundKey : undefined);
       const supplied = observed?.inboundKey ?? cause.inboundKey;
       if (retained !== undefined && supplied !== undefined && retained !== supplied) throw new Error('Prompt cause admission key changed within an episode; delivery is held');
       cause = { ...cause, inboundKey: retained ?? supplied };
+      if (!established && cause.inboundKey !== undefined) {
+        if (ledger.causeKeys.some((c) => c.inboundKey === cause.inboundKey)) throw new Error('Prompt cause admission key is reused by another episode; delivery is held');
+        ledger.causeKeys.push({ key: cause.key, episode: cause.episode, inboundKey: cause.inboundKey });
+      }
     }
     if (learn && sighting) {
       if (cause) sighting.cause = { key: cause.key, episode: cause.episode, ...(cause.inboundKey !== undefined ? { inboundKey: cause.inboundKey } : {}) };
@@ -138,11 +159,21 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
     return cause ? JSON.stringify(['cause', cause.key, cause.episode])
       : sighting ? JSON.stringify(['window', w.key, sighting.generation]) : null;
   };
-  const currentSelection = (ledger, selection) => currentLogin() === selection.loginSession
-    && selection.loginSession === ledger.loginSession
+  const sameSelection = (ledger, selection) => selection.loginSession === ledger.loginSession
     && selection.sightings.every((selected) => ledger.sightings.some((s) => s.key === selected.key && s.generation === selected.generation && s.up))
     && selection.windows.every((w) => identity(w, ledger, false) === selection.identity);
+  const currentSelection = (ledger, selection) => currentLogin() === selection.loginSession && sameSelection(ledger, selection);
   return {
+    remember(selection, windows) { return locked((ledger) => {
+      if (!sameSelection(ledger, selection)) return;
+      for (const w of windows) {
+        const selected = selection.sightings.find((s) => s.key === w.key);
+        const sighting = ledger.sightings.find((s) => s.key === selected?.key && s.generation === selected.generation && s.up);
+        const learning = learningOf(w);
+        if (sighting && now > (sighting.learning?.updatedAt ?? -Infinity)
+          && JSON.stringify(learning) !== JSON.stringify(learningOf(sighting.learning ?? {}))) sighting.learning = { ...learning, updatedAt: now };
+      }
+    }); },
     commitRoute(inboundKey, fingerprint, promptGuard) { return locked((ledger) => {
       if (!identifier(inboundKey) || typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error('Invalid prompt route commitment; prompt delivery is held');
       if (promptGuard && promptGuard(ledger) !== true) return false;
@@ -156,18 +187,19 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
       if (observedAt < (ledger.observedAt ?? 0)) return [];
       const session = currentLogin();
       if (!identifier(session)) throw new Error('Unknown prompt login session; prompt delivery is held');
+      if (observedLogin !== undefined && session !== observedLogin) return [];
       const changedLogin = ledger.loginSession !== undefined && ledger.loginSession !== session;
       if (changedLogin && observedAt <= (ledger.observedAt ?? 0)) return [];
-      if (changedLogin) for (const s of ledger.sightings) { s.up = false; s.downAt = observedAt; delete s.cause; }
+      if (changedLogin) for (const s of ledger.sightings) { s.up = false; s.downAt = observedAt; delete s.cause; delete s.learning; }
       ledger.loginSession = session;
       ledger.observedAt = observedAt;
       const groups = new Map(), present = new Set(windows.map((w) => w.key));
-      for (const s of ledger.sightings) if (!present.has(s.key) && observedAt > s.seenAt && s.up) { s.up = false; s.downAt = observedAt; }
+      for (const s of ledger.sightings) if (!present.has(s.key) && observedAt > s.seenAt && s.up) { s.up = false; s.downAt = observedAt; delete s.learning; }
       for (const w of windows) {
         let sighting = ledger.sightings.find((s) => s.key === w.key);
         if (!sighting) { sighting = { key: w.key, generation: digest(['window', session, w.key]), up: true, seenAt: observedAt }; ledger.sightings.push(sighting); }
         else if (observedAt > sighting.seenAt) {
-          if (!sighting.up) { sighting.generation = digest(changedLogin ? ['window', session, w.key] : ['window', session, w.key, sighting.downAt ?? sighting.seenAt]); delete sighting.cause; }
+          if (!sighting.up) { sighting.generation = digest(changedLogin ? ['window', session, w.key] : ['window', session, w.key, sighting.downAt ?? sighting.seenAt]); delete sighting.cause; delete sighting.learning; }
           sighting.up = true; sighting.seenAt = observedAt;
         }
       }
@@ -195,8 +227,17 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(w);
       }
-      return [...groups.entries()].map(([identity, windows]) => ({
-        identity, windows, loginSession: session, sightings: windows.map((w) => {
+      return [...groups.entries()].sort(([a], [b]) =>
+        (ledger.episodes.find((e) => e.identity === a)?.attemptedAt ?? 0)
+        - (ledger.episodes.find((e) => e.identity === b)?.attemptedAt ?? 0)).map(([identity, windows]) => ({
+        identity, windows: windows.map((w) => {
+          const sighting = ledger.sightings.find((s) => s.key === w.key && s.up), current = { ...w };
+          if (sighting.downAt !== undefined && Date.parse(w.at) <= sighting.downAt) {
+            for (const k of learnedFields) delete current[k];
+          }
+          return { ...current, ...learningOf(sighting.learning ?? {}) };
+        }),
+        loginSession: session, sightings: windows.map((w) => {
           const s = ledger.sightings.find((s) => s.key === w.key && s.up);
           return { key: w.key, generation: s?.generation };
         }),
@@ -229,7 +270,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
         const notice = await tell(information, { informational: true, quiet: true, logged: 'Prompt episode information only (content not kept)', inboundKey });
         locked((ledger) => {
           const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
-          if (e.informationalAttemptedAt === now) e.outcome = notice.ok === true ? 'informational-sent' : notice.ok === false ? 'informational-failed' : 'informational-unconfirmed';
+          if (e.informationalAttemptedAt === now) e.outcome = notice.ok === true ? 'informational-sent' : notice.ok === false && notice.uncertain !== true ? 'informational-failed' : 'informational-unconfirmed';
         });
         return { ...result, admitted: false, informationalAttempted: true };
       };
