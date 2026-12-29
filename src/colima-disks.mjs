@@ -120,7 +120,8 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
           (job.ProgramArguments !== undefined && (!Array.isArray(job.ProgramArguments) || !job.ProgramArguments.length ||
             job.ProgramArguments.some((s) => typeof s !== 'string'))) ||
           (!job.Program && !path.isAbsolute(job.ProgramArguments?.[0] || '')) ||
-          (/^(?:ba|z|k|da)?sh$/.test(path.basename(job.Program || job.ProgramArguments[0])) && job.ProgramArguments?.includes('-c')) ||
+          (job.ProgramArguments?.some((s) => /^-[^-]*c/.test(s) || s === '--command') &&
+            [job.Program, ...job.ProgramArguments].some((s) => /(?:^|\/)(?:ba|z|k|da|fi|tc|c)?sh$/i.test(s))) ||
           (job.WorkingDirectory !== undefined && (typeof job.WorkingDirectory !== 'string' || !path.isAbsolute(job.WorkingDirectory))) ||
           (job.EnvironmentVariables !== undefined && (!job.EnvironmentVariables || typeof job.EnvironmentVariables !== 'object' ||
             Array.isArray(job.EnvironmentVariables) || Object.values(job.EnvironmentVariables).some((s) => typeof s !== 'string')))) result.incomplete = true;
@@ -153,8 +154,10 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
     if (!probe(() => unchanged(dir, before))) result.incomplete = true;
   }
   if (Date.now() >= until) return null;
-  if (!result.incomplete && probe(() => checks.every((check) => check()))) {
+  const stillCurrent = () => checks.every((check) => check());
+  if (!result.incomplete && probe(stillCurrent)) {
     result.evidence = createHash('sha256').update(JSON.stringify(observed)).digest('hex');
+    result.stillCurrent = stillCurrent;
   } else result.incomplete = true;
   return result;
 }

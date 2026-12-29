@@ -1249,6 +1249,19 @@ function retainedColima(deps, until, simulation) {
     const mount = stat(volume);
     return mount?.isDirectory() && mount.dev === device && parents.every(([p, st]) => unchanged(p, st));
   };
+  // A later failed read cannot clear a protection already seen in this sweep.
+  const protectedPaths = new Set();
+  const scanJobs = () => {
+    const jobs = protection(stat, until);
+    if (jobs) for (const p of jobs.paths) protectedPaths.add(p.toLowerCase());
+    return jobs;
+  };
+  const held = (file) => {
+    for (let p = file.toLowerCase(); p !== path.dirname(p); p = path.dirname(p)) {
+      if (protectedPaths.has(p)) return true;
+    }
+    return false;
+  };
   if (custom || Date.now() >= until) return incomplete();
   try {
     for (const p of [root, lima, disks]) {
@@ -1279,13 +1292,11 @@ function retainedColima(deps, until, simulation) {
       const folder = stat(dir);
       if (!folder?.isDirectory() || folder.dev !== device) { report.incomplete = true; continue; }
       if (references.some(stat)) continue;
-      const exclusions = protection(stat, until);
+      const exclusions = scanJobs();
       if (!exclusions) return incomplete();
-      const complete = exclusions.incomplete === false && Boolean(exclusions.evidence);
+      const complete = exclusions.incomplete === false && typeof exclusions.evidence === 'string' && exclusions.evidence.length > 0;
       if (!complete) report.incomplete = true;
-      const held = (check) => check.paths.some((p) => file.toLowerCase() === p.toLowerCase() ||
-        file.toLowerCase().startsWith(`${p.toLowerCase()}${path.sep}`));
-      if (held(exclusions)) continue;
+      if (held(file)) continue;
       const files = fs.readdirSync(dir);
       const data = stat(file);
       if (files.length !== 1 || files[0] !== 'datadisk' || !data?.isFile() || data.dev !== folder.dev || data.nlink !== 1n) { report.incomplete = true; continue; }
@@ -1299,8 +1310,9 @@ function retainedColima(deps, until, simulation) {
       if (Array.isArray(open) && open.length) continue;
       if (open !== false || !intact()) { report.incomplete = true; continue; }
       if (candidate) {
-        const current = protection(stat, until);
-        if (current?.incomplete !== false || current.evidence !== exclusions.evidence || held(current) || Date.now() >= until || checkOpen() !== false ||
+        const current = scanJobs();
+        if (current?.incomplete !== false || current.evidence !== exclusions.evidence || held(file) || Date.now() >= until || checkOpen() !== false ||
+            !current.stillCurrent?.() ||
             !stable() || !intact() || simulation !== deps.colima.simulation ||
             !disposableColimaDisk(simulation, profile, data) || Date.now() >= until) {
           report.incomplete = true;
