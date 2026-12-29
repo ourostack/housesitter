@@ -543,7 +543,7 @@ def compute_presence(now, sitter_res, mini, entries, probe=None, probe_error=Non
 
 # ---------- the owner's other Macs ----------
 
-JOB_WAITS_S = 40  # as in device/page.py: a job no Mac fetched by then is taken back, so it can't run later
+JOB_WAITS_S = 40  # as in device/page.py: a job no Mac took by then is taken back, so it can't run later
 HERE_S = 60  # a Mac that takes jobs asks for one at least this often
 
 
@@ -560,6 +560,8 @@ def every_mac(now=None):
     own = {"name": about.get("name") or cfg.get("name") or configured_mac(), "agent": about.get("agent"), "kind": about.get("kind")}
     out, seen = [], False
     for address, m in checked.items():
+        if m.get("owner") is not True:
+            continue  # anyone on the tailnet can check in, and their words are not for an agent that runs commands
         try:
             asked = now - os.stat(os.path.join(home, "mac-jobs", "here-" + address)).st_mtime
         except OSError:
@@ -574,7 +576,7 @@ def every_mac(now=None):
         m = kvm.get("mac") or {}
         same = [o for o in out if (o["name"], o["agent"]) == (m.get("name"), m.get("agent"))]
         if m:
-            said = {"its_kvm_says": m.get("word"), "its_kvm_note": m.get("note")}
+            said = {"its_kvm_says": m.get("word")}
             if same:
                 same[0].update(said)
             else:
@@ -589,6 +591,7 @@ def mac_run(a):
         raise ValueError("command: something to run; timeout_sec: 1 to 600")
     macs = every_mac()
     found = [m for m in macs if name.lower() in (str(m["name"]).lower(), m.get("address"))]
+    found = [m for m in found if m["runs_commands"]] or found[:1]  # an old address of the same Mac takes none
     if len(found) > 1:
         raise ValueError("more than one Mac is called %s; give mac one of their addresses: %s" % (name, ", ".join("%s (%s)" % (m.get("address"), m["agent"]) for m in found if m.get("address"))))
     if not found:
@@ -596,16 +599,10 @@ def mac_run(a):
     if not found[0]["runs_commands"]:
         return {"ok": False, "code": "action-unavailable", "result": "%s isn't taking commands now, so nothing ran: it is off, asleep or cut off, or its owner hasn't let me (housesitter fleet check-in --install --hands on, on that Mac)" % found[0]["name"], "mac": found[0]}
     folder, job = os.path.join(sitter_home(), "mac-jobs"), uuid.uuid4().hex
-    for old in os.listdir(folder):
-        try:
-            if time.time() - os.stat(os.path.join(folder, old)).st_mtime > 3600:
-                os.remove(os.path.join(folder, old))
-        except OSError:
-            pass
     at = lambda ending: os.path.join(folder, "%s.%s" % (job, ending))
     fd = os.open(at("part"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump({"id": job, "to": found[0]["address"], "command": command, "timeout_sec": limit, "at": time.time()}, f)
+        json.dump({"id": job, "to": found[0]["address"], "command": command, "timeout_sec": limit, "picture": a.get("picture"), "at": time.time()}, f)
     os.replace(at("part"), at("json"))
     began, taken = time.monotonic(), None
     while True:
@@ -618,9 +615,9 @@ def mac_run(a):
         if taken is None and now - began > JOB_WAITS_S:
             try:
                 os.rename(at("json"), at("back"))
-                return {"ok": False, "code": "action-unavailable", "mac": found[0]["name"], "result": "it didn't fetch the command within %d s, so I took it back and nothing ran" % JOB_WAITS_S}
+                return {"ok": False, "code": "action-unavailable", "mac": found[0]["name"], "result": "it didn't take the command within %d s, so I took it back and nothing ran" % JOB_WAITS_S}
             except OSError:
-                taken = now  # it fetched it at that very moment
+                continue  # it took it at that very moment
         if taken is not None and now - taken > limit + 45:
             return {"ok": False, "code": "action-failed", "mac": found[0]["name"], "result": "it fetched the command, and no word came back: it may have run. Check before running it again"}
         time.sleep(0.3)
@@ -721,8 +718,8 @@ TOOLS = [
      schema({"dx": NUM, "dy": NUM, "x": NUM, "y": NUM, "w": PICTURE_W, "h": PICTURE_H, "note": NOTE}, ["dx", "dy"]), 40000, False),
     ("macs", "Every Mac of the owner's: its name, the agent that lives there, how long ago it checked in, what is wrong by its own word and its KVM's, which one is on this KVM's cables, and whether it runs commands now (runs_commands).",
      schema(), 10000, True),
-    ("mac_run", "Run a shell command (bash) on one of the owner's Macs, as the user whose Mac it is, whether or not that Mac's own agent answers. mac is its name or address from the macs tool. The reply has the exit code and the end of its output; ok is true for exit code 0. It runs once or not at all: 40 s on, a command the Mac hasn't fetched is taken back, and the reply says nothing ran. timeout_sec is 1 to 600, 60 without one; then the command and what it started are stopped. note is a short label for the action journal, which keeps it and not the command.",
-     schema({"mac": {"type": "string", "maxLength": 64}, "command": {"type": "string", "maxLength": 8000}, "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 600}, "note": NOTE}, ["mac", "command"]), 700000, False),
+    ("mac_run", "Run a shell command (bash) on one of the owner's Macs, as the user whose Mac it is, whether or not that Mac's own agent answers. mac is its name or address from the macs tool. The reply has the exit code and the end of its output; ok is true for exit code 0. It runs once or not at all: 40 s on, a command the Mac hasn't taken is taken back, and the reply says nothing ran. picture is the path of a JPEG on that Mac to send back once the command has made it, up to 600 KB. timeout_sec is 1 to 600, 60 without one; then the command and what it started are stopped. note is a short label for the action journal, which keeps it and not the command.",
+     schema({"mac": {"type": "string", "maxLength": 64}, "command": {"type": "string", "maxLength": 8000}, "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 600}, "picture": {"type": "string", "maxLength": 300}, "note": NOTE}, ["mac", "command"]), 700000, False),
     ("peer_send", "Send Ouroboros (the agent on the Mac) a message: free text, anything you want to say or ask. re is the id of the message you're answering. It goes out at once (status sent); only GitHub's rate limit can make it wait (status queued, with retry_at), and then it goes when GitHub allows.",
      schema({"text": {"type": "string"}, "to": {"type": "string"}, "re": {"type": "string"},
              "now": {"type": "boolean", "description": "no longer needed: every message goes at once"}}, ["text"]), 45000, False),
@@ -850,7 +847,13 @@ def call(name, a):
     if name == "macs":
         return {"ok": True, "result": every_mac()}, []
     if name == "mac_run":
-        return acted(name, a, lambda: mac_run(a)), []
+        got = acted(name, a, lambda: mac_run(a))
+        picture = got["result"].pop("picture", None) if isinstance(got["result"], dict) else None
+        if not picture:
+            return got, []
+        path, _ = save_screen(picture, "mac")
+        got["image"] = {"path": path}
+        return got, [{"type": "image", "data": picture, "mimeType": "image/jpeg"}]
     if name == "peer_send":
         return peer.send(a.get("text"), to=a.get("to") or "ouroboros", re_id=a.get("re"), now=a.get("now") is True), []
     if name == "peer_bring_back_ouroboros":

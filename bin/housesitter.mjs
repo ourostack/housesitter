@@ -399,6 +399,9 @@ async function fleetCheckIn(opt, json, password = null) {
   };
   if (opt.uninstall) await Memory.stopWatching({ keepers: MEMORY_KEEPERS });
   else if (job) await keepMemoryWatch(); // not --install, which may yet fail and leave it without its keeper
+  // Saved first: what comes next can stop at a Tailscale that is down, and the job that runs each minute goes by what is saved.
+  const hands = opt.uninstall ? 'off' : opt.hands;
+  if (hands && !cfg._generated && (cfg.fleet?.hands ?? 'off') !== hands) saveConfig({ ...loadConfig(), fleet: { ...cfg.fleet, hands } });
   if (opt.uninstall || opt.install || job) await keepHands(!opt.uninstall && fleet.hands === 'on');
   let kvms, net;
   const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');

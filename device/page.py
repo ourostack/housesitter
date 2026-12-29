@@ -241,7 +241,7 @@ def save(name, value):
     os.replace(path + ".new", path)
 
 
-def check_in(body, device, now=None, here=""):
+def check_in(body, device, now=None, here="", owner=False):
     """The Mac at this tailnet address says it's here, or that it's leaving. Returns None, or what is wrong with what it sent."""
     now = now or int(time.time() * 1000)
     if not isinstance(body, dict) or not line(body.get("name"), 64):
@@ -255,7 +255,7 @@ def check_in(body, device, now=None, here=""):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "problems": problems}
+        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "owner": owner, "problems": problems}
         names = body.get("display_names")
         if isinstance(names, list):
             valid = [n for n in names[:2] if line(n, 64) and n.strip()]
@@ -358,6 +358,8 @@ def journal():
             for row in f.readlines()[-200:]:
                 try:
                     e = json.loads(row)
+                    if e["tool"] == "mac_run":
+                        continue  # on another Mac, not this one's screen
                     out.append({"at": int(e["ts"] * 1000), "from": int(e["started_ts"] * 1000), "tool": e["tool"], "ok": e["ok"] is True, "why": e.get("note")})
                 except (ValueError, KeyError, TypeError):
                     pass
@@ -626,9 +628,15 @@ def waiting(change=None):
 
 def job_for(device, wait=25, look=0.5):
     """What Housesitter wants done on the Mac at this address, waiting a while for it, or None. mcp/server.py leaves each job as a
-    file, and the rename that hands it over can happen only once: it runs once or not at all, and one nobody fetched in time goes."""
+    file. The Mac runs it only after `job_take`, so an answer to a Mac that has gone runs nothing."""
     folder = os.path.join(HOME, "mac-jobs")
     os.makedirs(folder, mode=0o700, exist_ok=True)
+    for path in glob.glob(os.path.join(folder, "*")):
+        try:
+            if time.time() - os.stat(path).st_mtime > 3600:
+                os.remove(path)
+        except OSError:
+            pass  # another request did
     end = time.monotonic() + wait
     while True:
         with open(os.path.join(folder, "here-" + device), "w"):
@@ -637,11 +645,8 @@ def job_for(device, wait=25, look=0.5):
             try:
                 with open(path) as f:
                     job = json.load(f)
-                if time.time() - job["at"] > JOB_WAITS_S:
-                    os.remove(path)
-                elif job["to"] == device:
-                    os.rename(path, path[:-len("json")] + "taken")
-                    return {k: job[k] for k in ("id", "command", "timeout_sec")}
+                if job["to"] == device and time.time() - job["at"] <= JOB_WAITS_S:
+                    return {k: job[k] for k in ("id", "command", "timeout_sec", "picture")}
             except (OSError, ValueError, KeyError):
                 pass  # it was taken back at that moment
         if time.monotonic() >= end:
@@ -649,21 +654,40 @@ def job_for(device, wait=25, look=0.5):
         time.sleep(look)
 
 
-def job_done(body, device):
-    """How a job ended, from the Mac it was for. One sent again after a lost answer changes nothing."""
-    job, folder = body["id"], os.path.join(HOME, "mac-jobs")
+def job_of(job, ending, device):
+    """The path of a job that is this Mac's, or None."""
+    path = os.path.join(HOME, "mac-jobs", "%s.%s" % (job, ending))
     try:
-        with open(os.path.join(folder, job + ".taken")) as f:
-            mine = json.load(f)["to"] == device
+        with open(path) as f:
+            return path if json.load(f)["to"] == device else None
     except (OSError, ValueError, KeyError):
-        mine = False
-    if not mine:
+        return None
+
+
+def job_take(job, device):
+    """The Mac takes a job. The rename can happen only once, here or where Housesitter takes it back. Said again after a lost
+    answer, it is still this Mac's."""
+    path = job_of(job, "json", device)
+    try:
+        if path:
+            os.rename(path, path[:-len("json")] + "taken")
+    except OSError:
+        pass  # taken back at that moment
+    return (200, {"ok": True}) if job_of(job, "taken", device) else (404, {"error": "No job with that id is for this Mac."})
+
+
+def job_done(body, device):
+    """How a job ended, from the Mac that took it. One sent again after a lost answer changes nothing."""
+    path = job_of(body["id"], "taken", device)
+    if not path:
         return 404, {"error": "No job with that id is with this Mac."}
     text = lambda k: body[k] if isinstance(body.get(k), str) else ""
-    ended = {"code": body.get("code") if type(body.get("code")) is int else None, "timed_out": body.get("timed_out") is True, "cut": body.get("cut") is True, "stdout": text("stdout"), "stderr": text("stderr")}
-    with open(os.path.join(folder, job + ".part"), "w") as f:
+    ended = {"code": body.get("code") if type(body.get("code")) is int else None, "timed_out": body.get("timed_out") is True, "cut": body.get("cut") is True,
+             "stdout": text("stdout"), "stderr": text("stderr"), "picture": text("picture")}
+    path = path[:-len("taken")]
+    with open(path + "part%d" % threading.get_ident(), "w") as f:
         json.dump(ended, f)
-    os.replace(os.path.join(folder, job + ".part"), os.path.join(folder, job + ".done"))
+    os.replace(f.name, path + "done")
     return 200, {"ok": True}
 
 
@@ -692,9 +716,7 @@ def asked(text, about):
     own = own_mac(0)["name"]
     only = "You look after every Mac of the owner's, and this is for you alone to answer. The screen, keyboard and power your tools reach are %s's." % own
     if about not in (None, own):
-        now = next((m for m in macs() if m["name"] == about), None)
-        state = " It reads “%s” in the app now%s." % (now["word"], ": " + now["note"] if now.get("note") else "") if now else ""
-        only = "That is another Mac than the one on your cables.%s Work on that one with mac_run, and do nothing to yours for this. %s" % (state.replace("\n", " "), only)
+        only = "That is another Mac than the one on your cables. macs says how it is. Work on that one with mac_run, and do nothing to yours for this. " + only
     return "[Asked in the app%s. %s]\n\n%s" % (", about “%s”" % about if about else "", only, text)
 
 
@@ -1037,11 +1059,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(403, {"error": "not from a web page"})
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(size), parse_constant=not_json) if 0 <= size <= 65536 else None
+            body = json.loads(self.rfile.read(size), parse_constant=not_json) if 0 <= size <= (1 << 20 if self.path == "/api/jobs" else 65536) else None
             if self.path == "/api/check-in":
                 # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
                 device = self.headers.get("X-Forwarded-For", "")
-                wrong = check_in(body, device, here=self.here())
+                mine = load("config.json", {}).get("owner")
+                wrong = check_in(body, device, here=self.here(), owner=bool(mine) and self.headers.get("Tailscale-User-Login") == mine)
                 if not wrong:
                     said = {"ok": True}
                     if body.get("house") is True:
@@ -1056,6 +1079,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.answer(404, {"error": "This Mac has not checked in here."})
                 if self.headers.get("Tailscale-User-Login") != load("config.json", {}).get("owner"):
                     return self.answer(403, {"error": "Only the owner's own Macs take jobs."})
+                if isinstance(body.get("take"), str) and UUID.fullmatch(body["take"]):
+                    return self.answer(*job_take(body["take"], device))
                 if isinstance(body.get("id"), str) and UUID.fullmatch(body["id"]):
                     return self.answer(*job_done(body, device))
                 return self.answer(200, {"job": job_for(device)})
