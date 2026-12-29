@@ -234,15 +234,24 @@ export async function tellAgent({ state, name, tell, users = realDeps().users, n
   if (!due.length) return;
   const most = await users().catch(() => []);
   const { ok } = await tell([`Memory on ${name}:`, ...due.map((e) => `- ${e.line}${e.times > 1 ? ` (The latest of ${e.times} times.)` : ''}`), 'Housesitter quit no app.',
-    ...(most.length ? [`Most memory now: ${most.map((u) => `${u.name} ${u.gb.toFixed(1)} GB`).join(', ')}.`] : []),
+    `Most memory now: ${most.length ? most.map((u) => `${u.name} ${u.gb.toFixed(1)} GB`).join(', ') : 'unavailable; per-program usage could not be read'}.`,
+    "The numbers in macOS's memory box count everything started from the same place, not just the named app. The same group total can appear beside several apps, and a named app may use very little itself. Go by \"Most memory now\" for per-program usage, not the box's figures.",
     'Please find out what fills the memory and put that right. Keep every app and chat that has work in it open.'].join('\n'));
   if (ok) writeJson(toldOf(state), { ...told, ...Object.fromEntries(due.map((e) => [e.key, { at: iso(now), upto: e.at }])) });
 }
 
 /** What this Mac's page says of it: for an hour after something was put right, or while something still is wrong. */
-export function memoryProblems(state, now = Date.now()) {
-  const st = readJson(fileOf(state), {}), recent = (t) => now - Date.parse(t) < HOUR, out = [], shown = [];
+export async function memoryProblems(state, now = Date.now(), users = realDeps().users) {
+  let st = readJson(fileOf(state), {});
+  const recent = (t) => now - Date.parse(t) < HOUR, out = [], shown = [];
   if (!recent(st.at)) return [];
+  const before = (st.boxes ?? []).filter((b) => b.memory);
+  let most = [];
+  if (before.length) {
+    most = await users(3000).catch(() => []);
+    st = readJson(fileOf(state), {}); // The watcher may have closed or replaced the box during the reading.
+    if (!recent(st.at)) return [];
+  }
   const apps = Object.entries(st.paused ?? {}).filter(([, p]) => recent(p.at) || ['still', 'unread'].includes(p.now)), of = (what) => apps.filter(([, p]) => p.now === what).map(([app]) => app);
   if (apps.length) {
     const stuck = of('still'), unread = of('unread'), first = apps.map(([, p]) => p.at).sort()[0];
@@ -253,7 +262,12 @@ export function memoryProblems(state, now = Date.now()) {
     shown.push(...apps.map(([app, p]) => [`woke ${app}`, p.at]));
   }
   const open = (st.boxes ?? []).filter((b) => b.memory);
-  if (open.length) { out.push("macOS's box saying that memory ran out is open on its screen"); shown.push(...open.map((b) => [`box ${b.id}`, b.since])); }
+  if (open.length) {
+    out.push("macOS's box saying that memory ran out is open on its screen");
+    const current = open.some((b) => before.some((was) => was.id === b.id && was.since === b.since));
+    out.push(current && most.length ? `most memory now: ${most.slice(0, 5).map((u) => `${u.name.length > 32 ? `${u.name.slice(0, 29)}...` : u.name} ${u.gb.toFixed(1)} GB`).join(', ')}` : 'per-program memory usage could not be read');
+    shown.push(...open.map((b) => [`box ${b.id}`, b.since]));
+  }
   else if (recent(st.closed) && !out.length) { out.push(`it ran out of memory at ${hhmm(Date.parse(st.closed))}; no app was quit`); shown.push(['closed', st.closed]); }
   if (!out.length) return out;
   const told = readJson(toldOf(state), {});
@@ -321,7 +335,7 @@ export function realDeps() {
     unmark: () => clearMarks(),
     clock: () => Date.now(),
     pause: (ms) => new Promise((r) => setTimeout(r, ms)),
-    users: async () => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs: 120000 })),
+    users: async (timeoutMs = 120000) => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs })),
   };
 }
 

@@ -13,6 +13,9 @@ import { readJson } from './recovery.mjs';
 
 export const PAGE_PORT = 8443; // HTTPS_PORT in device/page.py; the KVM's own web page keeps 443
 export const TAG = 'tag:kvm';
+// Nonzero so scheduled health checks still report it; deploy can distinguish it from a broken release.
+export const TAILNET_UNAVAILABLE_EXIT = 75;
+export class TailnetUnavailable extends Error {}
 const TAILSCALE = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'];
 
 /** This Mac's Tailscale, also one that runs as the user alone, with its socket in the user's own folder. `fetchFn` reaches
@@ -34,7 +37,7 @@ export function tailnet({ run = spawnSync, bins = TAILSCALE, home = os.homedir()
     if (!garbled) break;
     if (first) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   }
-  throw new Error(odd ? `Tailscale answered "${odd}" instead of its status. Open Tailscale and check that it runs` : 'Tailscale is not answering on this Mac. Open Tailscale and sign in');
+  throw new TailnetUnavailable(odd ? `Tailscale answered "${odd}" instead of its status. Open Tailscale and check that it runs` : 'Tailscale is not answering on this Mac. Open Tailscale and sign in');
 }
 
 const through = (via, tun) => tun === false ? fetchThrough(via) : fetch;
@@ -279,23 +282,20 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
-/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `mail`, what waits there for this Mac's agent, and `asked`, whether it is its owner's and takes what they asked for (src/asked.mjs). One that fails never keeps the others from hearing. */
+/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `asked`, whether it is this Mac's owner's and takes what they asked its agent for (src/asked.mjs). One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
-      if (r.ok && (rec.house || rec.takes)) { const { house, mail, asked } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes ? { mail, ...(asked === true ? { asked } : {}) } : {}) }; }
+      if (r.ok && (rec.house || rec.takes)) { const { house, asked } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes && asked === true ? { asked } : {}) }; }
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));
 }
 
-// ---------- messages the owner sends this Mac's agent from the app ----------
-
-const ID = /^[0-9a-f-]{32,36}$/;
 export const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
 
-/** Does this Mac's agent take messages from the app? Only ouro-v2 promises to run one that comes twice once. */
+/** Is this Mac's agent on ouro-v2, whose records say what it was asked for? */
 export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(path.join(home, '.local', 'bin', 'ouro-v2')) && fs.existsSync(ouroDb(agent, home));
 
 /** Has ouro-v2 this message? Asked of its own journal, which it writes before the turn: a list kept here could miss one if this Mac went down in between. */
@@ -303,46 +303,3 @@ export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) 
   const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
   return String(r.stdout || '').trim() === '1';
 }
-
-/** One message as the agent gets it: whose words they are, how that is known, and how to answer. */
-export function letter({ id, text, about, at, by }, kvm, command) {
-  const day = new Date(at);
-  const when = Number.isNaN(day.getTime()) ? 'at a time the KVM did not say' : day.toLocaleString('en-US', { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
-  return `This is ${by}'s own message to you, word for word below. ${by} sent it from the Housesitter app, about this Mac (${about}), ${when}. The KVM at ${kvm} checked with Tailscale that it came from ${by}'s own phone or tablet. No other agent has seen it.
-
---- the message ---
-${text}
---- end of the message ---
-
-Your reply to this is what ${by} reads: Housesitter puts it in the app as yours, word for word, with a notification. If that fails, Housesitter tells you.
-
-To say more later, such as when a longer job is done, run this in a session whose shell has the network. This turn's has none:
-
-${command} fleet answer ${id} --kvm ${kvm} <<'ANSWER'
-<your words>
-ANSWER`;
-}
-
-/** Hands each message to the agent, then tells its KVM that the agent has it. One that fails stays on the KVM, which gives it again in a minute. */
-export async function handOver(answers, { agent, give, has = (id) => hasIt(agent, id), command = 'housesitter', fetchFn = fetch }) {
-  const all = answers.flatMap(({ kvm, mail }) => (Array.isArray(mail) ? mail : []).filter((m) => ID.test(m?.id) && typeof m.text === 'string').map((m) => ({ ...m, kvm })));
-  return Promise.all(all.map(async ({ kvm, ...m }) => {
-    try { // one that can't be given never keeps the others, or the rest of the check-in, from going on
-      const r = has(m.id) ? { code: 0 } : await give({ id: m.id, kvm, by: m.by, text: m.text, letter: letter(m, kvm, command), accepted: () => has(m.id) });
-      if (r.code !== 0) return { kvm, id: m.id, ok: false, why: r.stderr };
-      await post(kvm, { message: m.id }, fetchFn);
-      return { kvm, id: m.id, ok: true };
-    } catch (e) { return { kvm, id: m.id, ok: false, why: e.message }; }
-  }));
-}
-
-async function post(kvm, body, fetchFn) {
-  const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/mail`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
-  const said = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(said.error || `HTTP ${r.status}`), { refused: r.status < 500 });
-  return said;
-}
-
-/** Answers one. Its id comes from the message and the words, so an answer sent again after a lost reply shows once. */
-export const answer = (kvm, message, text, { fetchFn = fetch } = {}) =>
-  post(kvm, { message, id: createHash('sha256').update(`${message}\n${text}`).digest('hex').slice(0, 32), text }, fetchFn);
