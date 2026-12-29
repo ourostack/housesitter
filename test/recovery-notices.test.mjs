@@ -406,7 +406,8 @@ for (const staleLast of [true, false]) test(`receipt order spans a recovery hand
   assert.equal(f.delivered.length, staleLast ? 4 : 3);
 });
 
-for (const late of [false, true]) test(`unknown historical receipt order cannot block a current failure and recovery (${late ? 'late' : 'immediate'} acceptance)`, async (t) => {
+for (const mode of ['immediate', 'late', 'retired-late']) test(`unknown historical receipt order cannot block a current failure and recovery (${mode} acceptance)`, async (t) => {
+  const late = mode !== 'immediate';
   const f = receiver(t);
   f.accept = false;
   await f.pass();
@@ -431,12 +432,22 @@ for (const late of [false, true]) test(`unknown historical receipt order cannot 
   f.accept = !late;
   f.advance(); await f.pass(late ? 60000 : 500);
   if (late) {
-    f.admit(f.attempts.at(-1).key);
+    const current = f.attempts.at(-1).key;
+    if (mode === 'retired-late') {
+      const a = { label: 'test-job', state: 'failing', why: 'not loaded' };
+      f.agents = [a, { ...a, label: 'second-job' }];
+      for (let i = 0; i < 2; i++) { f.advance(); await f.pass(60000); }
+      f.agents = [a];
+    }
+    f.admit(current);
     f.accept = true;
   }
+  const attempts = f.attempts.length;
   for (let i = 0; i < 2; i++) { f.advance(); await f.pass(); }
+  assert.equal(f.attempts.length, attempts, 'an accepted current episode is not attempted again');
   assert.equal(f.delivered.length, 4);
   assert.match(f.delivered.at(-1).text, /is failing/);
+  f.agents = null;
   f.bad = false;
   f.advance(); await f.pass();
   assert.equal(f.delivered.length, 5);
@@ -450,9 +461,9 @@ test('receipt ordering reads insertion order from a disposable SQLite journal an
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  db.exec('create table inbound_journal (idempotency_key text primary key)');
+  db.exec('create table inbound_journal (seq integer primary key autoincrement, idempotency_key text not null unique, transport text not null, payload text not null check (json_valid(payload)), received_at_ms integer not null)');
   const keys = ["notice:'first", 'notice:second'];
-  const insert = db.prepare('insert into inbound_journal values (?)');
+  const insert = db.prepare("insert into inbound_journal (idempotency_key, transport, payload, received_at_ms) values (?, 'synthetic', '{}', 1)");
   for (const key of keys) insert.run(key);
   const run = (bin, argv) => {
     assert.equal(bin, '/usr/bin/sqlite3');

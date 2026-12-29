@@ -188,7 +188,7 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
       }
     }
   }
-  for (const { notice, current } of newer) received(notice, current);
+  for (const { notice, current } of newer) received(notice, current || (notice.for === key && notice.episodes.join(',') === generation));
   if (newer.length) next.receipt = newer.at(-1).notice;
   // Never resend an obsolete failure, but keep its key so a late receipt still gets a recovery.
   if (pending && (pending.for ? !pending.episodes.every((e) => bad.some((a) => a.episode === e)) : bad.length > 0)) {
