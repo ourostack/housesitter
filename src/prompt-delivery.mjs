@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { atomicState } from './calendar-jobs.mjs';
 
@@ -48,12 +48,24 @@ export function readPromptCauses(state) {
   return observation.causes;
 }
 
-export function readPromptLoginSession() {
+export function readPromptLoginSession({ run = spawnSync } = {}) {
   try {
-    const console = fs.statSync('/dev/console', { bigint: true });
-    if (!console.isCharacterDevice() || typeof process.getuid !== 'function' || console.uid !== BigInt(process.getuid())
-      || console.ctimeNs <= 0n) throw new Error('No observed console login');
-    return digest(['console-login', String(console.uid), String(console.ctimeNs)]);
+    const uid = process.getuid();
+    const ownedConsole = () => {
+      const console = fs.statSync('/dev/console', { bigint: true });
+      if (!Number.isSafeInteger(uid) || uid <= 0 || !console.isCharacterDevice() || console.uid !== BigInt(uid)) throw new Error('No owned console login');
+    };
+    ownedConsole();
+    const options = { encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024, shell: false, windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } };
+    const ps = run('/bin/ps', ['-U', String(uid), '-o', 'pid=,lstart=,comm='], options);
+    if (ps.status !== 0 || ps.error || ps.signal) throw new Error('Login process observation unavailable');
+    const windows = ps.stdout.split('\n').filter((line) => /\s\/System\/Library\/CoreServices\/loginwindow\.app\/Contents\/MacOS\/loginwindow\s*$/.test(line));
+    const match = windows.length === 1 && /^\s*([1-9]\d*)\s+((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+\//.exec(windows[0]);
+    if (!match) throw new Error('Own login process is unavailable or ambiguous');
+    const boot = run('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], options);
+    if (boot.status !== 0 || boot.error || boot.signal || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(boot.stdout.trim())) throw new Error('Boot identity unavailable');
+    ownedConsole();
+    return digest(['loginwindow', uid, match[1], match[2].replace(/\s+/g, ' '), boot.stdout.trim().toLowerCase()]);
   } catch (e) {
     throw new Error('Prompt delivery is held: the current console login could not be observed; retry after login', { cause: e });
   }
@@ -178,7 +190,8 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
       for (const w of windows) {
         const key = identity(w, ledger), e = ledger.episodes.find((r) => r.identity === key);
         if (!key) continue;
-        if (e?.status === 'accepted' || e?.status === 'recovered' || e?.informationalAttemptedAt !== undefined || now - (e?.attemptedAt ?? 0) < RETRY) continue;
+        if (e?.status === 'accepted' || e?.status === 'recovered'
+          || (e?.informationalAttemptedAt !== undefined && e.outcome !== 'informational-failed') || now - (e?.attemptedAt ?? 0) < RETRY) continue;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(w);
       }
@@ -190,7 +203,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
       }));
     }); },
     async send(selection, text, tell, options) {
-      const inboundKey = locked((ledger) => {
+      const attempt = locked((ledger) => {
         if (!currentSelection(ledger, selection)) return null;
         const key = identity(selection.windows[0], ledger, false);
         if (!key || key !== selection.identity) return null;
@@ -202,11 +215,25 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
           if (!identifier(inboundKey) || ledger.episodes.some((r) => r.inboundKey === inboundKey)) throw new Error('Prompt admission key is invalid or reused by another episode; delivery is held');
           e = { identity: key, inboundKey, status: 'pending', attempts: 0 }; ledger.episodes.push(e);
         }
-        if (e.status !== 'pending' || e.informationalAttemptedAt !== undefined || now - (e.attemptedAt ?? 0) < RETRY) return null;
-        e.attemptedAt = now; e.attempts += 1; e.outcome = 'unconfirmed';
-        return e.inboundKey;
+        if (e.status !== 'pending' || (e.informationalAttemptedAt !== undefined && e.outcome !== 'informational-failed')
+          || now - (e.attemptedAt ?? 0) < RETRY) return null;
+        const informational = e.informationalAttemptedAt !== undefined;
+        e.attemptedAt = now; e.attempts += 1; e.outcome = informational ? 'informational-unconfirmed' : 'unconfirmed';
+        if (informational) e.informationalAttemptedAt = now;
+        return { inboundKey: e.inboundKey, informational };
       }); // Before the recipient can accept it, including when the caller is cancelled.
-      if (!inboundKey) return { ok: false };
+      if (!attempt) return { ok: false };
+      const { inboundKey, informational } = attempt;
+      const sendInformation = async (result) => {
+        const information = options?.informationalText ?? 'A system prompt needs authorized review. No authorized prompt recipient is configured; this episode has not been admitted. Keep this information for an authorized turn.';
+        const notice = await tell(information, { informational: true, quiet: true, logged: 'Prompt episode information only (content not kept)', inboundKey });
+        locked((ledger) => {
+          const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
+          if (e.informationalAttemptedAt === now) e.outcome = notice.ok === true ? 'informational-sent' : notice.ok === false ? 'informational-failed' : 'informational-unconfirmed';
+        });
+        return { ...result, admitted: false, informationalAttempted: true };
+      };
+      if (informational) return sendInformation({ ok: false, blocked: true, missingRecipient: true });
       const r = await tell(text, { ...options, actionable: true, inboundKey, promptGuard: (ledger) => currentSelection(ledger, selection) });
       locked((ledger) => {
         const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
@@ -217,20 +244,12 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
         const reserved = locked((ledger) => {
           const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
           // A prior attempt may already have admitted it. An ordinary queue cannot deduplicate that uncertainty.
-          if (e.status !== 'pending' || e.attempts !== 1 || e.attemptedAt !== now || e.informationalAttemptedAt !== undefined
+          if (!currentSelection(ledger, selection) || e.status !== 'pending' || e.attempts !== 1 || e.attemptedAt !== now || e.informationalAttemptedAt !== undefined
             || ledger.routes.some((r) => r.inboundKey === inboundKey)) return false;
           e.informationalAttemptedAt = now; e.outcome = 'informational-unconfirmed';
           return true;
         });
-        if (reserved) {
-          const information = options?.informationalText ?? 'A system prompt needs authorized review. No authorized prompt recipient is configured; this episode has not been admitted. Keep this information for an authorized turn.';
-          const notice = await tell(information, { informational: true, quiet: true, logged: 'Prompt episode information only (content not kept)', inboundKey });
-          locked((ledger) => {
-            const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
-            e.outcome = notice.ok ? 'informational-sent' : 'informational-unconfirmed';
-          });
-          return { ...r, admitted: false, informationalAttempted: true };
-        }
+        if (reserved) return sendInformation(r);
       }
       return r;
     },

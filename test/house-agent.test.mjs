@@ -55,6 +55,8 @@ const loader = `
     return { on() { return this; }, unref() {} };
   };
   child.spawnSync = (file, args, opts) => {
+    if (file === '/bin/ps' && args[0] === '-U') return { status: 0, stdout: '123 Wed Dec 23 10:00:00 2026 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\\n' };
+    if (file === '/usr/sbin/sysctl' && args.includes('kern.bootsessionuuid')) return { status: 0, stdout: '00000000-0000-4000-8000-000000000001\\n' };
     if (file === '/bin/launchctl' && args[0] === 'print') return { status: 0, stdout: '' };
     if (file === '/usr/sbin/sysctl' && args.includes('vm.swapusage')) {
       if (made.swap == null) return { status: null, error: new Error('ETIMEDOUT'), stdout: '' };
