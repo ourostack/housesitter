@@ -20,11 +20,11 @@ const xml = (v) => {
 };
 
 function fixture(t) {
-  if (process.platform === 'win32') {
+  if (process.platform !== 'darwin') {
     const lstat = fs.lstatSync;
     t.mock.method(fs, 'lstatSync', (...args) => {
       const s = lstat(...args);
-      // Windows device zero and coarse birth times are not Mac evidence; use synthetic identity metadata here.
+      // Non-Mac device/birth times are not Mac evidence; use synthetic identity metadata here.
       if (s && args[1]?.bigint) { s.dev = 1n; s.birthtimeNs += 1000000000n; }
       return s;
     });
