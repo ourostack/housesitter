@@ -57,7 +57,7 @@ import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
 import { inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
-import { colimaDiskIdentity, colimaJobProtection, consumeThrowawayGrant, readColimaJob, throwawayGrantAvailable } from './colima-disks.mjs';
+import { colimaDiskIdentity, colimaJobProtection, colimaProbeError, consumeThrowawayGrant, readColimaJob, throwawayGrantAvailable } from './colima-disks.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -1237,7 +1237,6 @@ function retainedColima(deps, until, simulation) {
   const lima = path.join(root, '_lima'), disks = path.join(lima, '_disks');
   const report = { retained_disks: 0, allocated_bytes: 0, incomplete: false };
   const incomplete = () => ({ ...report, incomplete: true });
-  const probeError = (e) => e.syscall || e.code === 'ERR_ACCESS_DENIED' || Object.hasOwn(os.constants.errno, e.code);
   const stat = (p) => fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
   const unchanged = (p, before) => {
     const after = stat(p);
@@ -1245,10 +1244,23 @@ function retainedColima(deps, until, simulation) {
       before.ctimeNs === after.ctimeNs && before.nlink === after.nlink && before.blocks === after.blocks && before.size === after.size;
   };
   const parents = [];
-  let names, device, exclusions;
+  let names, device;
   const stable = () => {
     const mount = stat(volume);
     return mount?.isDirectory() && mount.dev === device && parents.every(([p, st]) => unchanged(p, st));
+  };
+  // A later failed read cannot clear a protection already seen in this sweep.
+  const protectedPaths = new Set();
+  const scanJobs = () => {
+    const jobs = protection(stat, until);
+    if (jobs) for (const p of jobs.paths) protectedPaths.add(p.toLowerCase());
+    return jobs;
+  };
+  const held = (file) => {
+    for (let p = file.toLowerCase(); p !== path.dirname(p); p = path.dirname(p)) {
+      if (protectedPaths.has(p)) return true;
+    }
+    return false;
   };
   if (custom || Date.now() >= until) return incomplete();
   try {
@@ -1265,7 +1277,7 @@ function retainedColima(deps, until, simulation) {
     }
     names = fs.readdirSync(disks);
   } catch (e) {
-    if (!probeError(e)) throw e;
+    if (!colimaProbeError(e)) throw e;
     return incomplete();
   }
   for (const name of names) {
@@ -1280,12 +1292,11 @@ function retainedColima(deps, until, simulation) {
       const folder = stat(dir);
       if (!folder?.isDirectory() || folder.dev !== device) { report.incomplete = true; continue; }
       if (references.some(stat)) continue;
-      exclusions = protection(stat, until);
+      const exclusions = scanJobs();
       if (!exclusions) return incomplete();
-      if (exclusions.incomplete) report.incomplete = true;
-      const held = (check) => check.paths.some((p) => file.toLowerCase() === p.toLowerCase() ||
-        file.toLowerCase().startsWith(`${p.toLowerCase()}${path.sep}`));
-      if (held(exclusions)) continue;
+      const complete = exclusions.incomplete === false && typeof exclusions.evidence === 'string' && exclusions.evidence.length > 0;
+      if (!complete) report.incomplete = true;
+      if (held(file)) continue;
       const files = fs.readdirSync(dir);
       const data = stat(file);
       if (files.length !== 1 || files[0] !== 'datadisk' || !data?.isFile() || data.dev !== folder.dev || data.nlink !== 1n) { report.incomplete = true; continue; }
@@ -1293,14 +1304,15 @@ function retainedColima(deps, until, simulation) {
       if (!Number.isSafeInteger(report.allocated_bytes + bytes) || bytes < 0 || Date.now() >= until) { report.incomplete = true; continue; }
       const checkOpen = () => deps.openFresh?.(file, { until, checkedFile: true });
       const intact = () => unchanged(dir, folder) && unchanged(file, data) && !references.some(stat);
-      const candidate = simulation && exclusions.incomplete === false && disposableColimaDisk(simulation, profile, data);
+      const candidate = simulation && complete && disposableColimaDisk(simulation, profile, data);
       const open = checkOpen();
       if (Date.now() >= until || !stable()) { report.incomplete = true; break; }
       if (Array.isArray(open) && open.length) continue;
       if (open !== false || !intact()) { report.incomplete = true; continue; }
       if (candidate) {
-        const current = protection(stat, until);
-        if (current?.incomplete !== false || current.evidence !== exclusions.evidence || held(current) || Date.now() >= until || checkOpen() !== false ||
+        const current = scanJobs();
+        if (current?.incomplete !== false || current.evidence !== exclusions.evidence || held(file) || Date.now() >= until || checkOpen() !== false ||
+            !current.stillCurrent?.() ||
             !stable() || !intact() || simulation !== deps.colima.simulation ||
             !disposableColimaDisk(simulation, profile, data) || Date.now() >= until) {
           report.incomplete = true;
@@ -1316,7 +1328,7 @@ function retainedColima(deps, until, simulation) {
       report.retained_disks++;
       report.allocated_bytes += bytes;
     } catch (e) {
-      if (!probeError(e)) throw e;
+      if (!colimaProbeError(e)) throw e;
       report.incomplete = true;
     }
   }
