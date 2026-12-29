@@ -130,7 +130,9 @@
     {
       "id": "mcp:macs", "group": "other-macs", "effect": "read",
       "when": "Before answering about any Mac but the one on the cables, or about all of them: who is up, what is wrong, and where a command can run.",
-      "errors": []
+      "errors": [
+        { "code": "action-failed", "means": "What the page keeps about the Macs couldn't be read; the error says why.", "fix": "Check kvm_health for a full disk, then ask again; say to the owner that you can't tell how that Mac is." }
+      ]
     },
     {
       "id": "mcp:mac_run", "group": "other-macs", "effect": "write",
