@@ -1244,7 +1244,7 @@ function retainedColima(deps, until, simulation) {
       before.ctimeNs === after.ctimeNs && before.nlink === after.nlink && before.blocks === after.blocks && before.size === after.size;
   };
   const parents = [];
-  let names, device, exclusions;
+  let names, device;
   const stable = () => {
     const mount = stat(volume);
     return mount?.isDirectory() && mount.dev === device && parents.every(([p, st]) => unchanged(p, st));
@@ -1279,8 +1279,7 @@ function retainedColima(deps, until, simulation) {
       const folder = stat(dir);
       if (!folder?.isDirectory() || folder.dev !== device) { report.incomplete = true; continue; }
       if (references.some(stat)) continue;
-      // One job inventory per report. A simulation needs fresh evidence for every candidate.
-      if (!exclusions || simulation) exclusions = protection(stat, until);
+      const exclusions = protection(stat, until);
       if (!exclusions) return incomplete();
       const complete = exclusions.incomplete === false && Boolean(exclusions.evidence);
       if (!complete) report.incomplete = true;

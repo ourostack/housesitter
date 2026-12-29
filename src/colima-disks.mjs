@@ -129,7 +129,12 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
         if (typeof v === 'string') { strings.push(v); return; }
         if (typeof v === 'boolean' || Number.isFinite(v)) return;
         if (!v || typeof v !== 'object') { result.incomplete = true; return; }
-        for (const [k, x] of Object.entries(v)) { strings.push(k); collect(x); }
+        for (const [k, x] of Object.entries(v)) {
+          // The sweep sets HOME. Only this default environment value describes the user, not a path the job uses.
+          if (v === job.EnvironmentVariables && k === 'HOME' && x === home) continue;
+          strings.push(k);
+          collect(x);
+        }
       };
       collect(job);
       for (const s of strings) {
