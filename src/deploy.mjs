@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
+import { TAILNET_UNAVAILABLE_EXIT } from './check-in.mjs';
 import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { WATCH as MEMORY } from './memory.mjs';
@@ -481,11 +482,15 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   // The proof that each loaded job runs this release: start it once, and read how that run ended from launchd's own record.
   // A job that cannot start (MODULE_NOT_FOUND) would otherwise fail in silence until somebody looked.
   for (const { label, keepAlive, noteText } of toRun.filter((x) => !unloaded.some((u) => u.label === x.label))) {
-    const h = judgeAgent({ label, keepAlive, a: (keepAlive ? stays : runOnce)({ label, uid, launchctl, sleep, runWait }) });
+    const a = (keepAlive ? stays : runOnce)({ label, uid, launchctl, sleep, runWait });
+    const h = judgeAgent({ label, keepAlive, a });
     const row = jobs.find((x) => x.label === label);
-    row.detail += `; ${h.why}`;
-    if (h.state === 'failing') { row.action = 'run-failed'; failing.push({ label, why: h.why }); }
-    else if (readText(path.join(notes, label)) === noteText) fs.rmSync(path.join(notes, label), { force: true });
+    // Only check-in assigns this exit to a known external failure. Unknown exits and other jobs still fail.
+    const external = !keepAlive && label === 'bot.ouro.housesitter.check-in' && h.bad_run && a.exit === TAILNET_UNAVAILABLE_EXIT;
+    row.detail += `; ${external ? `ran on this release, but could not read Tailscale (exit ${a.exit}); see ~/Library/Logs and retry housesitter fleet check-in` : h.why}`;
+    if (external) row.action = 'ran-with-warning';
+    if (h.state === 'failing' && !external) { row.action = 'run-failed'; failing.push({ label, why: h.why }); }
+    else if (!external && readText(path.join(notes, label)) === noteText) fs.rmSync(path.join(notes, label), { force: true });
   }
 
   // The one live until now may still be running a job.
@@ -628,15 +633,18 @@ export const deployFailure = (r) => (r.failing ? `deploy ${r.name}: ${r.ref} is 
 // What the person reads: the outcome in Housesitter's voice, then each step when it is a dry run.
 export function renderDeploy(r) {
   const L = [];
+  const warnings = (r.jobs || []).filter((j) => j.action === 'ran-with-warning').map((j) => `  ${j.label}: ${j.action} (${j.detail})`);
   if (r.dry_run) L.push(r.message, `Deploying ${r.name} ${r.ref}${r.sha ? ` (${r.sha})` : ''}, step by step:`);
   if (!r.ok && r.failed === 'reload') {
     L.push(`✗ ${r.name}: the release is live, but ${r.unloaded.length} job${r.unloaded.length === 1 ? ' is' : 's are'} not loaded. Load ${r.unloaded.length === 1 ? 'it' : 'each'} with:`);
     for (const u of r.unloaded) L.push(`  ${u.command}   (${u.label})`);
+    L.push(...warnings);
     return L.join('\n');
   }
   if (!r.ok && r.failed === 'run') {
     L.push(`✗ ${r.name}: the release is live, but ${r.failing.length} job${r.failing.length === 1 ? ' does' : 's do'} not run on it:`);
     for (const f of r.failing) L.push(`  ${f.label}: ${f.why}`);
+    L.push(...warnings);
     L.push(`Each job's log is in ~/Library/Logs. To go back: housesitter deploy ${r.name} --ref <the older version> --allow-downgrade`);
     return L.join('\n');
   }

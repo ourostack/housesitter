@@ -413,9 +413,10 @@ async function fleetCheckIn(opt, json, password = null) {
     kvms = await CheckIn.heardFrom(CheckIn.kvmsOf(net.status), net);
     if (net.odd) console.error(`Tailscale answered "${net.odd}" at first, and its status when asked again.`);
   } catch (e) {
+    if (!(e instanceof CheckIn.TailnetUnavailable)) throw e;
     const again = job ? CheckIn.netAgain(Rec.readJson(lastNet)) : null;
     if (again) { net = again; kvms = await CheckIn.heardFrom(again.kvms, again); }
-    if (!kvms?.some((k) => k.silent)) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`); }
+    if (!kvms?.some((k) => k.silent)) { await checkDisk(); throw new Refusal('action-failed', `${e.message}, then run this again`, { cause: e }); }
     console.error(`${e.message}. Checking in with the KVMs it named last time.`);
   }
   if (job && net.status) {
@@ -991,8 +992,8 @@ async function main() {
     const r = await Deploy.deploy({ name, ref: opt.ref, clone: opt.clone, why: opt.why, dry: !!opt['dry-run'], allowDowngrade: !!opt['allow-downgrade'] });
     if (name === 'housesitter' && launchdJob === Deploy.updaterLabel(name)) updateKvmsFromLive();
     if (opt.quiet && r.failed === 'downgrade') return 0; // someone put a newer build here than the newest release
-    if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', Deploy.deployFailure(r)); }
-    if (json) emit(r); else if (!opt.quiet || !r.already_live || r.steps.some((s) => s.step === 'config' && !s.ok)) say(Deploy.renderDeploy(r));
+    if (!r.ok) { if (!json) say(Deploy.renderDeploy(r)); throw new Refusal('action-failed', Deploy.deployFailure(r), { result: r }); }
+    if (json) emit(r); else if (!opt.quiet || !r.already_live || r.jobs.some((j) => j.action === 'ran-with-warning') || r.steps.some((s) => s.step === 'config' && !s.ok)) say(Deploy.renderDeploy(r));
     return 0;
   }
   if (cmd === 'apple-account') return appleAccount();
@@ -1573,7 +1574,7 @@ async function run() {
 }
 run().then((code) => exit(launchdJob ? 0 : code ?? 0)).catch((e) => {
   const code = typeof e.code === 'string' && /^[a-z]+(-[a-z]+)*$/.test(e.code) ? e.code : 'action-failed';
-  if (json && !emitted) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}) });
+  if (json && !emitted) emit({ ok: false, code, message: e.message, ...(e.available ? { available: e.available } : {}), ...(e.path ? { path: e.path } : {}), ...(e.result ? { result: e.result } : {}) });
   else console.error(`housesitter: ${e.message}${e.available ? `\n  available: ${e.available.join(', ')}` : ''}`);
-  exit(code === 'action-unavailable' || code === 'input-invalid' || code === 'needs-why' ? 2 : 1);
+  exit(launchdJob === CHECK_IN && e.cause instanceof CheckIn.TailnetUnavailable ? CheckIn.TAILNET_UNAVAILABLE_EXIT : code === 'action-unavailable' || code === 'input-invalid' || code === 'needs-why' ? 2 : 1);
 });

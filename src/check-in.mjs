@@ -13,6 +13,9 @@ import { readJson } from './recovery.mjs';
 
 export const PAGE_PORT = 8443; // HTTPS_PORT in device/page.py; the KVM's own web page keeps 443
 export const TAG = 'tag:kvm';
+// Nonzero so scheduled health checks still report it; deploy can distinguish it from a broken release.
+export const TAILNET_UNAVAILABLE_EXIT = 75;
+export class TailnetUnavailable extends Error {}
 const TAILSCALE = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'];
 
 /** This Mac's Tailscale, also one that runs as the user alone, with its socket in the user's own folder. `fetchFn` reaches
@@ -34,7 +37,7 @@ export function tailnet({ run = spawnSync, bins = TAILSCALE, home = os.homedir()
     if (!garbled) break;
     if (first) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   }
-  throw new Error(odd ? `Tailscale answered "${odd}" instead of its status. Open Tailscale and check that it runs` : 'Tailscale is not answering on this Mac. Open Tailscale and sign in');
+  throw new TailnetUnavailable(odd ? `Tailscale answered "${odd}" instead of its status. Open Tailscale and check that it runs` : 'Tailscale is not answering on this Mac. Open Tailscale and sign in');
 }
 
 const through = (via, tun) => tun === false ? fetchThrough(via) : fetch;
