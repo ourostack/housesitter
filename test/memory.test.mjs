@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
+import { pressClose, readColors, readState, readWords, target } from '../src/memory-box-kvm.mjs';
 import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, stopWatching, tellAgent, WATCH, watch } from '../src/memory.mjs';
+import { imageSize } from '../src/keys.mjs';
+import { SCREEN } from '../src/prompts.mjs';
 import { installAgent } from '../src/recovery.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
@@ -25,6 +28,7 @@ function mac({ short = true, boxes = [], memoryBox = false, close = {}, unmarks 
     pause: async (ms) => { m.waited = (m.waited ?? 0) + ms; m.spent += ms; },
     close: async (id) => { m.closing += 1; m.spent += m.slow; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
   };
+  m.deps = deps;
   m.look = async (min, o = {}) => {
     const now = T0 + min * MIN;
     m.looks = 0;
@@ -176,45 +180,70 @@ test('any other box of the login window stays open, and the agent hears once aft
   assert.deepEqual([m.closing, m.boxes, m.page(90)], [0, [8], '']);
 });
 
-test('KVM closing stays off without exact per-Mac opt-in, and unsupported opt-in sends no KVM input', async () => {
-  for (const value of [undefined, false, 'true', 1, {}, true]) {
-    const m = mac({ short: false, boxes: [7], memoryBox: true, close: null });
+const OPTED = { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: true } };
+// Nothing here may use Accessibility, and the KVM's press does what `press` says.
+function kvmMac(press = (m) => { m.boxes = []; return {}; }, more = {}) {
+  const m = mac({ short: false, boxes: [7], memoryBox: true, close: null, ...more });
+  m.apps = { Orca: { pid: 3, turns: 5 }, Messages: { pid: 1, turns: 5 } };
+  m.asked = [];
+  m.deps.closeWithKvm = async (...a) => { m.asked.push(a); return press(m); };
+  m.saved = () => JSON.parse(fs.readFileSync(path.join(m.state, 'memory.json'), 'utf8'));
+  return m;
+}
+
+test('the KVM closes the memory box only on a Mac whose setting is exactly true, that has a KVM, and where Accessibility is missing', async () => {
+  for (const value of [undefined, false, 'true', 1, {}]) {
+    const m = kvmMac();
     await m.look(0, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: value } });
-    assert.deepEqual([m.boxes, m.closing], [[7], 1]);
-    assert.match(m.sent[0], value === true ? /no supported operation.*no KVM input was sent/ : /Accessibility/);
-    assert.doesNotMatch(m.sent[0], /Housesitter closed it/);
-    const saved = JSON.parse(fs.readFileSync(path.join(m.state, 'memory.json'), 'utf8'));
-    assert.equal(Date.parse(saved.boxes[0].tried), T0);
-    assert.match(saved.boxes[0].why, value === true ? /no KVM input was sent/ : /Accessibility/);
-    await m.look(1, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: value } });
-    assert.deepEqual([m.closing, m.sent.length], [1, 1], 'unsupported evaluation does not add retries or reports');
+    assert.deepEqual([m.asked, m.boxes], [[], [7]]);
+    assert.match(m.sent[0], /Accessibility/);
   }
-  const permissioned = mac({ short: false, boxes: [7], memoryBox: true });
-  await permissioned.look(0, { mac: { memory_dialog_close_via_kvm: true } });
-  assert.match(permissioned.sent[0], /Housesitter closed it/);
-  assert.equal(permissioned.closing, 1, 'existing permissioned behavior is unchanged');
+  const on = kvmMac();
+  await on.look(0, OPTED);
+  assert.deepEqual([on.asked, on.boxes], [[['fictional', 7]], []]);
+  assert.match(on.sent[0], /Housesitter closed it\.\n/);
+  const none = kvmMac();
+  await none.look(0, { ...OPTED, kvm: null });
+  assert.deepEqual(none.asked, []);
+  assert.match(none.saved().boxes[0].why, /no KVM in the config/);
+  for (const close of [{}, { lost: true }, { no: 'it has no close button' }]) {
+    const m = kvmMac(undefined, { close });
+    await m.look(0, OPTED);
+    assert.deepEqual(m.asked, [], 'whatever Accessibility answered, it was there');
+  }
+  const other = kvmMac(undefined, { memoryBox: false });
+  for (const min of [0, 5]) await other.look(min, OPTED);
+  assert.deepEqual(other.asked, [], "a person's Force Quit window");
 });
 
-test('opt-in never converts an ambiguous AX answer or a look-alike into a KVM action', async () => {
-  const ambiguous = mac({ short: false, boxes: [7], memoryBox: true, close: { lost: true } });
-  ambiguous.refuses = () => true;
-  await ambiguous.look(0, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: true } });
-  assert.match(ambiguous.sent[0], /script that presses its close button gave no answer/);
-  assert.doesNotMatch(ambiguous.sent[0], /no supported operation|Housesitter closed it/);
-  const lookalike = mac({ short: false, boxes: [7], memoryBox: false, close: null });
-  for (const minute of [0, 5]) await lookalike.look(minute, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: true } });
-  assert.deepEqual([lookalike.closing, lookalike.boxes], [0, [7]]);
-  assert.match(lookalike.sent[0], /may be the Force Quit window/);
+test('a press through the KVM counts only once the box is gone; a refusal and a doubtful press are written down and not repeated at once', async () => {
+  const stays = kvmMac(() => ({}));
+  await stays.look(0, OPTED);
+  assert.match(stays.sent[0], /left it open: its close button was pressed, but it was not seen to go/);
+  assert.equal(stays.saved().closed, undefined);
+  for (const said of [{ no: 'a window of Orca covers its close button; no KVM input was sent' }, { why: "the KVM's mouse button may still be down" }]) {
+    const m = kvmMac(() => said, { unmarks: true });
+    await m.look(0, OPTED); await m.look(1, OPTED);
+    assert.equal(m.asked.length, 1);
+    assert.ok(m.saved().boxes[0].why.startsWith(said.no ?? said.why));
+    assert.ok(m.sent[0].includes(said.no ?? said.why));
+  }
+  const unseen = kvmMac((m) => { m.boxes = []; m.fails = m.looks + 1; return {}; });
+  await unseen.look(0, OPTED);
+  assert.equal(unseen.saved().closed, undefined, 'the look after the press failed');
+  const byHand = kvmMac((m) => { m.boxes = []; return { no: 'it is no longer among the windows; no KVM input was sent' }; });
+  await byHand.look(0, OPTED);
+  assert.deepEqual([byHand.sent, byHand.saved().closed], [[], undefined], 'somebody else closed it');
 });
 
-test('a window disappearing during an unsupported KVM evaluation is not claimed as a close', async () => {
-  const m = mac({ short: false, boxes: [7], memoryBox: true, close: null });
-  m.at = (n) => { if (n === 2) m.boxes = []; };
-  await m.look(0, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: true } });
-  assert.deepEqual([m.sent, m.boxes], [[], []]);
-  const saved = JSON.parse(fs.readFileSync(path.join(m.state, 'memory.json'), 'utf8'));
-  assert.equal(saved.closed, undefined);
-  assert.deepEqual(saved.events, []);
+test('an app that ended while the KVM closed the box is named, also one that started again', async () => {
+  const m = kvmMac((x) => { x.boxes = []; delete x.apps.Orca; x.apps.Messages = { pid: 9, started: '2.0', turns: 1 }; return {}; });
+  await m.look(0, OPTED);
+  assert.match(m.sent[0], /Housesitter closed it\. Orca and Messages ended while it did\./);
+  const unread = kvmMac();
+  unread.fails = 2;
+  await unread.look(0, OPTED);
+  assert.deepEqual([unread.asked, unread.boxes], [[], [7]], 'without a reading of the apps before it, no press');
 });
 
 test('a box that the log gives no answer about is asked about again, also after the agent has heard of it', async () => {
@@ -395,6 +424,31 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     execFileSync('/usr/bin/defaults', ['write', 'com.apple.loginwindow', 'DebugShowLowMemoryPanel', '-bool', 'true']);
     await forceQuit();
     if (process.env.SHOTS) execFileSync('/usr/sbin/screencapture', ['-x', path.join(process.env.SHOTS, 'memory-box.png')]);
+    const [memory, ...more] = (await deps.look(0)).boxes;
+    assert.deepEqual(more, []);
+    // The KVM's part, played by this Mac: its picture, and a pointer and a button that act at macOS's lowest level.
+    const input = [], hand = async (...args) => { execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import("CoreGraphics"); function run([x, y, type]) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), Number(type), $.CGPointMake(Number(x), Number(y)), 0)); }`, ...args.map(String)]); };
+    let aim, shift = 0;
+    const kvm = {
+      screenshot: async () => { const file = path.join(dir, 'kvm.jpg'); execFileSync('/usr/sbin/screencapture', ['-x', '-C', '-t', 'jpg', file]); const image = fs.readFileSync(file), size = imageSize(image); return { image, ...size, real: size, live: true }; },
+      move: async ({ x, y }) => { aim = [x + shift, y]; input.push('move'); await hand(...aim, 5); },
+      button: async ({ down }) => { input.push(down ? 'down' : 'up'); await hand(...aim, down ? 1 : 2); },
+    };
+    const press = async (id) => { input.length = 0; const r = await pressClose({ id, state: readState, kvm, words: readWords, colors: readColors }); t.diagnostic(`through the stand-in KVM: ${JSON.stringify(r)} ${input}`); return r; };
+    const real = JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `${SCREEN}function run([id]) { const w = [...pids.loginwindow].flatMap((p) => windows(p)).find((x) => idOf(x) === Number(id)), b = get(w, "AXCloseButton"); return JSON.stringify([ObjC.unwrap(ObjC.castRefToObject($.CFCopyDescription(get(b, "AXPosition")))), ObjC.unwrap(ObjC.castRefToObject($.CFCopyDescription(get(b, "AXSize"))))]); }`, String(memory)], { encoding: 'utf8' })).join(' ');
+    const n = (k) => Number(new RegExp(`\\b${k}:([\\d.]+)`).exec(real)?.[1]), s = await readState(memory), at = target(s.windows.find((w) => w.id === memory));
+    t.diagnostic(`macOS has the close button at ${real}, and the KVM would press ${JSON.stringify(at)}`);
+    assert.ok(Math.abs(n('x') + n('w') / 2 - at.x) <= 2 && Math.abs(n('y') + n('h') / 2 - at.y) <= 2, 'the aim is the middle of the close button');
+    shift = 40;
+    assert.match((await press(memory)).no, /pointer is at .* pressed nothing/);
+    assert.deepEqual([input, (await deps.look(0)).boxes], [['move'], [memory]]);
+    shift = 0;
+    assert.deepEqual(await press(memory), {});
+    await wait(2000);
+    assert.deepEqual([input, (await deps.look(0)).boxes], [['move', 'down', 'up'], []], 'the KVM closes it');
+    for (const pid of [stopped, held]) process.kill(pid, 0);
+
+    await forceQuit();
     assert.equal((await deps.look(0)).boxes.length, 1);
     await again();
     assert.deepEqual((await deps.look(0)).boxes, []);
@@ -409,6 +463,8 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     await again(); await again(6 * MIN);
     assert.deepEqual((await deps.look(0)).boxes, [window], "a person's Force Quit window stays");
     assert.match(sent.at(-1), /may be the Force Quit window/);
+    assert.match((await press(window)).no, /doesn't show the memory box's words there; no KVM input was sent/);
+    assert.deepEqual(input, []);
     assert.deepEqual(await deps.close(window), { no: 'its words are not the ones Housesitter knows' });
     for (const pid of [stopped, held]) process.kill(pid, 0); // both are still there
   } finally {

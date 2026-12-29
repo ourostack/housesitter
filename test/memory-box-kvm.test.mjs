@@ -1,0 +1,133 @@
+import './setup.mjs';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { pressClose } from '../src/memory-box-kvm.mjs';
+import { directTransport } from '../src/hands.mjs';
+
+// A Mac at 2560x1440 with the memory box open, and the KVM that drives it. `at(step, m)` runs before each reading of the Mac and
+// before each thing the KVM does, so a test can change what the next one meets.
+function desk({ at = () => {}, scale = 1 } = {}) {
+  const m = {
+    now: 1000, input: [], readings: 0, aimOff: 0, slow: 0, screens: 1, live: true, words: ['Force Quit Applications', 'Your system has run out of', 'application memory.'], hit: 7,
+    points: [2560 / scale, 1440 / scale], pixels: [2560, 1440], picture: { width: 2560, height: 1440 }, real: { width: 2560, height: 1440 }, pointer: [900, 700],
+    box: { id: 7, owner: 'loginwindow', layer: 8, alpha: 1, x: 500, y: 200, w: 392, h: 458 },
+    over: [{ id: 1, owner: 'Window Server', layer: 2147483630, alpha: 1, x: 510, y: 210, w: 20, h: 20 }, { id: 2, owner: 'Dock', layer: 20, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }],
+    button: [250, 95, 87], around: [255, 255, 255], log: [],
+  };
+  m.windows = () => [...m.over, m.box, { id: 3, owner: 'Finder', layer: 0, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }].filter(Boolean).map((w) => ({ ...w }));
+  const press = (down) => { m.input.push(down ? 'down' : 'up'); at(down ? 'down' : 'up', m); };
+  m.go = () => pressClose({
+    id: 7, clock: () => m.now, pause: async () => {}, log: (action, d) => m.log.push([action, d.x, d.y]),
+    state: async () => {
+      m.readings += 1; at(`reading ${m.readings}`, m);
+      const s = { at: m.now, screens: m.screens, points: [...m.points], pixels: [...m.pixels], pointer: [...m.pointer], windows: m.windows(), hit: m.hit };
+      m.now += m.slow;
+      return s;
+    },
+    kvm: {
+      screenshot: async ({ maxWidth }) => { m.maxWidth = maxWidth; at('picture', m); return { image: 'picture', ...m.picture, real: m.real, live: m.live }; },
+      move: async ({ x, y, w, h }) => { m.input.push('move'); m.space = [w, h]; m.pointer = [x + m.aimOff, y]; at('move', m); },
+      button: async ({ down }) => press(down),
+    },
+    words: async (image, part) => { m.part = part; at('words', m); return m.words?.map((text) => ({ text })) ?? null; },
+    colors: async (image, points) => { const c = scale * (500 + 16), d = scale * (200 + 16); return points.map(([x, y]) => (Math.hypot(x - c, y - d) <= 7 * scale ? m.button : m.around).map((v) => v / 255)); },
+  });
+  return m;
+}
+const NOTHING = /; no KVM input was sent$/, MOVED = /; the KVM moved the pointer and pressed nothing$/;
+const refused = async (m, why, input = []) => {
+  const r = await m.go();
+  assert.match(r.no ?? JSON.stringify(r), why);
+  assert.match(r.no, input.length ? MOVED : NOTHING);
+  assert.deepEqual(m.input, input);
+};
+
+test('the box is pressed once on its close button, at any scale, with the pointer moved first and the button let go', async () => {
+  for (const scale of [1, 2]) {
+    const m = desk({ scale });
+    assert.deepEqual(await m.go(), {});
+    assert.deepEqual([m.input, m.pointer, m.space, m.maxWidth], [['move', 'down', 'up'], [516, 216], m.points, 2560]);
+    assert.deepEqual(m.part, [500 / m.points[0], 200 / m.points[1], 392 / m.points[0], 458 / m.points[1]], 'the words are read inside the box only');
+    assert.deepEqual(m.log, [['move', 516, 216], ['click', 516, 216]]);
+  }
+});
+
+const cover = { id: 9, owner: 'Orca', layer: 25, alpha: 1, x: 505, y: 205, w: 300, h: 60 };
+const CHANGES = [
+  ['gone', (m) => { m.box = null; }, /no longer among the windows/],
+  ['moved', (m) => { m.box.x += 1; }, /moved while/, 'later'],
+  ['covered', (m) => { m.over.push(cover); }, /window of Orca covers/],
+  ['covered by a small Dock window', (m) => { m.over.push({ ...cover, owner: 'Dock' }); }, /window of Dock covers/],
+  ['one of two boxes', (m) => { m.over.push({ ...m.box, id: 8, x: 1500 }); }, /2 boxes open/],
+  ['under something the list does not show', (m) => { m.hit = 3; }, /reach another window/],
+  ['on a Mac with two screens', (m) => { m.screens = 2; }, /2 screens/],
+  ['on a screen that changed its size', (m) => { m.points = [1280, 720]; m.over = []; }, /changed its size/, 'later'],
+];
+for (const [what, change, why, when] of CHANGES) {
+  test(`a box that is ${what} is refused: from the start, after the picture was read, and right before the press`, async () => {
+    for (const n of when === 'later' ? [2, 3] : [1, 2, 3]) await refused(desk({ at: (step, m) => { if (step === `reading ${n}`) change(m); } }), why, n === 3 ? ['move'] : []);
+  });
+}
+
+test('a window that is see-through, elsewhere or behind the box does not hold the press back', async () => {
+  const m = desk();
+  m.over.push({ ...cover, alpha: 0 }, { ...cover, x: 700 });
+  assert.deepEqual(await m.go(), {});
+});
+
+test("without the box's words, a round button or live video in the KVM's picture nothing is sent", async () => {
+  const cases = [
+    [(m) => { m.words = ['Force Quit Applications', 'If an app doesn\'t respond for a while']; }, /doesn't show the memory box's words/],
+    [(m) => { m.words = null; }, /doesn't show the memory box's words/],
+    [(m) => { m.button = m.around; }, /no round close button/],
+    [(m) => { m.around = m.button; }, /no round close button/],
+    [(m) => { m.live = false; }, /no live video/],
+    [(m) => { m.live = undefined; }, /no live video/],
+    [(m) => { m.box.h = 120; }, /too small/],
+  ];
+  for (const [change, why] of cases) { const m = desk(); change(m); await refused(m, why); }
+});
+
+test('a picture of another size than the screen is refused, whichever of its two sizes is off', async () => {
+  for (const change of [(m) => { m.picture = { width: 1280, height: 720 }; }, (m) => { m.real = { width: 1920, height: 1080 }; }, (m) => { m.real = undefined; }]) {
+    const m = desk(); change(m);
+    await refused(m, /scale is not certain/);
+  }
+});
+
+test('an old picture is refused, before the pointer moves and after', async () => {
+  await refused(desk({ at: (step, m) => { if (step === 'words') m.now += 61000; } }), /over 60 seconds old/);
+  await refused(desk({ at: (step, m) => { if (step === 'move') m.now += 61000; } }), /over 60 seconds old/, ['move']);
+});
+
+test('an old reading of the windows is taken again, and never pressed on', async () => {
+  const always = desk({ at: (step, m) => { if (step === 'move') m.slow = 3001; } });
+  await refused(always, /over 3 seconds/, ['move']);
+  assert.equal(always.readings, 5);
+  const once = desk({ at: (step, m) => { m.slow = step === 'reading 3' ? 3001 : 0; } });
+  assert.deepEqual([await once.go(), once.readings], [{}, 4]);
+});
+
+test('the button stays up unless the pointer is on the target on this very Mac; one that arrives late is waited for', async () => {
+  const off = desk(); off.aimOff = 3;
+  await refused(off, /the pointer is at 519,216 on this Mac, and its close button at 516,216/, ['move']);
+  const late = desk({ at: (step, m) => { if (step === 'move') m.pointer = [900, 700]; if (step === 'reading 4') m.pointer = [516, 216]; } });
+  assert.deepEqual([await late.go(), late.input], [{}, ['move', 'down', 'up']]);
+});
+
+test('the button is let go also when the press or the first letting go fails, and neither counts as a clean press', async () => {
+  const lost = desk({ at: (step) => { if (step === 'down') throw new Error('timeout'); } });
+  assert.match((await lost.go()).why, /no good answer to the press: timeout/);
+  assert.deepEqual(lost.input, ['move', 'down', 'up']);
+  let ups = 0;
+  const retried = desk({ at: (step) => { if (step === 'up' && ++ups < 3) throw new Error('timeout'); } });
+  assert.deepEqual([await retried.go(), retried.input], [{}, ['move', 'down', 'up', 'up', 'up']]);
+  const stuck = desk({ at: (step) => { if (step === 'up') throw new Error('timeout'); } });
+  assert.match((await stuck.go()).why, /button may still be down/);
+});
+
+test("the KVM's own picture is live only while video comes in", async () => {
+  const jpeg = Buffer.from('ffd8ffc0000b080438078001011100ffd9', 'hex');
+  const live = async (source) => (await directTransport({ base: 'x', raw: async () => ({ status: 200, body: jpeg }), streamer: async () => (source ? { streamer: { source } } : Promise.reject(new Error('no answer'))) }, { shrink: (i) => i }).screenshot()).live;
+  assert.deepEqual([await live({ online: true, captured_fps: 30 }), await live({ online: true, captured_fps: 0 }), await live({ online: false }), await live(null)], [true, false, false, false]);
+});

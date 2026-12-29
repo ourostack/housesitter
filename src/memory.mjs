@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, macName } from './config.mjs';
 import { agentLoaded, agentPath, hhmm, installAgent, iso, readJson, realTell, recordIncident, run, uninstallAgent, writeJson } from './recovery.mjs';
+import { closeWithKvm } from './memory-box-kvm.mjs';
 import { clearMarks } from './memory-marks.mjs';
 import { onScreen, SCREEN } from './prompts.mjs';
 
@@ -154,26 +155,31 @@ async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null })
       box.tried = iso(now);
       const cleared = await deps.unmark().catch(() => false); // or macOS keeps the box while it counts an app as paused
       const from = deps.clock();
-      let r, gone, pressed = false;
+      let r, gone, pressed = false, before = null, ended = [];
       // The login window can take a while to see that the mark is gone, and until then it ignores its close button (#1916).
       for (let left = cleared ? PRESSES : 1; left > 0; left -= 1) {
         r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
         if (r === null && mac?.memory_dialog_close_via_kvm === true) {
-          r = { no: 'the KVM has no supported operation that identifies this window\'s visible round close control and keeps that target current through the press; no KVM input was sent' };
+          before ??= (await deps.look(1).catch(() => null))?.apps.at(-1);
+          r = !kvm ? { no: 'this Mac has no KVM in the config' }
+            : !before ? { no: 'the apps could not be read first, so whether they still run after it could not be told; no KVM input was sent' }
+              : await deps.closeWithKvm(kvm, id).catch((e) => ({ why: `the KVM gave no answer: ${e.message}` }));
         }
         // Looked at whatever came back: the press may have worked although its answer was lost.
-        gone = r !== null && !(await deps.look(1).catch(() => ({ boxes: seen }))).boxes.includes(id);
-        if (gone || r === null || r.no || deps.clock() - from >= MIN) break;
+        const after = r !== null && await deps.look(1).catch(() => null);
+        gone = !!after && !after.boxes.includes(id);
+        if (gone && before) ended = before.filter((x) => !same(after.apps.at(-1), x)).map((x) => x.app);
+        if (gone || r === null || r.no || r.why || deps.clock() - from >= MIN) break;
         pressed = true;
         if (left > 1) await deps.pause(5 * SEC);
       }
       if (gone && r.no && !pressed) continue; // somebody else closed it
       if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
-      else if (!gone) box.why = r.no || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
+      else if (!gone) box.why = r.no || r.why || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
       if (!gone && !cleared) box.why += '. macOS also keeps it while it counts an app as paused, and what clears that is not on this Mac: housesitter fleet check-in --install adds it, with an administrator\'s password';
       if (gone) {
         st.closed = iso(now);
-        event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. Housesitter closed it.`);
+        event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. Housesitter closed it.${ended.length ? ` ${and(ended)} ended while it did.` : ''}${r.why ? ` But ${r.why}.` : ''}`);
         recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
         continue;
       }
@@ -310,6 +316,7 @@ export function realDeps() {
       const r = await onScreen(CLOSE, [String(id)], () => { lost = true; }, 60000); // starting a script alone has taken 9 seconds on a busy Mac
       return r ?? (lost ? { lost } : null);
     },
+    closeWithKvm,
     unmark: () => clearMarks(),
     clock: () => Date.now(),
     pause: (ms) => new Promise((r) => setTimeout(r, ms)),

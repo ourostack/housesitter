@@ -4,21 +4,15 @@
 
 `<mac>` is the Mac's name in the config, its hostname or its tailnet name: `studio`, `adas-mac-studio` and `adas-mac-studio.<tailnet>.ts.net` are one Mac. The hostname is the entry's `watch.by` in the config: always the Mac's own hostname, never another Mac's.
 
-**Memory-dialog KVM work is guarded, not supported yet.** The reserved per-Mac setting
-`memory_dialog_close_via_kvm` defaults to off and only the boolean `true` is recognized.
-An endpoint, a picture and an unavailable Accessibility operation do not opt a Mac in.
-Even with the setting, current production transports send no KVM input: they cannot
-identify this window's own visible round close control and preserve that exact target
-through button-down. The watcher records that specific refusal in `tried`/`why`, not
-a successful press. Existing permissioned Accessibility behavior is unchanged.
+**A Mac's KVM can close macOS's box "Your system has run out of application memory".** Set `"memory_dialog_close_via_kvm": true` on that Mac's entry in its own config. It is off by default, and only `true` turns it on. The Mac's memory job uses it only where nothing may use Accessibility, and presses only that box's round close button.
 
-There is no KVM actuator or adapter admission protocol in this guarded work.
-A stand-in cannot prove that a real adapter can supply semantic control identity
-or target-conditioned input, so it cannot make this path press. Keep the setting
-off. The regression checks prove refusal and existing permissioned behavior only,
-not visual detection, safe KVM targeting or a real closure. An authorized operator
-still owns the real outcome. Never press Force Quit or Resume to clear this
-warning, and never enable Accessibility for this work.
+It checks the box twice before the KVM gets any input, and again after the KVM has moved the pointer. It presses only when:
+
+- the login window has exactly one box open, in the same place each time, and nothing covers its close button;
+- the KVM's live picture is exactly as large as the Mac's screen, and shows the box's English words and a round button there;
+- macOS says that the pointer is on the button and that a press there reaches this box, within the last 3 seconds.
+
+Otherwise the box stays, and the reason is in `boxes[].why` in `memory.json` and in the message to the Mac's agent. It counts as closed once the box is gone from the list of windows, and the message says when one of the listed apps ended meanwhile. It needs the KVM's own API (an `endpoints` entry that answers): the GitHub outbox can't move and press apart. Every move and press is in the action log.
 
 ```text
 housesitter demo                         the real evening it was built for, replayed (no hardware)
