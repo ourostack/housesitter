@@ -1,0 +1,56 @@
+name: see 1872
+# Builds 24 and 25 of the iPhone app, each on a clean machine of its own, used as the reports of #1848 and #1825 say.
+on:
+  push:
+    branches: ["probe/see-1872"]
+permissions: { contents: read }
+jobs:
+  use:
+    name: "build ${{ matrix.build }} on ${{ matrix.runner }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, xcode-27]
+        build: [24, 25]
+        include:
+          - { build: 24, sha: d61c154301 }
+          - { build: 25, sha: da9365878f }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - name: The app from this build's commit, the same made-up Macs for both
+        run: |
+          git worktree add -q "$RUNNER_TEMP/src" ${{ matrix.sha }}
+          cd "$RUNNER_TEMP/src"
+          echo "WHICH COPY build ${{ matrix.build }}: $(git log -1 --format='%H %s')"
+          git checkout -q da9365878f -- scripts/page-sample.py device test/fixtures
+          rm app/UITests/*.swift && cp "$GITHUB_WORKSPACE/see1872/ProbeTests.swift" app/UITests/
+          echo "app source changed from that commit (nothing should follow):"; git diff HEAD --stat -- app/Housesitter app/HousesitterKit app/Notice app/project.yml
+          grep -c "Still checking for new messages" app/Housesitter/TalkView.swift || true
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/x.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/x.sh" --prefix "$RUNNER_TEMP/xcodegen"
+          xcode=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          if [ "${{ matrix.runner }}" = xcode-27 ]; then echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"; fi
+      - name: Build it, optimised as TestFlight's is, and use it
+        run: |
+          cd "$RUNNER_TEMP/src/app"
+          xcodebuild -version
+          nohup python3 ../scripts/page-sample.py 4173 > "$RUNNER_TEMP/sample.log" 2>&1 &
+          xcodegen -q
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | test("^iPhone 1[78] Pro$"))][-1].udid')
+          xcrun simctl list devices available | grep -B30 "$phone" | grep -E "^--|$phone" | tail -2
+          mkdir -p "$RUNNER_TEMP/out"
+          xcodebuild build-for-testing -quiet -configuration Release -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/dd" > "$RUNNER_TEMP/out/build.txt" 2>&1 || { grep -E "error:" "$RUNNER_TEMP/out/build.txt" | head -20; exit 1; }
+          xcrun simctl boot "$phone" || true; xcrun simctl bootstatus "$phone" -b | tail -1
+          for i in $(seq 60); do l=$(sysctl -n vm.loadavg | awk '{print int($2)}'); [ "$l" -lt 12 ] && break; sleep 10; done; uptime
+          curl -fsS http://127.0.0.1:4173/sample/hands
+          xcodebuild test-without-building -configuration Release -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$RUNNER_TEMP/r.xcresult" > "$RUNNER_TEMP/out/log.txt" 2>&1 || echo "tests ended with $?"
+          grep -E "^SEEN|error:|Test Case.*(passed|failed)|\*\* " "$RUNNER_TEMP/out/log.txt" || tail -40 "$RUNNER_TEMP/out/log.txt"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/r.xcresult" --output-path "$RUNNER_TEMP/all"
+          jq -r '.[].attachments[] | select(.exportedFileName | endswith(".png")) | [.exportedFileName, (.suggestedHumanReadableName | sub("_[0-9]+_[0-9A-F-]{36}"; "") | gsub("[^A-Za-z0-9.]+"; "-"))] | @tsv' "$RUNNER_TEMP/all/manifest.json" |
+            while IFS=$'\t' read -r file name; do sips -Z 1400 "$RUNNER_TEMP/all/$file" --out "$RUNNER_TEMP/out/$name" > /dev/null; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "see-${{ matrix.build }}-${{ matrix.runner }}", path: "${{ runner.temp }}/out" }
