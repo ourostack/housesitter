@@ -3,11 +3,13 @@
 // timer, and the agent hears only when there is something to say.
 
 import { execFile, spawn as spawnChild } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { which } from './peer-watch.mjs';
+import { localV2, which } from './peer-watch.mjs';
 import { loadConfig } from './config.mjs';
+import { hasIt } from './check-in.mjs';
 
 export const incidentsDir = (home = os.homedir()) => path.join(home, 'Library', 'Logs', 'housesitter', 'incidents');
 
@@ -103,18 +105,59 @@ function configuredAgent() {
   try { return loadConfig().agent; } catch { return null; }
 }
 
-export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice } = {}) {
+// An unknown send can still arrive later. Keep its identity until a receipt, without retaining its words.
+function pendingNotice(state, identity) {
+  const dir = path.join(state, 'pending-notices');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, createHash('sha256').update(JSON.stringify(identity)).digest('hex'));
+  if (!fs.existsSync(file)) {
+    if (fs.readdirSync(dir).filter((f) => /^[0-9a-f]{64}$/.test(f)).length >= 256) throw new Error('too many notices awaiting receipts');
+    const tmp = `${file}.${randomUUID()}.new`;
+    const key = `housesitter-notice:${randomUUID()}`;
+    try {
+      const fd = fs.openSync(tmp, 'wx', 0o600);
+      try { fs.writeFileSync(fd, key); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      try { fs.linkSync(tmp, file); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    } finally { fs.unlinkSync(tmp); }
+  }
+  const key = fs.readFileSync(file, 'utf8');
+  if (!/^housesitter-notice:[0-9a-f-]{36}$/.test(key)) throw new Error('invalid pending notice identity');
+  return { key, received: () => { try { fs.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; } } };
+}
+
+export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice,
+  messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }) } = {}) {
   // `logged` is what told.log keeps in place of a text with something private in it. The answer to such a text, and an error
   // that came with it, can repeat it, so neither is kept in any log: only whether it was sent, and the exit code. Its turn is
   // a conversation of its own, or the reply to a later, ordinary message could repeat it too.
-  return async (text, { logged = text, quiet = logged !== text } = {}) => {
+  return async (text, { logged = text, quiet = logged !== text, inboundKey } = {}) => {
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.
-    if (ouro) r = await run(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000, env: { ...process.env, PATH: `${process.env.PATH || '/usr/bin:/bin'}:${path.dirname(process.execPath)}` } });
+    const v2 = localV2(agent, home);
+    if (ouro && !v2) r = await messageRun(ouro, ['msg', '--to', agent, '--why', WHY, text], { timeoutMs: 60000, env: { ...process.env, PATH: `${process.env.PATH || '/usr/bin:/bin'}:${path.dirname(process.execPath)}` } });
     // An agent on ouro-v2 does not read that queue, and the CLI says so. Its door is a turn.
-    if (ON_V2(r)) r = await startTurn({ agent, text, state, notice, home, quiet, ...(quiet ? { session: 'housesitter-private' } : {}) });
-    else if (quiet && ouro) r.stderr = r.code === 0 ? '' : r.timedOut ? 'ouro msg took too long' : `ouro msg exited ${r.code}`;
+    const usingV2 = v2 || (!r.timedOut && ON_V2(r));
+    if (usingV2) {
+      try {
+        const pending = inboundKey ? null : pendingNotice(state, [agent, text, quiet, notice === undefined ? NOTICE : notice]);
+        const key = inboundKey || pending.key;
+        let taken = false, unreadable = false;
+        const accepted = () => {
+          try { taken ||= has(key) === true; } catch { unreadable = true; }
+          return taken;
+        };
+        r = accepted() ? { code: 0 } : await turn({ agent, text, state, notice, home, quiet, inboundKey: key, accepted, why: WHY, ...(quiet ? { session: 'housesitter-private' } : {}) });
+        if (accepted()) {
+          r = { code: 0 };
+          pending?.received();
+        } else r = { ...r, code: r.code || 1, stderr: unreadable ? 'could not read the notice receipt' : r.stderr || 'no receipt from ouro-v2' };
+      } catch {
+        // Receipt and filesystem failures can contain private paths or message text.
+        r = { code: 1, stderr: 'could not confirm the notice receipt; check ouro-v2 status --agent <agent> --json' };
+      }
+    } else if (r.code !== 0) r.stderr = r.timedOut ? 'ouro msg took too long' : quiet ? `ouro msg exited ${r.code}` : r.stderr || `ouro msg exited ${r.code}`;
+    if (quiet && usingV2 && r.code !== 0) r.stderr = r.timedOut ? 'no receipt from ouro-v2 before the wait ended' : `no receipt from ouro-v2 (exit ${r.code})`;
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text: logged, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
     return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200) };
   };

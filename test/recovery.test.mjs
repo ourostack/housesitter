@@ -131,11 +131,13 @@ test('a message to an agent on ouro-v2 is sent as a turn; a turn that cannot sta
   const script = (rel, body) => { const f = path.join(home, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return f; };
   process.env.HOUSESITTER_OURO = script('ouro', 'echo "ouroboros runs on ouro-v2, which does not read this queue" >&2; exit 1');
   t.after(() => { delete process.env.HOUSESITTER_OURO; });
-  const tell = realTell({ state, home, agent: 'ouroboros' });
+  const receipt = path.join(home, 'accepted');
+  const tell = realTell({ state, home, agent: 'ouroboros', has: () => fs.existsSync(receipt) });
   assert.equal((await tell('one')).ok, false, 'ouro-v2 is missing');
-  script('.local/bin/ouro-v2', 'echo "args: $*"');
+  script('.local/bin/ouro-v2', `echo "args: $*"; touch '${receipt}'`);
   assert.equal((await tell('two')).ok, true);
-  assert.match(fs.readFileSync(path.join(state, 'told-replies.log'), 'utf8'), /args: run-turn --bundle .*ouroboros\.ouro --session housesitter --message two\n\nThis is a notice: reply in one line, take no action\.\n$/);
+  assert.match(fs.readFileSync(path.join(state, 'told-replies.log'), 'utf8'), /args: run-turn --bundle .*ouroboros\.ouro --session housesitter --message two\n\nThis is a notice: reply in one line, take no action\. --inbound-key housesitter-notice:[0-9a-f-]+ --why /);
+  fs.unlinkSync(receipt);
   script('.local/bin/ouro-v2', 'echo "no credential" >&2; exit 2');
   assert.deepEqual(await tell('three'), { ok: false, error: 'no credential' });
   assert.deepEqual(fs.readFileSync(path.join(state, 'told.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).ok), [false, true, false]);
@@ -155,13 +157,15 @@ test("no log keeps a private message's words, even when the agent repeats them i
   for (const v2 of [false, true]) {
     for (const code of [0, 3]) {
       process.env.HOUSESITTER_OURO = script('ouro', v2 ? `${echo}; echo "it runs on ouro-v2" >&2; exit 1` : `${echo}; exit ${code}`);
-      script('.local/bin/ouro-v2', `${echo}; exit ${code}`);
-      const state = path.join(home, `state${n += 1}`), r = await realTell({ state, home, agent: 'sam' })(text, { logged });
-      assert.deepEqual(r, code ? { ok: false, error: v2 ? 'ouro-v2 run-turn exited 3' : 'ouro msg exited 3' } : { ok: true, error: null });
-      const files = fs.readdirSync(state), kept = files.map((f) => fs.readFileSync(path.join(state, f), 'utf8')).join('');
+      const state = path.join(home, `state${n += 1}`), receipt = path.join(home, `accepted${n}`);
+      script('.local/bin/ouro-v2', `${echo}; ${code === 0 ? `touch '${receipt}'; ` : ''}exit ${code}`);
+      const r = await realTell({ state, home, agent: 'sam', has: () => fs.existsSync(receipt) })(text, { logged });
+      assert.deepEqual(r, code ? { ok: false, error: v2 ? 'no receipt from ouro-v2 (exit 3)' : 'ouro msg exited 3' } : { ok: true, error: null });
+      const files = fs.readdirSync(state, { recursive: true, withFileTypes: true });
+      const kept = files.filter((f) => f.isFile()).map((f) => fs.readFileSync(path.join(f.parentPath, f.name), 'utf8')).join('');
       assert.doesNotMatch(kept, /walrus/, `${v2 ? 'a turn' : 'the queue'}, exit ${code}: ${files}`);
       assert.match(kept, /not kept here/);
-      if (code) assert.match(kept, /exited 3/, 'the log still says it failed');
+      if (code) assert.match(kept, /exit(?:ed)? 3/, 'the log still says it failed');
     }
   }
   // Said to be private with no words in it: the agent may have read them off the screen. Its conversation is kept apart from
@@ -169,8 +173,8 @@ test("no log keeps a private message's words, even when the agent repeats them i
   const said = path.join(home, 'said');
   script('.local/bin/ouro-v2', `case "$*" in *"--session housesitter "*) exit 0;; esac; ${echo}; exit 3`);
   process.env.HOUSESITTER_OURO = script('ouro', 'echo "it runs on ouro-v2" >&2; exit 1');
-  assert.deepEqual(await realTell({ state: said, home, agent: 'sam' })('look at the screen', { quiet: true }), { ok: false, error: 'ouro-v2 run-turn exited 3' });
-  assert.deepEqual(fs.readdirSync(said), ['told.log']);
+  assert.deepEqual(await realTell({ state: said, home, agent: 'sam' })('look at the screen', { quiet: true }), { ok: false, error: 'no receipt from ouro-v2 (exit 3)' });
+  assert.deepEqual(fs.readdirSync(said), ['pending-notices', 'told.log']);
   // One still running after the wait says nothing later either. An ordinary message's reply and error are kept, as before.
   script('.local/bin/ouro-v2', `sleep 1; ${echo}`);
   const slow = path.join(home, 'slow');

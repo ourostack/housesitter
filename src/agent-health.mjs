@@ -134,14 +134,22 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
   const agents = (await check()).map((a) => (adding(a) && toldOf(a.label) && was.get(a.label)) || (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs } : a));
   const bad = agents.filter((a) => a.state === 'failing');
   const again = bad.filter((a) => before(a) && !adding(a) && (!a.bad_run || a.runs !== a.since_runs));
-  const next = { checked_at: iso(now), agents, told: st.told || '' };
-  writeJson(fileOf(state), next); // Retain pacing and retry state if the message fails or the observer crashes.
+  const next = { checked_at: iso(now), agents, told: st.told || '', ...(st.notice ? { notice: st.notice } : {}) };
   const key = again.map((a) => `${a.label}${a.kind ? `:${a.kind}` : ''}`).join(',');
   let text = null;
   const said = (a) => { const lines = a.log && /^its last run exited/.test(a.why) ? failingLines(a.log) : ''; return lines && `: ${lines}`; };
   if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.missing ? ' (housesitter doctor says how to add it)' : ''}${said(a)}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;
   else if (!bad.length && next.told) text = `Every Housesitter job on ${host} is healthy again.`;
-  if (text && (await tell(text)).ok) writeJson(fileOf(state), { ...next, told: bad.length ? key : '' });
+  if (text) {
+    next.notice = st.notice?.for === key ? st.notice : { for: key, key: `housesitter-health:${randomUUID()}` };
+  }
+  writeJson(fileOf(state), next); // Retain pacing and retry identity before the send.
+  if (text) {
+    if ((await tell(text, { inboundKey: next.notice.key })).ok === true) {
+      delete next.notice;
+      writeJson(fileOf(state), { ...next, told: bad.length ? key : '' });
+    }
+  }
   return next;
 }
 

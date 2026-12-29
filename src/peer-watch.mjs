@@ -64,6 +64,9 @@ export const socketAnswers = (sock) => new Promise((res) => {
 export const WHY_RELAY = 'Housesitter\'s peer watch on this Mac relays what Housesitter (the agent on the KVM) sent on the peer link';
 export const WHY_RESTART = 'Housesitter\'s peer watch on this Mac reports a Copilot app restart problem on this Mac';
 
+export const localV2 = (agent, home) => fs.existsSync(ouroDb(agent, home)) || fs.existsSync(path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'daemon.json'))
+  || fs.existsSync(path.join(home, 'Library', 'LaunchAgents', `bot.ouro.v2.${agent}.plist`));
+
 export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stableNode(process.execPath), every = 30, exec = runFile, turn = startTurn, keepOpen = () => loadConfig().keep_app_open === true, clock = Date.now, bootedAt = () => Date.now() - os.uptime() * 1000, print = () => {},
   home = os.homedir(), has = (key) => hasIt(agent, key, { home }),
   socket = '/tmp/ouroboros-daemon.sock', probe = socketAnswers, host = os.hostname().replace(/\.local$/, ''),
@@ -80,8 +83,6 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
 
   const msg = (why, text) => exec(ouro, ['msg', '--to', agent, '--why', why, text]);
   // Current `ouro msg` starts an unkeyed turn itself. Recognise a local v2 bundle before sending anything.
-  const localV2 = () => fs.existsSync(ouroDb(agent, home)) || fs.existsSync(path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'daemon.json'))
-    || fs.existsSync(path.join(home, 'Library', 'LaunchAgents', `bot.ouro.v2.${agent}.plist`));
 
   const wakeText = (fresh, deadSince) => {
     const n = fresh.length, told = fresh.slice(-WAKE_SHOWN), left = n - told.length;
@@ -122,7 +123,7 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     // Keep the original IDs for the key, but don't acknowledge an ID omitted from a retry.
     if (messages.length !== batch.ids.length) batch.offered = messages.map((m) => m.id);
     else delete batch.offered;
-    if (!batch.session && !localV2()) {
+    if (!batch.session && !localV2(agent, home)) {
       if (!ouro) { backoff(batch, 'ouro is not on PATH (use --ouro <path>)'); return; }
       batch.sending = true;
       writeJson(stateFile, st);

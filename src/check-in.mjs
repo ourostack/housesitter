@@ -301,5 +301,5 @@ export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(pa
 /** Has ouro-v2 this message? Asked of its own journal, which it writes before the turn: a list kept here could miss one if this Mac went down in between. */
 export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) {
   const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
-  return String(r.stdout || '').trim() === '1';
+  return r.status === 0 && String(r.stdout || '').trim() === '1';
 }
