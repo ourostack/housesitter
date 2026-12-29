@@ -75,7 +75,10 @@ function refresh() {
   return asking;
 }
 
+let looked = 0; // when the last round ended
+
 async function round() {
+  if (Date.now() - looked > 16000) silent.clear(); // nobody was asked while a conversation or live screen was open, so that time was no silence
   const asked = new Set();
   // Draws once, when every KVM has answered, so no button moves under a thumb. A KVM that is slow or down holds up the rest for a moment only.
   let late = false;
@@ -101,6 +104,7 @@ async function round() {
     }));
   }
   clearTimeout(wait);
+  looked = Date.now();
   for (const kvm of unsure.keys()) if (!asked.has(kvm)) unsure.delete(kvm);
   draw();
   if ([...silent.keys()].some((kvm) => !lost(kvm))) setTimeout(() => { if (!document.hidden) refresh(); }, 1000);

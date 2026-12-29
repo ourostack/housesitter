@@ -55,12 +55,12 @@ async function page(t, initial) {
   });
   vm.runInContext(`${source}\nlet view = null; globalThis.page = { refresh, open(id) { view = { name: 'mac', id }; mac(); } };`, context);
   /** One round in which a KVM takes longer than the 1.5 seconds after which the page draws what it has, then gives no answer. */
-  const slow = async (frozen) => {
+  const slow = async (frozen, answer = (socket) => socket.destroy()) => {
     const round = context.page.refresh(), draws = timers.splice(0).find((x) => x.ms === 1500);
     while (held.length < frozen) await new Promise((next) => setTimeout(next, 5));
     draws.f();
     now += 5000;
-    held.splice(0).forEach((socket) => socket.destroy());
+    held.splice(0).forEach(answer);
     await round;
     now += 5000;
   };
@@ -174,3 +174,16 @@ for (const [what, macs, replies, line] of [
     assert.deepEqual(p.said.slice(2), ['All well.']);
   });
 }
+
+test('after a while in a conversation, a KVM that is slow to say it cannot check you is not called unreachable', async (t) => {
+  const p = await page(t, [remembered]);
+  p.replies.set('kvm.example', identity);
+  for (let i = 0; i < 3; i += 1) { await p.refresh(); p.advance(10000); }
+  const unsure = p.said.at(-1);
+  assert.match(unsure, /^Your KVM answers, but can't check/);
+  p.advance(60000);
+  p.replies.set('kvm.example', 'frozen');
+  const body = JSON.stringify(identity.body);
+  for (let i = 0; i < 3; i += 1) await p.slow(1, (socket) => socket.end(`HTTP/1.1 503 x\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`));
+  assert.deepEqual(p.said.slice(p.said.indexOf(unsure)), [unsure, 'Connecting…', unsure]);
+});
