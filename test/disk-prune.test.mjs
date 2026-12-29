@@ -31,6 +31,7 @@ function fake(over = {}) {
     linked: (x) => over.wts[x].linked !== false,
     branchDone: (x) => (over.done || []).includes(x),
     sessionPin: (x) => (over.pins || {})[x] || null,
+    sessionWaits: async (x) => (over.waits || {})[x] || null,
     archiveSessions: async (x) => { log.archived = [...(log.archived || []), x]; return over.archiveFail ? { ok: false, error: 'refused' } : { ok: true }; },
     open: (x) => (over.wts?.[x]?.open) || (over.landed?.[x]?.open) || (over.openFiles || []).includes(x),
     changedAt: (x) => NOW - (over.wts?.[x]?.ageMs ?? over.cloneAge?.[x] ?? 9 * DAY),
@@ -762,6 +763,18 @@ test('drainTargets reads every session id the drain configs name', async () => {
   fs.writeFileSync(path.join(dir, 'config.json'), '{"drains":[{"repo":"a/b","session":"3abdecbe-465a-4d40-870d-58c36ec65013"}]}');
   assert.deepEqual([...drainTargets(home)], ['3abdecbe-465a-4d40-870d-58c36ec65013']);
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('a low-disk pass keeps a merged session that still waits, says why, and takes the finished one', async () => {
+  const wts = { '/w/waits': {}, '/w/done': {} };
+  const said = 'its agent said something is still to come: "I\'ll look at 9am"';
+  const f = fake({ wts, used: Object.keys(wts), done: Object.keys(wts), waits: { '/w/waits': said } });
+  const lines = [];
+  const r = await pass({}, f.d, (l) => lines.push(l));
+  assert.deepEqual(f.log.archived, ['/w/done']);
+  assert.deepEqual(f.log.removed, ['/w/done']);
+  assert.ok(lines.some((l) => l.includes('/w/waits') && l.includes("I'll look at 9am")));
+  assert.equal(r.keeps.worktrees['its agent said something is still to come'], 1);
 });
 
 test('real branchDone: merged or remote-deleted branches are done; a branch with its own commits, or still at the tip, is not', async () => {

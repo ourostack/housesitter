@@ -38,8 +38,49 @@ export function openRequests(lines) {
   return { waits: v.filter((x) => x.kind === 'wait').map((x) => x.what), tools: v.filter((x) => x.kind === 'tool').map((x) => x.what) };
 }
 
-// The shells and background agents a session is still waiting on (Shepherd's loop reading, named for the guard).
-export const backgroundOf = (lines) => { const v = loopState(lines); const m = /^waiting on (.+)$/.exec(v.why || ''); return v.working && m ? m[1].split(', ') : []; };
+// The shells and background agents a session is still waiting on (Shepherd's loop reading, named for the guard). Shepherd calls a
+// finished task finished whatever is still running, so the same history is then read as if its turn had only ended.
+const TURN_ENDED = ['user.message', 'assistant.message', 'assistant.turn_end'].map((type) => JSON.stringify({ type, data: {} }));
+export const backgroundOf = (lines) => {
+  let v = loopState(lines);
+  if (v.why === 'task complete') v = loopState([...lines, ...TURN_ENDED]);
+  const m = /^waiting on (.+)$/.exec(v.why || '');
+  return v.working && m ? m[1].split(', ') : [];
+};
+
+const PROMISE = /\b(?:I|we)(?:['’]ll| will|['’]m going to| am going to|['’]re going to| are going to)\b(?! (?:not|never)\b)/i;
+const TO_COME = new RegExp([
+  String.raw`\b(?:waiting|awaiting|waits?) (?:for|on|until)\b`, String.raw`\bawaiting\b`, String.raw`\bpending\b`, String.raw`\bstill to come\b`,
+  String.raw`\b(?:look|check)(?:ing)? (?:again|back)\b`, String.raw`\bnext (?:look|check)\b`, String.raw`\bwill (?:look|check|retry|report|follow up|come back|be back|resume|revisit)\b`,
+  String.raw`\b(?:looking|checking|retrying|returning|reporting|resuming|continuing)\b.*\b(?:at \d|in \d|tomorrow|tonight|later|once|when)`,
+].join('|'), 'gi');
+const LATER = /\b(?:at \d|by \d|in \d|tomorrow|tonight|later|again|next|once|when|after|until|every)/i;
+// "If you want, I'll also..." and "I'll stop here" leave nothing to come, unless they name a time or an event.
+const OFFER = /\bif you\b|\blet me know\b|\bsay the word\b|\bhappy to\b|\bI['’]ll (?:stop|end|leave it) (?:here|there|at that)\b/i;
+const DENIED = /(?:\b(?:nothing|none|nobody|no one)(?: [\w'’]+){0,3}|(?:\b(?:no longer|not|never)|n['’]t)(?: \w+)?|\b(?:no|zero|0|without|any)(?: \w+){0,2}|\b(?:was|were|stopped|had been)(?: \w+)?) $/i;
+
+// What the agent last said is still to come ("I'll look at 9am", "waiting for the release"), as its own words, or null. Read
+// from its last message and the summary of a task it finished after that. Words are all such a wait leaves behind, so this
+// errs towards a wait: a wrong one keeps a session open, a missed one loses what somebody was promised.
+export function promiseOf(lines) {
+  let said = [];
+  for (const l of lines) {
+    if (!l || !/"(?:assistant\.message|session\.task_complete)"/.test(l)) continue;
+    const e = parse(l);
+    if (!e || e.agentId != null) continue;
+    if (e.type === 'assistant.message' && String(e.data?.content ?? '').trim()) said = [String(e.data.content)];
+    else if (e.type === 'session.task_complete' && e.data?.summary) said.push(String(e.data.summary));
+  }
+  for (const text of said) {
+    const plain = text.replace(/```[\s\S]*?(?:```|$)/g, '\n').replace(/^\s*>.*$/gm, '').replace(/[`*_]/g, '');
+    for (const sentence of plain.split(/(?<=[.!?])\s+|\n/)) {
+      const promised = PROMISE.test(sentence) && (LATER.test(sentence) || !OFFER.test(sentence));
+      const waits = [...sentence.matchAll(TO_COME)].some((m) => !DENIED.test(sentence.slice(0, m.index)));
+      if (promised || waits) return sentence.trim().slice(0, 160);
+    }
+  }
+  return null;
+}
 
 // Queued messages the app never delivered: still in a `session-queued-restart-recovery:<id>` entry more than FRESH_MS after
 // they were typed. They survive a restart, and nothing else reports them: on 2026-11-19 one

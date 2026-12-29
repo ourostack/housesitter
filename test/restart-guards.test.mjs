@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { openRequests, backgroundOf, draftText, tabDrafts, draftsOf, staleQueued, compareStates, gitState, FRESH_MS } from '../src/restart-guards.mjs';
+import { openRequests, backgroundOf, promiseOf, draftText, tabDrafts, draftsOf, staleQueued, compareStates, gitState, FRESH_MS } from '../src/restart-guards.mjs';
 
 const ev = (type, data = {}, extra = {}) => JSON.stringify({ type, data, timestamp: '2026-11-18T10:00:00Z', id: Math.random().toString(36), ...extra });
 const NOW = Date.parse('2026-11-19T02:00:00Z');
@@ -32,6 +32,26 @@ test('a background shell or agent a session owns is named', () => {
     ev('tool.execution_complete', { toolCallId: 'b', result: 'shellId: dev' }), ev('assistant.message', { toolRequests: [] }), ev('assistant.turn_end')];
   assert.deepEqual(backgroundOf(l), ['shell "dev server"']);
   assert.deepEqual(backgroundOf([...l, ev('system.notification', { kind: { shellId: 'dev' } })]), []);
+});
+
+test('a background shell still counts after the agent marks its task complete, until it ends', () => {
+  const l = [ev('session.start'), ev('user.message'), ev('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'rel', description: 'release watch' } }),
+    ev('tool.execution_complete', { toolCallId: 'b', result: 'shellId: rel' }), ev('assistant.message', { content: 'Done.', toolRequests: [{ name: 'task_complete' }] })];
+  for (const end of [[ev('session.task_complete')], [ev('session.task_complete'), ev('assistant.turn_end')], [ev('assistant.turn_end'), ev('session.task_complete')]]) {
+    assert.deepEqual(backgroundOf([...l, ...end]), ['shell "release watch"']);
+    assert.deepEqual(backgroundOf([...l, ev('system.notification', { kind: { shellId: 'rel' } }), ...end]), []);
+  }
+});
+
+test('promiseOf: what the agent last said is still to come, and nothing when it is finished', () => {
+  const says = (content, summary) => promiseOf([ev('user.message', { content: "I'll check at 9am" }), ev('assistant.message', { content }), ...(summary ? [ev('session.task_complete', { summary })] : [])]);
+  for (const t of ["I'll look at 9am.", 'Merged. I will check the release once it is out.', 'Fixed, not merged and still waiting for review.', 'Checks: pending', 'Checking again at 14:00.',
+    "**Next look:** tomorrow", "If you want it sooner, say so; I'll look again at 9am.", 'The fix has been waiting for a review for two days.', 'I’ll tell you when it ships.', 'Nothing failed, still waiting for the release.']) assert.ok(says(t), t);
+  for (const t of ['Fixed and released.', 'Nothing is left waiting for anyone.', 'No checks are pending.', "It isn't waiting for a review.", 'It was waiting for a lock; that is fixed.', "If you want, I'll add a test.", "I'll stop here.",
+    'Done.\n```\nwaiting for lock\n```', '> I will look at 9am\n\nThat is done.', 'I will not touch the old one.']) assert.equal(says(t), null, t);
+  assert.equal(says('Merged.', 'Still waiting for the release'), 'Still waiting for the release', 'a finished task says it in its summary');
+  assert.equal(promiseOf([ev('assistant.message', { content: "I'll look at 9am" }), ev('assistant.message', { content: 'Looked. All good.' })]), null, 'a kept promise is not one');
+  assert.equal(promiseOf([ev('assistant.message', { content: 'Done.' }), ev('assistant.message', { content: "I'll look at 9am" }, { agentId: 'sub' })]), null, "a subagent's words are not the agent's");
 });
 
 test('an unsent composer draft is read from disk', () => {

@@ -3,7 +3,7 @@
 // recoverable before it is taken and an unknown answer keeps the item. In this order:
 //   1. finished sessions: an app session idle for `sessionIdleMs`, not running, with no automation, no unarchived session it
 //      coordinates, not a drain target, nothing awaited or in flight in its history, whose checkout is clean, saved and
-//      finished (below), is archived through the app (reversible, worktree kept). A chat with
+//      finished (below), and whose agent didn't last say something is still to come (that one is listed), is archived through the app (reversible, worktree kept). A chat with
 //      no checkout is never taken. `flagOnly` lists them instead.
 //   2. finished worktrees: a linked worktree of any primary clone (~/code/*, the desk, the CIT workspace), wherever it lives,
 //      that is not locked, held (AgentBundles, a vault), a Housesitter release, a keeper or prewarm, in the app's reusable
@@ -21,7 +21,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { readTail } from '@ouro.bot/shepherd';
-import { backgroundOf, openRequests } from './restart-guards.mjs';
+import { backgroundOf, openRequests, promiseOf } from './restart-guards.mjs';
 
 // Stream-decompresses a gzipped JSONL history, keeping only a rolling tail window so large histories stay bounded in memory.
 export async function readTailGz(file, bytes = 262144) {
@@ -50,6 +50,7 @@ export async function readTailGz(file, bytes = 262144) {
 }
 
 const H = 3600000;
+const PROMISED = 'its agent said something is still to come';
 export const PR_LIST_LIMIT = 1000;
 export const HYGIENE = {
   enabled: true,
@@ -148,8 +149,24 @@ export function whyKeepBranch(b, t = HYGIENE) {
   return null;
 }
 
+// What a session whose folder is `sdir` still waits for, from its history alone, or null. No history is no wait; one that can't
+// be read counts as a wait. For the low-disk pass, which archives a session without the rest of whyKeepSession.
+export async function sessionWaits(sdir) {
+  const file = path.join(sdir, 'events.jsonl');
+  let lines;
+  try {
+    if (fs.existsSync(file)) lines = readTail(file);
+    else if (fs.existsSync(`${file}.gz`)) lines = await readTailGz(`${file}.gz`);
+    else return null;
+  } catch { return 'its history could not be read'; }
+  if (openRequests(lines).waits.length) return 'it waits on an answer';
+  if (backgroundOf(lines).length) return 'it waits on background work';
+  const said = promiseOf(lines);
+  return said ? `${PROMISED}: "${said}"` : null;
+}
+
 // Why an app session is kept, or null when it may be archived. `s`: { id, remote, running, automation, coordinates, drain,
-// idleAt, waits, tools, background, dir, exists, appPr, tips }; `tips` may be a function returning [facts for whyKeepTip].
+// idleAt, waits, tools, background, promise, dir, exists, appPr, tips }; `tips` may be a function returning [facts for whyKeepTip].
 export function whyKeepSession(s, now, t = HYGIENE) {
   if (s.remote) return 'it runs in the cloud';
   if (s.running) return 'it is running';
@@ -168,6 +185,7 @@ export function whyKeepSession(s, now, t = HYGIENE) {
   const tips = val(s.tips);
   if (!tips?.length) return 'nothing says its work finished';
   for (const c of tips) { const why = whyKeepTip(c); if (why) return why; }
+  if (s.promise) return PROMISED;
   return null;
 }
 
@@ -176,7 +194,7 @@ export async function hygiene(t, deps, ctx) {
   const { now, dry } = ctx;
   const started = Date.now();
   const over = () => Date.now() - started > t.budgetMs || Boolean(ctx.late?.());
-  const res = { sessions: [], flagged: [], worktrees: [], branches: [], bytes: 0, waiting: 0, keeps: {} };
+  const res = { sessions: [], flagged: [], promised: [], worktrees: [], branches: [], bytes: 0, waiting: 0, keeps: {} };
   const keep = (cat, why) => { const c = (res.keeps[cat] ||= {}); c[why] = (c[why] || 0) + 1; ctx.keep?.(cat, why); };
   const verb = (did, would) => (dry ? would : did);
   const archived = new Set();
@@ -189,6 +207,7 @@ export async function hygiene(t, deps, ctx) {
   for (const s of sessions || []) {
     if (sessionsOver()) { res.waiting++; continue; }
     const why = whyKeepSession(s, now, t);
+    if (why === PROMISED) res.promised.push({ id: s.id, dir: s.dir, said: s.promise });
     if (why) { keep('hygiene sessions', why); continue; }
     if (t.flagOnly) { res.flagged.push({ id: s.id, dir: s.dir }); continue; }
     if (res.sessions.length >= t.archivesPerPass) { keep('hygiene sessions', 'the per-pass archive cap was reached'); continue; }
@@ -200,6 +219,7 @@ export async function hygiene(t, deps, ctx) {
     archived.add(s.id);
     res.sessions.push({ id: s.id, dir: s.dir });
   }
+  if (res.promised.length) ctx.out?.(`hygiene: left ${res.promised.length} session(s) open that still have something to come: ${res.promised.map((x) => `${x.id.slice(0, 8)} ("${x.said}")`).join(', ')}`);
   if (res.flagged.length) ctx.out?.(`hygiene: ${res.flagged.length} finished session(s) would be archived (flag_only): ${res.flagged.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
   if (res.sessions.length) ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} finished session(s): ${res.sessions.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
 
@@ -470,7 +490,7 @@ export function realHygieneDeps(x) {
               } else {
                 try {
                   const lines = await readTailGz(gzFile);
-                  hist = { mtime: gzStat.mtimeMs, open: openRequests(lines), background: backgroundOf(lines) };
+                  hist = { mtime: gzStat.mtimeMs, open: openRequests(lines), background: backgroundOf(lines), promise: promiseOf(lines) };
                 } catch { hist = {}; }
               }
             }
@@ -481,7 +501,7 @@ export function realHygieneDeps(x) {
           try {
             const mtime = fs.statSync(file).mtimeMs;
             const lines = readTail(file);
-            hist = { mtime, open: openRequests(lines), background: backgroundOf(lines) };
+            hist = { mtime, open: openRequests(lines), background: backgroundOf(lines), promise: promiseOf(lines) };
             return hist;
           } catch (e) {
             if (e?.code !== 'ENOENT') { hist = {}; return hist; }
@@ -500,6 +520,7 @@ export function realHygieneDeps(x) {
         Object.defineProperty(s, 'idleAt', { enumerable: true, get: () => Math.max(history().mtime || 0, ...(history().mtime ? [Date.parse(r.updated) || 0] : [])) });
         for (const k of ['waits', 'tools']) Object.defineProperty(s, k, { enumerable: true, get: () => history().open?.[k] || [] });
         Object.defineProperty(s, 'background', { enumerable: true, get: () => history().background || [] });
+        Object.defineProperty(s, 'promise', { enumerable: true, get: () => history().promise || null });
         s.tips = () => sessionTips(r);
         out.push(s);
       }

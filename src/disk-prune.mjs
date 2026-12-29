@@ -51,7 +51,7 @@ import { realDeps, snapshot, stateDir } from './copilot-app.mjs';
 import { iso, readJson, realTell, writeJson } from './recovery.mjs';
 import { withBlock } from './lean-hook.mjs';
 import { sessionIndex } from './session-index.mjs';
-import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mjs';
+import { hygiene, hygieneSettings, realHygieneDeps, sessionWaits } from './worktree-hygiene.mjs';
 import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
@@ -521,7 +521,7 @@ export async function pass(opts, deps, say = () => {}) {
     const gt = deps.gitTimeouts?.() || [];
     const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes ? deps.usage().free : before.free), ms, phases,
       reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {}, ...(spotlight.length ? { spotlightJournals: spotlight } : {}),
-      ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
+      ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, promised: hyg.promised, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
       ...(shared ? { sharedFiles: shared } : {}),
       ...(smaller ? { sessionLogs: smaller } : {}),
       ...(packs ? { gitPacks: packs, after: res.after ?? deps.usage().free } : {}),
@@ -961,12 +961,14 @@ export async function pass(opts, deps, say = () => {}) {
     if (done()) break;
     // A session still lists the worktree, but its branch is merged or gone: the work is on the remote, so only the quiet and open rules remain.
     // Never when the session is running, has an automation, coordinates others or is a drain target: its wake would find no folder.
-    const pin = used.has(dir) ? (deps.sessionPin ? deps.sessionPin(dir) : 'session state unknown') : null;
-    const finished = used.has(dir) && !pin && !deps.protectedBy?.(dir) && Boolean(deps.branchDone?.(dir));
+    let pin = used.has(dir) ? (deps.sessionPin ? deps.sessionPin(dir) : 'session state unknown') : null;
+    let finished = used.has(dir) && !pin && !deps.protectedBy?.(dir) && Boolean(deps.branchDone?.(dir));
+    // Read only once the rest says finished: a history can be long.
+    if (finished && (pin = await deps.sessionWaits?.(dir) || null)) finished = false;
     const w = { dir, linked: deps.linked(dir), usedByApp: used.has(dir) && !finished, open: false, changedAt: 0, protectedBy: deps.protectedBy?.(dir) || null };
     if (w.linked && !w.usedByApp && !w.protectedBy) { w.open = deps.open(dir); if (!w.open) w.changedAt = deps.changedAt(dir); }
     const why = whyKeep(w, now, t);
-    if (why) { keep('worktrees', pin || why); out(`kept ${dir}: ${why}${pin ? ` (${pin})` : ''}`); continue; }
+    if (why) { keep('worktrees', pin ? pin.replace(/: ".*$/s, '') : why); out(`kept ${dir}: ${why}${pin ? ` (${pin})` : ''}`); continue; }
     const n = deps.size(dir);
     if (!opts.dry_run) {
       let g, b = null;
@@ -2293,6 +2295,16 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         if (runningIds.has(sid)) return 'session is running';
         if (autoIds.has(sid)) return 'session has an automation or coordinates others';
         if (drainIds.has(sid)) return 'session is a drain target';
+      }
+      return null;
+    },
+    // What a session using this worktree still waits for, or null.
+    sessionWaits: async (d) => {
+      const rd = canon(d);
+      for (const r of appRows || []) {
+        if (r.p !== d && canon(r.p) !== rd) continue;
+        const why = await sessionWaits(path.join(sessions, r.sid));
+        if (why) return why;
       }
       return null;
     },

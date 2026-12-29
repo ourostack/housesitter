@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
-import { HYGIENE, hygiene, hygieneSettings, prFacts, readTailGz, realHygieneDeps, whyKeepBranch, whyKeepSession, whyKeepTip, whyKeepWorktree } from '../src/worktree-hygiene.mjs';
+import { HYGIENE, hygiene, hygieneSettings, prFacts, readTailGz, realHygieneDeps, sessionWaits, whyKeepBranch, whyKeepSession, whyKeepTip, whyKeepWorktree } from '../src/worktree-hygiene.mjs';
 import { pass, realDiskDeps } from '../src/disk-prune.mjs';
 
 const H = 3600000, GIB = 1073741824;
@@ -79,7 +79,7 @@ test('whyKeepSession: running, automated, coordinating, recent, waiting, chat-on
   const kept = [
     [{ running: true }, /running/], [{ automation: true }, /automation/], [{ coordinates: true }, /coordinates/], [{ automation: null }, /could not be read/],
     [{ drain: true }, /drain/], [{ remote: true }, /cloud/], [{ idleAt: NOW - 5 * H }, /active in the last 6 h/], [{ idleAt: 0 }, /history/],
-    [{ waits: ['ask_user'] }, /answer/], [{ tools: ['t1'] }, /tool call/], [{ background: ['shell'] }, /background/],
+    [{ waits: ['ask_user'] }, /answer/], [{ tools: ['t1'] }, /tool call/], [{ background: ['shell'] }, /background/], [{ promise: "I'll look at 9am" }, /still to come/],
     [{ dir: null }, /chat/], [{ appPr: 'open' }, /PR is open/], [{ exists: false }, /missing/], [{ tips: [] }, /nothing says/],
     [{ tips: [{ ...done, landedBy: null, pr: { known: true, open: '#7' } }] }, /open PR/], [{ tips: [done, { ...done, dirty: true }] }, /uncommitted/],
   ];
@@ -126,6 +126,16 @@ function fakeDeps(o = {}) {
   };
   return { d, log };
 }
+
+test('hygiene: a session whose agent promised a later look stays open and is listed with its words; the finished one goes', async () => {
+  const base = (await fakeDeps().d.sessions())[0];
+  const { d, log } = fakeDeps({ sessions: [base, { ...base, id: 'promised-session', dir: '/wt/p', promise: "I'll look at 9am" }] });
+  const lines = [];
+  const r = await hygiene(HYGIENE, d, { now: NOW, dry: false, out: (l) => lines.push(l) });
+  assert.deepEqual(log.archived, ['s1-session']);
+  assert.deepEqual(r.promised, [{ id: 'promised-session', dir: '/wt/p', said: "I'll look at 9am" }]);
+  assert.ok(lines.some((l) => l.includes('promised') && l.includes("I'll look at 9am")));
+});
 
 test('hygiene: archives the finished session first, then removes its worktree and the finished one, then merged branches', async () => {
   const { d, log } = fakeDeps();
@@ -321,6 +331,22 @@ test('readTailGz: returns complete tail lines from gzipped JSONL and rejects cor
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('sessionWaits: an answer, a shell after task_complete, a promise or an unreadable history; nothing for a finished or absent one', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-waits-'));
+  const e = (type, data = {}) => JSON.stringify({ type, data });
+  const put = (id, ls, gz) => { const d = path.join(root, id); fs.mkdirSync(d); const t = `${ls.join('\n')}\n`; fs.writeFileSync(path.join(d, gz ? 'events.jsonl.gz' : 'events.jsonl'), gz ? zlib.gzipSync(t) : t); return d; };
+  const shell = [e('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'rel' } }), e('tool.execution_complete', { toolCallId: 'b', result: 'shellId: rel' })];
+  try {
+    assert.match(await sessionWaits(put('ask', [e('user_input.requested', { requestId: 'r' })])), /answer/);
+    assert.match(await sessionWaits(put('shell', [...shell, e('session.task_complete')])), /background/);
+    assert.match(await sessionWaits(put('words', [e('assistant.message', { content: "I'll look at 9am" })], true)), /still to come: "I'll look at 9am"/);
+    assert.equal(await sessionWaits(put('done', [e('assistant.message', { content: 'Released.' }), e('session.task_complete')])), null);
+    assert.equal(await sessionWaits(path.join(root, 'none')), null);
+    fs.mkdirSync(path.join(root, 'bad')); fs.writeFileSync(path.join(root, 'bad', 'events.jsonl.gz'), 'x');
+    assert.match(await sessionWaits(path.join(root, 'bad')), /could not be read/);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) and falls back to updated_at only when session-state/<id> is absent', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-sess-')));
   const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
@@ -331,7 +357,7 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     fs.writeFileSync(path.join(repo, 'a'), '1'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'a'); g(repo, 'push', '-q', 'origin', 'main');
     g(repo, 'remote', 'set-head', 'origin', 'main');
     const mkWt = (name) => { const d = path.join(root, `wt-${name}`); g(repo, 'worktree', 'add', '-q', d, '-b', name); return d; };
-    const wts = { clean: mkWt('gz-clean'), wait: mkWt('gz-wait'), bad: mkWt('gz-bad'), nodir: mkWt('no-dir'), empty: mkWt('empty-dir') };
+    const wts = { clean: mkWt('gz-clean'), wait: mkWt('gz-wait'), bad: mkWt('gz-bad'), shell: mkWt('done-shell'), words: mkWt('gz-words'), done: mkWt('done-done'), nodir: mkWt('no-dir'), empty: mkWt('empty-dir') };
     const copilotHome = path.join(root, '.copilot');
     const oldDate = new Date(NOW - 10 * H);
     const putGz = (id, content) => {
@@ -344,12 +370,19 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     putGz('gz-clean', zlib.gzipSync(`${JSON.stringify({ type: 'session.start' })}\n${JSON.stringify({ type: 'session.idle' })}\n`));
     putGz('gz-wait', zlib.gzipSync(`${JSON.stringify({ type: 'session.start' })}\n${JSON.stringify({ type: 'user_input.requested', data: { requestId: 'r1' } })}\n`));
     putGz('gz-bad', Buffer.from('corrupt-bytes'));
+    const e = (type, data = {}) => JSON.stringify({ type, data });
+    const shell = [e('session.start'), e('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'rel' } }), e('tool.execution_complete', { toolCallId: 'b', result: 'shellId: rel' })];
+    const finish = [e('assistant.message', { content: 'Done.' }), e('assistant.turn_end'), e('session.task_complete', { summary: 'Fixed and released.' })];
+    const putPlain = (id, ls) => { const dir = path.join(copilotHome, 'session-state', id); fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, 'events.jsonl'); fs.writeFileSync(f, `${ls.join('\n')}\n`); fs.utimesSync(f, oldDate, oldDate); };
+    putPlain('done-shell', [...shell, ...finish]);
+    putPlain('done-done', [...shell, e('system.notification', { kind: { shellId: 'rel' } }), ...finish]);
+    putGz('gz-words', zlib.gzipSync(`${[e('session.start'), e('assistant.message', { content: "Merged. I'll look at 9am." }), e('assistant.turn_end')].join('\n')}\n`));
     fs.mkdirSync(path.join(copilotHome, 'session-state', 'empty-dir'), { recursive: true });
     // no-dir intentionally has no session-state/no-dir folder at all
 
     const oldIso = oldDate.toISOString();
     const sessionRows = Object.entries(wts).map(([k, dir]) => ({
-      id: k === 'clean' ? 'gz-clean' : k === 'wait' ? 'gz-wait' : k === 'bad' ? 'gz-bad' : k === 'nodir' ? 'no-dir' : 'empty-dir',
+      id: k === 'clean' ? 'gz-clean' : k === 'wait' ? 'gz-wait' : k === 'bad' ? 'gz-bad' : k === 'nodir' ? 'no-dir' : k === 'empty' ? 'empty-dir' : path.basename(dir).replace(/^wt-/, ''),
       running: 0, loc: 'local', updated: oldIso, wtype: 'worktree', branch: path.basename(dir).replace(/^wt-/, ''), pr: null, dir,
     }));
     const q = async (sql) => {
@@ -369,6 +402,9 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
     assert.equal(whyKeepSession(byId['gz-clean'], NOW), null, 'clean compressed history is archiveable');
     assert.match(whyKeepSession(byId['gz-wait'], NOW), /answer/, 'unanswered ask_user inside compressed history keeps session');
+    assert.match(whyKeepSession(byId['done-shell'], NOW), /background/, 'a shell still open after task_complete keeps session');
+    assert.match(whyKeepSession(byId['gz-words'], NOW), /still to come/, 'a promise in the last message keeps session');
+    assert.equal(whyKeepSession(byId['done-done'], NOW), null, 'a finished task whose shell ended is archiveable');
     assert.match(whyKeepSession(byId['gz-bad'], NOW), /history could not be read/, 'corrupt compressed history fails closed');
     assert.equal(whyKeepSession(byId['no-dir'], NOW), null, 'absent session-state/<id> dir falls back to updated_at');
     assert.match(whyKeepSession(byId['empty-dir'], NOW), /history could not be read/, 'existing session-state/<id> dir missing events file still fails closed');
