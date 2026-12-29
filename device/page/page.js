@@ -75,7 +75,12 @@ function refresh() {
   return asking;
 }
 
+let looked = 0; // when the last round ended
+
 async function round() {
+  // Nobody is asked while a conversation or live screen is open, so that time counts for nothing: what was known before still is.
+  const away = Date.now() - looked;
+  if (away > 16000) for (const times of [silent, unsure]) for (const [kvm, at] of times) times.set(kvm, at + away);
   const asked = new Set();
   // Draws once, when every KVM has answered, so no button moves under a thumb. A KVM that is slow or down holds up the rest for a moment only.
   let late = false;
@@ -101,14 +106,11 @@ async function round() {
     }));
   }
   clearTimeout(wait);
+  looked = Date.now();
   for (const kvm of unsure.keys()) if (!asked.has(kvm)) unsure.delete(kvm);
   draw();
   if ([...silent.keys()].some((kvm) => !lost(kvm))) setTimeout(() => { if (!document.hidden) refresh(); }, 1000);
   if ([...answers.values()].some(Boolean)) localStorage.setItem('macs', JSON.stringify(known.map(({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }) => ({ page, kvm, housesitter, name, kind, agent, word, tone, note, at, since }))));
-  else if (![...asked].every(lost)) say('summary', 'Connecting…');
-  else if ([...asked].every(identity)) say('summary', asked.size > 1 ? "Your KVMs answer, but can't check who you are: Tailscale on them isn't saying who's asking. This keeps trying." : `Your KVM ${UNSURE}`);
-  else if ([...asked].some(identity)) say('summary', `${cannotCheck() || "Your KVM can't check who you are."} Can't reach the rest: check that they have power and network.`);
-  else say('summary', "Can't reach any KVM. Check that Tailscale is on; this is what they last said.");
 }
 
 const DOING = { unlock: 'Unlocking it…', power_cycle: "Making sure it's really frozen. This takes about two minutes, then it restarts.", power_on: 'Turning it on…' };
@@ -119,13 +121,23 @@ function cannotCheck() {
   return them.length ? `${them.length > 1 ? `${them.length} KVMs` : `${them[0].name}'s KVM`} can't check who you are.` : '';
 }
 
+/** What there is to say while no KVM gives a usable answer, or ''. What the Macs last said is not how they are now. */
+function noAnswer() {
+  if ([...answers.values()].some(Boolean)) return '';
+  const kvms = [...new Set(['', ...known.filter((m) => m.page).map(kvmOf)])];
+  if (!kvms.every(lost)) return 'Connecting…';
+  if (kvms.every(identity)) return kvms.length > 1 ? "Your KVMs answer, but can't check who you are: Tailscale on them isn't saying who's asking. This keeps trying." : `Your KVM ${UNSURE}`;
+  if (kvms.some(identity)) return `${cannotCheck() || "Your KVM can't check who you are."} Can't reach the rest: check that they have power and network.`;
+  return "Can't reach any KVM. Check that Tailscale is on; this is what they last said.";
+}
+
 function draw() {
   const need = known.filter((m) => ['bad', 'warn'].includes(m.tone));
   const same = need.filter((m) => m.word === need[0].word);
   const rest = need.length - same.length;
   const names = same.length > 2 ? `${same[0].name} and ${same.length - 1} others` : same.map((m) => m.name).join(' and ');
   const who = cannotCheck();
-  say('summary', ((!known.length ? 'Looking for your Macs…' : !need.length ? (who ? '' : 'All well.') : `${names}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`) + (who && ` ${who}`)).trim());
+  say('summary', noAnswer() || ((!known.length ? 'Looking for your Macs…' : !need.length ? (who ? '' : 'All well.') : `${names}: ${need[0].word.toLowerCase()}.${rest ? ` ${rest} other${rest === 1 ? ' needs' : 's need'} a look.` : ''}`) + (who && ` ${who}`)).trim());
   const chat = sitter();
   redraw('sitter', chat ? [row(Object.assign(new Image(), { src: '/icon-180.png', alt: '' }), 'Housesitter', [el('span', 'Ask about your Macs')], () => go('talk'))] : []);
   redraw('macs', known.map((m) => row(picture(m), m.name, [el('span', m.word, m.tone), m.since ? ` since ${when(m.since)}` : [cap(m.kind), m.agent].filter(Boolean).map((x) => ` · ${x}`).join('')], () => go('mac', idOf(m)))));
@@ -554,4 +566,4 @@ navigator.serviceWorker?.addEventListener('message', answered);
 refresh().then(() => { if (location.hash === '#talk') { history.replaceState(null, '', '/'); answered(); } }).then(peek);
 if ('PushManager' in self && Notification.permission === 'granted') notify().catch(() => {}); // the phone's address for us can change
 setInterval(() => { if (!document.hidden && (!view || view.name === 'mac')) refresh(); }, 10000);
-document.addEventListener('visibilitychange', () => { silent.clear(); if (!document.hidden && (!view || view.name === 'mac')) refresh().then(peek); });
+document.addEventListener('visibilitychange', () => { silent.clear(); unsure.clear(); if (!document.hidden && (!view || view.name === 'mac')) refresh().then(peek); });
