@@ -55,10 +55,11 @@ async function page(t, initial) {
   });
   vm.runInContext(`${source}\nlet view = null; globalThis.page = { refresh, open(id) { view = { name: 'mac', id }; mac(); } };`, context);
   /** One round in which a KVM takes longer than the 1.5 seconds after which the page draws what it has, then gives no answer. */
-  const slow = async (frozen, answer = (socket) => socket.destroy()) => {
+  const slow = async (frozen, answer = (socket) => socket.destroy(), meanwhile = () => {}) => {
     const round = context.page.refresh(), draws = timers.splice(0).find((x) => x.ms === 1500);
     while (held.length < frozen) await new Promise((next) => setTimeout(next, 5));
     draws.f();
+    meanwhile();
     now += 5000;
     held.splice(0).forEach(answer);
     await round;
@@ -175,15 +176,30 @@ for (const [what, macs, replies, line] of [
   });
 }
 
-test('after a while in a conversation, a KVM that is slow to say it cannot check you is not called unreachable', async (t) => {
-  const p = await page(t, [remembered]);
-  p.replies.set('kvm.example', identity);
-  for (let i = 0; i < 3; i += 1) { await p.refresh(); p.advance(10000); }
-  const unsure = p.said.at(-1);
-  assert.match(unsure, /^Your KVM answers, but can't check/);
-  p.advance(60000);
-  p.replies.set('kvm.example', 'frozen');
+test('a while in a conversation takes back nothing the page knew, however slowly a KVM then says it cannot check you', async (t) => {
+  const garage = { ...remembered, name: 'Garage', page: 'http://other.example/' };
   const body = JSON.stringify(identity.body);
-  for (let i = 0; i < 3; i += 1) await p.slow(1, (socket) => socket.end(`HTTP/1.1 503 x\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`));
-  assert.deepEqual(p.said.slice(p.said.indexOf(unsure)), [unsure, 'Connecting…', unsure]);
+  const cannot = (socket) => socket.end(`HTTP/1.1 503 x\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`);
+  for (const macs of [[garage], [remembered, garage]]) {
+    const p = await page(t, macs);
+    const studio = macs.length > 1;
+    p.replies.set('kvm.example', studio ? { status: 200, body: { macs: [{ ...remembered, here: true }, garage] } } : identity);
+    p.replies.set('other.example', identity);
+    for (let i = 0; i < 3; i += 1) { await p.refresh(); p.advance(10000); }
+    const known = p.said.at(-1);
+    assert.match(known, studio ? /^Garage's KVM can't check who you are/ : /^Your KVMs answer, but can't check/);
+    p.open(garage.page);
+    const about = p.text('about'), tries = p.said.length;
+    assert.match(about, /can't check who you are/);
+    p.advance(60000);
+    if (!studio) p.replies.set('kvm.example', 'frozen');
+    p.replies.set('other.example', 'frozen');
+    for (let i = 0; i < 3; i += 1) {
+      await p.slow(studio ? 1 : 2, cannot, () => { p.open(garage.page); assert.equal(p.text('about'), about); });
+      p.open(garage.page);
+      assert.equal(p.text('about'), about);
+    }
+    assert.deepEqual(p.said.slice(tries), []);
+    assert.equal(p.text('summary'), known);
+  }
 });
