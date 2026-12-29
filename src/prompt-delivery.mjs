@@ -62,7 +62,7 @@ export function readPromptLoginSession({ run = spawnSync } = {}) {
       if (!Number.isSafeInteger(uid) || uid <= 0 || !console.isCharacterDevice() || console.uid !== BigInt(uid)) throw new Error('No owned console login');
     };
     ownedConsole();
-    const options = { encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024, shell: false, windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } };
+    const options = { encoding: 'utf8', timeout: 120000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024, shell: false, windowsHide: true, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } };
     // loginwindow's real user remains root; pgrep selects its effective user.
     const found = run('/usr/bin/pgrep', ['-x', '-u', String(uid), 'loginwindow'], options);
     if (found.status !== 0 || found.error || found.signal || !/^[1-9]\d*$/.test(found.stdout.trim())) throw new Error('Own login process is unavailable or ambiguous');
@@ -81,7 +81,7 @@ export function readPromptLoginSession({ run = spawnSync } = {}) {
   }
 }
 
-export function promptDelivery({ state, now = Date.now(), observedAt = now, observedLogin, causes = readPromptCauses(state), loginSession = readPromptLoginSession }) {
+export function promptDelivery({ state, now = Date.now(), observedAt = now, observedLogin, causes = readPromptCauses(state), loginSession = readPromptLoginSession, clock = () => now }) {
   const file = path.join(state, 'prompt-delivery.json');
   const currentLogin = () => typeof loginSession === 'function' ? loginSession() : loginSession;
   const locked = (work) => {
@@ -168,7 +168,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
   const sameSelection = (ledger, selection) => selection.loginSession === ledger.loginSession
     && selection.sightings.every((selected) => ledger.sightings.some((s) => s.key === selected.key && s.generation === selected.generation && s.up))
     && selection.windows.every((w) => identity(w, ledger, false) === selection.identity);
-  const currentSelection = (ledger, selection) => currentLogin() === selection.loginSession && sameSelection(ledger, selection);
+  const currentSelection = (ledger, selection, session) => session === selection.loginSession && sameSelection(ledger, selection);
   return {
     remember(selection, windows) { return locked((ledger) => {
       if (!sameSelection(ledger, selection)) return;
@@ -180,18 +180,22 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
           && JSON.stringify(learning) !== JSON.stringify(learningOf(sighting.learning ?? {}))) sighting.learning = { ...learning, updatedAt: now };
       }
     }); },
-    commitRoute(inboundKey, fingerprint, promptGuard) { return locked((ledger) => {
+    commitRoute(inboundKey, fingerprint, promptGuard) {
+      const guard = promptGuard?.();
+      return locked((ledger) => {
       if (!identifier(inboundKey) || typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error('Invalid prompt route commitment; prompt delivery is held');
-      if (promptGuard && promptGuard(ledger) !== true) return false;
+      if (guard && guard(ledger) !== true) return false;
       const episode = ledger.episodes.find((e) => e.inboundKey === inboundKey), route = ledger.routes.find((r) => r.inboundKey === inboundKey);
       if (episode?.informationalAttemptedAt !== undefined || episode?.status === 'recovered' || (route && route.fingerprint !== fingerprint)) return false;
       if (!route) ledger.routes.push({ inboundKey, fingerprint });
       return true; // A route commitment is not an admission receipt.
     }); },
-    groups(windows) { return locked((ledger) => {
+    groups(windows) {
+      const session = currentLogin();
+      const now = clock();
+      return locked((ledger) => {
       if (!Number.isFinite(observedAt)) throw new Error('Unknown prompt observation time; prompt delivery is held');
       if (observedAt < (ledger.observedAt ?? 0)) return [];
-      const session = currentLogin();
       if (!identifier(session)) throw new Error('Unknown prompt login session; prompt delivery is held');
       if (observedLogin !== undefined && session !== observedLogin) return [];
       const changedLogin = ledger.loginSession !== undefined && ledger.loginSession !== session;
@@ -250,8 +254,10 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
       }));
     }); },
     async send(selection, text, tell, options) {
+      const session = currentLogin();
+      let now = clock();
       const attempt = locked((ledger) => {
-        if (!currentSelection(ledger, selection)) return null;
+        if (!currentSelection(ledger, selection, session)) return null;
         const key = identity(selection.windows[0], ledger, false);
         if (!key || key !== selection.identity) return null;
         let e = ledger.episodes.find((r) => r.identity === key);
@@ -285,26 +291,48 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         return { ...result, admitted: false, informationalAttempted: true };
       };
       if (informational) return sendInformation({ ok: false, blocked: true, missingRecipient: true });
-      const r = await tell(text, { ...options, actionable: true, inboundKey, promptGuard: (ledger) => currentSelection(ledger, selection) });
+      const r = await tell(text, { ...options, actionable: true, inboundKey, promptGuard: () => {
+        const session = currentLogin();
+        return (ledger) => currentSelection(ledger, selection, session);
+      } });
       locked((ledger) => {
         const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
         if (r.ok) { if (e.status !== 'recovered') e.status = 'accepted'; e.acceptedAt = now; e.outcome = 'accepted'; }
         else if (e.status === 'pending' && e.attemptedAt === now) e.outcome = r.blocked ? 'blocked' : 'unconfirmed';
       });
       if (r.missingRecipient) {
+        const session = currentLogin();
+        const informationalAt = clock();
         const reserved = locked((ledger) => {
           const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
           // A prior attempt may already have admitted it. An ordinary queue cannot deduplicate that uncertainty.
-          if (!currentSelection(ledger, selection) || e.status !== 'pending' || e.attempts !== 1 || e.attemptedAt !== now || e.informationalAttemptedAt !== undefined
+          if (!currentSelection(ledger, selection, session) || e.status !== 'pending' || e.attempts !== 1 || e.attemptedAt !== now || e.informationalAttemptedAt !== undefined
             || ledger.routes.some((r) => r.inboundKey === inboundKey)) return false;
-          e.informationalAttemptedAt = now; e.outcome = 'informational-unconfirmed';
+          e.informationalAttemptedAt = informationalAt; e.attemptedAt = informationalAt; e.outcome = 'informational-unconfirmed';
           return true;
         });
-        if (reserved) return sendInformation(r);
+        if (reserved) { now = informationalAt; return sendInformation(r); }
       }
       return r;
     },
   };
+}
+
+// This reservation belongs only to a bounded prompt worker, never to ledger readers or writers.
+export async function promptJob(state, kind, work) {
+  if (!['heartbeat', 'check-in'].includes(kind)) throw new Error('Invalid prompt job');
+  fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+  const file = path.join(state, `prompt-${kind}.txn.db`);
+  fs.closeSync(fs.openSync(file, 'a', 0o600));
+  const { DatabaseSync } = sqlite(), transaction = new DatabaseSync(file);
+  try { transaction.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE'); }
+  catch (e) {
+    transaction.close();
+    if (e.errcode === 5) return false;
+    throw e;
+  }
+  try { await work(); return true; }
+  finally { transaction.close(); }
 }
 
 // An operator supplies an existing authorized door, not a command to grant trust.

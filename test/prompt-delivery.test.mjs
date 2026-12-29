@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { authorizedPromptTell, promptDelivery as realPromptDelivery, readPromptCauses, readPromptLoginSession, runPromptRecipient } from '../src/prompt-delivery.mjs';
+import { authorizedPromptTell, promptDelivery as realPromptDelivery, promptJob, readPromptCauses, readPromptLoginSession, runPromptRecipient } from '../src/prompt-delivery.mjs';
+import { runPromptJob, startPromptJob } from '../src/prompt-job.mjs';
 import { openPrompts, pass, readPromptsNow, tellOfPrompts } from '../src/prompts.mjs';
 import { realTell } from '../src/recovery.mjs';
 
@@ -196,6 +197,115 @@ test('unavailable or ambiguous own-login observations hold without changing an a
     boot = valid;
   }
   assert.deepEqual(realPromptDelivery({ state, causes: [], loginSession, now: T0 + 15 * MIN }).groups([window(1)]), []);
+});
+
+test('twenty-second login commands keep the fast key, login and boot boundaries, and leave the ledger available', async (t) => {
+  if (process.getuid) t.mock.method(process, 'getuid', () => 501);
+  else { process.getuid = () => 501; t.after(() => { delete process.getuid; }); }
+  const stat = fs.statSync;
+  t.mock.method(fs, 'statSync', (file, ...args) => file === '/dev/console'
+    ? { isCharacterDevice: () => true, uid: 501n } : stat(file, ...args));
+  const state = stateOf(t), sent = [], fast = [], calls = [];
+  let slow = false, pid = 123, boot = '00000000-0000-4000-8000-000000000001', elapsed = 0;
+  const loginSession = () => readPromptLoginSession({ run: (file, args, options) => {
+    calls.push(file);
+    if (slow) {
+      elapsed += 20000;
+      if (options.timeout <= 20000) return { status: null, error: new Error('synthetic twenty-second command timed out'), stdout: '' };
+      const writer = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import { promptDelivery } from ${JSON.stringify(new URL('../src/prompt-delivery.mjs', import.meta.url).href)};
+        promptDelivery({ state: process.argv[1], causes: [], loginSession: 'synthetic-login' })
+          .commitRoute('unrelated-route', 'a'.repeat(64));
+      `, state], { encoding: 'utf8', timeout: 10000 });
+      assert.equal(writer.status, 0, `login lookup must not reserve the ledger: ${writer.stderr}`);
+    }
+    return { status: 0, stdout: file === '/usr/bin/pgrep' ? `${pid}\n` : file === '/bin/ps'
+      ? `${pid} 501 Wed Dec 23 10:00:00 2026 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\n` : `${boot}\n` };
+  } });
+  const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+    promptExecute: async (_, request) => request.kind === 'capabilities'
+      ? { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true }
+      : (sent.push(request.inbound_key), { protocol: PROTOCOL, inbound_key: request.inbound_key, accepted: true }) });
+  const options = { state, name: 'Synthetic Mac', causes: [], deps: { ...deps, loginSession } };
+  await tellOfPrompts([window(1)], async (_, o) => { fast.push(o.inboundKey); return { ok: true }; },
+    { ...options, state: stateOf(t), now: T0 + 5 * MIN });
+  slow = true;
+  for (const minute of [5, 10, 15, 20, 40, 60]) await tellOfPrompts([window(1)], tell, { ...options, now: T0 + minute * MIN });
+  assert.deepEqual(sent, fast, 'the slow commands send once with exactly the fast-path key');
+  assert.ok(elapsed >= 60000 && calls.includes('/usr/sbin/sysctl'));
+  pid = 124;
+  await tellOfPrompts([window(1)], tell, { ...options, now: T0 + 65 * MIN });
+  boot = '00000000-0000-4000-8000-000000000002';
+  await tellOfPrompts([window(1)], tell, { ...options, now: T0 + 70 * MIN });
+  assert.equal(new Set(sent).size, 3, 'a new login and a reboot each get a fresh key');
+});
+
+test('prompt work is single-flight without reserving the delivery ledger, and failures release it', async (t) => {
+  const state = stateOf(t);
+  let release, started;
+  const ready = new Promise((resolve) => { started = resolve; });
+  const waiting = new Promise((resolve) => { release = resolve; });
+  const first = promptJob(state, 'heartbeat', async () => { started(); await waiting; });
+  await ready;
+  assert.equal(await promptJob(state, 'heartbeat', () => assert.fail('overlapping prompt lookup')), false);
+  assert.equal(promptDelivery({ state, causes: [] }).commitRoute('unrelated-route', 'a'.repeat(64)), true);
+  assert.equal(await promptJob(state, 'check-in', () => {}), true, 'check-in work is independent of the heartbeat');
+  release();
+  assert.equal(await first, true);
+  await assert.rejects(promptJob(state, 'heartbeat', () => { throw new Error('synthetic timeout'); }), /synthetic timeout/);
+  assert.equal(await promptJob(state, 'heartbeat', () => {}), true);
+});
+
+test('slow login validation does not spend the ordinary notice retry interval before sending', async (t) => {
+  const state = stateOf(t), sends = [];
+  let now = T0 + 5 * MIN;
+  const loginSession = () => { now += MIN; return 'synthetic-login'; };
+  const delivery = promptDelivery({ state, causes: [], now, clock: () => now, loginSession });
+  await delivery.send(delivery.groups([window(1)])[0], 'Synthetic prompt', async (_, options) => {
+    if (options.actionable) return { ok: false, blocked: true, missingRecipient: true };
+    sends.push(now);
+    return { ok: false, timedOut: true };
+  });
+  const episode = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0];
+  assert.equal(episode.informationalAttemptedAt, sends[0]);
+  assert.equal(episode.attemptedAt, sends[0]);
+  now += 5 * MIN - 1;
+  assert.deepEqual(promptDelivery({ state, causes: [], now }).groups([window(1)]), []);
+  now += 1;
+  const retry = promptDelivery({ state, causes: [], now });
+  assert.equal(retry.groups([window(1)]).length, 1);
+});
+
+test('health callers return after starting prompt work, not after its login lookup', (t) => {
+  const state = stateOf(t), launched = [];
+  const before = Date.now();
+  for (const kind of ['heartbeat', 'check-in']) startPromptJob(state, { kind }, (file, args, options) => {
+    launched.push({ file, args, options });
+    return { on() { return this; }, unref() {} };
+  });
+  assert.equal(launched.length, 2);
+  assert.ok(Date.now() - before < 1000);
+  assert.ok(launched.every(({ options }) => options.detached && options.stdio[0] === 'ignore'));
+});
+
+test('the check-in worker retains prompt learning, sends once and retries a timed-out notice', async (t) => {
+  const state = stateOf(t), file = path.join(state, 'synthetic-check-in.json'), keys = [];
+  let now = T0, calls = 0;
+  t.mock.method(Date, 'now', () => now);
+  const options = { kind: 'check-in', file, name: 'Synthetic Mac', agent: 'synthetic-agent', close: false };
+  const d = { ...deps, windows: async () => [{ id: 1, owner: 'SecurityAgent', width: 460 }] };
+  const tell = async (_, o) => {
+    if (o.actionable) return { ok: false, blocked: true, missingRecipient: true };
+    keys.push(o.inboundKey);
+    return ++calls < 2 ? { ok: false, timedOut: true } : { ok: true };
+  };
+  for (const minute of [0, 5, 6, 10, 20, 60]) {
+    now = T0 + minute * MIN;
+    assert.equal(await runPromptJob(state, options, { deps: d, tell }), true);
+  }
+  assert.equal(keys.length, 2);
+  assert.equal(new Set(keys).size, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0].outcome, 'informational-sent');
 });
 
 test('a login change or unreadable login during word preparation cannot admit stale prompt information', async (t) => {

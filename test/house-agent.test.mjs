@@ -49,13 +49,27 @@ const loader = `
   const programs = () => made.promptCase === 'live' ? '61 01:00 demo /usr/bin/demo' : '';
   // The measuring process runs with the same made-up Mac, and is done by the next minute.
   const { spawn, spawnSync } = child;
+  const promptJobs = [];
+  const exit = process.exit;
+  process.exit = (code) => {
+    Promise.all(promptJobs).then(() => exit(code), (e) => { console.error(e); exit(1); });
+  };
   child.spawn = (file, args, opts) => {
+    if (args[0]?.endsWith('prompt-job.mjs')) {
+      note({ promptJob: JSON.parse(args[2]).kind });
+      if (made.pendingPromptLookup) return { on() { return this; }, unref() {} };
+      promptJobs.push(import(${JSON.stringify(new URL('../src/prompt-job.mjs', import.meta.url).href)})
+        .then(({ runPromptJob }) => runPromptJob(args[1], JSON.parse(args[2])))
+        .catch((e) => console.error('Could not observe prompts: ' + e.message + '; the next check will try again')));
+      return { on() { return this; }, unref() {} };
+    }
     if (!args[0]?.endsWith('disk-warning.mjs')) return spawn(file, args, opts);
     note({ measuring: true });
     if (!made.stuck) spawnSync(file, [...process.execArgv, ...args], { stdio: 'inherit' });
     return { on() { return this; }, unref() {} };
   };
   child.spawnSync = (file, args, opts) => {
+    if (made.pendingPromptLookup && ((file === '/usr/bin/pgrep' && args.includes('loginwindow')) || (file === '/usr/sbin/sysctl' && args.includes('kern.bootsessionuuid')))) throw new Error('a health caller waited for the pending login lookup');
     if (file === '/usr/bin/pgrep' && args.join(' ') === '-x -u 501 loginwindow') return { status: 0, stdout: loginPid + '\\n' };
     if (file === '/bin/ps' && args.join(' ') === '-ww -p ' + loginPid + ' -o pid=,uid=,lstart=,comm=') return { status: 0, stdout: loginPid + ' 501 Wed Dec 23 10:00:00 2026 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow\\n' };
     if (file === '/usr/sbin/sysctl' && args.includes('kern.bootsessionuuid')) return { status: 0, stdout: '00000000-0000-4000-8000-000000000001\\n' };
@@ -177,6 +191,14 @@ function mac(t, fleet, configFields = {}) {
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 const installHouse = ['--install', '--kind', 'personal', '--house', 'on', '--agent', 'ferry'];
 
+test('check-in and disk reporting finish while the prompt worker has a pending login lookup', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
+  const result = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, pendingPromptLookup: true, free: 10 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.all.some((x) => x.page === 'on'));
+  assert.ok(result.all.some((x) => x.promptJob === 'check-in'));
+  assert.ok(result.all.some((x) => x.agent && /nearly full/.test(x.text)));
+});
+
 test('check-in preserves guarded orphan closure, live and ambiguous prompts, and observed replacements', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
   for (const promptCase of ['ended', 'live', 'ambiguous', 'replacement', 'failed-after-press']) {
     const m = mac(t, { ...on, tell: 'ferry' });
@@ -233,7 +255,7 @@ test('check-in retains snapshot login binding across network waits and post-pres
 test('a held prompt ledger does not suppress an unrelated disk notice', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
   const r = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, free: 10, invalidLedger: true });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /Could not report prompts: Cannot read prompt-delivery.json.*held.*try again/);
+  assert.match(r.stderr, /Could not observe prompts: Cannot read prompt-delivery.json.*held.*try again/);
   const notices = r.all.filter((x) => x.agent);
   assert.equal(notices.length, 1);
   assert.match(notices[0].text, /nearly full/);

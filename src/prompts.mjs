@@ -223,7 +223,7 @@ const sent = ({ told, tried_at, ...w }) => w;
  *  what comes back is to be saved in its place. `kvm` is this Mac's name in the config, where the config has a KVM for it. A message that fails is tried again five minutes later. */
 export async function tellOfPrompts(up, tell, { name, kvm = null, deps: d = realDeps({}), now = Date.now(), observedAt = now, observedLogin, state, causes, maxGroups = Infinity }) {
   if (state) {
-    const delivery = promptDelivery({ state, now, observedAt, observedLogin, causes, loginSession: d.loginSession });
+    const delivery = promptDelivery({ state, now, observedAt, observedLogin, causes, loginSession: d.loginSession, clock: d.clock });
     const changed = new Map();
     let prepared = 0;
     for (const selection of delivery.groups(up)) {
@@ -440,6 +440,7 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
   const JXA = 'ObjC.import("CoreGraphics"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).map((w) => ({ id: w.kCGWindowNumber, owner: w.kCGWindowOwnerName, title: w.kCGWindowName || null, width: w.kCGWindowBounds.Width })))';
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${String(r.stderr || r.code).trim().slice(0, 200)}`); return r.stdout; };
   return {
+    clock: Date.now,
     loginSession: readPromptLoginSession,
     host: os.hostname().replace(/\.local$/, ''), uid,
     ps: async () => must(await run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,etime=,command=']), 'ps'),
