@@ -90,6 +90,10 @@ synthetic-private-material
     'Authorization=Basic c3ludGhldGljOnNlY3JldA==',
     'Authorization = Bearer synthetic-credential-material',
     'proxy-authorization = Basic c3ludGhldGljOnNlY3JldA==',
+    ...['HTTP_AUTHORIZATION', 'authorization_header'].flatMap((name) =>
+      [':', '='].map((delimiter) => `${name}${delimiter}Basic c3ludGhldGljOnNlY3JldA==`)),
+    'api-key=Basic c3ludGhldGljOnNlY3JldA==',
+    'access_token=Bearer synthetic-credential-material',
     'Warning: Identity file /Users/Synthetic Owner/.ssh/controller key not accessible: No such file or directory.',
     'Warning: Identity file C:\\Users\\Synthetic Owner\\.ssh\\controller key not accessible: No such file or directory.',
     "Load key /Users/O'Brien/SYNTHETIC_CLIENT/.ssh/controller key: Permission denied",

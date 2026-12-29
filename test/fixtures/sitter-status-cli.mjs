@@ -45,6 +45,10 @@ child.spawnSync = (file, args) => {
     case 'timeout': return { status: 255, stdout: '', stderr: 'ssh: connect to host demo-kvm.example.ts.net port 22: Operation timed out\n' };
     case 'private-diagnostic': return { status: 255, stdout: '', stderr: [
       'Connection reset by peer',
+      ...['HTTP_AUTHORIZATION', 'authorization_header'].flatMap((name) =>
+        [':', '='].map((delimiter) => `${name}${delimiter}Basic c3ludGhldGljOnNlY3JldA==`)),
+      'api-key=Basic c3ludGhldGljOnNlY3JldA==',
+      'access_token=Bearer synthetic-credential-material',
       'api-key=synthetic-key',
       'Authorization: Basic c3ludGhldGljOnNlY3JldA==',
       ...['token', 'NTLM', 'Negotiate'].map((scheme) => `Authorization: ${scheme} synthetic-credential-material`),
