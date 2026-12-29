@@ -60,7 +60,7 @@ import XCTest
 
         // A Mac somebody shares with you, which you may look in on and nothing more.
         start(kvm: 4187, until: "Ada’s Mac mini")
-        tapAboveTheBox(see("Ada’s Mac mini"), in: app)
+        see("Ada’s Mac mini").tap()
         _ = see("You can check on this Mac here")
         save("Not allowed: Somebody else’s Mac")
 
