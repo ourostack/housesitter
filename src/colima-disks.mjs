@@ -144,7 +144,16 @@ function referencedProfiles(job, shell) {
       }
       if (/^(?:&>|[<>])/.test(word)) { i++; continue; }
       if (/^\d+$/.test(word) && /^(?:&>|[<>])/.test(words[i + 1] || '')) { i += 2; continue; }
-      if (assignments && environment && /^(?:-u|--unset|-P|-C|--chdir|-a|--argv0)$/.test(word)) { i++; continue; }
+      if (assignments && environment) {
+        if (/^(?:--unset|--chdir|--argv0)$/.test(word)) { i++; continue; }
+        if (/^-[^-]/.test(word)) {
+          for (let j = 1; j < word.length; j++) if ('uPCa'.includes(word[j])) {
+            if (j === word.length - 1) i++;
+            break;
+          }
+          continue;
+        }
+      }
       const assignment = word.match(/^([A-Za-z_][A-Za-z_0-9]*)=(.*)$/);
       if (assignments && assignment) {
         if (/^(COLIMA_PROFILE|LIMA_INSTANCE)$/.test(assignment[1])) add(assignment[2], assignment[1] === 'LIMA_INSTANCE');
@@ -263,6 +272,10 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
         if (!target) result.incomplete = true;
         else if (original !== undefined) resolved.set(original, target);
       };
+      const protectAssignedPath = (s) => {
+        const equal = s.indexOf('='), value = s.slice(equal + 1).replace(/^~(?=\/|$)/, home);
+        if (s.slice(0, equal) !== 'HOME' || value !== home) protectPath(value);
+      };
       for (const s of strings) {
         if (s.includes('\0')) { result.incomplete = true; continue; }
         if (/[$`]/.test(s) || /^(?:~[^/]|\.{1,2}\/)/.test(s)) result.incomplete = true;
@@ -273,7 +286,7 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
         }
         protectPath(expanded, s);
         if (/^(?:[a-zA-Z_][a-zA-Z0-9_]*|--[^=]+)=/.test(expanded)) {
-          protectPath(expanded.slice(expanded.indexOf('=') + 1).replace(/^~(?=\/|$)/, home));
+          protectAssignedPath(expanded);
         }
       }
       const args = job.ProgramArguments;
@@ -283,9 +296,9 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
         for (let i = 1; i < args.length; i++) {
           if (!/^-[^-]*c|^--command$/.test(args[i - 1])) continue;
           for (const candidate of commandWords(args[i])) {
-            let file = candidate.replace(/^~(?=\/|$)/, home);
-            if (!path.isAbsolute(file) && file.includes('=')) file = file.slice(file.indexOf('=') + 1).replace(/^~(?=\/|$)/, home);
-            protectPath(file);
+            const file = candidate.replace(/^~(?=\/|$)/, home);
+            if (!path.isAbsolute(file) && file.includes('=')) protectAssignedPath(file);
+            else protectPath(file);
           }
         }
       }

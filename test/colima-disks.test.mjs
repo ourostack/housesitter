@@ -243,6 +243,8 @@ test('profile references protect only the named disk but still refuse every simu
     [['sh', '-c', 'env -u IGNORED LIMA_INSTANCE=colima-work limactl start']],
     [['env', 'OTHER=value', 'COLIMA_PROFILE=work', 'colima', 'start']],
     [['sh', '-c', 'OTHER=value COLIMA_PROFILE=work colima start']],
+    [['env', '-vu', 'IGNORED', 'COLIMA_PROFILE=work', 'colima', 'start']],
+    [['sh', '-c', 'env -vu IGNORED COLIMA_PROFILE=work colima start']],
   ]) await t.test(args.join(' '), async (t) => {
     const f = fixture(t), grant = await f.designate('sample');
     f.orphan('sample');
@@ -307,6 +309,29 @@ test('a literal env assignment retains resolved alias protection without authori
     assert.equal(row.freed, 0);
     assert.deepEqual(row.removed, []);
   }
+});
+
+test('default HOME assignments leave retained disks visible while a disk-valued HOME stays protected', async (t) => {
+  for (const surface of ['plist', 'argv', 'shell']) for (const protectedHome of [false, true]) await t.test(`${surface}, protected HOME ${protectedHome}`, async (t) => {
+    const f = fixture(t), grant = await f.designate('sample');
+    f.orphan('sample');
+    const held = f.disk('work'), home = protectedHome ? held : f.home;
+    const job = { ...unrelated, ProgramArguments: [process.execPath, '/opt/docker/notes.txt'] };
+    if (surface === 'plist') job.EnvironmentVariables = { HOME: home };
+    if (surface === 'argv') job.ProgramArguments = ['/usr/bin/env', `HOME=${home}`, ...job.ProgramArguments];
+    if (surface === 'shell') job.ProgramArguments = ['/bin/sh', '-c', `HOME="${home}" /usr/bin/true /opt/docker/notes.txt`];
+    f.job('home', job);
+    const files = [path.join(f.disks, 'colima-sample', 'datadisk'), ...protectedHome ? [] : [path.join(held, 'datadisk')]];
+    const bytes = files.reduce((sum, file) => sum + Number(fs.lstatSync(file, { bigint: true }).blocks) * 512, 0);
+    for (const opts of [{}, { dry_run: true }, { if_due: true }]) {
+      const row = await buildSweep(opts, f.d);
+      assert.deepEqual(row.colima, { retained_disks: files.length, allocated_bytes: bytes, incomplete: true });
+      assert.deepEqual(f.effects, []);
+      assert.equal(f.permissions.get('sample'), grant);
+      assert.equal(row.freed, 0);
+      assert.deepEqual(row.removed, []);
+    }
+  });
 });
 
 test('all profiles named by separate shell commands or a multi-instance Lima command stay protected', async (t) => {
