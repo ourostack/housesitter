@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 const source = (name) => process.env.RELEASE_PACKAGE ? pathToFileURL(path.join(process.env.RELEASE_PACKAGE, 'src', name)) : new URL(`../src/${name}`, import.meta.url);
 const { EVERY_MS, pass } = await import(source('agent-health.mjs'));
-const { hasIt, tellOfSilence } = await import(source('check-in.mjs'));
+const { hasIt, receiptOrder, tellOfSilence } = await import(source('check-in.mjs'));
 const { realTell, startTurn } = await import(source('recovery.mjs'));
 
 function receiver(t, { local = true } = {}) {
@@ -48,6 +48,10 @@ function receiver(t, { local = true } = {}) {
   f.tell = () => realTell({ home, state, agent: 'test-agent',
     messageRun: async () => { f.messageCalls++; return f.messageResult; },
     turn: (opts) => startTurn({ ...opts, spawn }),
+    order: (keys) => receiptOrder('test-agent', keys, { home, run: () => ({
+      status: f.orderUnreadable ? 1 : 0,
+      stdout: [...journal].filter((key) => keys.includes(key)).join('\n'),
+    }) }),
     has: (key) => {
       if (f.receipt === 'throws') throw new Error('purple walrus');
       if (f.receipt === 'truthy') return '1';
@@ -319,7 +323,32 @@ test('a late KVM-silence receipt gets one recovery even when the next observatio
   assert.ok(f.logs().some((row) => row.ok && row.inboundKey === f.attempts[0].key));
 });
 
-test('a stale failure accepted after another episode recovery is followed by healthy news once', async (t) => {
+for (const staleLast of [true, false]) test(`colliding receipts leave one recovery after the last failure (stale failure ${staleLast ? 'last' : 'first'})`, async (t) => {
+  const f = receiver(t);
+  f.accept = false;
+  await f.pass();
+  f.advance(); await f.pass(60000);
+  const first = f.attempts[0].key;
+  f.bad = false;
+  f.advance(); await f.pass();
+  f.bad = true;
+  f.accept = true;
+  f.advance(); await f.pass();
+  f.advance(); await f.pass();
+  f.bad = false;
+  f.accept = false;
+  f.advance(); await f.pass(60000);
+  for (const key of staleLast ? [f.attempts[2].key, first] : [first, f.attempts[2].key]) f.admit(key);
+  assert.match(f.delivered.at(-1).text, staleLast ? /is failing/ : /healthy again/);
+  f.accept = true;
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, staleLast ? 4 : 3);
+  assert.match(f.delivered.at(-1).text, /healthy again/);
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, staleLast ? 4 : 3);
+});
+
+test('colliding receipt checks wait rather than guessing an unreadable acceptance order', async (t) => {
   const f = receiver(t);
   f.accept = false;
   await f.pass();
@@ -336,13 +365,58 @@ test('a stale failure accepted after another episode recovery is followed by hea
   f.advance(); await f.pass(60000);
   f.admit(f.attempts[2].key);
   f.admit(first);
-  assert.match(f.delivered.at(-1).text, /is failing/);
+  f.orderUnreadable = true;
   f.accept = true;
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 3);
+  assert.match(f.logs().at(-1).error, /could not establish receipt order/);
+  const waiting = JSON.parse(fs.readFileSync(path.join(f.state, 'agents.json')));
+  assert.equal(waiting.notice.key, f.attempts[2].key);
+  assert.equal(waiting.unconfirmed[0].key, first);
+  f.orderUnreadable = false;
   f.advance(); await f.pass();
   assert.equal(f.delivered.length, 4);
   assert.match(f.delivered.at(-1).text, /healthy again/);
   f.advance(); await f.pass();
   assert.equal(f.delivered.length, 4);
+});
+
+test('receipt ordering reads insertion order from a disposable SQLite journal and rejects incomplete or failed reads', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('create table inbound_journal (idempotency_key text primary key)');
+  const keys = ["notice:'first", 'notice:second'];
+  const insert = db.prepare('insert into inbound_journal values (?)');
+  for (const key of keys) insert.run(key);
+  const run = (bin, argv) => {
+    assert.equal(bin, '/usr/bin/sqlite3');
+    assert.equal(argv[0], '-readonly');
+    return { status: 0, stdout: db.prepare(argv.at(-1)).all().map((row) => row.idempotency_key).join('\n') };
+  };
+  assert.deepEqual(receiptOrder('test-agent', [...keys].reverse(), { run }), keys);
+  assert.equal(receiptOrder('test-agent', [...keys, 'missing'], { run }), null);
+  assert.equal(receiptOrder('test-agent', keys, { run: () => ({ status: 1, stdout: keys.join('\n') }) }), null);
+  assert.equal(receiptOrder('test-agent', keys, { run: () => ({ status: 0, stdout: `${keys[0]}\n${keys[0]}` }) }), null);
+});
+
+test('a healthy interval saved before upgrade distinguishes a new failure from the old undelivered recovery', async (t) => {
+  const f = receiver(t);
+  fs.mkdirSync(f.state);
+  fs.writeFileSync(path.join(f.state, 'agents.json'), JSON.stringify({
+    checked_at: new Date(Date.now() - EVERY_MS).toISOString(),
+    told: 'test-job', agents: [{ label: 'test-job', state: 'ok', why: 'running' }],
+  }));
+  await f.pass();
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 1);
+  assert.match(f.delivered[0].text, /is failing/);
+  assert.equal(f.logs().filter((row) => row.ok && /is failing/.test(row.text)).length, 1);
+  f.bad = false;
+  f.advance(); await f.pass();
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 2);
+  assert.match(f.delivered[1].text, /healthy again/);
 });
 
 test('a legacy reported Shepherd row remains deduplicated while the installer is adding it', async (t) => {

@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { localV2, which } from './peer-watch.mjs';
 import { loadConfig } from './config.mjs';
-import { hasIt } from './check-in.mjs';
+import { hasIt, receiptOrder } from './check-in.mjs';
 
 export const incidentsDir = (home = os.homedir()) => path.join(home, 'Library', 'Logs', 'housesitter', 'incidents');
 
@@ -130,7 +130,7 @@ function pendingNotice(state, scope, identity) {
 }
 
 export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice,
-  messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }) } = {}) {
+  messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }), order = (keys) => receiptOrder(agent, keys, { home }) } = {}) {
   const log = (row) => {
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`); } catch { /* the log is a courtesy */ }
   };
@@ -180,6 +180,14 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
     try { received = has(inboundKey) === true; } catch { return false; }
     if (received) log({ ok: true, text: 'An earlier notice was accepted', inboundKey });
     return received;
+  };
+  tell.orderReceived = (keys) => {
+    try {
+      const received = order(keys);
+      if (received) return received;
+    } catch { /* Do not guess which accepted notice was last. */ }
+    log({ ok: false, text: 'Notice receipt check', error: 'could not establish receipt order; check ouro-v2 status --agent <agent> --json' });
+    return null;
   };
   tell.receivedFor = (scope) => {
     const dir = noticeDirectory(state, scopeOf(scope, false));

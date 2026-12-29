@@ -141,7 +141,7 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
   const next = { checked_at: iso(now), agents, told: st.told || '', ...(st.told_generation ? { told_generation: st.told_generation } : {}) };
   if (next.told && !next.told_generation) {
     const told = new Set(next.told.split(','));
-    next.told_generation = bad.filter((a) => told.has(`${a.label}${a.kind ? `:${a.kind}` : ''}`)).map((a) => a.episode).join(',') || 'legacy';
+    next.told_generation = bad.filter((a) => before(a) && told.has(`${a.label}${a.kind ? `:${a.kind}` : ''}`)).map((a) => a.episode).join(',') || 'legacy';
   }
   const received = (notice, current) => {
     if (notice.for) {
@@ -162,9 +162,17 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
     acknowledged.push({ notice: pending, current: true });
     pending = null;
   }
-  // Both can arrive between checks, with the stale failure last. Finish with healthy news when needed.
-  for (const { notice, current } of acknowledged.filter(({ notice }) => !notice.for)) received(notice, current);
-  for (const { notice, current } of acknowledged.filter(({ notice }) => notice.for)) received(notice, current);
+  if (acknowledged.length > 1) {
+    const order = await tell.orderReceived?.(acknowledged.map(({ notice }) => notice.key));
+    if (!order) {
+      if (st.notice) next.notice = st.notice;
+      if (st.unconfirmed) next.unconfirmed = st.unconfirmed;
+      writeJson(fileOf(state), next);
+      return next;
+    }
+    acknowledged.sort((a, b) => order.indexOf(a.notice.key) - order.indexOf(b.notice.key));
+  }
+  for (const { notice, current } of acknowledged) received(notice, current);
   // Never resend an obsolete failure, but keep its key so a late receipt still gets a recovery.
   if (pending && (pending.for ? !pending.episodes.every((e) => bad.some((a) => a.episode === e)) : bad.length > 0)) {
     unconfirmed.push(pending);

@@ -306,3 +306,11 @@ export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) 
   const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
   return r.status === 0 && String(r.stdout || '').trim() === '1';
 }
+
+/** Acceptance order, not turn completion order. An incomplete or unreadable journal gives no ordering. */
+export function receiptOrder(agent, ids, { home = os.homedir(), run = spawnSync } = {}) {
+  const keys = ids.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select idempotency_key from inbound_journal where idempotency_key in (${keys}) order by rowid`], { encoding: 'utf8', timeout: 5000 });
+  const rows = String(r.stdout || '').trim().split('\n');
+  return r.status === 0 && rows.length === ids.length && new Set(rows).size === ids.length && rows.every((id) => ids.includes(id)) ? rows : null;
+}
