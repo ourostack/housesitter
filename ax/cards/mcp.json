@@ -128,6 +128,20 @@
       ]
     },
     {
+      "id": "mcp:macs", "group": "other-macs", "effect": "read",
+      "when": "Before answering about any Mac but the one on the cables, or about all of them: who is up, what is wrong, and where a command can run.",
+      "errors": []
+    },
+    {
+      "id": "mcp:mac_run", "group": "other-macs", "effect": "write",
+      "when": "To look into or put right something on a Mac that isn't on the cables, such as an app the owner wants quit, also when that Mac's own agent has stopped answering.",
+      "errors": [
+        { "code": "input-invalid", "means": "No Mac has that name, several have it, or the command or timeout_sec is out of range; the error says which and lists the Macs.", "fix": "Take the name from macs, or the address where two share a name, and send the command again." },
+        { "code": "action-unavailable", "means": "That Mac isn't taking commands, or didn't fetch this one in 40 seconds. Nothing ran.", "fix": "Tell the owner nothing ran there and what macs says of that Mac; try once more if it checked in within the last minute." },
+        { "code": "action-failed", "means": "The Mac fetched the command and no word came back, so it may have run.", "fix": "Look at what became of it with another command before running it again." }
+      ]
+    },
+    {
       "id": "mcp:peer_send", "group": "peer-link", "effect": "write",
       "when": "To tell or ask Ouroboros something in free text, or answer one of its messages by id with re.",
       "errors": [

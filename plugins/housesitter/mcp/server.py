@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import peer  # noqa: E402
@@ -361,6 +362,8 @@ def action_summary(tool, a):
         return "scroll (%s,%s)%s" % (a.get("dx"), a.get("dy"), pos)
     if tool == "sitter_want_desktop":
         return "want_desktop %s min" % a["minutes"] if a.get("minutes") is not None else "want_desktop"
+    if tool == "mac_run":
+        return "ran a command on %s" % a.get("mac")
     if tool == "sitter_setup_mode":
         if a.get("on") is True:
             hrs = (" %s h" % a["hours"]) if a.get("hours") is not None else ""
@@ -538,6 +541,91 @@ def compute_presence(now, sitter_res, mini, entries, probe=None, probe_error=Non
     return dict(base, state="person-active", reason=reason)
 
 
+# ---------- the owner's other Macs ----------
+
+JOB_WAITS_S = 40  # as in device/page.py: a job no Mac fetched by then is taken back, so it can't run later
+HERE_S = 60  # a Mac that takes jobs asks for one at least this often
+
+
+def sitter_home():
+    return env("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
+
+
+def every_mac(now=None):
+    """Every Mac the page knows: the one on this KVM's cables, those that check in, and those only their own KVM tells of."""
+    now = time.time() if now is None else now
+    home = sitter_home()
+    cfg, checked, kvms = (peer.read_json(os.path.join(home, f), {}) or {} for f in ("config.json", "macs.json", "kvms.json"))
+    about = cfg.get("about") or {}
+    own = {"name": about.get("name") or cfg.get("name") or configured_mac(), "agent": about.get("agent"), "kind": about.get("kind")}
+    out, seen = [], False
+    for address, m in checked.items():
+        try:
+            asked = now - os.stat(os.path.join(home, "mac-jobs", "here-" + address)).st_mtime
+        except OSError:
+            asked = None
+        mine = (m.get("name"), m.get("agent")) == (own["name"], own["agent"])
+        seen = seen or mine
+        out.append({"name": m.get("name"), "agent": m.get("agent"), "kind": m.get("kind"), "address": address, "on_my_cables": mine, "checked_in_sec_ago": max(0, int(now - m["at"] / 1000)),
+                    "may_be_asleep": m.get("sleeps") is True, "problems": m.get("problems") or [], "runs_commands": asked is not None and asked < HERE_S})
+    if not seen:
+        out.insert(0, dict(own, on_my_cables=True, runs_commands=False))
+    for kvm in kvms.values():
+        m = kvm.get("mac") or {}
+        same = [o for o in out if (o["name"], o["agent"]) == (m.get("name"), m.get("agent"))]
+        if m:
+            said = {"its_kvm_says": m.get("word"), "its_kvm_note": m.get("note")}
+            if same:
+                same[0].update(said)
+            else:
+                out.append(dict({"name": m.get("name"), "agent": m.get("agent"), "kind": m.get("kind"), "on_my_cables": False, "runs_commands": False}, **said))
+    return out
+
+
+def mac_run(a):
+    """Have one of the owner's Macs run a command, through the page, which gives it to that Mac's address alone (`job_for`)."""
+    name, command, limit = a["mac"].strip(), a["command"], a.get("timeout_sec") or 60
+    if not command.strip() or "\0" in command or not 1 <= limit <= 600:
+        raise ValueError("command: something to run; timeout_sec: 1 to 600")
+    macs = every_mac()
+    found = [m for m in macs if name.lower() in (str(m["name"]).lower(), m.get("address"))]
+    if len(found) > 1:
+        raise ValueError("more than one Mac is called %s; give mac one of their addresses: %s" % (name, ", ".join("%s (%s)" % (m.get("address"), m["agent"]) for m in found if m.get("address"))))
+    if not found:
+        raise ValueError("no Mac is called %s; there are: %s" % (name, ", ".join(str(m["name"]) for m in macs)))
+    if not found[0]["runs_commands"]:
+        return {"ok": False, "code": "action-unavailable", "result": "%s isn't taking commands now, so nothing ran: it is off, asleep or cut off, or its owner hasn't let me (housesitter fleet check-in --install --hands on, on that Mac)" % found[0]["name"], "mac": found[0]}
+    folder, job = os.path.join(sitter_home(), "mac-jobs"), uuid.uuid4().hex
+    for old in os.listdir(folder):
+        try:
+            if time.time() - os.stat(os.path.join(folder, old)).st_mtime > 3600:
+                os.remove(os.path.join(folder, old))
+        except OSError:
+            pass
+    at = lambda ending: os.path.join(folder, "%s.%s" % (job, ending))
+    fd = os.open(at("part"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"id": job, "to": found[0]["address"], "command": command, "timeout_sec": limit, "at": time.time()}, f)
+    os.replace(at("part"), at("json"))
+    began, taken = time.monotonic(), None
+    while True:
+        ended = peer.read_json(at("done"), None)
+        if ended is not None:
+            return {"ok": ended["code"] == 0 and not ended["timed_out"], "mac": found[0]["name"], "result": ended}
+        now = time.monotonic()
+        if taken is None and os.path.exists(at("taken")):
+            taken = now
+        if taken is None and now - began > JOB_WAITS_S:
+            try:
+                os.rename(at("json"), at("back"))
+                return {"ok": False, "code": "action-unavailable", "mac": found[0]["name"], "result": "it didn't fetch the command within %d s, so I took it back and nothing ran" % JOB_WAITS_S}
+            except OSError:
+                taken = now  # it fetched it at that very moment
+        if taken is not None and now - taken > limit + 45:
+            return {"ok": False, "code": "action-failed", "mac": found[0]["name"], "result": "it fetched the command, and no word came back: it may have run. Check before running it again"}
+        time.sleep(0.3)
+
+
 # ---------- the KVM itself ----------
 
 def sitter_heartbeat(now=None):
@@ -631,6 +719,10 @@ TOOLS = [
     ("sitter_key", "Press a key or combination on the Mac, like \"cmd+space\", \"return\" or \"ctrl+alt+delete\".", schema({"combo": {"type": "string"}, "note": NOTE}, ["combo"]), 40000, False),
     ("sitter_scroll", "Scroll on the Mac: dx, dy wheel steps (negative dy is up), optionally at a point: x, y in the picture it was read in, with w, h that picture's size, as for sitter_click. Refuses a point without all four, and sends nothing.",
      schema({"dx": NUM, "dy": NUM, "x": NUM, "y": NUM, "w": PICTURE_W, "h": PICTURE_H, "note": NOTE}, ["dx", "dy"]), 40000, False),
+    ("macs", "Every Mac of the owner's: its name, the agent that lives there, how long ago it checked in, what is wrong by its own word and its KVM's, which one is on this KVM's cables, and whether it runs commands now (runs_commands).",
+     schema(), 10000, True),
+    ("mac_run", "Run a shell command (bash) on one of the owner's Macs, as the user whose Mac it is, whether or not that Mac's own agent answers. mac is its name or address from the macs tool. The reply has the exit code and the end of its output; ok is true for exit code 0. It runs once or not at all: 40 s on, a command the Mac hasn't fetched is taken back, and the reply says nothing ran. timeout_sec is 1 to 600, 60 without one; then the command and what it started are stopped. note is a short label for the action journal, which keeps it and not the command.",
+     schema({"mac": {"type": "string", "maxLength": 64}, "command": {"type": "string", "maxLength": 8000}, "timeout_sec": {"type": "integer", "minimum": 1, "maximum": 600}, "note": NOTE}, ["mac", "command"]), 700000, False),
     ("peer_send", "Send Ouroboros (the agent on the Mac) a message: free text, anything you want to say or ask. re is the id of the message you're answering. It goes out at once (status sent); only GitHub's rate limit can make it wait (status queued, with retry_at), and then it goes when GitHub allows.",
      schema({"text": {"type": "string"}, "to": {"type": "string"}, "re": {"type": "string"},
              "now": {"type": "boolean", "description": "no longer needed: every message goes at once"}}, ["text"]), 45000, False),
@@ -755,6 +847,10 @@ def call(name, a):
         if missing and ("x" in a or "y" in a):
             raise ValueError("a point to scroll at also needs %s; %s, or leave the point out" % (", ".join(missing), PASS_SIZE))
         return acted(name, a, lambda: sitter("scroll", pick(a, ["dx", "dy", "x", "y", "w", "h"]))), []
+    if name == "macs":
+        return {"ok": True, "result": every_mac()}, []
+    if name == "mac_run":
+        return acted(name, a, lambda: mac_run(a)), []
     if name == "peer_send":
         return peer.send(a.get("text"), to=a.get("to") or "ouroboros", re_id=a.get("re"), now=a.get("now") is True), []
     if name == "peer_bring_back_ouroboros":

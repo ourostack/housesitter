@@ -170,6 +170,7 @@ const COMMANDS = [
     agent: { type: 'string', description: 'agent name shown on the fleet page; with --house on, use the same Ouro v2 name on each copy to hear when none can answer for 15 minutes' },
     tell: { type: 'string', description: 'agent on this Mac to tell about prompts waiting five minutes, a KVM going silent or coming back, and, on scheduled checks, disk space falling fast or below the cleaning floor' },
     house: { type: 'string', description: 'on or off (default): also tell housesitter-push, outside the house, that this Mac is there, so your iPhone hears once when the whole house goes quiet and once when it is back; for a personal Mac that never leaves the house' },
+    hands: { type: 'string', description: 'on or off (default): let Housesitter, the agent on your KVM, run commands on this Mac as you, for what you ask it in the app; it works while this Mac\'s own agent is stuck. Any KVM on your tailnet with the KVM tag can then do so' },
     install: { type: 'boolean', description: 'save the supplied details, check in every minute, keep Spotlight out of agents\' folders (asks for an administrator\'s password once), and add build-sweep, which deletes idle build output, if this Mac never had a disk cleaner' },
     uninstall: { type: 'boolean', description: 'remove the jobs this added and take this Mac off the fleet page' },
     quiet: { type: 'boolean', description: 'suppress routine output' },

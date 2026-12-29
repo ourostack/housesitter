@@ -45,6 +45,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import * as MacJobs from '../src/mac-jobs.mjs';
 import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import { setMarksJob } from '../src/memory-marks.mjs';
@@ -337,6 +338,14 @@ async function updateKvms() {
   return results.every((r) => r.ok) ? 0 : 1;
 }
 
+// The job that does what Housesitter asks of this Mac, on one whose owner said so. Never able to fail the check-in, which tries again.
+async function keepHands(on) {
+  const live = Deploy.liveBin(fileURLToPath(import.meta.url));
+  const r = await (on ? MacJobs.keepHands({ node: Watch.stableNode(process.execPath), program: path.join(path.dirname(live), '..', 'src', 'mac-jobs.mjs') })
+    : fs.existsSync(Rec.agentPath(MacJobs.HANDS)) ? Rec.uninstallAgent({ label: MacJobs.HANDS }) : { ok: true }).catch((e) => ({ ok: false, error: e.message }));
+  if (!r.ok) console.error(`housesitter: could not ${on ? 'add' : 'remove'} ${MacJobs.HANDS}, which does what Housesitter asks of this Mac: ${r.error}`);
+}
+
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
 async function fleetCheckIn(opt, json, password = null) {
   if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
@@ -344,6 +353,8 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'fleet check-in: choose --install or --uninstall, not both.');
   if (opt.house != null && !['on', 'off'].includes(opt.house)) throw new Refusal('input-invalid', `--house is on or off; got ${opt.house}`);
   if (opt.house && !opt.install) throw new Refusal('input-invalid', `--house ${opt.house} is saved for the job that checks in every minute, so give it with --install`);
+  if (opt.hands != null && !['on', 'off'].includes(opt.hands)) throw new Refusal('input-invalid', `--hands is on or off; got ${opt.hands}`);
+  if (opt.hands && !opt.install) throw new Refusal('input-invalid', `--hands ${opt.hands} is saved for the job that checks in every minute, so give it with --install`);
   const label = CHECK_IN;
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
@@ -353,7 +364,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const cfg = loadConfig();
   // Installed without a name, it gets a good one, and keeps it. A config another tool generates is not ours to add to.
   const as = opt.as || (opt.install && !cfg.fleet?.name && !cfg._generated ? CheckIn.goodName(opt.agent || cfg.fleet?.agent) : null);
-  const said = Object.fromEntries(Object.entries({ name: as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house }).filter(([, v]) => v));
+  const said = Object.fromEntries(Object.entries({ name: as, kind: opt.kind, agent: opt.agent, tell: opt.tell, house: opt.house, hands: opt.hands }).filter(([, v]) => v));
   const fleet = { ...cfg.fleet, ...said };
   if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
     throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
@@ -388,6 +399,7 @@ async function fleetCheckIn(opt, json, password = null) {
   };
   if (opt.uninstall) await Memory.stopWatching({ keepers: MEMORY_KEEPERS });
   else if (job) await keepMemoryWatch(); // not --install, which may yet fail and leave it without its keeper
+  if (opt.uninstall || opt.install || job) await keepHands(!opt.uninstall && fleet.hands === 'on');
   let kvms, net;
   const lastNet = path.join(path.dirname(silentKvmsPath()), 'check-in-tailnet.json');
   try {

@@ -812,7 +812,7 @@ class Push(PageCase):
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
         for about, says, never in ((None, "The screen, keyboard and power your tools reach are Mac mini's.", "about"), ("Mac mini", "about “Mac mini”. You look after every Mac", "Do nothing"),
-                                   ("Ada's [old] iMac", "Do nothing to yours for this. Say plainly what you can't see or do there.", "Ada's agent")):
+                                   ("Ada's [old] iMac", "Work on that one with mac_run, and do nothing to yours for this.", "Ada's agent")):
             heard = page.asked("tidy it up\n\n[please]", about)
             self.assertIn(says, heard)
             self.assertNotIn(never, heard.split("]\n\n")[0])
@@ -902,3 +902,48 @@ class KeptBySitter(PageCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Jobs(ServerCase):
+    """What Housesitter has another Mac do: given to that Mac's address, once."""
+    MAC, OTHER, ID = "100.64.0.9", "100.64.0.8", "a" * 32
+
+    def setUp(self):
+        super().setUp()
+        self.put("config.json", {"name": "mini", "owner": "ada@example.com"})
+        for device, name in ((self.MAC, "Studio"), (self.OTHER, "Garage")):
+            page.check_in({"name": name, "agent": "Ada"}, device)
+        p = patch.object(page, "job_for", lambda device, real=page.job_for: real(device, wait=0))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def leave(self, job=ID, to=MAC, ago=0):
+        os.makedirs(os.path.join(page.HOME, "mac-jobs"), exist_ok=True)
+        self.put("mac-jobs/%s.json" % job, {"id": job, "to": to, "command": "uptime", "timeout_sec": 5, "at": time.time() - ago})
+
+    def ask_for(self, device, headers=ME, **body):
+        code, out, _ = self.ask("POST", "/api/jobs", json.dumps(body), dict(headers, **{"X-Forwarded-For": device}))
+        return code, json.loads(out)
+
+    def test_a_job_goes_once_to_the_mac_it_is_for_and_only_that_mac_ends_it(self):
+        self.leave()
+        self.assertEqual(self.ask_for(self.OTHER), (200, {"job": None}))
+        self.assertEqual(self.ask_for(self.MAC), (200, {"job": {"id": self.ID, "command": "uptime", "timeout_sec": 5}}))
+        self.assertEqual(self.ask_for(self.MAC), (200, {"job": None}), "asked again after a lost answer, it still runs once")
+        self.assertEqual(self.ask_for(self.OTHER, id=self.ID, code=0)[0], 404)
+        for _ in range(2):
+            self.assertEqual(self.ask_for(self.MAC, id=self.ID, code=0, stdout="up 3 days", stderr=7), (200, {"ok": True}))
+        self.assertEqual(page.load("mac-jobs/%s.done" % self.ID, None), {"code": 0, "timed_out": False, "cut": False, "stdout": "up 3 days", "stderr": ""})
+
+    def test_one_that_waited_too_long_never_runs(self):
+        self.leave(ago=page.JOB_WAITS_S + 1)
+        self.assertEqual(self.ask_for(self.MAC), (200, {"job": None}))
+        self.assertEqual(os.listdir(os.path.join(page.HOME, "mac-jobs")), ["here-" + self.MAC])
+
+    def test_strangers_web_pages_and_macs_that_never_checked_in_get_none(self):
+        self.leave()
+        self.assertEqual(self.ask_for("100.64.0.7")[0], 404)
+        self.assertEqual(self.ask_for(self.MAC, {"Tailscale-User-Login": "eve@example.com"})[0], 403)
+        self.assertEqual(self.ask_for(self.MAC, dict(ME, Origin="https://evil.example"))[0], 403)
+        self.assertEqual(self.ask_for(self.MAC, {})[0], 403)
+        self.assertEqual(self.ask_for(self.MAC, id="../x")[1], {"job": {"id": self.ID, "command": "uptime", "timeout_sec": 5}}, "an id that is none ends nothing")

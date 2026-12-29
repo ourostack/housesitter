@@ -41,6 +41,7 @@ PORT = 8787
 HTTPS_PORT = 8443
 QUIET_MS = 5 * 60000  # the sitter and the Macs both report every minute
 CHECK_IN_GAP_MS = 150000
+JOB_WAITS_S = 40  # as in mcp/server.py, which says then that nothing ran
 GONE_MS = 30 * 86400000  # a Mac that is never seen again leaves the page
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json"}
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'%s; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -623,6 +624,49 @@ def waiting(change=None):
     return kept
 
 
+def job_for(device, wait=25, look=0.5):
+    """What Housesitter wants done on the Mac at this address, waiting a while for it, or None. mcp/server.py leaves each job as a
+    file, and the rename that hands it over can happen only once: it runs once or not at all, and one nobody fetched in time goes."""
+    folder = os.path.join(HOME, "mac-jobs")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    end = time.monotonic() + wait
+    while True:
+        with open(os.path.join(folder, "here-" + device), "w"):
+            pass  # its time says when this Mac last asked
+        for path in sorted(glob.glob(os.path.join(folder, "*.json"))):
+            try:
+                with open(path) as f:
+                    job = json.load(f)
+                if time.time() - job["at"] > JOB_WAITS_S:
+                    os.remove(path)
+                elif job["to"] == device:
+                    os.rename(path, path[:-len("json")] + "taken")
+                    return {k: job[k] for k in ("id", "command", "timeout_sec")}
+            except (OSError, ValueError, KeyError):
+                pass  # it was taken back at that moment
+        if time.monotonic() >= end:
+            return None
+        time.sleep(look)
+
+
+def job_done(body, device):
+    """How a job ended, from the Mac it was for. One sent again after a lost answer changes nothing."""
+    job, folder = body["id"], os.path.join(HOME, "mac-jobs")
+    try:
+        with open(os.path.join(folder, job + ".taken")) as f:
+            mine = json.load(f)["to"] == device
+    except (OSError, ValueError, KeyError):
+        mine = False
+    if not mine:
+        return 404, {"error": "No job with that id is with this Mac."}
+    text = lambda k: body[k] if isinstance(body.get(k), str) else ""
+    ended = {"code": body.get("code") if type(body.get("code")) is int else None, "timed_out": body.get("timed_out") is True, "cut": body.get("cut") is True, "stdout": text("stdout"), "stderr": text("stderr")}
+    with open(os.path.join(folder, job + ".part"), "w") as f:
+        json.dump(ended, f)
+    os.replace(os.path.join(folder, job + ".part"), os.path.join(folder, job + ".done"))
+    return 200, {"ok": True}
+
+
 def stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -650,7 +694,7 @@ def asked(text, about):
     if about not in (None, own):
         now = next((m for m in macs() if m["name"] == about), None)
         state = " It reads “%s” in the app now%s." % (now["word"], ": " + now["note"] if now.get("note") else "") if now else ""
-        only = "That is another Mac than the one on your cables.%s Do nothing to yours for this. Say plainly what you can't see or do there. %s" % (state.replace("\n", " "), only)
+        only = "That is another Mac than the one on your cables.%s Work on that one with mac_run, and do nothing to yours for this. %s" % (state.replace("\n", " "), only)
     return "[Asked in the app%s. %s]\n\n%s" % (", about “%s”" % about if about else "", only, text)
 
 
@@ -987,7 +1031,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(503, {"error": IDENTITY_UNKNOWN})
             if not owner:
                 return self.answer(403, {"error": OWNER_ONLY})
-        elif self.path != "/api/check-in":
+        elif self.path not in ("/api/check-in", "/api/jobs"):
             return self.answer(404, {"error": "no such page"})
         elif self.headers.get("Origin"):
             return self.answer(403, {"error": "not from a web page"})
@@ -1006,6 +1050,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.answer(200, said)
             elif not isinstance(body, dict):
                 wrong = "the body must be an object"
+            elif self.path == "/api/jobs":
+                device = self.headers.get("X-Forwarded-For", "")
+                if device not in load("macs.json", {}):
+                    return self.answer(404, {"error": "This Mac has not checked in here."})
+                if self.headers.get("Tailscale-User-Login") != load("config.json", {}).get("owner"):
+                    return self.answer(403, {"error": "Only the owner's own Macs take jobs."})
+                if isinstance(body.get("id"), str) and UUID.fullmatch(body["id"]):
+                    return self.answer(*job_done(body, device))
+                return self.answer(200, {"job": job_for(device)})
             elif self.path == "/api/do":
                 return self.answer(200, do(body.get("op")))
             else:
