@@ -101,7 +101,7 @@ test("without the box's words, a round button or live video in the KVM's picture
 });
 
 test('a picture of another size than the screen is refused, whichever of its two sizes is off', async () => {
-  for (const change of [(m) => { m.picture = { width: 1280, height: 720 }; }, (m) => { m.real = { width: 1920, height: 1080 }; }, (m) => { m.real = undefined; }, (m) => { m.picture = { width: 2560, height: 1600 }; }]) {
+  for (const change of [(m) => { m.picture = { width: 1280, height: 720 }; }, (m) => { m.real = { width: 1920, height: 1080 }; }, (m) => { m.real = undefined; }, (m) => { m.picture = { width: 2560, height: 1600 }; }, (m) => { m.picture = { width: 3440, height: 1440 }; }]) {
     const m = desk(); change(m);
     await refused(m, /scale is not certain/);
   }
