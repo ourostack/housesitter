@@ -279,13 +279,24 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
-/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it. One that fails never keeps the others from hearing. */
+/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `asked`, whether it is this Mac's owner's and takes what they asked its agent for (src/asked.mjs). One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
-      if (r.ok && rec.house) return { kvm, ok: true, house: (await r.json()).house };
+      if (r.ok && (rec.house || rec.takes)) { const { house, asked } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes && asked === true ? { asked } : {}) }; }
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));
+}
+
+export const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
+
+/** Is this Mac's agent on ouro-v2, whose records say what it was asked for? */
+export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(path.join(home, '.local', 'bin', 'ouro-v2')) && fs.existsSync(ouroDb(agent, home));
+
+/** Has ouro-v2 this message? Asked of its own journal, which it writes before the turn: a list kept here could miss one if this Mac went down in between. */
+export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) {
+  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
+  return String(r.stdout || '').trim() === '1';
 }

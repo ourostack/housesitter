@@ -16,18 +16,11 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { hasIt, ouroDb } from './check-in.mjs';
 import { loadConfig } from './config.mjs';
 import { DRILL_NOTE, drillLabel, SEEN_MAX } from './peer.mjs';
 import { ON_V2, startTurn } from './recovery.mjs';
 import { stableNode } from './watch.mjs';
-
-const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');
-
-/** Has ouro-v2 this message? Asked of its own journal, which it writes before the turn: a list kept here could miss one if this Mac went down in between. */
-function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) {
-  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
-  return String(r.stdout || '').trim() === '1';
-}
 
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };

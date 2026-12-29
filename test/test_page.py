@@ -851,12 +851,76 @@ class OneConversation(ServerCase):
                 self.assertEqual(self.ask("POST", "/api/talk", body, dict(ME, Origin="https://kvm-a.home.ts.net:8443", **{"X-Forwarded-Host": "kvm-a.home.ts.net:8443"}))[0], 200)
                 self.assertEqual(told.pop(), ("It's slow.\nLook?", self.ID, about))
         code, said, _ = self.ask("POST", "/api/check-in", json.dumps({"name": "Studio", "agent": "Grace", "takes": True}), dict(ME, **{"X-Forwarded-For": "100.64.0.8"}))
-        self.assertEqual((code, json.loads(said)), (200, {"ok": True}))
+        self.assertEqual((code, json.loads(said)), (200, {"ok": True, "asked": False}))
         self.assertEqual(self.ask("POST", "/api/mail", json.dumps({"message": self.ID, "id": "b" * 32, "text": "Done"}), dict(ME, **{"X-Forwarded-For": "100.64.0.8"}))[0], 404, "no other agent can answer here")
 
     def test_what_the_page_knows_of_another_mac_goes_with_the_message(self):
         self.put("macs.json", {"100.64.0.9": {"at": int(time.time() * 1000), "name": "Studio", "kind": "personal", "agent": "Grace", "problems": ["disk 3 GB free, below 20 GB"]}})
         self.assertIn("It reads “Needs a look” in the app now: Disk 3 GB free, below 20 GB.", page.asked("ok?", "Studio").split("]\n\n")[0])
+
+
+class Asked(ServerCase):
+    """What the owner asked a Mac's own agent for, as that Mac says it."""
+    MAC, OTHER = "100.64.0.9", "100.64.0.8"
+
+    def setUp(self):
+        super().setUp()
+        p = patch.object(page, "may_control", lambda *a, **k: True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def post(self, path, device, **body):
+        code, out, _ = self.ask("POST", path, json.dumps(body), dict(ME, **{"X-Forwarded-For": device}))
+        return code, json.loads(out)
+
+    def check_in(self, device=MAC, name="Studio"):
+        return self.post("/api/check-in", device, name=name, agent="Ada's agent", takes=True)
+
+    ASKED = {"agent": "Ada’s agent", "leave": [{"id": "l1", "tool": "shell", "until": 5}], "asks": [{"id": "a1", "words": "paint\nthe shed", "asked": 1, "changed": 2, "waits": False, "parts": [
+        {"text": "buy paint", "done": True, "at": 2}, {"text": "paint it", "done": False, "who": {"now": True, "next": None}}]}]}
+
+    def tell_asked(self, device=MAC, headers=(), **more):
+        code, out, _ = self.ask("POST", "/api/asked", json.dumps(dict(self.ASKED, **more)), dict(ME, **dict({"X-Forwarded-For": device}, **dict(headers))))
+        return code, json.loads(out)
+
+    def asked_for(self):
+        return json.loads(self.ask("GET", "/api/asked")[1])["macs"]
+
+    def test_what_the_owner_asked_for_is_kept_for_the_app_with_when_it_was_said(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.assertIs(self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True)[1]["asked"], True)
+        self.assertEqual((self.asked_for(), self.tell_asked()), ([], (200, {"ok": True})))
+        [mac] = self.asked_for()
+        self.assertEqual((mac["mac"], mac["quiet"], mac["takes"], mac["asks"][0]["words"], mac["asks"][0]["parts"][1]["who"], mac["leave"][0]["tool"]), ("Studio", False, True, "paint\nthe shed", {"now": True, "next": None}, "shell"))
+        self.put("asked-at.json", {self.MAC: mac["at"] - page.QUIET_MS - 1000})
+        self.assertIs(self.asked_for()[0]["quiet"], True, "a Mac that checks in but no longer says this is quiet about it")
+        self.assertEqual(self.tell_asked(asks=[], leave=[])[0], 200)
+        self.assertEqual([(m["quiet"], m["asks"]) for m in self.asked_for()], [(False, [])])
+
+    def test_only_the_owners_own_macs_say_what_was_asked(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        other = {"Tailscale-User-Login": "someone@example.com"}
+        self.assertIs(json.loads(self.ask("POST", "/api/check-in", json.dumps({"name": "Guest", "agent": "Bea", "takes": True}), dict(ME, **dict(other, **{"X-Forwarded-For": self.OTHER})))[1])["asked"], False)
+        self.assertEqual(self.tell_asked(self.OTHER, other)[0], 403)
+        self.assertEqual(self.tell_asked(headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.tell_asked("100.64.0.77")[0], 400, "a Mac that never checked in")
+        for wrong in ({"asks": [{"id": "a1"}]}, {"asks": None}, {"agent": ""}, {"leave": [{"id": "l1", "tool": 3, "until": 5}]}):
+            self.assertEqual(self.tell_asked(**wrong)[0], 400)
+        self.assertEqual(self.asked_for(), [])
+        with patch.object(page, "may_control", lambda *a, **k: False):
+            self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
+
+    def test_a_new_owner_never_reads_what_the_last_one_asked(self):
+        new = "new@example.com"
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.put("config.json", {"owner": new})
+        self.assertEqual(page.asked_for(), {"macs": []})
+        self.check_in(self.OTHER, "Studio B")
+        self.assertEqual(self.tell_asked(self.OTHER, {"Tailscale-User-Login": new})[0], 200)
+        self.assertEqual([m["mac"] for m in page.asked_for()["macs"]], ["Studio B"])
+        self.assertNotIn(self.MAC, page.load("asked.json", {}), "nor is it kept")
 
 
 class Shared(unittest.TestCase):
