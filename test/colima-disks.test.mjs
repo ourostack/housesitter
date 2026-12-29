@@ -316,24 +316,26 @@ test('the home environment is not a disk reference, but a job watching that same
   assert.equal((await buildSweep({}, f.d)).colima, undefined);
 });
 
-for (const alias of [false, true]) test(`combined shell options are ambiguous with a ${alias ? 'linked' : 'direct'} executable`, async (t) => {
+for (const kind of ['direct', 'linked', 'wrapped']) test(`combined shell options are ambiguous with a ${kind} executable`, async (t) => {
   const f = fixture(t), grant = await f.designate('sample');
   f.orphan('sample');
   fs.symlinkSync(path.join(f.disks, 'colima-sample'), path.join(f.home, 'storage'), 'junction');
-  const program = alias ? path.join(f.home, 'runner') : '/bin/zsh';
-  if (alias) fs.symlinkSync('/bin/zsh', program);
-  f.job('shell', { ...unrelated, EnvironmentVariables: { HOME: f.home }, ProgramArguments: [program, '-lc', 'test -f ~/storage/datadisk'] });
+  const program = kind === 'linked' ? path.join(f.home, 'runner') : '/bin/zsh';
+  if (kind === 'linked') fs.symlinkSync('/bin/zsh', program);
+  const args = [program, '-lc', 'test -f ~/storage/datadisk'];
+  if (kind === 'wrapped') args.unshift('/usr/bin/nice');
+  f.job('shell', { ...unrelated, EnvironmentVariables: { HOME: f.home }, ProgramArguments: args });
   const row = await buildSweep({}, f.d);
   assert.equal(row.colima.incomplete, true);
   assert.deepEqual(f.effects, []);
   assert.equal(f.permissions.get('sample'), grant);
 });
 
-test('a search for a shell name is not a shell command', async (t) => {
+for (const args of [['/usr/bin/grep', '-c', 'zsh', '/etc/shells'], ['/usr/bin/env', '/usr/bin/grep', '-c', 'root', '/etc/shells']]) test(`a search using ${args[0]} is not a shell command`, async (t) => {
   const f = fixture(t);
   await f.designate('sample');
   f.orphan('sample');
-  f.job('search', { ...unrelated, ProgramArguments: ['/usr/bin/grep', '-c', 'zsh', '/etc/shells'] });
+  f.job('search', { ...unrelated, ProgramArguments: args });
   const row = await buildSweep({}, f.d);
   assert.equal(row.colima.incomplete, false);
   assert.deepEqual(f.effects, ['colima-sample']);
