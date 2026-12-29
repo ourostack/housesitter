@@ -144,7 +144,7 @@ export function makeClient({ base, pin, user = 'admin', password, request = http
     const j = JSON.parse(r.body.toString('utf8'));
     return j.result ?? j;
   };
-  const post = async (p, body = null) => { const r = await call('POST', p, { body, type: body != null ? 'text/plain' : null, timeoutMs: 60000 }); if (r.status !== 200) throw new Error(`POST ${p.split('?')[0]} -> HTTP ${r.status}`); return r; };
+  const post = async (p, body = null, timeoutMs = 60000) => { const r = await call('POST', p, { body, type: body != null ? 'text/plain' : null, timeoutMs }); if (r.status !== 200) throw new Error(`POST ${p.split('?')[0]} -> HTTP ${r.status}`); return r; };
   return {
     base,
     raw: call,
@@ -163,7 +163,7 @@ export function makeClient({ base, pin, user = 'admin', password, request = http
     sendKey: (key) => post(`/api/hid/events/send_key?key=${encodeURIComponent(key)}`),
     shortcut: (keys) => post(`/api/hid/events/send_shortcut?keys=${keys.map(encodeURIComponent).join(',')}`),
     moveTo: (tx, ty) => post(`/api/hid/events/send_mouse_move?to_x=${tx}&to_y=${ty}`),
-    button: async (b, state) => post(`/api/hid/events/send_mouse_button?button=${b}&state=${state}`),
+    button: async (b, state, timeoutMs) => post(`/api/hid/events/send_mouse_button?button=${b}&state=${state}`, null, timeoutMs),
     wheel: (dx, dy) => post(`/api/hid/events/send_mouse_wheel?delta_x=${dx}&delta_y=${dy}`),
     // kvmd's own OCR (tesseract on the device): the whole picture, or a box of it.
     async ocr(box = null) {

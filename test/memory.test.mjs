@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { pressClose, readColors, readState, readWords, target } from '../src/memory-box-kvm.mjs';
+import { pressClose, readPicture, readState, target } from '../src/memory-box-kvm.mjs';
 import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, stopWatching, tellAgent, WATCH, watch } from '../src/memory.mjs';
 import { imageSize } from '../src/keys.mjs';
 import { SCREEN } from '../src/prompts.mjs';
@@ -228,6 +228,12 @@ test('a press through the KVM counts only once the box is gone; a refusal and a 
     assert.ok(m.saved().boxes[0].why.startsWith(said.no ?? said.why));
     assert.ok(m.sent[0].includes(said.no ?? said.why));
   }
+  const twice = kvmMac((m) => (m.asked.length > 1 ? { no: 'it moved; no KVM input was sent' } : {}), { unmarks: true });
+  await twice.look(0, OPTED);
+  assert.match(twice.saved().boxes[0].why, /^its close button was pressed.*not pressed again: it moved/);
+  const doubtful = kvmMac((m) => { m.boxes = []; return { why: 'the program gave no answer' }; });
+  await doubtful.look(0, OPTED);
+  assert.match(doubtful.sent[0], /It is gone, and Housesitter may have closed it: the program gave no answer\./);
   const unseen = kvmMac((m) => { m.boxes = []; m.fails = m.looks + 1; return {}; });
   await unseen.look(0, OPTED);
   assert.equal(unseen.saved().closed, undefined, 'the look after the press failed');
@@ -239,7 +245,7 @@ test('a press through the KVM counts only once the box is gone; a refusal and a 
 test('an app that ended while the KVM closed the box is named, also one that started again', async () => {
   const m = kvmMac((x) => { x.boxes = []; delete x.apps.Orca; x.apps.Messages = { pid: 9, started: '2.0', turns: 1 }; return {}; });
   await m.look(0, OPTED);
-  assert.match(m.sent[0], /Housesitter closed it\. Orca and Messages ended while it did\./);
+  assert.match(m.sent[0], /Housesitter closed it\. Orca and Messages ended meanwhile\./);
   const unread = kvmMac();
   unread.fails = 2;
   await unread.look(0, OPTED);
@@ -434,7 +440,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
       move: async ({ x, y }) => { aim = [x + shift, y]; input.push('move'); await hand(...aim, 5); },
       button: async ({ down }) => { input.push(down ? 'down' : 'up'); await hand(...aim, down ? 1 : 2); },
     };
-    const press = async (id) => { input.length = 0; const r = await pressClose({ id, state: readState, kvm, words: readWords, colors: readColors }); t.diagnostic(`through the stand-in KVM: ${JSON.stringify(r)} ${input}`); return r; };
+    const press = async (id) => { input.length = 0; const r = await pressClose({ id, state: readState, kvm, read: readPicture }); t.diagnostic(`through the stand-in KVM: ${JSON.stringify(r)} ${input}`); return r; };
     const real = JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `${SCREEN}function run([id]) { const w = [...pids.loginwindow].flatMap((p) => windows(p)).find((x) => idOf(x) === Number(id)), b = get(w, "AXCloseButton"); return JSON.stringify([ObjC.unwrap(ObjC.castRefToObject($.CFCopyDescription(get(b, "AXPosition")))), ObjC.unwrap(ObjC.castRefToObject($.CFCopyDescription(get(b, "AXSize"))))]); }`, String(memory)], { encoding: 'utf8' })).join(' ');
     const n = (k) => Number(new RegExp(`\\b${k}:([\\d.]+)`).exec(real)?.[1]), s = await readState(memory), at = target(s.windows.find((w) => w.id === memory));
     t.diagnostic(`macOS has the close button at ${real}, and the KVM would press ${JSON.stringify(at)}`);
@@ -443,6 +449,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     assert.match((await press(memory)).no, /pointer is at .* pressed nothing/);
     assert.deepEqual([input, (await deps.look(0)).boxes], [['move'], [memory]]);
     shift = 0;
+    await hand(at.x, at.y, 5); // where an earlier press would have left it
     assert.deepEqual(await press(memory), {});
     await wait(2000);
     assert.deepEqual([input, (await deps.look(0)).boxes], [['move', 'down', 'up'], []], 'the KVM closes it');

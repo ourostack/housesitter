@@ -12,7 +12,7 @@ It checks the box twice before the KVM gets any input, and again after the KVM h
 - the KVM's live picture is exactly as large as the Mac's screen, and shows the box's English words and a round button there;
 - macOS says that the pointer is on the button and that a press there reaches this box, within the last 3 seconds.
 
-Otherwise the box stays, and the reason is in `boxes[].why` in `memory.json` and in the message to the Mac's agent. It counts as closed once the box is gone from the list of windows, and the message says when one of the listed apps ended meanwhile. It needs the KVM's own API (an `endpoints` entry that answers): the GitHub outbox can't move and press apart. Every move and press is in the action log.
+Otherwise the box stays, and it tries again after five minutes. The latest reason is in `boxes[].why` in `memory.json`, and the one message to the Mac's agent has the first. It counts as closed once the box is gone from the list of windows, and the message says when one of the listed apps ended meanwhile. It needs the KVM's own API (an `endpoints` entry that answers): the GitHub outbox can't move and press apart. Every move and press is in the action log, written before it is sent.
 
 ```text
 housesitter demo                         the real evening it was built for, replayed (no hardware)

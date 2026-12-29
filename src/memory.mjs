@@ -175,11 +175,12 @@ async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null })
       }
       if (gone && r.no && !pressed) continue; // somebody else closed it
       if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
+      else if (!gone && pressed && r.no) box.why = `its close button was pressed, but it was not seen to go. It was not pressed again: ${r.no}`;
       else if (!gone) box.why = r.no || r.why || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
       if (!gone && !cleared) box.why += '. macOS also keeps it while it counts an app as paused, and what clears that is not on this Mac: housesitter fleet check-in --install adds it, with an administrator\'s password';
       if (gone) {
         st.closed = iso(now);
-        event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. Housesitter closed it.${ended.length ? ` ${and(ended)} ended while it did.` : ''}${r.why ? ` But ${r.why}.` : ''}`);
+        event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. ${r.why ? `It is gone, and Housesitter may have closed it: ${r.why}.` : 'Housesitter closed it.'}${ended.length ? ` ${and(ended)} ended meanwhile.` : ''}`);
         recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
         continue;
       }

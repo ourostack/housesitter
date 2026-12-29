@@ -90,7 +90,7 @@ export function directTransport(client, { via = `direct ${client.base}`, shrink 
       for (let n = 0; n < count; n++) { await client.button(button, true); await client.button(button, false); }
     },
     async move({ x, y, w, h }) { const [tx, ty] = absPoint(x, y, w, h); await client.moveTo(tx, ty); },
-    async button({ button = 'left', down }) { await client.button(button, down); },
+    async button({ button = 'left', down, timeoutMs }) { await client.button(button, down, timeoutMs); },
     async type(text) { await client.type(text); },
     async key(names) { if (names.length === 1) await client.sendKey(names[0]); else await client.shortcut(names); },
     async scroll({ x, y, w, h, dx = 0, dy = 0 }) { if (x != null) { const [tx, ty] = absPoint(x, y, w, h); await client.moveTo(tx, ty); } await client.wheel(dx, dy); },
