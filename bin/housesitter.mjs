@@ -341,10 +341,12 @@ async function updateKvms() {
 
 // The job that does what Housesitter asks of this Mac, on one whose owner said so. Never able to fail the check-in, which tries again.
 async function keepHands(on) {
-  const live = Deploy.liveBin(fileURLToPath(import.meta.url));
-  const r = await (on ? MacJobs.keepHands({ node: Watch.stableNode(process.execPath), program: path.join(path.dirname(live), '..', 'src', 'mac-jobs.mjs') })
-    : fs.existsSync(Rec.agentPath(MacJobs.HANDS)) ? Rec.uninstallAgent({ label: MacJobs.HANDS }) : { ok: true }).catch((e) => ({ ok: false, error: e.message }));
-  if (!r.ok) console.error(`housesitter: could not ${on ? 'add' : 'remove'} ${MacJobs.HANDS}, which does what Housesitter asks of this Mac: ${r.error}`);
+  try {
+    const live = Deploy.liveBin(fileURLToPath(import.meta.url));
+    const r = on ? await MacJobs.keepHands({ node: Watch.stableNode(process.execPath), program: path.join(path.dirname(live), '..', 'src', 'mac-jobs.mjs') })
+      : fs.existsSync(Rec.agentPath(MacJobs.HANDS)) ? await Rec.uninstallAgent({ label: MacJobs.HANDS }) : { ok: true };
+    if (!r.ok) throw new Error(r.error);
+  } catch (e) { console.error(`housesitter: could not ${on ? 'add' : 'remove'} ${MacJobs.HANDS}, which does what Housesitter asks of this Mac: ${e.message}`); }
 }
 
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
