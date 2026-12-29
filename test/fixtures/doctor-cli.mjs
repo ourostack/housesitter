@@ -6,6 +6,7 @@ import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { fakeWorld } from '../../src/fake.mjs';
 import { PLUGIN_COMMAND } from '../../src/kvm-plugin.mjs';
+import { REPORTS_COMMAND } from '../../src/kvm-reports.mjs';
 import { connect as connectKvm } from '../../src/kvmd.mjs';
 export { summarise } from '../../src/kvmd.mjs';
 
@@ -38,6 +39,7 @@ child.spawnSync = (file, args) => {
   }
   if (cmd === 'true') return { status: 0 };
   if (cmd === PLUGIN_COMMAND) return { status: 0, stdout: '{"state":"missing"}' };
+  if (cmd === REPORTS_COMMAND) return { status: 0, stdout: process.env.FIXTURE_REPORTS || '{"state":"not-installed"}' };
   return denied();
 };
 child.execFile = (file, args, opts, done) => {
