@@ -118,6 +118,8 @@ import XCTest
         box.typeText("tell me in full what you did")
         sleep(1)
         check("with words typed") { app.seesLastAnswer(over: box) }
+        // Taken late, as on a slow network: the chat then stopped keeping its end in view (ouro-ui-apple#529).
+        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/late")!)
         app.buttons["Send"].firstMatch.tap()
         // The first message asks whether answers may be sent as notifications. iOS keeps the answer, and `testTappingANotification` needs a yes.
         let yes = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch

@@ -1,3 +1,4 @@
+import OuroFeel
 import OuroHXTesting
 import XCTest
 
@@ -97,14 +98,15 @@ import XCTest
             XCTAssertTrue(line("Connecting… Last known: awake").exists, "it says what it knows, to \(who)")
             picture("not heard from yet, to \(who)")
 
-            try await sample("go")
-            if port == 4181 {
-                XCTAssertTrue(app.buttons["Control Ada’s Mac mini"].firstMatch.waitForExistence(timeout: 30), "it is theirs")
-                XCTAssertFalse(line("owner").exists || line("who owns").exists)
-            } else {
-                XCTAssertTrue(line("You can check on this Mac here").waitForExistence(timeout: 30), "it says what someone else can do")
-                XCTAssertFalse(app.buttons["Control Ada’s Mac mini"].exists)
-            }
+            let theirs = app.buttons["Control Ada’s Mac mini"].firstMatch, answered = port == 4181 ? theirs : line("You can check on this Mac here")
+            let feel = OuroFeel(app)
+            feel.record(feel.saysOnlyWhatItKnows(when: "a remembered Mac, to \(who)") {
+                _ = try? Data(contentsOf: URL(string: "http://127.0.0.1:4173/sample/macs/go")!)
+                return answered.waitForExistence(timeout: 30)
+            }, name: "says only what it knows, to \(who)")
+            XCTAssertTrue(answered.exists, "it says what \(who) can do")
+            XCTAssertEqual(theirs.exists, port == 4181)
+            if port == 4181 { XCTAssertFalse(line("owner").exists || line("who owns").exists) }
             XCTAssertFalse(line("Connecting").exists)
             sleep(2)
             picture("heard from, to \(who)")
