@@ -13,16 +13,17 @@ const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
 
 // A Mac whose apps have a turn at every reading, unless they are paused or idle.
 function mac({ short = true, boxes = [], memoryBox = false, close = {}, unmarks = false } = {}) {
-  const m = { apps: {}, short, boxes, memoryBox, close, unmarks, sent: [], woken: [], closing: 0, looks: 0, ok: true, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
+  const m = { apps: {}, short, boxes, memoryBox, close, unmarks, sent: [], woken: [], closing: 0, looks: 0, ok: true, spent: 0, slow: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
   const read = () => Object.entries(m.apps).map(([app, a]) => { if (!a.paused && !a.idle) a.turns += 9; if (a.late) { a.late -= 1; a.turns += 1; } return { app, pid: a.pid, started: a.started ?? '1.0', turns: a.turns, traced: !!a.traced, stopped: !!a.paused && !a.kernel, mark: !!(a.mark || (a.paused && a.kernel)) }; });
   const deps = {
     short: async () => m.short,
     look: async (s) => { m.looks += 1; m.at?.(m.looks); if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
     carryOn: (pid) => { m.woken.push(pid); for (const a of Object.values(m.apps)) if (a.pid === pid && !a.stuck) a.paused = false; },
     memoryBox: async () => m.memoryBox,
-    unmark: async () => { if (m.unmarks) for (const a of Object.values(m.apps)) a.mark = false; return m.unmarks; },
-    pause: async (ms) => { m.waited = (m.waited ?? 0) + ms; },
-    close: async (id) => { m.closing += 1; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
+    unmark: async () => { m.spent += m.slow; if (m.unmarks) for (const a of Object.values(m.apps)) a.mark = false; return m.unmarks; },
+    clock: () => m.spent,
+    pause: async (ms) => { m.waited = (m.waited ?? 0) + ms; m.spent += ms; },
+    close: async (id) => { m.closing += 1; m.spent += m.slow; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
   };
   m.look = async (min, o = {}) => {
     const now = T0 + min * MIN;
@@ -245,6 +246,17 @@ test('a press that does nothing just after the mark is cleared is repeated withi
   await never.look(0); await never.look(1);
   assert.deepEqual([never.closing, never.waited, never.sent.length], [5, 20000, 1], 'then it is left for five minutes, and the agent hears of it once');
   assert.match(never.sent[0], /was not seen to go/);
+});
+
+test('on a slow Mac the presses stop after a minute, and the message is not sent again while it may still be on its way', async () => {
+  const m = mac({ short: false, boxes: [9], memoryBox: true, unmarks: true });
+  m.refuses = () => true; m.slow = 2 * MIN; m.ok = false;
+  await m.look(0); // sent after 4 minutes
+  assert.deepEqual([m.closing, m.sent.length], [1, 1]);
+  m.slow = 0; m.boxes = [9]; await m.look(6);
+  assert.equal(m.sent.length, 1);
+  await m.look(10);
+  assert.equal(m.sent.length, 2);
 });
 
 test('a memory box that an older version told the agent about is not told again', async () => {

@@ -48,8 +48,8 @@ const load = (state) => ({ boxes: [], events: [], paused: {}, marked: {}, ...rea
 const save = (state, st) => { const part = `${fileOf(state)}.part`; writeJson(part, st); fs.renameSync(part, fileOf(state)); };
 
 // What the two looks share. Each forgets only its own events, or one could drop an event the other is still working on.
-function begin({ state, st, now, log, own }) {
-  const told = readJson(toldOf(state), {});
+function begin({ state, st, deps, now, log, own }) {
+  const told = readJson(toldOf(state), {}), from = deps.clock();
   st.events = st.events.filter((e) => !(own(e) && e.at <= told[e.key]?.upto));
   return {
     // Saved at once: what was done to this Mac is written down even if what follows fails.
@@ -58,8 +58,9 @@ function begin({ state, st, now, log, own }) {
       save(state, st); log(line);
     },
     end: () => {
-      const tell = owed(st.events, told, now).length > 0 && !(now - Date.parse(st.tried) < RETRY);
-      if (tell) st.tried = iso(now);
+      const then = now + deps.clock() - from; // a look can take minutes, and the message goes only now
+      const tell = owed(st.events, told, then).length > 0 && !(then - Date.parse(st.tried) < RETRY);
+      if (tell) st.tried = iso(then);
       save(state, st);
       return { tell };
     },
@@ -74,7 +75,7 @@ export async function look({ state, kvm = null, deps = realDeps(), now = Date.no
 
 /** One look at the listed apps. One that is paused is told to carry on. */
 async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
-  const { event, end } = begin({ state, st, now, log, own: (e) => e.key.startsWith('woke ') });
+  const { event, end } = begin({ state, st, deps, now, log, own: (e) => e.key.startsWith('woke ') });
   st.at = iso(now);
 
   // One that was not seen to run again is looked at until it was.
@@ -136,7 +137,7 @@ async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
 
 /** One look at the login window's own boxes. The memory box is closed. */
 async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
-  const { event, end } = begin({ state, st, now, log, own: (e) => !e.key.startsWith('woke ') });
+  const { event, end } = begin({ state, st, deps, now, log, own: (e) => !e.key.startsWith('woke ') });
   seen ??= (await deps.look(0)).boxes;
   st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.includes(Number(e.key.split(' ')[1])));
   const boxes = [];
@@ -152,13 +153,14 @@ async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
     if (box.memory && !(now - Date.parse(box.tried) < RETRY)) {
       box.tried = iso(now);
       const cleared = await deps.unmark().catch(() => false); // or macOS keeps the box while it counts an app as paused
+      const from = deps.clock();
       let r, gone, pressed = false;
       // The login window can take a while to see that the mark is gone, and until then it ignores its close button (#1916).
       for (let left = cleared ? PRESSES : 1; left > 0; left -= 1) {
         r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
         // Looked at whatever came back: the press may have worked although its answer was lost.
         gone = r !== null && !(await deps.look(1).catch(() => ({ boxes: seen }))).boxes.includes(id);
-        if (gone || r === null || r.no) break;
+        if (gone || r === null || r.no || deps.clock() - from >= MIN) break;
         pressed = true;
         if (left > 1) await deps.pause(5 * SEC);
       }
@@ -306,6 +308,7 @@ export function realDeps() {
       return r ?? (lost ? { lost } : null);
     },
     unmark: () => clearMarks(),
+    clock: () => Date.now(),
     pause: (ms) => new Promise((r) => setTimeout(r, ms)),
     users: async () => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs: 120000 })),
   };
