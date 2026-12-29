@@ -254,7 +254,8 @@ def check_in(body, device, now=None, here="", login=None):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "problems": problems, "login": login}
+        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "problems": problems, "login": login,
+                         "since": known[device].get("since", 0) if device in known else now}  # 0: here before this was kept
         names = body.get("display_names")
         if isinstance(names, list):
             valid = [n for n in names[:2] if line(n, 64) and n.strip()]
@@ -320,18 +321,18 @@ def hear_asked(body, device, now=None):
 
 def asked_for(now=None):
     """What the owner asked each Mac's agent for, as that Mac last said it, and when. `quiet` is by this KVM's clock: a phone's may be wrong.
-    One of the owner's whose agent keeps records of it but that never said has no `at`, so nobody takes its silence for nothing."""
+    One of the owner's that has an agent and doesn't say has no `at`, so nobody takes its silence for nothing."""
     now = now or int(time.time() * 1000)
     macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
     kept, out = load("asked.json", {}), []
     for k, mac in macs.items():
-        # A Mac that joined Tailscale again has a new address, and the old one stays known for weeks.
-        if not mac.get("sleeps") and any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o["at"] - mac["at"] > 86400000 for o in macs.values()):
+        # A Mac that joined Tailscale again has a new address, first heard after the old one's last word. Two Macs of one name were both here.
+        if any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o.get("since", 0) > mac["at"] for o in macs.values()):
             continue
         said = kept.get(k)
-        if said and k in at and said.get("for") == owner:
+        if said and k in at and said.get("for") == owner and mac.get("takes") is True:
             out.append(dict({f: v for f, v in said.items() if f != "for"}, mac=mac["name"], id=k, at=at[k], quiet=now - at[k] > QUIET_MS))
-        elif mac.get("takes") is True and mac.get("agent") and mac.get("login") == owner:
+        elif mac.get("agent") and mac.get("login") == owner:
             out.append({"agent": mac["agent"], "asks": [], "leave": [], "mac": mac["name"], "id": k, "at": None, "quiet": True})
     return {"macs": out}
 

@@ -94,8 +94,13 @@ public struct Wanted: Equatable, Sendable {
     init() {}
 
     init(_ said: [Report]) {
+        // While one KVM is newer than another, the same Mac comes with an id and without.
+        let known = Set(said.filter { $0.id != nil }.map { [$0.agent, $0.mac] })
         var latest: [String: Report] = [:]
-        for report in said where report.at ?? 0 > latest[report.key].map({ $0.at ?? 0 }) ?? -1 { latest[report.key] = report }
+        for report in said where report.id != nil || !known.contains([report.agent, report.mac]) {
+            if let before = latest[report.key], before.at ?? 0 >= report.at ?? 0 { continue }
+            latest[report.key] = report
+        }
         let reports = latest.values.sorted { ($0.quiet ? 1 : 0, $1.at ?? 0, $0.key) < ($1.quiet ? 1 : 0, $0.at ?? 0, $1.key) }
         told = reports.contains { $0.at != nil }
         var kept: [String: [(Agent, Report.Ask)]] = [:]

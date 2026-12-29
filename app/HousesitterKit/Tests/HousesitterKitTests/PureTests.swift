@@ -415,5 +415,7 @@ import Testing
         let leave = #"{"id": "l", "until": 9000}"#
         let wanted = Wanted([try report("one", at: 2000, leave: leave, ask("x", open)), try report("one", at: 1000, leave: leave, ask("x", now))])
         #expect(wanted.leave.count == 1 && wanted.things.map(\.group) == [.nobody])
+        let older = try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "Agent one", "mac": "one", "at": 3000, "quiet": false, "asks": [], "leave": [\#(leave)]}"#.utf8))
+        #expect(Wanted([older, try report("one", at: 2000, leave: leave, "")]).leave.count == 1 && Wanted([older]).leave.count == 1, "from a KVM that gives no id yet")
     }
 }

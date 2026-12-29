@@ -913,15 +913,28 @@ class Asked(ServerCase):
         with patch.object(page, "may_control", lambda *a, **k: False):
             self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
 
-    def test_a_mac_that_joined_tailscale_again_is_not_two_macs(self):
+    def test_a_mac_that_joined_tailscale_again_is_not_two_macs_but_two_of_one_name_are(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         for device in (self.MAC, self.OTHER):
-            self.post("/api/check-in", device, name="Studio", agent="Ada's agent", takes=True)
+            self.check_in(device)
             self.assertEqual(self.tell_asked(device)[0], 200)
         macs = page.load("macs.json", {})
-        macs[self.MAC]["at"] -= 2 * 86400000
+        macs[self.MAC]["at"] = macs[self.OTHER]["since"] + 1
+        macs[self.OTHER]["at"] += 2 * 86400000
+        self.put("macs.json", macs)
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "both were here at once")
+        macs[self.MAC]["at"] = macs[self.OTHER]["since"] - 1
         self.put("macs.json", macs)
         self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER])
+
+    def test_a_mac_whose_agent_does_not_say_is_never_taken_for_one_with_nothing(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=False)
+        self.assertEqual([(m["at"], m["asks"]) for m in self.asked_for()], [(None, [])], "nor is what it said before kept up")
+        self.post("/api/check-in", self.MAC, name="Studio")
+        self.assertEqual(self.asked_for(), [], "no agent lives there")
 
     def test_a_new_owner_never_reads_what_the_last_one_asked(self):
         new = "new@example.com"

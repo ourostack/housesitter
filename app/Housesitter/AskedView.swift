@@ -38,7 +38,7 @@ struct AskedView: View {
             if wanted.needsYou > 0 {
                 heading("Needs you")
                 ForEach(wanted.leave) { leave in
-                    Entry(text: "\(leave.agent.name.typeset) needs your OK\(leave.tool.map { " to use \($0)" } ?? "")", why: "Answer where it asked you, on \(fleet.macs.title(of: leave.agent.mac)), before \(leave.until.short).")
+                    Entry(text: "\(leave.agent.name.typeset) needs your OK\(leave.tool.map { " to use \($0)" } ?? "")", why: "Answer where it asked you, on \(fleet.macs.title(of: leave.agent.mac)), before \(leave.until.deadline).")
                 }
                 things(wanted, .needsYou)
             } else if wanted.quiet.isEmpty {
@@ -179,11 +179,11 @@ extension Wanted {
     /// How many things are at each point, for the note on the house.
     var counts: String {
         let all = [(things(.now).count, "being worked on"), (things(.later).count, "set for later"), (things(.nobody).count, "with no one listed")].filter { $0.0 > 0 }
-        return all.isEmpty ? things.isEmpty ? "Nothing is open" : "No news lately" : all.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+        return all.isEmpty ? things.isEmpty && quiet.isEmpty ? "Nothing is open" : "No news lately" : all.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
     }
 
     func nothingWaits(_ macs: [Mac]) -> String {
-        guard let one = quiet.first else { return "Nothing is waiting for you" }
+        guard let one = quiet.first else { return "Nothing you asked for is waiting for you" }
         return quiet.count == 1 ? "\(macs.title(of: one.mac)) \(one.heard == nil ? "doesn’t say what you asked for" : "was \(one.since)")" : "\(quiet.count) Macs haven’t been heard from lately"
     }
 }
@@ -214,7 +214,7 @@ private extension Wanted.Part {
 private extension Wanted.Thing {
     /// Who to name for the whole of it, as for a part.
     var first: Wanted.Holder? {
-        let all = parts.compactMap(\.first)
+        let some = parts.compactMap(\.first), live = some.filter { !$0.agent.quiet }, all = live.isEmpty ? some : live
         return all.first(where: \.now) ?? all.min { $0.next ?? .distantFuture < $1.next ?? .distantFuture }
     }
 
@@ -222,7 +222,7 @@ private extension Wanted.Thing {
     func whoHasIt(_ macs: [Mac]) -> String? {
         if group == .needsYou { return "\((first?.agent ?? keepers.first { !$0.quiet })?.name.typeset ?? "Its agent") is waiting for you" }
         guard let first else { return nil }
-        let others = Set(holders.map(\.agent)).count - 1
+        let others = Set(holders.map(\.agent.name)).count - 1
         return first.said(macs) + (others < 1 ? "" : others == 1 ? ", and one more agent has a part" : ", and \(others) more agents have parts")
     }
 
@@ -245,6 +245,12 @@ private extension String {
 }
 
 private extension Date {
+    /// A time to come, with its day unless that is today.
+    var deadline: String {
+        let calendar = Calendar.current, time = formatted(date: .omitted, time: .shortened)
+        return calendar.isDateInToday(self) ? time : calendar.isDateInTomorrow(self) ? "\(time) tomorrow" : "\(time) on \(formatted(.dateTime.weekday(.wide)))"
+    }
+
     /// A time or a day as it goes in a sentence, before now or after: "at 3:00 PM", "tomorrow at 9:00 AM", "on Tuesday".
     var said: String {
         let calendar = Calendar.current, time = formatted(date: .omitted, time: .shortened)
