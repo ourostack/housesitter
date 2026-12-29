@@ -14,7 +14,8 @@ import Observation
     private var unsure: [URL: Date] = [:]
     /// The KVMs that have only answered that for ``patience``: they are there, so their power and network are fine.
     public private(set) var identityTrouble: Set<URL> = []
-    static let patience: TimeInterval = 15
+    /// How long an answer may take before it counts as none. A UI test can ask for longer (`-patience 600`), to look at a page that waits.
+    public static let patience: TimeInterval = max(15, UserDefaults.standard.double(forKey: "patience"))
     /// What kept the last thing you started from reaching a KVM, until the next try.
     public private(set) var failed: [Mac.ID: String] = [:]
     /// Where the one Housesitter you talk to is: on the KVM you added first, if it has one, or else the first there is. It stays
