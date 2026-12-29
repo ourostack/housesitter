@@ -1,6 +1,8 @@
 // Do Housesitter's own launchd jobs run? Judged from launchd's record alone, with a fake launchctl and a temp home.
 import './setup.mjs';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +12,121 @@ import { agentPlist } from '../src/recovery.mjs';
 
 const print = ({ state = 'not running', runs = 3, exit = '0', pid = null }) => `gui/501/x = {\n\tstate = ${state}\n\truns = ${runs}\n${pid ? `\tpid = ${pid}\n` : ''}${exit == null ? '\tlast terminating signal = Killed: 9\n' : `\tlast exit code = ${exit}\n`}\tspawn = {\n\t\tstate = running\n\t}\n}`;
 const judge = (p, more = {}) => judgeAgent({ label: 'x', a: parseAgent(print(p)), ...more });
+
+const observer = `
+  import fs from 'node:fs';
+  import path from 'node:path';
+  import { once } from 'node:events';
+  import { pass } from ${JSON.stringify(new URL('../src/agent-health.mjs', import.meta.url).href)};
+  const pause = async (stage) => {
+    const next = once(process, 'message');
+    process.send(stage);
+    await next;
+  };
+  process.once('message', async ({ state, now, bad, ok = true }) => {
+    try {
+      const result = await pass({
+        state, now, host: 'test-host',
+        check: async () => {
+          await pause('checking');
+          return [{ label: 'test-job', state: bad ? 'failing' : 'ok', why: bad ? 'not loaded' : 'running' }];
+        },
+        tell: async (text) => {
+          fs.appendFileSync(path.join(state, 'notices.jsonl'), JSON.stringify(text) + '\\n');
+          await pause('telling');
+          return { ok };
+        },
+      });
+      process.send(result === null ? 'skipped' : 'done');
+    } catch (e) {
+      process.send({ error: e.stack });
+      process.exitCode = 1;
+    } finally { process.disconnect(); }
+  });
+  process.send('ready');
+`;
+
+async function observe(t) {
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', observer], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  const exited = once(child, 'exit');
+  let stderr = '';
+  child.stderr.on('data', (b) => { stderr += b; });
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await exited; });
+  assert.equal((await once(child, 'message'))[0], 'ready');
+  return {
+    child, exited,
+    async advance(command) {
+      const next = once(child, 'message');
+      child.send(command);
+      const [stage] = await next;
+      assert.equal(typeof stage, 'string', JSON.stringify(stage));
+      return stage;
+    },
+    async finished() { assert.deepEqual(await exited, [0, null], stderr); },
+  };
+}
+
+async function simultaneous(t, args) {
+  const workers = await Promise.all(Array.from({ length: 3 }, () => observe(t)));
+  const started = await Promise.all(workers.map((w) => w.advance(args)));
+  const checked = await Promise.all(workers.map((w, i) => started[i] === 'checking' ? w.advance('checked') : started[i]));
+  const finished = await Promise.all(workers.map((w, i) => checked[i] === 'telling' ? w.advance('told') : checked[i]));
+  await Promise.all(workers.map((w) => w.finished()));
+  return { started, checked, finished };
+}
+
+test('three simultaneous observers send one notice per failure and recovery, including later cycles and failed sends', { timeout: 15000, skip: process.platform === 'win32' && 'launchd uses POSIX directory replacement; covered by Linux CI' }, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-concurrent-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const notices = () => fs.existsSync(path.join(state, 'notices.jsonl')) ? fs.readFileSync(path.join(state, 'notices.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) : [];
+  let now = Date.parse('2026-12-21T12:00:00Z');
+  for (let i = 0; i < 2; i++) {
+    await pass({ state, now, check: async () => [{ label: 'test-job', state: 'failing', why: 'not loaded' }], tell: async () => ({ ok: true }) });
+    now += EVERY_MS;
+  }
+  for (const [bad, ok, count] of [[false, true, 1], [false, true, 1], [true, true, 1], [true, false, 2], [true, true, 3], [false, false, 4], [false, true, 5], [true, true, 5], [true, true, 6], [false, true, 7]]) {
+    const result = await simultaneous(t, { state, now, bad, ok });
+    assert.equal(notices().length, count);
+    assert.equal(result.started.filter((s) => s === 'checking').length, 1, 'admission precedes the asynchronous job check');
+    assert.equal((await simultaneous(t, { state, now: now + 30000, bad, ok })).started.every((s) => s === 'skipped'), true, 'the existing pacing still applies');
+    now += EVERY_MS;
+  }
+  assert.deepEqual(notices().map((s) => /healthy again/.test(s)), [true, false, false, true, true, false, true]);
+});
+
+test('a live observer keeps admission through a long check and notice, and a crashed observer does not hold it forever', { timeout: 15000, skip: process.platform === 'win32' && 'launchd uses POSIX directory replacement; covered by Linux CI' }, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-owner-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  const seed = await simultaneous(t, { state, now, bad: true });
+  assert.equal(seed.started.filter((s) => s === 'checking').length, 1);
+  const owner = await observe(t);
+  assert.equal(await owner.advance({ state, now: now + EVERY_MS, bad: true }), 'checking');
+  assert.equal((await simultaneous(t, { state, now: now + 3 * EVERY_MS, bad: false })).started.every((s) => s === 'skipped'), true);
+  assert.equal(await owner.advance('checked'), 'telling');
+  assert.equal((await simultaneous(t, { state, now: now + 4 * EVERY_MS, bad: false })).started.every((s) => s === 'skipped'), true);
+  assert.equal(await owner.advance('told'), 'done');
+  await owner.finished();
+
+  const crashed = await observe(t);
+  assert.equal(await crashed.advance({ state, now: now + 5 * EVERY_MS, bad: false }), 'checking');
+  crashed.child.kill('SIGKILL');
+  await crashed.exited;
+  const recovered = await simultaneous(t, { state, now: now + 5 * EVERY_MS, bad: false });
+  assert.equal(recovered.checked.filter((s) => s === 'telling').length, 1);
+  const notices = fs.readFileSync(path.join(state, 'notices.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(notices.length, 2);
+  assert.match(notices[1], /healthy again/);
+});
+
+test('an exception releases admission and an interrupted dead-owner retirement cannot block the next pass', { skip: process.platform === 'win32' && 'launchd uses POSIX directory replacement; covered by Linux CI' }, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-interrupted-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const options = { state, now: Date.parse('2026-12-21T12:00:00Z'), check: async () => { throw new Error('test check failed'); } };
+  await assert.rejects(pass(options), /test check failed/);
+  fs.mkdirSync(path.join(state, 'agents.lock'));
+  assert.ok(await pass({ ...options, check: async () => [] }));
+});
 
 test('launchd\'s own record decides: loaded, started and exited 0, or running when it should always run', () => {
   assert.equal(judge({}).state, 'ok');
