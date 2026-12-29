@@ -566,4 +566,4 @@ navigator.serviceWorker?.addEventListener('message', answered);
 refresh().then(() => { if (location.hash === '#talk') { history.replaceState(null, '', '/'); answered(); } }).then(peek);
 if ('PushManager' in self && Notification.permission === 'granted') notify().catch(() => {}); // the phone's address for us can change
 setInterval(() => { if (!document.hidden && (!view || view.name === 'mac')) refresh(); }, 10000);
-document.addEventListener('visibilitychange', () => { silent.clear(); if (!document.hidden && (!view || view.name === 'mac')) refresh().then(peek); });
+document.addEventListener('visibilitychange', () => { silent.clear(); unsure.clear(); if (!document.hidden && (!view || view.name === 'mac')) refresh().then(peek); });

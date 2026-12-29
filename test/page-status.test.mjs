@@ -41,7 +41,10 @@ async function page(t, initial) {
   let now = 100000;
   class Clock extends Date { static now() { return now; } }
   const origin = 'http://kvm.example';
-  const source = fs.readFileSync(new URL('../device/page/page.js', import.meta.url), 'utf8')
+  const file = fs.readFileSync(new URL('../device/page/page.js', import.meta.url), 'utf8');
+  let hideOrShow;
+  document.addEventListener = (name, f) => { hideOrShow = f; };
+  const source = file
     .replace("import { hands, watch } from './live.js';", '')
     .split('async function start(m)')[0];
   const context = vm.createContext({
@@ -53,7 +56,7 @@ async function page(t, initial) {
       return fetch(`http://127.0.0.1:${port}/${target.host}${target.pathname}`, options);
     },
   });
-  vm.runInContext(`${source}\nlet view = null; globalThis.page = { refresh, open(id) { view = { name: 'mac', id }; mac(); } };`, context);
+  vm.runInContext(`${source}\n${file.match(/^document\.addEventListener\('visibilitychange'.*$/m)[0]}\nlet view = null; globalThis.page = { refresh, open(id) { view = { name: 'mac', id }; mac(); } };`, context);
   /** One round in which a KVM takes longer than the 1.5 seconds after which the page draws what it has, then gives no answer. */
   const slow = async (frozen, answer = (socket) => socket.destroy(), meanwhile = () => {}) => {
     const round = context.page.refresh(), draws = timers.splice(0).find((x) => x.ms === 1500);
@@ -66,7 +69,7 @@ async function page(t, initial) {
     now += 5000;
   };
   return {
-    slow, said, replies, refresh: () => context.page.refresh(), open: (id) => context.page.open(id),
+    slow, said, replies, hideOrShow: () => hideOrShow(), refresh: () => context.page.refresh(), open: (id) => context.page.open(id),
     text: (id) => document.getElementById(id).textContent, advance: (ms) => { now += ms; },
   };
 }
@@ -202,4 +205,17 @@ test('a while in a conversation takes back nothing the page knew, however slowly
     assert.deepEqual(p.said.slice(tries), []);
     assert.equal(p.text('summary'), known);
   }
+});
+
+test('a KVM that dies while the phone is locked is not said to answer', async (t) => {
+  const p = await page(t, [remembered]);
+  p.replies.set('kvm.example', identity);
+  for (let i = 0; i < 3; i += 1) { await p.refresh(); p.advance(10000); }
+  const tries = p.said.length;
+  p.hideOrShow();
+  p.advance(3600000);
+  p.hideOrShow();
+  p.replies.set('kvm.example', 'frozen');
+  for (let i = 0; i < 4; i += 1) await p.slow(1);
+  assert.deepEqual(p.said.slice(tries), ['Connecting…', "Can't reach any KVM. Check that Tailscale is on; this is what they last said."]);
 });
