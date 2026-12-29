@@ -882,6 +882,7 @@ class Mail(ServerCase):
         self.assertIs(self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True)[1]["asked"], True)
         self.assertEqual((self.asked_for(), self.tell_asked()), ([], (200, {"ok": True})))
         [mac] = self.asked_for()
+        self.assertEqual(mac["to"], self.MAC)
         self.assertEqual((mac["mac"], mac["quiet"], mac["takes"], mac["asks"][0]["words"], mac["asks"][0]["parts"][1]["who"], mac["leave"][0]["tool"]), ("Studio", False, True, "paint\nthe shed", {"now": True, "next": None}, "shell"))
         self.put("asked-at.json", {self.MAC: mac["at"] - page.QUIET_MS - 1000})
         self.assertIs(self.asked_for()[0]["quiet"], True, "a Mac that checks in but no longer says this is quiet about it")
@@ -1058,6 +1059,12 @@ class Mail(ServerCase):
         self.assertEqual(sorted(w["to"] for w in self.send("b" * 32)[1]["which"]), [self.OTHER, self.MAC])
         self.assertEqual(self.send("b" * 32, to="100.64.0.77")[0], 409, "one that is gone is not swapped for its twin")
         self.assertEqual(self.told, [])
+
+    def test_a_message_for_the_agent_that_has_a_part_reaches_it_on_this_kvms_own_mac_too(self):
+        own, device = page.own_mac(0), "100.64.0.6"
+        self.post("/api/check-in", device, name=own["name"], agent=own["agent"], takes=True)
+        self.assertEqual(self.send(about=own["name"], to=device), (200, {"ok": True}))
+        self.assertEqual((self.told, [m["to"] for m in page.mail()]), ([], [device]))
 
     def test_twins_that_nothing_tells_apart_get_nothing_and_a_new_address_is_no_twin(self):
         self.check_in(self.OTHER)

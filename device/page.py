@@ -325,7 +325,7 @@ def asked_for(now=None):
     """What the owner asked each Mac's agent for, as that Mac last said it, and when. `quiet` is by this KVM's clock: a phone's may be wrong."""
     now = now or int(time.time() * 1000)
     macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
-    return {"macs": [dict({f: v for f, v in said.items() if f != "for"}, mac=macs[k]["name"], at=at[k], quiet=now - at[k] > QUIET_MS, takes=macs[k].get("takes") is True)
+    return {"macs": [dict({f: v for f, v in said.items() if f != "for"}, mac=macs[k]["name"], to=k, at=at[k], quiet=now - at[k] > QUIET_MS, takes=macs[k].get("takes") is True)
                      for k, said in load("asked.json", {}).items() if k in macs and k in at and said.get("for") == owner]}
 
 
@@ -761,6 +761,8 @@ def which(about, to=None):
     tells of goes by that KVM. Where more than one has the name and `to` doesn't say which, all of them to choose from.
     A KVM's Mac and one that checks in are the same only if name and agent are: a wrong guess hands the message to another agent."""
     left = listed(about)
+    if to in left:  # the app names the agent that has what it is about, also where that Mac is this KVM's
+        return to, None
     found = {}
     for key, m in [("own", own_mac(0))] + [(kvm, k["mac"]) for kvm, k in load("kvms.json", {}).items() if k["mac"]]:
         if m["name"] == about:

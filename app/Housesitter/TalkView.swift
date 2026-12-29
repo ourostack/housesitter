@@ -24,10 +24,10 @@ struct TalkView: View {
 
     private let sitter: Fleet.Sitter
 
-    init(sitter: Fleet.Sitter, about: String? = nil) {
+    init(sitter: Fleet.Sitter, about: String? = nil, piece: Talk.Piece? = nil) {
         self.sitter = sitter
         // The address came from a KVM that answered.
-        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about))
+        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about, piece: piece))
     }
 
     var body: some View {
@@ -89,6 +89,10 @@ struct TalkView: View {
                             if alerts.allowed == nil, talk.outgoing?.state != .failed { await alerts.ask() }
                         }
                     } actions: { EmptyView() } attachments: {
+                        if let piece = talk.piece {
+                            Text("About “\(piece.part ?? piece.words)”").font(.subheadline).foregroundStyle(Paint(scheme).soft).lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 4)
+                        }
                         if let about = talk.about.map({ fleet.macs.title(of: $0) }) {
                             HStack(spacing: 0) {
                                 OuroBadge(about, systemImage: "desktopcomputer").accessibilityLabel("About \(about)")
@@ -187,6 +191,7 @@ struct TalkView: View {
     /// Who gets a message about another Mac: its own agent, and not Housesitter.
     private var reader: String? {
         guard let about = talk.about else { return nil }
+        if let piece = talk.piece { return piece.agent }
         let macs = fleet.macs.filter { $0.name == about }
         return macs.count == 1 && macs[0].kvm != sitter.kvm ? macs[0].agent : nil
     }

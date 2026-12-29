@@ -37,6 +37,11 @@ import XCTest
         _ = see("Setting up the kitchen iMac")
         save("Its own work")
 
+        start()
+        see("What you asked for").tap()
+        _ = see("Needs you")
+        save("What you asked for")
+
         // Somebody new: a phone without Tailscale on, then the house with its hint still showing.
         app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "()"]
         app.launch()

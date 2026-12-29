@@ -27,6 +27,10 @@ import Observation
     /// How many things Housesitter waits for your leave to do. Nil until it has said.
     public private(set) var asks: Int?
     private var askedLeave = Date.distantPast
+    /// What you asked your agents for and who has it. Nil until a KVM has said, and again once none has for two minutes.
+    public private(set) var wanted: Wanted?
+    private var askedWanted = Date.distantPast
+    private var heardWanted = Date.distantPast
     /// What you started on each KVM, and when it said yes. A list asked for before then can't know of it.
     private var started: [URL: (doing: String, at: Date)] = [:]
     private var askedAt = Date.distantPast
@@ -65,6 +69,7 @@ import Observation
     /// app starts it over, so what went quiet while the phone slept gets a moment before anything is called unreachable.
     public func follow() async {
         silent = [:]
+        askedWanted = .distantPast
         settle([], [:])
         while !Task.isCancelled {
             await refresh()
@@ -127,6 +132,19 @@ import Observation
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
         store.set(try? JSONEncoder().encode(macs), forKey: "macs")
         if -askedLeave.timeIntervalSinceNow > 30 { askedLeave = .now; Task { await refreshAsks() } } // it may be slow, so nothing waits for it
+        if -askedWanted.timeIntervalSinceNow > 30 { askedWanted = .now; Task { await refreshWanted() } }
+    }
+
+    /// Asks every KVM that answers: each Mac tells them all, and one may have heard a Mac later than another. An older KVM
+    /// doesn't know the question, and then has no say.
+    public func refreshWanted() async {
+        struct Said: Decodable, Sendable { var macs: [Wanted.Report] }
+        let kvms = Set(macs.filter(\.reached).compactMap(\.address))
+        let said = await withTaskGroup(of: Said?.self) { group in
+            for kvm in kvms { group.addTask { try? await kvm.ask("/api/asked", as: Said.self) } }
+            return await group.reduce(into: [Said]()) { if let said = $1 { $0.append(said) } }
+        }
+        if !said.isEmpty { (wanted, heardWanted) = (Wanted(said.flatMap(\.macs)), .now) } else if -heardWanted.timeIntervalSinceNow > 120 { wanted = nil }
     }
 
     /// `notice`, as a notification asks: reading it like the conversation would keep the next answer from telling you.
@@ -310,7 +328,7 @@ import Observation
 
     /// How they all are, short enough for the gable, and shorter still for when a long name doesn't fit.
     public var gable: Gable {
-        Self.gable(macs, reachedAny: reachedAny, tailscaleOff: tailscaleOff, asks: asks, held: desk?.held.count ?? 0, identityTrouble: identityTrouble)
+        Self.gable(macs, reachedAny: reachedAny, tailscaleOff: tailscaleOff, asks: asks, held: (desk?.held.count ?? 0) + (wanted?.needsYou ?? 0), identityTrouble: identityTrouble)
     }
 
     public struct Gable: Equatable, Sendable {
