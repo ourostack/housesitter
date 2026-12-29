@@ -176,6 +176,47 @@ test('any other box of the login window stays open, and the agent hears once aft
   assert.deepEqual([m.closing, m.boxes, m.page(90)], [0, [8], '']);
 });
 
+test('KVM closing stays off without exact per-Mac opt-in, and unsupported opt-in sends no KVM input', async () => {
+  for (const value of [undefined, false, 'true', 1, {}, true]) {
+    const m = mac({ short: false, boxes: [7], memoryBox: true, close: null });
+    await m.look(0, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: value } });
+    assert.deepEqual([m.boxes, m.closing], [[7], 1]);
+    assert.match(m.sent[0], value === true ? /no supported operation.*no KVM input was sent/ : /Accessibility/);
+    assert.doesNotMatch(m.sent[0], /Housesitter closed it/);
+    const saved = JSON.parse(fs.readFileSync(path.join(m.state, 'memory.json'), 'utf8'));
+    assert.equal(Date.parse(saved.boxes[0].tried), T0);
+    assert.match(saved.boxes[0].why, value === true ? /no KVM input was sent/ : /Accessibility/);
+    await m.look(1, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: value } });
+    assert.deepEqual([m.closing, m.sent.length], [1, 1], 'unsupported evaluation does not add retries or reports');
+  }
+  const permissioned = mac({ short: false, boxes: [7], memoryBox: true });
+  await permissioned.look(0, { mac: { memory_dialog_close_via_kvm: true } });
+  assert.match(permissioned.sent[0], /Housesitter closed it/);
+  assert.equal(permissioned.closing, 1, 'existing permissioned behavior is unchanged');
+});
+
+test('opt-in never converts an ambiguous AX answer or a look-alike into a KVM action', async () => {
+  const ambiguous = mac({ short: false, boxes: [7], memoryBox: true, close: { lost: true } });
+  ambiguous.refuses = () => true;
+  await ambiguous.look(0, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: true } });
+  assert.match(ambiguous.sent[0], /script that presses its close button gave no answer/);
+  assert.doesNotMatch(ambiguous.sent[0], /no supported operation|Housesitter closed it/);
+  const lookalike = mac({ short: false, boxes: [7], memoryBox: false, close: null });
+  for (const minute of [0, 5]) await lookalike.look(minute, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: true } });
+  assert.deepEqual([lookalike.closing, lookalike.boxes], [0, [7]]);
+  assert.match(lookalike.sent[0], /may be the Force Quit window/);
+});
+
+test('a window disappearing during an unsupported KVM evaluation is not claimed as a close', async () => {
+  const m = mac({ short: false, boxes: [7], memoryBox: true, close: null });
+  m.at = (n) => { if (n === 2) m.boxes = []; };
+  await m.look(0, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: true } });
+  assert.deepEqual([m.sent, m.boxes], [[], []]);
+  const saved = JSON.parse(fs.readFileSync(path.join(m.state, 'memory.json'), 'utf8'));
+  assert.equal(saved.closed, undefined);
+  assert.deepEqual(saved.events, []);
+});
+
 test('a box that the log gives no answer about is asked about again, also after the agent has heard of it', async () => {
   const m = mac({ short: false, boxes: [9], memoryBox: null });
   for (const min of [0, 4, 5]) await m.look(min);

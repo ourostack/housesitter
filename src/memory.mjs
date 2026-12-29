@@ -68,9 +68,9 @@ function begin({ state, st, deps, now, log, own }) {
 }
 
 /** One look at the apps and at the box, and whether there is something to tell. */
-export async function look({ state, kvm = null, deps = realDeps(), now = Date.now(), log = () => {}, st = load(state) }) {
+export async function look({ state, kvm = null, mac = null, deps = realDeps(), now = Date.now(), log = () => {}, st = load(state) }) {
   const seen = {}, apps = await lookAtApps({ state, deps, now, log, st, seen });
-  return { tell: [apps, await lookAtBoxes({ state, kvm, deps, now, log, st, seen: seen.boxes })].some((r) => r.tell) };
+  return { tell: [apps, await lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen: seen.boxes })].some((r) => r.tell) };
 }
 
 /** One look at the listed apps. One that is paused is told to carry on. */
@@ -136,7 +136,7 @@ async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
 }
 
 /** One look at the login window's own boxes. The memory box is closed. */
-async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
+async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null }) {
   const { event, end } = begin({ state, st, deps, now, log, own: (e) => !e.key.startsWith('woke ') });
   seen ??= (await deps.look(0)).boxes;
   st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.includes(Number(e.key.split(' ')[1])));
@@ -158,6 +158,9 @@ async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
       // The login window can take a while to see that the mark is gone, and until then it ignores its close button (#1916).
       for (let left = cleared ? PRESSES : 1; left > 0; left -= 1) {
         r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
+        if (r === null && mac?.memory_dialog_close_via_kvm === true) {
+          r = { no: 'the KVM has no supported operation that identifies this window\'s visible round close control and keeps that target current through the press; no KVM input was sent' };
+        }
         // Looked at whatever came back: the press may have worked although its answer was lost.
         gone = r !== null && !(await deps.look(1).catch(() => ({ boxes: seen }))).boxes.includes(id);
         if (gone || r === null || r.no || deps.clock() - from >= MIN) break;
@@ -323,7 +326,7 @@ async function watchThisMac(state) {
     off = !!cfg.launchd_disabled?.includes?.(WATCH);
     if (off && !was) log(`${WATCH} is off on purpose (launchd_disabled), so it does nothing`);
     if (off) return;
-    const { tell } = await what({ state, st, now: Date.now(), deps: realDeps(), log, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null });
+    const { tell } = await what({ state, st, now: Date.now(), deps: realDeps(), log, mac: cfg.macs?.[own], kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null });
     if (tell) startTelling({ state, agent: cfg.fleet?.tell || cfg.agent, name: cfg.fleet?.name || os.hostname().replace(/\.local$/, '') });
   };
   await Promise.all([watch({ once: once(lookAtApps) }), watch({ once: once(lookAtBoxes), every: MIN })]);

@@ -4,6 +4,22 @@
 
 `<mac>` is the Mac's name in the config, its hostname or its tailnet name: `studio`, `adas-mac-studio` and `adas-mac-studio.<tailnet>.ts.net` are one Mac. The hostname is the entry's `watch.by` in the config: always the Mac's own hostname, never another Mac's.
 
+**Memory-dialog KVM work is guarded, not supported yet.** The reserved per-Mac setting
+`memory_dialog_close_via_kvm` defaults to off and only the boolean `true` is recognized.
+An endpoint, a picture and an unavailable Accessibility operation do not opt a Mac in.
+Even with the setting, current production transports send no KVM input: they cannot
+identify this window's own visible round close control and preserve that exact target
+through button-down. The watcher records that specific refusal in `tried`/`why`, not
+a successful press. Existing permissioned Accessibility behavior is unchanged.
+
+There is no KVM actuator or adapter admission protocol in this guarded work.
+A stand-in cannot prove that a real adapter can supply semantic control identity
+or target-conditioned input, so it cannot make this path press. Keep the setting
+off. The regression checks prove refusal and existing permissioned behavior only,
+not visual detection, safe KVM targeting or a real closure. An authorized operator
+still owns the real outcome. Never press Force Quit or Resume to clear this
+warning, and never enable Accessibility for this work.
+
 ```text
 housesitter demo                         the real evening it was built for, replayed (no hardware)
 housesitter demo night                   one bad night, rehearsed: a panic, a freeze, a changed password
