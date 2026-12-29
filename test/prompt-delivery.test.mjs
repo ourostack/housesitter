@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { authorizedPromptTell, promptDelivery as realPromptDelivery, readPromptCauses, readPromptLoginSession, runPromptRecipient } from '../src/prompt-delivery.mjs';
@@ -20,6 +20,50 @@ const stateOf = (t) => {
 };
 const deps = { loginSession: () => 'synthetic-login', words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() };
 const promptDelivery = (options) => realPromptDelivery({ loginSession: 'synthetic-login', ...options });
+
+test('ordinary empty observations stay quiet without suppressing other warnings or loader failures', (t) => {
+  for (const mode of ['quiet', 'forward', 'failure']) {
+    const state = stateOf(t);
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import Module from 'node:module';
+      import { promptDelivery } from ${JSON.stringify(new URL('../src/prompt-delivery.mjs', import.meta.url).href)};
+      const [state, mode] = process.argv.slice(1), original = process.emitWarning, load = Module._load;
+      Module._load = function (id, ...args) {
+        if (id === 'node:sqlite' && mode !== 'quiet') {
+          process.emitWarning('Synthetic unrelated experimental feature', 'ExperimentalWarning');
+          process.emitWarning('SQLite is an experimental feature and might change at any time', 'SyntheticWarning');
+          if (mode === 'failure') throw new Error('Synthetic SQLite loader failure');
+        }
+        return load.call(this, id, ...args);
+      };
+      const delivery = promptDelivery({ state, causes: [], loginSession: 'synthetic-login', now: ${T0} });
+      if (mode === 'failure') {
+        assert.throws(() => delivery.groups([]), (e) => /transaction could not be reserved/.test(e.message)
+          && e.cause.message === 'Synthetic SQLite loader failure');
+      } else {
+        assert.deepEqual(delivery.groups([]), []);
+        const ledger = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json')));
+        assert.equal(ledger.observedAt, ${T0});
+        assert.equal(ledger.loginSession, 'synthetic-login');
+        assert.deepEqual(promptDelivery({ state, causes: [], loginSession: 'synthetic-login', now: ${T0 - MIN} })
+          .groups([${JSON.stringify(window(1))}]), [], 'a newer empty observation still rejects an older window');
+      }
+      assert.equal(process.emitWarning, original);
+      if (mode !== 'quiet') process.emitWarning('Synthetic warning after SQLite loading', 'ExperimentalWarning');
+    `, state, mode], { encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '', NODE_NO_WARNINGS: '' } });
+    assert.equal(child.status, 0, child.stderr);
+    if (mode === 'quiet') assert.equal(child.stderr, '');
+    else {
+      assert.match(child.stderr, /ExperimentalWarning: Synthetic unrelated experimental feature/);
+      assert.match(child.stderr, /SyntheticWarning: SQLite is an experimental feature/);
+      assert.match(child.stderr, /ExperimentalWarning: Synthetic warning after SQLite loading/);
+      assert.doesNotMatch(child.stderr, /ExperimentalWarning: SQLite is an experimental feature/);
+    }
+  }
+});
 
 test('window identities agree across producers but change after login or confirmed window reuse', async (t) => {
   const state = stateOf(t), keys = [], tell = async (_, o) => { keys.push(o.inboundKey); return { ok: true }; };

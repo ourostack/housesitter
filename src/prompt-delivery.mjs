@@ -7,6 +7,17 @@ import { atomicState } from './calendar-jobs.mjs';
 
 const PROTOCOL = 'housesitter-prompt/1', RETRY = 5 * 60000;
 const require = createRequire(import.meta.url);
+const sqlite = () => {
+  const emitWarning = process.emitWarning;
+  // Node 22 warns synchronously at import, not at use. Keep this internal mutex
+  // quiet without filtering any other warning or changing observation ordering.
+  process.emitWarning = function (...args) {
+    if (args[0] === 'SQLite is an experimental feature and might change at any time' && args[1] === 'ExperimentalWarning') return;
+    return emitWarning.apply(this, args);
+  };
+  try { return require('node:sqlite'); }
+  finally { process.emitWarning = emitWarning; }
+};
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const identifier = (v) => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v);
 const validIdentity = (value) => {
@@ -57,7 +68,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
     try {
       const mutex = path.join(state, 'prompt-delivery.txn.db');
       fs.closeSync(fs.openSync(mutex, 'a', 0o600));
-      const { DatabaseSync } = require('node:sqlite');
+      const { DatabaseSync } = sqlite();
       transaction = new DatabaseSync(mutex);
       // Only an OS-owned reservation: the atomic JSON record remains authoritative.
       // No database writes or journal; process death releases it without deleting any file.
