@@ -51,7 +51,7 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 
 // A turn takes minutes and a launchd job has seconds, so the turn is left running on its own (its own process group, or
 // launchd ends it with the job) and its reply goes to told-replies.log. One still running after the wait counts as sent, and the log says so.
-// With a receipt (peer-watch.mjs or app-reply.mjs), wait only for ouro-v2 to take the message, not for a reply.
+// With a receipt (peer-watch.mjs), wait only for ouro-v2 to take the message, not for a reply.
 // With `quiet`, nothing the turn prints is kept or given back: the agent may repeat what it was told.
 // A turn can act, so a notice ends by saying it asks for nothing; one that asks for work passes `notice: null`.
 export const NOTICE = 'This is a notice: reply in one line, take no action.';

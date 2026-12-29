@@ -11,9 +11,9 @@ public struct Wanted: Equatable, Sendable {
             var text: String, done: Bool, at: Double?, by: Double?, who: Who?
         }
         struct Leave: Decodable, Sendable { var id: String, tool: String?, until: Double }
-        var agent: String, mac: String, at: Double?, quiet: Bool, takes: Bool, to: String?
+        var agent: String, mac: String, at: Double?, quiet: Bool, id: String?
         var asks: [Ask], leave: [Leave]
-        var key: String { to ?? "\(agent), \(mac)" }
+        var key: String { id ?? "\(agent), \(mac)" }
     }
 
     /// An agent on one Mac.
@@ -21,10 +21,6 @@ public struct Wanted: Equatable, Sendable {
         public var name: String
         /// As the KVMs know it (``Swift/Array/title(of:)``).
         public var mac: String
-        /// Where a message for it goes, or nil from a KVM that can't say.
-        public var to: String?
-        /// Whether it gets messages from the app.
-        public var takes: Bool
         /// When its Mac last said what it was asked, or nil when it never has.
         public var heard: Date?
         /// Its Mac hasn't said a word of it for minutes, so this is old news.
@@ -75,8 +71,6 @@ public struct Wanted: Equatable, Sendable {
             let live = holders.filter { !$0.agent.quiet }
             return live.contains(where: \.now) ? .now : !live.isEmpty ? .later : holders.isEmpty ? .nobody : .old
         }
-        /// Who to ask about the whole of it: one that has some of it before one that only keeps it.
-        public var reader: Agent? { (holders.filter(\.now) + holders).map(\.agent).first { $0.takes && !$0.quiet } ?? keepers.first { $0.takes && !$0.quiet } ?? keepers.first(where: \.takes) }
     }
 
     /// Something an agent waits for the owner's leave to do.
@@ -106,7 +100,7 @@ public struct Wanted: Equatable, Sendable {
         told = reports.contains { $0.at != nil }
         var kept: [String: [(Agent, Report.Ask)]] = [:]
         for report in reports {
-            let agent = Agent(name: report.agent, mac: report.mac, to: report.to, takes: report.takes, heard: report.at.map(Self.date), quiet: report.quiet)
+            let agent = Agent(name: report.agent, mac: report.mac, heard: report.at.map(Self.date), quiet: report.quiet)
             if report.quiet { quiet.append(agent) } else { leave += report.leave.map { Leave(id: $0.id, tool: $0.tool, until: Self.date($0.until), agent: agent) } }
             for ask in report.asks { kept[ask.id, default: []].append((agent, ask)) }
         }

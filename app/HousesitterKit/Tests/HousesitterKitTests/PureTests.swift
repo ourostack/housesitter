@@ -370,8 +370,8 @@ import Testing
 }
 
 @Suite struct WantedTests {
-    private func report(_ mac: String, at: Double = 9_000_000, quiet: Bool = false, takes: Bool = true, leave: String = "", _ asks: String) throws -> Wanted.Report {
-        try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "Agent \#(mac)", "mac": "\#(mac)", "at": \#(at), "quiet": \#(quiet), "takes": \#(takes), "to": "\#(mac)", "asks": [\#(asks)], "leave": [\#(leave)]}"#.utf8))
+    private func report(_ mac: String, at: Double = 9_000_000, quiet: Bool = false, leave: String = "", _ asks: String) throws -> Wanted.Report {
+        try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "Agent \#(mac)", "mac": "\#(mac)", "at": \#(at), "quiet": \#(quiet), "id": "\#(mac)", "asks": [\#(asks)], "leave": [\#(leave)]}"#.utf8))
     }
 
     private func ask(_ id: String, changed: Double = 1000, waits: Bool = false, _ parts: String...) -> String {
@@ -390,7 +390,7 @@ import Testing
     @Test func putsTogetherWhatTwoMacsSay() throws {
         let done = #"{"text": "b", "done": true, "by": 8000}"#, seen = #"{"text": "b", "done": true, "at": 7000}"#
         let thing = try #require(Wanted([try report("one", ask("x", changed: 3000, open, done)), try report("two", ask("x", changed: 2000, now, seen))]).things.first)
-        #expect(thing.group == .now && thing.done == 1 && thing.holders.map(\.agent.mac) == ["two"] && thing.reader?.mac == "two")
+        #expect(thing.group == .now && thing.done == 1 && thing.holders.map(\.agent.mac) == ["two"])
         #expect(thing.moved == .init(at: Date(timeIntervalSince1970: 7), seen: true))
     }
 
@@ -405,7 +405,7 @@ import Testing
 
     /// A Mac that never told what it was asked keeps anyone from saying that nothing waits, until one KVM has heard it.
     @Test func aMacThatNeverSaidIsNotSilentConsent() throws {
-        let never = try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "A", "mac": "one", "at": null, "quiet": true, "takes": true, "to": "one", "asks": [], "leave": []}"#.utf8))
+        let never = try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "A", "mac": "one", "at": null, "quiet": true, "id": "one", "asks": [], "leave": []}"#.utf8))
         #expect(Wanted([never]).quiet.map(\.heard) == [nil] && !Wanted([never]).told)
         #expect(try Wanted([never, report("one", ask("x", open))]).quiet.isEmpty)
     }

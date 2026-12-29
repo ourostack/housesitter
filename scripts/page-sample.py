@@ -48,8 +48,8 @@ page.JOURNAL = os.path.join(page.HOME, "action-journal.jsonl")
 with open(page.JOURNAL, "w") as f:
     for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
         f.write(json.dumps({"ts": ago(minutes) / 1000, "started_ts": ago(minutes) / 1000 - 2, "tool": "sitter_click", "ok": True, "note": why}) + "\n")
-page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True, "takes": True}, "3", now - 9 * 3600000)
-page.check_in({"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "takes": True}, "4", now - 40 * 60000)
+page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
+page.check_in({"name": "Garage mini", "kind": "personal", "agent": "Ada's agent"}, "4", now - 40 * 60000)
 frozen = {"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
 
 
@@ -78,8 +78,8 @@ def report():
     while True:
         now = frozen["at"] = int(time.time() * 1000)
         page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6, "plug_on": True}, "can": {"plug": True}})
-        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent", "takes": True}, "1", now)
-        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "takes": True, "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
+        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
         tell_asked(now)
         page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
         reported.set()
@@ -89,18 +89,6 @@ def report():
 reported = threading.Event()
 threading.Thread(target=report, daemon=True).start()
 reported.wait()
-
-
-def collect():
-    """The Macs' own agents: each picks up what waits for it at its next check-in, here a few seconds on, and answers."""
-    while True:
-        time.sleep(1)
-        for device in ("1", "2", "5"):
-            for m in page.due(device):
-                time.sleep(4)
-                page.from_mac({"message": m["id"]}, device)
-                time.sleep(3)
-                page.from_mac({"message": m["id"], "id": page.uuid.uuid4().hex, "text": "It's tidy: **7 windows** closed, and nothing deleted."}, device)
 
 
 def listen(name, handler):
@@ -200,6 +188,8 @@ class Daemon(socketserver.StreamRequestHandler):
                     continue
                 time.sleep(2)
                 answer = "Studio froze at 9:16. It still has power, so I'm checking the network before I restart it."
+                if "Tidy it up" in p["message"]:  # said of another Mac than the one beside this KVM
+                    answer = "It's tidy: **7 windows** closed, and nothing deleted."
                 if "in full" in p["message"]:
                     answer = LONG[3][1] + " That is all of it."  # words no older answer has, so a test can find this one
                 self.note("assistant_delivery", p["turnId"], text=answer)
@@ -316,14 +306,9 @@ def chat(rows):
     del SAID[:], SAYS[:]
     LATE.clear()
     TOOK_LATE[0] = 0
-    page.save("mail.json", [])
     for i, (about, text) in enumerate(rows):
         me, turn = i % 2 == 0, "sample-%d" % (i // 2)
         at = stamp((len(rows) - i // 2 * 2) * 47 - i % 2)
-        if about not in (None, "Studio"):
-            page.mail(lambda kept: kept + [{"id": page.uuid.uuid4().hex, "to": "1", "about": about, "agent": "Build agent", "text": text, "by": "Ada", "at": at, "out": at, "got": at, "back": None,
-                                            "answers": [{"id": page.uuid.uuid4().hex, "text": rows[i + 1][1], "at": stamp(46)}]}])
-            break  # the last one
         SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "user_message" if me else "assistant_delivery", "occurredAt": at, "data": {"text": page.asked(text, about) if me else text}})
         if not me:
             SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
@@ -360,7 +345,6 @@ def get(self):
     if self.path in ("/sample/chat/8", "/sample/chat/264"):
         # 33 copies use 396 of the 400 events the page reads. Even two visits to the same size must
         # end differently: the phone can show the last 60 saved messages while the rest are coming.
-        # A question for another Mac ends the sample's chat, so every one here is for the agent.
         rows = tuple((None, text) for _, text in LONG) * (33 if self.path.endswith("/264") else 1)
         check = next(checks)
         first, latest = "Start check number %d." % check, "Studio answered check number %d." % check
@@ -403,7 +387,6 @@ def get(self):
 
 
 page.Handler.do_GET = get
-threading.Thread(target=collect, daemon=True).start()
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)

@@ -3,7 +3,7 @@ import OuroHX
 import SwiftUI
 
 /// What you asked your agents for: what needs you, then who has each other thing. A tap on one shows its parts, and a tap on
-/// a part writes to the agent that has it.
+/// a part that isn't done asks Housesitter about it.
 struct AskedView: View {
     @Environment(Fleet.self) private var fleet
     @Environment(\.ouroFoldSheetClose) private var close
@@ -26,7 +26,7 @@ struct AskedView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
             .navigationDestination(for: Wanted.Thing.ID.self) { id in PushedPage { ThingView(id: id, asking: $asking) } }
         }
-        .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about, piece: $0.piece) }
+        .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about, starting: $0.starting) }
     }
 
     @ViewBuilder private var list: some View {
@@ -129,7 +129,7 @@ private struct ThingView: View {
                     }
                     VStack(alignment: .leading, spacing: 16) { ForEach(Array(thing.parts.enumerated()), id: \.offset) { part($1, of: thing) } }
                     if thing.parts.contains(where: { !$0.done && $0.who.isEmpty }) { Text("Someone may have started a part without saying so.") }
-                    if let reader = thing.reader, let open = chat(reader, thing) { OuroButton("Ask about this", variant: .outline, action: open) }
+                    if let open = chat(thing) { OuroButton("Ask about this", variant: .outline, action: open) }
                 } else {
                     Text("This is finished, or your Macs no longer say anything about it.")
                 }
@@ -144,8 +144,8 @@ private struct ThingView: View {
     }
 
     @ViewBuilder private func part(_ part: Wanted.Part, of thing: Wanted.Thing) -> some View {
-        if let holder = part.first, let open = chat(holder.agent, thing, part) {
-            Button(action: open) { line(part, opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Writes to \(holder.agent.name.typeset)")
+        if !part.done, let open = chat(thing, part) {
+            Button(action: open) { line(part, opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Asks Housesitter about it")
         } else {
             line(part)
         }
@@ -167,10 +167,11 @@ private struct ThingView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Opens the chat with this agent, or nil where it can't get a message.
-    private func chat(_ agent: Wanted.Agent, _ thing: Wanted.Thing, _ part: Wanted.Part? = nil) -> (() -> Void)? {
-        guard agent.takes, let to = agent.to, let sitter = fleet.sitter else { return nil }
-        return { asking = Asking(sitter: sitter, about: agent.mac, piece: .init(agent: agent.name.typeset, to: to, words: thing.words, part: part?.text)) }
+    /// Opens the chat with Housesitter, or nil when none can be reached.
+    private func chat(_ thing: Wanted.Thing, _ part: Wanted.Part? = nil) -> (() -> Void)? {
+        guard let sitter = fleet.sitter else { return nil }
+        let whole = "“\(thing.words.short)”", mac = ((part?.first ?? thing.first)?.agent ?? thing.keepers.first)?.mac
+        return { asking = Asking(sitter: sitter, about: mac, starting: "About \(part.map { "“\($0.text.short)”, part of \(whole)" } ?? whole): ") }
     }
 }
 
@@ -211,11 +212,16 @@ private extension Wanted.Part {
 }
 
 private extension Wanted.Thing {
+    /// Who to name for the whole of it, as for a part.
+    var first: Wanted.Holder? {
+        let all = parts.compactMap(\.first)
+        return all.first(where: \.now) ?? all.min { $0.next ?? .distantFuture < $1.next ?? .distantFuture }
+    }
+
     /// Who has it, for its row: one name, and how many more.
     func whoHasIt(_ macs: [Mac]) -> String? {
-        if group == .needsYou { return "\((reader ?? keepers.first)?.name.typeset ?? "Its agent") is waiting for you" }
-        let all = parts.compactMap(\.first)
-        guard let first = all.first(where: \.now) ?? all.min(by: { $0.next ?? .distantFuture < $1.next ?? .distantFuture }) else { return nil }
+        if group == .needsYou { return "\((first?.agent ?? keepers.first { !$0.quiet })?.name.typeset ?? "Its agent") is waiting for you" }
+        guard let first else { return nil }
         let others = Set(holders.map(\.agent)).count - 1
         return first.said(macs) + (others < 1 ? "" : others == 1 ? ", and one more agent has a part" : ", and \(others) more agents have parts")
     }
@@ -229,6 +235,13 @@ private extension Wanted.Thing {
 
 private extension String {
     var typeset: String { replacing("'", with: "’") }
+    /// On one line and no longer than it takes to know it again.
+    var short: String {
+        let line = split(whereSeparator: \.isWhitespace).joined(separator: " ").typeset
+        guard line.count > 80 else { return line }
+        let cut = line.prefix(80)
+        return (cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut) + "…"
+    }
 }
 
 private extension Date {

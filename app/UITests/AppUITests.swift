@@ -612,8 +612,8 @@ private extension XCUIElementQuery {
         picture("on a plug")
     }
 
-    /// What you asked for comes with what needs you first, and a part leads to the agent that has it, also on the KVM's own Mac.
-    func testShowsWhatYouAskedForAndWritesToWhoHasIt() {
+    /// What you asked for comes with what needs you first, and a part opens the chat with Housesitter, with that part in the draft.
+    func testShowsWhatYouAskedForAndAsksHousesitterAboutAPart() {
         launch(adding: true, ["-looked", "YES"])
         let note = see("What you asked for", 40)
         XCTAssertTrue(note.label.contains("2 things need you"), note.label)
@@ -636,16 +636,18 @@ private extension XCUIElementQuery {
         picture("one thing you asked for")
         see("Make the album").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
-        _ = see("About “Make the album”")
-        XCTAssertEqual(app.textViews["Message Ada’s agent"].firstMatch.exists || app.textFields["Message Ada’s agent"].firstMatch.exists, true, "it says who reads it")
+        sleep(2)
+        let draft = words.value as? String ?? ""
+        XCTAssertTrue(draft.hasPrefix("About “Make the album”, part of “Put last summer’s photos"), draft)
+        XCTAssertTrue(app.buttons["Don’t ask about Studio"].firstMatch.exists, "it says which Mac")
         words.tap()
         words.typeText("How far is it?")
-        picture("asking who has a part")
+        picture("asking about a part")
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 5) { no.tap() }
-        _ = see("Ada’s agent has it", 40)
-        picture("who has it has the question")
+        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "Housesitter answers")
+        picture("Housesitter answers about a part")
     }
 
     /// The same after dark and with the largest letters.
@@ -656,24 +658,6 @@ private extension XCUIElementQuery {
         note.tap()
         _ = see("Needs you")
         picture("what needs you, after dark in large type")
-    }
-
-    /// A frozen Mac can't pick your message up. It says so, and you can have the message back.
-    func testAMessageWaitsForAMacThatIsAway() {
-        launch()
-        see("Garage mini").tap()
-        see("Ask about it").tap()
-        XCTAssertTrue(words.waitForExistence(timeout: 20))
-        words.tap()
-        words.typeText("Are you there?")
-        app.buttons["Send"].firstMatch.tap()
-        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        if no.waitForExistence(timeout: 5) { no.tap() }
-        _ = see("Ada’s agent hasn’t got this yet. It will once Garage mini is restarted.", 20)
-        picture("its Mac is away")
-        app.buttons["Take back"].firstMatch.tap()
-        _ = see("Taken back", 10)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "may have seen")).firstMatch.exists, "it never left the KVM")
     }
 
     /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
@@ -703,7 +687,7 @@ private extension XCUIElementQuery {
         XCTAssertFalse(off.exists, "it can be taken off")
         app.buttons["Close"].firstMatch.tap()
 
-        // About another Mac, it goes straight to that Mac's own agent, and says when that agent has it.
+        // About another Mac it is Housesitter all the same, whoever else lives there.
         app.navigationBars.buttons.firstMatch.tap()
         // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
         let mini = app.buttons.firstLabel(containing: "Kitchen iMac")
@@ -712,12 +696,12 @@ private extension XCUIElementQuery {
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
-        XCTAssertEqual(words.placeholderValue, "Message Build agent", "you see who gets it")
+        XCTAssertEqual(words.placeholderValue, "Message Housesitter", "you see who gets it")
         words.typeText("Tidy it up")
         app.buttons["Send"].firstMatch.tap()
-        _ = see("Build agent has it", 20)
         _ = see("7 windows", 20)
-        picture("its own agent answered")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Build agent'")).firstMatch.exists, "nobody else answers here")
+        picture("answered about another Mac")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
         app.swipeDown()

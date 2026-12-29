@@ -48,7 +48,6 @@ import * as CheckIn from '../src/check-in.mjs';
 import { askedOf, tellAsked } from '../src/asked.mjs';
 import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
-import * as Reply from '../src/app-reply.mjs';
 import { setMarksJob } from '../src/memory-marks.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
 import * as Apple from '../src/apple-account.mjs';
@@ -420,7 +419,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
   const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json'))], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
-  const told = answers.map(({ house: _, mail: __, asked: ___, ...t }) => t);
+  const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
   // After the check-in, which must not wait for the log or the screen.
@@ -434,18 +433,12 @@ async function fleetCheckIn(opt, json, password = null) {
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
     if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
   }
-  if (fleet.tell && !opt.uninstall && answers.some((a) => a.asked)) { // its own trouble never keeps a message from the agent
+  if (fleet.tell && !opt.uninstall && answers.some((a) => a.asked)) { // its own trouble never keeps the rest from going on
     try {
       const report = askedOf(fleet.tell, path.join(path.dirname(silentKvmsPath()), 'check-in-asked.json'));
       for (const t of report ? await tellAsked(answers, { ...report, agent: fleet.agent ?? fleet.tell }, net) : []) if (!t.ok) console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
     } catch (e) { console.error(`what the owner asked for was not sent, so the app says since when: ${e.message}`); }
   }
-  // After the silence alerts, which must not wait for an agent that is slow to take a message.
-  const mailDir = path.join(Copilot.stateDir(), 'app-mail');
-  if (fleet.tell) Reply.goOn(mailDir, { has: (id) => CheckIn.hasIt(fleet.tell, id) });
-  const give = Reply.giver(mailDir, { agent: fleet.tell });
-  const handed = await CheckIn.handOver(answers, { agent: fleet.tell, command: Deploy.liveBin(fileURLToPath(import.meta.url)), fetchFn: net.fetchFn, give });
-  for (const h of handed) if (!h.ok) console.error(`the owner's message ${h.id} from ${h.kvm} has not reached ${fleet.tell}; it is tried again at the next check-in: ${h.why}`);
   await checkDisk();
   if (opt.install) {
     if (Object.keys(said).length) saveConfig({ ...loadConfig(), fleet });
@@ -470,20 +463,6 @@ async function fleetCheckIn(opt, json, password = null) {
   // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
   if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
   return told.every((t) => t.ok) && spotlight?.ok !== false && marks?.ok !== false ? 0 : 1;
-}
-
-// `fleet answer`: this Mac's agent answers a message the owner sent it from the app.
-async function fleetAnswer() {
-  const [id, ...words] = rest, text = (words.join(' ') || (process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8'))).trim();
-  if (!opt.kvm) throw new Refusal('input-missing', 'fleet answer needs --kvm <the KVM the message came from>, as the message itself gives it');
-  if (!text) throw new Refusal('input-missing', 'fleet answer needs the words: after the id, or on stdin');
-  let net;
-  try { net = CheckIn.tailnet(); } catch (e) { throw new Refusal('action-failed', `${e.message}, then run this again`); }
-  if (!CheckIn.kvmsOf(net.status).some((k) => k.kvm === opt.kvm)) throw new Refusal('input-invalid', `${opt.kvm} is not a KVM on this tailnet; nothing was sent`);
-  let sent;
-  try { sent = await CheckIn.answer(opt.kvm, id, text, net); } catch (e) { if (e.refused) throw new Refusal('input-invalid', `the KVM did not take the answer: ${e.message}`); throw new Refusal('action-failed', `the answer may not have arrived: ${e.message}. Run the same command again; an answer sent twice shows once`); }
-  if (json) emit({ sent: true, already: !sent.new }); else say(sent.new ? '✓ your answer is in the app' : '○ that same answer was already in the app');
-  return 0;
 }
 
 // build-sweep's launchd job, which `build-sweep --install` and a check-in both add.
@@ -862,7 +841,6 @@ async function main() {
 
   if (cmd === 'fleet' && name === 'check-in') return fleetCheckIn(opt, json);
 
-  if (cmd === 'fleet' && name === 'answer') return fleetAnswer();
 
   if (cmd === 'fleet') {
     let beats;

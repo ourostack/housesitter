@@ -35,7 +35,7 @@ struct HomeView: View {
     var body: some View {
         OuroFoldReader { posture, _ in
             rooms(posture)
-                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about, piece: $0.piece) }
+                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about, starting: $0.starting) }
                 .ouroFoldSheet(isPresented: $atAsked, closeLabel: nil) { AskedView(path: $askedPath, asking: $askedAbout) }
                 .onChange(of: atAsked) { if !atAsked { (askedPath, askedAbout) = ([], nil) } }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
@@ -306,9 +306,9 @@ private struct Unspoken: UIViewControllerRepresentable {
 struct Asking: Identifiable {
     var sitter: Fleet.Sitter
     var about: String?
-    /// What you asked for that it is about.
-    var piece: Talk.Piece?
-    var id: String { [about, piece?.to, piece?.words, piece?.part].compactMap(\.self).joined(separator: "\n") }
+    /// What the message box says before you write.
+    var starting = ""
+    var id: String { "\(about ?? "")\n\(starting)" }
 }
 
 struct Sky: ViewModifier {
