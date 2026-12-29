@@ -255,7 +255,7 @@ def check_in(body, device, now=None, here="", owner=False):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "owner": owner, "problems": problems}
+        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems}
         names = body.get("display_names")
         if isinstance(names, list):
             valid = [n for n in names[:2] if line(n, 64) and n.strip()]
@@ -267,6 +267,64 @@ def check_in(body, device, now=None, here="", owner=False):
         if "kvms" in body:
             hear(body["kvms"], here, now)
     return None
+
+
+ASKED_MOST = 1 << 20  # a hundred things in the owner's own words, with their parts, are 40 KB
+
+
+def of_asked(body):
+    """What a Mac says its owner asked for (src/asked.mjs), with only the fields the app knows, or None when it isn't that."""
+    text = lambda v, most=8000: isinstance(v, str) and 0 < len(v) <= most
+    when = lambda v: v is None or type(v) is int
+    try:
+        if not line(body["agent"], 64):
+            return None
+        asks, leave = [], []
+        for a in body["asks"]:
+            parts = []
+            for p in a["parts"]:
+                who = p.get("who")
+                if not text(p["text"]) or type(p["done"]) is not bool or not when(p.get("at")) or not when(p.get("by")) or who and (type(who["now"]) is not bool or not when(who["next"])):
+                    return None
+                parts.append({"text": p["text"], "done": p["done"], "at": p.get("at"), "by": p.get("by"), "who": who and {"now": who["now"], "next": who["next"]}})
+            if not line(a["id"], 100) or not text(a["words"]) or not when(a["asked"]) or not when(a["changed"]) or type(a["waits"]) is not bool:
+                return None
+            asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], "parts": parts})
+        for w in body["leave"]:
+            if not line(w["id"], 200) or not (w["tool"] is None or line(w["tool"], 200)) or type(w["until"]) is not int:
+                return None
+            leave.append({"id": w["id"], "tool": w["tool"], "until": w["until"]})
+        return {"agent": body["agent"], "asks": asks, "leave": leave}
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def hear_asked(body, device, now=None):
+    """Keeps what this Mac's owner asked for, and when it said so. Returns None, or what is wrong with it."""
+    now = now or int(time.time() * 1000)
+    said = of_asked(body)
+    if not said:
+        return "asks: what the owner asked for, as housesitter fleet check-in sends it"
+    with SAVING:
+        macs = load("macs.json", {})
+        if device not in macs:
+            return "check in first"
+        said["for"] = load("config.json", {}).get("owner")  # a KVM can be given a new owner, who must never read the last one's
+        # Mostly the same each minute, so the long part is written only when it changes.
+        kept, at = load("asked.json", {}), load("asked-at.json", {})
+        now_kept = dict({k: v for k, v in kept.items() if k in macs and v.get("for") == said["for"]}, **{device: said})
+        if now_kept != kept:
+            save("asked.json", now_kept)
+        save("asked-at.json", dict({k: v for k, v in at.items() if k in macs}, **{device: now}))
+    return None
+
+
+def asked_for(now=None):
+    """What the owner asked each Mac's agent for, as that Mac last said it, and when. `quiet` is by this KVM's clock: a phone's may be wrong."""
+    now = now or int(time.time() * 1000)
+    macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
+    return {"macs": [dict({f: v for f, v in said.items() if f != "for"}, mac=macs[k]["name"], at=at[k], quiet=now - at[k] > QUIET_MS, takes=macs[k].get("takes") is True)
+                     for k, said in load("asked.json", {}).items() if k in macs and k in at and said.get("for") == owner]}
 
 
 def may_control(login, address, run=subprocess.run):
@@ -945,6 +1003,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def owner(self):
         return may_control(self.headers.get("Tailscale-User-Login"), self.headers.get("X-Forwarded-For"))
 
+    def owners(self):
+        """Whether whoever asks is signed in as the owner, on any device: a Mac of theirs too."""
+        login = self.headers.get("Tailscale-User-Login")
+        return bool(login) and login == load("config.json", {}).get("owner")
+
     def seen(self, owner):
         """The Macs, with this KVM's own marked, and what the owner may do there."""
         out = {"macs": macs()}
@@ -1011,9 +1074,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if owner is None:
                 out["error"] = IDENTITY_UNKNOWN
             return self.answer(503 if owner is None else 200, out)
-        if path in ("/api/screen", "/api/hands", "/api/talk", "/api/work"):
+        if path in ("/api/screen", "/api/hands", "/api/talk", "/api/work", "/api/asked"):
             # Only a page on another address says who it is in a plain GET, and the browser keeps the answer from any but the KVMs'.
-            if path not in ("/api/talk", "/api/work") and not self.from_app():
+            if path not in ("/api/talk", "/api/work", "/api/asked") and not self.from_app():
                 return self.answer(403, {"error": OWNER_ONLY})
             owner = self.owner()
             if owner is None:
@@ -1022,6 +1085,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(403, {"error": OWNER_ONLY})
             if path == "/api/work":
                 return self.answer(200, work())
+            if path == "/api/asked":
+                return self.answer(200, asked_for())
             if path == "/api/screen":
                 return self.relay(VIDEO, "/ws")
             if path == "/api/hands" and HANDS:
@@ -1053,23 +1118,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(503, {"error": IDENTITY_UNKNOWN})
             if not owner:
                 return self.answer(403, {"error": OWNER_ONLY})
-        elif self.path not in ("/api/check-in", "/api/jobs"):
+        elif self.path not in ("/api/check-in", "/api/asked", "/api/jobs"):
             return self.answer(404, {"error": "no such page"})
         elif self.headers.get("Origin"):
             return self.answer(403, {"error": "not from a web page"})
+        elif self.path == "/api/asked" and not self.owners():
+            return self.answer(403, {"error": "This KVM's owner is someone else."})
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(size), parse_constant=not_json) if 0 <= size <= (1 << 20 if self.path == "/api/jobs" else 65536) else None
+            most = {"/api/asked": ASKED_MOST, "/api/jobs": 1 << 20}.get(self.path, 65536)
+            body = json.loads(self.rfile.read(size), parse_constant=not_json) if 0 <= size <= most else None
             if self.path == "/api/check-in":
                 # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
                 device = self.headers.get("X-Forwarded-For", "")
-                mine = load("config.json", {}).get("owner")
-                wrong = check_in(body, device, here=self.here(), owner=bool(mine) and self.headers.get("Tailscale-User-Login") == mine)
+                wrong = check_in(body, device, here=self.here(), owner=self.owners())
                 if not wrong:
                     said = {"ok": True}
                     if body.get("house") is True:
                         watch = body.get("watch_agent") is True and self.headers.get("Tailscale-User-Login") == load("config.json", {}).get("owner")
                         said["house"] = houses(device if watch else None)
+                    if body.get("takes") is True:
+                        said["asked"] = self.owners()
                     return self.answer(200, said)
             elif not isinstance(body, dict):
                 wrong = "the body must be an object"
@@ -1077,13 +1146,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 device = self.headers.get("X-Forwarded-For", "")
                 if device not in load("macs.json", {}):
                     return self.answer(404, {"error": "This Mac has not checked in here."})
-                if self.headers.get("Tailscale-User-Login") != load("config.json", {}).get("owner"):
+                if not self.owners():
                     return self.answer(403, {"error": "Only the owner's own Macs take jobs."})
                 if isinstance(body.get("take"), str) and UUID.fullmatch(body["take"]):
                     return self.answer(*job_take(body["take"], device))
                 if isinstance(body.get("id"), str) and UUID.fullmatch(body["id"]):
                     return self.answer(*job_done(body, device))
                 return self.answer(200, {"job": job_for(device)})
+            elif self.path == "/api/asked":
+                wrong = hear_asked(body, self.headers.get("X-Forwarded-For", ""))
             elif self.path == "/api/do":
                 return self.answer(200, do(body.get("op")))
             else:
