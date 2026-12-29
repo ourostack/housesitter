@@ -1,0 +1,39 @@
+name: Install pair 1676 evaluation only
+on:
+  push:
+    branches: [probe/install-pair-1676-20261229-a1]
+    paths:
+      - .github/workflows/install-pair-1676-attempt1.yml
+      - probes/install-pair-1676-attempt1/**
+permissions:
+  contents: read
+concurrency:
+  group: install-pair-1676-attempt1
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/probe/install-pair-1676-20261229-a1'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Fetch fixed public objects and verify both authentic pairs
+        run: node probes/install-pair-1676-attempt1/compare.mjs prepare
+      - name: Install only the pinned reader dependencies, without lifecycle scripts
+        working-directory: ${{ runner.temp }}/install-pair-1676-attempt1/reader
+        run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
+      - name: Install the two exact Ouro UI revisions and observe the held reader
+        run: node probes/install-pair-1676-attempt1/compare.mjs compare
+      - name: Retain bounded comparison evidence, not checkouts or dependencies
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: install-pair-1676-attempt1
+          path: ${{ runner.temp }}/install-pair-1676-attempt1/evidence/*
+          if-no-files-found: warn
+          retention-days: 7
