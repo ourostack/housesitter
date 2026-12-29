@@ -353,6 +353,93 @@ private extension XCUIElementQuery {
         picture("Earlier short messages")
     }
 
+    /// What you are reading stays where it is, however many answers come at once (ouro-ui-apple#699).
+    func testAnswersThatArriveLeaveYouWhereYouAreReading() throws { try readAsAnswersArrive(1, openingEarlier: false) }
+
+    func testManyAnswersAtOnceLeaveYouWhereYouAreReading() throws { try readAsAnswersArrive(20, openingEarlier: false) }
+
+    func testManyAnswersAtOnceLeaveYouInEarlierMessages() throws { try readAsAnswersArrive(20, openingEarlier: true) }
+
+    private func readAsAnswersArrive(_ count: Int, openingEarlier: Bool) throws {
+        XCUIDevice.shared.orientation = .portrait
+        _ = try Data(contentsOf: URL(string: sample + "/sample/chat/264")!)
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
+        launch(["-looked", "YES", "-hour", "13"])
+        see("Ask Housesitter").tap()
+        let more = app.buttons["Show earlier messages"].firstMatch, jump = app.buttons["Jump to latest"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 30))
+        for _ in 0..<3 { app.swipeDown(velocity: .slow) }
+        if openingEarlier {
+            for _ in 0..<12 where !more.isHittable { app.swipeDown(velocity: .slow) }
+            more.tap()
+        }
+        XCTAssertTrue(jump.waitForExistence(timeout: 10))
+        sleep(3)
+        /// The lines in the middle of the screen, and how high each is.
+        func lines() throws -> [String] {
+            var found = [String](), stack = [try app.snapshot()] as [any XCUIElementSnapshot]
+            while let node = stack.popLast() {
+                if node.elementType == .staticText, node.frame.minY > 200, node.frame.maxY < words.frame.minY - 60, !node.label.isEmpty { found.append("\(Int(node.frame.minY.rounded())): \(node.label)") }
+                stack.append(contentsOf: node.children)
+            }
+            return found.sorted()
+        }
+        let before = try lines()
+        XCTAssertFalse(before.isEmpty)
+        picture("Reading, before \(count) arrive")
+        _ = try Data(contentsOf: URL(string: sample + "/sample/arrive/\(count)")!)
+        let last = app.staticTexts["Arrival number \(count)."].firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 60))
+        sleep(3)
+        picture("Reading, after \(count) arrived")
+        XCTAssertEqual(try lines(), before, "What you were reading moved")
+        XCTAssertTrue(jump.exists, "The way to the new answers")
+        jump.tap()
+        XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    }
+
+    /// The title reads whatever message is behind it: on iOS 26 it turned white on the white bar over a green one (#1848).
+    func testTheChatsTitleReadsOverEveryMessage() throws { try readTheTitle(dark: false) }
+
+    func testTheChatsTitleReadsOverEveryMessageAfterDark() throws { try readTheTitle(dark: true) }
+
+    private func readTheTitle(dark: Bool) throws {
+        continueAfterFailure = true
+        XCUIDevice.shared.orientation = .portrait
+        _ = try Data(contentsOf: URL(string: sample + "/sample/chat/264")!)
+        defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
+        launch(["-looked", "YES", "-hour", dark ? "23" : "13"] + (dark ? ["-dark", "YES"] : []))
+        see("Ask Housesitter").tap()
+        XCTAssertTrue(app.buttons["Show earlier messages"].firstMatch.waitForExistence(timeout: 30))
+        let title = app.navigationBars.staticTexts["Housesitter"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        for step in 0..<16 {
+            if step > 0 { from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 70)), withVelocity: .slow, thenHoldForDuration: 0.3) }
+            sleep(1)
+            let ratio = contrast(XCUIScreen.main.screenshot().image, in: title.frame)
+            print("Title dark \(dark) step \(step): \(ratio)")
+            if ratio < 4.5 {
+                picture("Title at step \(step)")
+                XCTFail("The title reads at \(ratio):1 at step \(step)")
+                return
+            }
+        }
+        picture("Title, dark \(dark)")
+    }
+
+    /// The lightest pixel there against the darkest, as WCAG counts it.
+    private func contrast(_ image: UIImage, in frame: CGRect) -> Double {
+        guard let part = image.cgImage?.cropping(to: frame.applying(CGAffineTransform(scaleX: image.scale, y: image.scale))) else { return 0 }
+        var bytes = [UInt8](repeating: 0, count: part.width * part.height * 4)
+        let drawn = CGContext(data: &bytes, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: part.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        drawn?.draw(part, in: CGRect(x: 0, y: 0, width: part.width, height: part.height))
+        func light(_ byte: UInt8) -> Double { let c = Double(byte) / 255; return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let all = stride(from: 0, to: bytes.count, by: 4).map { 0.2126 * light(bytes[$0]) + 0.7152 * light(bytes[$0 + 1]) + 0.0722 * light(bytes[$0 + 2]) }
+        guard let low = all.min(), let high = all.max() else { return 0 }
+        return (high + 0.05) / (low + 0.05)
+    }
+
     private func useALongConversation(hour: String) throws {
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/long")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
@@ -448,6 +535,24 @@ private extension XCUIElementQuery {
         newYear("2026-12-31T12:00", "new year's eve at noon", fireworks: false, rockets: false)
     }
 
+    /// A KVM that answers but can't check who you are is there: nobody is sent to its power or its network.
+    func testSaysWhenAKVMCannotCheckWhoYouAre() throws {
+        let sure = URL(string: sample + "/sample/macs/sure")!
+        addTeardownBlock { _ = try? Data(contentsOf: sure) }
+        launch()
+        _ = see("Garage mini")
+        _ = try Data(contentsOf: URL(string: sample + "/sample/macs/unsure")!)
+        _ = see("Can’t check who you are", 60)
+        picture("no KVM can check who you are")
+        see("Garage mini").tap()
+        _ = see("Its KVM answers, but can’t check who you are")
+        _ = see("Last known: frozen")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Can’t reach")).firstMatch.exists)
+        picture("its KVM can’t check who you are")
+        _ = try Data(contentsOf: sure)
+        XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 60))
+    }
+
     /// Trouble is never dressed up: at midnight on New Year's Eve, with a Mac frozen, the sky is as on any other night.
     func testNoFireworksWhileAMacNeedsYou() {
         launch(["-date", "2027-01-01T00:00"])
@@ -518,7 +623,7 @@ private extension XCUIElementQuery {
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 5) { no.tap() }
-        _ = see("Garage mini is frozen. It’ll get your message once it’s restarted.", 20)
+        _ = see("Ada’s agent hasn’t got this yet. It will once Garage mini is restarted.", 20)
         picture("its Mac is away")
         app.buttons["Take back"].firstMatch.tap()
         _ = see("Taken back", 10)
@@ -576,7 +681,7 @@ private extension XCUIElementQuery {
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
         see("Ask about it").tap()
         _ = see("Studio froze at 9:16", 3)
-        _ = see("Housesitter is slow to answer right now", 12)
+        _ = see("Still checking for new messages", 12)
         picture("slow")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
@@ -584,6 +689,15 @@ private extension XCUIElementQuery {
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         app.swipeUp()
         picture("said no")
+    }
+
+    func testAConversationThatIsSlowToLoad() async throws {
+        launch()
+        _ = see("Studio")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
+        see("Ask Housesitter").tap()
+        let waiting = see("Waiting for your conversation to load", 12)
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 30))
     }
 }
 

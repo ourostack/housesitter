@@ -158,21 +158,22 @@ kvm = {"kvm": "studio.example.ts.net", "online": True, "mac": {"name": "Studio",
 page.check_in({"name": "Air", "kvms": [kvm]}, "air", now, here="desk.example.ts.net")
 handler = object.__new__(page.Handler)
 handler.headers = {"Tailscale-User-Login": "owner@example.com", "X-Forwarded-For": "air"}
-empty = handler.seen()
+seen = lambda: handler.seen(handler.owner())
+empty = seen()
 page.save("push.json", ["invalid"])
-unknown = handler.seen()
+unknown = seen()
 page.save("push.json", [])
 page.say({"phone": "https://web.push.apple.com/browser"})
-web = handler.seen()
+web = seen()
 page.say({"phone": "https://%s/private-address" % page.APP})
-app = handler.seen()
+app = seen()
 with patch.object(page.threading, "Thread"):
     page.hear([kvm], "desk.example.ts.net", now - 8 * 60000)
     for minute in range(7, -1, -1):
         page.hear([{"kvm": kvm["kvm"], "online": False}], "desk.example.ts.net", now - minute * 60000)
-silent = handler.seen()
+silent = seen()
 handler.headers["X-Forwarded-For"] = "some-other-mac"
-print(json.dumps([empty, unknown, web, app, silent, handler.seen()]))`], {
+print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
     cwd: fileURLToPath(new URL('../device', import.meta.url)), env: { ...process.env, HOUSESITTER_HOME: os.tmpdir() }, encoding: 'utf8',
   });
   assert.equal(page.status, 0, page.stderr);

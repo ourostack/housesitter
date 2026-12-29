@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { agentReport, answer, checkIn, handOver, hasIt, housePhones, letter, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, UNSAID, watching, watchingKvms } from '../src/check-in.mjs';
+import { agentReport, keepHeld, answer, checkIn, handOver, hasIt, housePhones, letter, takes, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, UNSAID, watching, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 import { giver, goOn, keep, PROGRAM, reply } from '../src/app-reply.mjs';
 import { readJson } from '../src/recovery.mjs';
@@ -137,6 +137,12 @@ test('each KVM passes on its own Mac; a new one, one that is down and one that i
   assert.deepEqual(said.map((k) => [k.kvm, k.online, k.mac?.name ?? null]), [['a', true, 'Studio'], ['new', true, null], ['down', true, null], ['off', false, null]]);
 });
 
+test('a KVM with an unknown caller still tells the Macs what it knows', async () => {
+  const fetchFn = async () => Response.json({ error: "Can't check your identity", own: { name: 'Studio' }, macs: [] }, { status: 503 });
+  const [said] = await heardFrom([{ kvm: 'a', online: true }], { fetchFn });
+  assert.equal(said.mac.name, 'Studio');
+});
+
 test('an agent hears once that a KVM is silent and once that it is back, also when its Mac is down with it', async () => {
   const [a, b, now] = ['kvm-a.example.ts.net', 'kvm-b.example.ts.net', 1e12];
   const row = (checkedIn) => ({ name: 'Studio', silent: { kvm: b, since: now - 7 * 60000, checked_in: checkedIn } });
@@ -193,6 +199,11 @@ test('only the observing KVM can confirm a fresh watch of the exact target and i
   assert.equal((await silent(target))[0].silent, true);
   assert.deepEqual(await silent('studio.other.ts.net'), []);
   assert.equal(await ask(async () => { throw new Error('offline'); }), null);
+  const answer = (status, body) => ask(async () => Response.json(body, { status }));
+  const macs = [{ page: `https://${target}:8443/`, watch: check }];
+  assert.equal((await answer(503, { error: 'who asks is unknown', macs }))[0].kvm, 'desk', 'it still says what it watches');
+  assert.equal(await answer(503, { error: 'busy' }), null);
+  assert.equal(await answer(500, { macs }), null);
 });
 
 test('every KVM is told, and one that fails says why', async () => {
@@ -209,7 +220,7 @@ test('every KVM is told, and one that fails says why', async () => {
 test('a Mac says the house is there for each phone, and drops only one the Worker does not know', async () => {
   const seen = [];
   const fetchFn = async (url, o) => { seen.push([o.method, new URL(url).pathname]); if (url.endsWith('c')) throw new Error('offline'); return { status: url.endsWith('b') ? 404 : url.endsWith('d') ? 500 : 200 }; };
-  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), { known: ['a', 'c', 'd'], received: true, watched: false });
+  assert.deepEqual(await stillHere(['a', 'b', 'c', 'd'], { fetchFn }), { known: ['a', 'c', 'd'], received: true, watched: false, held: null });
   assert.equal((await stillHere(['c', 'd'], { fetchFn })).received, false);
   assert.deepEqual(seen[0], ['POST', '/here/a']);
   const page = async (_, o) => ({ ok: true, json: async () => (JSON.parse(o.body).house ? { house: ['a'] } : {}) });
@@ -241,6 +252,53 @@ test('only a matching, answering daemon counts, not a live Mac or an offline bun
   for (const report of [ask({ ...up, agent: 'other' }), ask(up, null), ask(null)]) assert.equal(report, null);
   assert.equal(logs.mock.callCount(), 3);
   assert.equal(agentReport(null, { run: () => assert.fail('no agent configured') }), null);
+});
+
+test('answerability uses the last reply, without alerting on an old or unknown sign-in refusal', () => {
+  const up = { agent: 'ferry', ready: true, daemon_running: true };
+  const ask = (patch) => agentReport('Ferry', { home: '/fixture', run: () => ({
+    status: 0, stdout: JSON.stringify({ data: { ...up, ...patch } }),
+  }) }).ready;
+  assert.equal(ask({ can_answer: true, cannot_answer: null }), true, 'a working fallback answers');
+  assert.equal(ask({ can_answer: false, cannot_answer: { reason: 'sign_in', last_ms_ago: 0 } }), false);
+  assert.equal(ask({ can_answer: false, cannot_answer: { reason: 'sign_in', last_ms_ago: 299999 } }), false);
+  assert.equal(ask({ can_answer: false, cannot_answer: { reason: 'sign_in', last_ms_ago: 300000 } }), null, 'an old refusal may have cleared');
+  for (const last_ms_ago of [undefined, null, -1, '1000']) {
+    assert.equal(ask({ can_answer: false, cannot_answer: { reason: 'sign_in', last_ms_ago } }), null);
+  }
+  for (const reason of ['credential_store', 'bundle', 'not_running']) {
+    assert.equal(ask({ can_answer: false, cannot_answer: { reason } }), false, reason);
+  }
+  assert.equal(ask({ can_answer: null, cannot_answer: null }), null);
+  assert.equal(ask({}), true, 'an older release has no answerability field');
+  assert.equal(ask({ daemon_running: false, can_answer: null }), false, 'a stopped daemon cannot answer');
+  assert.equal(ask({ ready: false, can_answer: true }), false, 'a broken bundle cannot answer');
+});
+
+test("a Mac that can't find out says so: too slow, failed, or a daemon too busy to answer", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-busy-'));
+  fs.mkdirSync(path.join(home, 'AgentBundles', 'ferry.ouro'), { recursive: true });
+  const logs = t.mock.method(console, 'error', () => {});
+  const said = (r) => agentReport('Ferry', { home, run: () => r });
+  const status = (data) => ({ status: 0, stdout: JSON.stringify({ data: { agent: 'ferry', ...data } }) });
+  const failed = (code) => Object.assign(new Error(code), { code });
+  const unknown = { agent: 'ferry', ready: null };
+  assert.deepEqual(said({ status: null, error: failed('ETIMEDOUT'), stdout: '' }), unknown);
+  assert.match(logs.mock.calls[0].arguments[0], /Couldn't find out whether ferry can answer: its status took over 10 seconds/);
+  assert.deepEqual(said({ status: 1, stdout: '' }), unknown);
+  assert.deepEqual(said(status({ daemon_running: true, ready: false, status: 'not_answering' })), unknown);
+  assert.deepEqual(said(status({ daemon_running: false, ready: false, status: 'starting' })), unknown);
+  assert.deepEqual(said(status({ daemon_running: false, ready: true, status: 'ready' })), { agent: 'ferry', ready: false });
+  assert.equal(said({ status: null, error: failed('ENOENT') }), null, 'no Ouroboros here at all');
+});
+
+test("the notices the Worker didn't send are saved, and a disk with no room stops nothing", (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-held-')), 'held.json');
+  keepHeld(file, [{ at: 0, agent: 'a', kind: 'unavailable' }]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), [{ at: '1970-01-01T00:00:00.000Z', agent: 'a', kind: 'unavailable' }]);
+  const logs = t.mock.method(console, 'error', () => {});
+  keepHeld(path.join(file, 'no-such-folder'), [{ at: 0, agent: 'a', kind: 'available' }]);
+  assert.match(logs.mock.calls[0].arguments[0], /Couldn't save/);
 });
 
 test('the Worker gets only per-phone tags and readiness, never the local names or status details', async () => {

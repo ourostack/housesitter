@@ -15,7 +15,8 @@ import path from 'node:path';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
-import { CLEANERS } from './recovery.mjs';
+import { WATCH as MEMORY } from './memory.mjs';
+import { CLEANERS, KEEP_AWAKE } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;
@@ -118,21 +119,31 @@ export const defaultLaunchctl = (a) => {
   return { code: r.status ?? 1, stdout: String(r.stdout || ''), stderr: String(r.stderr || '') };
 };
 
+// Two versions were thrown away on a Mac with a load in the hundreds, where 60 seconds wasn't enough to start one. A hung one still ends.
+const ANSWER_MS = 10 * 60_000;
+
 // Checks the built release: every .mjs in `files` (the ones git tracks) parses, the bin answers --version with exit 0, and Housesitter's restart-copilot --dry-run plans without a load error.
-export function checkRelease(dir, bin, files) {
+export function checkRelease(dir, bin, files, answerMs = ANSWER_MS) {
+  const ask = (args) => {
+    const r = spawnSync(process.execPath, [path.join(dir, bin), ...args], { cwd: dir, encoding: 'utf8', timeout: answerMs });
+    const late = r.error?.code === 'ETIMEDOUT' && `${bin} ${args.join(' ')} ran out of time: no answer in ${answerMs / 1000} seconds. The Mac may be too busy, so this doesn't show that the release is broken`;
+    return { ...r, late, ended: r.signal ? `was ended by ${r.signal}` : r.error ? `could not start (${r.error.message})` : `exited ${r.status}` };
+  };
   const bad = files.filter((f) => spawnSync(process.execPath, ['--check', f], { cwd: dir, encoding: 'utf8' }).status !== 0);
   if (bad.length) return { ok: false, detail: `node --check failed on ${bad.join(', ')}` };
-  const v = spawnSync(process.execPath, [path.join(dir, bin), '--version'], { cwd: dir, encoding: 'utf8', timeout: 60000 });
-  if (v.status !== 0) return { ok: false, detail: `${bin} --version exited ${v.status}: ${String(v.stderr || '').trim().slice(0, 200)}` };
+  const v = ask(['--version']);
+  if (v.late) return { ok: false, detail: v.late };
+  if (v.status !== 0) return { ok: false, detail: `${bin} --version ${v.ended}: ${String(v.stderr || '').trim().slice(0, 200)}` };
   if (path.basename(bin) === 'housesitter.mjs') {
     // The dry run exits 0 even when hackamore fails to load, so the plan text is checked too.
-    const d = spawnSync(process.execPath, [path.join(dir, bin), 'restart-copilot', '--dry-run'], { cwd: dir, encoding: 'utf8', timeout: 120000 });
+    const d = ask(['restart-copilot', '--dry-run']);
+    if (d.late) return { ok: false, detail: d.late };
     const text = `${d.stdout || ''}\n${d.stderr || ''}`;
     const m = text.match(/ERR_[A-Z_]+|Cannot find module/);
     // Exit 1 with "cannot quit:" and no load error means this process can't reach the app's menu (a launchd job such as
     // macd's fleet sync has no UI access), which says nothing about the build.
     const noMenuHere = d.status === 1 && /^\s*\d+\. cannot quit: /m.test(text);
-    if ((d.status !== 0 && !noMenuHere) || m) return { ok: false, detail: `restart-copilot --dry-run failed (${m ? m[0] : `exit ${d.status}`}): ${text.trim().slice(0, 200)}` };
+    if ((d.status !== 0 && !noMenuHere) || m) return { ok: false, detail: `restart-copilot --dry-run failed (${m ? m[0] : d.ended}): ${text.trim().slice(0, 200)}` };
   }
   return { ok: true, version: String(v.stdout).trim() };
 }
@@ -205,10 +216,15 @@ function ownedLabels(agents, name) {
 
 // Decides what one job needs. Any copy of this tool's bin (the clone, an old copy, or the release) in its ProgramArguments is
 // pointed at the live release, in place; a script it runs that names such a copy is pointed there too.
-function planJob({ label, text, cur, bin, liveBinPath }) {
+function planJob({ label, text, cur, bin, liveBinPath, stopped = false }) {
   const isCopy = (p) => p.endsWith(`/${bin}`) && !p.startsWith(cur + path.sep);
   const pick = (raw) => (isCopy(raw) ? liveBinPath : raw);
   const args = programArgs(text);
+  // Before it could be listed as off, this job was caffeinate alone.
+  if (label === KEEP_AWAKE.label && args.join(' ') === '/usr/bin/caffeinate -imsu') {
+    const next = text.replace(/(<key>ProgramArguments<\/key>\s*<array>)[\s\S]*?(\s*<\/array>)/, (m, open, close) => `${open}${KEEP_AWAKE.program.map((a) => `\n    <string>${esc(a)}</string>`).join('')}${close}`);
+    return { label, rewrite: true, next, scripts: [], runsLive: false, keepAlive: true };
+  }
   const next = rewriteArgs(text, pick);
   const scripts = [];
   let runsLive = args.some((a) => pick(a).startsWith(cur + path.sep));
@@ -224,7 +240,8 @@ function planJob({ label, text, cur, bin, liveBinPath }) {
     if (out !== body) scripts.push({ file: a, next: out });
     runsLive ||= out.includes(liveBinPath);
   }
-  if (next === text && !scripts.length && !runsLive) return { label, action: 'left' };
+  // Keep-awake names no copy of this tool, but a deploy that took it out and was stopped still has to put it back.
+  if (next === text && !scripts.length && !runsLive && !(stopped && label === KEEP_AWAKE.label)) return { label, action: 'left' };
   return { label, rewrite: next !== text, next, scripts, runsLive, keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text) };
 }
 
@@ -303,7 +320,8 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   const updater = path.join(agents, `${updaterLabel(name)}.plist`);
   const jobs = [];
   const pruned = [];
-  const base = { name, ref: want, sha, release: dir, previous, why, dry_run: dry };
+  const picked = !!full && full !== commitOf(newestTag(tags) || want); // somebody chose something other than the newest release
+  const base = { name, ref: want, sha, release: dir, previous, why, dry_run: dry, ...(picked ? { picked } : {}) };
   const fail = (failed, detail, removed) => {
     const out = { ...base, ok: false, failed, detail, removed, steps, jobs, pruned };
     if (!dry && failed !== 'downgrade') appendLog(home, { at: new Date().toISOString(), ...out }); // a refusal did nothing, and the hourly job meets it every hour
@@ -364,7 +382,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
   }
 
   // Anything but the newest release was picked by hand, and the hourly job would replace it within the hour.
-  if (fs.existsSync(updater) && full && full !== commitOf(newestTag(tags) || want)) {
+  if (fs.existsSync(updater) && picked) {
     if (!dry) { launchctl(['bootout', `gui/${uid}/${updaterLabel(name)}`]); fs.rmSync(updater, { force: true }); }
     step('updater', true, `${dry ? 'would stop' : 'stopped'} looking for newer releases every hour, so ${want} stays live. To start again: housesitter deploy ${name} --install`);
   }
@@ -403,10 +421,16 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     }
     const file = path.join(agents, `${label}.plist`);
     const note = path.join(notes, label);
+    // Going back to a release from before this job: it would only end and be started again, for good. A newer one adds it again.
+    if (label === MEMORY && dir && fs.existsSync(dir) && !readText(path.join(dir, 'src', 'memory.mjs'))?.includes("'--watch'")) {
+      if (!dry) { launchctl(['bootout', target(label)]); for (const x of [file, note]) fs.rmSync(x, { force: true }); }
+      jobs.push({ label, action: dry ? 'would-remove' : 'removed', detail: `${want} has no such job` });
+      continue;
+    }
     const loaded = isLoaded(launchctl, uid, label);
     let plan;
     try {
-      plan = planJob({ label, text: fs.readFileSync(file, 'utf8'), cur, bin: t.bin, liveBinPath });
+      plan = planJob({ label, text: fs.readFileSync(file, 'utf8'), cur, bin: t.bin, liveBinPath, stopped: !loaded && fs.existsSync(note) });
       if (plan.action === 'left') { jobs.push({ label, action: 'left', detail: 'does not run this tool from a clone, a release or an old copy' }); if (!dry) fs.rmSync(note, { force: true }); continue; }
       if (!dry && loaded && (plan.rewrite || plan.scripts.length)) noteJob(label);
       if (plan.rewrite) writeAtomic(file, plan.next, dry);
@@ -482,7 +506,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
 
   const out = { ...base, ok: !unloaded.length && !failing.length, ...(unloaded.length ? { failed: 'reload', unloaded } : failing.length ? { failed: 'run', failing } : {}), previous, steps, jobs, pruned, kept, ...(live ? { already_live: true } : {}) };
   // The hourly job mostly finds nothing to do, and a deploy that did nothing is not news.
-  if (!dry && !(live && out.ok && jobs.every((j) => ['left', 'off', 'unchanged'].includes(j.action)))) appendLog(home, { at: new Date().toISOString(), ...out });
+  if (!dry && !(live && out.ok && picked === pickedByHand(name, home) && jobs.every((j) => ['left', 'off', 'unchanged'].includes(j.action)))) appendLog(home, { at: new Date().toISOString(), ...out });
   return dry ? { ...out, nothing_done: true, message: DRY_MESSAGE } : out;
 }
 
@@ -555,12 +579,18 @@ function readText(f) { try { return fs.readFileSync(f, 'utf8'); } catch { return
 function readJson(f) { try { return JSON.parse(readText(f)); } catch { return null; } }
 
 // The version the last deploy that made one live wrote down.
-function lastLive(home, name) {
+function lastLiveRow(home, name) {
   for (const l of (readText(deployLog(home)) || '').split('\n').reverse()) {
-    try { const r = JSON.parse(l); if (r.name === name && r.version && (r.ok || ['reload', 'run'].includes(r.failed))) return r.version; } catch { /* a cut line */ }
+    try { const r = JSON.parse(l); if (r.name === name && r.version && (r.ok || ['reload', 'run'].includes(r.failed))) return r; } catch { /* a cut line */ }
   }
   return null;
 }
+const lastLive = (home, name) => lastLiveRow(home, name)?.version ?? null;
+/** Was the live release chosen with --ref, and not the newest one then? */
+export const pickedByHand = (name, home = os.homedir()) => {
+  const r = lastLiveRow(home, name);
+  return !!(r?.picked || r?.steps?.some((s) => s.step === 'updater')); // rows from before `picked` say only that the hourly job was removed
+};
 
 // The live link as it is on disk: a symlink's target (even a broken one), a folder that is not the link, or nothing.
 function linkState(cur) {
@@ -588,6 +618,11 @@ function appendLog(home, rec) {
     fs.appendFileSync(f, `${JSON.stringify(rec)}\n`);
   } catch (e) { rec.steps.push({ step: 'log', ok: false, detail: e.message }); }
 }
+
+/** Why a deploy that didn't end well failed, and whether its release is live. */
+export const deployFailure = (r) => (r.failing ? `deploy ${r.name}: ${r.ref} is live, but these jobs do not run on it: ${r.failing.map((f) => `${f.label} (${f.why})`).join('; ')}`
+  : r.unloaded ? `deploy ${r.name}: ${r.ref} is live, but these jobs are not loaded; load each with: ${r.unloaded.map((u) => u.command).join('; ')}`
+  : `deploy ${r.name} did not finish: ${r.detail || 'a step failed'}. The live release is unchanged`);
 
 // What the person reads: the outcome in Housesitter's voice, then each step when it is a dry run.
 export function renderDeploy(r) {

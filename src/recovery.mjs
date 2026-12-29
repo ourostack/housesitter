@@ -278,5 +278,13 @@ export function recoveryLine(r, { uninstall = false } = {}) {
   return `✗ ${r.label}: launchctl would not load it: ${r.error}`;
 }
 
-// The Mac must not sleep while agents work on it: a user-level caffeinate held by launchd (no password needed).
-export const KEEP_AWAKE = { label: 'bot.ouro.housesitter.keep-awake', program: ['/usr/bin/caffeinate', '-imsu'], keepAlive: true, logName: 'housesitter-keep-awake.log' };
+// The Mac must not sleep while agents work on it: a user-level caffeinate held by launchd (no password needed). A few lines of
+// shell in the job itself, so no release has to work for the Mac to stay awake. Listed as off, it says so and unloads itself,
+// because launchd would start it again every ten seconds. A list that can't be read stops nothing, as in bin's listedOff.
+const AWAKE = 'bot.ouro.housesitter.keep-awake';
+export const KEEP_AWAKE = { label: AWAKE, program: ['/bin/sh', '-c', `list="\${HOUSESITTER_CONFIG:-$HOME/.config/housesitter/config.json}"
+if plutil -extract launchd_disabled json -o - "$list" 2>/dev/null | grep -qF '"${AWAKE}"'; then
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ${AWAKE} is listed under launchd_disabled in $list, so it did nothing"
+  exec launchctl bootout "gui/$(id -u)/${AWAKE}"
+fi
+exec caffeinate -imsu`], keepAlive: true, logName: 'housesitter-keep-awake.log' };

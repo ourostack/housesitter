@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp } from '../src/disk-prune.mjs';
-import { ASIDE, EMPTYING, SAVE, isXcodeOutput } from '../src/idle-agents.mjs';
+import { ASIDE, EMPTYING, SAVE, isXcodeOutput, sweepIdleScratch } from '../src/idle-agents.mjs';
 
 const GIB = 1073741824, HOUR = 3600000, ON = diskPruneSettings({ idle_agents: true });
 const git = (d, ...a) => execFileSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' }).toString();
@@ -166,6 +166,83 @@ test('old folders in both temp folders and old browser copies go; what is saved 
 // Every folder takes this long to judge, whatever the machine.
 const slowly = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const SHORT = { ...ON, buildOutputBudget: 6000, buildSweepStage: 2000 };
+
+test('among many old folders with no files, a big one goes within two runs too short to check them all, and fewer are left after each', async () => {
+  const m = mac(), root = path.join(m.home, 'shared'), left = () => fs.readdirSync(root).length;
+  try {
+    for (let i = 0; i < 200; i++) fs.mkdirSync(path.join(root, `a${String(i).padStart(3, '0')}`, 'one', 'two'), { recursive: true });
+    for (const n of ['y-kept', 'z-big']) write(path.join(root, n, 'big.bin'), Buffer.alloc(SAVE.file + 1));
+    age(root);
+    const more = { idle: () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: (d) => !d.endsWith('y-kept') || 'it is not saved' }), openSnapshot: () => () => false, protectedDirect: (d) => { if (path.dirname(d) === root) slowly(80); return false; } };
+    const counts = [left()], rows = [];
+    for (let i = 0; i < 2; i++) { rows.push(await m.sweep(SHORT, {}, more)); counts.push(left()); }
+    assert.ok(!fs.existsSync(path.join(root, 'z-big')), 'the big one went'); assert.ok(fs.existsSync(path.join(root, 'y-kept')));
+    assert.ok(counts[0] > counts[1] && counts[1] > counts[2] + 1 && counts[2] > 2, `fewer each time, not all at once: ${counts}`);
+    assert.equal(rows[0].removed_without_files, counts[0] - counts[1]);
+    assert.ok(!rows.flatMap((r) => r.removed).some((x) => /^a\d/.test(path.basename(x.dir))), 'they are counted, not listed');
+    // One kept for a reason has had its turn: it does not come first again.
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(m.home, 'st', 'build-sweep.json'), 'utf8')).unchecked, []);
+  } finally { m.done(); }
+});
+
+test('an old temp folder with no files in it goes only when nothing uses it and nothing is put in it meanwhile', async () => {
+  const m = mac(), root = path.join(m.home, 'shared'), at = (...n) => path.join(root, ...n), all = ['appeared', 'empty', 'link', 'named', 'open', 'recent', 'zero-file'];
+  const idle = (processes) => () => ({ ...m.deps.idle(), processes: () => processes });
+  const openSnapshot = () => { fs.writeFileSync(at('appeared', 'nested', 'new'), ''); fs.lutimesSync(at('appeared', 'nested', 'new'), 1, 1); return (p) => p === at('open'); };
+  try {
+    for (const n of all) fs.mkdirSync(at(n, 'nested'), { recursive: true });
+    write(at('zero-file', 'nested', 'f'), ''); fs.symlinkSync('missing', at('link', 'nested', 'l'));
+    age(root); fs.utimesSync(at('recent', 'nested'), new Date(m.now - HOUR), new Date(m.now - HOUR));
+    await m.sweep(ON, {}, { idle: idle(null) });
+    assert.deepEqual(fs.readdirSync(root).sort(), all, 'nothing goes when the processes could not be listed');
+    const p = await m.sweep({}, { dry_run: true }, { idle: idle([]), openSnapshot: () => () => false });
+    assert.equal(p.with_idle_agents.hollow, 4); assert.match(buildSweepSummary(p), /remove 4 temp folder\(s\) with no files in them/);
+    assert.deepEqual(fs.readdirSync(root).sort(), all, 'a preview removes nothing');
+    const r = await m.sweep(ON, {}, { idle: idle([{ command: `sh ${at('named')}/run` }]), openSnapshot });
+    assert.deepEqual([r.removed_without_files, fs.readdirSync(root).sort()], [1, all.filter((n) => n !== 'empty')]);
+    assert.ok(fs.existsSync(at('appeared', 'nested', 'new')));
+  } finally { m.done(); }
+});
+
+test('with a clock of its own: many folders with no files are checked against a new list, and none of them costs a big one its turn', async (t) => {
+  const m = mac(), root = path.join(m.home, 'shared'), at = (n) => path.join(root, n), left = () => fs.readdirSync(root).sort();
+  const make = (hollow, big = []) => { fs.rmSync(root, { recursive: true, force: true }); for (const n of hollow) fs.mkdirSync(at(n), { recursive: true }); for (const n of big) write(path.join(at(n), 'big.bin'), Buffer.alloc(SAVE.file + 1)); age(root); };
+  const names = Array.from({ length: 40 }, (_, i) => `b${String(i).padStart(2, '0')}`);
+  // Each run has 300 s. Listing what is in use takes 5 s, judging `slow` its seconds, and checking a folder against the list `each`.
+  const run = ({ slow = {}, each = 1, inUse = () => false, saved = () => true, ...more }) => {
+    const tick = (s) => t.mock.timers.tick(s * 1000);
+    const idle = { ...m.deps.idle(), folders: () => left().map(at), processes: () => { tick(5); return []; }, locked: () => false, saved, gitsIn: () => [] };
+    const openSnapshot = () => { const busy = left().map(at).filter((d) => inUse(path.basename(d))); return (p) => { if (path.dirname(p) === root) tick(each / 2); return busy.includes(p); }; };
+    return sweepIdleScratch({ deps: { ...m.deps, idle, openSnapshot, size: () => SAVE.file }, now: m.now, quiet: 24 * HOUR, dry: false, held: (d) => { tick(slow[path.basename(d)] || 0); return null; }, keep: () => {}, out: () => {}, until: Date.now() + 300000, temp: true, ...more });
+  };
+  try {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    make(names);
+    // A process starts working in the last one after the first list was made.
+    assert.equal(run({ inUse: () => left().length < 30 }).hollow > 10, true);
+    assert.ok(left().includes('b39'), 'the one in use stays');
+    make(names, ['z-big']);
+    assert.deepEqual(run({ slow: { 'z-big': 80 }, ahead: [at('z-big')] }).removed.map((x) => x.dir), [at('z-big')], 'one that would take longer than there is goes all the same when it comes first');
+    make(names, ['a0-stays', 'a1-big']);
+    const r = run({ slow: { 'a1-big': 35 }, each: 10, saved: (d) => !d.endsWith('a0-stays') || 'it is not saved' });
+    assert.ok(left().includes('b39') && left().includes('a1-big'), 'there was no time for all');
+    assert.equal(r.next, at('a1-big'), 'the next run starts with the big one');
+    // Big ones that stay, each taking a minute to judge, come before all of them: the empty ones go all the same, in a turn of their own.
+    const stay = Array.from({ length: 9 }, (_, i) => `a-stays${i}`), slow = Object.fromEntries(stay.map((n) => [n, 60]));
+    make(names, stay);
+    const first = run({ slow, each: 5, saved: () => 'it is not saved' }), then = left().filter((n) => n.startsWith('b'));
+    assert.ok(first.hollow > 5 && then.length > 5, `some went and some wait: ${first.hollow}, ${then.length}`);
+    assert.equal(first.nextHollow, at(then[0]));
+    assert.match(path.basename(first.next), /^a-stays/, 'the others had their turn too');
+    const second = run({ slow, each: 5, saved: () => 'it is not saved', next: first.next, nextHollow: first.nextHollow });
+    assert.ok(second.hollow > 5 && !left().includes(then[0]));
+    make(['e1', 'e2']);
+    assert.equal(run({ dry: true, ahead: [at('e1')] }).hollow, 2, 'each is counted once');
+    // The turn starts at a slow one while another big one comes first: both go.
+    make([], ['a-quick', 'm-slow', 'n-slow']);
+    assert.deepEqual(run({ slow: { 'a-quick': 1, 'm-slow': 60, 'n-slow': 60 }, ahead: [at('a-quick')], next: at('m-slow') }).removed.map((x) => x.dir), [at('a-quick'), at('m-slow')]);
+  } finally { t.mock.timers.reset(); m.done(); }
+});
 
 test('more idle scratch than one run can check has all been checked after a few runs with the same short limit', async () => {
   const m = mac(), names = Array.from({ length: 12 }, (_, i) => `s${String(i).padStart(2, '0')}`), runs = [], WHY = 'a git checkout in it has commits that are not on a remote';

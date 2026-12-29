@@ -7,7 +7,7 @@ import Testing
     private func said(_ messages: Range<Int>) -> [Talk.Said] {
         messages.map { .init(from: $0.isMultiple(of: 2) ? .me : .agent, text: "Message \($0)", id: "turn-\($0 / 2)") }
     }
-    private func first(_ said: [Talk.Said], _ opened: Talk.Opened?) -> String { said[Talk.Opened.start(said, opened)].text }
+    private func first(_ said: [Talk.Said], _ opened: Talk.Opened?, reading: Bool = false) -> String { said[Talk.Opened.start(said, opened, reading: reading)].text }
 
     @Test func aLongConversationOpensAtItsLastTwelve() {
         #expect(Talk.Opened.start(said(0..<264), nil) == 252)
@@ -34,6 +34,23 @@ import Testing
 
     @Test func aMessageThatIsGoneLeavesAsManyOpen() {
         #expect(Talk.Opened.start(said(100..<300), Talk.Opened(said(0..<40), from: 10)) == 170)
+    }
+
+    @Test(arguments: [1, 20, 200]) func whatYouAreReadingStaysOpenHoweverManyCome(_ count: Int) {
+        let opened = Talk.Opened(said(0..<264), from: 240)
+        #expect(first(said(0..<264 + count), opened, reading: true) == "Message 240")
+        #expect(first(said(count..<264 + count), opened, reading: true) == "Message 240") // the record dropped its oldest
+    }
+
+    @Test func aMessageThatGoesOpensNothingAboveWhatYouAreReading() {
+        #expect(first(said(0..<263), Talk.Opened(said(0..<264), from: 240), reading: true) == "Message 240")
+    }
+
+    @Test func theSameWordsLongAgoDoNotOpenEverythingSince() {
+        var many = said(0..<264)
+        for i in [10, 240] { many[i] = .init(from: .app, text: "Restarted", id: nil) }
+        let opened = Talk.Opened(many, from: 240)
+        #expect(Talk.Opened.start(many + said(264..<284), opened, reading: true) == 240)
     }
 
     @Test func aTurnKeepsItsQuestionAndWhatWaitsIsShown() {

@@ -43,11 +43,11 @@ struct DeskView: View {
 
     var body: some View {
         // What it was doing when last heard from is not what it is doing now.
-        let gone = fleet.reachedAny == false || fleet.sitterDown != nil
+        let trouble = fleet.sitterTrouble, gone = trouble != nil
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    if gone { Entry(text: "Can’t reach Housesitter right now", why: "This is the last it said.", alarm: true) }
+                    if let trouble { Entry(text: trouble, why: "This is the last it said.", alarm: true) }
                     speaker
                     if let now = fleet.desk?.now { Entry(text: now.text, why: now.why, when: gone ? now.start?.short.capitalizedFirst : "Now", current: !gone) }
                     ForEach(Array((fleet.desk?.held ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, needs: $1.needs, when: "On hold") }

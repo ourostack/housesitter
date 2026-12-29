@@ -1,20 +1,29 @@
 // When memory runs out, macOS pauses the largest apps, waits for a person and says so in a box. On a Mac nobody sits at,
-// messages then stop. The check-in calls this every minute, or the heartbeat where there is no check-in. It tells a paused app
-// to carry on, closes that box and tells the agent, who decides what to do about the memory. Nothing here quits an app.
+// messages then stop. This tells a paused app to carry on, closes that box and tells the agent, who decides what to do about
+// the memory. Nothing here quits an app.
+//
+// It is a job of its own that never ends (`node src/memory.mjs --watch <state folder>`), which the check-in or the heartbeat
+// adds. As a step of theirs a look could come seven minutes after the one before on a busy Mac, and a message that waits for a
+// paused app is lost after two (#1789). It looks at the apps and at the box side by side: closing the box can take a minute.
 //
 // Measuring the memory and sending a message can take minutes on a busy Mac, and the next look must not wait for them. So they
 // are a process of their own (`node src/memory.mjs <state folder> <agent> <name>`), which alone writes what was told.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hhmm, iso, readJson, realTell, recordIncident, run, writeJson } from './recovery.mjs';
+import { loadConfig, macName } from './config.mjs';
+import { agentLoaded, agentPath, hhmm, installAgent, iso, readJson, realTell, recordIncident, run, uninstallAgent, writeJson } from './recovery.mjs';
+import { clearMarks } from './memory-marks.mjs';
 import { onScreen, SCREEN } from './prompts.mjs';
 
 const PROGRAM = fileURLToPath(import.meta.url);
 export const APPS = ['Orca', 'BlueBubbles', 'Messages', 'GitHub Copilot'];
+export const WATCH = 'bot.ouro.housesitter.memory';
 const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN;
-const LOOK = 8, UNKNOWN = 5 * MIN, IDLE = 5 * MIN, RETRY = 5 * MIN; // a message takes less than RETRY, so two are never sent at once
+const LOOK = 8, UNKNOWN = 5 * MIN, IDLE = 5 * MIN, RETRY = 5 * MIN, PRESSES = 5; // a message takes less than RETRY, so two are never sent at once
+const EVERY = 10 * SEC, AGAIN = 5 * SEC, FAILS = 5; // a look can take 38 seconds to fail, and one that fails must not cost the two minutes
 const fileOf = (state) => path.join(state, 'memory.json');
 const toldOf = (state) => path.join(state, 'memory-told.json');
 const and = (names) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
@@ -31,55 +40,87 @@ const still = (a, b) => !!a && !!b && a.turns === b.turns;
 
 /** The events that the agent has yet to hear of: of each kind and app at most one message an hour. */
 function owed(events, told, now) {
-  return events.filter((e) => { const t = told[e.key]; return !t || (e.at > t.upto && now - Date.parse(t.at) >= HOUR); });
+  return events.filter((e) => { if (e.unsure) return false; const t = told[e.key]; return !t || (e.at > t.upto && now - Date.parse(t.at) >= HOUR); });
 }
 
-/** One look, and whether there is something to tell. */
-export async function look({ state, kvm = null, deps = realDeps(), now = Date.now(), log = () => {} }) {
-  const told = readJson(toldOf(state), {}), st = { boxes: [], events: [], paused: {}, marked: {}, ...readJson(fileOf(state), {}), at: iso(now) };
-  st.events = st.events.filter((e) => !(e.at <= told[e.key]?.upto));
-  const save = () => writeJson(fileOf(state), st);
-  // Saved at once: what was done to this Mac is written down even if what follows fails.
-  const event = (key, line, times = (st.events.find((e) => e.key === key)?.times ?? 0) + 1) => {
-    st.events = [...st.events.filter((e) => e.key !== key), { key, at: iso(now), line, times }];
-    save(); log(line);
+const load = (state) => ({ boxes: [], events: [], paused: {}, marked: {}, ...readJson(fileOf(state), {}) });
+// Whole or not at all: the check-in may be reading it.
+const save = (state, st) => { const part = `${fileOf(state)}.part`; writeJson(part, st); fs.renameSync(part, fileOf(state)); };
+
+// What the two looks share. Each forgets only its own events, or one could drop an event the other is still working on.
+function begin({ state, st, deps, now, log, own }) {
+  const told = readJson(toldOf(state), {}), from = deps.clock();
+  st.events = st.events.filter((e) => !(own(e) && e.at <= told[e.key]?.upto));
+  return {
+    // Saved at once: what was done to this Mac is written down even if what follows fails.
+    event: (key, line, times = (st.events.find((e) => e.key === key)?.times ?? 0) + 1) => {
+      st.events = [...st.events.filter((e) => e.key !== key), { key, at: iso(now), line, times, ...(key.startsWith('woke ') ? { unsure: true } : {}) }];
+      save(state, st); log(line);
+    },
+    end: () => {
+      const then = now + deps.clock() - from; // a look can take minutes, and the message goes only now
+      const tell = owed(st.events, told, then).length > 0 && !(then - Date.parse(st.tried) < RETRY);
+      if (tell) st.tried = iso(then);
+      save(state, st);
+      return { tell };
+    },
   };
+}
+
+/** One look at the apps and at the box, and whether there is something to tell. */
+export async function look({ state, kvm = null, deps = realDeps(), now = Date.now(), log = () => {}, st = load(state) }) {
+  const seen = {}, apps = await lookAtApps({ state, deps, now, log, st, seen });
+  return { tell: [apps, await lookAtBoxes({ state, kvm, deps, now, log, st, seen: seen.boxes })].some((r) => r.tell) };
+}
+
+/** One look at the listed apps. One that is paused is told to carry on. */
+async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
+  const { event, end } = begin({ state, st, deps, now, log, own: (e) => e.key.startsWith('woke ') });
+  st.at = iso(now);
 
   // One that was not seen to run again is looked at until it was.
   const waiting = (app) => ['still', 'unread'].includes(st.paused[app]?.now), short = await deps.short() || Object.keys(st.paused).some(waiting);
-  const seen = await deps.look(short ? LOOK : 0);
   if (short) {
-    const [first, second] = seen.apps;
-    const paused = second.filter((x) => {
+    const seen = await deps.look(LOOK), [first, second] = seen.apps;
+    out.boxes = seen.boxes;
+    const standing = (before, after) => after.filter((x) => {
       const m = st.marked[x.app], known = m?.started === x.started;
       if (known && m.turns !== x.turns) Object.assign(m, { turns: x.turns, since: iso(now) });
       // macOS may leave its mark on an app that runs again, which may then just be idle: only a long stand counts there.
-      return !x.traced && still(same(first, x), x) && (x.stopped || (x.mark && !(known && now - Date.parse(m.since) < IDLE)));
+      // A stopped app may take a last turn late, on a busy Mac well after it stopped: stopped both times is paused.
+      const was = same(before, x);
+      return !x.traced && ((was?.stopped && x.stopped) || (still(was, x) && (x.stopped || (x.mark && !(known && now - Date.parse(m.since) < IDLE)))));
     });
+    const paused = standing(first, second);
     const markLeft = (x) => { if (x.mark) st.marked[x.app] = { started: x.started, turns: x.turns, since: iso(now) }; };
     for (const [app, p] of Object.entries(st.paused)) {
       if (!waiting(app) || paused.some((x) => x.app === app)) continue;
       const x = second.find((y) => y.app === app && y.started === p.started), e = st.events.find((y) => y.key === `woke ${app}`);
       p.now = x ? 'runs' : 'ended';
       if (x) markLeft(x);
+      if (e) delete e.unsure;
       if (e) e.line = `${app} was found paused at ${hhmm(Date.parse(p.at))} while memory was short. Housesitter told it to carry on. ${x ? 'It runs again' : 'It has ended since'}.`; // or it would be told later as still paused
     }
     const fresh = [];
-    for (const x of paused) {
+    const wake = (x) => {
       const was = st.paused[x.app], key = `woke ${x.app}`;
-      if (waiting(x.app) && was.started === x.started) event(key, `${x.app} has stood still since ${hhmm(Date.parse(was.at))}, when it was found paused while memory was short. Housesitter tells it to carry on every minute.`, st.events.find((e) => e.key === key)?.times ?? 1);
+      if (waiting(x.app) && was.started === x.started) event(key, `${x.app} has stood still since ${hhmm(Date.parse(was.at))}, when it was found paused while memory was short. Housesitter keeps telling it to carry on.`, st.events.find((e) => e.key === key)?.times ?? 1);
       else {
         st.paused[x.app] = { started: x.started, at: iso(now), now: 'unread' };
         event(key, `At ${hhmm(now)} ${x.app} was found paused while memory was short. Housesitter told it to carry on.`);
         fresh.push(x);
       }
       deps.carryOn(x.pid);
-    }
+    };
+    paused.forEach(wake);
+    const later = []; // paused while the others were watched: told now, and whether they run again is for the next look
     let left = paused, last = null;
     try {
       for (let i = 0; left.length && i < 3; i += 1) {
+        const before = last;
         last = (await deps.look(3)).apps.at(-1);
         left = left.filter((x) => still(x, same(last, x)));
+        if (i) for (const x of standing(before, last)) if (![...paused, ...later].some((y) => y.app === x.app)) { later.push(x); wake(x); }
       }
     } catch { last = null; }
     for (const x of paused) {
@@ -87,44 +128,89 @@ export async function look({ state, kvm = null, deps = realDeps(), now = Date.no
       st.paused[x.app].now = !last ? 'unread' : left.includes(x) ? 'still' : after ? 'runs' : 'ended';
       if (st.paused[x.app].now === 'runs') markLeft(after);
       e.line += { unread: ' Whether it runs again could not be read.', still: ' It has not started again.', runs: ' It runs again.', ended: ' It has ended since.' }[st.paused[x.app].now];
-      if (fresh.includes(x)) recordIncident(state, { at: iso(now), kind: 'memory', evidence: e.line });
+      delete e.unsure;
     }
+    for (const x of fresh) recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.find((e) => e.key === `woke ${x.app}`).line });
   }
+  return end();
+}
 
-  st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.boxes.includes(Number(e.key.slice(4))));
+/** One look at the login window's own boxes. The memory box is closed. */
+async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
+  const { event, end } = begin({ state, st, deps, now, log, own: (e) => !e.key.startsWith('woke ') });
+  seen ??= (await deps.look(0)).boxes;
+  st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.includes(Number(e.key.split(' ')[1])));
   const boxes = [];
-  for (const id of seen.boxes) {
+  for (const id of seen) {
     const box = st.boxes.find((b) => b.id === id) ?? { id, since: iso(now) };
-    if (!box.memory && !box.said) box.memory = await deps.memoryBox();
+    if (box.said === true && box.memory) box.said = 'memory'; // as v0.6.255 and older wrote it
+    // null is no answer: it is asked again, less often once the agent has heard of the box.
+    if (!box.memory && box.said !== 'unknown' && !(box.said && now - Date.parse(box.asked) < RETRY)) {
+      box.asked = iso(now);
+      box.memory = await deps.memoryBox();
+      if (box.said && box.memory === false) box.said = 'unknown';
+    }
     if (box.memory && !(now - Date.parse(box.tried) < RETRY)) {
       box.tried = iso(now);
-      const r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
-      // Looked at whatever came back: the press may have worked although its answer was lost.
-      const gone = r !== null && !(await deps.look(1).catch(() => seen)).boxes.includes(id);
-      if (gone && r.no) continue; // somebody else closed it
+      const cleared = await deps.unmark().catch(() => false); // or macOS keeps the box while it counts an app as paused
+      const from = deps.clock();
+      let r, gone, pressed = false;
+      // The login window can take a while to see that the mark is gone, and until then it ignores its close button (#1916).
+      for (let left = cleared ? PRESSES : 1; left > 0; left -= 1) {
+        r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
+        // Looked at whatever came back: the press may have worked although its answer was lost.
+        gone = r !== null && !(await deps.look(1).catch(() => ({ boxes: seen }))).boxes.includes(id);
+        if (gone || r === null || r.no || deps.clock() - from >= MIN) break;
+        pressed = true;
+        if (left > 1) await deps.pause(5 * SEC);
+      }
+      if (gone && r.no && !pressed) continue; // somebody else closed it
       if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
       else if (!gone) box.why = r.no || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
-      else {
+      if (!gone && !cleared) box.why += '. macOS also keeps it while it counts an app as paused, and what clears that is not on this Mac: housesitter fleet check-in --install adds it, with an administrator\'s password';
+      if (gone) {
         st.closed = iso(now);
         event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. Housesitter closed it.`);
         recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
         continue;
       }
     }
-    if (box.memory && !box.said) {
-      box.said = true;
+    if (box.memory && box.said !== 'memory') {
+      st.events = st.events.filter((e) => e.key !== `box ${id} unsure`);
+      box.said = 'memory';
       event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} macOS's box "Your system has run out of application memory" is on the screen. Housesitter left it open: ${box.why}. ${kvm ? `See it with housesitter screenshot ${kvm} --out box.jpg, and close it with the round button at its top left: housesitter click ${kvm} <x> <y> --why "closing the memory box".` : 'Close it with the round button at its top left.'} Never press Force Quit in it.`);
     } else if (!box.memory && !box.said && now - Date.parse(box.since) >= UNKNOWN) {
-      box.said = true;
-      event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} a box of macOS's login window that Housesitter doesn't know is on the screen. It may be the Force Quit window, opened by a person, so it was left open.`);
+      box.said = box.memory === null ? 'unsure' : 'unknown';
+      // A key of its own, or the hourly limit would hold back what to do once it is known.
+      event(`box ${id}${box.said === 'unsure' ? ' unsure' : ''}`, `Since ${hhmm(Date.parse(box.since))} a box of macOS's login window ${box.memory === null ? "is on the screen, and macOS's log has not yet answered whether it is the one about memory. Housesitter goes on asking" : "that Housesitter doesn't know is on the screen"}. It may be the Force Quit window, opened by a person, so it was left open.`);
     }
     boxes.push(box);
   }
   st.boxes = boxes;
-  const tell = owed(st.events, told, now).length > 0 && !(now - Date.parse(st.tried) < RETRY);
-  if (tell) st.tried = iso(now);
-  save();
-  return { tell };
+  return end();
+}
+
+/** Looks again and again. A look that fails is tried again at once; one that goes on failing, at the usual pace. */
+export async function watch({ once, every = EVERY, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.error, turns = Infinity }) {
+  for (let i = 0, fails = 0; i < turns; i += 1) {
+    try { await once(); fails = 0; } catch (e) { fails += 1; log(`${iso(Date.now())} could not look at the memory: ${e.message}`); }
+    await sleep(fails && fails <= FAILS ? AGAIN : every);
+  }
+}
+
+/** Adds the job, or brings it up to date. One that is off on purpose stays off. */
+export async function keepWatching({ node, program, state, install = installAgent, loaded = agentLoaded }) {
+  const job = { label: WATCH, program: [node, program, '--watch', state], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, keepAlive: true, interactive: true, logName: 'housesitter-memory.launchd.log' };
+  const want = await install({ ...job, dry: true });
+  if (want.held) return want;
+  if (fs.existsSync(want.plist) && fs.readFileSync(want.plist, 'utf8') === want.text && await loaded(WATCH)) return { ok: true };
+  return install(job);
+}
+
+/** Removes the job once neither of the jobs that add it is left. `keepers`: their labels. */
+export async function stopWatching({ keepers, home = os.homedir(), uninstall = uninstallAgent }) {
+  if (keepers.some((label) => fs.existsSync(agentPath(label, home))) || !fs.existsSync(agentPath(WATCH, home))) return null;
+  return uninstall({ label: WATCH });
 }
 
 /** Starts the process that measures the memory and sends the message. */
@@ -211,17 +297,40 @@ export function realDeps() {
     },
     carryOn: (pid) => { try { process.kill(pid, 'SIGCONT'); } catch { /* it has just ended */ } },
     // While the box is open, macOS notes a memory sample in its log every 2 seconds, in every language.
-    memoryBox: async () => (await run('/usr/bin/log', ['show', '--last', '15s', '--style', 'compact', '--predicate', 'process == "loginwindow" AND subsystem == "com.apple.loginwindow.logging" AND eventMessage CONTAINS "LowMemoryPanel doLowMemorySample"'], { timeoutMs: 30000 })).stdout?.includes('[LowMemoryPanel') === true,
+    // On a busy Mac the search has taken 29 seconds. One that fails or runs out of time is no answer (null).
+    memoryBox: async () => {
+      const r = await run('/usr/bin/log', ['show', '--last', '15s', '--style', 'compact', '--predicate', 'process == "loginwindow" AND subsystem == "com.apple.loginwindow.logging" AND eventMessage CONTAINS "LowMemoryPanel doLowMemorySample"'], { timeoutMs: 120000 });
+      return r.stdout?.includes('[LowMemoryPanel') || (r.code === 0 ? false : null);
+    },
     close: async (id) => {
       let lost = false;
-      const r = await onScreen(CLOSE, [String(id)], () => { lost = true; });
+      const r = await onScreen(CLOSE, [String(id)], () => { lost = true; }, 60000); // starting a script alone has taken 9 seconds on a busy Mac
       return r ?? (lost ? { lost } : null);
     },
+    unmark: () => clearMarks(),
+    clock: () => Date.now(),
+    pause: (ms) => new Promise((r) => setTimeout(r, ms)),
     users: async () => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs: 120000 })),
   };
 }
 
+// The settings are read at every look, so a change counts without a restart. Both looks share what is known in `st`.
+async function watchThisMac(state) {
+  const st = load(state), log = (l) => console.error(`${iso(Date.now())} ${l}`);
+  let off = false;
+  const once = (what) => async () => {
+    const cfg = loadConfig(), own = macName(os.hostname(), cfg), was = off;
+    off = !!cfg.launchd_disabled?.includes?.(WATCH);
+    if (off && !was) log(`${WATCH} is off on purpose (launchd_disabled), so it does nothing`);
+    if (off) return;
+    const { tell } = await what({ state, st, now: Date.now(), deps: realDeps(), log, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null });
+    if (tell) startTelling({ state, agent: cfg.fleet?.tell || cfg.agent, name: cfg.fleet?.name || os.hostname().replace(/\.local$/, '') });
+  };
+  await Promise.all([watch({ once: once(lookAtApps) }), watch({ once: once(lookAtBoxes), every: MIN })]);
+}
+
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === PROGRAM) {
   const [state, agent, name] = process.argv.slice(2);
-  await tellAgent({ state, name, tell: realTell({ state, agent: agent || undefined, notice: null }) });
+  if (state === '--watch') await watchThisMac(agent);
+  else await tellAgent({ state, name, tell: realTell({ state, agent: agent || undefined, notice: null }) });
 }

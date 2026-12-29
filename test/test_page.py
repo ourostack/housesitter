@@ -152,7 +152,7 @@ class OtherKvms(PageCase):
             handler = object.__new__(page.Handler)
             handler.headers = login
             with patch.object(page.time, "time", return_value=now / 1000):
-                return next(m for m in handler.seen()["macs"] if m.get("page"))
+                return next(m for m in handler.seen(handler.owner())["macs"] if m.get("page"))
 
         self.assertNotIn("watch", self.hear(dict(peer, mac=None))["kvm-b"])
         self.hear(peer)
@@ -327,12 +327,61 @@ class Control(ServerCase):
         self.assertTrue(page.may_control("ada@example.com", "100.64.0.2", self.whois(system="android")))
         self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", self.whois(system="macOS")), "a Mac's agents have the owner's sign-in too")
         self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", self.whois(login="bob@example.com")))
+        self.assertIs(page.may_control("ada@example.com", "100.64.0.2", self.whois(system=None)), False, "a device that names no system is no phone")
         self.assertFalse(page.may_control("bob@example.com", "100.64.0.2", self.whois()))
         self.assertFalse(page.may_control("ada@example.com", "--help", self.whois()))
         self.assertFalse(page.may_control("ada@example.com", None, self.whois()))
         ok = self.whois()
         self.put("config.json", {"name": "mini"})
         self.assertFalse(page.may_control("ada@example.com", "100.64.0.2", ok), "no owner on record: nobody")
+
+    def test_an_owner_lookup_fails_once_then_recovers(self):
+        good = self.whois()
+        run = MagicMock(side_effect=[good(), subprocess.TimeoutExpired("tailscale", 10), good()])
+        may_control = page.may_control
+        headers = dict(ME, **{"X-Forwarded-For": "100.64.0.2"})
+        with patch.object(page, "may_control", lambda login, address: may_control(login, address, run)):
+            code, body, _ = self.ask("GET", "/api/macs", headers=headers)
+            self.assertEqual(code, 200)
+            self.assertIn("action", json.loads(body)["macs"][0])
+            code, body, _ = self.ask("GET", "/api/macs", headers=headers)
+            self.assertEqual(code, 503)
+            answer = json.loads(body)
+            self.assertIn("identity", answer["error"].lower())
+            self.assertNotIn("action", answer["macs"][0])
+            self.assertIn("own", answer)
+            code, body, _ = self.ask("GET", "/api/macs", headers=headers)
+            self.assertEqual(code, 200)
+            self.assertIn("action", json.loads(body)["macs"][0])
+
+    def test_failed_lookups_are_unknown_and_never_grant_control(self):
+        good = self.whois()
+        invalid = [OSError(), subprocess.TimeoutExpired("tailscale", 10),
+                   subprocess.CompletedProcess([], 1, good().stdout),
+                   subprocess.CompletedProcess([], 0, b"not json"),
+                   subprocess.CompletedProcess([], 0, b"\xff"),
+                   subprocess.CompletedProcess([], 0, b"[]"),
+                   subprocess.CompletedProcess([], 0, b'{"Node": {}}')]
+        for result in invalid:
+            with self.subTest(result=result):
+                run = MagicMock(side_effect=result if isinstance(result, Exception) else None,
+                                return_value=None if isinstance(result, Exception) else result)
+                self.assertIsNone(page.may_control("ada@example.com", "100.64.0.2", run))
+                self.assertLess(run.call_args.kwargs["timeout"], 5, "or a phone, which waits 5 seconds, never hears why")
+        run = MagicMock(side_effect=OSError())
+        self.assertIs(page.may_control("other@example.com", "100.64.0.2", run), False)
+        self.assertIs(page.may_control("ada@example.com", "--help", run), False)
+        run.assert_not_called()
+
+        may_control = page.may_control
+        headers = dict(ME, Origin="https://kvm", **{"X-Forwarded-Host": "kvm", "X-Forwarded-For": "100.64.0.2"})
+        with patch.object(page, "may_control", lambda login, address: may_control(login, address, run)), patch.object(page, "do") as do:
+            for method, path in (("GET", "/api/screen"), ("GET", "/api/hands"), ("GET", "/api/talk"), ("GET", "/api/work"),
+                                 ("POST", "/api/do"), ("POST", "/api/talk")):
+                code, body, _ = self.ask(method, path, "{}", headers)
+                self.assertEqual(code, 503, path)
+                self.assertIn("identity", json.loads(body)["error"].lower())
+            do.assert_not_called()
 
     def test_anyone_else_sees_no_controls_and_cannot_use_them(self):
         self.assertNotIn("action", json.loads(self.ask("GET", "/api/macs")[1])["macs"][0])
@@ -704,6 +753,62 @@ class Push(PageCase):
             Line().note("turn_completed", d)
             until(lambda: not page.TALKING)
 
+    def test_what_waited_when_the_page_stopped_is_answered_once(self):
+        a, b, c = ("%s" % x * 32 for x in "abc")
+        journal, busy, starts = [], [False], []
+
+        def note(kind, turn, **data):
+            journal.append({"type": kind, "turnId": turn, "occurredAt": "2026-12-28T10:00:00Z", "data": data})
+
+        class Line:
+            sock = type("S", (), {"settimeout": lambda self, s: None})()
+
+            def ask(self, method, **more):
+                if method == "turn.start":
+                    if busy[0]:
+                        raise ValueError("a turn is already active")
+                    starts.append(more["turnId"])
+                    note("user_message", more["turnId"], text=more["message"])
+                if method == "turn.say":
+                    note("user_message", more["turnId"], text=more["message"], messageId=more["messageId"])
+                return {"events": list(journal), "lastSequence": len(journal)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def __iter__(self):
+                threading.Event().wait(0.2)
+                note("turn_completed", starts[-1])
+                return iter([{"event": "user.message", "turnId": starts[-1], "messageId": c}, {"event": "turn.completed", "turnId": starts[-1]}])
+        kept = [{"id": i, "text": t, "about": None, "at": "2026-12-28T09:59:00Z"} for i, t in ((b, "check the garage"), (c, "and the attic"))]
+        rows = lambda: [(row["text"], row.get("state")) for row in page.conversation()["said"]]
+        self.addCleanup(page.TALKING.clear)
+        with patch.object(page, "Agent", Line), patch.object(page, "tell_phones", lambda *x: None):
+            self.put("waiting.json", kept)
+            note("user_message", a, text="a long job")
+            for w in kept:  # the daemon does this as it cancels the turn of a page that stopped
+                note("user_message", a, text=w["text"], messageId=w["id"])
+            busy[0] = True  # it hasn't quite ended that turn
+            self.assertEqual(rows(), [("a long job", None), ("It was stopped before it finished.", None), ("check the garage", "waiting"), ("and the attic", "waiting")])
+            page.TALKING.add(a)
+            self.assertEqual(rows()[-2:], [("check the garage", "read"), ("and the attic", "read")], "the turn that read them still runs, and they are about to leave the list")
+            page.TALKING.clear()
+            note("turn_cancelled", a)
+            busy[0] = False
+            page.catch_up(0.01)
+            self.assertEqual((starts, page.waiting()), ([b], []), "nobody opened the conversation, and one turn answers both")
+            end = time.monotonic() + 5
+            while page.TALKING and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertEqual(rows(), [("a long job", None), ("It was stopped before it finished.", None), ("check the garage", None), ("and the attic", "read")])
+
+            self.put("waiting.json", kept)  # it stopped again before it could note that they were read
+            page.catch_up(0.01)
+            self.assertEqual((starts, page.waiting()), ([b], []), "neither is answered twice")
+
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
         for about, says, never in ((None, "The only Mac you can see or touch is Mac mini, where Copilot lives.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),
@@ -765,12 +870,12 @@ class Mail(ServerCase):
     def test_it_waits_for_its_mac_and_is_answered_there(self):
         self.assertEqual(self.send(), (200, {"ok": True}))
         self.assertEqual(self.send(), (200, {"ok": True}), "sent again after a lost reply")
-        self.assertEqual([row["passed"] for row in self.said()], ["Waiting for Studio to pick it up"])
+        self.assertEqual([row["passed"] for row in self.said()], ["Ada’s agent hasn’t got this yet"])
         self.assertEqual(self.check_in(self.OTHER, "Studio B"), [], "another Mac never gets it")
         for _ in range(2):  # given again until that Mac says its agent has it
             [got] = self.check_in()
             self.assertEqual({k: got[k] for k in ("id", "text", "about", "by")}, {"id": self.ID, "text": "It's slow.\nLook?", "about": "Studio", "by": "Adá Example"})
-        self.assertEqual(self.said()[0]["passed"], "Studio picked it up, but hasn’t said that Ada’s agent has it", "handed over isn't had")
+        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may not have this yet", "handed over isn't had")
         for wrong in (self.OTHER, "100.64.0.2"):
             self.assertEqual(self.post("/api/mail", wrong, message=self.ID)[0], 404)
             self.assertEqual(self.post("/api/mail", wrong, message=self.ID, id="b" * 32, text="Not me")[0], 404)
@@ -786,40 +891,50 @@ class Mail(ServerCase):
 
     def test_it_is_kept_while_the_kvm_restarts_and_the_mac_is_away(self):
         self.send()
-        self.later(5)
-        self.assertEqual(self.said()[0]["passed"], "Studio isn’t responding right now. It’ll get your message as soon as it’s back.")
+        for minutes, more in ((5, ""), (180, ". Studio may need a look."), (60 * 72, ". Studio may need a look.")):
+            self.later(minutes)
+            self.assertEqual(self.said()[0]["passed"], "Ada’s agent hasn’t got this yet" + more)
         self.assertNotIn("quiet", self.said()[0], "builds up to 20 offer that Mac's window for it, where there is nothing to do")
-        self.later(180)
-        self.assertIn("Studio hasn’t responded for 3 hours. ", self.said()[0]["passed"])
-        self.later(60 * 72)
-        self.assertIn("hasn’t responded for days", self.said()[0]["passed"])
         self.assertEqual([m["id"] for m in self.check_in()], [self.ID], "from the file, as after a restart")
 
-    def test_a_late_message_says_what_the_house_says_of_its_mac(self):
+    def test_a_message_for_a_mac_that_left_says_it_may_never_arrive(self):
+        self.send()
+        self.put("macs.json", {})
+        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may never get this, because Housesitter no longer hears from Studio.")
+
+    def test_a_late_message_is_about_the_agent_and_names_its_mac_only_when_that_must_change(self):
         self.send()
         self.later(5)
-        for word, words in (("Awake", "This is taking longer than usual. Studio is on and will get your message."),
-                            ("Off", "Studio is off. It’ll get your message once it’s turned on."),
-                            ("Frozen", "Studio is frozen. It’ll get your message once it’s restarted."),
-                            ("Waiting for its password", "Studio is waiting for its password. It’ll get your message once it’s unlocked."),
-                            ("Not answering", "Studio isn’t responding right now. It’ll get your message as soon as it’s back.")):
+        for word, words in (("Awake", ""),
+                            ("Off", ". It will once Studio is turned on."),
+                            ("Frozen", ". It will once Studio is restarted."),
+                            ("Waiting for its password", ". It will once Studio is unlocked."),
+                            ("Not answering", "")):
             now = int(time.time() * 1000)
             row = {"name": "Studio", "kind": None, "agent": "Ada's agent", "word": word, "tone": "good" if word == "Awake" else "bad", "note": None, "at": now, "since": None}
             self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
-            self.assertEqual(self.said()[0]["passed"], words)
-        row.update(word="Awake", agent="Grace")
+            self.assertEqual(self.said()[0]["passed"], "Ada’s agent hasn’t got this yet" + words)
+        row.update(word="Off", agent="Grace")
         self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
-        self.assertIn("isn’t responding", self.said()[0]["passed"], "a KVM's Mac with another agent is another Mac")
+        self.assertNotIn("Studio", self.said()[0]["passed"], "a KVM's Mac with another agent is another Mac")
         row.update(agent="Ada's agent")
         self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
-        self.later(180)
-        self.assertEqual(self.said()[0]["passed"], "Studio is on, but hasn’t checked for messages for 3 hours. It’ll get yours when it does.")
+        self.check_in()
+        self.later(5)
+        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may not have this yet. It will once Studio is turned on.", "its Mac collected it, then went quiet")
+
+    def test_an_agent_without_a_name_is_still_not_a_mac(self):
+        self.post("/api/check-in", self.MAC, name="Studio", takes=True)
+        self.send()
+        self.assertEqual(self.said()[0]["passed"], "The agent on Studio hasn’t got this yet")
+        self.post("/api/check-in", self.MAC, name="Studio", takes=False)
+        self.assertEqual(self.send("b" * 32)[1]["error"], "No agent on Studio gets messages from the app, so nobody got this.")
 
     def test_a_mac_that_joined_tailscale_again_gets_what_waited(self):
         self.send()
         self.later(5)
         self.assertEqual(self.check_in(self.OTHER), [], "for a day it may be a second Mac")
-        self.assertEqual(self.said()[0]["passed"], "There are two Macs called Studio, so this may not get there.")
+        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may never get this, because more than one Mac is called Studio.")
         self.later(60 * 25)
         self.post("/api/check-in", "100.64.0.7", name="Studio", agent="Grace", takes=True)
         self.assertEqual(page.due("100.64.0.7"), [], "never another agent's Mac")
@@ -873,7 +988,7 @@ class Mail(ServerCase):
     def test_a_mac_that_takes_none_says_so_and_this_kvms_own_goes_to_the_agent_here(self):
         self.check_in(takes=False)
         self.assertEqual(self.send()[0], 409)
-        self.assertIn("Studio can’t take messages from the app", self.send()[1]["error"])
+        self.assertIn("Ada’s agent can’t get messages from the app", self.send()[1]["error"])
         self.post("/api/check-in", "100.64.0.7", name="Mac mini", agent=page.own_mac(0)["agent"], takes=True)
         self.assertEqual(self.send(about="Mac mini")[0], 200)
         self.assertEqual(([t[0] for t in self.told], page.mail()), (["It's slow.\nLook?"], []))
@@ -932,7 +1047,7 @@ class Mail(ServerCase):
     def test_what_a_mac_says_now_is_what_you_read(self):
         self.send()
         self.check_in(takes=False)
-        self.assertEqual(self.said()[0]["passed"], "Studio no longer takes messages from the app, so nobody has this.")
+        self.assertEqual(self.said()[0]["passed"], "Ada’s agent no longer gets messages from the app, and doesn’t have this.")
         self.assertEqual(self.send("b" * 32, message="a\0b")[0], 400, "no program takes that as its input")
 
     def test_answers_from_other_macs_are_read_while_the_agent_here_is_down(self):

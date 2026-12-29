@@ -8,7 +8,7 @@ import path from 'node:path';
 // A folder being removed is renamed first, so nothing can start using it meanwhile: to ASIDE for the last checks and the copies, which
 // a later run undoes, then to EMPTYING, which a later run finishes, so a half-empty folder never gets its own name back.
 export const ASIDE = '.housesitter-removing', EMPTYING = '.housesitter-emptying';
-export const SAVE = { file: 10 * 1048576, total: 200 * 1048576, files: 5000, worth: 1048576 }; // what is copied out of one folder at most, and a folder with more small files stays; one in a temp folder that would free less than `worth` beyond that stays too
+export const SAVE = { file: 10 * 1048576, total: 200 * 1048576, files: 5000, worth: 1048576 }; // what is copied out of one folder at most, and a folder with more small files stays; one in a temp folder that holds files and would free less than `worth` beyond that stays too
 const PROTECTED = /^(AgentBundles|vault|vm-extra\.img)$/i;
 const LOG = /\.(log|jsonl)$/i;
 const has = (...p) => fs.existsSync(path.join(...p));
@@ -40,12 +40,12 @@ const PACKAGE_CLONES = { xcode: ['SourcePackages/checkouts', 'SourcePackages/rep
 const under = (p, dir) => p === dir || p.startsWith(`${dir}/`);
 
 // One walk of a folder: { why } when something in it says keep, else its build output and the package clones in that, its files outside
-// build output and git checkouts, and its size. Times are the later of modification and status change, since an unpacked or copied file can carry an
+// build output and git checkouts, its size, and `hollow`: all its folders, the outer ones first, when it holds nothing else. Times are the later of modification and status change, since an unpacked or copied file can carry an
 // old modification time. `moved`: the top folder was just renamed. `sockets`: false keeps a folder with
-// one, since what listens on it may show under another name.
-function look(top, { since, until, moved = false, sockets = true }) {
+// one, since what listens on it may show under another name. `bare`: only whether it is hollow, so it stops at the first thing that isn't a folder.
+function look(top, { since, until, moved = false, sockets = true, bare = false }) {
   const outputs = [], clones = [], files = [], me = process.getuid?.();
-  let device, bytes = 0;
+  let device, bytes = 0, hollow = [];
   const stack = [{ p: top, output: false, checkout: false }];
   while (stack.length) {
     const { p, output, checkout } = stack.pop();
@@ -57,14 +57,16 @@ function look(top, { since, until, moved = false, sockets = true }) {
     if (p !== top && PROTECTED.test(path.basename(p))) return { why: 'it holds AgentBundles or a vault' };
     if (Math.max(st.mtimeMs, moved && p === top ? 0 : st.ctimeMs) >= since) return { why: 'it changed within 24 h' };
     bytes += st.blocks * 512;
+    if (bare && !st.isDirectory()) return { why: 'it holds more than folders' };
     if (!sockets && !checkout && st.isSocket()) return { why: 'it holds a socket' };
-    if (!st.isDirectory()) { if (st.isFile() && !output && !checkout) files.push({ p, size: st.size }); continue; }
+    if (!st.isDirectory()) { hollow = null; if (st.isFile() && !output && !checkout) files.push({ p, size: st.size }); continue; }
+    hollow?.push(p);
     let names; try { names = fs.readdirSync(p); } catch { return { why: 'it could not be read' }; }
     const git = names.includes('.git') || ['HEAD', 'objects', 'refs'].every((n) => names.includes(n)), kind = output || git ? null : outputKind(p);
     if (kind) { outputs.push(p); clones.push(...(PACKAGE_CLONES[kind] || []).map((n) => path.join(p, n))); }
     for (const n of names) stack.push({ p: path.join(p, n), output: output || madeEntry(kind, p, n), checkout: git || (checkout && !kind) });
   }
-  return { outputs, clones, files, bytes };
+  return { outputs, clones, files, bytes, hollow };
 }
 
 // Files git ignores in the checkouts (`.env`, notes) exist nowhere else either; null when git did not say.
@@ -146,21 +148,21 @@ export function inTurn(list, next, key = (x) => x) {
   return [...all.slice(at), ...all.slice(0, at)].map(([, x]) => x);
 }
 
-const NO_TIME = 'there was no time left to check it';
+export const NO_TIME = 'there was no time left to check it';
 export const SMALL = 'it would free less than 1 MiB';
 const BATCH = 500; // folders judged before the processes and open files are listed for them all at once: a list for each takes seconds
 const GROUP = 20; // of those, how many are set aside, checked once more and removed together
 
-/** Judges every scratch folder `deps.idle.folders()` names, in turn from `next`. Returns { removed: [{ dir, bytes, saved, left_out }],
- * bytes, next }: `saved` is the folder with copies of its small files and a list, `left_out` names those too big to copy, `next` where
+/** Judges every scratch folder `deps.idle.folders()` names: those in `ahead` first, then all in turn from `next`. Returns { removed: [{ dir, bytes, saved, left_out }],
+ * bytes, hollow, next }: `saved` is the folder with copies of its small files and a list, `left_out` names those too big to copy, `next` where
  * the next run starts when this one ran out of time. `temp`: the folders are in a temp folder, where a process working in the temp
- * folder itself says nothing, and one that would free almost nothing beyond its copies stays. */
-export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false, temp = false, next: from = null }) {
+ * folder itself says nothing, one that holds no files at all just goes (`hollow` counts those), and one that would free almost nothing beyond its copies stays. */
+export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false, temp = false, next: from = null, nextHollow: fromHollow = null, ahead = [] }) {
   const { folders, saved, gitsIn, git, gitAt, processes, locked, rescueRoot } = deps.idle, removed = [], since = now - quiet;
   const OPEN = 'a process has it open', USED = temp ? 'a running process names it' : 'a running process names it, or works in the scratchpad itself', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
-  let bytes = 0, next = null, full = false, listing = 0; // `listing`: how long the last list of processes and open files took
+  let bytes = 0, hollow = 0, next = null, nextHollow = null, full = false, listing = 0; // `listing`: how long the last list of processes and open files took
   const stay = (dir, why) => { keep(why, dir); if (temp ? /could not be set aside|it is now at|could not be removed/.test(why) : !/changed within|no time left/.test(why)) out(`kept scratch ${dir}: ${why}`); };
-  const wait = (dir) => { next ??= dir; stay(dir, NO_TIME); };
+  const place = new Map(), cut = (dir) => { if (place.has(dir) && !(place.get(next) <= place.get(dir))) next = dir; }, wait = (dir) => { cut(dir); stay(dir, NO_TIME); }; // `place`: where each folder comes in the turn
   // Asks once what runs and what is open; the answer says for each folder, now at `p`, why it is in use, or null.
   const uses = () => {
     const began = Date.now(), all = processes(), open = all && deps.openSnapshot(), pads = new Map();
@@ -169,15 +171,18 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     return (dir, p = dir) => (!all ? 'the running processes could not be listed' : (!temp && pad(path.dirname(dir))) || namedBy(dir, all) || (p !== dir && namedBy(p, all)) ? USED : open(p) || open(plain(p)) ? OPEN : null);
   };
 
+  const never = (dir) => held(dir) || (/[^\w./@%+=:,~-]/.test(dir) ? 'its name has characters a process list may show another way' : null);
+
   // What the folder holds when it may go: { dir, linked, small, big }, or { why }, or { slow } when the walk was not done by `stop`.
   const judge = (dir, stop) => {
     const began = Date.now();
     if (dir.endsWith(EMPTYING)) return { dir, rest: true, small: [], big: [], ms: 0 }; // everything in it was checked and copied out before the run that began this stopped
     // A shell escapes a space, and ps writes other alphabets its own way, so a command that names it could go unseen.
-    const why = held(dir) || (/[^\w./@%+=:,~-]/.test(dir) ? 'its name has characters a process list may show another way' : null);
+    const why = never(dir);
     if (why) return { why };
     const seen = look(dir, { since, until: stop, sockets: !temp });
     if (seen.why) return seen.why === NO_TIME ? { slow: true } : { why: seen.why };
+    if (temp && seen.hollow) return { dir, hollow: true };
     if (temp && seen.bytes < SAVE.worth) return { why: SMALL };
     const skip = (d) => seen.clones.includes(d), ok = saved(dir, skip), gits = gitsIn(dir, skip);
     if (ok !== true || !gits) return { why: ok === true ? 'its git checkouts could not be listed' : ok };
@@ -243,14 +248,31 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     }
     return used;
   };
+  // Folders with no files in them have nothing to copy, and `rmdir` never takes one that got a file meanwhile. A tool can leave a hundred
+  // thousand of them, so one list of what is in use serves many. Nothing in a folder shows that a process works in it now, so the list
+  // is made again once it is ten seconds old, or three times as old as it took to make. Returns the last one.
+  const clearHollow = (dirs, used, stop, put = wait) => {
+    let asked = Date.now();
+    for (const dir of dirs) {
+      if (Date.now() > stop) { put(dir); continue; }
+      if (Date.now() - asked > Math.max(10000, 3 * listing)) { used = uses(); asked = Date.now(); }
+      const busy = used(dir), again = busy ? {} : look(dir, { since, until: Infinity }), why = busy || again.why || (again.hollow ? null : 'something was put in it just now');
+      if (why) { stay(dir, why); continue; }
+      try { if (!dry) for (const d of again.hollow.reverse()) fs.rmdirSync(d); hollow++; } catch (e) { stay(dir, `it holds no files, but could not be removed (${e.code || e.message})`); }
+    }
+    return used;
+  };
   const clear = (batch) => {
+    const bare = batch.filter((c) => c.hollow).map((c) => c.dir);
     if (!batch.length) return;
     let used = uses(), group = [], need = 0;
+    batch = batch.filter((c) => !c.hollow);
+    used = clearHollow(bare, used, batch.length ? Date.now() + (until - Date.now()) / 2 : until);
     const finish = () => { if (group.length) { used = clearGroup(group) || used; full ||= late(); } group = []; need = 0; };
     for (const c of batch) {
       const { dir } = c;
-      if (full) { next ??= dir; continue; }
-      if (dir !== first && Date.now() > until) { finish(); wait(dir); continue; }
+      if (full) { cut(dir); continue; }
+      if (!sure.has(dir) && Date.now() > until) { finish(); wait(dir); continue; }
       const why = used(dir);
       if (why) { stay(dir, why); continue; }
       if (dry || c.rest) {
@@ -258,11 +280,11 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
         if (!dry) { try { empty(dir, deps.remove); } catch (e) { stay(dir, `what is left of it could not be removed (${e.code || e.message})`); continue; } }
         gone(c); full = late(); continue;
       }
-      // Sizing, looking again, copying and removing each take about as long as judging it did. The turn's first folder always gets its try.
+      // Sizing, looking again, copying and removing each take about as long as judging it did. The first folder of each kind always gets its try.
       const cost = 4 * c.ms, fits = () => Date.now() + 2 * listing + need + cost <= until;
       if (group.length === GROUP || (group.length && !fits())) finish();
-      if (full) { next ??= dir; continue; }
-      if (dir !== first && !fits()) { wait(dir); continue; }
+      if (full) { cut(dir); continue; }
+      if (!sure.has(dir) && !fits()) { wait(dir); continue; }
       c.bytes = deps.size(dir); need += cost; group.push(c);
     }
     finish();
@@ -274,30 +296,60 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   // Listing them can take longer than the time there is, on every run: it gets half as much again after that, or no folder would have its turn.
   const given = until - Date.now(), all = folders();
   until = Math.max(until, Date.now() + given / 2);
-  const aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), turn = inTurn(all.filter((d) => !aside.includes(d) && !begun.includes(d)), from), list = [...begun, ...turn], [first] = turn;
+  const aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), others = all.filter((d) => !aside.includes(d) && !begun.includes(d));
   for (const d of aside) {
     const own = d.slice(0, -ASIDE.length);
     try { if (!dry) fs.renameSync(d, own); } catch { /* the next run tries again */ }
     stay(d, 'an earlier run stopped while checking it');
   }
+  // Then a quick look for temp folders with no files in them, for a third of the time and in a turn of their own. A few checkouts can
+  // take all the time a run has, so behind thousands of those they would never be reached.
+  const done = new Set();
+  if (temp) {
+    const stop = Date.now() + (until - Date.now()) / 3, line = inTurn(others, fromHollow), left = [];
+    let at = 0;
+    while (at < line.length && !left.length && Date.now() <= stop) {
+      const found = [], half = Date.now() + (stop - Date.now()) / 2; // the other half is for removing them
+      for (; at < line.length && Date.now() <= half; at++) if (look(line[at], { since, until: half, sockets: false, bare: true }).hollow && !never(line[at])) found.push(line[at]);
+      if (!found.length) continue;
+      for (const d of found) done.add(d);
+      clearHollow(found, uses(), stop, (d) => { left.push(d); done.delete(d); });
+    }
+    nextHollow = left[0] ?? line[at] ?? null;
+  }
+  // Then those in `ahead`, which share a third of the time, so that ones too slow to judge hold up neither each other nor the turn.
+  // The first of them that may go and the turn's own first are both tried however little time is left, so neither can hold up the other.
+  let batch = begun.map((d) => judge(d));
+  const sure = new Set();
+  const third = Date.now() + (until - Date.now()) / 3, known = new Set(others), early = new Set(), sooner = ahead.filter((d) => known.has(d) && !done.has(d));
+  for (const [n, d] of sooner.entries()) {
+    const c = judge(d, Date.now() + (third - Date.now()) / (sooner.length - n));
+    if (c.slow) continue;
+    early.add(d);
+    if (c.why) stay(d, c.why); else { batch.push(c); if (!sure.size) sure.add(d); }
+  }
+  const turn = inTurn(others, from).filter((d) => !early.has(d) && !done.has(d));
+  sure.add(turn[0]);
+  for (const [n, d] of turn.entries()) place.set(d, n);
   let i = 0, spent = false;
-  while (i < list.length && !spent && Date.now() <= until && !(full ||= late())) {
-    const batch = [], stop = Date.now() + (until - Date.now()) / 2; // the other half is for clearing them
-    for (; i < list.length && batch.length < BATCH && Date.now() <= stop; i++) {
-      const c = judge(list[i], stop);
+  while ((batch.length || i < turn.length) && !spent && Date.now() <= until && !(full ||= late())) {
+    const stop = Date.now() + (until - Date.now()) / 2; // the other half is for clearing them
+    for (let judged = 0; i < turn.length && judged < BATCH && Date.now() <= stop; i++) {
+      const c = judge(turn[i], stop);
       if (c.slow) {
         // It gets another try with nothing before it. One that doesn't fit in a run of its own must not hold up the rest.
         if (batch.length) break;
-        if (i !== begun.length) { spent = true; break; }
-        stay(list[i], NO_TIME);
-      } else if (c.why) stay(list[i], c.why); else batch.push(c);
+        if (i) { spent = true; break; }
+        stay(turn[i], NO_TIME);
+      } else if (c.why) stay(turn[i], c.why); else { batch.push(c); if (!c.hollow) judged++; }
     }
     clear(batch);
+    batch = [];
   }
-  if (i < list.length) next ??= list[i];
-  if (!full) for (; i < list.length; i++) wait(list[i]);
-  if (begun.includes(next)) next = from; // those come first anyway, so the turn keeps its place
-  return { removed, bytes, next };
+  if (i < turn.length) cut(turn[i]);
+  if (!full) for (const dir of [...batch.map((c) => c.dir), ...turn.slice(i)]) wait(dir);
+  if (hollow) out(`${dry ? 'would remove' : 'removed'} ${plural(hollow, 'old temp folder')} with no files in ${hollow === 1 ? 'it' : 'them'}`);
+  return { removed, bytes, hollow, next, nextHollow };
 }
 
 /** Deletes simulators somebody made and left: shut down, not used for `quiet`, and named by no running command. The ones

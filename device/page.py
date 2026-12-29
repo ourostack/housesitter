@@ -52,6 +52,7 @@ AGENT_SOCKET = "/tmp/ouroboros-daemon.sock.frontend"
 TALK = "housesitter-app"  # the conversation's name in the agent's own records
 ENDS = {"turn_completed": None, "turn_cancelled": "It was stopped before it finished.", "turn_failed": "Something went wrong and it couldn't finish. Send it again."}
 OWNER_ONLY = "This is for the owner, on a phone or tablet."
+IDENTITY_UNKNOWN = "Can't check your identity with Tailscale. Try again in a moment."
 SAVING = threading.Lock()
 UUID = re.compile(r"[0-9a-f-]{32,36}")
 TURN = threading.Lock()
@@ -68,7 +69,7 @@ WORDS = {
     "unknown": ("Can't tell", "warn", "Housesitter can't make out its screen right now."),
 }
 
-LATE = {"Off": ("off", "turned on"), "Frozen": ("frozen", "restarted"), "Waiting for its password": ("waiting for its password", "unlocked"), "Asleep or off": ("asleep or off", "awake again")}
+LATE = {"Off": "turned on", "Frozen": "restarted", "Waiting for its password": "unlocked", "Asleep or off": "awake again"}
 
 NO_KVM = "Housesitter can't see its screen right now."
 FACTS = ("name", "kind", "agent", "word", "tone", "note", "at", "watts", "plug", "since")  # what one KVM's page passes on about its Mac
@@ -271,15 +272,21 @@ def check_in(body, device, now=None, here=""):
 
 
 def may_control(login, address, run=subprocess.run):
-    """Is this the owner, on a phone or tablet? Tailscale answers for the address: whose device it is, and its system."""
+    """Is this the owner on a phone or tablet? None means Tailscale could not answer."""
     owner = load("config.json", {}).get("owner")
     if not owner or login != owner or not re.fullmatch(r"[0-9a-fA-F.:]+", address or ""):
         return False
     try:
-        who = json.loads(run(["tailscale", "whois", "--json", address], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10).stdout)
-        return who["UserProfile"]["LoginName"] == owner and who["Node"]["Hostinfo"]["OS"] in ("iOS", "android")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        return False
+        result = run(["tailscale", "whois", "--json", address], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4)  # less than the 5 seconds a phone waits, or it never hears why
+        if result.returncode != 0:
+            return None
+        who = json.loads(result.stdout)
+        login, system = who["UserProfile"]["LoginName"], who["Node"]["Hostinfo"].get("OS")  # some devices have none: not a phone
+        if not isinstance(login, str) or not login:
+            return None
+        return login == owner and system in ("iOS", "android")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return None
 
 
 # What the sitter says (device/sitter.py), in words for a phone.
@@ -604,6 +611,14 @@ def told(line, turn):
     return any(turn in (e.get("turnId"), (e.get("data") or {}).get("messageId")) for e in recent(line)["events"])
 
 
+def answered(line, message):
+    """Whether one that still waits here was dealt with after all. When this page stops, the daemon cancels the turn under way and
+    calls what waited for it read, though the agent never saw it: only a turn of its own, or a completed one that read it, counts."""
+    events = recent(line)["events"]
+    read_by = {e.get("turnId") for e in events if (e.get("data") or {}).get("messageId") == message}
+    return any(e.get("turnId") == message or e.get("turnId") in read_by and e.get("type") == "turn_completed" for e in events)
+
+
 def waiting(change=None, name="waiting.json"):
     """What the owner sent while the agent worked and it hasn't read yet, oldest first. Kept on disk, so a restart loses none."""
     kept = load(name, [])
@@ -702,18 +717,17 @@ def which(about, to=None):
     return None, [{"to": k, "name": "Where %s lives" % m["agent"] if m.get("agent") else "The one that doesn’t say whose it is"} for k, m in found.items()]
 
 
-def late(mac, agent, quiet, house):
-    """What the owner is told while a message waits for a Mac that hasn't checked in for `quiet` minutes: how the Mac is, in line
-    with what the house shows for it, and when the message gets there."""
-    seen = [m for m in house if m["name"] == mac and m.get("agent") in (None, agent)]
+def named(mac, agent):
+    """Who a message is for, in what the owner reads: always the agent, since nobody writes to a Mac."""
+    return (agent or "the agent on %s" % mac).replace("'", "’")
+
+
+def late(mac, agent, house, quiet):
+    """What a message to an agent that is slow to get it waits for: its Mac's name comes up only when something has to happen to it first."""
+    mac = mac.replace("'", "’")
+    seen = [m for m in house if m["name"].replace("'", "’") == mac and m.get("agent") in (None, agent)]
     word = seen[0]["word"] if len(seen) == 1 else None
-    name, spell = mac.replace("'", "’"), "%d hours" % (quiet // 60) if quiet < 2880 else "days"
-    if word in ("Awake", "Needs a look"):
-        return ("This is taking longer than usual. %s is on and will get your message." % name if quiet < 120
-                else "%s is on, but hasn’t checked for messages for %s. It’ll get yours when it does." % (name, spell))
-    if word in LATE:
-        return "%s is %s. It’ll get your message once it’s %s." % ((name,) + LATE[word])
-    return "%s %s. It’ll get your message as soon as it’s back." % (name, "isn’t responding right now" if quiet < 120 else "hasn’t responded for " + spell)
+    return ". It will once %s is %s." % (mac, LATE[word]) if word in LATE else ". %s may need a look." % mac if quiet >= 60 else ""
 
 
 def with_mail(said):
@@ -721,18 +735,19 @@ def with_mail(said):
     now, there, sent = int(time.time() * 1000), load("macs.json", {}), mail()
     house = macs(now) if sent else []
     for m in sent:
-        mac = m["about"].replace("'", "’")
-        whose = (m["agent"] or mac).replace("'", "’")
+        whose, them, mac = (m["agent"] or m["about"]).replace("'", "’"), named(m["about"], m["agent"]), m["about"].replace("'", "’")
         to = there.get(m["to"], {})
         quiet = (now - to.get("at", 0)) // 60000
-        word = (("Taken back, but %s %s" % (whose, "has it" if m["got"] else "may have seen it") if m["out"] else "Taken back") if m["back"] else "%s has it" % whose if m["got"]
-                else "%s no longer takes messages from the app, so nobody has this." % mac if to and not to.get("takes") and not m["out"]
-                else "%s no longer takes messages from the app." % mac if to and not to.get("takes")
-                else "There are two Macs called %s, so this may not get there." % mac if quiet >= 3 and any(k != m["to"] and o.get("agent") == m["agent"] for k, o in listed(m["about"]).items())
-                else late(m["about"], m["agent"], quiet, house) if quiet >= 3
-                else "%s picked it up, but hasn’t said that %s has it" % (mac, whose if m["agent"] else "its agent") if m["out"]
-                else "Waiting for %s to pick it up" % mac)
-        rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word, "back": not m["got"] and not m["back"]}]
+        gone, twin = to and not to.get("takes"), quiet >= 3 and any(k != m["to"] and o.get("agent") == m["agent"] for k, o in listed(m["about"]).items())
+        # Once its Mac has collected it, nobody knows whether the agent has it until the Mac says so.
+        waits = "%s may not have this yet" % them if m["out"] else "%s hasn’t got this yet" % them
+        word = (("Taken back, but %s %s" % (them, "has it" if m["got"] else "may have seen it") if m["out"] else "Taken back") if m["back"] else "%s has it" % them if m["got"]
+                else "%s no longer gets messages from the app, and %s have this." % (them, "may not" if m["out"] else "doesn’t") if gone
+                else "%s may never get this, because Housesitter no longer hears from %s." % (them, mac) if not to
+                else "%s may never get this, because more than one Mac is called %s." % (them, mac) if twin
+                else waits + late(m["about"], m["agent"], house, quiet) if quiet >= 3
+                else waits)
+        rows = [{"from": "me", "text": m["text"], "at": m["at"], "id": m["id"], "about": m["about"], "who": whose, "passed": word[0].upper() + word[1:], "back": not m["got"] and not m["back"]}]
         for row in rows + [{"from": "agent", "who": whose, **a} for a in m["answers"]]:
             said.insert(next((i for i, other in enumerate(said) if (other["at"] or "9")[:19] > row["at"][:19]), len(said)), row)
     return said
@@ -818,7 +833,7 @@ def next_up():
             return
         first, *rest = waiting()
         try:
-            begin(first["text"], first["id"], first["about"])
+            begin(first["text"], first["id"], first["about"], answered)
             waiting(lambda kept: kept[1:])
             if rest and TALKING:
                 with Agent() as line:
@@ -828,12 +843,19 @@ def next_up():
             pass  # it is restarting; the next look at the conversation tries again
 
 
-def begin(text, turn, about):
+def catch_up(wait=5):
+    """Start on what was waiting when this page last stopped, even if nobody opens the conversation."""
+    while waiting():
+        next_up()
+        time.sleep(wait)
+
+
+def begin(text, turn, about, had=told):
     """Start a turn. The daemon drops it when the line that started it closes, so this holds the line until the turn ends,
     whoever is still looking."""
     line = Agent()
     try:
-        if told(line, turn):
+        if had(line, turn):
             line.__exit__()
             return
         line.ask("session.subscribe")
@@ -902,10 +924,12 @@ def say(body, by="The owner"):
             return 409, {"error": "More than one of your Macs is called “%s”, and they can’t be told apart, so nobody got this. Give one another name." % about}
         if choices:
             return 409, {"error": "More than one of your Macs is called “%s”. Which one do you mean?" % about, "which": choices}
-        if to != "own" and not load("macs.json", {}).get(to, {}).get("takes"):
-            return 409, {"error": "%s can’t take messages from the app, so nobody got this." % about}
+        mac = load("macs.json", {}).get(to) or load("kvms.json", {}).get(to, {}).get("mac") or {}
+        them = named(about, mac.get("agent")) if about else None
+        if to != "own" and not mac.get("takes"):
+            return 409, {"error": "%s can’t get messages from the app, so it didn’t get this." % them if mac.get("agent") else "No agent on %s gets messages from the app, so nobody got this." % about}
         if to != "own" and sum(m["to"] == to and not m["got"] and not m["back"] for m in mail()) >= 50:
-            return 409, {"error": "50 messages already wait for %s, so nobody got this one." % about}
+            return 409, {"error": "50 messages already wait for %s, so it didn’t get this one." % them}
         if not (tell(text, turn, about) if to == "own" else post(text, turn, about, to, by)):
             return 410, {"error": "You cancelled this message."}
         return 200, {"ok": True}
@@ -938,7 +962,7 @@ def own_conversation():
     with Agent() as line:
         got = recent(line)
     talking |= TALKING  # and one that began meanwhile
-    said, open_turn, names = [], None, [m["name"] for m in macs()]
+    said, open_turn, names, read_by = [], None, [m["name"] for m in macs()], {}
     for e in got["events"]:
         kind, at = e["type"], e["occurredAt"]
         if kind == "user_message" and open_turn not in (None, e["turnId"]):  # Ouro went down during that turn, so it has no end
@@ -947,12 +971,17 @@ def own_conversation():
             about, text = about_and_words(e["data"]["text"], names) if kind == "user_message" else (None, e["data"]["text"])
             said.append({"from": "me" if kind == "user_message" else "agent", "text": text, "at": at, "id": e["data"].get("messageId", e["turnId"]), **({"about": about} if about else {}), **({"state": "read"} if "messageId" in e["data"] else {})})
             open_turn = e["turnId"]
+            if "messageId" in e["data"]:
+                read_by[e["data"]["messageId"]] = e["turnId"]
         elif kind in ENDS:
             open_turn = None
             if ENDS[kind]:
                 said.append({"from": "app", "text": ENDS[kind], "at": at, "id": e["turnId"]})
     if open_turn and open_turn not in talking:
         said.append({"from": "app", "text": ENDS["turn_cancelled"], "at": None, "id": open_turn})
+    # One marked read by a turn that was cut off waits again, then starts a turn or is read by another: it's shown once, where it is now.
+    still, last = {w["id"] for w in waiting() if read_by.get(w["id"]) not in talking}, {row["id"]: i for i, row in enumerate(said) if row["from"] == "me"}
+    said = [row for i, row in enumerate(said) if row["from"] != "me" or last[row["id"]] == i and not (row.get("state") == "read" and row["id"] in still)]
     heard = {row["id"] for row in said}
     said += [{"from": "me", "text": w["text"], "at": w["at"], "id": w["id"], "state": "waiting", **({"about": w["about"]} if w["about"] else {})} for w in waiting() if w["id"] not in heard]
     return {"said": said, "working": bool(talking), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
@@ -1018,7 +1047,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def owner(self):
         return may_control(self.headers.get("Tailscale-User-Login"), self.headers.get("X-Forwarded-For"))
 
-    def seen(self):
+    def seen(self, owner):
         """The Macs, with this KVM's own marked, and what the owner may do there."""
         out = {"macs": macs()}
         login = self.headers.get("Tailscale-User-Login")
@@ -1034,7 +1063,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         m["watch"]["check_in_at"] = checked
         mine = next(m for m in out["macs"] if "action" in m)
         mine["here"] = True
-        if self.owner():
+        if owner:
             done = work()
             out["own_work"] = own_work(int(time.time() * 1000))
             mine.update(JOB, housesitter=housesitter(), work={"now": done["now"], "last": next(iter(done["past"]), None)})
@@ -1079,10 +1108,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         path = self.path.split("?")[0]
         if path == "/api/macs":
-            return self.answer(200, dict(self.seen(), own={f: v for f, v in own_mac(int(time.time() * 1000)).items() if f in FACTS}))
+            owner = self.owner()
+            out = dict(self.seen(owner), own={f: v for f, v in own_mac(int(time.time() * 1000)).items() if f in FACTS})
+            if owner is None:
+                out["error"] = IDENTITY_UNKNOWN
+            return self.answer(503 if owner is None else 200, out)
         if path in ("/api/screen", "/api/hands", "/api/talk", "/api/work"):
             # Only a page on another address says who it is in a plain GET, and the browser keeps the answer from any but the KVMs'.
-            if not self.owner() or path not in ("/api/talk", "/api/work") and not self.from_app():
+            if path not in ("/api/talk", "/api/work") and not self.from_app():
+                return self.answer(403, {"error": OWNER_ONLY})
+            owner = self.owner()
+            if owner is None:
+                return self.answer(503, {"error": IDENTITY_UNKNOWN})
+            if not owner:
                 return self.answer(403, {"error": OWNER_ONLY})
             if path == "/api/work":
                 return self.answer(200, work())
@@ -1110,7 +1148,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         # Control comes from a KVM's page alone; Macs check in from the command line, so any page doing that is refused.
         if self.path in ("/api/do", "/api/talk"):
-            if not self.from_app() or not self.owner():
+            if not self.from_app():
+                return self.answer(403, {"error": OWNER_ONLY})
+            owner = self.owner()
+            if owner is None:
+                return self.answer(503, {"error": IDENTITY_UNKNOWN})
+            if not owner:
                 return self.answer(403, {"error": OWNER_ONLY})
         elif self.path not in ("/api/check-in", "/api/mail"):
             return self.answer(404, {"error": "no such page"})
@@ -1187,6 +1230,7 @@ def main():
             time.sleep(5)
         os._exit(0)  # the sitter that started it is gone; the next one starts its own
     threading.Thread(target=with_sitter, daemon=True).start()
+    threading.Thread(target=catch_up, daemon=True).start()
     s.serve_forever()
 
 

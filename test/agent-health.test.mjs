@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { checkAgents, EVERY_MS, judgeAgent, parseAgent, pass, renderAgents } from '../src/agent-health.mjs';
+import { checkAgents, EVERY_MS, FLEET_LIMIT_MS, judgeAgent, parseAgent, pass, renderAgents } from '../src/agent-health.mjs';
 import { agentPlist } from '../src/recovery.mjs';
 
 const print = ({ state = 'not running', runs = 3, exit = '0', pid = null }) => `gui/501/x = {\n\tstate = ${state}\n\truns = ${runs}\n${pid ? `\tpid = ${pid}\n` : ''}${exit == null ? '\tlast terminating signal = Killed: 9\n' : `\tlast exit code = ${exit}\n`}\tspawn = {\n\t\tstate = running\n\t}\n}`;
@@ -37,6 +37,72 @@ test('the jobs checked are the ones installed on this Mac, and one switched off 
   const agents = await checkAgents({ home, uid: 501, launchctl, held: ['bot.ouro.housesitter.load-shed'] });
   assert.deepEqual(agents.map((a) => [a.label.split('.').at(-1), a.state]), [['copilot-resume', 'off'], ['heartbeat', 'ok'], ['keep-awake', 'failing'], ['load-shed', 'off']]);
   assert.match(renderAgents(agents), /jobs: 1 of 2 healthy; switched off: copilot-resume \(launchctl\), load-shed \(config\)\n  ✗ keep-awake: not loaded/);
+});
+
+test('a Mac that updates Housesitter by itself fails the check without Shepherd, unless that is off on purpose; another computer is not asked', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, 'Library', 'LaunchAgents');
+  fs.mkdirSync(dir, { recursive: true });
+  const put = (n) => fs.writeFileSync(path.join(dir, `${n}.plist`), agentPlist({ label: n, program: ['x'], log: '/dev/null' }));
+  const check = async (held, disabled = '', running = false) => (await checkAgents({ home, uid: 501, held, launchctl: async ([verb, target]) => (verb === 'print-disabled' ? { code: 0, stdout: disabled } : target.endsWith('.shepherd') && !running ? { code: 113, stdout: '' } : { code: 0, stdout: print({}) }) })).filter((a) => a.label === 'bot.ouro.shepherd').map((a) => [a.state, a.why]);
+  put('bot.ouro.housesitter.heartbeat');
+  assert.deepEqual(await check([]), []);
+  put('bot.ouro.housesitter.deploy-housesitter');
+  assert.deepEqual(await check([]), [['failing', 'not installed']]);
+  assert.deepEqual(await check(['bot.ouro.shepherd']), [['off', 'config']]);
+  assert.deepEqual(await check([], '\t"bot.ouro.shepherd" => disabled\n'), [['off', 'launchctl']]);
+  assert.equal((await check([], '', true))[0][1] === 'not installed', false, 'one that is loaded from another file is not missing');
+  put('bot.ouro.shepherd');
+  assert.deepEqual(await check([], '', true), [['ok', 'its last run exited 0']]);
+});
+
+test('Shepherd being added is not told, and does not count as the first of two failures', async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-adding-')); t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const told = [], gone = { label: 'bot.ouro.shepherd', state: 'failing', why: 'not installed', runs: null, missing: true }, adding = { ...gone, no_answer: true };
+  const counts = [];
+  for (const [i, a] of [adding, adding, gone, gone].entries()) { await pass({ state, now: i * EVERY_MS + 1e12, check: async () => [a], tell: async (text) => { told.push(text); return { ok: true }; } }); counts.push(told.length); }
+  assert.deepEqual(counts, [0, 0, 0, 1]);
+  assert.match(told[0], /housesitter doctor says how to add it/);
+
+  const other = { label: 'bot.ouro.housesitter.hold', state: 'failing', why: 'not loaded', runs: null };
+  for (const [i, a] of [gone, gone, adding, adding, gone, gone].entries()) { await pass({ state, now: (i + 9) * EVERY_MS + 1e12, check: async () => [a, other], tell: async (text) => { told.push(text); return { ok: true }; } }); }
+  assert.equal(told.length, 2, 'both told once, whatever the hourly run is doing');
+});
+
+test('one failed run in the middle of a long rate limit is not told, nor is the limit told again', async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-rate-')); t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const told = []; const label = 'bot.ouro.housesitter.fleet-run'; let runs = 0;
+  const limit = { label, state: 'failing', kind: 'rate-limit', why: "GitHub's rate limit has prevented fleet reads" };
+  const exit = { label, state: 'failing', why: 'its last run exited 1', bad_run: true };
+  for (const [i, a] of [limit, limit, exit, limit, exit, limit, limit].entries()) await pass({ state, now: i * EVERY_MS + 1e12, check: async () => [{ ...a, runs: ++runs }], tell: async (text) => { told.push(text); return { ok: true }; } });
+  assert.equal(told.length, 1); assert.match(told[0], /rate limit/);
+});
+
+test('a sustained fleet rate limit is reported and clears after reading resumes', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-rate-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const launchDir = path.join(home, 'Library', 'LaunchAgents');
+  const config = path.join(home, 'config.json');
+  const limit = path.join(home, 'fleet-run-rate-limit.json');
+  const label = 'bot.ouro.housesitter.fleet-run';
+  fs.mkdirSync(launchDir, { recursive: true });
+  fs.writeFileSync(path.join(launchDir, `${label}.plist`), agentPlist({ label, program: ['x'], log: '/dev/null' }));
+  const start = Date.parse('2026-12-21T12:00:00Z');
+  fs.writeFileSync(limit, JSON.stringify({ since: start, retry_at: start + 3600000 }));
+  const launchctl = async ([verb]) => ({ code: 0, stdout: verb === 'print-disabled' ? '' : print({}) });
+  const check = (now) => checkAgents({ home, config, uid: 501, launchctl, held: [], now });
+  assert.equal((await check(start + FLEET_LIMIT_MS - 1))[0].state, 'ok');
+  assert.match((await check(start + FLEET_LIMIT_MS))[0].why, /GitHub's rate limit has prevented fleet reads/);
+  const told = [];
+  const report = async (now) => pass({ state: home, now, check: () => check(now), tell: async (text) => { told.push(text); return { ok: true }; } });
+  await report(start + FLEET_LIMIT_MS);
+  await report(start + FLEET_LIMIT_MS + EVERY_MS);
+  assert.match(told[0], /GitHub's rate limit/);
+  assert.doesNotMatch(told[0], /sign.in/);
+  fs.rmSync(limit);
+  await report(start + FLEET_LIMIT_MS + 2 * EVERY_MS);
+  assert.match(told[1], /healthy again/);
 });
 
 test('a failure is told once, on the second check that finds it, and again when every job runs', async (t) => {

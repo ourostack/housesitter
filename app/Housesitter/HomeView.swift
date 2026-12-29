@@ -145,10 +145,10 @@ struct HomeView: View {
             VStack(spacing: 18) {
                 Housefront(words: fleet.gable.words, lines: fleet.gable.lines, short: fleet.gable.short, busy: fleet.macs.contains { $0.work?.now != nil }) {
                     if !looked, fleet.macs.contains(where: \.mayControl) {
-                        Text("Tap a window to look in. It won’t disturb the Mac.")
+                        Text("Tap a Mac to see its details. Looking won’t disturb it.")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.reachedAny == false) { looked = true; open($0) }
+                    Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.identityTrouble.isEmpty ? fleet.reachedAny == false : fleet.identityTroubleEverywhere) { looked = true; open($0) }
                     // Not before the first look: one thing to read at a time. Once you have said no to notifications, its work comes first.
                     if alerts.allowed == false { desk }
                     if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: { $0.mayControl || $0.unheard }) {
@@ -412,6 +412,7 @@ private struct Floors: View {
     let away: Bool
     let open: (Mac.ID) -> Void
     @Environment(\.low) private var low
+    @Environment(Fleet.self) private var fleet
 
     var body: some View {
         let housed = macs.filter(\.hasHousesitter)
@@ -429,7 +430,7 @@ private struct Floors: View {
         Button { open(mac.id) } label: { Sill(mac: mac, windows: windows, looks: looks, away: away) }
             .buttonStyle(.ouroPress)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel([mac.title, away ? nil : mac.news, mac.whose].compactMap(\.self).joined(separator: ", ")) // a Mac that is fine says nothing more
+            .accessibilityLabel([mac.title, away ? nil : fleet.news(mac), mac.whose].compactMap(\.self).joined(separator: ", ")) // a Mac that is fine says nothing more
             .accessibilityAddTraits(.isButton)
     }
 }
@@ -441,6 +442,7 @@ private struct Sill: View {
     let looks: Bool
     let away: Bool
     @Environment(Screens.self) private var screens
+    @Environment(Fleet.self) private var fleet
     @Environment(\.colorScheme) private var scheme
     @Environment(\.low) private var low
 
@@ -450,7 +452,7 @@ private struct Sill: View {
             Window(mac: mac, door: (mac.id, windows), screen: mac.mayControl ? screens[mac.id] : nil, even: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(mac.title).font(.title3.weight(.semibold)).foregroundStyle(paint.ink)
-                if let line = (away ? nil : mac.news) ?? mac.whose { Text(line).foregroundStyle(!away && mac.inTrouble ? paint.alarm : paint.soft) }
+                if let line = (away ? nil : fleet.news(mac)) ?? mac.whose { Text(line).foregroundStyle(!away && mac.inTrouble ? paint.alarm : paint.soft) }
             }
             .font(.subheadline)
             .multilineTextAlignment(.leading)
@@ -494,12 +496,14 @@ private struct Arrival: View {
 
     private var what: String {
         if fleet.tailscaleOff { return "Tailscale is off on this phone." }
+        if !fleet.identityTrouble.isEmpty { return "Your KVM answers, but can’t check who you are." }
         guard long else { return "Looking for your Macs…" }
         return fleet.unnamed ? "Can’t tell where to look yet." : "No Mac has answered yet."
     }
 
     private var more: String {
         if fleet.tailscaleOff { return "Turn it on and your Macs show up here by themselves." }
+        if !fleet.identityTrouble.isEmpty { return "Tailscale on the KVM isn’t saying who’s asking. This keeps trying." }
         guard long else { return "They’re found through Tailscale." }
         return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying."
             : "Tailscale is on, so this phone is ready. Housesitter may be off, or on another Tailscale account. This keeps looking."

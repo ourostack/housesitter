@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_STANDING_OPS, loadKey, signMac } from '../src/peer-sign.mjs';
-import { spawnSync } from 'node:child_process';
+import https from 'node:https';
+import { X509Certificate } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import { needsWhy, parseCall } from '../src/cli-table.mjs';
 import { adopt, defaultRefs, authorizeKey, fakeDeps, INSTALL_SITTER, STAMP_RELEASE, kvmAddress, newPassword, parseIfconfig, realDeps, TAILSCALE_ON } from '../src/adopt.mjs';
 import { knownHostsPath, kvmHost, sshKeyPath } from '../src/sitter.mjs';
@@ -65,6 +67,73 @@ test('a second adoption refuses a shared endpoint, certificate or password refer
   });
   assert.ok(results.every((r) => r.ok), JSON.stringify(results.filter((r) => !r.ok)));
   assert.equal(f.s.secretsOnKvm.mac, 'correct horse');
+});
+
+test('adopt with no address tries every saved one, and takes only the KVM that shows its pinned certificate', async () => {
+  const pin = fakeDeps().world.pin, name = 'kvm.example.ts.net', lan = '192.168.1.50';
+  const saved = { tls_sha256: pin, endpoints: [{ label: 'tailnet', url: `https://${name}` }, { label: 'LAN', url: `https://${lan}`, fallback: true }] };
+  // `shows` is what answers at each address, by its certificate.
+  const go = async (shows, { kvm = saved, macs } = {}) => {
+    const asked = [];
+    const { f, x, results } = await adoptWith((g) => {
+      g.s.files[configPath] = '{}';
+      g.s.saved = { kvm: structuredClone(kvm) };
+      g.world.st.apiClosed = false;
+      g.deps.candidates = () => assert.fail('looked around the network with an address saved');
+      const { request } = g.deps;
+      g.deps.request = async (r) => {
+        const { hostname } = new URL(r.url);
+        asked.push(hostname);
+        if (!shows[hostname]) throw new Error('timed out');
+        return { ...await request(r), fingerprint: shows[hostname] };
+      };
+    }, { notify: 'https://example.invalid/push', macs }, { kvm });
+    return { f, x, asked: [...new Set(asked)], first: results[0] };
+  };
+
+  const away = await go({ [name]: pin }, { macs: { other: {} } });
+  assert.equal(away.first.ok, true, away.first.detail);
+  assert.deepEqual([away.asked, away.x.address], [[lan, name], name]);
+  assert.ok(away.first.detail.endsWith(`; certificate ${pin}, which matches the saved one`), away.first.detail);
+  assert.deepEqual(away.f.s.saved.kvm.endpoints, saved.endpoints, 'the saved addresses stay as they were');
+
+  assert.deepEqual((await go({ [lan]: pin, [name]: pin })).asked, [lan], 'at home it stays on the home network');
+  assert.equal((await go({ [lan]: 'AA:BB', [name]: pin })).x.address, name, "somebody else's KVM at the home address is passed over");
+
+  const changed = await go({ [name]: 'AA:BB' });
+  assert.equal(changed.first.ok, false);
+  assert.match(changed.first.detail, /kvm\.example\.ts\.net did not show its pinned certificate/);
+  assert.deepEqual([changed.x.address, changed.f.s.ssh, changed.f.s.saved], [undefined, [], { kvm: saved }]);
+
+  assert.match((await go({ [lan]: 'AA:BB' })).first.detail, /the device at 192\.168\.1\.50 did not show .*, and kvm\.example\.ts\.net did not answer\. Away from home, check that Tailscale is on here/);
+  assert.deepEqual((await go({ [name]: pin }, { kvm: { endpoints: saved.endpoints } })).asked, [lan], 'without a pin, only the usual address');
+  assert.match((await go({ [lan]: pin }, { kvm: { endpoints: saved.endpoints } })).first.detail, /\(trusted on first use: /, 'nothing saved to match');
+  assert.match((await go({})).first.detail, /no KVM answered \(2 candidates: 192\.168\.1\.50, kvm\.example\.ts\.net\)\. Away from home, check that Tailscale is on here\. At home,/);
+});
+
+test('the adopt command itself goes on to the tailnet address when the home one does not answer', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'adopt-cli-')), [key, crt] = ['k.pem', 'c.pem'].map((f) => path.join(dir, f));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  if (spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=kvm', '-keyout', key, '-out', crt], { encoding: 'utf8' }).status !== 0) return t.skip('no openssl here');
+  const cert = fs.readFileSync(crt), pin = new X509Certificate(cert).fingerprint256;
+  const kvm = https.createServer({ key: fs.readFileSync(key), cert }, (q, a) => a.end(JSON.stringify({ ok: true, result: { is_inited: true } })));
+  await new Promise((ok) => kvm.listen(0, '127.0.0.1', ok));
+  t.after(() => { kvm.closeAllConnections(); kvm.close(); });
+  const there = `127.0.0.1:${kvm.address().port}`, config = path.join(dir, 'config.json');
+  const discover = async (tls_sha256) => {
+    fs.writeFileSync(config, JSON.stringify({ macs: { studio: { kvm: { tls_sha256, admin_password: 'keychain:housesitter/no-such-test-item', endpoints: [{ label: 'tailnet', url: `https://${there}` }, { label: 'LAN', url: 'https://127.0.0.1:1', fallback: true }] } } } }));
+    const p = spawn(process.execPath, ['bin/housesitter.mjs', 'adopt', 'studio', '--dry-run', '--json'], { env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: config }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { err += d; });
+    await new Promise((ok) => p.on('close', ok));
+    assert.ok(out, err);
+    return JSON.parse(out).results.find((r) => r.id === 'discover');
+  };
+  const found = await discover(pin);
+  assert.ok(found.ok && found.detail.startsWith(`KVM at ${there} `), found.detail);
+  const other = await discover('AA:BB');
+  assert.equal(other.ok, false);
+  assert.match(other.detail, /did not show its pinned certificate/);
 });
 
 test("a KVM whose firmware can't decode the picture borrows the programs from another KVM, or says to update it", async () => {
@@ -372,7 +441,7 @@ const adoptWith = async (prep, flags = { notify: 'ntfy' }, extra = {}) => {
     f.world.st.adminPassword = 'fake-admin';
     f.deps.secrets.set(x.refs.admin, f.world.st.adminPassword);
   }
-  return { f, results: await adopt(x) };
+  return { f, x, results: await adopt(x) };
 };
 const configPath = '/etc/kvmd/user/housesitter/config.json';
 const sitterConfig = (f) => JSON.parse(f.s.files[configPath]);

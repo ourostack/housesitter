@@ -202,7 +202,7 @@ page.HANDS[:] = [config.get("kvmd_socket") or listen("hands", Hands), "admin", "
 
 class Garage(page.Handler):
     """The other KVM, at an address of its own that this page reaches as it would one on the tailnet."""
-    def seen(self):
+    def seen(self, owner):
         return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], housesitter="Housesitter")]}
 
 
@@ -219,7 +219,7 @@ def house(port, *macs, guest=False):
     unless nothing answers there or the Mac has no KVM. To a `guest`, who isn't their owner, no KVM says what may be done."""
     def tell(at, rows):
         class Kvm(page.Handler):
-            def seen(self):
+            def seen(self, owner):
                 now = int(time.time() * 1000)
                 return {"macs": [dict(m, at=now) for m in rows()]}
         kvm = page.http.server.ThreadingHTTPServer(("127.0.0.1", at), Kvm)
@@ -300,17 +300,21 @@ def chat(rows):
 
 answer, BUSY, ASKED, TELLS = page.Handler.do_GET, [0.0], [None], threading.Event()
 TELLS.set()
+UNSURE = threading.Event()
 checks = itertools.count(1)
 
 
 def get(self):
     """Addresses for tests: how often a Mac's hands were reached for, how many seconds ago the Macs were asked for, a KVM too
-    busy to give its conversation for 15 s, a conversation that is long, or not begun, and an agent that reads what is said
-    during its next long job only once `/sample/reads` is asked for. After `/sample/macs/hold` no KVM says how its Mac is until
-    `/sample/macs/go`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
+    busy to give its conversation for 15 s, a conversation that is long, or not begun, answers that arrive all at
+    once, and an agent that reads what is said during its next long job only once `/sample/reads` is asked for. After `/sample/macs/hold` no KVM says how its Mac is until
+    `/sample/macs/go`, and after `/sample/macs/unsure` none can check who asks until `/sample/macs/sure`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
     can't: only the Mac has `simctl`."""
     if self.path in ("/sample/macs/hold", "/sample/macs/go"):
         (TELLS.set if self.path.endswith("go") else TELLS.clear)()
+        return self.answer(200, {"ok": True})
+    if self.path in ("/sample/macs/unsure", "/sample/macs/sure"):
+        (UNSURE.set if self.path.endswith("unsure") else UNSURE.clear)()
         return self.answer(200, {"ok": True})
     if self.path in ("/sample/unread", "/sample/reads"):
         (READS.set if self.path.endswith("reads") else READS.clear)()
@@ -333,6 +337,12 @@ def get(self):
             rows = rows[:-13] + ((None, earlier),) + rows[-12:]
         chat(((None, first),) + rows[1:-1] + ((None, latest),))
         return self.answer(200, {"first": first, "latest": latest, "earlier": earlier})
+    if self.path.startswith("/sample/arrive/"):
+        for n in range(1, int(self.path.rsplit("/", 1)[1]) + 1):
+            turn, at = "arrival-%d" % len(SAID), stamp(0)
+            SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "assistant_delivery", "occurredAt": at, "data": {"text": "Arrival number %d." % n}})
+            SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
+        return self.answer(200, {"ok": True})
     if self.path == "/sample/hands":
         return self.answer(200, {"took": TOOK[0]})
     push = re.fullmatch(r"/sample/push/([0-9A-F-]{36})/([a-z-]+)", self.path)
@@ -345,6 +355,8 @@ def get(self):
     if self.path == "/api/macs":
         ASKED[0] = time.time()
         TELLS.wait(120)
+        if UNSURE.is_set():
+            return self.answer(503, {"error": "Can't check your identity with Tailscale. Try again in a moment."})
     if self.path == "/sample/busy":
         BUSY[0] = time.time() + 15
         return self.answer(200, {"ok": True})

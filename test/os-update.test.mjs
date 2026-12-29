@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { INSTALLING, OS, askText, decide, logSince, parseCompliance, parseDefaults, parseEnforced, parseNative, parseUpdates, pass, queuedTonight, readOs, realOsDeps, renderOs, updateStage } from '../src/os-update.mjs';
-import { readState as readRun } from '../src/copilot-app.mjs';
+import { readState as readRun, resumeOnly, runInProgress } from '../src/copilot-app.mjs';
+import { peerWatch } from '../src/peer-watch.mjs';
 import { DONE, MID_TURN, makeHome, startApp } from './fake_app.mjs';
 
 const skip = typeof WebSocket !== 'function';
@@ -205,6 +206,62 @@ test('the quiet hours with nobody at the Mac, and the install starting, each run
   assert.equal((await pass({ ...soon.opts, os: { imminentWithin: 200 } }, soon.deps)).decision.code, 'imminent');
   assert.equal(soon.armed.length, 1);
   await soon.done();
+});
+
+test('an overnight hold stays fresh for peer-watch, but a job that stops holding is reported, unless the Mac restarted as planned', { skip }, async () => {
+  for (const end of ['held to the end', 'job died', 'Mac restarted', 'another restart']) {
+    const dies = end === 'job died' || end === 'Mac restarted';
+    let now = Date.now();
+    const w = await world({ hour: 3, now: () => now });
+    w.log = tonight(QUEUED, { at: now });
+    w.deps.sql = async () => [];
+    const notices = [];
+    let booted = 0;
+    const p = { peek: async () => ({ messages: [] }), flush: async () => ({}), send: async (text) => { notices.push(text); } };
+    const watch = peerWatch({ p, dir: path.join(w.root, 'peer'), restartDir: w.deps.state, clock: () => now, bootedAt: () => booted, probe: async () => true });
+    const status = () => JSON.parse(fs.readFileSync(path.join(w.deps.state, 'status.json'), 'utf8'));
+    w.deps.restartState = status;
+    const theirs = { state: 'failed', step: 'failed at quit', started: 'another', updated: 'then' };
+    let holdingAt;
+    w.deps.sleep = async (ms) => {
+      if (!w.armed.length) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return;
+      }
+      if (status().started !== 'another') assert.match(status().step, /^holding until .* for the Mac to restart$/);
+      holdingAt ??= now;
+      if (dies && now - holdingAt >= 30 * 60000) throw new Error('job stopped');
+      now += ms;
+      if (end === 'another restart') { if (now - holdingAt === 30 * 60000) w.deps.status(theirs); return; }
+      if ((now - holdingAt) % (5 * 60000) === 0) {
+        await watch.tick();
+        assert.deepEqual(notices, [], 'a live hold does not trigger a restart notice');
+        if (now - holdingAt > 10 * 60000) assert.equal(runInProgress(w.deps.state, now), null, 'the heartbeat still looks after the app');
+      }
+    };
+    const opts = { ...w.opts, os: { minHold: 65 * 60000, maxHold: 65 * 60000 } };
+    if (dies) {
+      await assert.rejects(pass(opts, w.deps), /job stopped/);
+      assert.match(status().step, /^holding until .* for the Mac to restart$/);
+      const looks = async (at) => (await resumeOnly({ ...w.opts, t: { up: 0 } }, { ...w.deps, now: () => at, sleep: async () => {}, restartState: status })).skipped;
+      assert.notEqual(await looks(now + 60000), 'a restart is running', 'a Mac back within minutes resumes its sessions at once');
+      if (end === 'Mac restarted') booted = now + 5 * 60000;
+      now += 21 * 60000;
+      await watch.tick();
+      await watch.tick();
+      if (booted) { assert.deepEqual(notices, []); await w.done(); continue; }
+      assert.equal(notices.length, 1);
+      assert.match(notices[0], /stopped updating at step "holding until .* for the Mac to restart" \(the job may have died\)/);
+    } else {
+      const result = await pass(opts, w.deps);
+      assert.equal(result.decision.code, 'night');
+      assert.ok(now - holdingAt >= 65 * 60000);
+      assert.deepEqual(notices, []);
+      if (end === 'another restart') assert.deepEqual(status(), theirs, 'the record of a restart that began during the hold is left alone');
+      else assert.equal(status().state, 'done');
+    }
+    await w.done();
+  }
 });
 
 test('outside every trigger, or with a person at the Mac overnight, nothing is touched', { skip }, async () => {
