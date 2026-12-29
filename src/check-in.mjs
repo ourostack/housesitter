@@ -279,12 +279,12 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
-/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and `mail`, what waits there for this Mac's agent, when `rec.takes`. One that fails never keeps the others from hearing. */
+/** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `mail`, what waits there for this Mac's agent, and `asked`, whether it is its owner's and takes what they asked for (src/asked.mjs). One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
-      if (r.ok && (rec.house || rec.takes)) { const { house, mail } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes ? { mail } : {}) }; }
+      if (r.ok && (rec.house || rec.takes)) { const { house, mail, asked } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes ? { mail, ...(asked === true ? { asked } : {}) } : {}) }; }
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));
