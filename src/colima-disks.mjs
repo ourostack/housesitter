@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -6,6 +7,7 @@ import { createHash } from 'node:crypto';
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 const same = (a, b) => a && b && ['dev', 'ino', 'birthtimeNs'].every((k) => a[k] === b[k]);
 const stat = (file) => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+export const colimaProbeError = (e) => e.syscall || e.code === 'ERR_ACCESS_DENIED' || Object.hasOwn(os.constants.errno, e.code);
 const createdGrants = new Map(), consumedGrants = new Set();
 export const colimaDiskIdentity = (data) => ['dev', 'ino', 'birthtimeNs'].map((k) => String(data[k])).join(':');
 export const throwawayGrantAvailable = (grant) => {
@@ -67,10 +69,19 @@ export function readColimaJob(file, until) {
 }
 
 export function colimaJobProtection({ home, root, dirs, readJob, stat, until, paths = [] }) {
-  const result = { paths: [...paths], incomplete: false, evidence: '' }, observed = [], checks = [];
+  const result = { paths: [...paths], incomplete: !dirs.length, evidence: '' }, observed = [], checks = [];
+  // An unreadable job rules out handoff, but other jobs can still identify protected paths for the report.
+  const probe = (read) => {
+    try { return read(); } catch (e) {
+      if (!colimaProbeError(e)) throw e;
+      result.incomplete = true;
+      return null;
+    }
+  };
   const snapshot = (s) => ['dev', 'ino', 'birthtimeNs', 'ctimeNs', 'mtimeNs', 'size', 'nlink'].map((k) => String(s[k]));
   const unchanged = (p, s) => JSON.stringify(snapshot(s)) === JSON.stringify(snapshot(stat(p) || {}));
   const reference = (file) => {
+    result.paths.push(file);
     const identity = (p) => {
       const s = stat(p);
       return s ? [String(s.dev), String(s.ino), String(s.birthtimeNs), s.isSymbolicLink() ? fs.readlinkSync(p) : null] : null;
@@ -83,7 +94,7 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
     const existing = chain.find(([, s]) => s);
     if (!existing) return false;
     const resolved = path.resolve(fs.realpathSync.native(existing[0]), path.relative(existing[0], file));
-    result.paths.push(file, resolved);
+    result.paths.push(resolved);
     observed.push(['reference', file, resolved, chain]);
     checks.push(() => chain.every(([p, s]) => JSON.stringify(identity(p)) === JSON.stringify(s)) &&
       path.resolve(fs.realpathSync.native(existing[0]), path.relative(existing[0], file)) === resolved);
@@ -91,51 +102,54 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
   };
   for (const dir of dirs) {
     if (Date.now() >= until) return null;
-    const before = stat(dir);
-    observed.push([dir, before ? snapshot(before) : null]);
-    checks.push(() => before ? unchanged(dir, before) : !stat(dir));
-    if (!before) continue;
-    if (!before.isDirectory() || !stat(path.dirname(dir))?.isDirectory()) return null;
-    const names = fs.readdirSync(dir).filter((n) => n.endsWith('.plist')).sort();
-    for (const name of names) {
+    const before = probe(() => stat(dir));
+    if (!before?.isDirectory() || !probe(() => stat(path.dirname(dir)))?.isDirectory()) { result.incomplete = true; continue; }
+    observed.push([dir, snapshot(before)]);
+    checks.push(() => unchanged(dir, before));
+    const names = probe(() => fs.readdirSync(dir));
+    if (!names) continue;
+    for (const name of names.filter((n) => n.endsWith('.plist')).sort()) {
       if (Date.now() >= until) return null;
-      const file = path.join(dir, name), beforeFile = stat(file);
-      if (!beforeFile?.isFile()) return null;
-      const job = readJob(file, until);
-      if (!job) { result.incomplete = true; observed.push([file, snapshot(beforeFile), null]); continue; }
+      const file = path.join(dir, name), beforeFile = probe(() => stat(file));
+      if (!beforeFile?.isFile()) { result.incomplete = true; continue; }
+      const job = probe(() => readJob(file, until));
+      if (!job || typeof job !== 'object' || Array.isArray(job)) { result.incomplete = true; continue; }
       checks.push(() => unchanged(file, beforeFile));
-      if (typeof job !== 'object' || Array.isArray(job) || typeof job.Label !== 'string' || !job.Label ||
+      if (typeof job.Label !== 'string' || !job.Label ||
           (job.Program !== undefined && (typeof job.Program !== 'string' || !path.isAbsolute(job.Program))) ||
           (job.ProgramArguments !== undefined && (!Array.isArray(job.ProgramArguments) || !job.ProgramArguments.length ||
             job.ProgramArguments.some((s) => typeof s !== 'string'))) ||
           (!job.Program && !path.isAbsolute(job.ProgramArguments?.[0] || '')) ||
+          (/^(?:ba|z|k|da)?sh$/.test(path.basename(job.Program || job.ProgramArguments[0])) && job.ProgramArguments?.includes('-c')) ||
           (job.WorkingDirectory !== undefined && (typeof job.WorkingDirectory !== 'string' || !path.isAbsolute(job.WorkingDirectory))) ||
           (job.EnvironmentVariables !== undefined && (!job.EnvironmentVariables || typeof job.EnvironmentVariables !== 'object' ||
-            Array.isArray(job.EnvironmentVariables) || Object.values(job.EnvironmentVariables).some((s) => typeof s !== 'string')))) return null;
+            Array.isArray(job.EnvironmentVariables) || Object.values(job.EnvironmentVariables).some((s) => typeof s !== 'string')))) result.incomplete = true;
       const strings = [];
       const collect = (v) => {
-        if (typeof v === 'string') { strings.push(v); return true; }
-        if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) return true;
-        if (!v || typeof v !== 'object') return false;
-        return Object.entries(v).every(([k, x]) => { strings.push(k); return collect(x); });
+        if (typeof v === 'string') { strings.push(v); return; }
+        if (typeof v === 'boolean' || Number.isFinite(v)) return;
+        if (!v || typeof v !== 'object') { result.incomplete = true; return; }
+        for (const [k, x] of Object.entries(v)) { strings.push(k); collect(x); }
       };
-      if (!collect(job) || strings.some((s) => /[$`]/.test(s) || /^(?:~[^/]|\.{1,2}\/)/.test(s)) ||
-          (/^(?:ba|z|k|da)?sh$/.test(path.basename(job.Program || job.ProgramArguments[0])) &&
-            job.ProgramArguments?.includes('-c'))) return null;
+      collect(job);
       for (const s of strings) {
+        if (s.includes('\0')) { result.incomplete = true; continue; }
+        if (/[$`]/.test(s) || /^(?:~[^/]|\.{1,2}\/)/.test(s)) result.incomplete = true;
         const expanded = s.replace(/^~(?=\/|$)/, home);
         if (/colima|limactl|(?:^|[/\s])lima(?:$|[/\s])|(?:^|[/\s])docker(?:$|[/\s])/i.test(expanded)) {
           // A job may invoke a script or choose a profile indirectly. Relevant jobs never vouch for an orphan.
           result.paths.push(root);
         }
-        if (path.isAbsolute(expanded) && !reference(expanded)) return null;
+        if (path.isAbsolute(expanded) && !probe(() => reference(expanded))) result.incomplete = true;
       }
-      if (!unchanged(file, beforeFile)) return null;
+      if (!probe(() => unchanged(file, beforeFile))) result.incomplete = true;
       observed.push([file, snapshot(beforeFile), job]);
     }
-    if (!unchanged(dir, before)) return null;
+    if (!probe(() => unchanged(dir, before))) result.incomplete = true;
   }
-  if (Date.now() >= until || !checks.every((check) => check())) return null;
-  result.evidence = createHash('sha256').update(JSON.stringify(observed)).digest('hex');
+  if (Date.now() >= until) return null;
+  if (!result.incomplete && probe(() => checks.every((check) => check()))) {
+    result.evidence = createHash('sha256').update(JSON.stringify(observed)).digest('hex');
+  } else result.incomplete = true;
   return result;
 }

@@ -175,6 +175,7 @@ for (const [label, change] of Object.entries({
   'case-insensitive path': (f) => f.job('reference', { ...unrelated, StandardOutPath: path.join(f.disks, 'COLIMA-SAMPLE', 'datadisk') }),
   dynamic: (f) => f.job('reference', { ...unrelated, ProgramArguments: ['/bin/sh', '-c', '$TEST_COMMAND'] }),
   incomplete: (f) => f.job('reference', { Label: 'test.missing-program' }),
+  'missing job directory': (f) => fs.renameSync(f.agents, `${f.agents}.away`),
   unreadable: (f) => f.job('reference', null),
   ambiguous: (f) => f.job('reference', { ...unrelated, EnvironmentVariables: { LIMA_HOME: 1 } }),
   revoked: (f) => f.permissions.delete('sample'),
@@ -210,6 +211,16 @@ for (const [label, change] of Object.entries({
     }
   });
 }
+
+test('two missing job snapshots cannot prove that the jobs stayed the same', async (t) => {
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  f.d.colima.protection = () => ({ paths: [], incomplete: false });
+  const row = await buildSweep({}, f.d);
+  assert.equal(row.colima.incomplete, true);
+  assert.deepEqual(f.effects, []);
+  assert.equal(f.permissions.get('sample'), grant);
+});
 
 test('a changed unrelated job inventory between checks prevents handoff', async (t) => {
   const f = fixture(t);
