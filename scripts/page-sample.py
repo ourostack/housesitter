@@ -65,7 +65,7 @@ def tell_asked(now):
         ask("recipes", "Scan grandma's recipe cards so I can search them", 9, [part("Scan the cards", by=ago(4 * 1440)), part("Make them searchable")]),
         ask("boiler", "Book someone to look at the boiler", 1, [part("Book a visit")]),
     ]
-    there = [ask("backup", "Check that the backups really open again", 4, [part("Open last week's backup", at=ago(90)), part("Do the same for the old laptop", job(True))]), own[1]]
+    there = [ask("backup", "Check that the backups really open again", 4, [part("Open last week's backup", at=ago(90)), part("Do the same for the old laptop", job(True))]), dict(own[1], parts=[dict(p, who=None) for p in own[1]["parts"]])]
     away = [ask("trip", "Find a train to the coast for the long weekend", 5, [part("Compare the trains", by=ago(3 * 1440)), part("Hold two seats", job(True))])]
     page.check_in({"name": "Studio", "kind": "personal", "agent": "Ada's agent", "takes": True}, "5", now)
     for device, agent, asks, leave, at in (("5", "Ada's agent", own, [], now), ("2", "Build agent", there, [{"id": "leave", "tool": "shell", "until": now + 3600000}], now), ("4", "Ada's agent", away, [], ago(40))):

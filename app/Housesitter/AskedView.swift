@@ -31,6 +31,8 @@ struct AskedView: View {
     @ViewBuilder private var list: some View {
         if fleet.reachedAny == false {
             Entry(text: "Can’t reach your Macs right now", why: "Who has what may have changed since, so it isn’t shown.", alarm: true)
+        } else if let wanted = fleet.wanted, !wanted.told {
+            Text("None of your Macs say what they were asked yet. They do once Housesitter on them is up to date.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
         } else if let wanted = fleet.wanted {
             if wanted.needsYou > 0 {
                 heading("Needs you")
