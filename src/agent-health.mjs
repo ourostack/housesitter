@@ -169,18 +169,23 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
   let newer = acknowledged;
   if (acknowledged.length && (acknowledged.length > 1 || st.receipt)) {
     const keys = [...new Set([...acknowledged.map(({ notice }) => notice.key), ...(st.receipt ? [st.receipt.key] : [])])];
-    const order = await tell.orderReceived?.(keys);
-    if (!order) {
-      unknownOrder = true;
-      newer = [];
-      for (const { notice } of acknowledged) {
-        unconfirmed.push(notice);
-        if (key && notice.for === key && notice.episodes.join(',') === generation) received(notice, true);
+    const latest = [...acknowledged, ...(st.receipt ? [{ notice: st.receipt }] : [])]
+      .find(({ notice }) => keys.every((key) => key === notice.key || notice.after?.includes(key)));
+    if (latest) newer = latest.notice.key === st.receipt?.key ? [] : [latest];
+    else {
+      const order = await tell.orderReceived?.(keys);
+      if (!order) {
+        unknownOrder = true;
+        newer = [];
+        for (const { notice } of acknowledged) {
+          unconfirmed.push(notice);
+          if (key && notice.for === key && notice.episodes.join(',') === generation) received(notice, true);
+        }
+      } else {
+        const after = st.receipt ? order.indexOf(st.receipt.key) : -1;
+        newer = acknowledged.filter(({ notice }) => order.indexOf(notice.key) > after)
+          .sort((a, b) => order.indexOf(a.notice.key) - order.indexOf(b.notice.key));
       }
-    } else {
-      const after = st.receipt ? order.indexOf(st.receipt.key) : -1;
-      newer = acknowledged.filter(({ notice }) => order.indexOf(notice.key) > after)
-        .sort((a, b) => order.indexOf(a.notice.key) - order.indexOf(b.notice.key));
     }
   }
   for (const { notice, current } of newer) received(notice, current);
@@ -200,7 +205,8 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
       unconfirmed.push(pending);
       pending = null;
     }
-    pending ||= { for: key, key: `housesitter-health:${randomUUID()}`, episodes, ...(key ? {} : { recovers }) };
+    const after = [...new Set([...acknowledged.map(({ notice }) => notice.key), ...(st.receipt ? [st.receipt.key] : [])])];
+    pending ||= { for: key, key: `housesitter-health:${randomUUID()}`, episodes, ...(after.length ? { after } : {}), ...(key ? {} : { recovers }) };
   }
   if (pending) next.notice = pending;
   if (unconfirmed.length) next.unconfirmed = unconfirmed;

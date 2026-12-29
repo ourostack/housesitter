@@ -406,7 +406,7 @@ for (const staleLast of [true, false]) test(`receipt order spans a recovery hand
   assert.equal(f.delivered.length, staleLast ? 4 : 3);
 });
 
-test('unknown historical receipt order cannot block a separately confirmed current failure and its recovery', async (t) => {
+for (const late of [false, true]) test(`unknown historical receipt order cannot block a current failure and recovery (${late ? 'late' : 'immediate'} acceptance)`, async (t) => {
   const f = receiver(t);
   f.accept = false;
   await f.pass();
@@ -427,7 +427,14 @@ test('unknown historical receipt order cannot block a separately confirmed curre
   f.accept = true;
   f.advance(); await f.pass();
   f.bad = true;
-  for (let i = 0; i < 4; i++) { f.advance(); await f.pass(); }
+  f.advance(); await f.pass();
+  f.accept = !late;
+  f.advance(); await f.pass(late ? 60000 : 500);
+  if (late) {
+    f.admit(f.attempts.at(-1).key);
+    f.accept = true;
+  }
+  for (let i = 0; i < 2; i++) { f.advance(); await f.pass(); }
   assert.equal(f.delivered.length, 4);
   assert.match(f.delivered.at(-1).text, /is failing/);
   f.bad = false;
