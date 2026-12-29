@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KEEP_AWAKE } from '../src/recovery.mjs';
+import { TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
+import { EVERY_MS, judgeAgent, pass } from '../src/agent-health.mjs';
 import { checkRelease, currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
 
 const UID = 501;
@@ -727,14 +729,14 @@ test('a dry run prints every step and changes nothing', async () => {
 
 // launchctl with state: bootout unloads, bootstrap loads (and can be made to fail a number of times first), print reads the state.
 // `exits` gives the exit code of a label's runs (0 when absent); `keep` lists the labels that stay running.
-function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], keep = /apple-account|copilot-resume|keep-awake|housesitter\.memory|shepherd/ } = {}) {
+function statefulLaunchctl(loaded = new Set(), failBootstrap = {}, { exits = {}, argv = {}, disabled = [], launch, keep = /apple-account|copilot-resume|keep-awake|housesitter\.memory|shepherd/ } = {}) {
   const calls = [], runs = {};
   const fn = (a) => {
     calls.push(a.join(' '));
     const label = a[0] === 'bootstrap' ? path.basename(a[2], '.plist') : (a[2] || a[1] || '').split('/').pop();
     if (a[0] === 'print-disabled') return { code: 0, stderr: '', stdout: disabled.map((l) => `"${l}" => disabled`).join('\n') };
     if (a[0] === 'print') return { code: loaded.has(label) ? 0 : 1, stderr: '', stdout: `x = {\n\tstate = ${keep.test(label) ? 'running\n\tpid = 7' : 'not running'}\n\truns = ${runs[label] ?? 1}\n\tlast exit code = ${exits[label] ?? 0}\n${argv[label] ? `\targuments = {\n\t\t${argv[label].join('\n\t\t')}\n\t}\n` : ''}}` };
-    if (a[0] === 'kickstart') runs[label] = (runs[label] ?? 1) + 1;
+    if (a[0] === 'kickstart') { runs[label] = (runs[label] ?? 1) + 1; if (launch) exits[label] = launch(label); }
     if (a[0] === 'bootout') { loaded.delete(label); return { code: 0, stderr: '' }; }
     if (a[0] === 'bootstrap') {
       if ((failBootstrap[label] ?? 0) > 0) { failBootstrap[label]--; return { code: 5, stderr: 'Bootstrap failed: 5: Input/output error' }; }
@@ -950,6 +952,94 @@ test('a KeepAlive job that keeps dying at startup fails the deploy; an interval 
   const again = await deploy({ name: 'housesitter', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: lc, sleep: () => {}, runWait: 1000 });
   assert.deepEqual([again.already_live, again.failing.map((x) => x.label)], [true, [dying]], 'and still does the second time');
   assert.match(r.jobs.find((j) => j.label === busy).detail, /busy with a run; not checked yet/);
+});
+
+test('deploy accepts a check-in external failure visibly, but still fails a missing module and unknown exits; health keeps reporting', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  await run(f, { clone: f.clone });
+  f.publish('0.10.0', { prelude: "if (process.argv.includes('--module-fault')) await import('./missing-module.mjs');\n" });
+  const checkIn = 'bot.ouro.housesitter.check-in', other = 'bot.ouro.housesitter.steer';
+  const bin = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+  writePlist(f, checkIn, plist(checkIn, [process.execPath, bin, 'fleet', 'check-in'], { interval: 60 }));
+  let exit = TAILNET_UNAVAILABLE_EXIT, loadError = '';
+  const lc = statefulLaunchctl(new Set([checkIn]), {}, { launch: (label) => {
+    if (label === checkIn) return exit;
+    const r = spawnSync(process.execPath, [bin, '--module-fault'], { encoding: 'utf8' });
+    loadError = r.stderr;
+    return r.status;
+  } });
+  const ask = () => run(f, { clone: f.clone, launchctl: lc.fn, sleep: () => {} });
+  const r = await ask();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.failing, undefined);
+  assert.match(renderDeploy(r), /check-in: ran-with-warning .*ran on this release, but could not read Tailscale \(exit 75\).*retry housesitter fleet check-in/);
+  const saved = JSON.parse(JSON.stringify(r)).jobs.find((j) => j.label === checkIn);
+  assert.equal(saved.action, 'ran-with-warning');
+  assert.match(saved.detail, /could not read Tailscale/);
+  const repeated = await ask();
+  assert.equal(repeated.already_live, true);
+  assert.equal(repeated.ok, true);
+  assert.equal(repeated.jobs.find((j) => j.label === checkIn).action, 'ran-with-warning');
+  exit = 0;
+  const recovered = await ask();
+  assert.equal(recovered.ok, true);
+  assert.match(recovered.jobs.find((j) => j.label === checkIn).detail, /last run exited 0/);
+  assert.equal((await ask()).jobs.find((j) => j.label === checkIn).action, 'unchanged');
+  exit = TAILNET_UNAVAILABLE_EXIT;
+
+  const state = path.join(f.base, 'health');
+  fs.mkdirSync(state);
+  let runs = 1;
+  const told = [], counts = [];
+  for (const [i, code] of [exit, exit, exit, exit, 0].entries()) {
+    if (i !== 1) runs++;
+    await pass({ state, now: 1e12 + i * EVERY_MS, host: 'fixture', check: async () => [judgeAgent({ label: checkIn, a: { loaded: true, runs, exit: code } })], tell: async (text) => { told.push(text); return { ok: true }; } });
+    counts.push(told.length);
+  }
+  assert.deepEqual(counts, [0, 0, 1, 1, 2]);
+  assert.match(told[0], /check-in: its last run exited 75/);
+  assert.match(told[1], /healthy again/);
+
+  // A new release asks each loaded job for new proof, including one that uses the same exit by accident.
+  f.publish('0.11.0', { prelude: "if (process.argv.includes('--module-fault')) await import('./missing-module.mjs');\n" });
+  writePlist(f, other, plist(other, [process.execPath, bin, '--module-fault'], { interval: 60 }));
+  lc.loaded.add(other);
+  const missing = await ask();
+  assert.equal(missing.ok, false);
+  assert.deepEqual(missing.failing.map((j) => j.label), [other]);
+  assert.match(renderDeploy(missing), /check-in: ran-with-warning .*could not read Tailscale/);
+  assert.match(loadError, /ERR_MODULE_NOT_FOUND/);
+  const hook = `data:text/javascript,${encodeURIComponent(`
+    import { register } from 'node:module';
+    register('data:text/javascript,' + encodeURIComponent(${JSON.stringify(`
+      export async function load(url, context, next) {
+        const r = await next(url, context);
+        if (!url.endsWith('/src/deploy.mjs')) return r;
+        return { ...r, source: String(r.source).replace('export async function deploy(', 'async function unusedDeploy(') + '\\nexport async function deploy() { return JSON.parse(process.env.DEPLOY_FIXTURE); }' };
+      }
+    `)}));
+  `)}`;
+  for (const result of [r, repeated, missing, { ...missing, failed: 'reload', unloaded: [{ label: other, command: 'launchctl bootstrap <fixture>' }] }]) for (const format of [[], ['--quiet'], ['--json'], ['--quiet', '--json']]) {
+    const cli = spawnSync(process.execPath, ['--import', hook, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'deploy', 'housesitter', '--why', 'synthetic deploy result', ...format], {
+      encoding: 'utf8', env: { ...process.env, XPC_SERVICE_NAME: '0', DEPLOY_FIXTURE: JSON.stringify(result) },
+    });
+    assert.equal(cli.status, result.ok ? 0 : 1, cli.stderr);
+    if (format.includes('--json')) {
+      const output = JSON.parse(cli.stdout);
+      assert.equal(output.ok, result.ok);
+      assert.ok((output.result || output).jobs?.some((j) => j.label === checkIn && j.action === 'ran-with-warning'), cli.stdout);
+    } else assert.match(cli.stdout, /check-in: ran-with-warning .*could not read Tailscale/);
+  }
+  exit = 1;
+  f.publish('0.12.0');
+  const unknown = await ask();
+  assert.ok(unknown.failing.some((j) => j.label === checkIn), JSON.stringify(unknown));
+  exit = TAILNET_UNAVAILABLE_EXIT;
+  f.publish('0.13.0');
+  const wrongJob = statefulLaunchctl(new Set([checkIn, other]), {}, { exits: { [other]: exit } });
+  const wrong = await run(f, { clone: f.clone, launchctl: wrongJob.fn, sleep: () => {} });
+  assert.ok(wrong.failing.some((j) => j.label === other), JSON.stringify(wrong));
 });
 
 test('the launchctl a real deploy uses hands back what launchd printed', { skip: process.platform !== 'darwin' }, () => {
