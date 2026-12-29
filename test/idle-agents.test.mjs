@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp } from '../src/disk-prune.mjs';
 import { ASIDE, EMPTYING, SAVE, isXcodeOutput, sweepIdleScratch } from '../src/idle-agents.mjs';
 
@@ -242,6 +243,61 @@ test('with a clock of its own: many folders with no files are checked against a 
     make([], ['a-quick', 'm-slow', 'n-slow']);
     assert.deepEqual(run({ slow: { 'a-quick': 1, 'm-slow': 60, 'n-slow': 60 }, ahead: [at('a-quick')], next: at('m-slow') }).removed.map((x) => x.dir), [at('a-quick'), at('m-slow')]);
   } finally { t.mock.timers.reset(); m.done(); }
+});
+
+for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders get decisions within two bounded sweeps, ${checkoutsFirst ? 'checkouts' : 'empty folders'} first`, async (t) => {
+  const m = mac(), root = path.join(m.home, 'shared'), at = (n) => path.join(root, n);
+  const empties = Array.from({ length: 40000 }, (_, i) => `${checkoutsFirst ? 'b' : 'a'}-empty-${String(i).padStart(5, '0')}`);
+  const checkouts = Array.from({ length: 300 }, (_, i) => `${checkoutsFirst ? 'a' : 'b'}-checkout-${String(i).padStart(3, '0')}`);
+  const large = ['z-large-12', 'z-large-24', 'z-large-48'], protectedNames = ['y-open', 'y-named', 'y-recent', 'y-changed', 'y-vault', 'y-held', 'y-locked'];
+  const checked = [], summaries = [], real = m.deps.idle(), budget = 300000;
+  const tick = (ms) => t.mock.timers.tick(ms);
+  try {
+    for (const n of empties) fs.mkdirSync(path.join(at(n), 'one', 'two'), { recursive: true });
+    for (const [i, n] of checkouts.entries()) {
+      m.clone(at(n)); write(path.join(at(n), 'output.bin'), Buffer.alloc((i < 30 ? 64 : 2) * 1048576));
+      if (i % 2) { git(at(n), 'add', '.'); git(at(n), 'commit', '-qm', 'only local'); }
+    }
+    for (const n of [...large, ...protectedNames]) write(path.join(at(n), 'nested', 'payload.bin'), Buffer.alloc(Number(n.split('-').at(-1)) * 1048576 || SAVE.file + 1));
+    for (const n of large) for (let i = 0; i < 100; i++) fs.mkdirSync(path.join(at(n), `z-empty-${i}`));
+    write(path.join(at('y-vault'), 'vault', 'only-copy'), 'keep');
+    write(path.join(at('c-small'), 'only-copy'), 'keep');
+    age(root);
+    for (const p of [path.join(at('y-recent'), 'nested', 'payload.bin'), path.join(at('y-changed'), 'nested')]) fs.utimesSync(p, new Date(m.now - HOUR), new Date(m.now - HOUR));
+    const fingerprint = (n) => files(at(n)).map((f) => [f, createHash('sha256').update(fs.readFileSync(path.join(at(n), f))).digest('hex')]);
+    const protectedFiles = [...checkouts, ...protectedNames, 'c-small'].map((n) => [n, fingerprint(n)]);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    for (const name of ['lstatSync', 'readdirSync']) {
+      const read = fs[name];
+      t.mock.method(fs, name, (...args) => { tick(1); return read(...args); });
+    }
+    const idle = () => ({
+      ...real, folders: () => [], processes: () => { tick(2000); return [{ command: `tool ${at('y-named')}` }]; },
+      locked: (d) => d === at('y-locked'),
+      saved: (d, skip) => { checked.push({ pass: summaries.length + 1, name: path.basename(d) }); if (checkouts.includes(path.basename(d))) tick(15000); return real.saved(d, skip); },
+    });
+    const emptyCount = () => fs.readdirSync(root).filter((n) => n.includes('-empty-')).length;
+    let remaining = emptyCount();
+    for (let pass = 1; pass <= 2; pass++) {
+      const began = Date.now(), r = await m.sweep({ ...ON, buildOutputBudget: budget, buildSweepStage: budget, keptMeasure: 0 }, {}, {
+        idle, buildOutputs: () => [], sessionScratch: () => [], leakedClones: () => [],
+        protectedDirect: (d) => d === at('y-held'),
+        openSnapshot: () => (d) => { if (path.dirname(d) === root) tick(500); return d === at('y-open') || d === at('y-open') + ASIDE; },
+      });
+      const left = emptyCount();
+      summaries.push({ pass, removed_without_files: r.removed_without_files || 0, empty_remaining: left, decisions: checked.filter((x) => x.pass === pass).map((x) => x.name), elapsed_ms: Date.now() - began });
+      t.diagnostic(JSON.stringify(summaries.at(-1)));
+      assert.ok(left < remaining && left > 0, 'eligible empty folders keep declining without consuming the whole backlog');
+      assert.ok(Date.now() - began <= budget + 20000, 'the same overall budget, allowing one in-flight checkout check');
+      remaining = left;
+    }
+    for (const n of large) {
+      assert.ok(checked.some((x) => x.name === n), `${n} actually reached the saved-work decision within two sweeps`);
+      assert.ok(m.rows.some((r) => r.removed.some((x) => x.dir === at(n))), `${n} passed the remaining safety checks`);
+      assert.ok(!fs.existsSync(at(n)), `${n} went through the real removal path`);
+    }
+    for (const [n, before] of protectedFiles) assert.deepEqual(fingerprint(n), before, `${n} stayed intact`);
+  } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
 });
 
 test('more idle scratch than one run can check has all been checked after a few runs with the same short limit', async () => {
