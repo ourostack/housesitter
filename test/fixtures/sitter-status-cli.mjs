@@ -38,6 +38,13 @@ child.spawnSync = (file, args) => {
       name: 'studio', state: 'filevault', since: Date.now() - 60000, at: Date.now(), can: { unlock: true, plug: true }, obs: { screen: 'login' },
     } }) };
     case 'timeout': return { status: 255, stdout: '', stderr: 'ssh: connect to host demo-kvm.example.ts.net port 22: Operation timed out\n' };
+    case 'private-diagnostic': return { status: 255, stdout: '', stderr: [
+      'Connection reset by peer',
+      'api-key=synthetic-key',
+      'Authorization: Basic c3ludGhldGljOnNlY3JldA==',
+      'Warning: Identity file /Users/Synthetic Owner/.ssh/controller key not accessible: No such file or directory.',
+      "Warning: Identity file C:\\Users\\O'Brien\\SYNTHETIC_CLIENT\\.ssh\\controller key not accessible: No such file or directory.",
+    ].join('\n') };
     default: return denied();
   }
 };

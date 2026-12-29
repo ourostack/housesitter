@@ -115,11 +115,12 @@ const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 function statusError(error) {
   const text = typeof error === 'string' ? error : error?.message || 'status read failed';
-  const quoted = text.replace(/(["']?\b[A-Za-z0-9_]*(?:token|secret|password|passwd|api_?key|authkey)[A-Za-z0-9_]*["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$))/gi, '$1[redacted]');
-  return tail(quoted, { lines: Infinity, chars: Infinity })
+  const scrubbed = text.replace(/(["']?\b[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|auth[-_]?key|authorization)[A-Za-z0-9_-]*["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|(?:Basic|Bearer)\s+\S+|\S+)/gi, '$1[redacted]');
+  return tail(scrubbed, { lines: Infinity, chars: Infinity })
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
     .replace(/"(?:[A-Za-z]:[\\/]|~?\/)[^"\r\n]*"?|'(?:[A-Za-z]:[\\/]|~?\/)[^'\r\n]*'?/g, '[path]')
-    .replace(/(?:[A-Za-z]:[\\/]|~?\/)[^\s"'<>()[\]]+/g, '[path]')
+    .replace(/(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*(?=:\s)/g, '[path]')
+    .replace(/(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*?(?=\s+(?:not accessible\b|E[A-Z][A-Z0-9_]+\b)|$)/gm, '[path]')
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[address]')
     .replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) || 'status read failed';
 }

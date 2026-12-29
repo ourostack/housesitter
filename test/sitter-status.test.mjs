@@ -10,6 +10,7 @@ import { readSitterStatus, sitterClient } from '../src/sitter.mjs';
 const host = 'demo-kvm.example.ts.net';
 const mac = { name: 'studio', kvm: { endpoints: [{ url: `https://${host}` }] } };
 const timeout = `ssh: connect to host ${host} port 22: Operation timed out`;
+const privateDetails = /synthetic-(?:private|token|password|quoted|owner|key|clipboard|access|client)|truncated credential|Synthetic|Owner|Private Key|SYNTHETIC_CLIENT|controller key|O'Brien|c3ludGhldGljOnNlY3JldA==|ghp_|PRIVATE KEY|\\u001b/;
 const answerWith = (ssh, config = mac) => readSitterStatus(config, { deps: { secrets: {}, ssh } });
 const reply = (result, extra = {}) => ({ status: 0, stdout: JSON.stringify({ ok: true, result }), ...extra });
 
@@ -81,6 +82,12 @@ synthetic-private-material
     'Load key "/Users/Synthetic Owner/.ssh/Private Key": Permission denied',
     'Load key "C:\\Users\\synthetic-owner\\.ssh\\synthetic-key": Permission denied',
     'Load key "C:\\Users\\O\'Brien\\SYNTHETIC_CLIENT\\.ssh\\controller key": Permission denied',
+    'Connection reset: api-key=synthetic-key',
+    'Authorization: Basic c3ludGhldGljOnNlY3JldA==',
+    'Warning: Identity file /Users/Synthetic Owner/.ssh/controller key not accessible: No such file or directory.',
+    'Warning: Identity file C:\\Users\\Synthetic Owner\\.ssh\\controller key not accessible: No such file or directory.',
+    "Load key /Users/O'Brien/SYNTHETIC_CLIENT/.ssh/controller key: Permission denied",
+    "Warning: Identity file C:\\Users\\O'Brien\\SYNTHETIC_CLIENT\\.ssh\\controller key not accessible: No such file or directory.",
     'synthetic-owner@example.invalid \x1b]52;c;synthetic-clipboard\x07\x1b[31mred\x1b[0m',
     'bounded diagnostic '.repeat(1000),
   ];
@@ -95,7 +102,7 @@ synthetic-private-material
       const answer = await answerWith(ssh);
       const text = JSON.stringify(answer);
       assert.match(text, /Operation timed out/);
-      assert.doesNotMatch(text, /synthetic-(?:private|token|password|quoted|owner|key|clipboard|access|client)|truncated credential|Synthetic|Owner|Private Key|SYNTHETIC_CLIENT|controller key|ghp_|PRIVATE KEY|\\u001b/);
+      assert.doesNotMatch(text, privateDetails);
       assert.ok(answer.errors.every((e) => e.length <= 300));
     }
   }
@@ -155,9 +162,11 @@ test('actual ls, status and do preserve failed SSH diagnoses without inventing s
   });
   fs.writeFileSync(config, JSON.stringify({ macs: { studio: { kvm: { endpoints: [{ url: `https://${host}` }], admin_password: 'env:UNSET' } } } }));
   for (const [mode, reason] of [['timeout', /Operation timed out/], ['throw', /Connection reset by peer/],
-    ['empty', /empty SSH reply/], ['failed', /status file is unreadable/], ['malformed', /invalid JSON reply/]]) {
+    ['empty', /empty SSH reply/], ['failed', /status file is unreadable/], ['malformed', /invalid JSON reply/],
+    ['private-diagnostic', /Connection reset by peer/]]) {
     const ls = run('ls', mode, ['--json']);
     assert.equal(ls.status, 0, ls.stderr || ls.stdout);
+    assert.doesNotMatch(ls.stdout, privateDetails);
     const scr = JSON.parse(ls.stdout);
     assert.equal(scr.state.sitter, null);
     assert.equal(scr.state.sitter_read.state, 'unknown');
@@ -169,12 +178,14 @@ test('actual ls, status and do preserve failed SSH diagnoses without inventing s
       const st = run('status', mode, ['--local', ...flags]);
       assert.equal(st.status, 0, st.stderr || st.stdout);
       assert.match(st.stdout, reason);
+      assert.doesNotMatch(st.stdout, privateDetails);
       if (flags.includes('--json')) assert.deepEqual(JSON.parse(st.stdout).sitter_read, scr.state.sitter_read);
     }
     const action = run('do', mode, ['unlock', '--json', '--why', 'synthetic regression']);
     assert.equal(action.status, 2, action.stderr || action.stdout);
     assert.equal(JSON.parse(action.stdout).code, 'action-unavailable');
     assert.match(action.stdout, reason);
+    assert.doesNotMatch(action.stdout, privateDetails);
   }
   const healthy = run('ls', 'healthy', ['--json']);
   assert.equal(healthy.status, 0, healthy.stderr || healthy.stdout);
