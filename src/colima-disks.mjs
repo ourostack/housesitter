@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+const SHELL_OR_ENV = /\/(?:(?:ba|z|k|da|fi|tc|c)?sh|env)$/i;
 const same = (a, b) => a && b && ['dev', 'ino', 'birthtimeNs'].every((k) => a[k] === b[k]);
 const stat = (file) => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 export const colimaProbeError = (e) => e.syscall || e.code === 'ERR_ACCESS_DENIED' || Object.hasOwn(os.constants.errno, e.code);
@@ -98,7 +99,7 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
     observed.push(['reference', file, resolved, chain]);
     checks.push(() => chain.every(([p, s]) => JSON.stringify(identity(p)) === JSON.stringify(s)) &&
       path.resolve(fs.realpathSync.native(existing[0]), path.relative(existing[0], file)) === resolved);
-    return true;
+    return resolved;
   };
   for (const dir of dirs) {
     if (Date.now() >= until) return null;
@@ -120,8 +121,6 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
           (job.ProgramArguments !== undefined && (!Array.isArray(job.ProgramArguments) || !job.ProgramArguments.length ||
             job.ProgramArguments.some((s) => typeof s !== 'string'))) ||
           (!job.Program && !path.isAbsolute(job.ProgramArguments?.[0] || '')) ||
-          (job.ProgramArguments?.some((s) => /^-[^-]*c/.test(s) || s === '--command') &&
-            [job.Program, ...job.ProgramArguments].some((s) => /(?:^|\/)(?:ba|z|k|da|fi|tc|c)?sh$/i.test(s))) ||
           (job.WorkingDirectory !== undefined && (typeof job.WorkingDirectory !== 'string' || !path.isAbsolute(job.WorkingDirectory))) ||
           (job.EnvironmentVariables !== undefined && (!job.EnvironmentVariables || typeof job.EnvironmentVariables !== 'object' ||
             Array.isArray(job.EnvironmentVariables) || Object.values(job.EnvironmentVariables).some((s) => typeof s !== 'string')))) result.incomplete = true;
@@ -138,6 +137,7 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
         }
       };
       collect(job);
+      const program = job.Program ?? job.ProgramArguments?.[0];
       for (const s of strings) {
         if (s.includes('\0')) { result.incomplete = true; continue; }
         if (/[$`]/.test(s) || /^(?:~[^/]|\.{1,2}\/)/.test(s)) result.incomplete = true;
@@ -146,7 +146,12 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
           // A job may invoke a script or choose a profile indirectly. Relevant jobs never vouch for an orphan.
           result.paths.push(root);
         }
-        if (path.isAbsolute(expanded) && !probe(() => reference(expanded))) result.incomplete = true;
+        if (!path.isAbsolute(expanded)) continue;
+        const resolved = probe(() => reference(expanded));
+        if (!resolved) result.incomplete = true;
+        // launchd uses Program when present. An argument naming a shell need not run it.
+        if (!result.incomplete && s === program && (SHELL_OR_ENV.test(s) || SHELL_OR_ENV.test(resolved)) &&
+            job.ProgramArguments?.some((arg) => /^-[^-]*c/.test(arg) || arg === '--command')) result.incomplete = true;
       }
       if (!probe(() => unchanged(file, beforeFile))) result.incomplete = true;
       observed.push([file, snapshot(beforeFile), job]);
