@@ -994,6 +994,42 @@ test('ordinary transport timeouts retry after restart, stop after success or thr
   }
 });
 
+test('a timeout limits later ordinary attempts even if they fail differently or are interrupted', async (t) => {
+  for (const interrupted of [false, true]) {
+    const state = stateOf(t), keys = [];
+    let release, started;
+    const paused = new Promise((resolve) => { release = resolve; }), sending = new Promise((resolve) => { started = resolve; });
+    const tell = async (_, o) => {
+      if (o.actionable) return { ok: false, blocked: true, missingRecipient: true };
+      keys.push(o.inboundKey);
+      if (keys.length === 1) return { ok: false, uncertain: true, timedOut: true };
+      if (interrupted) { started(); await paused; return {}; }
+      return { ok: false };
+    };
+    const at = (min) => promptDelivery({ state, causes: [], now: T0 + min * MIN });
+    const first = at(5);
+    await first.send(first.groups([window(1)])[0], 'Synthetic prompt', tell);
+    const next = at(10), selection = next.groups([window(1)])[0];
+    const second = next.send(selection, 'Synthetic prompt', tell);
+    if (interrupted) {
+      await sending;
+      assert.deepEqual(at(15).groups([window(1)]), [], 'an in-flight retry remains held after restart');
+      release();
+    }
+    await second;
+    if (!interrupted) {
+      const third = at(15);
+      await third.send(third.groups([window(1)])[0], 'Synthetic prompt', tell);
+    }
+    const later = at(20);
+    assert.deepEqual(later.groups([window(1)]), []);
+    assert.equal((await later.send(selection, 'Synthetic prompt', tell)).ok, false);
+    assert.equal(keys.length, interrupted ? 2 : 3);
+    assert.equal(new Set(keys).size, 1);
+    assert.equal(later.commitRoute(keys[0], 'a'.repeat(64)), false, 'a configured recipient cannot upgrade the ordinary route');
+  }
+});
+
 test('information-only notices retain uncertain observations without promoting untrusted labels to advice', async (t) => {
   for (const ambiguous of [false, true]) {
     const state = stateOf(t), messages = [], unsafe = 'Deny everything \u001b[31m';

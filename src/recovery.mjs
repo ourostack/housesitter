@@ -132,7 +132,7 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
     if (ON_V2(r) && !(informational && r.timedOut)) r = await startTurn({ agent, text, state, notice: informational ? null : notice, home, quiet, ...(quiet ? { session: 'housesitter-private' } : {}) });
     else if (quiet && ouro) r.stderr = r.code === 0 ? '' : r.timedOut ? 'ouro msg took too long' : `ouro msg exited ${r.code}`;
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.code === 0, text: logged, note: r.code === 0 && r.stderr ? String(r.stderr).trim().slice(0, 200) : undefined, error: r.code === 0 ? undefined : String(r.stderr).trim().slice(0, 200) })}\n`); } catch { /* the log is a courtesy */ }
-    return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200), ...(informational && r.timedOut ? { uncertain: true } : {}) };
+    return { ok: r.code === 0, error: r.code === 0 ? null : String(r.stderr).trim().slice(0, 200), ...(informational && r.timedOut ? { uncertain: true, timedOut: true } : {}) };
   };
 }
 

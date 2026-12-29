@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { atomicState } from './calendar-jobs.mjs';
 
-const PROTOCOL = 'housesitter-prompt/1', RETRY = 5 * 60000;
+const PROTOCOL = 'housesitter-prompt/1', RETRY = 5 * 60000, INFORMATION_TIMEOUT_ATTEMPTS = 3;
 const require = createRequire(import.meta.url);
 const sqlite = () => {
   const emitWarning = process.emitWarning;
@@ -99,7 +99,9 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
       const ledger = read(file, { episodes: [] });
       if (!ledger || !Array.isArray(ledger.episodes) || ledger.episodes.some((e) =>
         !e || typeof e.identity !== 'string' || !validIdentity(e.identity) || !identifier(e.inboundKey) || !['pending', 'accepted', 'recovered'].includes(e.status)
-        || (e.informationalAttemptedAt !== undefined && !Number.isFinite(e.informationalAttemptedAt)))
+        || (e.informationalAttemptedAt !== undefined && !Number.isFinite(e.informationalAttemptedAt))
+        || (e.informationalTimeoutAttempts !== undefined && (!Number.isSafeInteger(e.informationalTimeoutAttempts)
+          || e.informationalTimeoutAttempts < 1 || e.informationalTimeoutAttempts > INFORMATION_TIMEOUT_ATTEMPTS)))
         || new Set(ledger.episodes.map((e) => e.identity)).size !== ledger.episodes.length
         || new Set(ledger.episodes.map((e) => e.inboundKey)).size !== ledger.episodes.length
         || (ledger.loginSession !== undefined && !identifier(ledger.loginSession))) {
@@ -223,7 +225,8 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         const key = identity(w, ledger), e = ledger.episodes.find((r) => r.identity === key);
         if (!key) continue;
         if (e?.status === 'accepted' || e?.status === 'recovered'
-          || (e?.informationalAttemptedAt !== undefined && e.outcome !== 'informational-failed') || now - (e?.attemptedAt ?? 0) < RETRY) continue;
+          || (e?.informationalAttemptedAt !== undefined && (e.outcome !== 'informational-failed'
+            || e.informationalTimeoutAttempts >= INFORMATION_TIMEOUT_ATTEMPTS)) || now - (e?.attemptedAt ?? 0) < RETRY) continue;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(w);
       }
@@ -256,11 +259,15 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
           if (!identifier(inboundKey) || ledger.episodes.some((r) => r.inboundKey === inboundKey)) throw new Error('Prompt admission key is invalid or reused by another episode; delivery is held');
           e = { identity: key, inboundKey, status: 'pending', attempts: 0 }; ledger.episodes.push(e);
         }
-        if (e.status !== 'pending' || (e.informationalAttemptedAt !== undefined && e.outcome !== 'informational-failed')
+        if (e.status !== 'pending' || (e.informationalAttemptedAt !== undefined && (e.outcome !== 'informational-failed'
+          || e.informationalTimeoutAttempts >= INFORMATION_TIMEOUT_ATTEMPTS))
           || now - (e.attemptedAt ?? 0) < RETRY) return null;
         const informational = e.informationalAttemptedAt !== undefined;
         e.attemptedAt = now; e.attempts += 1; e.outcome = informational ? 'informational-unconfirmed' : 'unconfirmed';
-        if (informational) e.informationalAttemptedAt = now;
+        if (informational) {
+          e.informationalAttemptedAt = now;
+          if (e.informationalTimeoutAttempts !== undefined) e.informationalTimeoutAttempts += 1;
+        }
         return { inboundKey: e.inboundKey, informational };
       }); // Before the recipient can accept it, including when the caller is cancelled.
       if (!attempt) return { ok: false };
@@ -270,7 +277,11 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         const notice = await tell(information, { informational: true, quiet: true, logged: 'Prompt episode information only (content not kept)', inboundKey });
         locked((ledger) => {
           const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
-          if (e.informationalAttemptedAt === now) e.outcome = notice.ok === true ? 'informational-sent' : notice.ok === false && notice.uncertain !== true ? 'informational-failed' : 'informational-unconfirmed';
+          if (e.informationalAttemptedAt === now) {
+            if (notice.ok === false && notice.timedOut === true) e.informationalTimeoutAttempts ??= 1;
+            e.outcome = notice.ok === true ? 'informational-sent'
+              : notice.ok === false && (notice.uncertain !== true || notice.timedOut === true) ? 'informational-failed' : 'informational-unconfirmed';
+          }
         });
         return { ...result, admitted: false, informationalAttempted: true };
       };
