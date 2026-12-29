@@ -38,6 +38,10 @@ const loader = `
     const foreign = path.join(process.env.HOME, 'prompt-delivery.lock'); fs.writeFileSync(foreign, '');
     try { fs.unlinkSync(foreign); } catch (e) { note({ foreignLockHeld: e.message }); }
   }
+  if (made.invalidLedger) {
+    fs.mkdirSync(path.dirname(ownedLock), { recursive: true });
+    fs.writeFileSync(path.join(path.dirname(ownedLock), 'prompt-delivery.json'), '{');
+  }
   let shown = made.promptCase ? [1, ...(made.promptCase === 'replacement' || made.promptCase === 'failed-after-press' ? [2] : [])].map((id) => ({ id, owner: 'SecurityAgent', width: 460 })) : [];
   let refusal, delivery, injected = false;
   const programs = () => made.promptCase === 'live' ? '61 01:00 demo /usr/bin/demo' : '';
@@ -182,8 +186,10 @@ test('check-in preserves guarded orphan closure, live and ambiguous prompts, and
 test('delivery lock cleanup does not relax the check-in disk-deletion guard', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
   const r = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, foreignLock: true });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.all.filter((x) => x.deleted).length, 1, 'only the unrelated same-name unlink was attempted and refused');
-  assert.equal(r.all.find((x) => x.foreignLockHeld)?.foreignLockHeld, 'no removal in a check-in');
+  const attempts = r.all.filter((x) => x.deleted), held = r.all.filter((x) => x.foreignLockHeld);
+  assert.ok(attempts.length > 0 && attempts.every((x) => x.deleted === 'unlinkSync'));
+  assert.equal(held.length, attempts.length, 'every unrelated same-name unlink stays refused, including the measuring child');
+  assert.ok(held.every((x) => x.foreignLockHeld === 'no removal in a check-in'));
 });
 
 test('a delayed post-press read cannot recover a newer heartbeat admission or duplicate its notice', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, async (t) => {
@@ -198,6 +204,15 @@ test('a delayed post-press read cannot recover a newer heartbeat admission or du
   const current = promptDelivery({ state, causes: [], now: 1800000000000 + 4 * 60000 });
   assert.deepEqual(current.groups([{ key: 'SecurityAgent 2', owner: 'SecurityAgent', at: new Date(1800000000000).toISOString() }]), [],
     'the receiving heartbeat remains accepted, so a fresh invocation sends no second notice');
+});
+
+test('a held prompt ledger does not suppress an unrelated disk notice', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
+  const r = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, free: 10, invalidLedger: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /Could not report prompts: Cannot read prompt-delivery.json.*held.*try again/);
+  const notices = r.all.filter((x) => x.agent);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0].text, /nearly full/);
 });
 
 test('on a new Mac the minute job is installed before the iPhone is promised an alert', (t) => {

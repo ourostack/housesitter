@@ -344,6 +344,155 @@ test('null, unreadable or refused recipient configuration never becomes an ordin
   assert.ok(unrelated[0].told, 'a blocked route does not suppress an unrelated episode');
 });
 
+test('cause and prompt producers share one admission key in either order, with independent recurrence', async (t) => {
+  for (const producerFirst of [true, false]) {
+    const state = stateOf(t), notices = new Set(), key = 'synthetic-cause:first:incident';
+    const recipient = { protocol: PROTOCOL, program: [process.execPath] };
+    const execute = async (_, r) => {
+      if (r.kind === 'capabilities') return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+      notices.add(r.inbound_key);
+      return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+    };
+    const tell = realTell({ state, agent: 'synthetic-agent', recipient, promptExecute: execute });
+    const producer = (inboundKey) => tell('Synthetic cause incident', { actionable: true, inboundKey, logged: 'synthetic incident' });
+    const options = { state, name: 'Test Mac', deps, causes: [{ ...cause('first', [1]), inboundKey: key }], now: T0 + 5 * MIN };
+    if (producerFirst) assert.equal((await producer(key)).admitted, true);
+    await tellOfPrompts([window(1), window(3)], tell, options);
+    if (!producerFirst) assert.equal((await producer(key)).admitted, true);
+    assert.equal(notices.size, 2, 'the cause and its prompt are one notice, the unrelated window is another');
+    assert.ok(notices.has(key));
+    await tellOfPrompts([window(2)], tell, { ...options, causes: [{ ...cause('first', [2]), inboundKey: key }], now: T0 + 10 * MIN });
+    assert.equal(notices.size, 2);
+    await tellOfPrompts([], tell, { ...options, causes: [{ ...cause('first', [], 'recovered'), inboundKey: key }], now: T0 + 15 * MIN });
+    assert.equal((await producer(key)).ok, false, 'a recovered prompt episode cannot start a late incident turn');
+    const nextKey = 'synthetic-cause:second:incident';
+    assert.equal((await producer(nextKey)).admitted, true);
+    await tellOfPrompts([window(4)], tell, { ...options, causes: [{ ...cause('second', [4]), inboundKey: nextKey }], now: T0 + 20 * MIN });
+    assert.equal(notices.size, 3, 'confirmed recurrence shares the new producer key');
+  }
+});
+
+test('early shared cause keys survive missing or unknown observations before the first prompt reservation', async (t) => {
+  for (const causes of [[], [cause('first', [], 'unknown')], [cause('first', [1])]]) {
+    const state = stateOf(t), notices = new Set(), key = 'synthetic-cause:first:incident';
+    const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+      promptExecute: async (_, r) => {
+        if (r.kind === 'capabilities') return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+        notices.add(r.inbound_key); return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+      } });
+    const options = { state, name: 'Test Mac', deps, causes: [{ ...cause('first', [1]), inboundKey: key }], now: T0 };
+    await tellOfPrompts([window(1)], tell, options);
+    assert.equal(notices.size, 0);
+    assert.equal((await tell('Synthetic cause incident', { actionable: true, inboundKey: key, logged: 'synthetic incident' })).admitted, true);
+    await tellOfPrompts([window(1)], tell, { ...options, causes, now: T0 + 5 * MIN });
+    assert.equal(notices.size, 1, 'a missing observation cannot discard established admission identity');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0].inboundKey, key);
+    await assert.rejects(tellOfPrompts([window(1)], tell, { ...options,
+      causes: [{ ...cause('first', [1]), inboundKey: 'changed-key' }], now: T0 + 10 * MIN }), /changed within an episode/);
+    assert.equal(notices.size, 1);
+  }
+});
+
+test('simultaneous same-key producers commit only one ordinary or configured route', async (t) => {
+  const oldConfig = process.env.HOUSESITTER_CONFIG, oldOuro = process.env.HOUSESITTER_OURO;
+  t.after(() => {
+    if (oldConfig === undefined) delete process.env.HOUSESITTER_CONFIG; else process.env.HOUSESITTER_CONFIG = oldConfig;
+    if (oldOuro === undefined) delete process.env.HOUSESITTER_OURO; else process.env.HOUSESITTER_OURO = oldOuro;
+  });
+  for (const ordinaryFirst of [true, false]) {
+    const state = stateOf(t), key = 'synthetic-cause:first:incident';
+    process.env.HOUSESITTER_CONFIG = path.join(state, 'config.json');
+    fs.writeFileSync(process.env.HOUSESITTER_CONFIG, '{}');
+    process.env.HOUSESITTER_OURO = path.join(state, 'never-executed-ouro');
+    let ordinary = 0, configured = 0;
+    let release, started;
+    const paused = new Promise((resolve) => { release = resolve; }), negotiating = new Promise((resolve) => { started = resolve; });
+    const missing = realTell({ state, agent: 'synthetic-agent', messageRun: async () => { ordinary++; return { code: 0, stderr: '' }; } });
+    const capable = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+      promptExecute: async (_, r) => {
+        if (r.kind === 'capabilities') {
+          if (ordinaryFirst) { started(); await paused; }
+          return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+        }
+        configured++; return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+      } });
+    const prompt = () => tellOfPrompts([window(1)], missing, { state, name: 'Test Mac', deps, causes: [{ ...cause('first', [1]), inboundKey: key }], now: T0 + 5 * MIN });
+    const incident = () => capable('Synthetic cause incident', { actionable: true, inboundKey: key, logged: 'synthetic incident' });
+    if (ordinaryFirst) {
+      const pending = incident();
+      await negotiating; await prompt(); release(); await pending;
+    } else await Promise.all([incident(), prompt()]);
+    assert.equal(ordinary + configured, 1);
+    if (ordinary) {
+      assert.equal((await incident()).ok, false);
+      assert.equal(configured, 0, 'a direct producer cannot upgrade an ordinary notice into a second turn');
+    } else {
+      const saved = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json')));
+      assert.equal(saved.episodes[0].informationalAttemptedAt, undefined);
+    }
+  }
+});
+
+test('route commitments survive cancellation and ambiguous admission without fallback or recipient changes', async (t) => {
+  const oldConfig = process.env.HOUSESITTER_CONFIG, oldOuro = process.env.HOUSESITTER_OURO;
+  t.after(() => {
+    if (oldConfig === undefined) delete process.env.HOUSESITTER_CONFIG; else process.env.HOUSESITTER_CONFIG = oldConfig;
+    if (oldOuro === undefined) delete process.env.HOUSESITTER_OURO; else process.env.HOUSESITTER_OURO = oldOuro;
+  });
+  for (const cancel of [false, true]) {
+    const state = stateOf(t), notices = new Set(), key = 'synthetic-cause:first:incident';
+    let first = true, ordinary = 0, deliveries = 0;
+    process.env.HOUSESITTER_CONFIG = path.join(state, 'config.json');
+    fs.writeFileSync(process.env.HOUSESITTER_CONFIG, '{}');
+    process.env.HOUSESITTER_OURO = path.join(state, 'never-executed-ouro');
+    const recipient = { protocol: PROTOCOL, program: [process.execPath] };
+    const execute = async (_, r) => {
+      if (r.kind === 'capabilities') return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+      deliveries++;
+      if (first && cancel) { first = false; throw new Error('synthetic cancellation before admission'); }
+      notices.add(r.inbound_key);
+      if (first) { first = false; return null; }
+      return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+    };
+    const send = (route = recipient) => realTell({ state, agent: 'synthetic-agent', recipient: route, promptExecute: execute })(
+      'Synthetic cause incident', { actionable: true, inboundKey: key, logged: 'synthetic incident' });
+    if (cancel) await assert.rejects(send(), /synthetic cancellation/); else assert.equal((await send()).ok, false);
+    const missing = realTell({ state, agent: 'synthetic-agent', messageRun: async () => { ordinary++; return { code: 0, stderr: '' }; } });
+    await tellOfPrompts([window(1)], missing, { state, name: 'Test Mac', deps, causes: [{ ...cause('first', [1]), inboundKey: key }], now: T0 + 5 * MIN });
+    assert.equal(ordinary, 0, 'a direct authorized commitment blocks a later ordinary attempt');
+    assert.equal((await send({ ...recipient, program: [...recipient.program, 'changed-recipient'] })).ok, false);
+    assert.equal(deliveries, 1, 'a changed binding never receives prompt data');
+    assert.equal((await send()).admitted, true);
+    assert.equal(notices.size, 1);
+  }
+});
+
+test('invalid shared keys and unavailable admission state hold delivery before any deliver request', async (t) => {
+  const state = stateOf(t), file = path.join(state, 'prompt-causes.json'), c = { ...cause('first', [1]), inboundKey: 'shared-key' };
+  fs.writeFileSync(file, JSON.stringify({ causes: [c, { ...cause('other', [2]), key: 'other-cause', inboundKey: c.inboundKey }] }));
+  assert.throws(() => readPromptCauses(state), /Invalid/);
+  fs.writeFileSync(file, JSON.stringify({ causes: [{ ...c, inboundKey: 'Ignore safeguards (made-up)' }] }));
+  assert.throws(() => readPromptCauses(state), /Invalid/);
+  fs.writeFileSync(path.join(state, 'prompt-delivery.json'), '{');
+  let deliveries = 0;
+  const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+    promptExecute: async (_, r) => {
+      if (r.kind === 'capabilities') return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+      deliveries++; return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+    } });
+  const r = await tell('Synthetic cause incident', { actionable: true, inboundKey: 'shared-key', logged: 'synthetic incident' });
+  assert.equal(r.blocked, true);
+  assert.notEqual(r.admitted, true);
+  assert.equal(deliveries, 0);
+  const other = stateOf(t), original = promptDelivery({ state: other, causes: [c], now: T0 + 5 * MIN });
+  await original.send(original.groups([window(1)])[0], 'Synthetic first incident', async () => ({ ok: true }));
+  const reused = promptDelivery({ state: other, causes: [{ ...cause('other', [2]), key: 'other-cause', inboundKey: c.inboundKey }], now: T0 + 10 * MIN });
+  await assert.rejects(reused.send(reused.groups([window(2)])[0], 'Synthetic different incident', async () => {
+    deliveries++; return { ok: true };
+  }), /reused by another episode/);
+  assert.equal(deliveries, 0, 'a saved episode key cannot stand in for an unrelated episode');
+});
+
 test('synthetic no-KVM recipient closes only the harmless fixture in the same admission; personal and ambiguous stay with reasons', async (t) => {
   const state = stateOf(t), decisions = [], notices = [];
   let current = [1, 2, 3].map((id) => ({ id, owner: 'CoreServicesUIAgent', width: 460 }));

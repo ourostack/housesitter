@@ -6,9 +6,10 @@ import { execFile, spawn as spawnChild } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { which } from './peer-watch.mjs';
 import { loadConfig } from './config.mjs';
-import { authorizedPromptTell } from './prompt-delivery.mjs';
+import { authorizedPromptTell, promptDelivery } from './prompt-delivery.mjs';
 
 export const incidentsDir = (home = os.homedir()) => path.join(home, 'Library', 'Logs', 'housesitter', 'incidents');
 
@@ -114,7 +115,9 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
       if (route === undefined) {
         try { route = loadConfig().prompt_delivery; } catch { return { ok: false, blocked: true, error: 'Prompt delivery held: configuration could not be read; no trust was changed' }; }
       }
-      const r = await authorizedPromptTell({ recipient: route, agent, execute: promptExecute })(text, { inboundKey });
+      const r = await authorizedPromptTell({ recipient: route, agent, execute: promptExecute,
+        reserve: (program) => promptDelivery({ state, causes: [] }).commitRoute(inboundKey, createHash('sha256').update(JSON.stringify([agent, program])).digest('hex')),
+      })(text, { inboundKey });
       fs.mkdirSync(state, { recursive: true, mode: 0o700 });
       fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.ok, text: logged === text ? 'Prompt episode notice (content not kept)' : logged, error: r.error, inboundKey })}\n`, { mode: 0o600 });
       if (!r.ok) console.error(r.error);

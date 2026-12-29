@@ -434,7 +434,10 @@ async function fleetCheckIn(opt, json, password = null) {
   keepPrompts(open, up);
   if (fleet.tell && !opt.uninstall) {
     const own = macName(os.hostname(), cfg);
-    if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, observedAt: current.observedAt, state: Copilot.stateDir() }), open);
+    if (!unread) {
+      try { keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, observedAt: current.observedAt, state: Copilot.stateDir() }), open); }
+      catch (e) { console.error(`Could not report prompts: ${e.message}. The next check-in will try again.`); }
+    }
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
