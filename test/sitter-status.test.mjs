@@ -69,35 +69,35 @@ test('unconfigured, configured without a usable key, and construction failure ar
 
 test('safe status diagnostics retain the cause without credentials, private paths or terminal controls', async () => {
   const samples = [
-`-----BEGIN OPENSSH PRIVATE KEY-----
+    `-----BEGIN OPENSSH PRIVATE KEY-----
 synthetic-private-material
 -----END OPENSSH PRIVATE KEY-----`,
-'token=synthetic-token password=synthetic-password ghp_abcdefghijklmnopqrstuvwxyz0123456789',
-'{"password": "synthetic-quoted password", "access_token":"synthetic-access-value","client_secret":"synthetic-client-value"}',
-'{"password":"synthetic truncated credential',
-'password="synthetic truncated credential',
-'{"password":"synthetic truncated credential\\',
-"password='synthetic truncated credential\\",
-'Load key "/Users/Synthetic Owner/.ssh/Private Key": Permission denied',
-'Load key "C:\\Users\\synthetic-owner\\.ssh\\synthetic-key": Permission denied',
-'Load key "C:\\Users\\O\'Brien\\SYNTHETIC_CLIENT\\.ssh\\controller key": Permission denied',
-'synthetic-owner@example.invalid \x1b]52;c;synthetic-clipboard\x07\x1b[31mred\x1b[0m',
-'bounded diagnostic '.repeat(1000),
+    'token=synthetic-token password=synthetic-password ghp_abcdefghijklmnopqrstuvwxyz0123456789',
+    '{"password": "synthetic-quoted password", "access_token":"synthetic-access-value","client_secret":"synthetic-client-value"}',
+    '{"password":"synthetic truncated credential',
+    'password="synthetic truncated credential',
+    '{"password":"synthetic truncated credential\\',
+    "password='synthetic truncated credential\\",
+    'Load key "/Users/Synthetic Owner/.ssh/Private Key": Permission denied',
+    'Load key "C:\\Users\\synthetic-owner\\.ssh\\synthetic-key": Permission denied',
+    'Load key "C:\\Users\\O\'Brien\\SYNTHETIC_CLIENT\\.ssh\\controller key": Permission denied',
+    'synthetic-owner@example.invalid \x1b]52;c;synthetic-clipboard\x07\x1b[31mred\x1b[0m',
+    'bounded diagnostic '.repeat(1000),
   ];
   for (const sample of samples) {
-const sensitive = `${timeout}\n${sample}`;
-for (const ssh of [
-  async () => ({ status: 255, stderr: sensitive }),
-  async () => ({ status: 0, stdout: JSON.stringify({ ok: false, result: sensitive }) }),
-  async () => ({ status: 1, stdout: JSON.stringify({ ok: false, result: sensitive }) }),
-  async () => { throw new Error(sensitive); },
-]) {
-  const answer = await answerWith(ssh);
-  const text = JSON.stringify(answer);
-  assert.match(text, /Operation timed out/);
-  assert.doesNotMatch(text, /synthetic-(?:private|token|password|quoted|owner|key|clipboard|access|client)|truncated credential|Synthetic|Owner|Private Key|SYNTHETIC_CLIENT|controller key|ghp_|PRIVATE KEY|\\u001b/);
-  assert.ok(answer.errors.every((e) => e.length <= 300));
-}
+    const sensitive = `${timeout}\n${sample}`;
+    for (const ssh of [
+      async () => ({ status: 255, stderr: sensitive }),
+      async () => ({ status: 0, stdout: JSON.stringify({ ok: false, result: sensitive }) }),
+      async () => ({ status: 1, stdout: JSON.stringify({ ok: false, result: sensitive }) }),
+      async () => { throw new Error(sensitive); },
+    ]) {
+      const answer = await answerWith(ssh);
+      const text = JSON.stringify(answer);
+      assert.match(text, /Operation timed out/);
+      assert.doesNotMatch(text, /synthetic-(?:private|token|password|quoted|owner|key|clipboard|access|client)|truncated credential|Synthetic|Owner|Private Key|SYNTHETIC_CLIENT|controller key|ghp_|PRIVATE KEY|\\u001b/);
+      assert.ok(answer.errors.every((e) => e.length <= 300));
+    }
   }
 });
 
