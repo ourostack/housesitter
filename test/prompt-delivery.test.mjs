@@ -954,7 +954,7 @@ test('a failed information notice stays on its information-only route even after
   assert.equal(next.commitRoute(sent[0], 'a'.repeat(64)), false, 'a cause producer cannot upgrade the information route either');
 });
 
-test('ordinary transport timeouts retry after restart, stop after success or three timeouts, and keep the key', (t) => {
+test('ordinary transport timeouts retry after restart, ever further apart, until one succeeds, and keep the key', (t) => {
   for (const succeeds of [true, false]) {
     const state = stateOf(t), config = path.join(state, 'config.json'), sent = path.join(state, 'sent.jsonl');
     fs.writeFileSync(config, '{}');
@@ -984,8 +984,8 @@ test('ordinary transport timeouts retry after restart, stop after success or thr
     const first = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0];
     assert.equal(check(6).length, 1, 'a timeout waits for the retry interval');
     assert.equal(check(10).length, 2, 'a timeout is retried in a new process');
-    assert.equal(check(15).length, succeeds ? 2 : 3);
-    assert.equal(check(20).length, succeeds ? 2 : 3, 'success or the timeout limit stops further sends');
+    assert.equal(check(15).length, 2, 'the second wait is longer');
+    assert.equal(check(20).length, succeeds ? 2 : 3, 'only a success stops further sends');
     const episode = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0];
     assert.equal(episode.inboundKey, first.inboundKey);
     assert.equal(episode.status, 'pending');
@@ -994,37 +994,42 @@ test('ordinary transport timeouts retry after restart, stop after success or thr
   }
 });
 
-test('a timeout limits later ordinary attempts even if they fail differently or are interrupted', async (t) => {
+test('a prompt whose notices keep timing out is never given up on, and repeats at most hourly', async (t) => {
+  const state = stateOf(t), sent = [];
+  const tell = async (_, o) => {
+    if (o.actionable) return { ok: false, blocked: true, missingRecipient: true };
+    sent.push({ min: at, key: o.inboundKey });
+    return at >= 300 ? { ok: true } : { ok: false, timedOut: true };
+  };
+  let at;
+  for (at = 5; at <= 600; at += 5) {
+    const d = promptDelivery({ state, causes: [], now: T0 + at * MIN });
+    for (const g of d.groups([window(1)])) await d.send(g, 'Synthetic prompt', tell);
+  }
+  assert.deepEqual(sent.map((s) => s.min), [5, 10, 20, 40, 80, 140, 200, 260, 320], 'the queue came back after five hours and the notice still got through, once');
+  assert.equal(new Set(sent.map((s) => s.key)).size, 1);
+});
+
+test('after a timeout, a plain failure still retries in five minutes and an interrupted send stays held', async (t) => {
   for (const interrupted of [false, true]) {
     const state = stateOf(t), keys = [];
-    let release, started;
-    const paused = new Promise((resolve) => { release = resolve; }), sending = new Promise((resolve) => { started = resolve; });
     const tell = async (_, o) => {
       if (o.actionable) return { ok: false, blocked: true, missingRecipient: true };
       keys.push(o.inboundKey);
-      if (keys.length === 1) return { ok: false, uncertain: true, timedOut: true };
-      if (interrupted) { started(); await paused; return {}; }
+      if (keys.length === 1) return { ok: false, timedOut: true };
+      if (interrupted) throw new Error('synthetic interruption');
       return { ok: false };
     };
-    const at = (min) => promptDelivery({ state, causes: [], now: T0 + min * MIN });
-    const first = at(5);
-    await first.send(first.groups([window(1)])[0], 'Synthetic prompt', tell);
-    const next = at(10), selection = next.groups([window(1)])[0];
-    const second = next.send(selection, 'Synthetic prompt', tell);
-    if (interrupted) {
-      await sending;
-      assert.deepEqual(at(15).groups([window(1)]), [], 'an in-flight retry remains held after restart');
-      release();
-    }
-    await second;
-    if (!interrupted) {
-      const third = at(15);
-      await third.send(third.groups([window(1)])[0], 'Synthetic prompt', tell);
-    }
-    const later = at(20);
-    assert.deepEqual(later.groups([window(1)]), []);
-    assert.equal((await later.send(selection, 'Synthetic prompt', tell)).ok, false);
-    assert.equal(keys.length, interrupted ? 2 : 3);
+    const look = async (min) => {
+      const d = promptDelivery({ state, causes: [], now: T0 + min * MIN });
+      for (const g of d.groups([window(1)])) await d.send(g, 'Synthetic prompt', tell);
+      return d;
+    };
+    await look(5);
+    if (interrupted) await assert.rejects(look(10), /synthetic interruption/); else await look(10);
+    for (const min of [15, 20, 25]) await look(min);
+    const later = await look(90);
+    assert.equal(keys.length, interrupted ? 2 : 6);
     assert.equal(new Set(keys).size, 1);
     assert.equal(later.commitRoute(keys[0], 'a'.repeat(64)), false, 'a configured recipient cannot upgrade the ordinary route');
   }
