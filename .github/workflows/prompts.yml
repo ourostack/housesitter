@@ -3,7 +3,7 @@ name: Prompts
 on:
   push:
     branches: [main]
-    paths: &paths [src/prompts.mjs, test/prompts.test.mjs, src/memory.mjs, test/memory.test.mjs, src/memory-marks.mjs, src/root-job.mjs, test/memory-marks.test.mjs, .github/workflows/prompts.yml]
+    paths: &paths [src/prompts.mjs, test/prompts.test.mjs, src/memory.mjs, test/memory.test.mjs, src/memory-marks.mjs, src/root-job.mjs, test/memory-marks.test.mjs, src/push-line.mjs, src/push_line.py, test/push-line.test.mjs, .github/workflows/prompts.yml]
   pull_request:
     paths: *paths
 permissions:
@@ -25,7 +25,7 @@ jobs:
         env:
           REAL_PROMPT: '1'
       - if: always()
-        run: mkdir -p shots && node --test --test-concurrency=1 --test-reporter=spec test/memory-marks.test.mjs test/memory.test.mjs
+        run: mkdir -p shots && node --test --test-concurrency=1 --test-reporter=spec test/memory-marks.test.mjs test/push-line.test.mjs test/memory.test.mjs
         env:
           REAL_MEMORY: '1'
           SHOTS: shots
