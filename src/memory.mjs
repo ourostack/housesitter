@@ -22,7 +22,7 @@ const PROGRAM = fileURLToPath(import.meta.url);
 export const APPS = ['Orca', 'BlueBubbles', 'Messages', 'GitHub Copilot'];
 export const WATCH = 'bot.ouro.housesitter.memory';
 const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN;
-const LOOK = 8, UNKNOWN = 5 * MIN, IDLE = 5 * MIN, RETRY = 5 * MIN; // a message takes less than RETRY, so two are never sent at once
+const LOOK = 8, UNKNOWN = 5 * MIN, IDLE = 5 * MIN, RETRY = 5 * MIN, PRESSES = 5; // a message takes less than RETRY, so two are never sent at once
 const EVERY = 10 * SEC, AGAIN = 5 * SEC, FAILS = 5; // a look can take 38 seconds to fail, and one that fails must not cost the two minutes
 const fileOf = (state) => path.join(state, 'memory.json');
 const toldOf = (state) => path.join(state, 'memory-told.json');
@@ -152,10 +152,17 @@ async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
     if (box.memory && !(now - Date.parse(box.tried) < RETRY)) {
       box.tried = iso(now);
       const cleared = await deps.unmark().catch(() => false); // or macOS keeps the box while it counts an app as paused
-      const r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
-      // Looked at whatever came back: the press may have worked although its answer was lost.
-      const gone = r !== null && !(await deps.look(1).catch(() => ({ boxes: seen }))).boxes.includes(id);
-      if (gone && r.no) continue; // somebody else closed it
+      let r, gone, pressed = false;
+      // The login window can take a while to see that the mark is gone, and until then it ignores its close button (#1916).
+      for (let left = cleared ? PRESSES : 1; left > 0; left -= 1) {
+        r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
+        // Looked at whatever came back: the press may have worked although its answer was lost.
+        gone = r !== null && !(await deps.look(1).catch(() => ({ boxes: seen }))).boxes.includes(id);
+        if (gone || r === null || r.no) break;
+        pressed = true;
+        if (left > 1) await deps.pause(5 * SEC);
+      }
+      if (gone && r.no && !pressed) continue; // somebody else closed it
       if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
       else if (!gone) box.why = r.no || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
       if (!gone && !cleared) box.why += '. macOS also keeps it while it counts an app as paused, and what clears that is not on this Mac: housesitter fleet check-in --install adds it, with an administrator\'s password';
@@ -299,6 +306,7 @@ export function realDeps() {
       return r ?? (lost ? { lost } : null);
     },
     unmark: () => clearMarks(),
+    pause: (ms) => new Promise((r) => setTimeout(r, ms)),
     users: async () => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs: 120000 })),
   };
 }

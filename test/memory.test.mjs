@@ -21,6 +21,7 @@ function mac({ short = true, boxes = [], memoryBox = false, close = {}, unmarks 
     carryOn: (pid) => { m.woken.push(pid); for (const a of Object.values(m.apps)) if (a.pid === pid && !a.stuck) a.paused = false; },
     memoryBox: async () => m.memoryBox,
     unmark: async () => { if (m.unmarks) for (const a of Object.values(m.apps)) a.mark = false; return m.unmarks; },
+    pause: async (ms) => { m.waited = (m.waited ?? 0) + ms; },
     close: async (id) => { m.closing += 1; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
   };
   m.look = async (min, o = {}) => {
@@ -223,6 +224,27 @@ test('a box that macOS keeps up goes at the first press where the job that clear
   const n = mac({ short: false, boxes: [9], memoryBox: true, unmarks: true, close: null });
   await n.look(0);
   assert.doesNotMatch(n.sent[0], /--install/, 'it has the job, so that is not what is missing');
+});
+
+test('a press that does nothing just after the mark is cleared is repeated within the same look', async () => {
+  const box = () => mac({ short: false, boxes: [9], memoryBox: true, unmarks: true });
+  const m = box();
+  m.refuses = () => m.closing < 3;
+  await m.look(0);
+  assert.deepEqual([m.closing, m.boxes, m.waited], [3, [], 10000]);
+  assert.match(m.page(0), /ran out of memory at .*no app was quit/);
+
+  const late = box(); // the second press finds no box: the first one worked after all
+  late.refuses = () => { if (late.closing === 2) { late.boxes = []; late.close = { no: 'it could not be found among the windows' }; } return true; };
+  await late.look(0);
+  assert.equal(late.closing, 2);
+  assert.match(late.page(0), /ran out of memory at .*no app was quit/);
+
+  const never = box();
+  never.refuses = () => true;
+  await never.look(0); await never.look(1);
+  assert.deepEqual([never.closing, never.waited, never.sent.length], [5, 20000, 1], 'then it is left for five minutes, and the agent hears of it once');
+  assert.match(never.sent[0], /was not seen to go/);
 });
 
 test('a memory box that an older version told the agent about is not told again', async () => {
