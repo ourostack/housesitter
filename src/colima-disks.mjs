@@ -126,53 +126,63 @@ const PROFILE_SWITCHES = new Set(('activate foreground f force-disk-image templa
 
 function referencedProfiles(job, shell) {
   const profiles = [], args = Array.isArray(job.ProgramArguments) ? job.ProgramArguments.filter((s) => typeof s === 'string') : [];
-  const words = [job.Program ?? args[0], ...args.slice(1)].filter((s) => typeof s === 'string')
-    .flatMap((s, i, all) => shell && /^-[^-]*c|^--command$/.test(all[i - 1] || '') ? commandWords(s) : [s]);
+  const sources = [[job.Program ?? args[0], ...args.slice(1)].filter((s) => typeof s === 'string')];
+  if (shell) for (let i = 1; i < args.length; i++) {
+    if (/^-[^-]*c|^--command$/.test(args[i - 1])) sources.push(commandWords(args[i]));
+  }
   const add = (name, lima = false) => {
     if (typeof name === 'string' && NAME.test(name)) profiles.push(lima ? name.replace(/^colima-/i, '') : name);
   };
   const command = /(?:^|[/\\])(?:colima|limactl|lima)$/i;
-  let launcher, subcommand = '', positional = false, options = true, ambiguous = false;
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i];
-    if (/^[;|&()]+$/.test(word)) {
-      launcher = undefined; subcommand = ''; positional = ambiguous = false; options = true;
-      continue;
-    }
-    if (/^(?:&>|[<>])/.test(word)) { i++; continue; }
-    if (/^\d+$/.test(word) && /^(?:&>|[<>])/.test(words[i + 1] || '')) { i += 2; continue; }
-    const assignment = word.match(/^(COLIMA_PROFILE|LIMA_INSTANCE)=(.*)$/);
-    if (assignment) { add(assignment[2], assignment[1] === 'LIMA_INSTANCE'); continue; }
-    if (!launcher) {
-      if (command.test(word)) {
-        launcher = word; subcommand = /(?:^|[/\\])lima$/i.test(word) ? 'command' : '';
+  for (const words of sources) {
+    let launcher, subcommand = '', positional = false, options = true, ambiguous = false, assignments = true, environment = false;
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i];
+      if (/^[;|&()]+$/.test(word)) {
+        launcher = undefined; subcommand = ''; positional = ambiguous = environment = false; options = assignments = true;
+        continue;
       }
-      continue;
-    }
-    if (options && word === '--') { options = false; continue; }
-    if (options && word.startsWith('-')) {
-      if (word === '--profile') add(words[++i]);
-      else if (word.startsWith('--profile=')) add(word.slice('--profile='.length));
-      else if (/^-[^-]/.test(word)) {
-        for (let j = 1; j < word.length; j++) {
-          const flag = word[j], value = word.slice(j + 1).replace(/^=/, '');
-          if (flag === 'p') { add(value || words[++i]); break; }
-          if (PROFILE_VALUES.has(flag)) { if (!value) i++; break; }
-          if (!PROFILE_SWITCHES.has(flag)) { ambiguous = true; break; }
+      if (/^(?:&>|[<>])/.test(word)) { i++; continue; }
+      if (/^\d+$/.test(word) && /^(?:&>|[<>])/.test(words[i + 1] || '')) { i += 2; continue; }
+      if (assignments && environment && /^(?:-u|--unset|-P|-C|--chdir|-a|--argv0)$/.test(word)) { i++; continue; }
+      const assignment = word.match(/^([A-Za-z_][A-Za-z_0-9]*)=(.*)$/);
+      if (assignments && assignment) {
+        if (/^(COLIMA_PROFILE|LIMA_INSTANCE)$/.test(assignment[1])) add(assignment[2], assignment[1] === 'LIMA_INSTANCE');
+        continue;
+      }
+      if (!launcher) {
+        if (command.test(word)) {
+          launcher = word; subcommand = /(?:^|[/\\])lima$/i.test(word) ? 'command' : ''; assignments = false;
+        } else if (assignments && /(?:^|[/\\])env$/i.test(word)) {
+          environment = true;
+        } else if (!/(?:^|[/\\])(?:env|export|exec|command|nice|nohup|time|taskpolicy|arch|sudo|xargs)$/i.test(word) && !word.startsWith('-')) assignments = false;
+        continue;
+      }
+      if (options && word === '--') { options = false; continue; }
+      if (options && word.startsWith('-')) {
+        if (word === '--profile') add(words[++i]);
+        else if (word.startsWith('--profile=')) add(word.slice('--profile='.length));
+        else if (/^-[^-]/.test(word)) {
+          for (let j = 1; j < word.length; j++) {
+            const flag = word[j], value = word.slice(j + 1).replace(/^=/, '');
+            if (flag === 'p') { add(value || words[++i]); break; }
+            if (PROFILE_VALUES.has(flag)) { if (!value) i++; break; }
+            if (!PROFILE_SWITCHES.has(flag)) { ambiguous = true; break; }
+          }
         }
+        else {
+          const flag = word.replace(/^--?/, '').split('=')[0];
+          if (PROFILE_VALUES.has(flag)) { if (!word.includes('=')) i++; }
+          else if (!PROFILE_SWITCHES.has(flag) && !word.includes('=')) ambiguous = true;
+        }
+        continue;
       }
-      else {
-        const flag = word.replace(/^--?/, '').split('=')[0];
-        if (PROFILE_VALUES.has(flag)) { if (!word.includes('=')) i++; }
-        else if (!PROFILE_SWITCHES.has(flag) && !word.includes('=')) ambiguous = true;
-      }
-      continue;
+      const lima = /(?:limactl|lima)$/i.test(launcher), multiple = lima && /^(stop|delete)$/.test(subcommand);
+      if (!subcommand || (lima && subcommand === 'disk')) { subcommand = word.toLowerCase(); continue; }
+      if (/^(command|completion|help|list|ls|version|info|schema|man|nerdctl|docker|kubectl)$/.test(subcommand)) continue;
+      if (!positional || multiple || ambiguous) add(word, lima);
+      positional = true;
     }
-    const lima = /(?:limactl|lima)$/i.test(launcher), multiple = lima && /^(stop|delete)$/.test(subcommand);
-    if (!subcommand || (lima && subcommand === 'disk')) { subcommand = word.toLowerCase(); continue; }
-    if (/^(command|completion|help|list|ls|version|info|schema|man|nerdctl|docker|kubectl)$/.test(subcommand)) continue;
-    if (!positional || multiple || ambiguous) add(word, lima);
-    positional = true;
   }
   add(job.EnvironmentVariables?.COLIMA_PROFILE);
   add(job.EnvironmentVariables?.LIMA_INSTANCE, true);

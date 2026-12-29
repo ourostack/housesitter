@@ -193,8 +193,9 @@ test('job mentions leave unrelated retained counts and bytes visible in ordinary
       });
       const before = snapshot(), bytes = files.reduce((sum, file) => sum + Number(fs.lstatSync(file, { bigint: true }).blocks) * 512, 0);
       if (count && process.platform === 'darwin') assert.ok(bytes > 0);
-      const lines = [], rows = [], writes = [];
+      const lines = [], rows = [], writes = [], remove = t.mock.fn(assert.fail);
       const grants = [...f.permissions];
+      f.d.remove = remove;
       f.d.sweepLog = (row) => rows.push(row);
       f.d.writeSweep = (row) => writes.push(row);
       if (mode === 'scheduled') f.d.readSweep = () => ({ at: f.d.now() });
@@ -205,6 +206,7 @@ test('job mentions leave unrelated retained counts and bytes visible in ordinary
       } : undefined, label);
       assert.equal(row.freed, 0, label);
       assert.deepEqual(row.removed, [], label);
+      assert.equal(remove.mock.callCount(), 0, label);
       assert.deepEqual(f.effects, [], label);
       assert.deepEqual([...f.permissions], grants, label);
       assert.deepEqual(snapshot(), before, label);
@@ -214,7 +216,7 @@ test('job mentions leave unrelated retained counts and bytes visible in ordinary
       if (count) assert.match(lines.join('\n'), new RegExp(`kept ${count} Colima data disk${count === 1 ? '' : 's'}`), label);
       assert.doesNotMatch(JSON.stringify([row, lines]), /leftover-|colima-work|colima-stopped|colima-attached|colima-open|test-vault/, label);
       t.diagnostic(JSON.stringify({ kind, mode, expected_disks: count, expected_bytes: bytes, ...row.colima,
-        unchanged: all.length, freed: row.freed, removal_calls: row.removed.length }));
+        unchanged: all.length, freed: row.freed, removal_calls: remove.mock.callCount() }));
     });
   }
 });
@@ -232,6 +234,15 @@ test('profile references protect only the named disk but still refuse every simu
     [['sh', '-c', 'echo unrelated\ncolima start work']],
     [['limactl', 'edit', 'colima-work']],
     [['limactl', 'shell', 'colima-work', '--', 'printf', '%s', 'colima-other']],
+    [['limactl', 'shell', 'colima-work', '--', 'printf', '%s', 'COLIMA_PROFILE=other']],
+    [['limactl', 'shell', 'colima-work', '--', 'printf', '%s', 'LIMA_INSTANCE=colima-other']],
+    [['sh', '-c', 'colima start work; printf %s COLIMA_PROFILE=other']],
+    [['env', '-u', 'IGNORED', 'COLIMA_PROFILE=work', 'colima', 'start']],
+    [['sh', '-c', 'env -u IGNORED COLIMA_PROFILE=work colima start']],
+    [['env', '-u', 'IGNORED', 'LIMA_INSTANCE=colima-work', 'limactl', 'start']],
+    [['sh', '-c', 'env -u IGNORED LIMA_INSTANCE=colima-work limactl start']],
+    [['env', 'OTHER=value', 'COLIMA_PROFILE=work', 'colima', 'start']],
+    [['sh', '-c', 'OTHER=value COLIMA_PROFILE=work colima start']],
   ]) await t.test(args.join(' '), async (t) => {
     const f = fixture(t), grant = await f.designate('sample');
     f.orphan('sample');
