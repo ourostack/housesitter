@@ -12,8 +12,14 @@ const LABEL = 'bot.ouro.housesitter.check-in', KEY = `${'a'.repeat(64)}.${'b'.re
 const loader = `
   import child from 'node:child_process';
   import fs from 'node:fs';
+  import os from 'node:os';
+  import path from 'node:path';
+  import { EventEmitter } from 'node:events';
+  import { PassThrough } from 'node:stream';
   import { syncBuiltinESMExports } from 'node:module';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
+  os.homedir = () => process.env.HOME;
+  process.getuid = () => 501;
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
   fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : f === '/usr/sbin/taskpolicy' || String(f).endsWith('housesitter.spotlight.plist') || exists(f);
@@ -26,14 +32,36 @@ const loader = `
     if (made.unreadable && p === process.env.HOME + '/code') throw Object.assign(new Error('unreadable'), { code: 'EIO' });
     return lstat(p, opts);
   };
+  const write = fs.writeFileSync, unlink = fs.unlinkSync, ownedLocks = new Set();
+  const healthState = path.resolve(process.env.HOME, 'Library', 'Caches', 'housesitter', 'restart-copilot');
+  fs.writeFileSync = (p, data, options) => {
+    const result = write(p, data, options);
+    if (options?.flag === 'wx' && path.dirname(path.resolve(p)) === healthState
+      && path.basename(p).startsWith('keychain-health.' + process.pid + '.')
+      && /^keychain-health\\.[1-9]\\d*\\.[0-9a-f-]{36}\\.lock$/.test(path.basename(p))) ownedLocks.add(path.resolve(p));
+    return result;
+  };
   if (made.minute != null && !made.noSpace) for (const op of ['rmSync', 'rmdirSync', 'unlinkSync']) fs[op] = (p) => {
+    if (op === 'unlinkSync' && ownedLocks.has(path.resolve(p))) {
+      unlink(p); ownedLocks.delete(path.resolve(p)); note({ keychainCleanup: true }); return;
+    }
     if (!exists(p)) throw Object.assign(new Error('already moved'), { code: 'ENOENT' });
     note({ deleted: op }); throw new Error('no removal in a check-in');
   };
   // The measuring process runs with the same made-up Mac, and is done by the next minute.
   const { spawn, spawnSync } = child;
   child.spawn = (file, args, opts) => {
-    if (!args[0]?.endsWith('disk-warning.mjs')) return spawn(file, args, opts);
+    if (file === '/bin/ps' || file === '/usr/bin/osascript') {
+      const proc = new EventEmitter(); proc.stdout = new PassThrough();
+      proc.kill = () => { throw new Error('Unexpected status helper kill'); };
+      note({ keychainHelper: file });
+      process.nextTick(() => {
+        proc.stdout.end(file === '/bin/ps' ? '42 Mon Dec 28 22:40:00 2026 /usr/sbin/securityd\\n' : JSON.stringify(made.keychain ?? { flags: 1 }));
+        proc.emit('close', 0);
+      });
+      return proc;
+    }
+    if (!args[0]?.endsWith('disk-warning.mjs')) { note({ unexpected: file }); throw new Error('Unexpected check-in helper'); }
     note({ measuring: true });
     if (!made.stuck) spawnSync(file, [...process.execArgv, ...args], { stdio: 'inherit' });
     return { on() { return this; }, unref() {} };
@@ -58,7 +86,7 @@ const loader = `
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
     if (file.endsWith('/tailscale')) return made.offline ? { status: 1 } : made.words && (note({ tailscale: true }), fs.readFileSync(process.env.SEEN, 'utf8').split('"tailscale"').length - 1 <= made.words) ? { status: 0, stdout: 'The Tailscale CLI failed to start' } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
-    if (file.endsWith('/ouro-v2')) return ['ferry', 'gull'].includes(args[2]) ? { status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) } : { status: 1, stdout: '{"ok":false}' }; // a running agent answers only to its own spelling
+    if (path.basename(file) === 'ouro-v2') return ['ferry', 'gull'].includes(args[2]) ? { status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) } : { status: 1, stdout: '{"ok":false}' }; // a running agent answers only to its own spelling
     if (file === '/usr/bin/sudo') return { status: 0 };
     return { status: 1, stdout: '', stderr: 'made up' };
   };
@@ -68,7 +96,7 @@ const loader = `
   }
   const exec = child.execFile;
   child.execFile = (file, args, opts, done) => {
-    if (file === process.env.HOUSESITTER_OURO) return exec(file, args, opts, done);
+    if (file === process.env.HOUSESITTER_OURO) return exec(process.execPath, [file, ...args], opts, done);
     if (args.includes('kern.memorystatus_vm_pressure_level')) return done(null, '1', '');
     if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : '[]', '');
     note({ launchctl: args[0], what: args.at(-1) });
@@ -187,6 +215,56 @@ test('a check-in gets through when Tailscale answers in words, at first or every
 });
 
 const diskSpace = (r) => r.all.find((x) => x.page).record.problems.filter((p) => p.startsWith('disk '));
+
+test('check-in cleanup permits only its exclusively created keychain lock, never an unrelated deletion', (t) => {
+  const m = mac(t, on), seen = path.join(m.dir, 'seen');
+  fs.writeFileSync(seen, '');
+  const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    const state = path.join(process.env.HOME, 'Library', 'Caches', 'housesitter', 'restart-copilot');
+    fs.mkdirSync(state, { recursive: true });
+    const name = 'keychain-health.' + process.pid + '.00000000-0000-0000-0000-000000000000.lock';
+    const own = path.join(state, name);
+    fs.writeFileSync(own, '', { flag: 'wx' });
+    for (const op of ['rmSync', 'rmdirSync']) assert.throws(() => fs[op](own), /no removal/);
+    fs.unlinkSync(own);
+    assert.throws(() => fs.unlinkSync(own), { code: 'ENOENT' });
+    const foreign = [
+      path.join(process.env.HOME, name),
+      path.join(state, name.replace('.' + process.pid + '.', '.424242.')),
+      own,
+    ];
+    for (const file of foreign) {
+      fs.writeFileSync(file, '');
+      assert.throws(() => fs.writeFileSync(file, '', { flag: 'wx' }), { code: 'EEXIST' });
+      assert.throws(() => fs.unlinkSync(file), /no removal/);
+      assert.ok(fs.existsSync(file));
+    }
+  `], { encoding: 'utf8', env: { ...process.env, HOME: m.dir, SEEN: seen, MADE_UP: '{"minute":0}' } });
+  assert.equal(r.status, 0, r.stderr);
+  const all = fs.readFileSync(seen, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(all.filter((x) => x.keychainCleanup).length, 1);
+  assert.deepEqual(all.filter((x) => x.deleted).map((x) => x.deleted), ['rmSync', 'rmdirSync', 'unlinkSync', 'unlinkSync', 'unlinkSync']);
+});
+
+test('pending or unknown keychain health neither suppresses disk warnings nor misreports an observation failure', (t) => {
+  for (const keychain of [{ flags: 0 }, { osStatus: -25293 }]) {
+    const m = mac(t, { ...on, tell: 'ferry' });
+    const r = m.job({ minute: 0, free: 10, keychain });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.all.filter((x) => x.keychainCleanup).length, 1);
+    assert.ok(!r.all.some((x) => x.deleted || x.unexpected));
+    assert.match(r.all.find((x) => x.agent).text, /nearly full.*deleted nothing/s);
+    const health = JSON.parse(fs.readFileSync(path.join(m.dir, 'Library', 'Caches', 'housesitter', 'restart-copilot', 'keychain-health.json')));
+    assert.equal(health.status, keychain.flags === 0 ? 'locked' : 'unknown');
+    assert.equal(health.pending.length, keychain.flags === 0 ? 1 : 0);
+    if (keychain.flags === 0) assert.match(r.stderr, /could not complete the login-keychain check: Keychain notice remains pending: durable incident admission adapter is unavailable/);
+    else assert.equal(r.stderr, '');
+    assert.doesNotMatch(r.stderr, /could not observe|no removal/);
+  }
+});
 
 for (const disabled of [false, true]) test(`only this Mac's agent hears once per disk warning, cleaner ${disabled ? 'off' : 'absent'}`, (t) => {
   const cfg = disabled ? { agent: 'gull', launchd_disabled: ['bot.ouro.housesitter.disk-prune', 'bot.ouro.housesitter.build-sweep'], disk_prune: { floor_gib: 310 } } : {};

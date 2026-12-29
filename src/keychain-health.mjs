@@ -149,7 +149,7 @@ export async function pass({ state, now = Date.now(), check = observe, tell = nu
       while (next.pending?.length) {
         const event = next.pending[0];
         const inboundKey = `${event.id}:${event.phase}`;
-        const result = await tell(event.text, { incident: { id: event.id, phase: event.phase }, inboundKey });
+        const result = await tell(event.text, { incident: { id: event.id, phase: event.phase }, actionable: true, inboundKey, logged: `keychain ${event.phase} (content not kept)` });
         if (result?.ok !== true || result.admitted !== true || result.inboundKey !== inboundKey) throw new Error(`Keychain ${event.phase} notice was not accepted: ${result?.error || 'durable admission was not confirmed'}`);
         next = { ...next, pending: next.pending.slice(1) };
         saveJson(fileOf(state), next);

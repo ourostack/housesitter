@@ -426,7 +426,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (fleet.tell && !opt.uninstall) {
     if (job) {
       try { await KeychainHealth.pass({ state: Copilot.stateDir(), deliver: true }); }
-      catch (e) { console.error(`housesitter: could not observe the login keychain: ${e.message}`); }
+      catch (e) { console.error(`housesitter: could not complete the login-keychain check: ${e.message}`); }
     }
     const own = macName(os.hostname(), cfg);
     if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), open);
@@ -1556,7 +1556,7 @@ const exit = (code) => process.stdout.write('', () => process.exit(code));
 // Asked by the heartbeat, the OS-update job and the KVM watch, so each is checked by the others. It never fails the job asking.
 async function agentsPass(state = Copilot.stateDir()) {
   if (!launchdJob) return;
-  try { await KeychainHealth.pass({ state, deliver: true }); } catch (e) { console.error(`housesitter: could not observe the login keychain: ${e.message}`); }
+  try { await KeychainHealth.pass({ state, deliver: true }); } catch (e) { console.error(`housesitter: could not complete the login-keychain check: ${e.message}`); }
   try { await Agents.pass({ state, tell: Rec.realTell({ state }) }); } catch (e) { console.error(`housesitter: could not check the launchd jobs: ${e.message}`); }
 }
 

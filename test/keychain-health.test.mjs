@@ -29,7 +29,7 @@ test('the first sign-in symptom has a doctor check: one observed lock, not a rev
   assert.doesNotMatch(messages[0].text, /locked since|crashed|sign-in is revoked|22:40/);
   assert.match(messages[0].text, /Don't sign in again based on this symptom/);
   assert.equal(lock.episode.first_observed_at, '2026-12-28T22:45:00Z');
-  assert.deepEqual(messages[0].metadata, { incident: { id: lock.episode.id, phase: 'incident' }, inboundKey: `${lock.episode.id}:incident` });
+  assert.deepEqual(messages[0].metadata, { incident: { id: lock.episode.id, phase: 'incident' }, actionable: true, inboundKey: `${lock.episode.id}:incident`, logged: 'keychain incident (content not kept)' });
   await step('locked', 2, '3:again');
   const unknown = await step('unknown', 3);
   assert.equal(unknown.episode.id, lock.episode.id);
@@ -181,9 +181,31 @@ test('unconfirmed admission never consumes an event, and retries use the same ph
   const attempt = (answer) => pass({ state, now: start, check: async () => sample('locked'), tell: async (text, meta) => { keys.push(meta.inboundKey); return answer(meta); } });
   await assert.rejects(attempt(() => ({ ok: true })), /durable admission was not confirmed/);
   await assert.rejects(attempt((meta) => ({ ok: 'false', admitted: true, inboundKey: meta.inboundKey })), /not accepted/);
+  await assert.rejects(attempt((meta) => ({ ok: true, admitted: 'true', inboundKey: meta.inboundKey })), /not accepted/);
+  await assert.rejects(attempt((meta) => ({ ok: 1, admitted: 1, inboundKey: meta.inboundKey })), /not accepted/);
   await assert.rejects(attempt((meta) => ({ ok: true, admitted: true, inboundKey: `${meta.inboundKey}-wrong` })), /not accepted/);
   await assert.rejects(pass({ state, now: start, deliver: true }), /adapter is unavailable/);
   await attempt((meta) => ({ ok: true, admitted: true, inboundKey: meta.inboundKey }));
+  assert.equal(new Set(keys).size, 1);
+  assert.equal(readHealth(state).pending.length, 0);
+});
+
+test('recovery stays pending without support or an exact boolean receipt, even after the incident was admitted', async (t) => {
+  const state = fixture(t), keys = [];
+  await pass({ state, now: start, check: async () => sample('locked'), tell: async (text, meta) => ({ ok: true, admitted: true, inboundKey: meta.inboundKey }) });
+  await assert.rejects(pass({ state, now: start + EVERY_MS, check: async () => sample('unlocked'), deliver: true }), /adapter is unavailable/);
+  assert.equal(readHealth(state).status, 'unlocked');
+  assert.deepEqual(readHealth(state).pending.map((p) => p.phase), ['recovery']);
+  for (const answer of [null, { ok: true }, { ok: true, admitted: true, inboundKey: 'wrong' }, { ok: true, admitted: 'true' }, { ok: 'true', admitted: true }]) {
+    await assert.rejects(pass({ state, now: start + EVERY_MS, tell: async (text, meta) => {
+      keys.push(meta.inboundKey);
+      assert.equal(meta.actionable, true);
+      assert.equal(meta.logged, 'keychain recovery (content not kept)');
+      return answer;
+    } }), /not accepted/);
+    assert.equal(readHealth(state).pending.length, 1);
+  }
+  await pass({ state, now: start + EVERY_MS, tell: async (text, meta) => { keys.push(meta.inboundKey); return { ok: true, admitted: true, inboundKey: meta.inboundKey }; } });
   assert.equal(new Set(keys).size, 1);
   assert.equal(readHealth(state).pending.length, 0);
 });
