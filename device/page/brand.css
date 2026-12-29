@@ -165,7 +165,6 @@ main.ouro-full-view {
   inset: 0;
   padding: calc(var(--ouro-full-view-head) + 0.5rem) var(--ouro-page-inset) max(1.5rem, env(safe-area-inset-bottom));
   overflow-y: auto;
-  outline: none;
 }
 
 #about > .shot {

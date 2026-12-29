@@ -8,27 +8,30 @@ import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, stopWatching, tellAgent, WATCH, watch } from '../src/memory.mjs';
 import { installAgent } from '../src/recovery.mjs';
+import { memoryReport } from './fixtures/memory-report.mjs';
 
 const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
 
 // A Mac whose apps have a turn at every reading, unless they are paused or idle.
 function mac({ short = true, boxes = [], memoryBox = false, close = {}, unmarks = false } = {}) {
-  const m = { apps: {}, short, boxes, memoryBox, close, unmarks, sent: [], woken: [], closing: 0, looks: 0, ok: true, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
+  const m = { apps: {}, short, boxes, memoryBox, close, unmarks, sent: [], woken: [], closing: 0, looks: 0, ok: true, spent: 0, slow: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
   const read = () => Object.entries(m.apps).map(([app, a]) => { if (!a.paused && !a.idle) a.turns += 9; if (a.late) { a.late -= 1; a.turns += 1; } return { app, pid: a.pid, started: a.started ?? '1.0', turns: a.turns, traced: !!a.traced, stopped: !!a.paused && !a.kernel, mark: !!(a.mark || (a.paused && a.kernel)) }; });
   const deps = {
     short: async () => m.short,
     look: async (s) => { m.looks += 1; m.at?.(m.looks); if (m.fails === m.looks) throw new Error('too busy'); return { apps: s ? [read(), read()] : [], boxes: [...m.boxes] }; },
     carryOn: (pid) => { m.woken.push(pid); for (const a of Object.values(m.apps)) if (a.pid === pid && !a.stuck) a.paused = false; },
     memoryBox: async () => m.memoryBox,
-    unmark: async () => { if (m.unmarks) for (const a of Object.values(m.apps)) a.mark = false; return m.unmarks; },
-    close: async (id) => { m.closing += 1; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
+    unmark: async () => { m.spent += m.slow; if (m.unmarks) for (const a of Object.values(m.apps)) a.mark = false; return m.unmarks; },
+    clock: () => m.spent,
+    pause: async (ms) => { m.waited = (m.waited ?? 0) + ms; m.spent += ms; },
+    close: async (id) => { m.closing += 1; m.spent += m.slow; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
   };
   m.look = async (min, o = {}) => {
     const now = T0 + min * MIN;
     m.looks = 0;
     if ((await look({ state: m.state, now, deps, ...o })).tell) await tellAgent({ state: m.state, name: 'mini', now, users: async () => [{ name: 'node', gb: 12.34 }], tell: async (t) => { m.sent.push(t); return { ok: m.ok }; } });
   };
-  m.page = (min) => memoryProblems(m.state, T0 + min * MIN).join('; ');
+  m.page = async (min) => (await memoryProblems(m.state, T0 + min * MIN, async () => [{ name: 'node', gb: 12.34 }])).join('; ');
   return m;
 }
 const paused = (more = {}) => ({ pid: 1, turns: 5, paused: true, ...more });
@@ -45,10 +48,10 @@ test('a paused app is told to carry on and the agent hears once; busy, idle and 
   assert.deepEqual(m.woken, [1]);
   assert.equal(m.sent.length, 1);
   assert.match(m.sent[0], /Messages was found paused while memory was short\. Housesitter told it to carry on\. It runs again\.\nHousesitter quit no app\.\nMost memory now: node 12\.3 GB/);
-  assert.match(m.page(59), /Messages was found paused; it was told to carry on; its agent has been asked/);
+  assert.match(await m.page(59), /Messages was found paused; it was told to carry on; its agent has been asked/);
   await m.look(1);
   assert.equal(m.sent.length, 1);
-  assert.equal(m.page(62), '');
+  assert.equal(await m.page(62), '');
 });
 
 test('a stopped app that takes its last turn during the look is found paused in that look', async () => {
@@ -65,7 +68,7 @@ test('memory that is short all day is no news, and with enough memory a still ap
   await m.look(0); await m.look(1);
   m.short = false; m.apps.Messages.paused = true; m.woken = [];
   await m.look(2);
-  assert.deepEqual([m.sent, m.woken, m.page(2)], [[], [], '']);
+  assert.deepEqual([m.sent, m.woken, await m.page(2)], [[], [], '']);
 });
 
 test('a mark that macOS leaves on an app that runs again is not taken for a new pause; a stop, a long stand and a new start are', async () => {
@@ -94,10 +97,10 @@ test('an app that does not start again counts as one pause, stays on the page, a
   assert.equal(m.sent.length, 2);
   assert.match(m.sent[1], /Messages has stood still since .*It has not started again/);
   assert.doesNotMatch(m.sent[1], /times/);
-  assert.match(m.page(61), new RegExp(`short of memory at ${/since (\d+:\d+)/.exec(m.sent[1])[1]}, .*Messages has not started again; its agent has been asked`));
+  assert.match(await m.page(61), new RegExp(`short of memory at ${/since (\d+:\d+)/.exec(m.sent[1])[1]}, .*Messages has not started again; its agent has been asked`));
   m.apps.Messages.stuck = false;
   await m.look(62); await m.look(63);
-  assert.equal(m.page(63), '');
+  assert.equal(await m.page(63), '');
   assert.equal(m.woken.length, 63);
 });
 
@@ -110,7 +113,7 @@ test('what was over before it could be told is not told as if it still were so',
   assert.match(m.sent[1], /Messages was found paused at .* It runs again\./);
   assert.doesNotMatch(m.sent[1], /not started again/);
   m.apps.Messages.idle = true; await m.look(62); m.apps.Messages.turns += 1; await m.look(130);
-  assert.deepEqual([m.sent.length, m.page(130)], [2, ''], 'the mark it kept is no new pause');
+  assert.deepEqual([m.sent.length, await m.page(130)], [2, ''], 'the mark it kept is no new pause');
 
   const n = mac({ short: false, boxes: [7], memoryBox: true, close: null });
   n.ok = false; await n.look(0); n.boxes = []; n.ok = true; await n.look(6);
@@ -122,10 +125,10 @@ test('what was done is told even when the look after it fails', async () => {
   m.apps = { Messages: paused() }; m.fails = 2;
   await m.look(0);
   assert.match(m.sent[0], /told it to carry on\. Whether it runs again could not be read/);
-  assert.match(m.page(0), /was told to carry on, and not yet seen to/);
+  assert.match(await m.page(0), /was told to carry on, and not yet seen to/);
   m.fails = 0; m.short = false; m.apps.Messages.paused = true; await m.look(1);
   assert.equal(m.woken.length, 2, 'and it is looked at again');
-  assert.doesNotMatch(m.page(1), /not yet seen/);
+  assert.doesNotMatch(await m.page(1), /not yet seen/);
   const n = mac({ short: false, boxes: [7], memoryBox: true });
   n.fails = 2; await n.look(0); await n.look(1);
   assert.match(n.sent.join(), /was not seen to go/);
@@ -135,7 +138,7 @@ test('what was done is told even when the look after it fails', async () => {
 test('the agent hears at most once an hour of the same app, at once of another, and a message that failed is sent again', async () => {
   const m = mac(), pause = (app) => { m.apps[app] = paused({ pid: app.length }); };
   m.ok = false; pause('Messages'); await m.look(0);
-  assert.match(m.page(0), /has not been told of this yet/);
+  assert.match(await m.page(0), /has not been told of this yet/);
   m.ok = true; await m.look(1); assert.equal(m.sent.length, 1, 'not every minute');
   await m.look(5); assert.equal(m.sent.length, 2);
   pause('Messages'); await m.look(20); pause('Messages'); await m.look(30); assert.equal(m.sent.length, 2);
@@ -149,13 +152,13 @@ test('the memory box is closed; where it cannot be, the agent hears how to and i
   const m = mac({ short: false, boxes: [7], memoryBox: true });
   await m.look(0);
   assert.match(m.sent[0], /Housesitter closed it/);
-  assert.match(m.page(0), /ran out of memory at .*no app was quit/);
+  assert.match(await m.page(0), /ran out of memory at .*no app was quit/);
 
   const n = mac({ short: false, boxes: [7], memoryBox: true, close: null });
   for (const min of [0, 1, 2]) await n.look(min, { kvm: 'mini' });
   assert.deepEqual([n.closing, n.sent.length, n.boxes], [1, 1, [7]]);
   assert.match(n.sent[0], /left it open: .*Accessibility.*housesitter click mini .*Never press Force Quit/);
-  assert.match(n.page(2), /is open on its screen; its agent has been asked/);
+  assert.match(await n.page(2), /is open on its screen; most memory now: node 12\.3 GB; its agent has been asked/);
   n.close = {}; await n.look(5);
   assert.deepEqual(n.boxes, []);
 
@@ -171,7 +174,7 @@ test('any other box of the login window stays open, and the agent hears once aft
   for (const min of [5, 6, 90]) await m.look(min);
   assert.equal(m.sent.length, 1);
   assert.match(m.sent[0], /may be the Force Quit window, opened by a person, so it was left open/);
-  assert.deepEqual([m.closing, m.boxes, m.page(90)], [0, [8], '']);
+  assert.deepEqual([m.closing, m.boxes, await m.page(90)], [0, [8], '']);
 });
 
 test('a box that the log gives no answer about is asked about again, also after the agent has heard of it', async () => {
@@ -207,10 +210,10 @@ test('a box that macOS keeps up while it counts an app as paused is not called c
   await m.look(0); await m.look(5);
   assert.deepEqual([m.closing, m.boxes, m.sent.length], [2, [9], 1]);
   assert.match(m.sent[0], /left it open: its close button was pressed, but it was not seen to go\. .*fleet check-in --install adds it/);
-  assert.doesNotMatch(m.page(5), /no app was quit/);
+  assert.doesNotMatch(await m.page(5), /no app was quit/);
   m.apps.Orca.mark = false; await m.look(10);
   assert.deepEqual([m.closing, m.boxes, m.woken], [3, [], []]);
-  assert.match(m.page(10), /ran out of memory at .*no app was quit/);
+  assert.match(await m.page(10), /ran out of memory at .*no app was quit/);
 });
 
 test('a box that macOS keeps up goes at the first press where the job that clears the mark is installed', async () => {
@@ -225,6 +228,38 @@ test('a box that macOS keeps up goes at the first press where the job that clear
   assert.doesNotMatch(n.sent[0], /--install/, 'it has the job, so that is not what is missing');
 });
 
+test('a press that does nothing just after the mark is cleared is repeated within the same look', async () => {
+  const box = () => mac({ short: false, boxes: [9], memoryBox: true, unmarks: true });
+  const m = box();
+  m.refuses = () => m.closing < 3;
+  await m.look(0);
+  assert.deepEqual([m.closing, m.boxes, m.waited], [3, [], 10000]);
+  assert.match(await m.page(0), /ran out of memory at .*no app was quit/);
+
+  const late = box(); // the second press finds no box: the first one worked after all
+  late.refuses = () => { if (late.closing === 2) { late.boxes = []; late.close = { no: 'it could not be found among the windows' }; } return true; };
+  await late.look(0);
+  assert.equal(late.closing, 2);
+  assert.match(await late.page(0), /ran out of memory at .*no app was quit/);
+
+  const never = box();
+  never.refuses = () => true;
+  await never.look(0); await never.look(1);
+  assert.deepEqual([never.closing, never.waited, never.sent.length], [5, 20000, 1], 'then it is left for five minutes, and the agent hears of it once');
+  assert.match(never.sent[0], /was not seen to go/);
+});
+
+test('on a slow Mac the presses stop after a minute, and the message is not sent again while it may still be on its way', async () => {
+  const m = mac({ short: false, boxes: [9], memoryBox: true, unmarks: true });
+  m.refuses = () => true; m.slow = 2 * MIN; m.ok = false;
+  await m.look(0); // sent after 4 minutes
+  assert.deepEqual([m.closing, m.sent.length], [1, 1]);
+  m.slow = 0; m.boxes = [9]; await m.look(6);
+  assert.equal(m.sent.length, 1);
+  await m.look(10);
+  assert.equal(m.sent.length, 2);
+});
+
 test('a memory box that an older version told the agent about is not told again', async () => {
   const m = mac({ short: false, boxes: [9], close: null });
   fs.writeFileSync(path.join(m.state, 'memory.json'), JSON.stringify({ boxes: [{ id: 9, since: '2026-12-27T14:00:00Z', memory: true, said: true }], events: [] }));
@@ -234,6 +269,57 @@ test('a memory box that an older version told the agent about is not told again'
 
 test('the same program counts once among those that use the most memory', () => {
   assert.deepEqual(memoryUsers('PID MEM COMMAND\n12 1536M+ copilot \n13 512M- copilot\n14 3G  Google Chrome He\n15 2801K login'), [{ name: 'Google Chrome He', gb: 3 }, { name: 'copilot', gb: 2 }]);
+});
+
+test('the page and notice name actual program totals, not repeated dialog group figures', async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-report-'));
+  const { record, notice, dialog } = await memoryReport(state, 'open', T0);
+  assert.deepEqual(dialog.map((app) => app.gb), [44.4, 44.4]);
+  assert.match(record.problems.join('; '), /box.*is open.*most memory now: copilot 24\.0 GB, claude 6\.0 GB/);
+  assert.match(notice, /Most memory now: copilot 24\.0 GB, claude 6\.0 GB/);
+  assert.match(notice, /count everything started from the same place, not just the named app/);
+  assert.match(notice, /same group total can appear beside several apps.*named app may use very little itself/);
+  assert.match(notice, /Go by "Most memory now" for per-program usage, not the box's figures/);
+  for (const text of [record.problems.join(' '), notice]) assert.doesNotMatch(text, /44\.4|Playwright.*GB|Chrome for Testing.*GB/);
+});
+
+test('unavailable readings are explicit; closed, unknown and stale boxes do not trigger a page reading', async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-unavailable-'));
+  const unavailable = await memoryReport(state, 'unavailable', T0);
+  assert.match(unavailable.record.problems.join(' '), /box.*is open.*per-program memory usage could not be read/);
+  assert.match(unavailable.notice, /Most memory now: unavailable; per-program usage could not be read/);
+  const closed = await memoryReport(state, 'closed', T0);
+  assert.doesNotMatch(closed.record.problems.join(' '), /most memory|is open|could not be read/);
+  const file = path.join(state, 'memory.json');
+  for (const saved of [
+    { at: new Date(T0).toISOString(), boxes: [] },
+    { at: new Date(T0).toISOString(), boxes: [{ id: 7, memory: null }] },
+    { at: new Date(T0 - 61 * MIN).toISOString(), boxes: [{ id: 7, memory: true }] },
+  ]) {
+    fs.writeFileSync(file, JSON.stringify(saved));
+    assert.deepEqual(await memoryProblems(state, T0, () => assert.fail('no known-open current memory box')), []);
+  }
+});
+
+test('a page reading has a short budget and cannot outlive its box generation', async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-race-'));
+  const file = path.join(state, 'memory.json'), at = new Date(T0).toISOString();
+  for (const boxes of [[], [{ id: 8, since: at, memory: true }], [{ id: 7, since: new Date(T0 + MIN).toISOString(), memory: true }]]) {
+    fs.writeFileSync(file, JSON.stringify({ at, boxes: [{ id: 7, since: at, memory: true }] }));
+    const problems = await memoryProblems(state, T0, async (budget) => {
+      assert.equal(budget, 3000);
+      fs.writeFileSync(file, JSON.stringify({ at, boxes }));
+      return [{ name: 'old-reading', gb: 30 }];
+    });
+    assert.doesNotMatch(problems.join(' '), /old-reading/);
+    if (!boxes.length) assert.deepEqual(problems, []);
+    else assert.match(problems.join(' '), /usage could not be read/);
+  }
+  fs.writeFileSync(file, JSON.stringify({ at, boxes: [{ id: 7, since: at, memory: true }] }));
+  const long = await memoryProblems(state, T0, async () => Array.from({ length: 5 }, (_, i) => ({ name: `${i}${'x'.repeat(200)}`, gb: 12.34 })));
+  assert.ok(long.every((line) => line.length <= 300));
+  assert.match(long.join(' '), /0x+\.\.\. 12\.3 GB.*4x+\.\.\. 12\.3 GB/);
+  assert.match((await memoryProblems(state, T0, async () => [])).join(' '), /usage could not be read/);
 });
 
 test('a look that fails is tried again within seconds, and one that keeps failing does not run hot', async () => {

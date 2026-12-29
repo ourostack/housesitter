@@ -1,3 +1,5 @@
+import OuroFeel
+import OuroFeelCore
 import OuroHXTesting
 import XCTest
 
@@ -97,14 +99,18 @@ import XCTest
             XCTAssertTrue(line("Connecting… Last known: awake").exists, "it says what it knows, to \(who)")
             picture("not heard from yet, to \(who)")
 
-            try await sample("go")
-            if port == 4181 {
-                XCTAssertTrue(app.buttons["Control Ada’s Mac mini"].firstMatch.waitForExistence(timeout: 30), "it is theirs")
-                XCTAssertFalse(line("owner").exists || line("who owns").exists)
-            } else {
-                XCTAssertTrue(line("You can check on this Mac here").waitForExistence(timeout: 30), "it says what someone else can do")
-                XCTAssertFalse(app.buttons["Control Ada’s Mac mini"].exists)
-            }
+            let theirs = app.buttons["Control Ada’s Mac mini"].firstMatch, answered = port == 4181 ? theirs : line("You can check on this Mac here")
+            let feel = OuroFeel(app)
+            let known = feel.record(feel.saysOnlyWhatItKnows(when: "a remembered Mac, to \(who)") {
+                XCTAssertTrue(line("Connecting… Last known: awake").exists, "still not heard from as the answer comes, to \(who)")
+                _ = try? Data(contentsOf: URL(string: "http://127.0.0.1:4173/sample/macs/go")!)
+                return answered.waitForExistence(timeout: 30)
+            }, name: "says only what it knows, to \(who)")
+            // What it finds is for whoever reads the report, but it has to have looked.
+            XCTAssertFalse(known.findings.contains(where: \.unchecked), known.text)
+            XCTAssertTrue(answered.exists, "it says what \(who) can do")
+            XCTAssertEqual(theirs.exists, port == 4181)
+            if port == 4181 { XCTAssertFalse(line("owner").exists || line("who owns").exists) }
             XCTAssertFalse(line("Connecting").exists)
             sleep(2)
             picture("heard from, to \(who)")

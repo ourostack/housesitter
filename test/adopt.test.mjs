@@ -94,6 +94,7 @@ test('adopt with no address tries every saved one, and takes only the KVM that s
   const away = await go({ [name]: pin }, { macs: { other: {} } });
   assert.equal(away.first.ok, true, away.first.detail);
   assert.deepEqual([away.asked, away.x.address], [[lan, name], name]);
+  assert.ok(away.first.detail.endsWith(`; certificate ${pin}, which matches the saved one`), away.first.detail);
   assert.deepEqual(away.f.s.saved.kvm.endpoints, saved.endpoints, 'the saved addresses stay as they were');
 
   assert.deepEqual((await go({ [lan]: pin, [name]: pin })).asked, [lan], 'at home it stays on the home network');
@@ -106,6 +107,7 @@ test('adopt with no address tries every saved one, and takes only the KVM that s
 
   assert.match((await go({ [lan]: 'AA:BB' })).first.detail, /the device at 192\.168\.1\.50 did not show .*, and kvm\.example\.ts\.net did not answer\. Away from home, check that Tailscale is on here/);
   assert.deepEqual((await go({ [name]: pin }, { kvm: { endpoints: saved.endpoints } })).asked, [lan], 'without a pin, only the usual address');
+  assert.match((await go({ [lan]: pin }, { kvm: { endpoints: saved.endpoints } })).first.detail, /\(trusted on first use: /, 'nothing saved to match');
   assert.match((await go({})).first.detail, /no KVM answered \(2 candidates: 192\.168\.1\.50, kvm\.example\.ts\.net\)\. Away from home, check that Tailscale is on here\. At home,/);
 });
 

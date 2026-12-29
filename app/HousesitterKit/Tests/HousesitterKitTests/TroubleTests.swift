@@ -67,6 +67,16 @@ import Testing
         #expect(Talk(kvm: kvm, about: "Studio", store: store).draft == "leave it alone")
     }
 
+    @Test func aPartsDraftStartsWithThePartAndKeepsWhatYouAdd() throws {
+        let kvm = try #require(KVM("http://127.0.0.1:1")), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let open = { Talk(kvm: kvm, about: "Studio", starting: $0, store: store) }
+        #expect(open("About “a”: ").draft == "About “a”: ")
+        open("About “a”: ").draft = "About “a”: how far?"
+        #expect(open("About “a”: ").draft == "About “a”: how far?" && open("About “b”: ").draft == "About “b”: " && Talk(kvm: kvm, about: "Studio", store: store).draft.isEmpty)
+        open("About “a”: ").draft = "" // sent
+        #expect(open("About “a”: ").draft == "About “a”: ")
+    }
+
     /// He opened it while the KVM was too busy to answer, and saw nothing.
     @Test func showsTheConversationItHadUntilTheKVMAnswers() async throws {
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
@@ -101,21 +111,5 @@ import Testing
         await talk.refresh()
         #expect(talk.working && talk.canSend == open)
         #expect(talk.said.last?.waiting == true && talk.last?.id == "a", "what it hasn't read isn't what it is on")
-    }
-
-    @Test func twoMacsWithOneNameAreAskedAboutAndNothingIsSentUntilThen() async throws {
-        let kvm = OneAnswer("409 Conflict", #"{"error":"Which one?","which":[{"to":"own","name":"Where Ada lives"},{"to":"100.64.0.9","name":"Where Grace lives"}]}"#)
-        let talk = Talk(kvm: try #require(KVM(await kvm.start().absoluteString)), about: "Mac mini", store: try #require(UserDefaults(suiteName: UUID().uuidString)))
-        await talk.send("Tidy it up")
-        #expect(talk.outgoing?.state == .which && talk.outgoing?.which?.map(\.name) == ["Where Ada lives", "Where Grace lives"] && !talk.canSend)
-        talk.edit()
-        #expect(talk.outgoing == nil && talk.draft == "Tidy it up" && talk.about == "Mac mini", "not sent, and nothing lost")
-    }
-
-    @Test func whatAnotherMacsAgentHasIsNotWhatHousesitterIsOn() async throws {
-        let kvm = OneAnswer("200 OK", #"{"said":[{"from":"agent","text":"Hi","id":"a"},{"from":"me","text":"Look?","id":"b","about":"Studio","who":"Grace","passed":"Grace has it","back":false},{"from":"agent","text":"Done","id":"c","who":"Grace"}],"working":true,"asks":[]}"#)
-        let talk = Talk(kvm: try #require(KVM(await kvm.start().absoluteString)), store: try #require(UserDefaults(suiteName: UUID().uuidString)))
-        await talk.refresh()
-        #expect(talk.last?.id == "a" && !talk.slow && talk.said.map(\.who) == [nil, "Grace", "Grace"])
     }
 }

@@ -3,6 +3,7 @@
 // one of them wrote. The heartbeat, the OS-update job and the KVM watch each ask, so each is checked by the others. All of
 // them run from one release: if that cannot load at all, the deploy says so, and after a restart the KVM's sitter does.
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { configPath, loadConfig } from './config.mjs';
@@ -75,9 +76,54 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
   return out;
 }
 
+function lockPass(state) {
+  fs.mkdirSync(state, { recursive: true });
+  const lock = path.join(state, 'agents.lock');
+  const owner = `owner-${process.pid}-${randomUUID()}`;
+  const staging = `${lock}.${owner}`;
+  const unlink = (file) => { try { fs.unlinkSync(file); } catch (e) { if (e.code !== 'ENOENT') throw e; } };
+  const rmdir = (dir) => { try { fs.rmdirSync(dir); } catch (e) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e; } };
+  const publish = () => {
+    try { fs.renameSync(staging, lock); return true; }
+    catch (e) { if (e.code === 'EEXIST' || e.code === 'ENOTEMPTY') return false; throw e; }
+  };
+  fs.mkdirSync(staging);
+  let held = false;
+  try {
+    fs.writeFileSync(path.join(staging, owner), '');
+    // Publish the owner and directory together: there is never an ownerless live lock.
+    held = publish();
+    if (!held) {
+      let owners;
+      try { owners = fs.readdirSync(lock); } catch (e) { if (e.code !== 'ENOENT') throw e; owners = []; }
+      for (const name of owners) {
+        const pid = name.match(/^owner-([1-9]\d*)-[0-9a-f-]{36}$/)?.[1];
+        if (!pid) throw new Error(`Unrecognized agent-health lock owner: ${name}`);
+        try { process.kill(Number(pid), 0); return null; }
+        catch (e) { if (e.code === 'EPERM') return null; if (e.code !== 'ESRCH') throw e; }
+        // Retire only this dead owner's unique marker. A delayed or crashed observer
+        // cannot unlink a successor's marker, and rmdir cannot remove its nonempty lock.
+        unlink(path.join(lock, name));
+      }
+      rmdir(lock);
+      held = publish();
+    }
+    return held ? () => { unlink(path.join(lock, owner)); rmdir(lock); } : null;
+  } finally {
+    if (!held) { unlink(path.join(staging, owner)); rmdir(staging); }
+  }
+}
+
 // One pass, at most every EVERY_MS whoever calls. A failure is reported when the next check finds it too, and a bad run only
 // when a second run in a row went bad, so one stumble is not news, in the middle of a long rate limit either. Once for each set of failures, and again when all is well.
-export async function pass({ state, now = Date.now(), tell, check = checkAgents, host = os.hostname().replace(/\.local$/, '') }) {
+export async function pass(options) {
+  const unlock = lockPass(options.state);
+  if (!unlock) return null;
+  try { return await checkPass(options); }
+  finally { unlock(); }
+}
+
+async function checkPass({ state, now = Date.now(), tell, check = checkAgents, host = os.hostname().replace(/\.local$/, '') }) {
   const st = readJson(fileOf(state), {});
   if (st.checked_at && now - Date.parse(st.checked_at) < EVERY_MS - 15000) return null;
   const adding = (a) => a.missing && a.no_answer; // not a failure to tell, nor the first of two
@@ -89,7 +135,7 @@ export async function pass({ state, now = Date.now(), tell, check = checkAgents,
   const bad = agents.filter((a) => a.state === 'failing');
   const again = bad.filter((a) => before(a) && !adding(a) && (!a.bad_run || a.runs !== a.since_runs));
   const next = { checked_at: iso(now), agents, told: st.told || '' };
-  writeJson(fileOf(state), next); // before the message, which can take a minute: the other job must not send it too
+  writeJson(fileOf(state), next); // Retain pacing and retry state if the message fails or the observer crashes.
   const key = again.map((a) => `${a.label}${a.kind ? `:${a.kind}` : ''}`).join(',');
   let text = null;
   const said = (a) => { const lines = a.log && /^its last run exited/.test(a.why) ? failingLines(a.log) : ''; return lines && `: ${lines}`; };

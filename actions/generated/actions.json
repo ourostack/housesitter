@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.17.19",
+  "generator": "ouro-actions 1.17.26",
   "set": "housesitter",
   "tool": "housesitter",
   "actions": [
@@ -13,7 +13,7 @@
       "output": {
         "report": {
           "label": "Status",
-          "description": "The status as one JSON object: name, kvm, sitter and sitter_via.",
+          "description": "The status as one JSON object: name, kvm, sitter and sitter_via. When sitter is null, sitter_read distinguishes unknown from unconfigured, with safe errors and the next command.",
           "kind": "string"
         }
       }

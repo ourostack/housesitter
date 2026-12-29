@@ -612,6 +612,37 @@ test('doctor: who can get into the KVM, each way as it was tried, and a hard fai
   assert.doesNotMatch(plain(buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status() }, now: NOW })), /KVM ACCESS/);
 });
 
+test('doctor reports failure-report choices read-only in JSON, plain and rendered views', () => {
+  const file = path.join(os.homedir(), 'recipient-studio.json');
+  const kvm = { endpoints: [{ url: 'https://studio.example.invalid' }], admin_password: 'env:FIXTURE_ADMIN', tls_sha256: 'fixture' };
+  fs.writeFileSync(file, JSON.stringify({ macs: { studio: { kvm, controllers: ['desk', 'air'] } } }));
+  const before = fs.readFileSync(file, 'utf8');
+  for (const [state, expected, exit] of [
+    ['missing', /nobody receives them.*no escalation grant file/, 3],
+    ['empty', /nobody receives them.*no active escalation holder/, 3],
+    ['untrusted', /unreadable, malformed or not trusted; not a missing choice/, 3],
+    ['malformed', /malformed entries.*coverage unknown/, 3],
+    ['configured', /1 recipient configured; delivery not tested/, 0],
+    ['unknown', /recipient unknown/, 0],
+  ]) {
+    const report = { state, ...(state === 'configured' ? { count: 1 } : {}) };
+    for (const flags of [['--json'], ['--plain'], ['--private']]) {
+      const result = spawnSync(process.execPath, ['--import', './test/fixtures/doctor-cli.mjs', 'bin/housesitter.mjs', 'doctor', 'studio', ...flags], {
+        cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', timeout: 60000,
+        env: {
+          ...process.env, HOUSESITTER_CONFIG: file, FIXTURE_ADMIN: 'fixture', FIXTURE_REPORTS: JSON.stringify(report),
+          FIXTURE_SIGNERS: JSON.stringify({ 'peer-mac-desk': true, 'peer-mac-laptop': true }), NO_COLOR: '1',
+        },
+      });
+      assert.equal(result.stderr, '');
+      assert.equal(result.status, exit, result.stdout);
+      if (flags.includes('--json')) assert.deepEqual(JSON.parse(result.stdout).kvm_reports, report);
+      else assert.match(result.stdout, expected);
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+    }
+  }
+});
+
 test('doctor: working root keys and passwords cannot stand in for controller signing keys', () => {
   const file = path.join(os.homedir(), 'studio.json');
   const kvm = { endpoints: [{ url: 'https://studio.example.invalid', label: 'fixture' }], admin_password: 'env:FIXTURE_ADMIN', tls_sha256: 'fixture' };

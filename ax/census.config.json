@@ -72,6 +72,10 @@
       "when": "Reaching the owner's phone when only a person can act right now."
     },
     {
+      "id": "other-macs",
+      "when": "Knowing how the owner's other Macs are and working on one of them, away from the Mac on this KVM's cables."
+    },
+    {
       "id": "peer-link",
       "when": "Talking with Ouroboros, the agent on the Mac, through the two secret gists both agents read."
     },
