@@ -20,10 +20,11 @@ class Element {
 }
 
 async function page(t, initial) {
-  const replies = new Map();
+  const replies = new Map(), held = [], timers = [], said = [];
   const server = http.createServer((req, res) => {
     const reply = replies.get(req.url.split('/')[1]);
     if (!reply) return req.socket.destroy();
+    if (reply === 'frozen') return held.push(req.socket);
     res.writeHead(reply.status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(reply.body));
   }).listen(0, '127.0.0.1');
@@ -35,6 +36,8 @@ async function page(t, initial) {
     if (!nodes.has(id)) nodes.set(id, new Element());
     return nodes.get(id);
   }, createElement: () => new Element() };
+  const line = document.getElementById('summary');
+  Object.defineProperty(line, 'textContent', { get() { return this.text; }, set(v) { this.text = v; said.push(v); } });
   let now = 100000;
   class Clock extends Date { static now() { return now; } }
   const origin = 'http://kvm.example';
@@ -44,15 +47,25 @@ async function page(t, initial) {
   const context = vm.createContext({
     document, location: { origin, href: `${origin}/` }, URL, AbortSignal, Date: Clock,
     Image: Element, localStorage: { getItem: () => JSON.stringify(initial), setItem() {} },
-    setTimeout: () => 0, clearTimeout() {},
+    setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.at(-1); }, clearTimeout: (x) => { if (x) x.ms = 0; },
     fetch: (url, options) => {
       const target = new URL(url, origin);
       return fetch(`http://127.0.0.1:${port}/${target.host}${target.pathname}`, options);
     },
   });
   vm.runInContext(`${source}\nlet view = null; globalThis.page = { refresh, open(id) { view = { name: 'mac', id }; mac(); } };`, context);
+  /** One round in which a KVM takes longer than the 1.5 seconds after which the page draws what it has, then gives no answer. */
+  const slow = async (frozen) => {
+    const round = context.page.refresh(), draws = timers.splice(0).find((x) => x.ms === 1500);
+    while (held.length < frozen) await new Promise((next) => setTimeout(next, 5));
+    draws.f();
+    now += 5000;
+    held.splice(0).forEach((socket) => socket.destroy());
+    await round;
+    now += 5000;
+  };
   return {
-    replies, refresh: () => context.page.refresh(), open: (id) => context.page.open(id),
+    slow, said, replies, refresh: () => context.page.refresh(), open: (id) => context.page.open(id),
     text: (id) => document.getElementById(id).textContent, advance: (ms) => { now += ms; },
   };
 }
@@ -142,3 +155,22 @@ test('with no usable answer at all, one that cannot check you does not speak for
     assert.match(p.text('summary'), /^Your KVMs answer, but can't check who you are/);
   }
 });
+
+for (const [what, macs, replies, line] of [
+  ['one frozen KVM', [remembered], { 'kvm.example': 'frozen' }, "Can't reach any KVM. Check that Tailscale is on; this is what they last said."],
+  ['two frozen KVMs', [remembered, { ...remembered, name: 'Garage', page: 'http://other.example/' }], { 'kvm.example': 'frozen', 'other.example': 'frozen' }, "Can't reach any KVM. Check that Tailscale is on; this is what they last said."],
+  ['one frozen and one that cannot check you', [remembered, { ...remembered, name: 'Garage', page: 'http://other.example/' }], { 'kvm.example': 'frozen', 'other.example': identity }, "Garage's KVM can't check who you are. Can't reach the rest: check that they have power and network."],
+  ['one frozen KVM whose Mac needed a look', [{ ...remembered, word: 'Off', tone: 'bad' }], { 'kvm.example': 'frozen' }, "Can't reach any KVM. Check that Tailscale is on; this is what they last said."],
+]) {
+  test(`${what}: the line stays the same from one try to the next, and an answer clears it`, async (t) => {
+    const p = await page(t, macs);
+    const frozen = Object.values(replies).filter((x) => x === 'frozen').length;
+    for (const [host, reply] of Object.entries(replies)) p.replies.set(host, reply);
+    for (let i = 0; i < 6; i += 1) await p.slow(frozen);
+    assert.deepEqual(p.said, ['Connecting…', line]);
+    p.replies.set('kvm.example', { status: 200, body: { macs: macs.map((m, i) => ({ ...m, word: 'Up', tone: 'good', here: !i })) } });
+    p.replies.set('other.example', { status: 200, body: { macs: macs.map((m, i) => ({ ...m, word: 'Up', tone: 'good', here: !!i })) } });
+    await p.refresh();
+    assert.deepEqual(p.said.slice(2), ['All well.']);
+  });
+}
