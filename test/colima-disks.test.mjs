@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createThrowawayColimaProfile, readColimaJob } from '../src/colima-disks.mjs';
 import { buildSweep, realDiskDeps, realOpenFresh } from '../src/disk-prune.mjs';
+import { agentPlist, SWEEP } from '../src/recovery.mjs';
 
 const GIB = 1073741824;
 const unrelated = { Label: 'test.unrelated', ProgramArguments: ['/usr/bin/true'], RunAtLoad: true };
@@ -80,6 +81,10 @@ test('macOS system jobs cannot erase the retained disk inventory', { skip: proce
   f.orphan('sample');
   f.disk('other');
   f.job('unrelated', unrelated);
+  fs.writeFileSync(path.join(f.agents, `${SWEEP}.plist`), agentPlist({
+    label: SWEEP, program: [process.execPath, path.join(f.home, 'housesitter.mjs'), 'build-sweep', '--if-due', '--quiet'],
+    env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: f.home }, every: 600, log: path.join(f.home, 'housesitter-build-sweep.launchd.log'),
+  }));
   const snapshot = () => ['sample', 'other'].map((profile) => {
     const file = path.join(f.disks, `colima-${profile}`, 'datadisk');
     const { dev, ino, birthtimeNs, ctimeNs, blocks } = fs.lstatSync(file, { bigint: true });
@@ -299,6 +304,40 @@ test('a denied job probe leaves allocations visible but cannot authorize handoff
   assert.equal(row.colima.incomplete, true);
   assert.deepEqual(f.effects, []);
   assert.equal(f.permissions.get('sample'), grant);
+});
+
+test('the home environment is not a disk reference, but a job watching that same folder is', async (t) => {
+  const f = fixture(t);
+  f.disk('sample');
+  const job = { ...unrelated, EnvironmentVariables: { HOME: f.home } };
+  f.job('home', job);
+  assert.equal((await buildSweep({}, f.d)).colima.retained_disks, 1);
+  f.job('home', { ...job, WatchPaths: [f.home] });
+  assert.equal((await buildSweep({}, f.d)).colima, undefined);
+});
+
+test('both report modes notice an alias retargeted between disks even with an unreadable job', async (t) => {
+  for (const dry_run of [false, true]) for (const incomplete of [false, true]) {
+    const f = fixture(t);
+    delete f.d.colima.simulation;
+    const dirs = [f.disk('first'), f.disk('second')], alias = path.join(f.home, 'storage');
+    fs.symlinkSync(f.agents, alias, 'junction');
+    if (incomplete) f.job('a', null);
+    f.job('watch', { ...unrelated, WatchPaths: [alias] });
+    const checked = [];
+    f.d.openFresh = (file) => {
+      checked.push(file);
+      if (checked.length === 1) {
+        fs.renameSync(alias, `${alias}.original`);
+        fs.symlinkSync(dirs.find((dir) => dir !== path.dirname(file)), alias, 'junction');
+      }
+      return false;
+    };
+    const row = await buildSweep({ dry_run }, f.d);
+    assert.equal(checked.length, 1);
+    assert.deepEqual(row.colima, { retained_disks: 1, allocated_bytes: fs.statSync(checked[0]).blocks * 512, incomplete });
+    assert.deepEqual(row.removed, []);
+  }
 });
 
 test('an alias newly pointing at a disk during the second check prevents handoff', async (t) => {
