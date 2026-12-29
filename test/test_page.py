@@ -111,6 +111,23 @@ class CheckIn(PageCase):
         self.see("hung")
         self.assertEqual([m["word"] for m in page.macs(NOW)], ["Frozen"])
 
+    def test_memory_usage_stays_visible_without_replacing_the_kvms_status(self):
+        problems = ["macOS's box saying that memory ran out is open on its screen", "most memory now: copilot 24.0 GB, claude 6.0 GB"]
+        for state in ("healthy", "degraded", "hung", "unknown"):
+            self.see(state)
+            self.assertIsNone(page.check_in({"name": "Mac mini", "problems": problems}, "m", NOW))
+            own, = page.macs(NOW)
+            self.assertIn("Most memory now: copilot 24.0 GB, claude 6.0 GB.", own["note"])
+            if state != "healthy":
+                word, tone, note = page.WORDS[state]
+                self.assertEqual((own["word"], own["tone"]), (word, tone))
+                self.assertTrue(own["note"].startswith(note))
+        self.see("healthy", at=NOW - 6 * 60000)
+        own, = page.macs(NOW)
+        self.assertIn("Most memory now:", own["note"])
+        self.assertIn("stopped looking", own["note"])
+        self.assertEqual(own["word"], "No news")
+
     def test_a_display_name_neither_moves_nor_hides_a_prompt(self):
         self.put("config.json", {"name": "birch-mini", "about": {"agent": "Birch"}})
         prompt = ["a system prompt is waiting on its screen"]

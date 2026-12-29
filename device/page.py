@@ -179,6 +179,8 @@ def macs(now=None):
             kvm.update(word="Needs a look", tone="warn", note=sentences(problems))
         elif kvm["note"] == NO_KVM and m["word"] in ("Awake", "Needs a look"):  # the Mac is fine without its KVM
             kvm.update(word=m["word"], tone="warn", at=m["at"], note=sentences(problems + [NO_KVM[:-1]]))
+        elif problems:
+            kvm["note"] = " ".join(filter(None, (kvm["note"], sentences(problems))))
     return sorted(out, key=lambda m: (order[m["tone"]], m["name"].lower()))
 
 
