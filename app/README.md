@@ -1,6 +1,6 @@
 # The iPhone app
 
-Every Mac with its real screen, what Housesitter is doing there and why, your hands on it when you ask for control, and one conversation with Housesitter.
+Every Mac with its real screen, what Housesitter is doing there and why, what you asked your agents for and who has it, your hands on a Mac when you ask for control, and one conversation with Housesitter.
 
 **Why a native app.** We looked at three routes:
 
@@ -22,6 +22,8 @@ Every Mac with its real screen, what Housesitter is doing there and why, your ha
 **Who may do what.** The KVM decides, not the app: only the owner's own iPhone or iPad, by its Tailscale identity, sees a screen, sends a key or reads the conversation (`may_control` in `device/page.py`). There is no password or key in the app.
 
 **What the window calls a Mac.** A name you chose stays. An existing Mac with an agent but no saved fleet name suggests its name in Settings at check-in. If that is only a hostname or two Macs share it, the app tries the agent and model, like “Birch’s Mac mini”. It keeps the original name for matching warnings and asking about the Mac.
+
+**What you asked for.** Every Mac tells every KVM what its agent was asked for, so the app asks them all and puts the answers together (`HousesitterKit/…/Wanted.swift`): the newest word on each part from a Mac that still reports, and whoever has it. What a Mac said before it went quiet stands apart with the time, and only when every Mac reports does the app say that nothing is waiting for you. A tap on a part writes to the agent that has it, on its own Mac.
 
 **Looking never touches the Mac.** The live picture is its own connection. The one that carries the pointer and keys opens when you ask for control, and closes when you stop.
 
