@@ -70,6 +70,7 @@ import Observation
     public func follow() async {
         silent = [:]
         askedWanted = .distantPast
+        if -heardWanted.timeIntervalSinceNow > 120 { wanted = nil }
         settle([], [:])
         while !Task.isCancelled {
             await refresh()
@@ -142,7 +143,9 @@ import Observation
         let kvms = Set(macs.filter(\.reached).compactMap(\.address))
         let said = await withTaskGroup(of: Said?.self) { group in
             for kvm in kvms { group.addTask { try? await kvm.ask("/api/asked", as: Said.self) } }
-            return await group.reduce(into: [Said]()) { if let said = $1 { $0.append(said) } }
+            var all: [Said] = []
+            for await said in group { if let said { all.append(said) } }
+            return all
         }
         if !said.isEmpty { (wanted, heardWanted) = (Wanted(said.flatMap(\.macs)), .now) } else if -heardWanted.timeIntervalSinceNow > 120 { wanted = nil }
     }

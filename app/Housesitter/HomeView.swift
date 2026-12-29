@@ -18,6 +18,9 @@ struct HomeView: View {
     @State private var asking: Asking?
     @State private var atDesk = false
     @State private var atAsked = false
+    /// Where you are in what you asked for. Here, because folding an iPhone Duo builds its sheet again.
+    @State private var askedPath: [String] = []
+    @State private var askedAbout: Asking?
     @State private var controlling: Mac.ID?
     /// The Mac whose screen has the whole phone, to watch.
     @State private var full: Mac.ID?
@@ -33,7 +36,8 @@ struct HomeView: View {
         OuroFoldReader { posture, _ in
             rooms(posture)
                 .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about, piece: $0.piece) }
-                .ouroFoldSheet(isPresented: $atAsked, closeLabel: nil) { AskedView() }
+                .ouroFoldSheet(isPresented: $atAsked, closeLabel: nil) { AskedView(path: $askedPath, asking: $askedAbout) }
+                .onChange(of: atAsked) { if !atAsked { (askedPath, askedAbout) = ([], nil) } }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
         .environment(\.sun, sun.dimmed(dark))

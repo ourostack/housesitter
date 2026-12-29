@@ -243,7 +243,7 @@ def save(name, value):
     os.replace(path + ".new", path)
 
 
-def check_in(body, device, now=None, here=""):
+def check_in(body, device, now=None, here="", login=None):
     """The Mac at this tailnet address says it's here, or that it's leaving. Returns None, or what is wrong with what it sent."""
     now = now or int(time.time() * 1000)
     if not isinstance(body, dict) or not line(body.get("name"), 64):
@@ -257,7 +257,7 @@ def check_in(body, device, now=None, here=""):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "problems": problems}
+        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "problems": problems, "login": login}
         names = body.get("display_names")
         if isinstance(names, list):
             valid = [n for n in names[:2] if line(n, 64) and n.strip()]
@@ -322,11 +322,19 @@ def hear_asked(body, device, now=None):
 
 
 def asked_for(now=None):
-    """What the owner asked each Mac's agent for, as that Mac last said it, and when. `quiet` is by this KVM's clock: a phone's may be wrong."""
+    """What the owner asked each Mac's agent for, as that Mac last said it, and when. `quiet` is by this KVM's clock: a phone's may be wrong.
+    One of the owner's whose agent takes messages but that never said has no `at`, so nobody takes its silence for nothing."""
     now = now or int(time.time() * 1000)
     macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
-    return {"macs": [dict({f: v for f, v in said.items() if f != "for"}, mac=macs[k]["name"], to=k, at=at[k], quiet=now - at[k] > QUIET_MS, takes=macs[k].get("takes") is True)
-                     for k, said in load("asked.json", {}).items() if k in macs and k in at and said.get("for") == owner]}
+    kept, out = load("asked.json", {}), []
+    for k, mac in macs.items():
+        said = kept.get(k)
+        said = said if said and k in at and said.get("for") == owner else None
+        if k not in listed(mac["name"]) or not said and not (mac.get("takes") is True and mac.get("agent") and mac.get("login") == owner):
+            continue
+        said = {f: v for f, v in said.items() if f != "for"} if said else {"agent": mac["agent"], "asks": [], "leave": []}
+        out.append(dict(said, mac=mac["name"], to=k, at=at[k] if k in at and kept.get(k, {}).get("for") == owner else None, takes=mac.get("takes") is True))
+    return {"macs": [dict(m, quiet=m["at"] is None or now - m["at"] > QUIET_MS) for m in out]}
 
 
 def may_control(login, address, run=subprocess.run):
@@ -1234,7 +1242,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/api/check-in":
                 # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
                 device = self.headers.get("X-Forwarded-For", "")
-                wrong = check_in(body, device, here=self.here())
+                wrong = check_in(body, device, here=self.here(), login=self.headers.get("Tailscale-User-Login"))
                 if not wrong:
                     said = {"ok": True}
                     if body.get("house") is True:

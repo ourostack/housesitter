@@ -403,6 +403,13 @@ import Testing
         #expect(both.things.map(\.group) == [.old], "a quiet Mac may still have it, so it isn't free either")
     }
 
+    /// A Mac that never told what it was asked keeps anyone from saying that nothing waits, until one KVM has heard it.
+    @Test func aMacThatNeverSaidIsNotSilentConsent() throws {
+        let never = try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "A", "mac": "one", "at": null, "quiet": true, "takes": true, "to": "one", "asks": [], "leave": []}"#.utf8))
+        #expect(Wanted([never]).quiet.map(\.heard) == [nil] && !Wanted([never]).told)
+        #expect(try Wanted([never, report("one", ask("x", open))]).quiet.isEmpty)
+    }
+
     /// Every KVM tells what every Mac said, one a little later than another.
     @Test func countsAMacOnceHoweverManyKVMsTellIt() throws {
         let leave = #"{"id": "l", "until": 9000}"#

@@ -8,10 +8,11 @@ struct AskedView: View {
     @Environment(Fleet.self) private var fleet
     @Environment(\.ouroFoldSheetClose) private var close
     @Environment(\.colorScheme) private var scheme
-    @State private var asking: Asking?
+    @Binding var path: [String]
+    @Binding var asking: Asking?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) { list }
                     .padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
@@ -30,7 +31,7 @@ struct AskedView: View {
 
     @ViewBuilder private var list: some View {
         if fleet.reachedAny == false {
-            Entry(text: "Can’t reach your Macs right now", why: "Who has what may have changed since, so it isn’t shown.", alarm: true)
+            Unreachable()
         } else if let wanted = fleet.wanted, !wanted.told {
             Text("None of your Macs say what they were asked yet. They do once Housesitter on them is up to date.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
         } else if let wanted = fleet.wanted {
@@ -49,7 +50,7 @@ struct AskedView: View {
             if !wanted.quiet.isEmpty {
                 heading("Not heard from lately")
                 ForEach(wanted.quiet, id: \.self) { agent in
-                    Entry(text: fleet.macs.title(of: agent.mac), why: "Last heard from \(agent.heard.ago). What \(agent.name.typeset) has there may have changed, and something may be waiting for you.")
+                    Entry(text: fleet.macs.title(of: agent.mac), why: agent.heard.map { "Last heard from \($0.ago). What \(agent.name.typeset) has there may have changed, and something may be waiting for you." } ?? "It doesn’t say what you asked \(agent.name.typeset) for, so something may be waiting for you.")
                 }
                 things(wanted, .old)
             }
@@ -73,6 +74,10 @@ struct AskedView: View {
         ForEach(wanted.things(group)) { thing in
             NavigationLink(value: thing.id) { Row(thing: thing) }.buttonStyle(.ouroPress)
         }
+    }
+
+    fileprivate struct Unreachable: View {
+        var body: some View { Entry(text: "Can’t reach your Macs right now", why: "Who has what may have changed since, so it isn’t shown.", alarm: true) }
     }
 
     private struct Row: View {
@@ -111,12 +116,16 @@ private struct ThingView: View {
         let house = Paint(scheme)
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if let thing = fleet.wanted?.things.first(where: { $0.id == id }) {
+                if fleet.reachedAny == false {
+                    AskedView.Unreachable()
+                } else if fleet.wanted == nil {
+                    Text("Asking your Macs…")
+                } else if let thing = fleet.wanted?.things.first(where: { $0.id == id }) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(thing.words).font(.title3.weight(.semibold)).foregroundStyle(house.ink).textSelection(.enabled).accessibilityAddTraits(.isHeader)
                         if let asked = thing.asked { Text("You asked \(asked.said).") }
                         if thing.group == .needsYou { Text("Its agent is waiting for you.").fontWeight(.medium).foregroundStyle(house.alarm) }
-                        if thing.group == .old, let agent = thing.keepers.first { Text("\(fleet.macs.title(of: agent.mac)) was last heard from \(agent.heard.ago), so this may have changed.").foregroundStyle(house.alarm) }
+                        if thing.group == .old, let agent = thing.keepers.first(where: \.quiet) { Text("\(fleet.macs.title(of: agent.mac)) was \(agent.since), so this may have changed.").foregroundStyle(house.alarm) }
                     }
                     VStack(alignment: .leading, spacing: 16) { ForEach(Array(thing.parts.enumerated()), id: \.offset) { part($1, of: thing) } }
                     if thing.parts.contains(where: { !$0.done && $0.who.isEmpty }) { Text("Someone may have started a part without saying so.") }
@@ -174,14 +183,18 @@ extension Wanted {
 
     func nothingWaits(_ macs: [Mac]) -> String {
         guard let one = quiet.first else { return "Nothing is waiting for you" }
-        return quiet.count == 1 ? "\(macs.title(of: one.mac)) was last heard from \(one.heard.ago)" : "\(quiet.count) Macs haven’t been heard from lately"
+        return quiet.count == 1 ? "\(macs.title(of: one.mac)) \(one.heard == nil ? "doesn’t say what you asked for" : "was \(one.since)")" : "\(quiet.count) Macs haven’t been heard from lately"
     }
+}
+
+private extension Wanted.Agent {
+    var since: String { heard.map { "last heard from \($0.ago)" } ?? "not heard from yet" }
 }
 
 private extension Wanted.Holder {
     func said(_ macs: [Mac]) -> String {
         let who = agent.name.typeset, place = "on \(macs.title(of: agent.mac))"
-        if agent.quiet { return "\(who) had it \(place), last heard from \(agent.heard.ago)" }
+        if agent.quiet { return "\(who) had it \(place), \(agent.since)" }
         if now { return "\(who) is on it, \(place)" }
         return next.map { "\(who) carries on \($0.said), \(place)" } ?? "\(who) carries on when what it waits for is ready, \(place)"
     }
@@ -208,8 +221,8 @@ private extension Wanted.Thing {
     }
 
     var progress: String {
-        let much = done == parts.count ? "Every part is done, but it isn’t closed yet" : parts.count == 1 ? "Not done yet" : "\(done) of \(parts.count) done"
-        guard let moved else { return parts.count == 1 ? much : much + ". No part finished yet" }
+        let much = parts.isEmpty ? "Not done yet" : done == parts.count ? "Every part is done, but it isn’t closed yet" : parts.count == 1 ? "Not done yet" : "\(done) of \(parts.count) done"
+        guard let moved else { return parts.count < 2 ? much : much + ". No part finished yet" }
         return much + (moved.seen ? ". Last part finished \(moved.at.said)" : ". Last part finished by \(moved.at.short)")
     }
 }
