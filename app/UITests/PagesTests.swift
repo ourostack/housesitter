@@ -37,6 +37,24 @@ import XCTest
         _ = see("Setting up the kitchen iMac")
         save("Its own work")
 
+        // The moments before an answer and without one, which everybody meets and whoever builds it seldom does (ouro-ui-apple#744).
+        start()
+        sleep(2)
+        app.terminate()
+        sample("hold")
+        start(fresh: false)
+        feel.expect(feel.savePage("Not answered yet: The house"))
+        tapAboveTheBox(see("Studio"), in: app)
+        _ = app.staticTexts["Studio"].firstMatch.waitForExistence(timeout: 20)
+        // Coming back starts its patience over, so a slow simulator still sees it connecting.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        _ = app.staticTexts["Studio"].firstMatch.waitForExistence(timeout: 20)
+        feel.expect(feel.savePage("Not answered yet: A Mac"))
+        _ = see("reach it right now")
+        save("No answer: A Mac")
+        sample("go")
+
         // Somebody new: a phone without Tailscale on, then the house with its hint still showing.
         app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "()"]
         app.launch()
@@ -46,8 +64,15 @@ import XCTest
         save("First run 2: The house")
     }
 
-    private func start(looked: String = "YES") {
-        app.launchArguments = ["-fresh", "YES", "-looked", looked, "-hour", "13", "-kvms", "(\"http://127.0.0.1:4173\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+    /// Asks the made-up Macs to hold their answers, or to give them (scripts/page-sample.py).
+    private func sample(_ what: String) {
+        let asked = expectation(description: "the sample was asked to \(what)")
+        URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:4173/sample/macs/\(what)")!) { _, _, _ in asked.fulfill() }.resume()
+        wait(for: [asked], timeout: 20)
+    }
+
+    private func start(looked: String = "YES", fresh: Bool = true) {
+        app.launchArguments = (fresh ? ["-fresh", "YES"] : []) + ["-looked", looked, "-hour", "13", "-kvms", "(\"http://127.0.0.1:4173\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
         app.launch()
         _ = see("Studio")
     }
