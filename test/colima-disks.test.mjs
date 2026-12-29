@@ -316,6 +316,34 @@ test('the home environment is not a disk reference, but a job watching that same
   assert.equal((await buildSweep({}, f.d)).colima, undefined);
 });
 
+test('a shell command with combined options cannot vouch for an unrelated job', async (t) => {
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  fs.symlinkSync(path.join(f.disks, 'colima-sample'), path.join(f.home, 'storage'), 'junction');
+  f.job('shell', { ...unrelated, EnvironmentVariables: { HOME: f.home }, ProgramArguments: ['/bin/zsh', '-lc', 'test -f ~/storage/datadisk'] });
+  const row = await buildSweep({}, f.d);
+  assert.equal(row.colima.incomplete, true);
+  assert.deepEqual(f.effects, []);
+  assert.equal(f.permissions.get('sample'), grant);
+});
+
+test('a failed reread cannot forget a protected alias seen earlier in the sweep', async (t) => {
+  for (const dry_run of [false, true]) {
+    const f = fixture(t);
+    f.disk('first');
+    f.disk('second');
+    const [first, second] = fs.readdirSync(f.disks);
+    const alias = path.join(f.home, 'storage');
+    fs.symlinkSync(path.join(f.disks, second), alias, 'junction');
+    const job = { ...unrelated, WatchPaths: [alias] };
+    f.job('watch', job);
+    let reads = 0;
+    f.d.colima = realDiskDeps({ home: f.home, volume: f.home, env: {}, colimaJobDirs: [f.agents], readColimaPlist: () => ++reads === 1 ? job : null }).colima;
+    const row = await buildSweep({ dry_run }, f.d);
+    assert.deepEqual(row.colima, { retained_disks: 1, allocated_bytes: fs.statSync(path.join(f.disks, first, 'datadisk')).blocks * 512, incomplete: true });
+  }
+});
+
 test('both report modes notice an alias retargeted between disks even with an unreadable job', async (t) => {
   for (const dry_run of [false, true]) for (const incomplete of [false, true]) {
     const f = fixture(t);
@@ -340,26 +368,28 @@ test('both report modes notice an alias retargeted between disks even with an un
   }
 });
 
-test('an alias newly pointing at a disk during the second check prevents handoff', async (t) => {
+for (const when of ['job scan', 'handle probe']) test(`an alias retargeted during the final ${when} prevents handoff`, async (t) => {
   const f = fixture(t);
-  await f.designate('sample');
+  const grant = await f.designate('sample');
   f.orphan('sample');
   const target = path.join(f.home, 'unrelated'), alias = path.join(f.home, 'storage');
   fs.mkdirSync(target);
   fs.symlinkSync(target, alias, 'junction');
-  f.job('alias', { ...unrelated, WatchPaths: [alias] });
-  const protection = f.d.colima.protection;
+  f.job('alias', { ...unrelated, EnvironmentVariables: { HOME: f.home }, WatchPaths: [alias] });
+  const deps = when === 'job scan' ? f.d.colima : f.d;
+  const key = when === 'job scan' ? 'protection' : 'openFresh', probe = deps[key];
   let checks = 0;
-  f.d.colima.protection = (...args) => {
+  deps[key] = (...args) => {
     if (++checks === 2) {
       fs.renameSync(alias, `${alias}.original`);
       fs.symlinkSync(path.join(f.disks, 'colima-sample'), alias, 'junction');
     }
-    return protection(...args);
+    return probe(...args);
   };
   await buildSweep({}, f.d);
   assert.equal(checks, 2);
   assert.deepEqual(f.effects, []);
+  assert.equal(f.permissions.get('sample'), grant);
 });
 
 test('ordinary dependencies never load grants or enable Colima handoff', async (t) => {
