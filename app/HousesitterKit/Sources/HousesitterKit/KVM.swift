@@ -2,17 +2,10 @@ import Foundation
 
 /// A KVM said no, or never answered.
 public struct KVMError: Error, Equatable {
-    /// One of several Macs with one name, told apart by who lives there.
-    public struct Which: Codable, Equatable, Hashable, Sendable {
-        public var to: String
-        public var name: String
-    }
     /// What the KVM said, when it answered.
     public var said: String?
     /// It answered that it won't: asking again changes nothing. False when nobody knows whether it did.
     public var refused = false
-    /// The Macs it could be about, when more than one has the name.
-    public var which: [Which] = []
     /// It could be reached and took too long.
     public var slow = false
     /// The HTTP status, when the KVM answered.
@@ -72,7 +65,7 @@ public struct KVM: Sendable, Hashable {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             let no = try? JSONDecoder().decode(Refusal.self, from: data)
-            throw KVMError(said: no?.error, refused: 400..<500 ~= status, which: no?.which ?? [], status: status)
+            throw KVMError(said: no?.error, refused: 400..<500 ~= status, status: status)
         }
         do { return try JSONDecoder().decode(Answer.self, from: data) } catch { throw KVMError() }
     }
@@ -80,4 +73,4 @@ public struct KVM: Sendable, Hashable {
 
 public struct Nothing: Decodable, Sendable {}
 
-private struct Refusal: Decodable { var error: String?, which: [KVMError.Which]? }
+private struct Refusal: Decodable { var error: String? }

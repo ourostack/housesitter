@@ -3,7 +3,7 @@ import OuroFeelCore
 import OuroHXTesting
 import XCTest
 
-/// Ouro Feel on every main screen, against the page's made-up Macs. It can't judge an open Duo yet (ouro-ui-apple#486).
+/// Ouro Feel on every main screen, against the page's made-up Macs, on an iPhone Duo shut, open and half open.
 @MainActor final class FeelTests: XCTestCase {
     private let sample = "http://127.0.0.1:4173"
     private let app = XCUIApplication()
@@ -54,6 +54,28 @@ import XCTest
         }
     }
 
+    /// Shut is `testEveryScreen`, which CI runs on a shut Duo of its own.
+    func testEveryScreenInEveryFold() async throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
+        let hinge = try OuroDuoHinge()
+        // Another test can leave the Duo on its side, and only its own button turns it back.
+        try hinge.set(.closed)
+        start("13")
+        for _ in 0..<3 where app.frame.width > app.frame.height { try hinge.rotateRight() }
+        XCTAssertGreaterThan(app.frame.height, app.frame.width, "the shut Duo is upright")
+        for (posture, name) in [(OuroDuoHinge.Posture.open, "open"), (.partiallyOpen, "half open")] {
+            try hinge.set(posture)
+            for (light, hour) in hours {
+                start(hour)
+                sleep(2)
+                try hinge.shot("feel \(name) \(light) the clock")
+                let feel = OuroFeel(app)
+                XCTContext.runActivity(named: "the clock on the house, \(name), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
+                try await walk("\(name), \(light)", hour: hour) { try hinge.shot("feel \(name) \(light) \($0)") }
+            }
+        }
+    }
+
     /// A long conversation used as a person does on the shut phone: open it, type, send, leave and come back. Its last
     /// message always shows, it never opens blank or away from its end, and the keyboard can always be put away.
     func testUsesALongChat() async throws {
@@ -96,12 +118,17 @@ import XCTest
         box.typeText("tell me in full what you did")
         sleep(1)
         check("with words typed") { app.seesLastAnswer(over: box) }
+        // Taken 3 s late, as on a slow network: a message list once stopped watching its end by then (ouro-ui-apple#529).
+        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/late")!)
         app.buttons["Send"].firstMatch.tap()
         // The first message asks whether answers may be sent as notifications. iOS keeps the answer, and `testTappingANotification` needs a yes.
         let yes = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch
-        if yes.waitForExistence(timeout: 3) { yes.tap() }
-        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes")
-        sleep(2)
+        let answered = app.newAnswer, end = Date(timeIntervalSinceNow: 30)
+        while !answered.exists, .now < end { if yes.waitForExistence(timeout: 0.5) { yes.tap() } }
+        XCTAssertTrue(answered.exists, "the answer comes")
+        if yes.waitForExistence(timeout: 2) { yes.tap() }
+        let (late, _) = try await URLSession.shared.data(from: URL(string: sample + "/sample/took-late")!)
+        XCTAssertEqual(try JSONDecoder().decode([String: Int].self, from: late), ["late": 1], "the message was taken late")
         check("once it answers") { app.seesNewAnswer(over: box) }
         XCUIDevice.shared.press(.home)
         sleep(8)
@@ -128,7 +155,7 @@ import XCTest
         // iOS keeps the answer when CI tries this again on the same phone, and then there is no offer.
         let offer = app.buttons["Get told when a Mac needs you"].firstMatch
         if offer.waitForExistence(timeout: 10) {
-            for _ in 0..<4 where !offer.isHittable { app.swipeUp() }
+            scroll(to: offer)
             offer.tap()
             let allow = springboard.alerts.buttons["Allow"].firstMatch
             XCTAssertTrue(allow.waitForExistence(timeout: 20), "iOS asks")
@@ -242,48 +269,60 @@ import XCTest
         _ = see("Studio")
     }
 
+    /// Drags the page up under what isn't on the screen yet. The drag is aimed at the window, because on an open Duo
+    /// `app.swipeUp()` moved nothing: XCTest then scrolled the row up itself, and its tap could miss (ouro-ui-apple#486).
+    private func scroll(to element: XCUIElement) {
+        let window = app.windows.firstMatch
+        for _ in 0..<6 where !element.isHittable {
+            let height = window.frame.height, side = window.frame.minX
+            let finger = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: element.frame.midX - side, dy: height * 0.7))
+            finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -height * 0.35)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+    }
+
     private func openItsWork() {
         let note = see("Housesitter is working on")
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        scroll(to: note)
         note.tap()
         _ = see("Setting up the kitchen iMac")
     }
 
     /// Each screen from a fresh start, so one that fails doesn't hide the next.
-    private func walk(_ posture: String, hour: String) async throws {
+    private func walk(_ posture: String, hour: String, shot: (String) throws -> Void = { _ in }) async throws {
         let feel = OuroFeel(app)
-        func look(_ screen: String) {
+        func look(_ screen: String) throws {
             sleep(2)
+            try shot(screen)
             XCTContext.runActivity(named: "\(screen), \(posture)") { _ in feel.look().forEach { feel.expect($0) } }
         }
         start(hour)
-        look("the house")
+        try look("the house")
         openItsWork()
-        look("its own work")
+        try look("its own work")
 
         start(hour)
         tapAboveTheBox(see("Studio"), in: app)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20))
-        look("a Mac")
+        try look("a Mac")
         control.tap()
         _ = see("The screen of Studio")
         app.buttons["Keyboard"].firstMatch.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-        look("controlling a Mac, typing")
+        try look("controlling a Mac, typing")
 
         // A long chat with the keyboard up.
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start(hour)
         let list = "Conversation with Housesitter"
         feel.expect(feel.listStaysFilled(list, for: 5) { [app] in app.buttons["Ask Housesitter"].firstMatch.tap() })
-        look("the chat")
+        try look("the chat")
         feel.expect(feel.listReachesTheSides(list))
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
         feel.expect(feel.listStaysFilled(list))
-        look("the chat, typing")
+        try look("the chat, typing")
         feel.expect(feel.clockStaysReadable(scrolling: list))
-        look("the chat, scrolled up")
+        try look("the chat, scrolled up")
         let jump = app.buttons["Jump to latest"].firstMatch
         if jump.exists { feel.expect(feel.listStaysFilled(list) { jump.tap() }) }
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()

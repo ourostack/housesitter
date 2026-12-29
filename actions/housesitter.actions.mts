@@ -10,7 +10,7 @@ export const status = defineAction({
   agent: "Read the Mac's KVM and sitter state: whether the KVM is reached, what the video and keyboard show, and the sitter's state. Changes nothing.",
   input: {},
   output: {
-    report: field.string({ label: "Status", description: "The status as one JSON object: name, kvm, sitter and sitter_via." }),
+    report: field.string({ label: "Status", description: "The status as one JSON object: name, kvm, sitter and sitter_via. When sitter is null, sitter_read distinguishes unknown from unconfigured, with safe errors and the next command." }),
   },
 });
 

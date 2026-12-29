@@ -111,6 +111,23 @@ class CheckIn(PageCase):
         self.see("hung")
         self.assertEqual([m["word"] for m in page.macs(NOW)], ["Frozen"])
 
+    def test_memory_usage_stays_visible_without_replacing_the_kvms_status(self):
+        problems = ["macOS's box saying that memory ran out is open on its screen", "most memory now: copilot 24.0 GB, claude 6.0 GB"]
+        for state in ("healthy", "degraded", "hung", "unknown"):
+            self.see(state)
+            self.assertIsNone(page.check_in({"name": "Mac mini", "problems": problems}, "m", NOW))
+            own, = page.macs(NOW)
+            self.assertIn("Most memory now: copilot 24.0 GB, claude 6.0 GB.", own["note"])
+            if state != "healthy":
+                word, tone, note = page.WORDS[state]
+                self.assertEqual((own["word"], own["tone"]), (word, tone))
+                self.assertTrue(own["note"].startswith(note))
+        self.see("healthy", at=NOW - 6 * 60000)
+        own, = page.macs(NOW)
+        self.assertIn("Most memory now:", own["note"])
+        self.assertIn("stopped looking", own["note"])
+        self.assertEqual(own["word"], "No news")
+
     def test_a_display_name_neither_moves_nor_hides_a_prompt(self):
         self.put("config.json", {"name": "birch-mini", "about": {"agent": "Birch"}})
         prompt = ["a system prompt is waiting on its screen"]
@@ -811,8 +828,8 @@ class Push(PageCase):
 
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
-        for about, says, never in ((None, "The only Mac you can see or touch is Mac mini, where Copilot lives.", "about"), ("Mac mini", "about “Mac mini”. The only Mac", "do nothing"),
-                                   ("Ada's [old] iMac", "do nothing to it or to yours", "Ada's agent")):
+        for about, says, never in ((None, "The screen, keyboard and power your tools reach are Mac mini's.", "about"), ("Mac mini", "about “Mac mini”. You look after every Mac", "Do nothing"),
+                                   ("Ada's [old] iMac", "Work on that one with mac_run, and do nothing to yours for this.", "Ada's agent")):
             heard = page.asked("tidy it up\n\n[please]", about)
             self.assertIn(says, heard)
             self.assertNotIn(never, heard.split("]\n\n")[0])
@@ -837,234 +854,166 @@ class Push(PageCase):
         self.assertEqual(told, ["leave"])
 
 
-class Mail(ServerCase):
-    """What the owner sends another Mac's own agent: kept here until that Mac has it, and never seen by the agent here."""
-    MAC, OTHER, ID = "100.64.0.9", "100.64.0.8", "11111111-2222-4333-8444-555555555555"
+class OneConversation(ServerCase):
+    """Whichever Mac a message is about, the agent here gets it, and no other agent does."""
+    ID = "11111111-2222-4333-8444-555555555555"
+
+    def test_every_message_goes_to_the_agent_here_and_a_check_in_carries_none(self):
+        told = []
+        for device, name, agent in (("100.64.0.9", "Studio", "Ada's agent"), ("100.64.0.8", "Studio", "Grace"), ("100.64.0.7", "Garage", None)):
+            page.check_in({"name": name, "agent": agent, "takes": True}, device)
+        with patch.object(page, "tell", lambda *a: told.append(a) or True), patch.object(page, "may_control", lambda *a, **k: True):
+            for about in ("Studio", "Garage", "Mac mini", "One that left", None):  # builds up to 27 call the words `message`, and two Macs may share a name
+                body = json.dumps({"message": "It's slow.\nLook?", "about": about, "id": self.ID})
+                self.assertEqual(self.ask("POST", "/api/talk", body, dict(ME, Origin="https://kvm-a.home.ts.net:8443", **{"X-Forwarded-Host": "kvm-a.home.ts.net:8443"}))[0], 200)
+                self.assertEqual(told.pop(), ("It's slow.\nLook?", self.ID, about))
+        code, said, _ = self.ask("POST", "/api/check-in", json.dumps({"name": "Studio", "agent": "Grace", "takes": True}), dict(ME, **{"X-Forwarded-For": "100.64.0.8"}))
+        self.assertEqual((code, json.loads(said)), (200, {"ok": True, "asked": False}))
+        self.assertEqual(self.ask("POST", "/api/mail", json.dumps({"message": self.ID, "id": "b" * 32, "text": "Done"}), dict(ME, **{"X-Forwarded-For": "100.64.0.8"}))[0], 404, "no other agent can answer here")
+
+
+class Jobs(ServerCase):
+    """What Housesitter has another Mac do: given to that Mac's address, once."""
+    MAC, OTHER, ID = "100.64.0.9", "100.64.0.8", "a" * 32
 
     def setUp(self):
         super().setUp()
-        heard, self.told, self.rang = {"events": []}, [], []
-        for name, value in (("Agent", type("A", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None})), ("recent", lambda line: heard),
-                            ("tell", lambda *a: self.told.append(a) or True), ("tell_phones", lambda *a: self.rang.append(a)), ("may_control", lambda *a, **k: True)):
-            p = patch.object(page, name, value)
-            p.start()
-            self.addCleanup(p.stop)
-        self.check_in()
+        self.put("config.json", {"name": "mini", "owner": "ada@example.com"})
+        for device, name in ((self.MAC, "Studio"), (self.OTHER, "Garage")):
+            page.check_in({"name": name, "agent": "Ada"}, device, owner=True)
+        p = patch.object(page, "job_for", lambda device, real=page.job_for: real(device, wait=0))
+        p.start()
+        self.addCleanup(p.stop)
 
-    def post(self, path, device="100.64.0.2", **body):
-        code, out, _ = self.ask("POST", path, json.dumps(body), dict(ME, **{"X-Forwarded-For": device, "Tailscale-User-Name": "=?utf-8?q?Ad=C3=A1_Example?="}, **({"Origin": "https://kvm-a.home.ts.net:8443", "X-Forwarded-Host": "kvm-a.home.ts.net:8443"} if path == "/api/talk" else {})))
+    def leave(self, job=ID, to=MAC, ago=0):
+        os.makedirs(os.path.join(page.HOME, "mac-jobs"), exist_ok=True)
+        self.put("mac-jobs/%s.json" % job, {"id": job, "to": to, "command": "uptime", "timeout_sec": 5, "picture": None, "at": time.time() - ago})
+
+    def ask_for(self, device, headers=ME, **body):
+        code, out, _ = self.ask("POST", "/api/jobs", json.dumps(body), dict(headers, **{"X-Forwarded-For": device}))
         return code, json.loads(out)
 
-    def check_in(self, device=MAC, name="Studio", takes=True):
-        return self.post("/api/check-in", device, name=name, agent="Ada's agent", takes=takes)[1].get("mail")
+    def test_a_job_goes_once_to_the_mac_it_is_for_and_only_that_mac_ends_it(self):
+        self.leave()
+        self.assertEqual(self.ask_for(self.OTHER), (200, {"job": None}))
+        self.assertEqual(self.ask_for(self.MAC), (200, {"job": {"id": self.ID, "command": "uptime", "timeout_sec": 5, "picture": None}}))
+        self.assertEqual(self.ask_for(self.MAC, id=self.ID, code=0)[0], 404, "nobody took it yet")
+        self.assertEqual(self.ask_for(self.OTHER, take=self.ID)[0], 404)
+        for _ in range(2):
+            self.assertEqual(self.ask_for(self.MAC, take=self.ID), (200, {"ok": True}), "said again after a lost answer")
+        self.assertEqual(self.ask_for(self.MAC), (200, {"job": None}))
+        self.assertEqual(self.ask_for(self.OTHER, id=self.ID, code=0)[0], 404)
+        for _ in range(2):
+            self.assertEqual(self.ask_for(self.MAC, id=self.ID, code=0, stdout="up 3 days", stderr=7), (200, {"ok": True}))
+        self.assertEqual(page.load("mac-jobs/%s.done" % self.ID, None), {"code": 0, "timed_out": False, "cut": False, "stdout": "up 3 days", "stderr": "", "picture": ""})
 
-    def send(self, turn=ID, **more):
-        return self.post("/api/talk", **dict({"message": "It's slow.\nLook?", "about": "Studio", "id": turn}, **more))
+    def test_one_that_waited_too_long_never_runs(self):
+        self.leave(ago=page.JOB_WAITS_S + 1)
+        self.assertEqual(self.ask_for(self.MAC), (200, {"job": None}))
+        os.rename(os.path.join(page.HOME, "mac-jobs", self.ID + ".json"), os.path.join(page.HOME, "mac-jobs", self.ID + ".back"))
+        self.assertEqual(self.ask_for(self.MAC, take=self.ID)[0], 404, "nor one that was taken back after it was offered")
 
-    def said(self):
-        return page.conversation()["said"]
+    def test_strangers_web_pages_and_macs_that_never_checked_in_get_none(self):
+        self.leave()
+        self.assertEqual(self.ask_for("100.64.0.7")[0], 404)
+        self.assertEqual(self.ask_for(self.MAC, {"Tailscale-User-Login": "eve@example.com"})[0], 403)
+        self.assertEqual(self.ask_for(self.MAC, dict(ME, Origin="https://evil.example"))[0], 403)
+        self.assertEqual(self.ask_for(self.MAC, {})[0], 403)
+        self.assertEqual(self.ask_for(self.MAC, id="../x")[1], {"job": {"id": self.ID, "command": "uptime", "timeout_sec": 5, "picture": None}}, "an id that is none ends nothing")
 
-    def later(self, minutes):
-        self.put("macs.json", {k: dict(m, at=m["at"] - minutes * 60000) for k, m in page.load("macs.json", {}).items()})
 
-    def test_it_waits_for_its_mac_and_is_answered_there(self):
-        self.assertEqual(self.send(), (200, {"ok": True}))
-        self.assertEqual(self.send(), (200, {"ok": True}), "sent again after a lost reply")
-        self.assertEqual([row["passed"] for row in self.said()], ["Ada’s agent hasn’t got this yet"])
-        self.assertEqual(self.check_in(self.OTHER, "Studio B"), [], "another Mac never gets it")
-        for _ in range(2):  # given again until that Mac says its agent has it
-            [got] = self.check_in()
-            self.assertEqual({k: got[k] for k in ("id", "text", "about", "by")}, {"id": self.ID, "text": "It's slow.\nLook?", "about": "Studio", "by": "Adá Example"})
-        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may not have this yet", "handed over isn't had")
-        for wrong in (self.OTHER, "100.64.0.2"):
-            self.assertEqual(self.post("/api/mail", wrong, message=self.ID)[0], 404)
-            self.assertEqual(self.post("/api/mail", wrong, message=self.ID, id="b" * 32, text="Not me")[0], 404)
-        self.assertEqual(self.post("/api/mail", self.MAC, message=self.ID)[0], 200)
-        self.assertEqual((self.said()[0]["passed"], self.check_in()), ("Ada’s agent has it", []))
-        for answer, new in (("b", True), ("b", False), ("c", True)):
-            self.assertEqual(self.post("/api/mail", self.MAC, message=self.ID, id=answer * 32, text="Done " + answer), (200, {"ok": True, "new": new}))
-        self.assertEqual([(row["from"], row.get("who"), row["text"]) for row in self.said()], [("me", "Ada’s agent", "It's slow.\nLook?"), ("agent", "Ada’s agent", "Done b"), ("agent", "Ada’s agent", "Done c")])
-        self.assertEqual(self.rang, [("answer", "b" * 32), ("answer", "c" * 32)], "one notification for each")
-        self.assertEqual(self.told, [], "and the agent here never had any of it")
-        self.assertEqual(self.post("/api/mail", self.MAC, message=self.ID, id="nope", text="x")[0], 400)
-        self.assertEqual(self.ask("POST", "/api/mail", json.dumps({"message": self.ID}), dict(ME, Origin="https://evil.example", **{"X-Forwarded-For": self.MAC}))[0], 403)
+class Asked(ServerCase):
+    """What the owner asked a Mac's own agent for, as that Mac says it."""
+    MAC, OTHER = "100.64.0.9", "100.64.0.8"
 
-    def test_it_is_kept_while_the_kvm_restarts_and_the_mac_is_away(self):
-        self.send()
-        for minutes, more in ((5, ""), (180, ". Studio may need a look."), (60 * 72, ". Studio may need a look.")):
-            self.later(minutes)
-            self.assertEqual(self.said()[0]["passed"], "Ada’s agent hasn’t got this yet" + more)
-        self.assertNotIn("quiet", self.said()[0], "builds up to 20 offer that Mac's window for it, where there is nothing to do")
-        self.assertEqual([m["id"] for m in self.check_in()], [self.ID], "from the file, as after a restart")
+    def setUp(self):
+        super().setUp()
+        p = patch.object(page, "may_control", lambda *a, **k: True)
+        p.start()
+        self.addCleanup(p.stop)
 
-    def test_a_message_for_a_mac_that_left_says_it_may_never_arrive(self):
-        self.send()
-        self.put("macs.json", {})
-        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may never get this, because Housesitter no longer hears from Studio.")
+    def post(self, path, device, **body):
+        code, out, _ = self.ask("POST", path, json.dumps(body), dict(ME, **{"X-Forwarded-For": device}))
+        return code, json.loads(out)
 
-    def test_a_late_message_is_about_the_agent_and_names_its_mac_only_when_that_must_change(self):
-        self.send()
-        self.later(5)
-        for word, words in (("Awake", ""),
-                            ("Off", ". It will once Studio is turned on."),
-                            ("Frozen", ". It will once Studio is restarted."),
-                            ("Waiting for its password", ". It will once Studio is unlocked."),
-                            ("Not answering", "")):
-            now = int(time.time() * 1000)
-            row = {"name": "Studio", "kind": None, "agent": "Ada's agent", "word": word, "tone": "good" if word == "Awake" else "bad", "note": None, "at": now, "since": None}
-            self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
-            self.assertEqual(self.said()[0]["passed"], "Ada’s agent hasn’t got this yet" + words)
-        row.update(word="Off", agent="Grace")
-        self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
-        self.assertNotIn("Studio", self.said()[0]["passed"], "a KVM's Mac with another agent is another Mac")
-        row.update(agent="Ada's agent")
-        self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": row, "read": now, "listed": now, "online": True}})
+    def check_in(self, device=MAC, name="Studio"):
+        return self.post("/api/check-in", device, name=name, agent="Ada's agent", takes=True)
+
+    ASKED = {"agent": "Ada’s agent", "leave": [{"id": "l1", "tool": "shell", "until": 5}], "asks": [{"id": "a1", "words": "paint\nthe shed", "asked": 1, "changed": 2, "waits": False, "parts": [
+        {"text": "buy paint", "done": True, "at": 2}, {"text": "paint it", "done": False, "who": {"now": True, "next": None}}]}]}
+
+    def tell_asked(self, device=MAC, headers=(), **more):
+        code, out, _ = self.ask("POST", "/api/asked", json.dumps(dict(self.ASKED, **more)), dict(ME, **dict({"X-Forwarded-For": device}, **dict(headers))))
+        return code, json.loads(out)
+
+    def asked_for(self):
+        return json.loads(self.ask("GET", "/api/asked")[1])["macs"]
+
+    def test_what_the_owner_asked_for_is_kept_for_the_app_with_when_it_was_said(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.assertIs(self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True)[1]["asked"], True)
+        self.assertEqual([(m["mac"], m["at"], m["quiet"], m["asks"]) for m in self.asked_for()], [("Studio", None, True, [])], "its silence isn't nothing")
+        self.assertEqual(self.tell_asked(), (200, {"ok": True}))
+        [mac] = self.asked_for()
+        self.assertEqual(mac["id"], self.MAC)
+        self.assertEqual((mac["mac"], mac["quiet"], mac["asks"][0]["words"], mac["asks"][0]["parts"][1]["who"], mac["leave"][0]["tool"]), ("Studio", False, "paint\nthe shed", {"now": True, "next": None}, "shell"))
+        self.put("asked-at.json", {self.MAC: mac["at"] - page.QUIET_MS - 1000})
+        self.assertIs(self.asked_for()[0]["quiet"], True, "a Mac that checks in but no longer says this is quiet about it")
+        self.assertEqual(self.tell_asked(asks=[], leave=[])[0], 200)
+        self.assertEqual([(m["quiet"], m["asks"]) for m in self.asked_for()], [(False, [])])
+
+    def test_only_the_owners_own_macs_say_what_was_asked(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         self.check_in()
-        self.later(5)
-        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may not have this yet. It will once Studio is turned on.", "its Mac collected it, then went quiet")
+        other = {"Tailscale-User-Login": "someone@example.com"}
+        self.assertIs(json.loads(self.ask("POST", "/api/check-in", json.dumps({"name": "Guest", "agent": "Bea", "takes": True}), dict(ME, **dict(other, **{"X-Forwarded-For": self.OTHER})))[1])["asked"], False)
+        self.assertEqual(self.tell_asked(self.OTHER, other)[0], 403)
+        self.assertEqual(self.tell_asked(headers={"Origin": "https://evil.example"})[0], 403)
+        self.assertEqual(self.tell_asked("100.64.0.77")[0], 400, "a Mac that never checked in")
+        for wrong in ({"asks": [{"id": "a1"}]}, {"asks": None}, {"agent": ""}, {"leave": [{"id": "l1", "tool": 3, "until": 5}]}):
+            self.assertEqual(self.tell_asked(**wrong)[0], 400)
+        self.assertEqual([(m["id"], m["at"]) for m in self.asked_for()], [(self.MAC, None)], "nor does a guest's Mac count as silent")
+        with patch.object(page, "may_control", lambda *a, **k: False):
+            self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
 
-    def test_an_agent_without_a_name_is_still_not_a_mac(self):
-        self.post("/api/check-in", self.MAC, name="Studio", takes=True)
-        self.send()
-        self.assertEqual(self.said()[0]["passed"], "The agent on Studio hasn’t got this yet")
-        self.post("/api/check-in", self.MAC, name="Studio", takes=False)
-        self.assertEqual(self.send("b" * 32)[1]["error"], "No agent on Studio gets messages from the app, so nobody got this.")
+    def test_a_mac_that_joined_tailscale_again_is_not_two_macs_but_two_of_one_name_are(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        for device in (self.MAC, self.OTHER):
+            self.check_in(device)
+            self.assertEqual(self.tell_asked(device)[0], 200)
+        macs = page.load("macs.json", {})
+        macs[self.MAC]["at"] = macs[self.OTHER]["since"] + 1
+        macs[self.OTHER]["at"] += 2 * 86400000
+        self.put("macs.json", macs)
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "both were here at once")
+        macs[self.MAC]["at"] = macs[self.OTHER]["since"] - 1
+        self.put("macs.json", macs)
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER])
 
-    def test_a_mac_that_joined_tailscale_again_gets_what_waited(self):
-        self.send()
-        self.later(5)
-        self.assertEqual(self.check_in(self.OTHER), [], "for a day it may be a second Mac")
-        self.assertEqual(self.said()[0]["passed"], "Ada’s agent may never get this, because more than one Mac is called Studio.")
-        self.later(60 * 25)
-        self.post("/api/check-in", "100.64.0.7", name="Studio", agent="Grace", takes=True)
-        self.assertEqual(page.due("100.64.0.7"), [], "never another agent's Mac")
-        self.assertEqual([m["id"] for m in self.check_in(self.OTHER)], [self.ID])
-        self.assertEqual(self.post("/api/mail", self.OTHER, message=self.ID, id="b" * 32, text="Done")[0], 200)
-        self.assertEqual(self.said()[0]["passed"], "Ada’s agent has it")
-
-    def test_a_laptop_back_at_a_new_address_after_a_month_still_gets_it_and_can_answer(self):
-        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True, sleeps=True)
-        self.send()
-        self.send("b" * 32)
-        self.post("/api/mail", self.MAC, message="b" * 32)
-        self.check_in(self.OTHER)
-        self.assertEqual(self.post("/api/mail", self.OTHER, message="b" * 32, id="c" * 32, text="Done")[0], 200, "at once, from the new address")
-        self.assertEqual(self.post("/api/mail", self.OTHER, message=self.ID, id="d" * 32, text="Done")[0], 404, "but not one it never had")
-        self.later(60 * 24 * 31)
-        self.assertEqual([m["id"] for m in self.check_in(self.OTHER)], [self.ID], "and never again the one its agent has")
-
-    def test_a_new_mac_with_a_renamed_ones_old_name_gets_none_of_its_messages(self):
-        self.send()
-        self.check_in(name="Studio old")
-        self.assertEqual(self.check_in(self.OTHER), [])
-        self.assertEqual([m["id"] for m in self.check_in(name="Studio old")], [self.ID])
-
-    def test_it_can_be_taken_back_and_says_when_it_may_have_been_seen(self):
-        self.send()
-        self.assertEqual(self.post("/api/talk", take_back=self.ID), (200, {"unseen": True}))
-        self.assertEqual((self.said()[0]["passed"], self.said()[0]["back"], self.check_in()), ("Taken back", False, []))
-        self.send("b" * 32)
+    def test_a_mac_whose_agent_does_not_say_is_never_taken_for_one_with_nothing(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         self.check_in()
-        self.assertEqual(self.post("/api/talk", take_back="b" * 32), (200, {"unseen": False}))
-        self.assertEqual((self.said()[1]["passed"], self.check_in()), ("Taken back, but Ada’s agent may have seen it", []))
-        self.post("/api/mail", self.MAC, message="b" * 32)
-        self.assertEqual(self.said()[1]["passed"], "Taken back, but Ada’s agent has it")
-        self.send("c" * 32)
-        self.post("/api/mail", self.MAC, message="c" * 32)
-        self.assertEqual((self.post("/api/talk", take_back="c" * 32)[1], self.said()[2]["passed"]), ({"unseen": False}, "Ada’s agent has it"), "too late")
-        self.assertEqual(self.post("/api/talk", cancel="d" * 32), (200, {"sent": False}))
-        self.assertEqual(self.send("d" * 32)[0], 410, "one the phone gave up on never goes")
-        self.assertEqual(self.post("/api/talk", cancel="c" * 32), (200, {"sent": True}))
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=False)
+        self.assertEqual([(m["at"], m["asks"]) for m in self.asked_for()], [(None, [])], "nor is what it said before kept up")
+        macs = page.load("macs.json", {})
+        del macs[self.MAC]["for"]
+        self.put("macs.json", macs)
+        self.assertEqual([m["at"] for m in self.asked_for()], [None], "last heard before the KVM kept whose it is")
+        self.post("/api/check-in", self.MAC, name="Studio")
+        self.assertEqual(self.asked_for(), [], "no agent lives there")
 
-    def test_two_macs_with_one_name_are_told_apart_by_you(self):
-        self.post("/api/check-in", self.OTHER, name="Studio", agent="Grace", takes=True)
-        code, asked = self.send()
-        self.assertEqual((code, sorted(w["to"] for w in asked["which"])), (409, [self.OTHER, self.MAC]))
-        self.assertEqual((self.said(), self.told), ([], []), "nothing went to either")
-        self.assertEqual(self.send(to="100.64.0.77")[0], 409)
-        self.assertEqual(self.send(to=self.OTHER)[0], 200)
-        self.assertEqual((self.check_in(), [m["id"] for m in page.due(self.OTHER)]), ([], [self.ID]))
-
-    def test_a_mac_that_takes_none_says_so_and_this_kvms_own_goes_to_the_agent_here(self):
-        self.check_in(takes=False)
-        self.assertEqual(self.send()[0], 409)
-        self.assertIn("Ada’s agent can’t get messages from the app", self.send()[1]["error"])
-        self.post("/api/check-in", "100.64.0.7", name="Mac mini", agent=page.own_mac(0)["agent"], takes=True)
-        self.assertEqual(self.send(about="Mac mini")[0], 200)
-        self.assertEqual(([t[0] for t in self.told], page.mail()), (["It's slow.\nLook?"], []))
-
-    def test_leave_given_to_the_agent_here_sends_it_no_message(self):
-        with patch.object(page.Agent, "ask", lambda *a, **k: {}, create=True):
-            self.assertEqual(self.post("/api/talk", ask="r1", allow=True), (200, {"ok": True}))
-        self.assertEqual((self.told, page.mail()), ([], []))
-
-    def test_twins_with_a_kvm_never_get_each_others_messages(self):
-        own = page.own_mac(0)
-        self.check_in("100.64.0.7", own["name"])  # another Mac, with this KVM's Mac's name and another agent
-        code, asked = self.send(about=own["name"])
-        self.assertEqual((code, sorted(w["to"] for w in asked["which"])), (409, ["100.64.0.7", "own"]))
-        self.post("/api/check-in", "100.64.0.6", name=own["name"], agent=own["agent"], takes=True)  # this KVM's own Mac
-        self.assertEqual(sorted(w["to"] for w in self.send(about=own["name"])[1]["which"]), ["100.64.0.7", "own"], "listed once")
-        now = int(time.time() * 1000)
-        self.put("kvms.json", {"kvm-b.home.ts.net": {"mac": {"name": "Studio", "agent": "Ada's agent", "word": "Awake", "tone": "good", "note": None}, "read": now, "listed": now, "online": True}})
-        self.assertEqual(self.send("a" * 32)[0], 200, "one Mac, known by its KVM and by itself")
-        self.post("/api/check-in", self.OTHER, name="Studio", agent="Grace", takes=True)
-        self.assertEqual(sorted(w["to"] for w in self.send("b" * 32)[1]["which"]), [self.OTHER, self.MAC])
-        self.assertEqual(self.send("b" * 32, to="100.64.0.77")[0], 409, "one that is gone is not swapped for its twin")
-        self.assertEqual(self.told, [])
-
-    def test_twins_that_nothing_tells_apart_get_nothing_and_a_new_address_is_no_twin(self):
-        self.check_in(self.OTHER)
-        self.assertIn("can’t be told apart", self.send()[1]["error"])
-        self.later(60 * 23)
-        self.check_in(self.OTHER)
-        self.assertIn("can’t be told apart", self.send()[1]["error"], "it may be off for the night")
-        self.later(60 * 25)
-        self.check_in(self.OTHER)
-        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True, sleeps=True)
-        self.later(60 * 25)
-        self.check_in(self.OTHER)
-        self.assertIn("can’t be told apart", self.send()[1]["error"], "a laptop may be away for days")
+    def test_a_new_owner_never_reads_what_the_last_one_asked(self):
+        new = "new@example.com"
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         self.check_in()
-        self.later(60 * 25)
-        self.check_in(self.OTHER)
-        self.assertEqual(self.send()[0], 200)
-        self.assertEqual([m["to"] for m in page.mail()], [self.OTHER])
-
-    def test_no_waiting_message_is_dropped_for_newer_ones(self):
-        ids = ["%032x" % i for i in range(160)]
-        for turn in ids[:120]:
-            self.send(turn)
-            self.post("/api/mail", self.MAC, message=turn)
-        self.assertEqual(len(page.mail()), 120, "each may still be answered")
-        for turn in ids[:120]:
-            self.assertEqual(self.post("/api/mail", self.MAC, message=turn, id=turn, text="Done")[0], 200)
-        self.assertEqual([m["id"] for m in page.mail()], ids[20:120])
-        self.assertEqual({self.send(turn)[0] for turn in ids[120:]}, {200})
-        self.assertEqual([self.send("%032x" % (200 + i))[0] for i in range(11)], [200] * 10 + [409])
-        self.assertEqual(len(self.check_in()), 50)
-
-    def test_what_a_mac_says_now_is_what_you_read(self):
-        self.send()
-        self.check_in(takes=False)
-        self.assertEqual(self.said()[0]["passed"], "Ada’s agent no longer gets messages from the app, and doesn’t have this.")
-        self.assertEqual(self.send("b" * 32, message="a\0b")[0], 400, "no program takes that as its input")
-
-    def test_answers_from_other_macs_are_read_while_the_agent_here_is_down(self):
-        self.send()
-        self.post("/api/mail", self.MAC, message=self.ID, id="b" * 32, text="Done")
-        for error in (OSError("no agent"), ValueError("it said no")):
-            with patch.object(page, "recent", side_effect=error):
-                self.assertEqual([row["text"] for row in self.said()], ["It's slow.\nLook?", "Done", "Housesitter isn’t answering just now, so some of its messages may be missing here."])
-        page.mail(lambda kept: [])
-        with patch.object(page, "recent", side_effect=OSError("no agent")):
-            self.assertRaises(OSError, page.conversation)
-
-    def test_a_message_sent_again_stays_with_the_agent_it_was_for(self):
-        self.send()
-        self.put("macs.json", {})
-        self.assertEqual(self.send(), (200, {"ok": True}))
-        self.assertEqual(self.told, [])
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.put("config.json", {"owner": new})
+        self.assertEqual(page.asked_for(), {"macs": []})
+        self.check_in(self.OTHER, "Studio B")
+        self.assertEqual(self.tell_asked(self.OTHER, {"Tailscale-User-Login": new})[0], 200)
+        self.assertEqual([m["mac"] for m in page.asked_for()["macs"] if m["asks"]], ["Studio B"])
+        self.assertNotIn(self.MAC, page.load("asked.json", {}), "nor is it kept")
 
 
 class Shared(unittest.TestCase):

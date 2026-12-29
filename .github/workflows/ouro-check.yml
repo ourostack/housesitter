@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -16,6 +17,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install --omit=dev --no-audit --no-fund
+      - name: Check synthetic memory reporting and the page store
+        run: |
+          node --test test/memory.test.mjs test/page-status.test.mjs
+          python3 -m unittest discover -s test -p test_page.py
       - id: ouro
         run: |
           commit=$(jq -r '.sources[] | select(.id == "ourostack-ouro-ui-ax").commit' upstream-sources.lock.json)
@@ -32,8 +41,20 @@ jobs:
             registry/ouro
       - run: |
           python3 scripts/page-sample.py 4173 &
+          python3 test/fixtures/memory-page.py 4188 "$RUNNER_TEMP/memory-report-$GITHUB_RUN_ID" &
           # A minute: ten seconds wasn't enough when the page's `node` was slow or stuck (run 52218085028).
           curl -fsS --retry 60 --retry-connrefused --retry-delay 1 http://127.0.0.1:4173/ > /dev/null
+          curl -fsS --retry 60 --retry-connrefused --retry-delay 1 http://127.0.0.1:4188/api/macs > /dev/null
       - uses: ./.ouro-ui/.github/actions/check
         with:
-          targets: http://127.0.0.1:4173/
+          targets: http://127.0.0.1:4173/ http://127.0.0.1:4188/
+      - name: Prove the memory report on the real Mac page, phone first
+        if: ${{ !cancelled() }}
+        env:
+          MEMORY_EVIDENCE: ${{ runner.temp }}/memory-report-${{ github.run_id }}/evidence
+        run: node --test test/memory-page.browser.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-report
+          path: ${{ runner.temp }}/memory-report-${{ github.run_id }}/evidence

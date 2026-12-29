@@ -19,7 +19,7 @@ struct HouseNote: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(lead).fontWeight(alarm ? .semibold : .regular).foregroundStyle(alarm ? house.ink : house.soft)
                     Text(text).fontWeight(alarm ? .regular : .semibold).foregroundStyle(alarm ? house.alarm : house.ink).lineLimit(type.isAccessibilitySize ? 4 : 2)
-                    if let more { Text(more).foregroundStyle(house.soft) }
+                    if let more { Text(more).foregroundStyle(house.soft).lineLimit(type.isAccessibilitySize ? 4 : 2) }
                 }
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                 if !type.isAccessibilitySize { Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(house.soft).accessibilityHidden(true) }

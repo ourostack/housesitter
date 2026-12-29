@@ -8,6 +8,7 @@ import { isIPv4 } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { secretStore } from './config.mjs';
+import { tail } from './fleet-run.mjs';
 import * as O from './outbox.mjs';
 import { oomResponse, replyState } from './watchdog.mjs';
 
@@ -18,7 +19,7 @@ export const knownHostsPath = (name, home = os.homedir()) => path.join(home, '.s
 
 export function kvmHost(mac) {
   const e = mac.kvm?.endpoints?.[0];
-  return e ? new URL(e.url).hostname.replace(/\.ts\.net\.$/, '.ts.net') : null;
+  return e && URL.canParse(e.url) ? new URL(e.url).hostname.replace(/\.ts\.net\.$/, '.ts.net') : null;
 }
 
 // To find out whether one key gets in: only that key (not ssh-agent's, nor a connection already open), and only to the pinned KVM.
@@ -35,7 +36,7 @@ export function sshRunner(name, address, { run = spawnSync, home = os.homedir(),
   if (pinAs) args.push(...pinArgs(pinAs));
   return async (cmd, input) => {
     const r = run('/usr/bin/ssh', [...args, `root@${address}`, cmd], { encoding: 'utf8', input: input ?? '', timeout: 120000, maxBuffer: 64 << 20 });
-    return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+    return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', ...(r.error ? { error: r.error } : {}) };
   };
 }
 
@@ -112,6 +113,45 @@ function pinnedName(name, primary, lan, home, run) {
 
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
+function statusError(error) {
+  const text = typeof error === 'string' ? error : error?.message || 'status read failed';
+  const headers = text.replace(/(["']?\b[A-Za-z0-9_-]*authorization[A-Za-z0-9_-]*["']?[ \t]*[:=][ \t]*)[A-Za-z][A-Za-z0-9_-]*[ \t]+[^\r\n]*/gi, '$1[redacted]');
+  const scrubbed = headers.replace(/(["']?\b[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|auth[-_]?key|authorization)[A-Za-z0-9_-]*["']?\s*[:=]\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|(?:Basic|Bearer)\s+\S+|\S+)/gi, '$1[redacted]');
+  return tail(scrubbed, { lines: Infinity, chars: Infinity })
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
+    .replace(/(["'])(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*?\1(?=:[ \t]|[ \t]*(?:not accessible\b|->|$))/gm, '[path]')
+    // A secret gist's request path is private; its HTTP status is the failure reason.
+    .replace(/(\bGitHub [A-Z]+ )\/[^\r\n]*?(?= -> HTTP \d{3}\b)/g, '$1[path]')
+    .replace(/(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*(?=:\s)/g, '[path]')
+    .replace(/(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*?(?=\s+(?:not accessible\b|E[A-Z][A-Z0-9_]+\b)|$)/gm, '[path]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[address]')
+    .replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) || 'status read failed';
+}
+
+function failedStatus(mac, errors) {
+  const configured = Boolean(mac.kvm?.endpoints?.length || (mac.kvm?.ssh_key != null && mac.kvm.ssh_key !== '') || mac.outbox?.gist);
+  errors = errors.map(statusError);
+  return { via: null, status: null, errors, reading: {
+    state: configured ? 'unknown' : 'unconfigured', errors,
+    next: `housesitter ${configured ? 'doctor' : 'adopt'} ${mac.name}`,
+  } };
+}
+
+function sshStatusError(reply) {
+  if (reply.stderr || reply.error) return statusError(reply.stderr || reply.error);
+  try {
+    const body = JSON.parse(String(reply.stdout).trim().split('\n').at(-1));
+    if (body?.ok === false && typeof body.result === 'string') return statusError(body.result);
+  } catch { /* A failed process can supply a reason, never a successful reading. */ }
+  return `SSH exited ${reply.status}`;
+}
+
+// Keep construction failures as unknown readings too, rather than losing them at each CLI caller.
+export async function readSitterStatus(mac, options) {
+  try { return await sitterClient(mac, options).status(); }
+  catch (e) { return failedStatus(mac, [e]); }
+}
+
 function sitterCommand(mac, op, args = {}) {
   const dir = mac.kvm?.sitter_home || DIR;
   return `${dir === DIR ? '' : `HOUSESITTER_HOME=${quote(dir)} `}python3 ${dir}/sitter.py do ${op}${Object.keys(args).length ? ` ${quote(JSON.stringify(args))}` : ''}`;
@@ -131,10 +171,11 @@ export function pinnedSsh(mac, { run = spawnSync, home, key } = {}) {
       .some((why) => p.stderr.trim() === `ssh: connect to host ${primary} port 22: ${why}`);
     const host = fallback ? lan : primary;
     const probe = fallback ? await ssh(lan)(status) : p;
-    if (probe.status !== 0) return { ...probe, stdout: '' };
+    if (probe.status !== 0) return { ...probe, stdout: '', stderr: sshStatusError(probe), via: `ssh ${host}${fallback ? ' (fallback)' : ''}` };
     let reply;
     try { reply = JSON.parse(probe.stdout.trim().split('\n').at(-1)); }
     catch { return { status: 1, stdout: '', stderr: 'no valid status from the pinned KVM' }; }
+    if (reply?.ok === false) return { status: 1, stdout: '', stderr: statusError(reply.result), via: `ssh ${host}${fallback ? ' (fallback)' : ''}` };
     if (reply?.ok !== true || reply.result?.name !== mac.name) return { status: 1, stdout: '', stderr: 'the pinned KVM did not confirm the requested Mac; check the pairing' };
     if (cmd === status) return { ...probe, via: `ssh ${host}${fallback ? ' (fallback)' : ''}` };
     return ssh(host)(cmd, input);
@@ -145,6 +186,8 @@ export function sitterClient(mac, { deps = {} } = {}) {
   const store = deps.secrets || secretStore();
   const routes = [];
   const host = kvmHost(mac);
+  if (mac.kvm?.endpoints?.length && !host) throw new Error('invalid KVM endpoint URL; check the configured address');
+  if (mac.kvm?.ssh_key != null && typeof mac.kvm.ssh_key !== 'string') throw new Error('the configured SSH key must be a path');
   const key = mac.kvm?.ssh_key ? mac.kvm.ssh_key.replace(/^~(?=\/)/, os.homedir()) : sshKeyPath(mac.name);
   if (deps.ssh || (host && fs.existsSync(key))) {
     const sh = deps.ssh || sshRunner(mac.name, host, { key, run: deps.run });
@@ -154,13 +197,20 @@ export function sitterClient(mac, { deps = {} } = {}) {
       async status(reportVia) {
         const r = await this.op('status');
         if (r.via) reportVia?.(r.via);
-        return r.ok ? r.result : null;
+        if (r.ok !== true) throw new Error(statusError(r.result));
+        if (r.result == null) return null;
+        return r.result;
       },
       // No JSON when there are no args: a watch-only key lets through `do status` exactly, so doctor sees the sitter.
       async op(op, args = {}) {
         const send = op === 'status' && !Object.keys(args).length ? read : sh;
         const r = await send(sitterCommand(mac, op, args));
-        try { return { ...JSON.parse(String(r.stdout).trim().split('\n').at(-1)), via: r.via || this.via }; } catch { return { ok: false, code: 'action-failed', result: `no answer over SSH (${String(r.stderr).trim().slice(0, 160) || `exit ${r.status}`})` }; }
+        if (op === 'status' && r.status !== 0) return { ok: false, code: 'action-failed', result: sshStatusError(r), via: r.via || this.via };
+        try { return { ...JSON.parse(String(r.stdout).trim().split('\n').at(-1)), via: r.via || this.via }; }
+        catch {
+          if (op === 'status') return { ok: false, code: 'action-failed', result: statusError(r.stderr || r.error || (String(r.stdout || '').trim() ? 'invalid JSON reply over SSH' : 'empty SSH reply')), via: r.via || this.via };
+          return { ok: false, code: 'action-failed', result: `no answer over SSH (${String(r.stderr).trim().slice(0, 160) || `exit ${r.status}`})` };
+        }
       },
     });
   }
@@ -177,10 +227,11 @@ export function sitterClient(mac, { deps = {} } = {}) {
     async status() {
       const errors = [];
       for (const r of routes) {
+        let via = r.via;
         try {
-          let via = r.via;
           const s = await r.status((route) => { via = route; });
-          if (!s) { errors.push(`${via}: no status yet`); continue; }
+          if (s == null) { errors.push(`${via}: no status yet`); continue; }
+          if (typeof s !== 'object' || Array.isArray(s) || typeof s.state !== 'string' || !s.state) throw new Error('invalid sitter status');
           const now = (deps.now || Date.now)();
           const status = { ...s };
           if (s.agent) {
@@ -193,9 +244,12 @@ export function sitterClient(mac, { deps = {} } = {}) {
           const last = s.oom?.kills?.at(-1);
           if (last) status.oom = { ...s.oom, agent_response: oomResponse(status.agent, last.at, now) };
           return { via, status };
-        } catch (e) { errors.push(`${r.via}: ${e.message}`); }
+        } catch (e) { errors.push(`${via}: ${statusError(e)}`); }
       }
-      return { via: null, status: null, errors };
+      if (!routes.some((r) => r.via.startsWith('ssh')) && (host || mac.kvm?.ssh_key)) errors.push(host
+        ? 'no usable SSH route: the configured SSH key is unavailable on this controller'
+        : 'no KVM address configured for SSH');
+      return failedStatus(mac, errors);
     },
     async op(op, args) {
       if (!routes.length) return { ok: false, code: 'action-unavailable', result: `no route to ${mac.name}'s sitter (housesitter adopt sets up SSH; --outbox adds the GitHub route)` };

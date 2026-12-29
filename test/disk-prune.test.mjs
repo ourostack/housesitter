@@ -1611,6 +1611,249 @@ test('keepIgnored accepts exact install outputs from the default branch, includi
   assert.equal(fs.existsSync(path.join(wt, 'ran-postinstall')), false);
 });
 
+function olderInstall() {
+  const f = installOutputs();
+  const { wt, git, declare, sums } = f;
+  git(wt, 'merge', '-q', '--ff-only', 'trunk');
+  const hash = (s) => createHash('sha256').update(s).digest('hex');
+  const newer = sums.replace(hash('{}\n'), hash('[]\n')).replace(hash('generated\n'), hash('updated\n'));
+  declare(newer);
+  return { ...f, newer, hash };
+}
+
+test('keepIgnored verifies old output against the published branch point as a single set', () => {
+  const { wt, repo, git, write, deps, manifest, newer } = olderInstall();
+  const keep = () => whyKeepTip(deps.hygieneDeps().tip(repo, { dir: wt, sha: git(wt, 'rev-parse', 'HEAD'), branch: 'topic', prs: [] }));
+  assert.equal(keep(), null, 'unchanged files are still reproducible after the default branch advances');
+  fs.unlinkSync(path.join(wt, 'docs/quick start.md'));
+  assert.equal(deps.git(wt).dirty, false, 'a subset of published outputs is sufficient');
+  write('docs/quick start.md', 'generated\n');
+  write('registry.json', '[]\n');
+  assert.match(keep(), /unsaved ignored/, 'do not mix old and new checksums');
+  write('registry.json', '{}\n');
+  git(wt, 'commit', '-qm', 'topic work', '--allow-empty');
+  assert.equal(deps.dirty(wt), false, 'a topic can use its published fork point');
+  write('docs/quick start.md', 'updated\n');
+  write('registry.json', '[]\n');
+  write(manifest, newer);
+  git(wt, 'commit', '-qam', 'topic declarations cannot authorize edits');
+  assert.equal(deps.dirty(wt), true);
+  write('docs/quick start.md', 'generated\n');
+  write('registry.json', '{}\n');
+  write('test/generated/notes', 'draft');
+  assert.equal(deps.dirty(wt), true);
+});
+
+test('keepIgnored never uses a merged side branch as default-branch history', () => {
+  const { repo, wt, git, write, manifest, sums, deps, hash } = olderInstall();
+  const edited = sums.replace(hash('{}\n'), hash('edit'));
+  write('registry.json', 'edit');
+  write(manifest, edited);
+  git(wt, 'commit', '-qam', 'side declaration');
+  git(repo, 'merge', '-q', '--no-ff', '-s', 'ours', 'topic', '-m', 'merge without adopting the declaration');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  assert.equal(deps.dirty(wt), true);
+  const tip = git(repo, 'rev-parse', 'HEAD'), side = git(wt, 'rev-parse', 'HEAD');
+  git(repo, 'replace', '--graft', tip, side);
+  assert.equal(deps.dirty(wt), true, 'local replacement commits cannot rewrite the default branch');
+  fs.writeFileSync(path.join(repo, '.git/info/grafts'), `${tip} ${side}\n`);
+  assert.equal(deps.dirty(wt), true, 'local grafts cannot promote a side declaration');
+});
+
+test('keepIgnored does not use historical checksums after the default branch withdraws the declaration', () => {
+  const { wt, repo, git, manifest, deps, declare } = olderInstall();
+  assert.equal(deps.dirty(wt), false);
+  declare('invalid\n');
+  assert.equal(deps.dirty(wt), true);
+  git(repo, 'rm', '-q', manifest);
+  git(repo, 'commit', '-qm', 'withdraw declaration');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  assert.equal(deps.dirty(wt), true);
+});
+
+test('keepIgnored refuses ambiguous common ancestors and incomplete default history', () => {
+  const { wt, repo, git, deps } = olderInstall();
+  const old = git(wt, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(repo, '.git/shallow'), `${old}\n`);
+  assert.equal(deps.dirty(wt), true);
+  fs.unlinkSync(path.join(repo, '.git/shallow'));
+  git(wt, 'commit', '--allow-empty', '-qm', 'topic change');
+  const topic = git(wt, 'rev-parse', 'HEAD'), trunk = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'merge', '-q', '--no-ff', '-s', 'ours', topic, '-m', 'merge topic');
+  git(repo, 'update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+  git(wt, 'merge', '-q', '--no-ff', '-s', 'ours', trunk, '-m', 'merge default independently');
+  assert.equal(git(repo, 'merge-base', '--all', 'topic', 'trunk').split('\n').length, 2);
+  assert.equal(deps.dirty(wt), true);
+});
+
+function attestedInstall() {
+  const f = installOutputs();
+  const { home, repo, wt, git, manifest, sums } = f;
+  const origin = 'https://github.com/ourostack/ouro-ui.git';
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'rm', '-q', manifest);
+  fs.mkdirSync(path.join(repo, '.github/workflows'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.github/workflows/install-outputs.yml'), 'name: Install outputs\n');
+  git(repo, 'add', '.github/workflows/install-outputs.yml');
+  git(repo, 'commit', '-qm', 'publish install outputs separately');
+  const tip = git(repo, 'rev-parse', 'HEAD'), base = git(wt, 'rev-parse', 'HEAD');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', tip);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  const ref = 'refs/remotes/origin/install-outputs';
+  git(repo, 'switch', '-q', '--orphan', 'install-outputs');
+  const publish = () => {
+    git(repo, 'add', '--', base.slice(0, 2), tip.slice(0, 2));
+    git(repo, 'commit', '-qm', 'store lists and bundles');
+    git(repo, 'update-ref', ref, 'HEAD');
+  };
+  const file = (sha, ext) => path.join(repo, sha.slice(0, 2), `${sha}.${ext}`);
+  const hash = text => createHash('sha256').update(text).digest('hex');
+  const newer = sums.replace(hash('{}\n'), hash('[]\n')).replace(hash('generated\n'), hash('updated\n'));
+  const subjects = [];
+  for (const [sha, text] of [[base, sums], [tip, newer]]) {
+    fs.mkdirSync(path.dirname(file(sha, 'sha256')), { recursive: true });
+    fs.writeFileSync(file(sha, 'sha256'), text);
+    fs.writeFileSync(file(sha, 'sigstore.json'), 'fixture bundle\n');
+    subjects.push({ name: `${sha}.sha256`, digest: { sha256: hash(text) } });
+  }
+  publish();
+
+  // Only the external verifier is simulated. Its verified statement is independent of the Git blobs.
+  const ghPath = path.join(home, 'gh'), result = path.join(home, 'verified.json');
+  const verified = subject => fs.writeFileSync(result, JSON.stringify([{ verificationResult: { statement: { subject } } }]));
+  verified(subjects);
+  fs.writeFileSync(ghPath, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const option = flag => args[args.indexOf(flag) + 1];
+if (args[0] !== 'attestation' || args[1] !== 'verify' || option('--repo') !== 'ourostack/ouro-ui' ||
+    option('--signer-workflow') !== 'ourostack/ouro-ui/.github/workflows/install-outputs.yml@refs/heads/main' ||
+    option('--source-ref') !== 'refs/heads/main' || !args.includes('--deny-self-hosted-runners') ||
+    option('--format') !== 'json' || !fs.readFileSync(args[2]).length) process.exit(1);
+process.stdout.write(fs.readFileSync(${JSON.stringify(result)}));
+if (fs.readFileSync(option('--bundle'), 'utf8') !== 'fixture bundle\\n') process.exitCode = 1;
+`, { mode: 0o755 });
+  return { ...f, ghPath, result, origin, base, tip, ref, subjects, verified, file, publish, deps: realDiskDeps({ home, ghPath, keepIgnored: true }) };
+}
+
+test('keepIgnored checks one attested Ouro UI list at the selected first-parent revision, never a mix or an earlier match', () => {
+  const { wt, git, deps, write, tip } = attestedInstall();
+  assert.equal(deps.git(wt).dirty, false, 'the old install matches its own signed list');
+  write('registry.json', '[]\n');
+  assert.equal(deps.dirty(wt), true, 'mixed old and new outputs');
+  write('registry.json', '{}\n');
+  git(wt, 'merge', '--ff-only', '-q', tip);
+  assert.equal(deps.dirty(wt), true, 'a different historical list cannot authorize the current files');
+  write('docs/quick start.md', 'updated\n');
+  write('registry.json', '[]\n');
+  assert.equal(deps.dirty(wt), false, 'current install');
+  write('registry.json', '[1]\n');
+  assert.equal(deps.dirty(wt), true, 'edited output');
+  write('registry.json', '[]\n');
+  write('test/generated/nested/note', 'draft');
+  assert.equal(deps.dirty(wt), true, 'added ignored file');
+});
+
+test('keepIgnored requires a successful verifier and a unique verified subject binding both the name and the whole list', () => {
+  const { wt, deps, base, subjects, verified, result, file, publish, sums } = attestedInstall();
+  assert.equal(deps.dirty(wt), false);
+  const [old, current] = subjects;
+  verified([{ ...old, digest: current.digest }, { ...current, digest: old.digest }]);
+  assert.equal(deps.dirty(wt), true, 'name and digest come from different subjects');
+  verified([old, { ...old, digest: current.digest }]);
+  assert.equal(deps.dirty(wt), true, 'conflicting subjects for one commit');
+  fs.writeFileSync(result, 'not JSON');
+  assert.equal(deps.dirty(wt), true);
+  verified(subjects);
+  fs.writeFileSync(file(base, 'sha256'), sums.trimEnd());
+  publish();
+  assert.equal(deps.dirty(wt), true, 'even a change to the final newline invalidates the digest');
+  fs.writeFileSync(file(base, 'sha256'), sums);
+  fs.writeFileSync(file(base, 'sigstore.json'), 'unverified');
+  publish();
+  assert.equal(deps.dirty(wt), true, 'a failed verifier printed plausible JSON');
+});
+
+test('keepIgnored binds attested outputs to the repository, main, and the same direct publication ref throughout verification', (t) => {
+  const { repo, wt, git, deps, origin, ref, tip, home, ghPath } = attestedInstall();
+  assert.equal(deps.dirty(wt), false);
+  assert.equal(deps.git(wt, { allowInstall: false }).dirty, true);
+  git(repo, 'remote', 'set-url', 'origin', `${origin}.fork`);
+  assert.equal(deps.dirty(wt), true);
+  git(repo, 'config', `url.${origin}.insteadOf`, `${origin}.fork`);
+  assert.equal(deps.dirty(wt), true, 'a rewritten URL cannot opt a fork in');
+  git(repo, 'config', '--unset', `url.${origin}.insteadOf`);
+  git(repo, 'remote', 'set-url', 'origin', 'git@github.com:ourostack/ouro-ui.git');
+  git(repo, 'update-ref', 'refs/remotes/origin/other', tip);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/other');
+  assert.equal(deps.dirty(wt), true);
+  git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+  assert.equal(deps.dirty(wt), false);
+  git(repo, 'update-ref', 'refs/remotes/origin/main', git(wt, 'rev-parse', 'HEAD'));
+  assert.equal(deps.dirty(wt), true, 'main no longer declares the publishing workflow');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', tip);
+  assert.equal(realDiskDeps({ home, ghPath: `${ghPath}-missing`, keepIgnored: true }).dirty(wt), true);
+  const shallow = path.join(repo, '.git/shallow');
+  fs.writeFileSync(shallow, `${git(wt, 'rev-parse', 'HEAD')}\n`);
+  assert.equal(deps.dirty(wt), true, 'a bundle cannot replace missing first-parent history');
+  fs.unlinkSync(shallow);
+  const during = duringChecksum(t);
+  assert.equal(during(() => git(repo, 'update-ref', ref, tip), () => deps.dirty(wt)), true);
+  assert.equal(deps.dirty(wt), true, 'missing pair');
+  git(repo, 'symbolic-ref', ref, 'refs/heads/install-outputs');
+  assert.equal(deps.dirty(wt), true, 'a symbolic pointer to a local branch is not a publication');
+});
+
+test('keepIgnored checks global fetch URL rewrites before and after verification without loading host filters for status', (t) => {
+  const { home, wt, git, origin, deps } = attestedInstall();
+  const global = path.join(home, '.gitconfig');
+  const rewrite = () => git(wt, 'config', '--file', global, 'url.https://github.com/example/fork.git.insteadOf', origin);
+  git(wt, 'config', '--file', global, 'filter.install.process', './install');
+  assert.equal(deps.dirty(wt), false, 'status still ignores global command filters');
+  const during = duringChecksum(t);
+  assert.equal(during(rewrite, () => deps.dirty(wt)), true, 'the effective origin changed during verification');
+  assert.equal(deps.dirty(wt), true, 'the canonical URL now resolves to a fork');
+});
+
+test('keepIgnored checks conditional global rewrites in the checkout that fetched the shared refs', (t) => {
+  const { home, repo, wt, git, origin, ghPath } = attestedInstall();
+  const gitPath = path.join(home, 'git');
+  fs.writeFileSync(gitPath, `#!/bin/sh
+case " $* " in *" fetch "*)
+  /usr/bin/git -C "$4" remote get-url origin > "$HOME/fetched-url" || exit 1
+  test ! -e "$HOME/fail-fetch"
+  exit $? ;;
+esac
+exec /usr/bin/git "$@"
+`, { mode: 0o755 });
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { process.env.HOME = before; });
+  const d = realDiskDeps({ home, ghPath, gitPath, keepIgnored: true });
+  const rules = path.join(home, 'fetch-rules');
+  git(repo, 'config', '--file', rules, 'url.https://github.com/example/fork.git.insteadOf', origin);
+  git(repo, 'config', '--file', path.join(home, '.gitconfig'), 'includeIf.onbranch:install-outputs.path', rules);
+  assert.equal(d.dirty(wt), false, 'the linked checkout alone sees the canonical origin');
+  d.hygieneDeps().fetch(repo);
+  assert.equal(fs.readFileSync(path.join(home, 'fetched-url'), 'utf8').trim(), 'https://github.com/example/fork.git');
+  assert.equal(d.dirty(wt), true, 'the fetch ran on a branch that resolves origin differently');
+  git(repo, 'switch', '-q', 'trunk');
+  assert.equal(git(repo, 'remote', 'get-url', 'origin'), origin);
+  d.hygieneDeps().fetch(wt);
+  assert.equal(d.dirty(wt), true, 'switching branches cannot change where the shared refs came from');
+
+  const next = realDiskDeps({ home, ghPath, gitPath, keepIgnored: true });
+  next.hygieneDeps().fetch(repo);
+  assert.equal(next.dirty(wt), false, 'a new pass fetched from the canonical origin');
+  git(repo, 'switch', '-q', 'install-outputs');
+  assert.equal(next.dirty(wt), true, 'the fetch checkout must still resolve to the original URL');
+  git(repo, 'switch', '-q', 'trunk');
+  fs.writeFileSync(path.join(home, 'fail-fetch'), '');
+  const failed = realDiskDeps({ home, ghPath, gitPath, keepIgnored: true });
+  failed.hygieneDeps().fetch(repo);
+  assert.equal(failed.dirty(wt), true, 'a failed fetch does not establish the source of the refs');
+});
+
 test('keepIgnored refuses a checkout that can run a clean filter during status', () => {
   const { home, wt, git, write, deps } = installOutputs();
   fs.writeFileSync(path.join(home, 'ignore'), '.DS_Store\n');
@@ -1623,7 +1866,7 @@ test('keepIgnored refuses a checkout that can run a clean filter during status',
 
 // Intercept the destructive commands outside the checkout. Report whether Git could see a host
 // filter there, without ever invoking a filter or removing a worktree.
-function simulatedRemoval(home) {
+function simulatedRemoval(home, ghPath) {
   const gitPath = path.join(home, 'git'), calls = path.join(home, 'attempts');
   fs.writeFileSync(gitPath, `#!/bin/sh
 case " $* " in
@@ -1634,9 +1877,19 @@ case " $* " in
 esac
 exec /usr/bin/git "$@"
 `, { mode: 0o755 });
-  const d = realDiskDeps({ home, gitPath, keepIgnored: true });
+  const d = realDiskDeps({ home, gitPath, ghPath, keepIgnored: true });
   return { d, attempts: () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : [] };
 }
+
+test('keepIgnored rechecks the signed pair before removal, even if the install files have not changed', () => {
+  const { home, ghPath, wt, base, file, publish } = attestedInstall();
+  const { d, attempts } = simulatedRemoval(home, ghPath);
+  assert.equal(d.dirty(wt), false);
+  fs.unlinkSync(file(base, 'sigstore.json'));
+  publish();
+  d.removeLanded(wt);
+  assert.deepEqual(attempts(), []);
+});
 
 test('keepIgnored rechecks files and the default declaration at the last step of every worktree removal', async () => {
   const { home, repo, wt, write, declare } = installOutputs();
@@ -2323,7 +2576,7 @@ test('build output is found in every worktree git lists for repositories under t
 function colimaSweep(t, env = {}) {
   const home = '/fixture/.colima', lima = `${home}/_lima`, disks = `${lima}/_disks`, entries = new Map(), rows = [], lines = [], probes = [], writes = [];
   const volume = '/fixture-volume', agents = '/fixture/Library/LaunchAgents';
-  const real = realDiskDeps({ home: '/fixture', volume, env, extraProtected: [`${disks}/colima-held`, `${disks}/colima-held-file/datadisk`] });
+  const real = realDiskDeps({ home: '/fixture', volume, env, colimaJobDirs: [agents], readColimaPlist: () => null, extraProtected: [`${disks}/colima-held`, `${disks}/colima-held-file/datadisk`] });
   const put = (p, type = 'dir', extra = {}) => entries.set(p, {
     isDirectory: () => type === 'dir', isFile: () => type === 'file', isSymbolicLink: () => type === 'link',
     dev: 1n, ino: BigInt(entries.size + 1), ctimeNs: 1n, nlink: 1n, size: 64n * BigInt(GIB), blocks: 6291456n, ...extra,
@@ -2546,16 +2799,20 @@ test('build-sweep records retained space with its own installed job and no clean
   assert.doesNotMatch(JSON.stringify(rows), /private-test|plist|fixture/);
 });
 
-test('build-sweep does not read plists or resolve aliases to decide Colima protection when nothing else was swept', async (t) => {
+test('build-sweep counts retained Colima data without following a linked job or treating it as complete', async (t) => {
   const { buildSweep } = await import('../src/disk-prune.mjs');
-  const { agents, put, disk, d, probes } = colimaSweep(t);
-  disk('private-test'); put(`${agents}/private.plist`, 'link');
+  const { agents, put, mark, d, probes, effects } = disposableColima(t);
+  const dir = mark('private-test');
+  put(`${agents}/private.plist`, 'link');
   const reads = [];
   for (const method of ['readFileSync', 'realpathSync']) t.mock.method(fs, method, (p) => { reads.push(p); assert.fail(method); });
-  const r = await buildSweep({ dry_run: true }, d);
-  assert.deepEqual(reads, []);
-  assert.deepEqual(probes, []);
-  assert.deepEqual(r.colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+  for (const dry_run of [true, false]) {
+    const r = await buildSweep({ dry_run }, d);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(effects, []);
+    assert.deepEqual(probes.splice(0), [`${dir}/datadisk`]);
+    assert.deepEqual(r.colima, { retained_disks: 1, allocated_bytes: 3 * GIB, incomplete: true });
+  }
 });
 
 test('build-sweep keeps previous cleanup and its log when a Colima probe is denied without a syscall', async (t) => {
