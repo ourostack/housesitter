@@ -58,10 +58,14 @@ test('a shell counts whichever event came last, but not one that died when the a
 const TO_COME = ["I'll look at 9am.", 'Merged. I will check the release once it is out.', 'Fixed, not merged and still waiting for review.', 'Checks: pending', 'Checking again at 14:00.', '**Next look:** tomorrow',
   "If you want it sooner, say so; I'll look again at 9am.", 'The fix has been waiting for a review for two days.', 'I’ll tell you when it ships.', 'Nothing failed, still waiting for the release.', "I'm watching the release and will tell you when it ships.",
   'Will update you at 9am.', 'Next update at 9am.', 'Back at 9am.', 'I plan to look at 9am.', "I've set a watcher and will let you know.", "I'll merge it on Friday; let me know if you object.", "I won't merge until the review lands.", "I'll follow up on Monday.",
-  'Release 1.2.0 is pending.', 'Version 2.0 is waiting for approval.', 'Nothing to do but wait for the release.', 'The PR was left waiting for review.', "I can't finish without waiting for the release.", 'The PR waits for your review.', 'Not merged, pending review.'];
+  'Release 1.2.0 is pending.', 'Version 2.0 is waiting for approval.', 'Nothing to do but wait for the release.', 'The PR was left waiting for review.', "I can't finish without waiting for the release.", 'The PR waits for your review.', 'Not merged, pending review.',
+  'Pending: no answer from the vendor yet.', 'Pending: 0.6.280 release.', 'Waiting for review: no reviewer yet.', 'Only the pending release is left.', 'My next check is at 9am.', 'Next check: 9am.', 'The next look is tomorrow.',
+  "I'll leave the watcher running and tell you the result.", 'I started the release and will tell you when it ships.', 'CI was still pending when I stopped.', "It's not merged pending review.", "I'll send it this evening; let me know if you object.", 'Blocked on review.'];
 const FINISHED = ['Fixed and released.', 'Nothing is left waiting for anyone.', 'No checks are pending.', '0 pending.', "It isn't waiting for a review.", 'It was waiting for a lock; that is fixed.', "If you want, I'll add a test.", "I'll stop here.",
   'Done.\n```\nwaiting for lock\n```', '> I will look at 9am\n\nThat is done.', 'I will not touch the old one.', 'Fixed the pending badge.', 'The worker now waits for the lock.', 'Fixed the bug where jobs kept waiting for a lock.', 'The command will report errors.',
-  'Pending: none.', 'Waiting on: nothing.', 'Still to come: nothing.', "I'll mark this complete.", "I'm going to call this done.", "I'll leave the old branch as it is.", "If you want, I'll test it against Safari.", "If you want, I'll clean up everything."];
+  'Pending: none.', 'Waiting on: nothing.', 'Still to come: nothing.', "I'll mark this complete.", "I'm going to call this done.", "I'll leave the old branch as it is.", "If you want, I'll test it against Safari.", "If you want, I'll clean up everything.",
+  'Back on main.', 'Debounced the search box with a timer.', "The app won't start until the config is valid.", "You can't merge without a review now.", 'Checking in the lockfile fixed it.', "If you want, I'll add it in a test.",
+  'Tests now wait for the server.', 'Added tests for pending jobs.', 'The job will retry once after a failure.', 'The button now says "Waiting for approval".'];
 test('promiseOf: the last words that say something is still to come, and none from a finished report, a denial or an offer', () => {
   const says = (content) => promiseOf([ev('user.message', { content: "I'll check at 9am" }), ev('assistant.message', { content })]);
   assert.deepEqual(TO_COME.filter((t) => !says(t)), []);
@@ -73,6 +77,10 @@ test('promiseOf: only what was still to come when the agent finished', () => {
   const done = (summary) => ev('session.task_complete', { summary });
   const tool = (toolName) => ev('tool.execution_start', { toolCallId: toolName, toolName });
   assert.equal(promiseOf([said("I'll run the tests now."), tool('bash'), said(''), tool('task_complete'), done('Fixed and released.')]), null, 'the work it announced is done');
+  for (const t of ["Merged. I'll look at the release at 9am.", 'Merged. Still waiting for the release.', "I'll tell you as soon as the release ships.", "Still waiting for the release; I'll post the result."]) {
+    assert.ok(promiseOf([said(t), tool('sql')]), t);
+    assert.ok(promiseOf([said(t), tool('sql'), tool('task_complete'), done('Merged the fix.')]), t);
+  }
   assert.equal(promiseOf([said("I'll look at 9am."), ev('user.message'), tool('bash'), done('Looked at 9am. All good.')]), null, 'a later turn kept it');
   assert.equal(promiseOf([said("I'll look at 9am."), ev('user.message'), said('Looked. All good.')]), null);
   assert.equal(promiseOf([said("I'll look at 9am."), ev('user.message'), ev('abort', { reason: 'user_initiated' })]), "I'll look at 9am.", 'a turn that said nothing settles nothing');
