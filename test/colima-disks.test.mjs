@@ -259,6 +259,37 @@ test('an installed job path alias protects its actual disk target', async (t) =>
   assert.deepEqual(f.effects, []);
 });
 
+test('a job that cannot be checked does not hide other disks or cancel known protections', async (t) => {
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  const data = path.join(f.disks, 'colima-sample', 'datadisk');
+  const alias = path.join(f.home, 'storage');
+  fs.symlinkSync(f.disk('held'), alias, 'junction');
+  f.job('a', { Label: 'test.unknown', ProgramArguments: [] });
+  f.job('z', { ...unrelated, WatchPaths: [alias] });
+  for (const dry_run of [false, true]) {
+    const row = await buildSweep({ dry_run }, f.d);
+    assert.deepEqual(row.colima, { retained_disks: 1, allocated_bytes: fs.statSync(data).blocks * 512, incomplete: true });
+    assert.equal(row.freed, 0);
+    assert.deepEqual(row.removed, []);
+    assert.deepEqual(f.effects, []);
+    assert.equal(f.permissions.get('sample'), grant);
+  }
+});
+
+test('a denied job probe leaves allocations visible but cannot authorize handoff', async (t) => {
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  f.job('denied', unrelated);
+  const readColimaPlist = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+  f.d.colima.protection = realDiskDeps({ home: f.home, volume: f.home, env: {}, colimaJobDirs: [f.agents], readColimaPlist }).colima.protection;
+  const row = await buildSweep({}, f.d);
+  assert.equal(row.colima.retained_disks, 1);
+  assert.equal(row.colima.incomplete, true);
+  assert.deepEqual(f.effects, []);
+  assert.equal(f.permissions.get('sample'), grant);
+});
+
 test('an alias newly pointing at a disk during the second check prevents handoff', async (t) => {
   const f = fixture(t);
   await f.designate('sample');

@@ -2799,16 +2799,20 @@ test('build-sweep records retained space with its own installed job and no clean
   assert.doesNotMatch(JSON.stringify(rows), /private-test|plist|fixture/);
 });
 
-test('build-sweep does not read plists or resolve aliases to decide Colima protection when nothing else was swept', async (t) => {
+test('build-sweep counts retained Colima data without following a linked job or treating it as complete', async (t) => {
   const { buildSweep } = await import('../src/disk-prune.mjs');
-  const { agents, put, disk, d, probes } = colimaSweep(t);
-  disk('private-test'); put(`${agents}/private.plist`, 'link');
+  const { agents, put, mark, d, probes, effects } = disposableColima(t);
+  const dir = mark('private-test');
+  put(`${agents}/private.plist`, 'link');
   const reads = [];
   for (const method of ['readFileSync', 'realpathSync']) t.mock.method(fs, method, (p) => { reads.push(p); assert.fail(method); });
-  const r = await buildSweep({ dry_run: true }, d);
-  assert.deepEqual(reads, []);
-  assert.deepEqual(probes, []);
-  assert.deepEqual(r.colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
+  for (const dry_run of [true, false]) {
+    const r = await buildSweep({ dry_run }, d);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(effects, []);
+    assert.deepEqual(probes.splice(0), [`${dir}/datadisk`]);
+    assert.deepEqual(r.colima, { retained_disks: 1, allocated_bytes: 3 * GIB, incomplete: true });
+  }
 });
 
 test('build-sweep keeps previous cleanup and its log when a Colima probe is denied without a syscall', async (t) => {
