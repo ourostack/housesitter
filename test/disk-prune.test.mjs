@@ -2323,7 +2323,7 @@ test('build output is found in every worktree git lists for repositories under t
 function colimaSweep(t, env = {}) {
   const home = '/fixture/.colima', lima = `${home}/_lima`, disks = `${lima}/_disks`, entries = new Map(), rows = [], lines = [], probes = [], writes = [];
   const volume = '/fixture-volume', agents = '/fixture/Library/LaunchAgents';
-  const real = realDiskDeps({ home: '/fixture', volume, env, extraProtected: [`${disks}/colima-held`, `${disks}/colima-held-file/datadisk`] });
+  const real = realDiskDeps({ home: '/fixture', volume, env, colimaJobDirs: [agents], readColimaPlist: () => null, extraProtected: [`${disks}/colima-held`, `${disks}/colima-held-file/datadisk`] });
   const put = (p, type = 'dir', extra = {}) => entries.set(p, {
     isDirectory: () => type === 'dir', isFile: () => type === 'file', isSymbolicLink: () => type === 'link',
     dev: 1n, ino: BigInt(entries.size + 1), ctimeNs: 1n, nlink: 1n, size: 64n * BigInt(GIB), blocks: 6291456n, ...extra,

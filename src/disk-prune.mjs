@@ -57,6 +57,7 @@ import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
 import { inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
+import { colimaDiskIdentity, colimaJobProtection, consumeThrowawayGrant, readColimaJob, throwawayGrantAvailable } from './colima-disks.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -1118,13 +1119,15 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
 }
 
 const COLIMA_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+const handedOffColimaGrants = new WeakMap();
 
-// Only the simulation supplies the owner's creation-time grants and the in-memory inventory,
+// Only the report-only simulation supplies creation-time grants and the in-memory inventory,
 // including stopped instances. A name alone cannot authorize a replacement disk.
 function disposableColimaDisk({ permissions, inventory }, profile, data) {
   if (!(permissions instanceof Map)) return false;
   const grant = permissions.get(profile);
-  if (grant?.disposable !== true || grant.profile !== profile) return false;
+  if (grant?.disposable !== true || grant.profile !== profile || !throwawayGrantAvailable(grant) ||
+      handedOffColimaGrants.get(permissions)?.has(colimaDiskIdentity(grant))) return false;
   for (const field of ['dev', 'ino', 'birthtimeNs']) {
     if (typeof data[field] !== 'bigint' || data[field] <= 0n || grant[field] !== data[field]) return false;
   }
@@ -1188,10 +1191,11 @@ function retainedColima(deps, until, simulation) {
       const folder = stat(dir);
       if (!folder?.isDirectory() || folder.dev !== device) { report.incomplete = true; continue; }
       if (references.some(stat)) continue;
-      exclusions ??= protection(stat, until);
+      exclusions = protection(stat, until);
       if (!exclusions) return incomplete();
       if (exclusions.incomplete) report.incomplete = true;
-      const held = (check) => check.paths.some((p) => file === p || file.startsWith(`${p}/`));
+      const held = (check) => check.paths.some((p) => file.toLowerCase() === p.toLowerCase() ||
+        file.toLowerCase().startsWith(`${p.toLowerCase()}${path.sep}`));
       if (held(exclusions)) continue;
       const files = fs.readdirSync(dir);
       const data = stat(file);
@@ -1207,12 +1211,17 @@ function retainedColima(deps, until, simulation) {
       if (open !== false || !intact()) { report.incomplete = true; continue; }
       if (candidate) {
         const current = protection(stat, until);
-        if (current?.incomplete !== false || held(current) || Date.now() >= until || checkOpen() !== false ||
+        if (current?.incomplete !== false || current.evidence !== exclusions.evidence || held(current) || Date.now() >= until || checkOpen() !== false ||
             !stable() || !intact() || simulation !== deps.colima.simulation ||
             !disposableColimaDisk(simulation, profile, data) || Date.now() >= until) {
           report.incomplete = true;
           continue;
         }
+        const grant = simulation.permissions.get(profile);
+        if (!handedOffColimaGrants.has(simulation.permissions)) handedOffColimaGrants.set(simulation.permissions, new Set());
+        handedOffColimaGrants.get(simulation.permissions).add(colimaDiskIdentity(grant));
+        consumeThrowawayGrant(grant);
+        simulation.permissions.delete(profile);
         simulation.record(name);
       }
       report.retained_disks++;
@@ -1699,7 +1708,7 @@ export function realUserTmp(ask = () => sh('/usr/bin/getconf', ['DARWIN_USER_TEM
   } catch { return null; }
 }
 
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], colimaJobDirs = [path.join(home, 'Library', 'LaunchAgents'), '/Library/LaunchAgents', '/Library/LaunchDaemons', '/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'], readColimaPlist = readColimaJob, ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -1911,25 +1920,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     } catch { /* none */ }
     protectedPaths = [...new Set(protectedPaths.flatMap((x) => [x, canon(x)]))];
   };
-  // Use only known exclusions. A regular plist may name more paths, but reading it belongs
-  // to the deletion checks. Report the observed allocation with that uncertainty.
   const colimaRoot = path.join(home, '.colima');
-  const colimaProtection = (stat, until) => {
-    const exclusions = { paths: protectedPaths || extraProtected, incomplete: false };
-    const library = path.join(home, 'Library'), agents = path.join(library, 'LaunchAgents');
-    for (const p of [library, agents]) {
-      const st = stat(p);
-      if (!st) return exclusions;
-      if (!st.isDirectory()) return null;
-    }
-    for (const name of fs.readdirSync(agents)) {
-      if (Date.now() >= until) return null;
-      if (!name.endsWith('.plist')) continue;
-      if (!stat(path.join(agents, name))?.isFile()) return null;
-      exclusions.incomplete = true;
-    }
-    return exclusions;
-  };
+  const colimaProtection = (stat, until) => colimaJobProtection({
+    home, root: colimaRoot, dirs: colimaJobDirs, readJob: readColimaPlist, stat, until,
+    paths: protectedPaths || extraProtected,
+  });
   // Mounted APFS volumes beside Data and VM in the same container, so a volume that grows is named in the breakdown.
   const siblingsNow = () => {
     try {
