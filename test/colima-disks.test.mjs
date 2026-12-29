@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createThrowawayColimaProfile, readColimaJob } from '../src/colima-disks.mjs';
-import { buildSweep, realDiskDeps } from '../src/disk-prune.mjs';
+import { buildSweep, realDiskDeps, realOpenFresh } from '../src/disk-prune.mjs';
 
 const GIB = 1073741824;
 const unrelated = { Label: 'test.unrelated', ProgramArguments: ['/usr/bin/true'], RunAtLoad: true };
@@ -66,12 +66,59 @@ function fixture(t) {
     ...real, usage: () => ({ free: 90 * GIB, size: 500 * GIB }),
     readSweep: () => ({}), writeSweep: () => {}, sweepLog: () => {},
     caches: () => [], buildOutputs: () => [], tandemCacheTemps: () => [], sessionScratch: () => [],
+    idle: null, simulators: null, sessionImages: null, leakedClones: () => [],
     remove: assert.fail, size: assert.fail, openFresh: () => handles.value,
   };
   d.colima.simulation = { permissions, inventory: { complete: true, instances: [] }, record: (name) => effects.push(name) };
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   return { home, root, lima, disks, agents, jobs, job, disk, designate, orphan, permissions, effects, handles, d };
 }
+
+test('macOS system jobs cannot erase the retained disk inventory', { skip: process.env.COLIMA_SYSTEM_JOB_TEST !== '1' }, async (t) => {
+  assert.equal(process.platform, 'darwin');
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  f.disk('other');
+  f.job('unrelated', unrelated);
+  const snapshot = () => ['sample', 'other'].map((profile) => {
+    const file = path.join(f.disks, `colima-${profile}`, 'datadisk');
+    const { dev, ino, birthtimeNs, ctimeNs, blocks } = fs.lstatSync(file, { bigint: true });
+    return { dev, ino, birthtimeNs, ctimeNs, blocks, contents: fs.readFileSync(file) };
+  });
+  const before = snapshot(), bytes = Number(before[0].blocks + before[1].blocks) * 512;
+  assert.ok(bytes > 0);
+  const real = realDiskDeps({ home: f.home, volume: f.home, env: {} });
+  const remove = t.mock.fn(assert.fail);
+  const deps = { ...f.d, colima: real.colima, openFresh: realOpenFresh, remove };
+  const system = ['/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'];
+  const scanned = new Set(), readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+    const entries = readdir(dir, ...args);
+    if (system.includes(dir) && entries.some((name) => name.endsWith('.plist'))) scanned.add(dir);
+    return entries;
+  });
+  const observations = [];
+  for (const mode of ['ordinary', 'preview', 'system only', 'uncertain', 'unrelated']) {
+    scanned.clear();
+    if (mode === 'system only') deps.colima = realDiskDeps({ home: f.home, volume: f.home, env: {}, colimaJobDirs: system }).colima;
+    if (mode === 'uncertain') deps.colima = { ...real.colima, simulation: f.d.colima.simulation };
+    if (mode === 'unrelated') deps.colima = f.d.colima;
+    const row = await buildSweep({ dry_run: mode === 'preview' }, deps);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(row.removed, []);
+    assert.equal(row.freed, 0);
+    assert.equal(remove.mock.callCount(), 0);
+    const complete = mode === 'unrelated';
+    assert.deepEqual(f.effects, complete ? ['colima-sample'] : []);
+    assert.equal(f.permissions.get('sample'), complete ? undefined : grant);
+    t.diagnostic(JSON.stringify({ mode, ...row.colima, expected_bytes: bytes, system_folders: scanned.size,
+      unchanged: before.length, freed: row.freed, removal_calls: remove.mock.callCount(), handoffs: f.effects.length }));
+    observations.push({ ...row.colima, folders: scanned.size });
+  }
+  assert.deepEqual(observations, [true, true, true, true, false].map((incomplete) => ({
+    retained_disks: 2, allocated_bytes: bytes, incomplete, folders: incomplete ? system.length : 0,
+  })));
+});
 
 test('a fresh throwaway grant binds the disk before its profile disappears; unrelated installed jobs allow one report-only handoff', async (t) => {
   const f = fixture(t), { dev, ino, birthtimeNs } = await f.designate('sample');
