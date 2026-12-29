@@ -9,6 +9,7 @@
   "exports": {
     ".": "./src/index.mjs",
     "./watchdog": "./src/watchdog.mjs",
+    "./colima": "./src/colima-disks.mjs",
     "./hands": "./src/hands.mjs",
     "./kvmd": "./src/kvmd.mjs",
     "./screen": "./src/screen.mjs",
