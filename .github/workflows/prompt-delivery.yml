@@ -23,5 +23,5 @@ jobs:
       - run: npm install --omit=dev --no-audit --no-fund
       - name: Synthetic episodes and authorized-recipient fakes only
         run: node --test --test-reporter=spec test/prompt-delivery.test.mjs test/prompts.test.mjs test/recovery.test.mjs
-      - name: Synthetic check-in compatibility and lock isolation
-        run: node --test --test-reporter=spec --test-name-pattern='check-in preserves guarded orphan|delivery lock cleanup|delayed post-press read|held prompt ledger|warning that cannot be saved' test/house-agent.test.mjs
+      - name: Synthetic check-in compatibility and transaction isolation
+        run: node --test --test-reporter=spec --test-name-pattern='check-in preserves guarded orphan|delivery transactions|delayed post-press read|held prompt ledger|warning that cannot be saved' test/house-agent.test.mjs

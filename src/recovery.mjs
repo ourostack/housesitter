@@ -109,14 +109,14 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
   // `logged` is what told.log keeps in place of a text with something private in it. The answer to such a text, and an error
   // that came with it, can repeat it, so neither is kept in any log: only whether it was sent, and the exit code. Its turn is
   // a conversation of its own, or the reply to a later, ordinary message could repeat it too.
-  return async (text, { logged = text, quiet = logged !== text, actionable = false, informational = false, inboundKey } = {}) => {
+  return async (text, { logged = text, quiet = logged !== text, actionable = false, informational = false, inboundKey, promptGuard } = {}) => {
     if (actionable) {
       let route = recipient;
       if (route === undefined) {
         try { route = loadConfig().prompt_delivery; } catch { return { ok: false, blocked: true, error: 'Prompt delivery held: configuration could not be read; no trust was changed' }; }
       }
       const r = await authorizedPromptTell({ recipient: route, agent, execute: promptExecute,
-        reserve: (program) => promptDelivery({ state, causes: [] }).commitRoute(inboundKey, createHash('sha256').update(JSON.stringify([agent, program])).digest('hex')),
+        reserve: (program) => promptDelivery({ state, causes: [] }).commitRoute(inboundKey, createHash('sha256').update(JSON.stringify([agent, program])).digest('hex'), promptGuard),
       })(text, { inboundKey });
       fs.mkdirSync(state, { recursive: true, mode: 0o700 });
       fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.ok, text: logged === text ? 'Prompt episode notice (content not kept)' : logged, error: r.error, inboundKey })}\n`, { mode: 0o600 });

@@ -15,7 +15,7 @@ const session = (n, age = '00:23') => `${2000 + n} 1031 01:00 /Users/a/.config/a
 
 function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null, told = true } = {}) {
   const m = { ps, windows, log, crashes, compliance, told, sent: [], logReads: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-prompts-')) };
-  const deps = { host: 'mini', uid: 501, ps: async () => m.ps, jobs: async () => new Map([[700, 'com.microsoft.agency.session-manager'], [1031, 'application.com.github.githubapp.1']]), windows: async () => { if (m.windows instanceof Error) throw m.windows; return m.windows; }, log: async () => { m.logReads += 1; return m.log; }, crashes: async () => m.crashes, compliance: () => m.compliance };
+  const deps = { loginSession: () => 'synthetic-login', host: 'mini', uid: 501, ps: async () => m.ps, jobs: async () => new Map([[700, 'com.microsoft.agency.session-manager'], [1031, 'application.com.github.githubapp.1']]), windows: async () => { if (m.windows instanceof Error) throw m.windows; return m.windows; }, log: async () => { m.logReads += 1; return m.log; }, crashes: async () => m.crashes, compliance: () => m.compliance };
   m.pass = (min, o = {}) => pass({ state: m.state, now: T0 + min * MIN, deps, tell: async (t, o2) => { assert.equal(o2?.quiet, true, 'the reply is not kept'); m.sent.push(t); return { ok: m.told }; }, ...o });
   return m;
 }

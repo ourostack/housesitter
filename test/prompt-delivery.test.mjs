@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { test } from 'node:test';
-import { authorizedPromptTell, promptDelivery, readPromptCauses, runPromptRecipient } from '../src/prompt-delivery.mjs';
+import { authorizedPromptTell, promptDelivery as realPromptDelivery, readPromptCauses, readPromptLoginSession, runPromptRecipient } from '../src/prompt-delivery.mjs';
 import { openPrompts, pass, readPromptsNow, tellOfPrompts } from '../src/prompts.mjs';
 import { realTell } from '../src/recovery.mjs';
 
@@ -16,7 +18,280 @@ const stateOf = (t) => {
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   return state;
 };
-const deps = { words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() };
+const deps = { loginSession: () => 'synthetic-login', words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() };
+const promptDelivery = (options) => realPromptDelivery({ loginSession: 'synthetic-login', ...options });
+
+test('window identities agree across producers but change after login or confirmed window reuse', async (t) => {
+  const state = stateOf(t), keys = [], tell = async (_, o) => { keys.push(o.inboundKey); return { ok: true }; };
+  const first = promptDelivery({ state, causes: [], loginSession: 'login-one', now: T0 + 5 * MIN });
+  const selection = first.groups([window(1)])[0];
+  await first.send(selection, 'Synthetic first login', tell);
+  const independent = promptDelivery({ state: stateOf(t), causes: [], loginSession: 'login-one', now: T0 + 6 * MIN });
+  const same = independent.groups([window(1)])[0], independentKeys = [];
+  await independent.send(same, 'Synthetic other producer', async (_, o) => { independentKeys.push(o.inboundKey); return { ok: true }; });
+  assert.equal(independentKeys[0], keys[0], 'owner, id and login derive the same key without a shared ledger');
+  const next = promptDelivery({ state, causes: [], loginSession: 'login-two', now: T0 + 10 * MIN });
+  await next.send(next.groups([window(1)])[0], 'Synthetic reused id after login', tell);
+  assert.notEqual(keys[0], keys[1], 'a new login must not inherit a previously accepted window');
+  assert.deepEqual(first.groups([window(1)]), [], 'an older login observation cannot replace the new scope');
+  assert.equal((await first.send(selection, 'Stale login words', tell)).ok, false);
+  promptDelivery({ state, causes: [], loginSession: 'login-two', now: T0 + 11 * MIN }).groups([]);
+  const reused = promptDelivery({ state, causes: [], loginSession: 'login-two', now: T0 + 12 * MIN });
+  await reused.send(reused.groups([window(1)])[0], 'Synthetic same-login recurrence', tell);
+  assert.equal(new Set(keys).size, 3);
+});
+
+test('console login identity uses positive ownership evidence and holds unreadable or foreign logins', (t) => {
+  if (process.getuid) t.mock.method(process, 'getuid', () => 501);
+  else { process.getuid = () => 501; t.after(() => { delete process.getuid; }); }
+  let uid = 501n, at = 100n, readable = true;
+  t.mock.method(fs, 'statSync', () => {
+    if (!readable) throw new Error('synthetic unreadable console');
+    return { isCharacterDevice: () => true, uid, ctimeNs: at };
+  });
+  const first = readPromptLoginSession();
+  assert.equal(readPromptLoginSession(), first);
+  at = 200n;
+  assert.notEqual(readPromptLoginSession(), first);
+  uid = 502n;
+  assert.throws(readPromptLoginSession, /held.*console login/);
+  readable = false;
+  assert.throws(readPromptLoginSession, /held.*console login/);
+});
+
+test('a login change or unreadable login during word preparation cannot admit stale prompt information', async (t) => {
+  for (const unreadable of [false, true]) {
+    const state = stateOf(t), sent = [];
+    let session = 'login-first', failed = false, release, started;
+    const reading = new Promise((resolve) => { started = resolve; }), paused = new Promise((resolve) => { release = resolve; });
+    const d = { ...deps, loginSession: () => {
+      if (failed) throw new Error('Synthetic console login unreadable; delivery is held');
+      return session;
+    }, words: async () => { started(); await paused; return { 1: ['Stale login words'] }; } };
+    const tell = async (text, o) => { sent.push({ text, key: o.inboundKey }); return { ok: true }; };
+    const options = { state, name: 'Test Mac', deps: d, causes: [], now: T0 + 5 * MIN };
+    const old = tellOfPrompts([window(1)], tell, options);
+    await reading; session = 'login-second'; failed = unreadable; release();
+    if (unreadable) await assert.rejects(old, /login unreadable.*held/); else await old;
+    assert.equal(sent.length, 0);
+    failed = false;
+    await tellOfPrompts([window(1)], tell, { ...options, deps: { ...d, words: async () => ({ 1: ['Fresh login words'] }) }, now: T0 + 10 * MIN });
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /Fresh login words/);
+    assert.doesNotMatch(sent[0].text, /Stale login words/);
+  }
+});
+
+test('recipient negotiation revalidates the live login and selected windows before delivery', async (t) => {
+  for (const changed of ['login', 'unreadable', 'window']) {
+    const state = stateOf(t), sent = [];
+    let session = 'login-first', failed = false, release, started;
+    const negotiating = new Promise((resolve) => { started = resolve; }), paused = new Promise((resolve) => { release = resolve; });
+    const d = { ...deps, loginSession: () => {
+      if (failed) throw new Error('Synthetic console login unreadable; delivery is held');
+      return session;
+    }, words: async () => ({ 1: ['Previous observation words'] }) };
+    let first = true;
+    const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+      promptExecute: async (_, r) => {
+        if (r.kind === 'capabilities') {
+          if (first) { first = false; started(); await paused; }
+          return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+        }
+        sent.push(r.message); return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+      } });
+    const options = { state, name: 'Test Mac', deps: d, causes: [], now: T0 + 5 * MIN };
+    const old = tellOfPrompts([window(1)], tell, options);
+    await negotiating;
+    if (changed === 'login') session = 'login-second';
+    else if (changed === 'unreadable') failed = true;
+    else promptDelivery({ state, loginSession: session, causes: [], now: T0 + 6 * MIN }).groups([]);
+    release(); await old;
+    assert.equal(sent.length, 0, 'no previous-observation prompt reaches a recipient');
+    failed = false;
+    if (changed === 'unreadable') session = 'login-second';
+    const fresh = { ...window(1), at: new Date(T0 + 7 * MIN).toISOString() };
+    await tellOfPrompts([fresh], tell, { ...options, deps: { ...d, words: async () => ({ 1: ['Fresh observation words'] }) }, now: T0 + 12 * MIN });
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /Fresh observation words/);
+    assert.doesNotMatch(sent[0], /Previous observation words/);
+  }
+});
+
+test('recipient negotiation rejects changed cause membership of any window in a prepared group', async (t) => {
+  const state = stateOf(t), sent = [];
+  let release, started, first = true;
+  const negotiating = new Promise((resolve) => { started = resolve; }), paused = new Promise((resolve) => { release = resolve; });
+  const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+    promptExecute: async (_, r) => {
+      if (r.kind === 'capabilities') {
+        if (first) { first = false; started(); await paused; }
+        return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+      }
+      sent.push(r.message); return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+    } });
+  const options = { state, name: 'Test Mac', deps: { ...deps, words: async () => ({ 1: ['Stale first words'], 2: ['Stale second words'] }) },
+    causes: [cause('first', [1, 2])], now: T0 + 5 * MIN };
+  const old = tellOfPrompts([window(1), window(2)], tell, options);
+  await negotiating;
+  const causes = [cause('first', [1]), { ...cause('second', [2]), key: 'other-cause' }];
+  promptDelivery({ state, causes, now: T0 + 6 * MIN }).groups([window(1), window(2)]);
+  release(); await old;
+  assert.equal(sent.length, 0, 'the unchanged first window cannot authorize the changed second member');
+  await tellOfPrompts([window(2)], tell, { ...options, causes, deps: { ...deps, words: async () => ({ 2: ['Fresh second words'] }) }, now: T0 + 10 * MIN });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /Fresh second words/);
+  assert.doesNotMatch(sent[0], /Stale/);
+});
+
+test('malformed or duplicate episode identities hold storage without authorizing recovery', (t) => {
+  for (const identity of ['["window"]', '["cause","key"]', '["window","SecurityAgent 1",null]', '["cause","key","episode","extra"]']) {
+    const state = stateOf(t), file = path.join(state, 'prompt-delivery.json');
+    const saved = { episodes: [{ identity, inboundKey: 'accepted-key', status: 'accepted' }],
+      sightings: [{ key: 'SecurityAgent 1', generation: 'generation', up: true, seenAt: T0 }] };
+    fs.writeFileSync(file, JSON.stringify(saved));
+    assert.throws(() => promptDelivery({ state, causes: [], now: T0 + 5 * MIN }).groups([window(1)]), /Invalid prompt-delivery.*held/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), saved);
+  }
+  const state = stateOf(t), episode = { identity: '["window","SecurityAgent 1","generation"]', inboundKey: 'accepted-key', status: 'accepted' };
+  fs.writeFileSync(path.join(state, 'prompt-delivery.json'), JSON.stringify({ episodes: [episode, episode] }));
+  assert.throws(() => promptDelivery({ state, causes: [] }).groups([]), /Invalid prompt-delivery.*held/);
+});
+
+test('an interrupted writer leaves its abandoned file but the next check delivers without cleanup or expiry', async (t) => {
+  const state = stateOf(t), lock = path.join(state, 'prompt-delivery.lock');
+  fs.writeFileSync(path.join(state, 'prompt-delivery.json'), '{"episodes":[]}');
+  const child = spawn(process.execPath, [...process.execArgv, '--input-type=module', '-e', `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { promptDelivery } from ${JSON.stringify(new URL('../src/prompt-delivery.mjs', import.meta.url).href)};
+    const state = process.argv[1], read = fs.readFileSync;
+    fs.readFileSync = (file, ...args) => {
+      if (file === path.join(state, 'prompt-delivery.json')) {
+        fs.writeFileSync(path.join(state, 'prompt-delivery.lock'), 'synthetic interrupted writer');
+        process.send('holding');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      }
+      return read(file, ...args);
+    };
+    promptDelivery({ state, loginSession: 'synthetic-login', causes: [], now: ${T0 + 5 * MIN} }).groups([]);
+  `, state], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], timeout: 10000 });
+  let errors = '';
+  child.stderr.on('data', (s) => { errors += s; });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const closed = once(child, 'close');
+  assert.equal((await Promise.race([once(child, 'message'), closed.then(() => [errors])]))[0], 'holding', errors);
+  child.kill('SIGKILL');
+  await closed;
+  const delivery = promptDelivery({ state, causes: [], now: T0 + 5 * MIN });
+  const selected = delivery.groups([window(1)])[0], sent = [];
+  const result = await delivery.send(selected, 'Synthetic prompt', async (_, o) => { sent.push(o.inboundKey); return { ok: true }; });
+  assert.equal(result.ok, true);
+  assert.equal(sent.length, 1);
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'synthetic interrupted writer', 'no manual cleanup or age threshold');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0].status, 'accepted');
+});
+
+test('overlapping processes preserve shared identities, unrelated episodes and a single recipient binding', async (t) => {
+  const state = stateOf(t), children = [];
+  t.after(() => { for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const writers = [0, 1, 2].map((writer) => {
+    const child = spawn(process.execPath, [...process.execArgv, '--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import { promptDelivery } from ${JSON.stringify(new URL('../src/prompt-delivery.mjs', import.meta.url).href)};
+      const state = process.argv[1], writer = Number(process.argv[2]), read = fs.readFileSync;
+      fs.readFileSync = (file, ...args) => {
+        const result = read(file, ...args);
+        if (file === path.join(state, 'prompt-delivery.json')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+        return result;
+      };
+      process.once('message', async () => {
+        try {
+          const delivery = promptDelivery({ state, loginSession: 'synthetic-login', causes: ${JSON.stringify([{ ...cause('first', [1]), inboundKey: 'shared-cause:first' }])}, now: ${T0 + 5 * MIN} });
+          const fingerprint = String(writer).repeat(64);
+          const route = delivery.commitRoute('competing-route', fingerprint);
+          delivery.commitRoute('unrelated-route-' + writer, fingerprint);
+          const groups = delivery.groups(${JSON.stringify([window(1), window(2)])}), sent = [];
+          for (const group of groups) await delivery.send(group, 'Synthetic prompt', async (_, o) => { sent.push(o.inboundKey); return { ok: true }; });
+          process.send({ route, sent });
+        } catch (e) { console.error(e); process.exitCode = 1; }
+        process.disconnect();
+      });
+      process.send('ready');
+    `, state, String(writer)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], timeout: 15000 });
+    children.push(child);
+    let errors = '';
+    child.stderr.on('data', (s) => { errors += s; });
+    const closed = once(child, 'close'), ready = Promise.race([once(child, 'message'), closed.then(() => [errors])]);
+    return { child, closed, ready, errors: () => errors };
+  });
+  for (const writer of writers) assert.equal((await writer.ready)[0], 'ready', writer.errors());
+  const results = writers.map((writer) => Promise.race([once(writer.child, 'message'), writer.closed.then(() => [null])]));
+  for (const writer of writers) writer.child.send('go');
+  const delivered = (await Promise.all(results)).map(([result]) => result);
+  for (const writer of writers) assert.equal((await writer.closed)[0], 0, writer.errors());
+  assert.equal(delivered.filter((r) => r.route).length, 1, 'a competing recipient cannot commit another binding');
+  assert.equal(delivered.flatMap((r) => r.sent).length, 2, 'the shared cause and unrelated window each reserve once');
+  const saved = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json')));
+  assert.equal(saved.routes.length, 4, 'no unrelated route update is lost');
+  assert.equal(saved.sightings.length, 2);
+  assert.equal(saved.episodes.length, 2);
+  assert.ok(saved.episodes.every((e) => e.status === 'accepted'));
+  assert.equal(saved.episodes.find((e) => JSON.parse(e.identity)[0] === 'cause').inboundKey, 'shared-cause:first');
+  const route = saved.routes.find((r) => r.inboundKey === 'competing-route');
+  assert.equal(promptDelivery({ state, causes: [] }).commitRoute(route.inboundKey, 'f'.repeat(64)), false);
+});
+
+test('unavailable process-owned transaction holds delivery before any recipient request', async (t) => {
+  const state = stateOf(t);
+  fs.writeFileSync(path.join(state, 'prompt-delivery.txn.db'), 'not a database');
+  let sent = 0;
+  const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program: [process.execPath] },
+    promptExecute: async (_, r) => {
+      if (r.kind === 'capabilities') return { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true };
+      sent++; return { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true };
+    } });
+  const result = await tell('Synthetic prompt', { actionable: true, inboundKey: 'shared-cause:first' });
+  assert.equal(result.ok, false);
+  assert.equal(result.blocked, true);
+  assert.equal(sent, 0);
+  assert.throws(() => promptDelivery({ state, causes: [] }).groups([]), /ledger is held.*transaction/);
+});
+
+test('an interrupted reserved attempt remains uncertain and can retry only its committed recipient', async (t) => {
+  const state = stateOf(t), causes = [{ ...cause('first', [1]), inboundKey: 'shared-cause:first' }];
+  const child = spawn(process.execPath, [...process.execArgv, '--input-type=module', '-e', `
+    import { promptDelivery } from ${JSON.stringify(new URL('../src/prompt-delivery.mjs', import.meta.url).href)};
+    const delivery = promptDelivery({ state: process.argv[1], loginSession: 'synthetic-login', causes: ${JSON.stringify(causes)}, now: ${T0 + 5 * MIN} });
+    await delivery.send(delivery.groups(${JSON.stringify([window(1)])})[0], 'Synthetic prompt', async (_, o) => {
+      delivery.commitRoute(o.inboundKey, 'a'.repeat(64));
+      process.send(o.inboundKey);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    });
+  `, state], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], timeout: 10000 });
+  let errors = '';
+  child.stderr.on('data', (s) => { errors += s; });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const closed = once(child, 'close');
+  assert.equal((await Promise.race([once(child, 'message'), closed.then(() => [errors])]))[0], 'shared-cause:first', errors);
+  child.kill('SIGKILL'); await closed;
+  const before = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0];
+  assert.equal(before.status, 'pending');
+  assert.equal(before.outcome, 'unconfirmed');
+  assert.equal(before.acceptedAt, undefined);
+  const delivery = promptDelivery({ state, causes, now: T0 + 10 * MIN });
+  assert.equal(delivery.commitRoute(before.inboundKey, 'b'.repeat(64)), false);
+  assert.equal(delivery.commitRoute(before.inboundKey, 'a'.repeat(64)), true);
+  const result = await delivery.send(delivery.groups([window(1)])[0], 'Synthetic retry', async (_, o) => {
+    assert.equal(o.inboundKey, before.inboundKey); return { ok: true };
+  });
+  assert.equal(result.ok, true);
+  const after = JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0];
+  assert.equal(after.inboundKey, before.inboundKey);
+  assert.equal(after.attempts, 2);
+  assert.equal(after.status, 'accepted');
+});
 
 test('ambiguous admission, replaced prompts, cancellation and recovery use one notice per cause episode', async (t) => {
   const state = stateOf(t), admitted = new Set(), attempts = [], actions = [];

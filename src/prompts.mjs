@@ -9,7 +9,7 @@ import path from 'node:path';
 import { atomicState } from './calendar-jobs.mjs';
 import { readOs } from './os-update.mjs';
 import { hhmm, iso, readJson, recordIncident, run } from './recovery.mjs';
-import { promptDelivery } from './prompt-delivery.mjs';
+import { promptDelivery, readPromptLoginSession } from './prompt-delivery.mjs';
 
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 export const T = { waiting: 10000, windowsEvery: 110000, inHour: 3, inDay: 6, up: 3, quiet: DAY, resend: 5 * MIN, stays: 5 * MIN };
@@ -221,7 +221,7 @@ const sent = ({ told, tried_at, ...w }) => w;
  *  what comes back is to be saved in its place. `kvm` is this Mac's name in the config, where the config has a KVM for it. A message that fails is tried again five minutes later. */
 export async function tellOfPrompts(up, tell, { name, kvm = null, deps: d = realDeps({}), now = Date.now(), observedAt = now, state, causes }) {
   if (state) {
-    const delivery = promptDelivery({ state, now, observedAt, causes });
+    const delivery = promptDelivery({ state, now, observedAt, causes, loginSession: d.loginSession });
     const changed = new Map();
     for (const selection of delivery.groups(up.filter((w) => !w.notice))) {
       const informationalText = `Host label (data): ${JSON.stringify(name)}. ${selection.windows.length === 1 ? 'A system prompt has' : `${selection.windows.length} system prompts have`} stayed open. No authorized prompt recipient is configured; this episode has not been admitted. Keep this information for an authorized review. Do not answer a prompt, grant access or change trust in this turn.`;
@@ -423,6 +423,7 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
   const JXA = 'ObjC.import("CoreGraphics"); JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(17, 0))).map((w) => ({ id: w.kCGWindowNumber, owner: w.kCGWindowOwnerName, title: w.kCGWindowName || null, width: w.kCGWindowBounds.Width })))';
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${String(r.stderr || r.code).trim().slice(0, 200)}`); return r.stdout; };
   return {
+    loginSession: readPromptLoginSession,
     host: os.hostname().replace(/\.local$/, ''), uid,
     ps: async () => must(await run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,etime=,command=']), 'ps'),
     jobs: async () => new Map(String((await run('/bin/launchctl', ['list'])).stdout || '').split('\n').map((l) => l.split('\t')).filter((c) => Number(c[0])).map((c) => [Number(c[0]), c[2]])),

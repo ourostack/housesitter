@@ -1,11 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { atomicState } from './calendar-jobs.mjs';
 
 const PROTOCOL = 'housesitter-prompt/1', RETRY = 5 * 60000;
+const require = createRequire(import.meta.url);
+const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const identifier = (v) => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v);
+const validIdentity = (value) => {
+  try {
+    const decoded = JSON.parse(value);
+    return Array.isArray(decoded) && decoded.length === 3 && identifier(decoded[2])
+      && (decoded[0] === 'cause' ? identifier(decoded[1]) : decoded[0] === 'window'
+        && typeof decoded[1] === 'string' && decoded[1].length > 0 && decoded[1].length <= 256 && !/[\p{Cc}\p{Cs}]/u.test(decoded[1]));
+  } catch { return false; }
+};
 const read = (file, absent) => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { if (e.code === 'ENOENT') return absent; throw new Error(`Cannot read ${path.basename(file)}; prompt delivery is held`); }
@@ -26,24 +37,49 @@ export function readPromptCauses(state) {
   return observation.causes;
 }
 
-export function promptDelivery({ state, now = Date.now(), observedAt = now, causes = readPromptCauses(state) }) {
+export function readPromptLoginSession() {
+  try {
+    const console = fs.statSync('/dev/console', { bigint: true });
+    if (!console.isCharacterDevice() || typeof process.getuid !== 'function' || console.uid !== BigInt(process.getuid())
+      || console.ctimeNs <= 0n) throw new Error('No observed console login');
+    return digest(['console-login', String(console.uid), String(console.ctimeNs)]);
+  } catch (e) {
+    throw new Error('Prompt delivery is held: the current console login could not be observed; retry after login', { cause: e });
+  }
+}
+
+export function promptDelivery({ state, now = Date.now(), observedAt = now, causes = readPromptCauses(state), loginSession = readPromptLoginSession }) {
   const file = path.join(state, 'prompt-delivery.json');
+  const currentLogin = () => typeof loginSession === 'function' ? loginSession() : loginSession;
   const locked = (work) => {
     fs.mkdirSync(state, { recursive: true, mode: 0o700 });
-    const lock = path.join(state, 'prompt-delivery.lock');
-    let fd;
-    try { fd = fs.openSync(lock, 'wx', 0o600); }
-    catch (e) { if (e.code === 'EEXIST') throw new Error('Prompt delivery ledger is busy; retry after its writer ends. A lock left by a stopped writer needs operator review'); throw e; }
+    let transaction;
+    try {
+      const mutex = path.join(state, 'prompt-delivery.txn.db');
+      fs.closeSync(fs.openSync(mutex, 'a', 0o600));
+      const { DatabaseSync } = require('node:sqlite');
+      transaction = new DatabaseSync(mutex);
+      // Only an OS-owned reservation: the atomic JSON record remains authoritative.
+      // No database writes or journal; process death releases it without deleting any file.
+      transaction.exec('PRAGMA busy_timeout = 3000; BEGIN IMMEDIATE');
+    } catch (e) {
+      transaction?.close();
+      throw new Error('Prompt delivery ledger is held: its transaction could not be reserved; retry after an active writer ends or repair the state storage', { cause: e });
+    }
     try {
       const ledger = read(file, { episodes: [] });
       if (!ledger || !Array.isArray(ledger.episodes) || ledger.episodes.some((e) =>
-        !e || typeof e.identity !== 'string' || !identifier(e.inboundKey) || !['pending', 'accepted', 'recovered'].includes(e.status)
-        || (e.informationalAttemptedAt !== undefined && !Number.isFinite(e.informationalAttemptedAt)))) {
+        !e || typeof e.identity !== 'string' || !validIdentity(e.identity) || !identifier(e.inboundKey) || !['pending', 'accepted', 'recovered'].includes(e.status)
+        || (e.informationalAttemptedAt !== undefined && !Number.isFinite(e.informationalAttemptedAt)))
+        || new Set(ledger.episodes.map((e) => e.identity)).size !== ledger.episodes.length
+        || new Set(ledger.episodes.map((e) => e.inboundKey)).size !== ledger.episodes.length
+        || (ledger.loginSession !== undefined && !identifier(ledger.loginSession))) {
         throw new Error('Invalid prompt-delivery.json; prompt delivery is held');
       }
       ledger.sightings ??= [];
       if (!Array.isArray(ledger.sightings) || ledger.sightings.some((s) => !s || typeof s.key !== 'string'
         || !identifier(s.generation) || typeof s.up !== 'boolean' || !Number.isFinite(s.seenAt)
+        || (s.downAt !== undefined && !Number.isFinite(s.downAt))
         || (s.cause && (!identifier(s.cause.key) || !identifier(s.cause.episode)
           || (s.cause.inboundKey !== undefined && !identifier(s.cause.inboundKey)))))) {
         throw new Error('Invalid prompt sightings; prompt delivery is held');
@@ -56,7 +92,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
       const before = JSON.stringify(ledger), result = work(ledger);
       if (before !== JSON.stringify(ledger)) atomicState(file, ledger);
       return result;
-    } finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+    } finally { transaction.close(); }
   };
   const identity = (w, ledger, learn = true) => {
     const matches = learn ? causes.filter((c) => c.status !== 'recovered' && c.windows.some((m) => `${m.owner} ${m.id}` === w.key)) : [];
@@ -79,9 +115,14 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
     return cause ? JSON.stringify(['cause', cause.key, cause.episode])
       : sighting ? JSON.stringify(['window', w.key, sighting.generation]) : null;
   };
+  const currentSelection = (ledger, selection) => currentLogin() === selection.loginSession
+    && selection.loginSession === ledger.loginSession
+    && selection.sightings.every((selected) => ledger.sightings.some((s) => s.key === selected.key && s.generation === selected.generation && s.up))
+    && selection.windows.every((w) => identity(w, ledger, false) === selection.identity);
   return {
-    commitRoute(inboundKey, fingerprint) { return locked((ledger) => {
+    commitRoute(inboundKey, fingerprint, promptGuard) { return locked((ledger) => {
       if (!identifier(inboundKey) || typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error('Invalid prompt route commitment; prompt delivery is held');
+      if (promptGuard && promptGuard(ledger) !== true) return false;
       const episode = ledger.episodes.find((e) => e.inboundKey === inboundKey), route = ledger.routes.find((r) => r.inboundKey === inboundKey);
       if (episode?.informationalAttemptedAt !== undefined || episode?.status === 'recovered' || (route && route.fingerprint !== fingerprint)) return false;
       if (!route) ledger.routes.push({ inboundKey, fingerprint });
@@ -90,14 +131,20 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
     groups(windows) { return locked((ledger) => {
       if (!Number.isFinite(observedAt)) throw new Error('Unknown prompt observation time; prompt delivery is held');
       if (observedAt < (ledger.observedAt ?? 0)) return [];
+      const session = currentLogin();
+      if (!identifier(session)) throw new Error('Unknown prompt login session; prompt delivery is held');
+      const changedLogin = ledger.loginSession !== undefined && ledger.loginSession !== session;
+      if (changedLogin && observedAt <= (ledger.observedAt ?? 0)) return [];
+      if (changedLogin) for (const s of ledger.sightings) { s.up = false; s.downAt = observedAt; delete s.cause; }
+      ledger.loginSession = session;
       ledger.observedAt = observedAt;
       const groups = new Map(), present = new Set(windows.map((w) => w.key));
-      for (const s of ledger.sightings) if (!present.has(s.key) && observedAt > s.seenAt) s.up = false;
+      for (const s of ledger.sightings) if (!present.has(s.key) && observedAt > s.seenAt && s.up) { s.up = false; s.downAt = observedAt; }
       for (const w of windows) {
         let sighting = ledger.sightings.find((s) => s.key === w.key);
-        if (!sighting) { sighting = { key: w.key, generation: randomUUID(), up: true, seenAt: observedAt }; ledger.sightings.push(sighting); }
+        if (!sighting) { sighting = { key: w.key, generation: digest(['window', session, w.key]), up: true, seenAt: observedAt }; ledger.sightings.push(sighting); }
         else if (observedAt > sighting.seenAt) {
-          if (!sighting.up) { sighting.generation = randomUUID(); delete sighting.cause; }
+          if (!sighting.up) { sighting.generation = digest(changedLogin ? ['window', session, w.key] : ['window', session, w.key, sighting.downAt ?? sighting.seenAt]); delete sighting.cause; }
           sighting.up = true; sighting.seenAt = observedAt;
         }
       }
@@ -125,7 +172,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
         groups.get(key).push(w);
       }
       return [...groups.entries()].map(([identity, windows]) => ({
-        identity, windows, sightings: windows.map((w) => {
+        identity, windows, loginSession: session, sightings: windows.map((w) => {
           const s = ledger.sightings.find((s) => s.key === w.key && s.up);
           return { key: w.key, generation: s?.generation };
         }),
@@ -133,15 +180,14 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
     }); },
     async send(selection, text, tell, options) {
       const inboundKey = locked((ledger) => {
-        if (selection.sightings.some((selected) =>
-          !ledger.sightings.some((s) => s.key === selected.key && s.generation === selected.generation && s.up))) return null;
+        if (!currentSelection(ledger, selection)) return null;
         const key = identity(selection.windows[0], ledger, false);
         if (!key || key !== selection.identity) return null;
         let e = ledger.episodes.find((r) => r.identity === key);
         if (!e) {
           const cause = causes.find((c) => JSON.stringify(['cause', c.key, c.episode]) === key);
           const retained = ledger.sightings.find((s) => s.key === selection.windows[0].key && s.up)?.cause?.inboundKey;
-          const inboundKey = retained ?? cause?.inboundKey ?? randomUUID();
+          const inboundKey = retained ?? cause?.inboundKey ?? digest(['prompt-admission', key]);
           if (!identifier(inboundKey) || ledger.episodes.some((r) => r.inboundKey === inboundKey)) throw new Error('Prompt admission key is invalid or reused by another episode; delivery is held');
           e = { identity: key, inboundKey, status: 'pending', attempts: 0 }; ledger.episodes.push(e);
         }
@@ -150,7 +196,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, caus
         return e.inboundKey;
       }); // Before the recipient can accept it, including when the caller is cancelled.
       if (!inboundKey) return { ok: false };
-      const r = await tell(text, { ...options, actionable: true, inboundKey });
+      const r = await tell(text, { ...options, actionable: true, inboundKey, promptGuard: (ledger) => currentSelection(ledger, selection) });
       locked((ledger) => {
         const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
         if (r.ok) { if (e.status !== 'recovered') e.status = 'accepted'; e.acceptedAt = now; e.outcome = 'accepted'; }
@@ -233,7 +279,7 @@ export function authorizedPromptTell({ recipient, agent, execute = runPromptReci
       let committed;
       try { committed = await reserve(fixedProgram); }
       catch { return { ok: false, blocked: true, error: 'Prompt delivery held: shared admission state could not be reserved; repair the ledger or retry after its writer ends. Nothing was sent' }; }
-      if (committed !== true) return { ok: false, blocked: true, error: 'Prompt delivery held: this key has an informational notice, a recovered episode or a different recipient. An authorized continuation is required; no second notice was sent' };
+      if (committed !== true) return { ok: false, blocked: true, error: 'Prompt delivery held: this key has an informational notice, a recovered episode, a different recipient or a changed prompt observation. A fresh authorized continuation is required; no second notice was sent' };
     }
     const receipt = await execute(fixedProgram, { ...scope, kind: 'deliver', message: text });
     if (receipt?.protocol !== PROTOCOL || receipt.inbound_key !== inboundKey || receipt.accepted !== true) {

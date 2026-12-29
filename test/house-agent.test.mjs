@@ -19,6 +19,8 @@ const loader = `
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
   fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : f === '/usr/sbin/taskpolicy' || String(f).endsWith('housesitter.spotlight.plist') || exists(f);
   fs.statfsSync = () => ({ blocks: 1000, bavail: made.free ?? 650, bsize: 2 ** 30 });
+  const stat = fs.statSync;
+  fs.statSync = (p, opts) => p === '/dev/console' ? { isCharacterDevice: () => true, uid: BigInt(process.getuid()), ctimeNs: 1n } : stat(p, opts);
   let clock = 1800000000000 + (made.minute ?? 0) * 60000;
   if (made.minute != null) Date.now = () => clock;
   if (made.noSpace) fs.renameSync = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
@@ -28,9 +30,8 @@ const loader = `
     if (made.unreadable && p === process.env.HOME + '/code') throw Object.assign(new Error('unreadable'), { code: 'EIO' });
     return lstat(p, opts);
   };
-  const unlink = fs.unlinkSync, ownedLock = path.resolve(process.env.HOME, 'Library', 'Caches', 'housesitter', 'restart-copilot', 'prompt-delivery.lock');
+  const promptState = path.resolve(process.env.HOME, 'Library', 'Caches', 'housesitter', 'restart-copilot');
   if (made.minute != null && !made.noSpace) for (const op of ['rmSync', 'rmdirSync', 'unlinkSync']) fs[op] = (p) => {
-    if (op === 'unlinkSync' && path.resolve(p) === ownedLock) return unlink(p);
     if (!exists(p)) throw Object.assign(new Error('already moved'), { code: 'ENOENT' });
     note({ deleted: op }); throw new Error('no removal in a check-in');
   };
@@ -39,8 +40,8 @@ const loader = `
     try { fs.unlinkSync(foreign); } catch (e) { note({ foreignLockHeld: e.message }); }
   }
   if (made.invalidLedger) {
-    fs.mkdirSync(path.dirname(ownedLock), { recursive: true });
-    fs.writeFileSync(path.join(path.dirname(ownedLock), 'prompt-delivery.json'), '{');
+    fs.mkdirSync(promptState, { recursive: true });
+    fs.writeFileSync(path.join(promptState, 'prompt-delivery.json'), '{');
   }
   let shown = made.promptCase ? [1, ...(made.promptCase === 'replacement' || made.promptCase === 'failed-after-press' ? [2] : [])].map((id) => ({ id, owner: 'SecurityAgent', width: 460 })) : [];
   let refusal, delivery, injected = false;
@@ -103,7 +104,7 @@ const loader = `
         injected = true;
         const captured = JSON.stringify(shown);
         clock += 60000;
-        const heartbeat = delivery({ state: path.dirname(ownedLock), causes: [], now: clock });
+        const heartbeat = delivery({ state: promptState, causes: [], now: clock });
         const selected = heartbeat.groups([{ key: 'SecurityAgent 2', owner: 'SecurityAgent', at: new Date(clock - 5 * 60000).toISOString() }])[0];
         return heartbeat.send(selected, 'Synthetic heartbeat notice', async (_, o) => {
           note({ heartbeatAdmitted: o.inboundKey }); return { ok: true };
@@ -183,7 +184,7 @@ test('check-in preserves guarded orphan closure, live and ambiguous prompts, and
   }
 });
 
-test('delivery lock cleanup does not relax the check-in disk-deletion guard', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
+test('delivery transactions do not relax the check-in disk-deletion guard', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
   const r = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, foreignLock: true });
   assert.equal(r.status, 0, r.stderr);
   const attempts = r.all.filter((x) => x.deleted), held = r.all.filter((x) => x.foreignLockHeld);
@@ -201,7 +202,7 @@ test('a delayed post-press read cannot recover a newer heartbeat admission or du
   assert.equal(next.all.filter((x) => x.heartbeatAdmitted).length, 1);
   const state = path.join(m.dir, 'Library', 'Caches', 'housesitter', 'restart-copilot');
   const { promptDelivery } = await import('../src/prompt-delivery.mjs');
-  const current = promptDelivery({ state, causes: [], now: 1800000000000 + 4 * 60000 });
+  const current = promptDelivery({ state, causes: [], loginSession: JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).loginSession, now: 1800000000000 + 4 * 60000 });
   assert.deepEqual(current.groups([{ key: 'SecurityAgent 2', owner: 'SecurityAgent', at: new Date(1800000000000).toISOString() }]), [],
     'the receiving heartbeat remains accepted, so a fresh invocation sends no second notice');
 });
