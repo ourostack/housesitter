@@ -64,6 +64,13 @@ import XCTest
         _ = see("You can check on this Mac here")
         save("Not allowed: Somebody else’s Mac")
 
+        // The same wait in a house that was well, whose gable has no trouble to say.
+        app.terminate()
+        sample("hold")
+        start(fresh: false, kvm: 4187, waiting: true, until: "Connecting…")
+        save("Not answered yet: A house that was well")
+        sample("go")
+
         // Somebody new: a phone without Tailscale on, then the house with its hint still showing.
         app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "()"]
         app.launch()
