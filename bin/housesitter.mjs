@@ -433,7 +433,7 @@ async function fleetCheckIn(opt, json, password = null) {
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
     if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
   }
-  if (answers.some((a) => a.asked)) { // its own trouble never keeps a message from the agent
+  if (fleet.tell && !opt.uninstall && answers.some((a) => a.asked)) { // its own trouble never keeps a message from the agent
     try {
       const report = askedOf(fleet.tell, path.join(path.dirname(silentKvmsPath()), 'check-in-asked.json'));
       for (const t of report ? await tellAsked(answers, { ...report, agent: fleet.agent ?? fleet.tell }, net) : []) if (!t.ok) console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
