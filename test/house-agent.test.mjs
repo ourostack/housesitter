@@ -45,6 +45,7 @@ const loader = `
     fs.writeFileSync(path.join(promptState, 'prompt-delivery.json'), '{');
   }
   let shown = made.promptCase ? [1, ...(made.promptCase === 'replacement' || made.promptCase === 'failed-after-press' ? [2] : [])].map((id) => ({ id, owner: 'SecurityAgent', width: 460 })) : [];
+  if (made.promptCase?.startsWith('crash')) shown = [{ id: 1, owner: 'UserNotificationCenter', width: 400 }];
   let refusal, delivery, injected = false, loginPid = 123, postCaptured = false;
   const programs = () => made.promptCase === 'live' ? '61 01:00 demo /usr/bin/demo' : '';
   // The measuring process runs with the same made-up Mac, and is done by the next minute.
@@ -118,6 +119,10 @@ const loader = `
         if (!no) { shown = shown.filter((w) => w.id !== id); note({ denied: id }); }
         if (!no && made.promptCase === 'replacement' && id === 1) shown.push({ id: 3, owner: 'SecurityAgent', width: 460 });
         return done(null, JSON.stringify(no ? { no } : {}), '');
+      }
+      if (made.promptCase?.startsWith('crash') && args.some((a) => a.includes('AXStaticText'))) {
+        note({ wordsRead: true });
+        return done(null, made.promptCase === 'crash' ? '{"1":["Demo quit unexpectedly."]}' : 'null', '');
       }
       if (made.promptCase && args.some((a) => a.includes('AXStaticText'))) return done(null, JSON.stringify(Object.fromEntries(shown.map((w) => [w.id, ['Synthetic labels']]))), '');
       if (made.promptCase === 'failed-after-press' && shown.length === 0) return done(new Error('synthetic unreadable windows'), '', '');
@@ -213,6 +218,24 @@ test('check-in preserves guarded orphan closure, live and ambiguous prompts, and
     else if (promptCase === 'failed-after-press') { assert.deepEqual(ids, [2], 'the last successful full snapshot is retained after a later failed read'); }
     else { assert.ok(!next.all.some((x) => x.denied)); assert.deepEqual(ids, [1]); }
   }
+});
+
+test("the check-in and its worker together read a crash box's words no more often than the worker alone", { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
+  const minutes = (looks) => {
+    const m = mac(t, { ...on, tell: 'ferry' });
+    return looks.map((made, minute) => {
+      const r = m.job({ minute, ...made });
+      assert.equal(r.status, 0, r.stderr);
+      return { reads: r.all.filter((x) => x.wordsRead).length, waiting: r.all.find((x) => x.record).record.problems.includes('a system prompt is waiting on its screen') };
+    });
+  };
+  const box = { promptCase: 'crash' }, busy = { ...box, pendingPromptLookup: true };
+  const readable = minutes([box, box, box]);
+  assert.deepEqual(readable.map((x) => x.reads), [0, 1, 0]);
+  assert.deepEqual(readable.map((x) => x.waiting), [false, true, false], 'it counts as waiting only until the worker has read it');
+  assert.deepEqual(minutes([box, busy, busy, box, box]).map((x) => x.reads), [0, 0, 0, 1, 0], 'a slow worker adds no reads');
+  const unreadable = { promptCase: 'crash-unreadable' };
+  assert.deepEqual(minutes(Array(5).fill(unreadable)).map((x) => x.reads), [0, 1, 1, 1, 0], 'unreadable words are tried again ever less often');
 });
 
 test('delivery transactions do not relax the check-in disk-deletion guard', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {

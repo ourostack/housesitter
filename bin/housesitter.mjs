@@ -408,7 +408,8 @@ async function fleetCheckIn(opt, json, password = null) {
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
   if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
-  const { say: prompts } = opt.uninstall ? { say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), loginSession: undefined, looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { say: [] }; });
+  // Only the worker below reads words, since each read may open a tab in Orca. A box it has not read yet counts as waiting.
+  const { say: prompts } = opt.uninstall ? { say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), words: async () => null, loginSession: undefined, looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { say: [] }; });
   // Only --install and the job add a cleaner: a check-in by hand changes nothing on this Mac.
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");

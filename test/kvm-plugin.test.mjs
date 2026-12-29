@@ -104,13 +104,16 @@ test('only a plugin failure allows --this-mac check-in to continue, still respec
   const { results } = JSON.parse(result.stdout);
   assert.deepEqual(results.filter((r) => !r.ok && !r.decision).map((r) => r.id), ['plugin']);
   assert.match(result.stderr, /fixture check-in as Ada's Mac mini\n[\s\S]*fixture install/);
+  const workers = [...result.stderr.matchAll(/fixture prompt worker (.*)/g)].map((m) => JSON.parse(m[1]));
+  assert.deepEqual(workers, [{ state: path.join(kvm.root, 'Library/Caches/housesitter/restart-copilot'), more: [], stdin: 'ignore', detached: true,
+    options: { kind: 'check-in', file: path.join(kvm.root, 'check-in-prompts.json'), name: "Ada's Mac mini", kvm: null, close: false } }], 'a check-in by hand looks at prompts once, and closes none');
   const generated = cli(kvm, args, { generated: true });
   assert.equal(generated.status, 1, generated.stderr);
   assert.match(generated.stdout, /nothing was sent or installed.*generated from fixture\.json/);
   const blocked = cli(kvm, args, { env: { FAKE_HARDEN_FAILS: '1' } });
   assert.equal(blocked.status, 1);
   assert.match(blocked.stdout, /not hardened/);
-  assert.doesNotMatch(generated.stderr + blocked.stderr, /fixture check-in|fixture install/);
+  assert.doesNotMatch(generated.stderr + blocked.stderr, /fixture check-in|fixture install|fixture prompt worker/);
   assert.equal(fs.existsSync(path.join(kvm.root, 'Library/LaunchAgents')), false);
 });
 

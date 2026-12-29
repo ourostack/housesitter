@@ -209,6 +209,10 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
       process.stderr.write('attempted');
       done(process.env.SEND === 'yes' ? null : { code: 1 }, '', '');
     };
+    child.spawn = (file, args) => {
+      process.stderr.write('\\nstarts ' + args[0].split('/').pop() + '\\n');
+      return { on() { return this; }, unref() {} };
+    };
     syncBuiltinESMExports();
     globalThis.fetch = async (url, opts) => {
       if (url === 'https://desk.example.ts.net:8443/api/macs') return Response.json(JSON.parse(process.env.PAGE));
@@ -261,7 +265,11 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
   assert.equal(read(empty).active, true);
   assert.equal(read(other).active, null, "another Mac's check-in is not this one's");
   assert.equal(read(silent).send_recorded, null, 'no ledger yet');
-  const send = (SEND) => cli(silent, ['fleet', 'check-in', '--quiet'], { HOUSESITTER_OURO: '/fake/ouro', SEND });
+  const send = (SEND) => {
+    const r = cli(silent, ['fleet', 'check-in', '--quiet'], { HOUSESITTER_OURO: '/fake/ouro', SEND });
+    assert.deepEqual(r.stderr.match(/^starts .*/gm), ['starts prompt-job.mjs'], 'the prompt worker is asked for once, and never really runs in a test');
+    return r;
+  };
   assert.match(send('no').stderr, /attempted/);
   assert.equal(fs.existsSync(path.join(path.dirname(file), 'silent-kvms.json')), false);
   assert.equal(read(silent).send_recorded, null);

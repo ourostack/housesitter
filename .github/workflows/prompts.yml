@@ -3,7 +3,7 @@ name: Prompts
 on:
   push:
     branches: [main]
-    paths: &paths [src/prompts.mjs, src/prompt-delivery.mjs, test/prompts.test.mjs, test/prompt-delivery.test.mjs, src/memory.mjs, test/memory.test.mjs, src/memory-marks.mjs, src/root-job.mjs, test/memory-marks.test.mjs, .github/workflows/prompts.yml]
+    paths: &paths [src/prompts.mjs, src/prompt-delivery.mjs, src/prompt-job.mjs, test/prompts.test.mjs, test/prompt-delivery.test.mjs, src/memory.mjs, test/memory.test.mjs, src/memory-marks.mjs, src/root-job.mjs, test/memory-marks.test.mjs, .github/workflows/prompts.yml]
   pull_request:
     paths: *paths
 permissions:

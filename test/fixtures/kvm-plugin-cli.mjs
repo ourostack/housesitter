@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { defaultRefs, fakeDeps } from '../../src/adopt.mjs';
 import { PLUGIN_COMMAND } from '../../src/kvm-plugin.mjs';
 import { knownHostsPath } from '../../src/sitter.mjs';
@@ -22,7 +23,14 @@ fs.existsSync = (file) => {
   if (String(file).endsWith('/tailscale')) return file === '/usr/local/bin/tailscale';
   return exists(file);
 };
-child.spawn = denied;
+const promptWorker = fileURLToPath(new URL('../../src/prompt-job.mjs', import.meta.url));
+// Only adopt --this-mac checks in, so only it may start the prompt worker. The test compares the whole call.
+child.spawn = (file, args, opts) => {
+  if (!process.argv.includes('--this-mac') || file !== process.execPath || args[0] !== promptWorker) return denied();
+  const [state, options, ...more] = args.slice(1), { stdio, ...rest } = opts;
+  console.error(`fixture prompt worker ${JSON.stringify({ state, options: JSON.parse(options), more, stdin: stdio[0], ...rest })}`);
+  return { on() { return this; }, unref() {} };
+};
 child.execFile = (file, args, opts, done) => (file === '/usr/bin/osascript' ? done(null, '[]', '') : denied()); // no window is open
 child.spawnSync = (file, args, opts) => {
   if (file === '/usr/sbin/scutil') return { status: 0, stdout: "Ada's Mac mini\n" };
