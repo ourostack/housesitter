@@ -1,10 +1,10 @@
-"""Keeps this Mac's connection to Apple's push service open through the network (ourostack/ouroboros#3791).
+"""Finds out within a minute or so when this Mac's connection to Apple's push service has died (ourostack/ouroboros#3791).
 
-A router can drop a connection that has been quiet for a few minutes. Nothing tells the Mac, so texts wait at
-Apple until macOS next sends something, up to 10 minutes later. When this Mac has sent nothing on the connection
-for a minute, this sends an ordinary TCP keepalive for it (RFC 9293, 3.8.4: no data, one before the next sequence
-number). The far end answers, and that keeps the way in open. If the connection is already dead, the answer is a
-reset, and macOS connects again at once.
+After some quiet minutes the connection is sometimes dead and nothing tells the Mac, so texts wait at Apple until
+macOS next sends something, up to 10 minutes later. When this Mac has sent nothing on the connection for a minute,
+this sends an ordinary TCP keepalive for it (RFC 9293, 3.8.4: no data, one before the next sequence number). A live
+far end answers it. If the connection is dead, the answer is a reset, and macOS connects again at once. If it dies
+because something on the way forgets quiet connections, which isn't proven, never being quiet keeps it alive too.
 
 It reads packet headers through tcpdump, not contents, and changes no setting. It needs root. It learns a
 connection from the next packet the Mac sends on it, and keeps what it knows in a file until the Mac restarts, so

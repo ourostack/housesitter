@@ -1,4 +1,4 @@
-// The line to Apple's push service stays open, so texts don't wait for minutes on a quiet Mac (ourostack/ouroboros#3791). Its
+// A dead line to Apple's push service is found and replaced within a minute or so, so texts don't wait for ten (ourostack/ouroboros#3791). Its
 // program is src/push_line.py, which says how. The whole of it is in the job's plist, which root owns, so nothing a user can edit
 // runs as root.
 import { spawnSync } from 'node:child_process';
