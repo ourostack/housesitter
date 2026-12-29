@@ -16,8 +16,9 @@ const OUT = 12000, ERR = 4000, PICTURE = 600000; // within the page's limit for 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const running = new Map(); // what runs now, by id: how to stop it
 
-/** The end of a file, without the control characters that JSON would blow up. */
+/** The end of a file, without the control characters that JSON would blow up. Nothing where a temp cleaner took the file. */
 function tail(file, most) {
+  if (!fs.existsSync(file)) return '';
   const size = fs.statSync(file).size, from = Math.max(0, size - most), buffer = Buffer.alloc(size - from), fd = fs.openSync(file, 'r');
   try { fs.readSync(fd, buffer, 0, buffer.length, from); } finally { fs.closeSync(fd); }
   return buffer.toString('utf8').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
@@ -36,7 +37,7 @@ export function runJob({ id, command, timeout_sec: limit, picture }, { home = os
       over = true;
       clearTimeout(timer);
       running.delete(id);
-      const ended = { id, code, timed_out: timedOut, cut: fs.statSync(files[0]).size > OUT || fs.statSync(files[1]).size > ERR, stdout: tail(files[0], OUT), stderr: tail(files[1], ERR) + note };
+      const ended = { id, code, timed_out: timedOut, cut: [OUT, ERR].some((most, i) => (fs.statSync(files[i], { throwIfNoEntry: false })?.size ?? 0) > most), stdout: tail(files[0], OUT), stderr: tail(files[1], ERR) + note };
       if (picture && code === 0) {
         try { if (fs.statSync(path.resolve(home, picture)).size > PICTURE) throw new Error(`it is over ${PICTURE} bytes`); ended.picture = fs.readFileSync(path.resolve(home, picture)).toString('base64'); } catch (e) { ended.stderr += `\nthe picture could not be sent: ${e.message}`; }
       }
@@ -110,6 +111,7 @@ export async function serve({ net = tailnet, log = console.log, every = 600000, 
     } catch (e) { log(`${new Date().toISOString()} ${e.message}`); }
     await sleep(asking.size ? every : rest);
   }
+  asking.clear();
 }
 
 /** Adds the job, or brings it up to date. One that is off on purpose stays off. */

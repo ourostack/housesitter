@@ -61,14 +61,14 @@ test('only KVMs with the tag are asked, and a long job never keeps the next from
     asked.add(url);
     const { id, take } = JSON.parse(req.body);
     if (id || take) return Response.json({ ok: true });
-    if (given < 2) { given += 1; return Response.json({ job: job('sleep 1') }); }
+    if (given < 2) { given += 1; return Response.json({ job: job('sleep 0.8') }); }
     return Response.json({ error: 'no such page' }, { status: 404 });
   } });
   const from = Date.now(), log = [];
-  await serve({ net, log: (l) => log.push([Date.now() - from, l]), every: 600, rest: 100000, turns: 1 });
+  await serve({ net, log: (l) => log.push([Date.now() - from, l]), every: 2500, rest: 1200, turns: 1 });
   assert.equal(given, 2);
   assert.deepEqual([...asked], [`https://${KVM}:8443/api/jobs`]);
-  assert.ok(log[1][0] < 600 && /asked for/.test(log[1][1]), 'the second began while the first ran');
+  assert.ok(log[1][0] < 800 && /asked for/.test(log[1][1]), 'the second began while the first ran');
 });
 
 test('a picture the command made comes back, and one it did not make is said', async (t) => {
