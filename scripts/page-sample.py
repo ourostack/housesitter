@@ -133,6 +133,7 @@ class Video(Socket):
 SAID, SAYS = [], []
 READS = threading.Event()  # cleared while a test keeps the agent from reading what is said during a long job
 READS.set()
+LATE, TOOK_LATE = threading.Event(), [0]
 
 
 class Daemon(socketserver.StreamRequestHandler):
@@ -154,6 +155,10 @@ class Daemon(socketserver.StreamRequestHandler):
             if q["method"] == "turn.say":
                 SAYS.append(p)
                 result = {"accepted": True}
+            if q["method"] == "turn.start" and LATE.is_set():
+                LATE.clear()
+                time.sleep(3)
+                TOOK_LATE[0] += 1
             self.out(id=q["id"], ok=True, result=result)
             if q["method"] == "turn.start":
                 self.note("user_message", p["turnId"], text=p["message"])
@@ -285,6 +290,8 @@ LONG = (  # as agents write: long, and in Markdown
 def chat(rows):
     """Puts a conversation there, as if it had been going on all day."""
     del SAID[:], SAYS[:]
+    LATE.clear()
+    TOOK_LATE[0] = 0
     page.save("mail.json", [])
     for i, (about, text) in enumerate(rows):
         me, turn = i % 2 == 0, "sample-%d" % (i // 2)
@@ -298,9 +305,9 @@ def chat(rows):
             SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
 
 
-answer, take, BUSY, ASKED, TELLS = page.Handler.do_GET, page.Handler.do_POST, [0.0], [None], threading.Event()
+answer, BUSY, ASKED, TELLS = page.Handler.do_GET, [0.0], [None], threading.Event()
 TELLS.set()
-UNSURE, LATE = threading.Event(), threading.Event()
+UNSURE = threading.Event()
 checks = itertools.count(1)
 
 
@@ -309,7 +316,8 @@ def get(self):
     busy to give its conversation for 15 s, a conversation that is long, or not begun, answers that arrive all at
     once, and an agent that reads what is said during its next long job only once `/sample/reads` is asked for. After `/sample/macs/hold` no KVM says how its Mac is until
     `/sample/macs/go`, and after `/sample/macs/unsure` none can check who asks until `/sample/macs/sure`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
-    can't: only the Mac has `simctl`. After `/sample/late` the next message is taken 3 s after it is sent."""
+    can't: only the Mac has `simctl`. After `/sample/late` the next message
+    that begins a job is taken 3 s after it is sent, and `/sample/took-late` says how many were; `/sample/chat` and `/sample/chat/long` start both over."""
     if self.path in ("/sample/macs/hold", "/sample/macs/go"):
         (TELLS.set if self.path.endswith("go") else TELLS.clear)()
         return self.answer(200, {"ok": True})
@@ -360,6 +368,8 @@ def get(self):
     if self.path == "/sample/late":
         LATE.set()
         return self.answer(200, {"ok": True})
+    if self.path == "/sample/took-late":
+        return self.answer(200, {"late": TOOK_LATE[0]})
     if self.path == "/sample/busy":
         BUSY[0] = time.time() + 15
         return self.answer(200, {"ok": True})
@@ -368,14 +378,7 @@ def get(self):
     answer(self)
 
 
-def post(self):
-    if self.path == "/api/talk" and LATE.is_set():
-        LATE.clear()
-        time.sleep(3)
-    take(self)
-
-
-page.Handler.do_GET, page.Handler.do_POST = get, post
+page.Handler.do_GET = get
 threading.Thread(target=collect, daemon=True).start()
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)

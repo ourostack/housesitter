@@ -3,7 +3,7 @@ import OuroFeelCore
 import OuroHXTesting
 import XCTest
 
-/// Ouro Feel on every main screen, against the page's made-up Macs: shut on every iPhone, and open and half open on a Duo.
+/// Ouro Feel on every main screen, against the page's made-up Macs, on an iPhone Duo shut, open and half open.
 @MainActor final class FeelTests: XCTestCase {
     private let sample = "http://127.0.0.1:4173"
     private let app = XCUIApplication()
@@ -118,14 +118,17 @@ import XCTest
         box.typeText("tell me in full what you did")
         sleep(1)
         check("with words typed") { app.seesLastAnswer(over: box) }
-        // Taken late, as on a slow network: the chat then stopped keeping its end in view (ouro-ui-apple#529).
+        // Taken 3 s late, as on a slow network: a message list once stopped watching its end by then (ouro-ui-apple#529).
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/late")!)
         app.buttons["Send"].firstMatch.tap()
         // The first message asks whether answers may be sent as notifications. iOS keeps the answer, and `testTappingANotification` needs a yes.
         let yes = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch
-        if yes.waitForExistence(timeout: 3) { yes.tap() }
-        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes")
-        sleep(2)
+        let answered = app.newAnswer, end = Date(timeIntervalSinceNow: 30)
+        while !answered.exists, .now < end { if yes.waitForExistence(timeout: 0.5) { yes.tap() } }
+        XCTAssertTrue(answered.exists, "the answer comes")
+        if yes.waitForExistence(timeout: 2) { yes.tap() }
+        let (late, _) = try await URLSession.shared.data(from: URL(string: sample + "/sample/took-late")!)
+        XCTAssertEqual(try JSONDecoder().decode([String: Int].self, from: late), ["late": 1], "the message was taken late")
         check("once it answers") { app.seesNewAnswer(over: box) }
         XCUIDevice.shared.press(.home)
         sleep(8)
