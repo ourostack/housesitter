@@ -17,6 +17,10 @@ struct HomeView: View {
     @State private var path: [Mac.ID] = []
     @State private var asking: Asking?
     @State private var atDesk = false
+    @State private var atAsked = false
+    /// Where you are in what you asked for. Here, because folding an iPhone Duo builds its sheet again.
+    @State private var askedPath: [String] = []
+    @State private var askedAbout: Asking?
     @State private var controlling: Mac.ID?
     /// The Mac whose screen has the whole phone, to watch.
     @State private var full: Mac.ID?
@@ -31,7 +35,9 @@ struct HomeView: View {
     var body: some View {
         OuroFoldReader { posture, _ in
             rooms(posture)
-                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about) }
+                .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about, starting: $0.starting) }
+                .ouroFoldSheet(isPresented: $atAsked, closeLabel: nil) { AskedView(path: $askedPath, asking: $askedAbout) }
+                .onChange(of: atAsked) { if !atAsked { (askedPath, askedAbout) = ([], nil) } }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
         }
         .environment(\.sun, sun.dimmed(dark))
@@ -132,7 +138,7 @@ struct HomeView: View {
     /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
     private func follow() {
         guard let tapped = alerts.tapped else { return }
-        atDesk = false
+        (atDesk, atAsked) = (false, false)
         if tapped == .mac { (asking, path) = (nil, []) } else {
             guard let sitter = fleet.sitter else { return }
             if asking == nil { asking = Asking(sitter: sitter) }
@@ -148,8 +154,10 @@ struct HomeView: View {
                         Text("Tap a Mac to see its details. Looking won’t disturb it.")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if needs > 0 { asked }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.identityTrouble.isEmpty ? fleet.reachedAny == false : fleet.identityTroubleEverywhere) { looked = true; open($0) }
                     // Not before the first look: one thing to read at a time. Once you have said no to notifications, its work comes first.
+                    if looked, needs == 0 { asked }
                     if alerts.allowed == false { desk }
                     if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: { $0.mayControl || $0.unheard }) {
                         offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
@@ -169,6 +177,19 @@ struct HomeView: View {
             }
         }
         .ignoresSafeArea(.keyboard) // nothing is typed here
+    }
+
+    private var needs: Int { fleet.reachedAny == false ? 0 : fleet.wanted?.needsYou ?? 0 }
+
+    /// What you asked your agents for: what needs you, else how many things are at each point.
+    @ViewBuilder private var asked: some View {
+        if fleet.reachedAny != false, let wanted = fleet.wanted, wanted.told {
+            if needs > 0 {
+                HouseNote(lead: "What you asked for", text: needs == 1 ? "One thing needs you" : "\(needs) things need you", more: wanted.things(.needsYou).first?.words, alarm: true) { atAsked = true }
+            } else {
+                HouseNote(lead: "What you asked for", text: wanted.counts, more: wanted.nothingWaits(fleet.macs)) { atAsked = true }
+            }
+        }
     }
 
     /// What Housesitter itself is working on, else what is on hold, else what it did last and when.
@@ -205,7 +226,7 @@ struct HomeView: View {
 
 /// Makes a page that's pushed, and reads nothing itself: on iOS 27.2 a pushed page that reads an `@Environment(\.…)` value
 /// itself can freeze the app as it opens (ouro-ui-apple#598). Ouro UI's `OuroPushedPage` replaces it once it's released.
-private struct PushedPage<Page: View>: View {
+struct PushedPage<Page: View>: View {
     @ViewBuilder var page: () -> Page
 
     var body: some View { page() }
@@ -285,7 +306,9 @@ private struct Unspoken: UIViewControllerRepresentable {
 struct Asking: Identifiable {
     var sitter: Fleet.Sitter
     var about: String?
-    var id: String { about ?? "" }
+    /// What the message box says before you write.
+    var starting = ""
+    var id: String { "\(about ?? "")\n\(starting)" }
 }
 
 struct Sky: ViewModifier {

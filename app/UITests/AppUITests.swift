@@ -612,6 +612,54 @@ private extension XCUIElementQuery {
         picture("on a plug")
     }
 
+    /// What you asked for comes with what needs you first, and a part opens the chat with Housesitter, with that part in the draft.
+    func testShowsWhatYouAskedForAndAsksHousesitterAboutAPart() {
+        launch(adding: true, ["-looked", "YES"])
+        let note = see("What you asked for", 40)
+        XCTAssertTrue(note.label.contains("2 things need you"), note.label)
+        picture("what you asked for, on the house")
+        note.tap()
+        _ = see("Pick a colour for the garden shed")
+        _ = see("Build agent needs your OK to use shell")
+        picture("what needs you")
+        for (group, name) in [("Being worked on now", "being worked on"), ("No one listed", "no one listed"), ("Find a train to the coast", "not heard from")] {
+            let it = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", group)).firstMatch
+            for _ in 0..<8 where !(it.exists && it.isHittable) { app.swipeUp() }
+            XCTAssertTrue(it.exists && it.isHittable, "no \(group)")
+            picture(name)
+        }
+        let photos = app.buttons.matching(NSPredicate(format: "label CONTAINS 'photos in one album'")).firstMatch
+        for _ in 0..<8 where !(photos.exists && photos.isHittable) { app.swipeDown() }
+        XCTAssertTrue(photos.label.contains("1 of 3 done") && photos.label.contains("Ada’s agent is on it, on Studio"), photos.label)
+        photos.tap()
+        _ = see("No one is listed for this")
+        picture("one thing you asked for")
+        see("Make the album").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        sleep(2)
+        let draft = words.value as? String ?? ""
+        XCTAssertTrue(draft.hasPrefix("About “Make the album”, part of “Put last summer’s photos"), draft)
+        XCTAssertTrue(app.buttons["Don’t ask about Studio"].firstMatch.exists, "it says which Mac")
+        words.tap()
+        words.typeText("How far is it?")
+        picture("asking about a part")
+        app.buttons["Send"].firstMatch.tap()
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        if no.waitForExistence(timeout: 5) { no.tap() }
+        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "Housesitter answers")
+        picture("Housesitter answers about a part")
+    }
+
+    /// The same after dark and with the largest letters.
+    func testWhatYouAskedForAfterDarkInLargeType() {
+        launch(adding: true, ["-looked", "YES", "-hour", "23", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
+        let note = see("What you asked for", 40)
+        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        note.tap()
+        _ = see("Needs you")
+        picture("what needs you, after dark in large type")
+    }
+
     /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
     func testHousesitterAnswers() async throws {
         launch()

@@ -952,9 +952,11 @@ class Asked(ServerCase):
     def test_what_the_owner_asked_for_is_kept_for_the_app_with_when_it_was_said(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         self.assertIs(self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True)[1]["asked"], True)
-        self.assertEqual((self.asked_for(), self.tell_asked()), ([], (200, {"ok": True})))
+        self.assertEqual([(m["mac"], m["at"], m["quiet"], m["asks"]) for m in self.asked_for()], [("Studio", None, True, [])], "its silence isn't nothing")
+        self.assertEqual(self.tell_asked(), (200, {"ok": True}))
         [mac] = self.asked_for()
-        self.assertEqual((mac["mac"], mac["quiet"], mac["takes"], mac["asks"][0]["words"], mac["asks"][0]["parts"][1]["who"], mac["leave"][0]["tool"]), ("Studio", False, True, "paint\nthe shed", {"now": True, "next": None}, "shell"))
+        self.assertEqual(mac["id"], self.MAC)
+        self.assertEqual((mac["mac"], mac["quiet"], mac["asks"][0]["words"], mac["asks"][0]["parts"][1]["who"], mac["leave"][0]["tool"]), ("Studio", False, "paint\nthe shed", {"now": True, "next": None}, "shell"))
         self.put("asked-at.json", {self.MAC: mac["at"] - page.QUIET_MS - 1000})
         self.assertIs(self.asked_for()[0]["quiet"], True, "a Mac that checks in but no longer says this is quiet about it")
         self.assertEqual(self.tell_asked(asks=[], leave=[])[0], 200)
@@ -962,6 +964,7 @@ class Asked(ServerCase):
 
     def test_only_the_owners_own_macs_say_what_was_asked(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
         other = {"Tailscale-User-Login": "someone@example.com"}
         self.assertIs(json.loads(self.ask("POST", "/api/check-in", json.dumps({"name": "Guest", "agent": "Bea", "takes": True}), dict(ME, **dict(other, **{"X-Forwarded-For": self.OTHER})))[1])["asked"], False)
         self.assertEqual(self.tell_asked(self.OTHER, other)[0], 403)
@@ -969,9 +972,36 @@ class Asked(ServerCase):
         self.assertEqual(self.tell_asked("100.64.0.77")[0], 400, "a Mac that never checked in")
         for wrong in ({"asks": [{"id": "a1"}]}, {"asks": None}, {"agent": ""}, {"leave": [{"id": "l1", "tool": 3, "until": 5}]}):
             self.assertEqual(self.tell_asked(**wrong)[0], 400)
-        self.assertEqual(self.asked_for(), [])
+        self.assertEqual([(m["id"], m["at"]) for m in self.asked_for()], [(self.MAC, None)], "nor does a guest's Mac count as silent")
         with patch.object(page, "may_control", lambda *a, **k: False):
             self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
+
+    def test_a_mac_that_joined_tailscale_again_is_not_two_macs_but_two_of_one_name_are(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        for device in (self.MAC, self.OTHER):
+            self.check_in(device)
+            self.assertEqual(self.tell_asked(device)[0], 200)
+        macs = page.load("macs.json", {})
+        macs[self.MAC]["at"] = macs[self.OTHER]["since"] + 1
+        macs[self.OTHER]["at"] += 2 * 86400000
+        self.put("macs.json", macs)
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "both were here at once")
+        macs[self.MAC]["at"] = macs[self.OTHER]["since"] - 1
+        self.put("macs.json", macs)
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER])
+
+    def test_a_mac_whose_agent_does_not_say_is_never_taken_for_one_with_nothing(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=False)
+        self.assertEqual([(m["at"], m["asks"]) for m in self.asked_for()], [(None, [])], "nor is what it said before kept up")
+        macs = page.load("macs.json", {})
+        del macs[self.MAC]["for"]
+        self.put("macs.json", macs)
+        self.assertEqual([m["at"] for m in self.asked_for()], [None], "last heard before the KVM kept whose it is")
+        self.post("/api/check-in", self.MAC, name="Studio")
+        self.assertEqual(self.asked_for(), [], "no agent lives there")
 
     def test_a_new_owner_never_reads_what_the_last_one_asked(self):
         new = "new@example.com"
@@ -982,7 +1012,7 @@ class Asked(ServerCase):
         self.assertEqual(page.asked_for(), {"macs": []})
         self.check_in(self.OTHER, "Studio B")
         self.assertEqual(self.tell_asked(self.OTHER, {"Tailscale-User-Login": new})[0], 200)
-        self.assertEqual([m["mac"] for m in page.asked_for()["macs"]], ["Studio B"])
+        self.assertEqual([m["mac"] for m in page.asked_for()["macs"] if m["asks"]], ["Studio B"])
         self.assertNotIn(self.MAC, page.load("asked.json", {}), "nor is it kept")
 
 

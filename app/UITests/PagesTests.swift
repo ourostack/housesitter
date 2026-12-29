@@ -37,6 +37,11 @@ import XCTest
         _ = see("Setting up the kitchen iMac")
         save("Its own work")
 
+        start()
+        see("What you asked for").tap()
+        _ = see("Needs you")
+        save("What you asked for")
+
         // The moments before an answer and without one, which everybody meets and whoever builds it seldom does (ouro-ui-apple#744).
         start()
         sleep(2)

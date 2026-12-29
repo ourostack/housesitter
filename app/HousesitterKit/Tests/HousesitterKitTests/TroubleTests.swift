@@ -67,6 +67,16 @@ import Testing
         #expect(Talk(kvm: kvm, about: "Studio", store: store).draft == "leave it alone")
     }
 
+    @Test func aPartsDraftStartsWithThePartAndKeepsWhatYouAdd() throws {
+        let kvm = try #require(KVM("http://127.0.0.1:1")), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let open = { Talk(kvm: kvm, about: "Studio", starting: $0, store: store) }
+        #expect(open("About “a”: ").draft == "About “a”: ")
+        open("About “a”: ").draft = "About “a”: how far?"
+        #expect(open("About “a”: ").draft == "About “a”: how far?" && open("About “b”: ").draft == "About “b”: " && Talk(kvm: kvm, about: "Studio", store: store).draft.isEmpty)
+        open("About “a”: ").draft = "" // sent
+        #expect(open("About “a”: ").draft == "About “a”: ")
+    }
+
     /// He opened it while the KVM was too busy to answer, and saw nothing.
     @Test func showsTheConversationItHadUntilTheKVMAnswers() async throws {
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))

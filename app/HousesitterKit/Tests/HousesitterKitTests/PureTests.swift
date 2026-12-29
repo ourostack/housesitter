@@ -368,3 +368,60 @@ import Testing
         #expect(plainWords("```swift\n**literal and _open [partial]( here") == "**literal and _open [partial]( here")
     }
 }
+
+@Suite struct WantedTests {
+    private func report(_ mac: String, at: Double = 9_000_000, quiet: Bool = false, leave: String = "", _ asks: String) throws -> Wanted.Report {
+        try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "Agent \#(mac)", "mac": "\#(mac)", "at": \#(at), "quiet": \#(quiet), "id": "\#(mac)", "asks": [\#(asks)], "leave": [\#(leave)]}"#.utf8))
+    }
+
+    private func ask(_ id: String, changed: Double = 1000, waits: Bool = false, _ parts: String...) -> String {
+        #"{"id": "\#(id)", "words": "\#(id)", "asked": 1000, "changed": \#(changed), "waits": \#(waits), "parts": [\#(parts.joined(separator: ","))]}"#
+    }
+
+    private let open = #"{"text": "a", "done": false}"#, now = #"{"text": "a", "done": false, "who": {"now": true}}"#, later = #"{"text": "a", "done": false, "who": {"now": false, "next": 5000}}"#
+
+    @Test func groupsEachThingByWhoHasIt() throws {
+        let wanted = Wanted([try report("one", ask("waits", waits: true, now) + "," + ask("now", now) + "," + ask("later", later) + "," + ask("nobody", open))])
+        for (group, id) in [(Wanted.Group.needsYou, "waits"), (.now, "now"), (.later, "later"), (.nobody, "nobody")] { #expect(wanted.things(group).map(\.id) == [id]) }
+        #expect(wanted.needsYou == 1 && wanted.quiet.isEmpty)
+    }
+
+    /// Two Macs keep the same thing: the newest word on its parts, and whichever has one.
+    @Test func putsTogetherWhatTwoMacsSay() throws {
+        let done = #"{"text": "b", "done": true, "by": 8000}"#, seen = #"{"text": "b", "done": true, "at": 7000}"#
+        let thing = try #require(Wanted([try report("one", ask("x", changed: 3000, open, done)), try report("two", ask("x", changed: 2000, now, seen))]).things.first)
+        #expect(thing.group == .now && thing.done == 1 && thing.holders.map(\.agent.mac) == ["two"])
+        #expect(thing.moved == .init(at: Date(timeIntervalSince1970: 7), seen: true))
+    }
+
+    /// Whoever has a part isn't always who waits.
+    @Test func saysWhichAgentWaits() throws {
+        let thing = try #require(Wanted([try report("one", ask("x", waits: true, open)), try report("two", ask("x", now))]).things.first)
+        #expect(thing.group == .needsYou && thing.waiting.map(\.mac) == ["one"] && thing.holders.map(\.agent.mac) == ["two"])
+    }
+
+    /// What a Mac said before it went quiet is never shown as now, nor counted as needing you.
+    @Test func keepsOldNewsApart() throws {
+        let leave = #"{"id": "l", "tool": "shell", "until": 9000}"#
+        let alone = Wanted([try report("one", quiet: true, leave: leave, ask("x", waits: true, now))])
+        #expect(alone.things.map(\.group) == [.old] && alone.needsYou == 0 && alone.quiet.map(\.mac) == ["one"])
+        let both = Wanted([try report("one", quiet: true, ask("x", changed: 9000, now)), try report("two", ask("x", changed: 2000, open))])
+        #expect(both.things.map(\.group) == [.old], "a quiet Mac may still have it, so it isn't free either")
+    }
+
+    /// A Mac that never told what it was asked keeps anyone from saying that nothing waits, until one KVM has heard it.
+    @Test func aMacThatNeverSaidIsNotSilentConsent() throws {
+        let never = try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "A", "mac": "one", "at": null, "quiet": true, "id": "one", "asks": [], "leave": []}"#.utf8))
+        #expect(Wanted([never]).quiet.map(\.heard) == [nil] && !Wanted([never]).told)
+        #expect(try Wanted([never, report("one", ask("x", open))]).quiet.isEmpty)
+    }
+
+    /// Every KVM tells what every Mac said, one a little later than another.
+    @Test func countsAMacOnceHoweverManyKVMsTellIt() throws {
+        let leave = #"{"id": "l", "until": 9000}"#
+        let wanted = Wanted([try report("one", at: 2000, leave: leave, ask("x", open)), try report("one", at: 1000, leave: leave, ask("x", now))])
+        #expect(wanted.leave.count == 1 && wanted.things.map(\.group) == [.nobody])
+        let older = try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "Agent one", "mac": "one", "at": 3000, "quiet": false, "asks": [], "leave": [\#(leave)]}"#.utf8))
+        #expect(Wanted([older, try report("one", at: 2000, leave: leave, "")]).leave.count == 1 && Wanted([older]).leave.count == 1, "from a KVM that gives no id yet")
+    }
+}

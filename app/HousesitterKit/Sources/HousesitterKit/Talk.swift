@@ -84,7 +84,7 @@ import Observation
     public private(set) var read = false
     /// It has been asked for the record and is slow to give it.
     public private(set) var late = false
-    /// What you have written and not sent, kept apart for each Mac you ask about.
+    /// What you have written and not sent, kept apart for each Mac or part you ask about.
     public var draft: String { didSet { store.set(draft, forKey: box) } }
     /// The Mac you are asking about. It goes with the message, never in its words, and can be taken off.
     public var about: String?
@@ -94,13 +94,14 @@ import Observation
     private var posting = false
     private var silent: Date?
 
-    public init(kvm: KVM, about: String? = nil, store: UserDefaults = .standard) {
+    /// `starting` is what the box says before you write, such as which part of what you asked for you mean.
+    public init(kvm: KVM, about: String? = nil, starting: String = "", store: UserDefaults = .standard) {
         self.about = about
-        box = "draft \(kvm.url)" + (about.map { " about \($0)" } ?? "")
+        box = "draft \(kvm.url)" + (starting.isEmpty ? about.map { " about \($0)" } ?? "" : " \(starting)")
         self.kvm = kvm
         self.store = store
         let kept = store.string(forKey: box) ?? "", old = about.map { "About \($0): " } ?? ""
-        draft = old.isEmpty || !kept.hasPrefix(old) ? kept : String(kept.dropFirst(old.count)) // builds up to 6 wrote the Mac's name here
+        draft = kept.isEmpty ? starting : old.isEmpty || !kept.hasPrefix(old) ? kept : String(kept.dropFirst(old.count)) // builds up to 6 wrote the Mac's name here
         said = store.data(forKey: "said \(kvm.url)").flatMap { try? JSONDecoder().decode([Said].self, from: $0) } ?? []
         outgoing = store.data(forKey: "outgoing \(kvm.url)").flatMap { try? JSONDecoder().decode(Outgoing.self, from: $0) }
         if outgoing?.state == .sending { outgoing?.state = .unsure } // the app closed before it heard

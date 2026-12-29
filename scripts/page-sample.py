@@ -49,8 +49,28 @@ with open(page.JOURNAL, "w") as f:
     for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
         f.write(json.dumps({"ts": ago(minutes) / 1000, "started_ts": ago(minutes) / 1000 - 2, "tool": "sitter_click", "ok": True, "note": why}) + "\n")
 page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
-page.check_in({"name": "Garage mini", "kind": "personal", "agent": "Ada's agent"}, "4", now - 40 * 60000)
+page.check_in({"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "takes": True}, "4", now - 40 * 60000)
 frozen = {"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
+
+
+def tell_asked(now):
+    """What the owner asked for: something at each point, on Macs that say so now and one that went quiet."""
+    job = lambda at=False, next=None: {"now": at, "next": next}
+    part = lambda text, who=None, **more: dict({"text": text, "done": bool(more), "who": who}, **more)
+    ask = lambda key, words, days, parts, waits=False: {"id": key, "words": words, "asked": ago(days * 1440), "changed": ago(30), "waits": waits, "parts": parts}
+    own = [
+        ask("paint", "Pick a colour for the garden shed and order the paint", 2, [part("Find three colours", at=ago(200)), part("Order the one you pick")], waits=True),
+        ask("photos", "Put last summer's photos in one album, without the doubles", 3, [part("Find the doubles", at=ago(25)), part("Make the album", job(True)), part("Share it with the family")]),
+        ask("bills", "Tell me when the power bill is in", 6, [part("Look for the bill every morning", job(next=now + 26 * 3600000))]),
+        ask("recipes", "Scan grandma's recipe cards so I can search them", 9, [part("Scan the cards", by=ago(4 * 1440)), part("Make them searchable")]),
+        ask("boiler", "Book someone to look at the boiler", 1, [part("Book a visit")]),
+    ]
+    there = [ask("backup", "Check that the backups really open again", 4, [part("Open last week's backup", at=ago(90)), part("Do the same for the old laptop", job(True))]), dict(own[1], parts=[dict(p, who=None) for p in own[1]["parts"]])]
+    away = [ask("trip", "Find a train to the coast for the long weekend", 5, [part("Compare the trains", by=ago(3 * 1440)), part("Hold two seats", job(True))])]
+    page.check_in({"name": "Studio", "kind": "personal", "agent": "Ada's agent", "takes": True}, "5", now)
+    for device, agent, asks, leave, at in (("5", "Ada's agent", own, [], now), ("2", "Build agent", there, [{"id": "leave", "tool": "shell", "until": now + 3600000}], now), ("4", "Ada's agent", away, [], ago(40)), ("1", "Build agent", [], [], now)):
+        wrong = page.hear_asked({"agent": agent, "asks": asks, "leave": leave}, device, at)
+        assert not wrong, wrong
 
 
 def report():
@@ -58,8 +78,9 @@ def report():
     while True:
         now = frozen["at"] = int(time.time() * 1000)
         page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6, "plug_on": True}, "can": {"plug": True}})
-        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
-        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent", "takes": True}, "1", now)
+        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "takes": True, "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+        tell_asked(now)
         page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
         reported.set()
         time.sleep(30)
@@ -217,6 +238,9 @@ def house(port, *macs, guest=False):
             def seen(self, owner):
                 now = int(time.time() * 1000)
                 return {"macs": [dict(m, at=now) for m in rows()]}
+
+            def do_GET(self):  # nothing was asked for here
+                return self.answer(200, {"macs": []}) if self.path == "/api/asked" else super().do_GET()
         kvm = page.http.server.ThreadingHTTPServer(("127.0.0.1", at), Kvm)
         threading.Thread(target=kvm.serve_forever, daemon=True).start()
         return "http://127.0.0.1:%d/" % kvm.server_address[1]

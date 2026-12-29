@@ -1,0 +1,271 @@
+import HousesitterKit
+import OuroHX
+import SwiftUI
+
+/// What you asked your agents for: what needs you, then who has each other thing. A tap on one shows its parts, and a tap on
+/// a part that isn't done asks Housesitter about it.
+struct AskedView: View {
+    @Environment(Fleet.self) private var fleet
+    @Environment(\.ouroFoldSheetClose) private var close
+    @Environment(\.colorScheme) private var scheme
+    @Binding var path: [String]
+    @Binding var asking: Asking?
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) { list }
+                    .padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .refreshable { await fleet.refreshWanted() }
+            .background { Paint(scheme).wall.ignoresSafeArea() }
+            .navigationTitle("What you asked for")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Paint(scheme).wall, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar) // or the list shows through behind the title
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
+            .navigationDestination(for: Wanted.Thing.ID.self) { id in PushedPage { ThingView(id: id, asking: $asking) } }
+        }
+        .ouroFoldSheet(item: $asking, closeLabel: nil) { TalkView(sitter: $0.sitter, about: $0.about, starting: $0.starting) }
+    }
+
+    @ViewBuilder private var list: some View {
+        if fleet.reachedAny == false {
+            Unreachable()
+        } else if let wanted = fleet.wanted, !wanted.told {
+            Text("None of your Macs say what they were asked yet. They do once Housesitter on them is up to date.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+        } else if let wanted = fleet.wanted {
+            if wanted.needsYou > 0 {
+                heading("Needs you")
+                ForEach(wanted.leave) { leave in
+                    Entry(text: "\(leave.agent.name.typeset) needs your OK\(leave.tool.map { " to use \($0)" } ?? "")", why: "Answer where it asked you, on \(fleet.macs.title(of: leave.agent.mac)), before \(leave.until.deadline).")
+                }
+                things(wanted, .needsYou)
+            } else if wanted.quiet.isEmpty {
+                Text("Nothing you asked for is waiting for you.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+            }
+            group(wanted, .now, "Being worked on now")
+            group(wanted, .later, "Carries on later")
+            group(wanted, .nobody, "No one listed")
+            let silent = wanted.quiet.filter { $0.heard == nil }
+            if silent.count < wanted.quiet.count {
+                heading("Not heard from lately")
+                ForEach(wanted.quiet, id: \.self) { agent in
+                    if let heard = agent.heard { Entry(text: fleet.macs.title(of: agent.mac), why: "Last heard from \(heard.ago). What \(agent.name.typeset) has there may have changed, and something may be waiting for you.") }
+                }
+                things(wanted, .old)
+            }
+            if !silent.isEmpty {
+                heading("Not telling yet")
+                ForEach(silent, id: \.self) { agent in
+                    Entry(text: fleet.macs.title(of: agent.mac), why: "It doesn’t say what you asked \(agent.name.typeset) for, so something may be waiting for you.")
+                }
+            }
+        } else {
+            Text("Asking your Macs…").font(.subheadline).foregroundStyle(Paint(scheme).soft)
+        }
+    }
+
+    @ViewBuilder private func group(_ wanted: Wanted, _ group: Wanted.Group, _ title: String) -> some View {
+        if !wanted.things(group).isEmpty {
+            heading(title)
+            things(wanted, group)
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.title3.weight(.semibold)).foregroundStyle(Paint(scheme).ink).padding(.top, 8).accessibilityAddTraits(.isHeader)
+    }
+
+    private func things(_ wanted: Wanted, _ group: Wanted.Group) -> some View {
+        ForEach(wanted.things(group)) { thing in
+            NavigationLink(value: thing.id) { Row(thing: thing) }.buttonStyle(.ouroPress)
+        }
+    }
+
+    fileprivate struct Unreachable: View {
+        var body: some View { Entry(text: "Can’t reach your Macs right now", why: "Who has what may have changed since, so it isn’t shown.", alarm: true) }
+    }
+
+    private struct Row: View {
+        let thing: Wanted.Thing
+        @Environment(Fleet.self) private var fleet
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.dynamicTypeSize) private var type
+
+        var body: some View {
+            let house = Paint(scheme)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(thing.words).font(.headline).foregroundStyle(house.ink).lineLimit(3)
+                    if let who = thing.whoHasIt(fleet.macs) { Text(who) }
+                    Text(thing.progress)
+                }
+                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                if !type.isAccessibilitySize { Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).accessibilityHidden(true) }
+            }
+            .font(.subheadline).foregroundStyle(house.soft)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: 44).contentShape(.rect)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// One thing you asked for: your words, and every part with who has it.
+private struct ThingView: View {
+    let id: Wanted.Thing.ID
+    @Binding var asking: Asking?
+    @Environment(Fleet.self) private var fleet
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let house = Paint(scheme)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if fleet.reachedAny == false {
+                    AskedView.Unreachable()
+                } else if fleet.wanted == nil {
+                    Text("Asking your Macs…")
+                } else if let thing = fleet.wanted?.things.first(where: { $0.id == id }) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(thing.words).font(.title3.weight(.semibold)).foregroundStyle(house.ink).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+                        if let asked = thing.asked { Text("You asked \(asked.said).") }
+                        if thing.group == .needsYou { Text("Its agent is waiting for you.").fontWeight(.medium).foregroundStyle(house.alarm) }
+                        if thing.group == .old, let agent = thing.keepers.first(where: \.quiet) { Text("\(fleet.macs.title(of: agent.mac)) was \(agent.since), so this may have changed.").foregroundStyle(house.alarm) }
+                    }
+                    VStack(alignment: .leading, spacing: 16) { ForEach(Array(thing.parts.enumerated()), id: \.offset) { part($1, of: thing) } }
+                    if thing.parts.contains(where: { !$0.done && $0.who.isEmpty }) { Text("Someone may have started a part without saying so.") }
+                    if let open = chat(thing) { OuroButton("Ask about this", variant: .outline, action: open) }
+                } else {
+                    Text("This is finished, or your Macs no longer say anything about it.")
+                }
+            }
+            .font(.subheadline).foregroundStyle(house.soft)
+            .padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background { house.wall.ignoresSafeArea() }
+        .navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(house.wall, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar)
+    }
+
+    @ViewBuilder private func part(_ part: Wanted.Part, of thing: Wanted.Thing) -> some View {
+        if !part.done, let open = chat(thing, part) {
+            Button(action: open) { line(part, opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Asks Housesitter about it")
+        } else {
+            line(part)
+        }
+    }
+
+    private func line(_ part: Wanted.Part, opens: Bool = false) -> some View {
+        let house = Paint(scheme)
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: part.done ? "checkmark.circle.fill" : part.who.isEmpty ? "circle.dashed" : "circle").foregroundStyle(house.soft).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(part.text).foregroundStyle(part.done ? house.soft : house.ink)
+                Text(part.how(fleet.macs))
+            }
+            .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            if opens { Image(systemName: "bubble.left").foregroundStyle(.tint).accessibilityHidden(true) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: opens ? 44 : 0).contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Opens the chat with Housesitter, or nil when none can be reached.
+    private func chat(_ thing: Wanted.Thing, _ part: Wanted.Part? = nil) -> (() -> Void)? {
+        guard let sitter = fleet.sitter else { return nil }
+        let whole = "“\(thing.words.short)”", mac = (part?.first?.agent ?? thing.waiting.first ?? thing.first?.agent ?? thing.keepers.first)?.mac
+        return { asking = Asking(sitter: sitter, about: mac, starting: "About \(part.map { "“\($0.text.short)”, part of \(whole)" } ?? whole): ") }
+    }
+}
+
+extension Wanted {
+    /// How many things are at each point, for the note on the house.
+    var counts: String {
+        let all = [(things(.now).count, "being worked on"), (things(.later).count, "set for later"), (things(.nobody).count, "with no one listed")].filter { $0.0 > 0 }
+        return all.isEmpty ? things.isEmpty && quiet.isEmpty ? "Nothing is open" : "No news lately" : all.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+    }
+
+    func nothingWaits(_ macs: [Mac]) -> String {
+        guard let one = quiet.first else { return "Nothing you asked for is waiting for you" }
+        if quiet.count == 1 { return "\(macs.title(of: one.mac)) \(one.heard == nil ? "doesn’t say what you asked for" : "was \(one.since)")" }
+        let silent = quiet.count { $0.heard == nil }
+        return "\(quiet.count) Macs " + (silent == 0 ? "haven’t been heard from lately" : silent == quiet.count ? "don’t say what you asked for" : "haven’t said lately what you asked for")
+    }
+}
+
+private extension Wanted.Agent {
+    var since: String { heard.map { "last heard from \($0.ago)" } ?? "not heard from yet" }
+}
+
+private extension Wanted.Holder {
+    func said(_ macs: [Mac]) -> String {
+        let who = agent.name.typeset, place = "on \(macs.title(of: agent.mac))"
+        if agent.quiet { return "\(who) had it \(place), \(agent.since)" }
+        if now { return "\(who) is on it, \(place)" }
+        return next.map { "\(who) carries on \($0.said), \(place)" } ?? "\(who) carries on when what it waits for is ready, \(place)"
+    }
+}
+
+private extension Wanted.Part {
+    /// Who to show first: one at it now, else the next to be.
+    var first: Wanted.Holder? { done ? nil : who.first(where: \.now) ?? who.min { $0.next ?? .distantFuture < $1.next ?? .distantFuture } }
+
+    func how(_ macs: [Mac]) -> String {
+        if done { return finished.map { $0.seen ? "Finished \($0.at.said)" : "Finished by \($0.at.short)" } ?? "Done" }
+        return first?.said(macs) ?? "No one is listed for this"
+    }
+}
+
+private extension Wanted.Thing {
+    /// Who to name for the whole of it, as for a part.
+    var first: Wanted.Holder? {
+        let some = parts.compactMap(\.first), live = some.filter { !$0.agent.quiet }, all = live.isEmpty ? some : live
+        return all.first(where: \.now) ?? all.min { $0.next ?? .distantFuture < $1.next ?? .distantFuture }
+    }
+
+    /// Who has it, for its row: one name, and how many more.
+    func whoHasIt(_ macs: [Mac]) -> String? {
+        if group == .needsYou { return "\(waiting.first?.name.typeset ?? "Its agent") is waiting for you" }
+        guard let first else { return nil }
+        let others = Set(holders.map(\.agent.name)).count - 1
+        return first.said(macs) + (others < 1 ? "" : others == 1 ? ", and one more agent has a part" : ", and \(others) more agents have parts")
+    }
+
+    var progress: String {
+        let much = parts.isEmpty ? "Not done yet" : done == parts.count ? "Every part is done, but it isn’t closed yet" : parts.count == 1 ? "Not done yet" : "\(done) of \(parts.count) done"
+        guard let moved else { return parts.count < 2 ? much : much + ". No part finished yet" }
+        return much + (moved.seen ? ". Last part finished \(moved.at.said)" : ". Last part finished by \(moved.at.short)")
+    }
+}
+
+private extension String {
+    var typeset: String { replacing("'", with: "’") }
+    /// On one line and no longer than it takes to know it again.
+    var short: String {
+        let line = split(whereSeparator: \.isWhitespace).joined(separator: " ").typeset
+        guard line.count > 80 else { return line }
+        let cut = line.prefix(80)
+        return (cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut) + "…"
+    }
+}
+
+private extension Date {
+    /// A time to come, with its day unless that is today.
+    var deadline: String {
+        let calendar = Calendar.current, time = formatted(date: .omitted, time: .shortened)
+        return calendar.isDateInToday(self) ? time : calendar.isDateInTomorrow(self) ? "\(time) tomorrow" : "\(time) on \(formatted(.dateTime.weekday(.wide)))"
+    }
+
+    /// A time or a day as it goes in a sentence, before now or after: "at 3:00 PM", "tomorrow at 9:00 AM", "on Tuesday".
+    var said: String {
+        let calendar = Calendar.current, time = formatted(date: .omitted, time: .shortened)
+        if calendar.isDateInToday(self) { return "at \(time)" }
+        if calendar.isDateInYesterday(self) { return "yesterday" }
+        if calendar.isDateInTomorrow(self) { return "tomorrow at \(time)" }
+        return "on " + (abs(timeIntervalSinceNow) < 6 * 86400 ? formatted(.dateTime.weekday(.wide)) : formatted(.dateTime.month(.abbreviated).day()))
+    }
+}

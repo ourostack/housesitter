@@ -24,10 +24,10 @@ struct TalkView: View {
 
     private let sitter: Fleet.Sitter
 
-    init(sitter: Fleet.Sitter, about: String? = nil) {
+    init(sitter: Fleet.Sitter, about: String? = nil, starting: String = "") {
         self.sitter = sitter
         // The address came from a KVM that answered.
-        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about))
+        _talk = State(initialValue: Talk(kvm: KVM(sitter.kvm.absoluteString)!, about: about, starting: starting))
     }
 
     var body: some View {
