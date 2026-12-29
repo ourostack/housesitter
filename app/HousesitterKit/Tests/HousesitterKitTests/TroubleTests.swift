@@ -112,28 +112,6 @@ import Testing
         #expect(talk.outgoing == nil && talk.draft == "Tidy it up" && talk.about == "Mac mini", "not sent, and nothing lost")
     }
 
-    /// A message for the agent that has one thing, not sent, comes back for editing in a chat about another.
-    @Test func anEditedMessageStillGoesToTheAgentItWasFor() async throws {
-        let kvm = OneAnswer("409 Conflict", #"{"error":"Which one?","which":[{"to":"own","name":"Where Ada lives"},{"to":"100.64.0.9","name":"Where Grace lives"}]}"#)
-        let address = try #require(KVM(await kvm.start().absoluteString)), store = try #require(UserDefaults(suiteName: UUID().uuidString))
-        let shed = Talk.Piece(agent: "Ada’s agent", to: "100.64.0.9", words: "Paint the shed", part: "Order it"), boiler = Talk.Piece(agent: "Grace’s agent", to: "100.64.0.8", words: "Fix the boiler")
-        let first = Talk(kvm: address, about: "Mac mini", piece: shed, store: store)
-        await first.send("How far is it?")
-        #expect(first.outgoing?.text == shed.opening + "How far is it?" && first.outgoing?.to == shed.to)
-        let other = Talk(kvm: address, about: "Mac mini", piece: boiler, store: store)
-        other.edit()
-        #expect(other.piece == shed && other.draft == "How far is it?")
-    }
-
-    /// Words not sent stay with the thing they are about.
-    @Test func whatYouHaventSentStaysWithItsPiece() throws {
-        let kvm = try #require(KVM("kvm.example.ts.net")), store = try #require(UserDefaults(suiteName: UUID().uuidString))
-        let shed = Talk.Piece(agent: "A", to: "1", words: "Paint the shed"), boiler = Talk.Piece(agent: "A", to: "1", words: "Fix the boiler")
-        Talk(kvm: kvm, about: "Mac mini", piece: shed, store: store).draft = "Blue"
-        #expect(Talk(kvm: kvm, about: "Mac mini", piece: boiler, store: store).draft.isEmpty)
-        #expect(Talk(kvm: kvm, about: "Mac mini", piece: shed, store: store).draft == "Blue")
-    }
-
     @Test func whatAnotherMacsAgentHasIsNotWhatHousesitterIsOn() async throws {
         let kvm = OneAnswer("200 OK", #"{"said":[{"from":"agent","text":"Hi","id":"a"},{"from":"me","text":"Look?","id":"b","about":"Studio","who":"Grace","passed":"Grace has it","back":false},{"from":"agent","text":"Done","id":"c","who":"Grace"}],"working":true,"asks":[]}"#)
         let talk = Talk(kvm: try #require(KVM(await kvm.start().absoluteString)), store: try #require(UserDefaults(suiteName: UUID().uuidString)))

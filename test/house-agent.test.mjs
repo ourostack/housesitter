@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
 
 const LABEL = 'bot.ouro.housesitter.check-in', KEY = `${'a'.repeat(64)}.${'b'.repeat(32)}.${'c'.repeat(64)}`;
 const loader = `
@@ -57,7 +58,10 @@ const loader = `
     }
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
-    if (file.endsWith('/tailscale')) return made.offline ? { status: 1 } : made.words && (note({ tailscale: true }), fs.readFileSync(process.env.SEEN, 'utf8').split('"tailscale"').length - 1 <= made.words) ? { status: 0, stdout: 'The Tailscale CLI failed to start' } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
+    if (file.endsWith('/tailscale')) {
+      if (made.tailnetBug) throw new Error('unknown check-in fault');
+      return made.offline ? { status: 1 } : made.words && (note({ tailscale: true }), fs.readFileSync(process.env.SEEN, 'utf8').split('"tailscale"').length - 1 <= made.words) ? { status: 0, stdout: 'The Tailscale CLI failed to start' } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
+    }
     if (file.endsWith('/ouro-v2')) return ['ferry', 'gull'].includes(args[2]) ? { status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) } : { status: 1, stdout: '{"ok":false}' }; // a running agent answers only to its own spelling
     if (file === '/usr/bin/sudo') return { status: 0 };
     return { status: 1, stdout: '', stderr: 'made up' };
@@ -173,7 +177,7 @@ test('a failed or held minute job promises neither check-ins nor iPhone alerts',
 test('a check-in gets through when Tailscale answers in words, at first or every time', (t) => {
   const m = mac(t, { name: 'Studio' }), pages = (r) => r.all.filter((x) => x.page).length;
   const never = m.job({ words: 9 });
-  assert.deepEqual([never.status, pages(never)], [1, 0], 'with no check-in before it there is no KVM to go to');
+  assert.deepEqual([never.status, pages(never)], [TAILNET_UNAVAILABLE_EXIT, 0], 'with no check-in before it there is no KVM to go to');
   assert.match(never.stderr, /answered "The Tailscale CLI failed to start"/);
   const once = m.job({ words: 1 });
   assert.deepEqual([once.status, pages(once)], [0, 1], once.stderr);
@@ -182,8 +186,27 @@ test('a check-in gets through when Tailscale answers in words, at first or every
   assert.deepEqual([still.status, pages(still)], [0, 1], still.stderr);
   assert.match(still.stderr, /with the KVMs it named last time/);
   const alone = m.job({ words: 9, kvmDown: true });
-  assert.deepEqual([alone.status, pages(alone)], [1, 0]);
+  assert.deepEqual([alone.status, pages(alone)], [TAILNET_UNAVAILABLE_EXIT, 0]);
   assert.match(alone.stderr, /check that it runs, then run this again/);
+});
+
+test('only a scheduled check-in with a known Tailscale failure uses the external-failure exit', (t) => {
+  const m = mac(t, { name: 'Studio' });
+  const scheduled = m.job({ offline: true });
+  assert.equal(scheduled.status, TAILNET_UNAVAILABLE_EXIT, scheduled.stderr);
+  assert.match(scheduled.stderr, /Tailscale is not answering.*then run this again/);
+  const interactive = m.run(['--json'], { offline: true });
+  assert.equal(interactive.status, 1);
+  assert.equal(JSON.parse(interactive.stdout).code, 'action-failed');
+  assert.match(JSON.parse(interactive.stdout).message, /Tailscale is not answering/);
+  const unknown = m.job({ tailnetBug: true });
+  assert.equal(unknown.status, 1, unknown.stderr);
+  assert.match(unknown.stderr, /unknown check-in fault/);
+  assert.equal(m.job().status, 0, 'a successful check-in saves a tailnet for fallback');
+  const cachedUnknown = m.job({ tailnetBug: true });
+  assert.equal(cachedUnknown.status, 1, cachedUnknown.stderr);
+  assert.match(cachedUnknown.stderr, /unknown check-in fault/);
+  assert.doesNotMatch(cachedUnknown.stderr, /Checking in with the KVMs/);
 });
 
 const diskSpace = (r) => r.all.find((x) => x.page).record.problems.filter((p) => p.startsWith('disk '));

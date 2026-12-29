@@ -38,35 +38,12 @@ import Observation
         public enum State: String, Codable, Sendable { case sending, unsure, failed, which }
         public var text: String
         public var about: String?
-        /// The agent it is for, when you wrote to one about something you asked for.
-        public var to: String?
-        public var piece: Piece?
         public var id: String
         public var triedAt: Date
         public var state: State
         public var why: String?
         /// The Macs to choose from, when more than one has the name.
         public var which: [KVMError.Which]?
-    }
-
-    /// Something you asked for, or one part of it, and where its agent gets messages.
-    public struct Piece: Codable, Hashable, Sendable {
-        public var agent: String
-        public var to: String
-        public var words: String
-        public var part: String?
-
-        public init(agent: String, to: String, words: String, part: String? = nil) {
-            (self.agent, self.to, self.words, self.part) = (agent, to, words, part)
-        }
-
-        var opening: String {
-            let short = { (text: String) in
-                let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                return line.count > 300 ? line.prefix(300) + "…" : line
-            }
-            return (part.map { "About “\(short($0))”, part of what I asked for: “\(short(words))”" } ?? "About what I asked for: “\(short(words))”") + "\n\n"
-        }
     }
 
     struct Record: Decodable, Sendable {
@@ -115,22 +92,19 @@ import Observation
     public private(set) var read = false
     /// It has been asked for the record and is slow to give it.
     public private(set) var late = false
-    /// What you have written and not sent, kept apart for each Mac and each thing you ask about.
-    public var draft: String { didSet { if draft.isEmpty { store.removeObject(forKey: box) } else { store.set(draft, forKey: box) } } }
+    /// What you have written and not sent, kept apart for each Mac you ask about.
+    public var draft: String { didSet { store.set(draft, forKey: box) } }
     /// The Mac you are asking about. It goes with the message, never in its words, and can be taken off.
-    public var about: String? { didSet { if about == nil { piece = nil } } }
-    /// What you asked for that this is about. It goes ahead of your words, for the agent that has it, and is never in the box.
-    public private(set) var piece: Piece?
+    public var about: String?
     private let box: String
     private let kvm: KVM
     private let store: UserDefaults
     private var posting = false
     private var silent: Date?
 
-    public init(kvm: KVM, about: String? = nil, piece: Piece? = nil, store: UserDefaults = .standard) {
+    public init(kvm: KVM, about: String? = nil, store: UserDefaults = .standard) {
         self.about = about
-        self.piece = piece
-        box = "draft \(kvm.url)" + (about.map { " about \($0)" } ?? "") + (piece.map { " \($0.to) \($0.words) \($0.part ?? "")" } ?? "")
+        box = "draft \(kvm.url)" + (about.map { " about \($0)" } ?? "")
         self.kvm = kvm
         self.store = store
         let kept = store.string(forKey: box) ?? "", old = about.map { "About \($0): " } ?? ""
@@ -149,13 +123,13 @@ import Observation
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend, !text.isEmpty else { return }
         draft = ""
-        await post((piece?.opening ?? "") + text, about, to: piece?.to, piece)
+        await post(text, about)
     }
 
     /// Only a message that is certain never to arrive can be sent again, so it goes as a new one.
     public func retry() async {
         guard let it = outgoing, it.state == .failed else { return }
-        await post(it.text, it.about, to: it.to, it.piece)
+        await post(it.text, it.about)
     }
 
     /// The Mac you meant, of those with one name.
@@ -176,17 +150,15 @@ import Observation
     public func edit() {
         guard let it = outgoing, it.state == .failed || it.state == .which else { return }
         about = it.about
-        piece = it.piece // or it would go to whoever this chat was opened for
-        let words = piece.map { String(it.text.dropFirst($0.opening.count)) } ?? it.text
-        draft = [words, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        draft = [it.text, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
         outgoing = nil
     }
 
     public func drop() { if outgoing?.state == .failed { outgoing = nil } }
 
-    private func post(_ text: String, _ about: String?, to: String? = nil, _ piece: Piece? = nil) async {
+    private func post(_ text: String, _ about: String?, to: String? = nil) async {
         let id = UUID().uuidString.lowercased()
-        outgoing = Outgoing(text: text, about: about, to: to, piece: piece, id: id, triedAt: .now, state: .sending)
+        outgoing = Outgoing(text: text, about: about, id: id, triedAt: .now, state: .sending)
         posting = true
         // `message` when it is about one Mac: an older KVM, which would give it to Housesitter, then refuses.
         var body: [String: any Sendable] = [about == nil ? "text" : "message": text, "id": id]

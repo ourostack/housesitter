@@ -105,13 +105,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: app-pictures, path: "${{ runner.temp }}/pictures" }
+  # Two jobs, because one often runs out of time: its tests get about 46 minutes, and these take about that long.
   duo:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Housesitter, tests: HousesitterUITests/DuoTests }
+          - { name: Housesitter screens, tests: HousesitterUITests/FeelTests/testEveryScreenInEveryFold HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac }
     uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
     with:
-      name: Housesitter
+      name: ${{ matrix.name }}
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/DuoTests HousesitterUITests/FeelTests/testEveryScreenInEveryFold HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac
+      only-testing: ${{ matrix.tests }}
       prepare: |
         nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
         cd app && xcodegen -q
