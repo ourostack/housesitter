@@ -39,7 +39,7 @@ test('the first sign-in symptom has a doctor check: one observed lock, not a rev
   assert.equal(messages.length, 1, 'replacement prompts and process changes do not split the cause');
   const recovered = await step('unlocked', 5);
   assert.equal(recovered.episode, null);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'prompt-causes.json'))).causes, [{ key: 'login-keychain', episode: lock.episode.id, status: 'recovered', windows: [] }]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'prompt-causes.json'))).causes, [{ key: 'login-keychain', episode: lock.episode.id, status: 'recovered', inboundKey: `${lock.episode.id}:incident`, windows: [] }]);
   assert.equal(messages.length, 2);
   assert.match(messages[1].text, /status answered unlocked.*does not verify sign-ins/);
   assert.equal(messages[1].metadata.incident.id, lock.episode.id);
@@ -48,6 +48,52 @@ test('the first sign-in symptom has a doctor check: one observed lock, not a rev
   assert.notEqual(again.episode.id, lock.episode.id);
   assert.equal(messages.length, 3);
   assert.deepEqual(readIncidents(state).map((r) => r.phase), ['incident', 'recovery', 'incident']);
+});
+
+test('cause records publish the exact incident key before admission and retain it through retries, unknown and recovery', async (t) => {
+  const state = fixture(t), file = path.join(state, 'prompt-causes.json');
+  const other = { key: 'other-cause', episode: 'other-episode', status: 'active', inboundKey: 'other-episode:incident', windows: [{ owner: 'SyntheticOwner', id: 1 }] };
+  fs.writeFileSync(file, JSON.stringify({ causes: [other] }));
+  const causes = () => JSON.parse(fs.readFileSync(file)).causes;
+  const expected = (id, status) => ({ key: 'login-keychain', episode: id, status, inboundKey: `${id}:incident`, windows: [] });
+  await pass({ state, now: start, check: async () => sample('unknown') });
+  assert.deepEqual(causes(), [other], 'unknown alone cannot invent an incident or membership');
+  let id;
+  const attempts = [];
+  const tell = (status, accepted) => async (text, meta) => {
+    id ??= readHealth(state).episode.id;
+    assert.deepEqual(causes(), [other, expected(id, status)], 'the cause is durable before either producer can notice it');
+    assert.equal(meta.inboundKey, `${id}:${meta.incident.phase}`);
+    assert.equal(meta.actionable, true);
+    attempts.push(meta.inboundKey);
+    return { ok: true, admitted: accepted, inboundKey: meta.inboundKey };
+  };
+  await assert.rejects(pass({ state, now: start + EVERY_MS, check: async () => sample('locked'), tell: tell('active', false) }), /not accepted/);
+  assert.equal(readHealth(state).pending.length, 1, 'publishing a cause is not delivery');
+  await assert.rejects(pass({ state, now: start + 2 * EVERY_MS, check: async () => sample('unknown'), tell: tell('unknown', false) }), /not accepted/);
+  assert.equal(readHealth(state).episode.id, id);
+  await pass({ state, now: start + 2 * EVERY_MS + 1, check: () => { throw new Error('not due'); }, tell: tell('unknown', true) });
+  assert.equal(readHealth(state).pending.length, 0);
+  await pass({ state, now: start + 3 * EVERY_MS, check: async () => sample('unlocked'), tell: tell('recovered', true) });
+  assert.deepEqual(attempts, [`${id}:incident`, `${id}:incident`, `${id}:incident`, `${id}:recovery`]);
+  const next = await pass({ state, now: start + 4 * EVERY_MS, check: async () => sample('locked'), tell: async (text, meta) => {
+    assert.notEqual(meta.incident.id, id);
+    assert.deepEqual(causes(), [other, expected(meta.incident.id, 'active')]);
+    assert.equal(meta.inboundKey, `${meta.incident.id}:incident`);
+    return { ok: true, admitted: true, inboundKey: meta.inboundKey };
+  } });
+  assert.notEqual(next.episode.id, id);
+  assert.deepEqual(readIncidents(state).map((r) => [r.id, r.phase]), [[id, 'incident'], [id, 'recovery'], [next.episode.id, 'incident']]);
+});
+
+test('new episodes cannot reuse an admitted key when observations have the same timestamp', () => {
+  const first = advance({}, sample('locked'), start);
+  const recovered = advance(first, sample('unlocked'), start);
+  const next = advance(recovered, sample('locked'), start);
+  assert.notEqual(next.episode.id, first.episode.id);
+  assert.deepEqual(next.pending.map((p) => [p.id, p.phase]), [[first.episode.id, 'incident'], [first.episode.id, 'recovery'], [next.episode.id, 'incident']]);
+  const unknown = advance(next, sample('unknown'), start - EVERY_MS);
+  assert.equal(unknown.episode.id, next.episode.id, 'clock rollback and unknown cannot rename an established key');
 });
 
 test('ambiguous or failed observations do not infer a lock, a restart, or recovery', () => {

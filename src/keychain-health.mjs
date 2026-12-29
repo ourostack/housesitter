@@ -93,7 +93,7 @@ function publishCause(state, current) {
   if (!Array.isArray(before.causes)) throw new Error('Invalid prompt cause metadata');
   const episode = current.episode || current.recovered;
   const causes = before.causes.filter((c) => c.key !== 'login-keychain');
-  if (episode) causes.push({ key: 'login-keychain', episode: episode.id, status: current.episode ? current.status === 'locked' ? 'active' : 'unknown' : 'recovered', windows: [] });
+  if (episode) causes.push({ key: 'login-keychain', episode: episode.id, status: current.episode ? current.status === 'locked' ? 'active' : 'unknown' : 'recovered', inboundKey: `${episode.id}:incident`, windows: [] });
   saveJson(file, { ...before, causes });
 }
 
@@ -110,7 +110,7 @@ export function advance(before, sample, now) {
     pending: [...(before.pending || [])],
   };
   if (sample.status === 'locked' && !before.episode) {
-    next.episode = { id: `login-keychain:${checked_at}`, first_observed_at: checked_at };
+    next.episode = { id: `login-keychain:${checked_at}:${randomUUID()}`, first_observed_at: checked_at };
     next.recovered = null;
     next.pending.push({ id: next.episode.id, phase: 'incident', text: renderHealth(next) });
   } else if (sample.status === 'unlocked' && before.episode) {
