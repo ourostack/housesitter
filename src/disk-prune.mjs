@@ -57,6 +57,7 @@ import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
 import { inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
+import { colimaDiskIdentity, colimaJobProtection, consumeThrowawayGrant, readColimaJob, throwawayGrantAvailable } from './colima-disks.mjs';
 
 export const DP = {
   // Free space below which a pass starts reclaiming is a share of the volume (the old backlog bar: keep it under 80% full),
@@ -184,17 +185,106 @@ export const TEMP_CWD = /^(\/private)?\/(tmp|var\/folders)(\/|$)/;
 export const CACHES = ['.npm/_cacache', '.cache/gh', 'Library/Caches/ms-playwright', 'Library/Caches/pip', 'Library/Caches/go-build', 'Library/Caches/pnpm'];
 const POOL_RESERVED = /^(keeper-|copilot-prewarm-)/;
 
-// Only a regular file in the commit named by origin's symbolic HEAD can vouch for install output.
 // Read raw Git objects, never the checkout's copy, filters or install script.
-const originHead = (read) => read('for-each-ref', '--format=%(refname) %(symref) %(objecttype) %(objectname)', 'refs/remotes/origin/HEAD');
-function installChecksums(read) {
-  const head = originHead(read);
-  const tip = head?.match(/^refs\/remotes\/origin\/HEAD refs\/remotes\/origin\/\S+ commit ([0-9a-f]{40,64})\n$/)?.[1];
-  if (!tip) return null;
-  const entry = read('ls-tree', '--full-name', tip, '--', '.housesitter-generated.sha256');
-  const blob = entry?.match(/^100644 blob ([0-9a-f]{40,64})\t\.housesitter-generated\.sha256\n$/)?.[1];
-  if (!blob) return null;
-  const text = read('cat-file', 'blob', blob);
+const originRef = (read, name) => read('for-each-ref', '--format=%(refname) %(symref) %(objecttype) %(objectname)', `refs/remotes/origin/${name}`);
+function regularBlob(read, commit, name) {
+  const entry = read('ls-tree', '--full-name', commit, '--', name);
+  if (entry === '') return ''; // Absent, unlike an unreadable or malformed entry.
+  const row = entry?.match(/^100644 blob ([0-9a-f]{40,64})\t(.+)\n$/);
+  return row && row[2] === name ? row[1] : null;
+}
+
+function installRevision(read, tip, checkout) {
+  if (checkout === tip) return tip;
+  // A merge can make a topic's own declaration reachable. Only a unique fork point on
+  // the default branch's first-parent chain can supply a historical declaration.
+  if (read('rev-parse', '--is-shallow-repository') !== 'false\n') return null;
+  const base = read('merge-base', '--all', tip, checkout)?.match(/^([0-9a-f]{40,64})\n$/)?.[1];
+  if (!base) return null;
+  if (base === tip) return tip;
+  // Exclude the parents of the fork point so a recent checkout needs only a short walk.
+  const history = read('rev-list', '--first-parent', tip, '--not', `${base}^@`);
+  return history?.endsWith(`\n${base}\n`) ? base : null;
+}
+
+const INSTALL_WORKFLOW = '.github/workflows/install-outputs.yml';
+const OURO_UI_ORIGIN = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)ourostack\/ouro-ui(?:\.git)?\n$/;
+function verifiedInstallList(gh, home, revision, text, bundle) {
+  const name = `${revision}.sha256`, proof = `${revision}.sigstore.json`;
+  let dir;
+  try {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'housesitter-attest-'));
+    fs.writeFileSync(path.join(dir, name), text, { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(path.join(dir, proof), bundle, { flag: 'wx', mode: 0o600 });
+    const r = sh(gh, ['attestation', 'verify', name, '--bundle', proof, '--repo', 'ourostack/ouro-ui',
+      '--signer-workflow', `ourostack/ouro-ui/${INSTALL_WORKFLOW}@refs/heads/main`, '--source-ref', 'refs/heads/main',
+      '--deny-self-hosted-runners', '--format', 'json'], {
+      cwd: dir, timeout: 30000, killSignal: 'SIGKILL',
+      env: { HOME: home, PATH: '/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin', GH_CONFIG_DIR: dir, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' },
+    });
+    if (r.error || r.status !== 0) return false;
+    // One main run can sign several older installs. gh checks the digest, not the
+    // install revision: both must belong to the same subject in its verified result.
+    const results = JSON.parse(r.stdout);
+    if (!Array.isArray(results) || results.length !== 1) return false;
+    const subjects = results[0]?.verificationResult?.statement?.subject;
+    if (!Array.isArray(subjects)) return false;
+    const named = subjects.filter(s => s?.name === name);
+    return named.length === 1 && named[0].digest?.sha256 === createHash('sha256').update(text).digest('hex');
+  } catch (e) {
+    if (e.code || e instanceof SyntaxError) return false;
+    throw e;
+  } finally {
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function installChecksums(read, checkout, gh, home, fetchOrigin) {
+  const head = originRef(read, 'HEAD');
+  const match = head?.match(/^refs\/remotes\/origin\/HEAD refs\/remotes\/origin\/(\S+) commit ([0-9a-f]{40,64})\n$/);
+  if (!match) return null;
+  const [, branch, tip] = match;
+  const unchanged = () => originRef(read, 'HEAD') === head;
+  const entryAt = commit => regularBlob(read, commit, '.housesitter-generated.sha256');
+  const entry = entryAt(tip);
+  if (entry !== '') {
+    const current = entry && checksumFiles(read('cat-file', 'blob', entry));
+    if (!current) return null;
+    const revision = installRevision(read, tip, checkout);
+    if (!revision) return null;
+    const old = revision === tip ? '' : entryAt(revision);
+    const files = old === '' ? current : old && checksumFiles(read('cat-file', 'blob', old));
+    return files && { files, unchanged };
+  }
+
+  // Only Ouro UI publishes separate lists. The branch transports the pair; it
+  // cannot authorize a list, even when the branch commit itself is signed.
+  if (branch !== 'main' || !regularBlob(read, tip, INSTALL_WORKFLOW)) return null;
+  const remote = () => {
+    const configured = read('config', '--get-all', 'remote.origin.url');
+    if (!configured || configured !== read('remote', 'get-url', '--all', 'origin')) return null;
+    return configured === fetchOrigin() ? configured : null;
+  };
+  const url = remote();
+  if (!url) return null;
+  const publication = () => originRef(read, 'install-outputs');
+  const ref = publication();
+  const commit = ref?.match(/^refs\/remotes\/origin\/install-outputs  commit ([0-9a-f]{40})\n$/)?.[1];
+  if (!commit) return null;
+  const revision = installRevision(read, tip, checkout);
+  if (!revision) return null;
+  const prefix = `${revision.slice(0, 2)}/${revision}`;
+  const list = regularBlob(read, commit, `${prefix}.sha256`);
+  const proof = regularBlob(read, commit, `${prefix}.sigstore.json`);
+  if (!list || !proof) return null;
+  const text = read('cat-file', 'blob', list);
+  const files = checksumFiles(text);
+  const bundle = read('cat-file', 'blob', proof);
+  if (!files || !bundle || bundle.includes('\ufffd') || !verifiedInstallList(gh, home, revision, text, bundle)) return null;
+  return { files, unchanged: () => unchanged() && publication() === ref && remote() === url };
+}
+
+function checksumFiles(text) {
   if (!text || text.includes('\ufffd')) return null;
   const files = new Map();
   for (const line of text.replace(/\n$/, '').split('\n')) {
@@ -208,7 +298,7 @@ function installChecksums(read) {
       files.set(dir, null);
     }
   }
-  return { files, head };
+  return files;
 }
 
 // Git collapses a whole ignored directory into one entry. Check every child, so one extra
@@ -1118,13 +1208,15 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
 }
 
 const COLIMA_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+const handedOffColimaGrants = new WeakMap();
 
-// Only the simulation supplies the owner's creation-time grants and the in-memory inventory,
+// Only the report-only simulation supplies creation-time grants and the in-memory inventory,
 // including stopped instances. A name alone cannot authorize a replacement disk.
 function disposableColimaDisk({ permissions, inventory }, profile, data) {
   if (!(permissions instanceof Map)) return false;
   const grant = permissions.get(profile);
-  if (grant?.disposable !== true || grant.profile !== profile) return false;
+  if (grant?.disposable !== true || grant.profile !== profile || !throwawayGrantAvailable(grant) ||
+      handedOffColimaGrants.get(permissions)?.has(colimaDiskIdentity(grant))) return false;
   for (const field of ['dev', 'ino', 'birthtimeNs']) {
     if (typeof data[field] !== 'bigint' || data[field] <= 0n || grant[field] !== data[field]) return false;
   }
@@ -1188,10 +1280,11 @@ function retainedColima(deps, until, simulation) {
       const folder = stat(dir);
       if (!folder?.isDirectory() || folder.dev !== device) { report.incomplete = true; continue; }
       if (references.some(stat)) continue;
-      exclusions ??= protection(stat, until);
+      exclusions = protection(stat, until);
       if (!exclusions) return incomplete();
       if (exclusions.incomplete) report.incomplete = true;
-      const held = (check) => check.paths.some((p) => file === p || file.startsWith(`${p}/`));
+      const held = (check) => check.paths.some((p) => file.toLowerCase() === p.toLowerCase() ||
+        file.toLowerCase().startsWith(`${p.toLowerCase()}${path.sep}`));
       if (held(exclusions)) continue;
       const files = fs.readdirSync(dir);
       const data = stat(file);
@@ -1207,12 +1300,17 @@ function retainedColima(deps, until, simulation) {
       if (open !== false || !intact()) { report.incomplete = true; continue; }
       if (candidate) {
         const current = protection(stat, until);
-        if (current?.incomplete !== false || held(current) || Date.now() >= until || checkOpen() !== false ||
+        if (current?.incomplete !== false || current.evidence !== exclusions.evidence || held(current) || Date.now() >= until || checkOpen() !== false ||
             !stable() || !intact() || simulation !== deps.colima.simulation ||
             !disposableColimaDisk(simulation, profile, data) || Date.now() >= until) {
           report.incomplete = true;
           continue;
         }
+        const grant = simulation.permissions.get(profile);
+        if (!handedOffColimaGrants.has(simulation.permissions)) handedOffColimaGrants.set(simulation.permissions, new Set());
+        handedOffColimaGrants.get(simulation.permissions).add(colimaDiskIdentity(grant));
+        consumeThrowawayGrant(grant);
+        simulation.permissions.delete(profile);
         simulation.record(name);
       }
       report.retained_disks++;
@@ -1699,7 +1797,7 @@ export function realUserTmp(ask = () => sh('/usr/bin/getconf', ['DARWIN_USER_TEM
   } catch { return null; }
 }
 
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], colimaJobDirs = [path.join(home, 'Library', 'LaunchAgents'), '/Library/LaunchAgents', '/Library/LaunchDaemons', '/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'], readColimaPlist = readColimaJob, ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -1709,7 +1807,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const sessions = path.join(copilotHome, 'session-state');
   const rescueRoot = path.join(home, 'AgentBundles', 'disk-rescue');
   const q = async (sql) => { try { return await base.sql(sql); } catch { return null; } };
-  const fetched = new Set();
+  const fetched = new Map();
   let ghLookups = 0;
   // Every git runs without fsmonitor (a worktree's daemon that stops answering blocks `status` and `diff` for ever) and under a
   // timeout. A git that timed out is unknown: its directory is remembered in `hung`, its command is logged in `gitTimeouts`.
@@ -1743,19 +1841,44 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     return ![...changed, ...ignored].map(key).some((p) => [...folders].some((f) => f === p || f.startsWith(`${p}/`)));
   };
   const gitAt = (common, args, o) => runGit(common, ['--git-dir', common], args, o);
+  const ouroOrigin = (dir, options) => {
+    const r = git(dir, ['remote', 'get-url', '--all', 'origin'], options);
+    return r.status === 0 && !r.error && !r.stderr && OURO_UI_ORIGIN.test(r.stdout) ? r.stdout : null;
+  };
+  // A conditional rewrite can disappear when the fetching checkout changes
+  // branches. Remember a failed or uncertain fetch as such for the whole pass.
+  const fetchOnce = (repo, timeout = 90000) => {
+    const common = gitCommon(repo);
+    if (!common || fetched.has(common)) return;
+    const url = keepIgnored && ouroOrigin(repo);
+    const r = git(repo, ['fetch', '--prune', '--quiet', 'origin'], { timeout });
+    const confirmed = url && r.status === 0 && !r.error && !r.stderr && ouroOrigin(repo) === url;
+    fetched.set(common, confirmed ? { repo, url } : null);
+  };
   // A clean result carries the same Git settings into the final check Git does during removal.
   const cleanWithIgnored = (d, allowInstall = true) => {
     // Keep the host's ignore list without loading its command filters during status.
-    const local = { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
+    const local = { PATH: '/usr/bin:/bin', HOME: home, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
     const excludes = git(d, ['config', '-z', '--path', '--get', 'core.excludesFile'], { env: local });
     if (excludes.error || excludes.stderr || ![0, 1].includes(excludes.status)) return null;
     const ignore = excludes.status === 0 ? ['-c', `core.excludesFile=${excludes.stdout.slice(0, -1)}`] : [];
-    const config = ['-c', 'core.hooksPath=/dev/null', '--no-optional-locks', ...ignore];
+    const config = ['-c', 'core.hooksPath=/dev/null', '-c', 'advice.graftFileDeprecated=false', '--no-optional-locks', ...ignore];
     const isolated = { ...local, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
     const inspect = (...args) => git(d, [...config, ...args], { env: isolated });
     const read = (...args) => {
       const r = inspect(...args);
       return r.status === 0 && !r.error && !r.stderr ? r.stdout : null;
+    };
+    // Host URL rewrites can depend on the checkout. Check both the worktree
+    // and the exact directory and environment used by fetch. Keep status isolated.
+    const fetchOrigin = () => {
+      const common = gitCommon(d);
+      if (!common) return null;
+      const source = fetched.get(common);
+      if (source === null) return null;
+      const url = ouroOrigin(d, { env: local });
+      if (!url || (source && source.url !== url)) return null;
+      return ouroOrigin(source?.repo ?? d) === url ? url : null;
     };
     const snapshot = () => {
       // Attributes can select a configured command even during status. Submodules have their own filters.
@@ -1778,9 +1901,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     const head = checkout();
     if (!head || !/^[0-9a-f]{40,64}\n(?:HEAD|refs\/heads\/\S+)\n$/.test(head)) return null;
     if (names.length) {
-      const declared = allowInstall && installChecksums(read);
+      const declared = allowInstall && installChecksums(read, head.split('\n')[0], ghBin, home, fetchOrigin);
       if (!declared) return null;
-      const unchanged = () => originHead(read) === declared.head && snapshot() === status && checkout() === head;
+      const unchanged = () => declared.unchanged() && snapshot() === status && checkout() === head;
       if (!matchesInstallOutputs(d, names, declared.files, unchanged)) return null;
     }
     return { config, env: isolated, head };
@@ -1911,25 +2034,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     } catch { /* none */ }
     protectedPaths = [...new Set(protectedPaths.flatMap((x) => [x, canon(x)]))];
   };
-  // Use only known exclusions. A regular plist may name more paths, but reading it belongs
-  // to the deletion checks. Report the observed allocation with that uncertainty.
   const colimaRoot = path.join(home, '.colima');
-  const colimaProtection = (stat, until) => {
-    const exclusions = { paths: protectedPaths || extraProtected, incomplete: false };
-    const library = path.join(home, 'Library'), agents = path.join(library, 'LaunchAgents');
-    for (const p of [library, agents]) {
-      const st = stat(p);
-      if (!st) return exclusions;
-      if (!st.isDirectory()) return null;
-    }
-    for (const name of fs.readdirSync(agents)) {
-      if (Date.now() >= until) return null;
-      if (!name.endsWith('.plist')) continue;
-      if (!stat(path.join(agents, name))?.isFile()) return null;
-      exclusions.incomplete = true;
-    }
-    return exclusions;
-  };
+  const colimaProtection = (stat, until) => colimaJobProtection({
+    home, root: colimaRoot, dirs: colimaJobDirs, readJob: readColimaPlist, stat, until,
+    paths: protectedPaths || extraProtected,
+  });
   // Mounted APFS volumes beside Data and VM in the same container, so a volume that grows is named in the breakdown.
   const siblingsNow = () => {
     try {
@@ -2190,7 +2299,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // True when the worktree's branch is merged into the default branch or deleted on the remote (fetched once per repository per pass).
     branchDone: (d) => {
       const common = gitCommon(d); if (!common) return false;
-      if (!fetched.has(common)) { fetched.add(common); git(d, ['fetch', '--prune', '--quiet', 'origin'], { timeout: 90000 }); }
+      fetchOnce(d);
       const g = (...a) => git(d, a);
       const br = g('symbolic-ref', '--quiet', '--short', 'HEAD').stdout.trim();
       if (br) {
@@ -2659,7 +2768,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     landedWhy: (d) => {
       const g = (...a) => git(d, a);
       const common = gitCommon(d); if (!common) return null;
-      if (!fetched.has(common)) { fetched.add(common); g('fetch', '--prune', '--quiet', 'origin'); }
+      fetchOnce(d, readMs);
       let ref = g('symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').stdout.trim();
       if (!ref) ref = ['refs/remotes/origin/main', 'refs/remotes/origin/master'].find((c) => g('rev-parse', '--verify', '--quiet', c).status === 0);
       if (!ref) return null;
@@ -2772,7 +2881,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         } catch (e) { return { ok: false, error: e.message }; }
       };
       return (hygieneDeps = realHygieneDeps({
-        home, copilotHome, state, git, hung, gitCommon, fetched, ghBin, canon, q, remove: removeClean, archiveSession, drains: () => drainTargets(home), size: sizeOf,
+        home, copilotHome, state, git, hung, gitCommon, fetch: fetchOnce, ghBin, canon, q, remove: removeClean, archiveSession, drains: () => drainTargets(home), size: sizeOf,
         open: (p) => this.open(p), quietSince: (d, ms) => this.quietSince(d, ms), dirty: (d) => this.dirty(d), protectedDirect: (d) => this.protectedDirect(d), removalLog: (r) => this.removalLog(r),
       }));
     },
