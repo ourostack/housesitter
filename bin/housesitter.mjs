@@ -25,7 +25,7 @@ import { recordProof } from '../src/proof.mjs';
 import * as Watch from '../src/watch.mjs';
 import * as O from '../src/outbox.mjs';
 import os from 'node:os';
-import { describeStatus, knownHostsPath, kvmHost, pinnedSsh, sitterClient, sshKeyPath, sshRunner } from '../src/sitter.mjs';
+import { describeStatus, knownHostsPath, kvmHost, pinnedSsh, readSitterStatus, sitterClient, sshKeyPath, sshRunner } from '../src/sitter.mjs';
 import * as Copilot from '../src/copilot-app.mjs';
 import * as Beat from '../src/heartbeat.mjs';
 import * as Disk from '../src/disk-prune.mjs';
@@ -99,6 +99,7 @@ quietPipes(process);
 const kitIo = { stdout: process.stdout, stderr: process.stderr };
 
 const sitterSsh = (mac) => sshRunner(mac.name, kvmHost(mac));
+const sitterOps = (mac) => ({ op: (...args) => sitterClient(mac).op(...args) });
 const sitterDir = (mac) => mac.kvm?.sitter_home || '/etc/kvmd/user/housesitter';
 const onSitter = (mac, args) => `${mac.kvm?.sitter_home ? `HOUSESITTER_HOME='${mac.kvm.sitter_home}' ` : ''}python3 ${sitterDir(mac)}/sitter.py ${args}`;
 
@@ -125,7 +126,7 @@ let emitted = false;
 const emit = (o) => { emitted = true; console.log(JSON.stringify(o)); };
 
 async function hands(mac) {
-  return open(mac.name, { deps: { mac, sitter: sitterClient(mac), last: lastPicture(mac.name) } });
+  return open(mac.name, { deps: { mac, sitter: sitterOps(mac), last: lastPicture(mac.name) } });
 }
 
 // Once a picture is saved, a later command's click is read in it. A picture nobody got never counts.
@@ -1025,7 +1026,7 @@ async function main() {
   if (cmd === 'set-up') return setUpCmd(mac);
 
   if (cmd === 'status' || cmd === 'doctor') {
-    const [kvm, sit] = await Promise.all([kvmLook(mac).catch((e) => ({ error: e.message })), sitterClient(mac).status().catch((e) => ({ errors: [e.message] }))]);
+    const [kvm, sit] = await Promise.all([kvmLook(mac).catch((e) => ({ error: e.message })), readSitterStatus(mac)]);
     // Both also say who can get into the KVM right now, each way tried (src/kvm-access.mjs).
     const root = fs.existsSync(sshKeyPath(name)) ? sshRunner(name, kvmHost(mac), { check: true }) : null;
     const shell = root ? await root('true') : { status: 255, stderr: 'no root key here' };
@@ -1041,13 +1042,13 @@ async function main() {
     const signing = opt.local ? null : signingFacts(mac, sit, access, now);
     const signingExit = cmd === 'doctor' && signingBlocked(signing) ? 3 : 0;
     if (json) {
-      emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, access: access.map(({ self, ...h }) => h), signing, kvm_plugin: plugin, kvm_sitter: sitter, kvm_alerts: alerts, startup,
+      emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, ...(sit.reading ? { sitter_read: sit.reading } : {}), access: access.map(({ self, ...h }) => h), signing, kvm_plugin: plugin, kvm_sitter: sitter, kvm_alerts: alerts, startup,
         ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) });
       return signingExit;
     }
     if (opt.plain) {
       console.log(kvm.error ? `KVM: not reached (${kvm.error})` : `KVM via ${kvm.via}: ${kvm.model || 'kvmd'}; video ${kvm.video.online ? `on, ${kvm.video.resolution}` : 'no signal'}; keyboard ${kvm.hid.keyboard_online ? 'online' : 'offline'}`);
-      console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: no status (${(sit.errors || []).join('; ') || 'no route'})`);
+      console.log(sit.status ? `${describeStatus(name, sit.status)}\n  via ${sit.via}` : `sitter: ${sit.reading.state === 'unconfigured' ? 'not configured' : 'current state unknown'}${sit.errors.length ? ` (${sit.errors.join('; ')})` : ''}. Next: ${sit.reading.next}`);
       console.log(`KVM access: ${accessLine(access)}`);
       if (signing) {
         const { text, fix } = signingItem(name, signing);
@@ -1144,13 +1145,13 @@ async function main() {
 
   if (cmd === 'ls' || cmd === 'do') {
     const R = await reinsLayer();
-    const [kvm, sit] = await Promise.all([kvmLook(mac).catch(() => null), sitterClient(mac).status().catch(() => ({}))]);
-    const scr = R.screen(name, { kvm, sitter: sit.status, via: { kvm: kvm?.via || null, sitter: sit.via || null }, beatMin: mac.outbox?.beat_min });
+    const [kvm, sit] = await Promise.all([kvmLook(mac).catch(() => null), readSitterStatus(mac)]);
+    const scr = R.screen(name, { kvm, sitter: sit.status, sitterRead: sit.reading, via: { kvm: kvm?.via || null, sitter: sit.via || null }, beatMin: mac.outbox?.beat_min });
     if (cmd === 'ls') { console.log(JSON.stringify(scr, null, json ? 0 : 2)); return 0; }
     const action = rest[0];
     const input = rest[1] ? JSON.parse(rest[1]) : {};
     let h;
-    const out = await R.run(name, action, input, { scr, hands: async () => (h = await hands(mac)), sitter: sitterClient(mac) });
+    const out = await R.run(name, action, input, { scr, hands: async () => (h = await hands(mac)), sitter: sitterOps(mac) });
     if (out.result?.type === 'image') {
       out.result = { ...out.result, source: { ...out.result.source, data: `<${out.result.source.data.length} base64 characters>` }, file: saveShot(name, Buffer.from(out.result.source.data, 'base64')) };
       remember(mac, h);
