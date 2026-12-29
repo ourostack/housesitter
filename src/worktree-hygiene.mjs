@@ -24,7 +24,7 @@ import { readTail } from '@ouro.bot/shepherd';
 import { backgroundOf, openRequests, promiseOf } from './restart-guards.mjs';
 
 // Stream-decompresses a gzipped JSONL history, keeping only a rolling tail window so large histories stay bounded in memory.
-export async function readTailGz(file, bytes = 262144) {
+export async function readTailGz(file, bytes = 4 * 1024 * 1024) {
   return await new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0, dropped = false;
@@ -48,6 +48,9 @@ export async function readTailGz(file, bytes = 262144) {
     src.pipe(gz);
   });
 }
+
+// A history that is there but gives no line (it can't be read, or it is empty) says nothing about what is owed, so it is an error.
+function sure(lines) { if (!lines.some((l) => l)) throw new Error('the history could not be read'); return lines; }
 
 const H = 3600000;
 const PROMISED = 'its agent said something is still to come';
@@ -149,15 +152,14 @@ export function whyKeepBranch(b, t = HYGIENE) {
   return null;
 }
 
-// What a session whose folder is `sdir` still waits for, from its history alone, or null. No history is no wait; one that can't
-// be read counts as a wait. For the low-disk pass, which archives a session without the rest of whyKeepSession.
+// What a session whose folder is `sdir` still waits for, from its history alone, or null. No folder is no wait; a folder whose
+// history is missing or can't be read counts as one. For the low-disk pass, which archives without the rest of whyKeepSession.
 export async function sessionWaits(sdir) {
   const file = path.join(sdir, 'events.jsonl');
   let lines;
   try {
-    if (fs.existsSync(file)) lines = readTail(file);
-    else if (fs.existsSync(`${file}.gz`)) lines = await readTailGz(`${file}.gz`);
-    else return null;
+    try { fs.statSync(sdir); } catch (e) { if (e?.code === 'ENOENT') return null; throw e; }
+    lines = sure(fs.existsSync(file) ? readTail(file) : await readTailGz(`${file}.gz`));
   } catch { return 'its history could not be read'; }
   if (openRequests(lines).waits.length) return 'it waits on an answer';
   if (backgroundOf(lines).length) return 'it waits on background work';
@@ -489,7 +491,7 @@ export function realHygieneDeps(x) {
                 hist = { mtime: gzStat.mtimeMs, open: {}, background: [] };
               } else {
                 try {
-                  const lines = await readTailGz(gzFile);
+                  const lines = sure(await readTailGz(gzFile));
                   hist = { mtime: gzStat.mtimeMs, open: openRequests(lines), background: backgroundOf(lines), promise: promiseOf(lines) };
                 } catch { hist = {}; }
               }
@@ -500,7 +502,7 @@ export function realHygieneDeps(x) {
           if (hist) return hist;
           try {
             const mtime = fs.statSync(file).mtimeMs;
-            const lines = readTail(file);
+            const lines = sure(readTail(file));
             hist = { mtime, open: openRequests(lines), background: backgroundOf(lines), promise: promiseOf(lines) };
             return hist;
           } catch (e) {

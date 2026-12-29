@@ -344,6 +344,16 @@ test('sessionWaits: an answer, a shell after task_complete, a promise or an unre
     assert.equal(await sessionWaits(path.join(root, 'none')), null);
     fs.mkdirSync(path.join(root, 'bad')); fs.writeFileSync(path.join(root, 'bad', 'events.jsonl.gz'), 'x');
     assert.match(await sessionWaits(path.join(root, 'bad')), /could not be read/);
+    fs.mkdirSync(path.join(root, 'nohistory'));
+    assert.match(await sessionWaits(path.join(root, 'nohistory')), /could not be read/, 'a folder without its history');
+    fs.mkdirSync(path.join(root, 'plain', 'events.jsonl'), { recursive: true });
+    assert.match(await sessionWaits(path.join(root, 'plain')), /could not be read/, 'a plain history that is there but gives nothing');
+    // 300 KB of output after the shell started: a compressed history is read as far back as a plain one.
+    const long = [...shell, ...Array.from({ length: 300 }, () => e('tool.output', { text: 'x'.repeat(1024) }))], ended = e('system.notification', { kind: { shellId: 'rel' } });
+    for (const gz of [false, true]) {
+      assert.match(await sessionWaits(put(`long-${gz}`, [...long, e('session.task_complete')], gz)), /background/);
+      assert.equal(await sessionWaits(put(`long-ended-${gz}`, [...long, ended, e('session.task_complete')], gz)), null);
+    }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -357,7 +367,7 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     fs.writeFileSync(path.join(repo, 'a'), '1'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'a'); g(repo, 'push', '-q', 'origin', 'main');
     g(repo, 'remote', 'set-head', 'origin', 'main');
     const mkWt = (name) => { const d = path.join(root, `wt-${name}`); g(repo, 'worktree', 'add', '-q', d, '-b', name); return d; };
-    const wts = { clean: mkWt('gz-clean'), wait: mkWt('gz-wait'), bad: mkWt('gz-bad'), shell: mkWt('done-shell'), words: mkWt('gz-words'), done: mkWt('done-done'), nodir: mkWt('no-dir'), empty: mkWt('empty-dir') };
+    const wts = { clean: mkWt('gz-clean'), wait: mkWt('gz-wait'), bad: mkWt('gz-bad'), shell: mkWt('done-shell'), words: mkWt('gz-words'), done: mkWt('done-done'), badplain: mkWt('bad-plain'), nodir: mkWt('no-dir'), empty: mkWt('empty-dir') };
     const copilotHome = path.join(root, '.copilot');
     const oldDate = new Date(NOW - 10 * H);
     const putGz = (id, content) => {
@@ -375,6 +385,7 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     const finish = [e('assistant.message', { content: 'Done.' }), e('assistant.turn_end'), e('session.task_complete', { summary: 'Fixed and released.' })];
     const putPlain = (id, ls) => { const dir = path.join(copilotHome, 'session-state', id); fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, 'events.jsonl'); fs.writeFileSync(f, `${ls.join('\n')}\n`); fs.utimesSync(f, oldDate, oldDate); };
     putPlain('done-shell', [...shell, ...finish]);
+    fs.mkdirSync(path.join(copilotHome, 'session-state', 'bad-plain', 'events.jsonl'), { recursive: true });
     putPlain('done-done', [...shell, e('system.notification', { kind: { shellId: 'rel' } }), ...finish]);
     putGz('gz-words', zlib.gzipSync(`${[e('session.start'), e('assistant.message', { content: "Merged. I'll look at 9am." }), e('assistant.turn_end')].join('\n')}\n`));
     fs.mkdirSync(path.join(copilotHome, 'session-state', 'empty-dir'), { recursive: true });
@@ -404,6 +415,7 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     assert.match(whyKeepSession(byId['gz-wait'], NOW), /answer/, 'unanswered ask_user inside compressed history keeps session');
     assert.match(whyKeepSession(byId['done-shell'], NOW), /background/, 'a shell still open after task_complete keeps session');
     assert.match(whyKeepSession(byId['gz-words'], NOW), /still to come/, 'a promise in the last message keeps session');
+    assert.match(whyKeepSession(byId['bad-plain'], NOW), /could not be read/, 'a plain history that is there but gives nothing keeps session');
     assert.equal(whyKeepSession(byId['done-done'], NOW), null, 'a finished task whose shell ended is archiveable');
     assert.match(whyKeepSession(byId['gz-bad'], NOW), /history could not be read/, 'corrupt compressed history fails closed');
     assert.equal(whyKeepSession(byId['no-dir'], NOW), null, 'absent session-state/<id> dir falls back to updated_at');

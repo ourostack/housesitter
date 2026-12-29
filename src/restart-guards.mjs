@@ -38,45 +38,64 @@ export function openRequests(lines) {
   return { waits: v.filter((x) => x.kind === 'wait').map((x) => x.what), tools: v.filter((x) => x.kind === 'tool').map((x) => x.what) };
 }
 
-// The shells and background agents a session is still waiting on (Shepherd's loop reading, named for the guard). Shepherd calls a
-// finished task finished whatever is still running, so the same history is then read as if its turn had only ended.
+// The shells and background agents a session is still waiting on (Shepherd's loop reading, named for the guard). Shepherd names them
+// only for a turn that ended by itself, so any other ending (a finished task, a person's stop) is read again as if its turn had
+// just ended. What was running when the app shut the session down is dead by then, so that reading starts after it.
 const TURN_ENDED = ['user.message', 'assistant.message', 'assistant.turn_end'].map((type) => JSON.stringify({ type, data: {} }));
 export const backgroundOf = (lines) => {
-  let v = loopState(lines);
-  if (v.why === 'task complete') v = loopState([...lines, ...TURN_ENDED]);
-  const m = /^waiting on (.+)$/.exec(v.why || '');
-  return v.working && m ? m[1].split(', ') : [];
+  const waiting = (v) => (v.working && /^waiting on (.+)$/.exec(v.why || '')?.[1].split(', ')) || null;
+  const last = loopState(lines);
+  if (waiting(last) || last.why === 'its turn had ended') return waiting(last) || [];
+  const shut = lines.findLastIndex((l) => l && /"session\.shutdown"/.test(l) && parse(l)?.type === 'session.shutdown');
+  return waiting(loopState([...lines.slice(shut + 1), ...TURN_ENDED])) || [];
 };
 
-const PROMISE = /\b(?:I|we)(?:['’]ll| will|['’]m going to| am going to|['’]re going to| are going to)\b(?! (?:not|never)\b)/i;
-const TO_COME = new RegExp([
-  String.raw`\b(?:waiting|awaiting|waits?) (?:for|on|until)\b`, String.raw`\bawaiting\b`, String.raw`\bpending\b`, String.raw`\bstill to come\b`,
-  String.raw`\b(?:look|check)(?:ing)? (?:again|back)\b`, String.raw`\bnext (?:look|check)\b`, String.raw`\bwill (?:look|check|retry|report|follow up|come back|be back|resume|revisit)\b`,
-  String.raw`\b(?:looking|checking|retrying|returning|reporting|resuming|continuing)\b.*\b(?:at \d|in \d|tomorrow|tonight|later|once|when)`,
-].join('|'), 'gi');
-const LATER = /\b(?:at \d|by \d|in \d|tomorrow|tonight|later|again|next|once|when|after|until|every)/i;
-// "If you want, I'll also..." and "I'll stop here" leave nothing to come, unless they name a time or an event.
-const OFFER = /\bif you\b|\blet me know\b|\bsay the word\b|\bhappy to\b|\bI['’]ll (?:stop|end|leave it) (?:here|there|at that)\b/i;
-const DENIED = /(?:\b(?:nothing|none|nobody|no one)(?: [\w'’]+){0,3}|(?:\b(?:no longer|not|never)|n['’]t)(?: \w+)?|\b(?:no|zero|0|without|any)(?: \w+){0,2}|\b(?:was|were|stopped|had been)(?: \w+)?) $/i;
+// Words for something still to come, in what an agent said last. English only.
+const LATER = /\b(?:at \d|by \d|in \d|in an? \w+|tomorrow|tonight|noon|midnight|later|again|next|once|when|after|until|every (?:\d|\w*(?:minute|hour|day|week|morning|evening|night)))\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\b(?:at|by|in) \d/i;
+const PROMISE = /\b(?:I|we)(?:['’]ll| will|['’]m going to| am going to|['’]re going to| are going to| plan to| intend to)\b(?! (?:not|never)\b)|^\W*(?:I |we )?will (?!not\b|never\b)/i;
+const WATCHING = /\b(?:I['’]m|I am|we['’]re|we are)(?: \w+)? (?:watching|monitoring|polling|holding)\b|\b(?:set|started|left|have|with) an? (?:\w+ )?(?:watch|watcher|timer|reminder|alarm)\b/i;
+const HELD = /\b(?:won['’]t|will not|can['’]t|cannot|can not)\b.*\b(?:until|before|without)\b/i;
+const NEXT = /^\W*(?:next (?:update|look|check)|back|(?:looking|checking|retrying|returning|reporting|resuming|continuing)\b.*)\W+(?:.*\W)?(?:at|by|in|on|tomorrow|tonight|later|once|when|again|after)\b/i;
+const WILL_LATER = /\bwill (?:look|check|retry|report|follow up|come back|be back|resume|revisit|run|try)\b/i;
+const WAITS = /\b(?:waiting|awaiting|wait) (?:for|on|until)\b|\bawaiting\b|\bpending\b|\bstill to come\b|\bwaits (?:for|on)\b(?=.*\b(?:you|your|review|approval|release|merge|CI|checks?|answer|reply)\b)/gi;
+// An offer, or a closing remark: nothing is to come unless it also names a time or an event.
+const OFFER = /\bif you\b|\blet me know\b|\bsay the word\b|\bhappy to\b/i;
+const CLOSING = /\b(?:['’]ll|will|going to) (?:stop|end) (?:here|there)\b|\b(?:['’]ll|will|going to) (?:leave|(?:mark|call|consider)\b.*\b(?:done|complete|completed|finished|closed|resolved))\b/i;
+// Before a wait's words: there is none ("no checks are pending"), it is over ("it was only waiting"), or they describe a thing ("the pending badge").
+const NO_WAIT = /(?:\b(?:nothing|none|nobody|no one)(?: (?!but\b)[\w'’]+){0,3}|(?:\b(?:no longer|not|never)|(?:is|are|do|does)n['’]t)(?: \w+)?|(?<![\d.])0(?: \w+){0,2}|\b(?:no|zero|any)(?: \w+){0,2}|\b(?:was|were|been|stopped|kept)(?: (?:only|just|still))?) $/i;
+const THING = /\b(?:the|an?|this|that|its) $/i;
+const NONE_AFTER = /^[^.:]{0,20}:\s*(?:none|nothing|nobody|no one|no|0|n\/a)\b/i;
 
-// What the agent last said is still to come ("I'll look at 9am", "waiting for the release"), as its own words, or null. Read
-// from its last message and the summary of a task it finished after that. Words are all such a wait leaves behind, so this
-// errs towards a wait: a wrong one keeps a session open, a missed one loses what somebody was promised.
+function toCome(sentence) {
+  const later = LATER.test(sentence);
+  if (PROMISE.test(sentence) && (later || !(OFFER.test(sentence) || CLOSING.test(sentence)))) return true;
+  if (WATCHING.test(sentence) || HELD.test(sentence) || NEXT.test(sentence) || (later && WILL_LATER.test(sentence))) return true;
+  return [...sentence.matchAll(WAITS)].some((m) => {
+    const before = sentence.slice(0, m.index), after = sentence.slice(m.index + m[0].length);
+    if (/^been /i.test(before.slice(-5)) && /\b(?:has|have) been $/i.test(before)) return true;
+    return !NO_WAIT.test(before) && !(/^pending$/i.test(m[0]) && THING.test(before)) && !NONE_AFTER.test(after);
+  });
+}
+
+// What the agent last said is still to come ("I'll look at 9am", "waiting for the release"), as its own words, or null. Such a
+// wait leaves nothing else behind, so unclear words count: a wrong one keeps a session open, a missed one loses what somebody was
+// promised. Words said before more work are settled by the summary that ends it, and "I'll run the tests now" by the work itself.
 export function promiseOf(lines) {
-  let said = [];
+  let text = '', summary = '', older = false, worked = false;
   for (const l of lines) {
-    if (!l || !/"(?:assistant\.message|session\.task_complete)"/.test(l)) continue;
+    if (!l || !/"(?:assistant\.message|session\.task_complete|user\.message|tool\.execution_start)"/.test(l)) continue;
     const e = parse(l);
     if (!e || e.agentId != null) continue;
-    if (e.type === 'assistant.message' && String(e.data?.content ?? '').trim()) said = [String(e.data.content)];
-    else if (e.type === 'session.task_complete' && e.data?.summary) said.push(String(e.data.summary));
+    if (e.type === 'user.message') older = true;
+    else if (e.type === 'tool.execution_start' && e.data?.toolName !== 'task_complete') worked = true;
+    else if (e.type === 'assistant.message' && String(e.data?.content ?? '').trim()) { text = String(e.data.content); summary = ''; older = worked = false; }
+    else if (e.type === 'session.task_complete' && String(e.data?.summary ?? '').trim()) { summary = String(e.data.summary); if (older || worked) text = ''; }
   }
-  for (const text of said) {
-    const plain = text.replace(/```[\s\S]*?(?:```|$)/g, '\n').replace(/^\s*>.*$/gm, '').replace(/[`*_]/g, '');
+  for (const said of [text, summary]) {
+    const plain = said.replace(/```[\s\S]*?(?:```|$)/g, '\n').replace(/^\s*>.*$/gm, '').replace(/[`*_]/g, '');
     for (const sentence of plain.split(/(?<=[.!?])\s+|\n/)) {
-      const promised = PROMISE.test(sentence) && (LATER.test(sentence) || !OFFER.test(sentence));
-      const waits = [...sentence.matchAll(TO_COME)].some((m) => !DENIED.test(sentence.slice(0, m.index)));
-      if (promised || waits) return sentence.trim().slice(0, 160);
+      if (said === text && worked && !LATER.test(sentence) && PROMISE.test(sentence)) continue;
+      if (toCome(sentence)) return sentence.trim().slice(0, 160);
     }
   }
   return null;

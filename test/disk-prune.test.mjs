@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { sessionIndex } from '../src/session-index.mjs';
 import { whyKeepTip } from '../src/worktree-hygiene.mjs';
 import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
@@ -775,6 +776,32 @@ test('a low-disk pass keeps a merged session that still waits, says why, and tak
   assert.deepEqual(f.log.removed, ['/w/done']);
   assert.ok(lines.some((l) => l.includes('/w/waits') && l.includes("I'll look at 9am")));
   assert.equal(r.keeps.worktrees['its agent said something is still to come'], 1);
+});
+
+test('the real low-disk check reads every session that uses the worktree, by any spelling of its path', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-waits-')));
+  try {
+    const home = path.join(root, '.copilot');
+    const e = (type, data = {}) => JSON.stringify({ type, data });
+    const history = (id, words) => { const d = path.join(home, 'session-state', id); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'events.jsonl'), `${[e('assistant.message', { content: words }), e('session.task_complete', { summary: words })].join('\n')}\n`); };
+    const [waits, done] = ['waits', 'done'].map((n) => { const d = path.join(root, 'wt', n); fs.mkdirSync(d, { recursive: true }); return d; });
+    fs.symlinkSync(path.join(root, 'wt'), path.join(root, 'link'));
+    history('a', 'Released.'); history('b', "Merged. I'll look at 9am."); history('c', 'Released.'); history('d', 'All done.');
+    const db = new DatabaseSync(path.join(home, 'data.db'));
+    db.exec(`CREATE TABLE worktrees (id TEXT, path TEXT); CREATE TABLE workspaces (worktree_id TEXT, session_id TEXT, archived_at TEXT);
+      CREATE TABLE sessions (id TEXT, archived_at TEXT, is_running INT); CREATE TABLE session_automations (session_id TEXT, owner_session_id TEXT); CREATE TABLE reusable_worktree_pool (path TEXT);`);
+    for (const [id, p] of [['a', waits], ['b', path.join(root, 'link', 'waits')], ['c', done], ['d', done]]) {
+      db.prepare('INSERT INTO worktrees VALUES (?, ?)').run(id, p); db.prepare('INSERT INTO workspaces VALUES (?, ?, NULL)').run(id, id); db.prepare('INSERT INTO sessions VALUES (?, NULL, 0)').run(id);
+    }
+    db.close();
+    const real = realDiskDeps({ home: root, state: path.join(root, 'st') });
+    await real.load();
+    const f = fake({ wts: { [waits]: {}, [done]: {} }, used: [waits, done], done: [waits, done] });
+    f.d.sessionWaits = real.sessionWaits;
+    await pass({}, f.d);
+    assert.deepEqual(f.log.archived, [done]);
+    assert.deepEqual(f.log.removed, [done]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('real branchDone: merged or remote-deleted branches are done; a branch with its own commits, or still at the tip, is not', async () => {

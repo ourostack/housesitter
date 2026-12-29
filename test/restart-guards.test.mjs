@@ -43,15 +43,42 @@ test('a background shell still counts after the agent marks its task complete, u
   }
 });
 
-test('promiseOf: what the agent last said is still to come, and nothing when it is finished', () => {
-  const says = (content, summary) => promiseOf([ev('user.message', { content: "I'll check at 9am" }), ev('assistant.message', { content }), ...(summary ? [ev('session.task_complete', { summary })] : [])]);
-  for (const t of ["I'll look at 9am.", 'Merged. I will check the release once it is out.', 'Fixed, not merged and still waiting for review.', 'Checks: pending', 'Checking again at 14:00.',
-    "**Next look:** tomorrow", "If you want it sooner, say so; I'll look again at 9am.", 'The fix has been waiting for a review for two days.', 'I’ll tell you when it ships.', 'Nothing failed, still waiting for the release.']) assert.ok(says(t), t);
-  for (const t of ['Fixed and released.', 'Nothing is left waiting for anyone.', 'No checks are pending.', "It isn't waiting for a review.", 'It was waiting for a lock; that is fixed.', "If you want, I'll add a test.", "I'll stop here.",
-    'Done.\n```\nwaiting for lock\n```', '> I will look at 9am\n\nThat is done.', 'I will not touch the old one.']) assert.equal(says(t), null, t);
-  assert.equal(says('Merged.', 'Still waiting for the release'), 'Still waiting for the release', 'a finished task says it in its summary');
-  assert.equal(promiseOf([ev('assistant.message', { content: "I'll look at 9am" }), ev('assistant.message', { content: 'Looked. All good.' })]), null, 'a kept promise is not one');
-  assert.equal(promiseOf([ev('assistant.message', { content: 'Done.' }), ev('assistant.message', { content: "I'll look at 9am" }, { agentId: 'sub' })]), null, "a subagent's words are not the agent's");
+test('a shell counts whichever event came last, but not one that died when the app shut the session down', () => {
+  const l = [ev('session.start'), ev('user.message'), ev('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'dev', description: 'dev server' } }),
+    ev('tool.execution_complete', { toolCallId: 'b', result: 'shellId: dev' }), ev('assistant.message', { content: 'Done.', toolRequests: [{ name: 'task_complete' }] })];
+  const done = [ev('session.task_complete'), ev('assistant.turn_end')];
+  assert.deepEqual(backgroundOf([...l, ...done, ev('session.shutdown')]), []);
+  for (const end of [[ev('session.task_complete'), ev('tool.execution_complete', { toolCallId: 'c' })], [ev('abort', { reason: 'user_initiated' })]]) {
+    assert.deepEqual(backgroundOf([...l, ...end]), ['shell "dev server"']);
+    assert.deepEqual(backgroundOf([...l, ev('system.notification', { kind: { shellId: 'dev' } }), ...end]), []);
+  }
+  assert.equal(promiseOf([...l, ev('assistant.message', { content: 'Still waiting for the release.' }), ...done, ev('session.shutdown')]), 'Still waiting for the release.', 'words outlive a shutdown');
+});
+
+const TO_COME = ["I'll look at 9am.", 'Merged. I will check the release once it is out.', 'Fixed, not merged and still waiting for review.', 'Checks: pending', 'Checking again at 14:00.', '**Next look:** tomorrow',
+  "If you want it sooner, say so; I'll look again at 9am.", 'The fix has been waiting for a review for two days.', 'I’ll tell you when it ships.', 'Nothing failed, still waiting for the release.', "I'm watching the release and will tell you when it ships.",
+  'Will update you at 9am.', 'Next update at 9am.', 'Back at 9am.', 'I plan to look at 9am.', "I've set a watcher and will let you know.", "I'll merge it on Friday; let me know if you object.", "I won't merge until the review lands.", "I'll follow up on Monday.",
+  'Release 1.2.0 is pending.', 'Version 2.0 is waiting for approval.', 'Nothing to do but wait for the release.', 'The PR was left waiting for review.', "I can't finish without waiting for the release.", 'The PR waits for your review.', 'Not merged, pending review.'];
+const FINISHED = ['Fixed and released.', 'Nothing is left waiting for anyone.', 'No checks are pending.', '0 pending.', "It isn't waiting for a review.", 'It was waiting for a lock; that is fixed.', "If you want, I'll add a test.", "I'll stop here.",
+  'Done.\n```\nwaiting for lock\n```', '> I will look at 9am\n\nThat is done.', 'I will not touch the old one.', 'Fixed the pending badge.', 'The worker now waits for the lock.', 'Fixed the bug where jobs kept waiting for a lock.', 'The command will report errors.',
+  'Pending: none.', 'Waiting on: nothing.', 'Still to come: nothing.', "I'll mark this complete.", "I'm going to call this done.", "I'll leave the old branch as it is.", "If you want, I'll test it against Safari.", "If you want, I'll clean up everything."];
+test('promiseOf: the last words that say something is still to come, and none from a finished report, a denial or an offer', () => {
+  const says = (content) => promiseOf([ev('user.message', { content: "I'll check at 9am" }), ev('assistant.message', { content })]);
+  assert.deepEqual(TO_COME.filter((t) => !says(t)), []);
+  assert.deepEqual(FINISHED.filter((t) => says(t)), []);
+});
+
+test('promiseOf: only what was still to come when the agent finished', () => {
+  const said = (content) => ev('assistant.message', { content });
+  const done = (summary) => ev('session.task_complete', { summary });
+  const tool = (toolName) => ev('tool.execution_start', { toolCallId: toolName, toolName });
+  assert.equal(promiseOf([said("I'll run the tests now."), tool('bash'), said(''), tool('task_complete'), done('Fixed and released.')]), null, 'the work it announced is done');
+  assert.equal(promiseOf([said("I'll look at 9am."), ev('user.message'), tool('bash'), done('Looked at 9am. All good.')]), null, 'a later turn kept it');
+  assert.equal(promiseOf([said("I'll look at 9am."), ev('user.message'), said('Looked. All good.')]), null);
+  assert.equal(promiseOf([said("I'll look at 9am."), ev('user.message'), ev('abort', { reason: 'user_initiated' })]), "I'll look at 9am.", 'a turn that said nothing settles nothing');
+  assert.equal(promiseOf([said("I'll look at 9am."), tool('task_complete'), done('Merged.')]), "I'll look at 9am.");
+  assert.equal(promiseOf([said('Merged.'), done('Still waiting for the release')]), 'Still waiting for the release');
+  assert.equal(promiseOf([said('Done.'), ev('assistant.message', { content: "I'll look at 9am" }, { agentId: 'sub' })]), null, "a subagent's words are not the agent's");
 });
 
 test('an unsent composer draft is read from disk', () => {
