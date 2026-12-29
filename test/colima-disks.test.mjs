@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createThrowawayColimaProfile, readColimaJob } from '../src/colima-disks.mjs';
-import { buildSweep, realDiskDeps } from '../src/disk-prune.mjs';
+import { buildSweep, realDiskDeps, realOpenFresh } from '../src/disk-prune.mjs';
+import { agentPlist, SWEEP } from '../src/recovery.mjs';
 
 const GIB = 1073741824;
 const unrelated = { Label: 'test.unrelated', ProgramArguments: ['/usr/bin/true'], RunAtLoad: true };
@@ -66,12 +67,63 @@ function fixture(t) {
     ...real, usage: () => ({ free: 90 * GIB, size: 500 * GIB }),
     readSweep: () => ({}), writeSweep: () => {}, sweepLog: () => {},
     caches: () => [], buildOutputs: () => [], tandemCacheTemps: () => [], sessionScratch: () => [],
+    idle: null, simulators: null, sessionImages: null, leakedClones: () => [],
     remove: assert.fail, size: assert.fail, openFresh: () => handles.value,
   };
   d.colima.simulation = { permissions, inventory: { complete: true, instances: [] }, record: (name) => effects.push(name) };
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   return { home, root, lima, disks, agents, jobs, job, disk, designate, orphan, permissions, effects, handles, d };
 }
+
+test('macOS system jobs cannot erase the retained disk inventory', { skip: process.env.COLIMA_SYSTEM_JOB_TEST !== '1' }, async (t) => {
+  assert.equal(process.platform, 'darwin');
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  f.disk('other');
+  f.job('unrelated', unrelated);
+  fs.writeFileSync(path.join(f.agents, `${SWEEP}.plist`), agentPlist({
+    label: SWEEP, program: [process.execPath, path.join(f.home, 'housesitter.mjs'), 'build-sweep', '--if-due', '--quiet'],
+    env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: f.home }, every: 600, log: path.join(f.home, 'housesitter-build-sweep.launchd.log'),
+  }));
+  const snapshot = () => ['sample', 'other'].map((profile) => {
+    const file = path.join(f.disks, `colima-${profile}`, 'datadisk');
+    const { dev, ino, birthtimeNs, ctimeNs, blocks } = fs.lstatSync(file, { bigint: true });
+    return { dev, ino, birthtimeNs, ctimeNs, blocks, contents: fs.readFileSync(file) };
+  });
+  const before = snapshot(), bytes = Number(before[0].blocks + before[1].blocks) * 512;
+  assert.ok(bytes > 0);
+  const real = realDiskDeps({ home: f.home, volume: f.home, env: {} });
+  const remove = t.mock.fn(assert.fail);
+  const deps = { ...f.d, colima: real.colima, openFresh: realOpenFresh, remove };
+  const system = ['/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'];
+  const scanned = new Set(), readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+    const entries = readdir(dir, ...args);
+    if (system.includes(dir) && entries.some((name) => name.endsWith('.plist'))) scanned.add(dir);
+    return entries;
+  });
+  const observations = [];
+  for (const mode of ['ordinary', 'preview', 'system only', 'uncertain', 'unrelated']) {
+    scanned.clear();
+    if (mode === 'system only') deps.colima = realDiskDeps({ home: f.home, volume: f.home, env: {}, colimaJobDirs: system }).colima;
+    if (mode === 'uncertain') deps.colima = { ...real.colima, simulation: f.d.colima.simulation };
+    if (mode === 'unrelated') deps.colima = f.d.colima;
+    const row = await buildSweep({ dry_run: mode === 'preview' }, deps);
+    assert.deepEqual(snapshot(), before);
+    assert.deepEqual(row.removed, []);
+    assert.equal(row.freed, 0);
+    assert.equal(remove.mock.callCount(), 0);
+    const complete = mode === 'unrelated';
+    assert.deepEqual(f.effects, complete ? ['colima-sample'] : []);
+    assert.equal(f.permissions.get('sample'), complete ? undefined : grant);
+    t.diagnostic(JSON.stringify({ mode, ...row.colima, expected_bytes: bytes, system_folders: scanned.size,
+      unchanged: before.length, freed: row.freed, removal_calls: remove.mock.callCount(), handoffs: f.effects.length }));
+    observations.push({ ...row.colima, folders: scanned.size });
+  }
+  assert.deepEqual(observations, [true, true, true, true, false].map((incomplete) => ({
+    retained_disks: 2, allocated_bytes: bytes, incomplete, folders: incomplete ? system.length : 0,
+  })));
+});
 
 test('a fresh throwaway grant binds the disk before its profile disappears; unrelated installed jobs allow one report-only handoff', async (t) => {
   const f = fixture(t), { dev, ino, birthtimeNs } = await f.designate('sample');
@@ -128,6 +180,7 @@ for (const [label, change] of Object.entries({
   'case-insensitive path': (f) => f.job('reference', { ...unrelated, StandardOutPath: path.join(f.disks, 'COLIMA-SAMPLE', 'datadisk') }),
   dynamic: (f) => f.job('reference', { ...unrelated, ProgramArguments: ['/bin/sh', '-c', '$TEST_COMMAND'] }),
   incomplete: (f) => f.job('reference', { Label: 'test.missing-program' }),
+  'missing job directory': (f) => fs.renameSync(f.agents, `${f.agents}.away`),
   unreadable: (f) => f.job('reference', null),
   ambiguous: (f) => f.job('reference', { ...unrelated, EnvironmentVariables: { LIMA_HOME: 1 } }),
   revoked: (f) => f.permissions.delete('sample'),
@@ -163,6 +216,16 @@ for (const [label, change] of Object.entries({
     }
   });
 }
+
+test('two missing job snapshots cannot prove that the jobs stayed the same', async (t) => {
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  f.d.colima.protection = () => ({ paths: [], incomplete: false });
+  const row = await buildSweep({}, f.d);
+  assert.equal(row.colima.incomplete, true);
+  assert.deepEqual(f.effects, []);
+  assert.equal(f.permissions.get('sample'), grant);
+});
 
 test('a changed unrelated job inventory between checks prevents handoff', async (t) => {
   const f = fixture(t);
@@ -212,26 +275,142 @@ test('an installed job path alias protects its actual disk target', async (t) =>
   assert.deepEqual(f.effects, []);
 });
 
-test('an alias newly pointing at a disk during the second check prevents handoff', async (t) => {
+test('a job that cannot be checked does not hide other disks or cancel known protections', async (t) => {
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  const data = path.join(f.disks, 'colima-sample', 'datadisk');
+  const alias = path.join(f.home, 'storage');
+  fs.symlinkSync(f.disk('held'), alias, 'junction');
+  f.job('a', { Label: 'test.unknown', ProgramArguments: [] });
+  f.job('z', { ...unrelated, WatchPaths: [alias] });
+  for (const dry_run of [false, true]) {
+    const row = await buildSweep({ dry_run }, f.d);
+    assert.deepEqual(row.colima, { retained_disks: 1, allocated_bytes: fs.statSync(data).blocks * 512, incomplete: true });
+    assert.equal(row.freed, 0);
+    assert.deepEqual(row.removed, []);
+    assert.deepEqual(f.effects, []);
+    assert.equal(f.permissions.get('sample'), grant);
+  }
+});
+
+test('a denied job probe leaves allocations visible but cannot authorize handoff', async (t) => {
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  f.job('denied', unrelated);
+  const readColimaPlist = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+  f.d.colima.protection = realDiskDeps({ home: f.home, volume: f.home, env: {}, colimaJobDirs: [f.agents], readColimaPlist }).colima.protection;
+  const row = await buildSweep({}, f.d);
+  assert.equal(row.colima.retained_disks, 1);
+  assert.equal(row.colima.incomplete, true);
+  assert.deepEqual(f.effects, []);
+  assert.equal(f.permissions.get('sample'), grant);
+});
+
+test('the home environment is not a disk reference, but a job watching that same folder is', async (t) => {
+  const f = fixture(t);
+  f.disk('sample');
+  const job = { ...unrelated, EnvironmentVariables: { HOME: f.home } };
+  f.job('home', job);
+  assert.equal((await buildSweep({}, f.d)).colima.retained_disks, 1);
+  f.job('home', { ...job, WatchPaths: [f.home] });
+  assert.equal((await buildSweep({}, f.d)).colima, undefined);
+});
+
+for (const kind of ['direct', 'linked', 'wrapped', 'PATH']) test(`combined shell options are ambiguous with a ${kind} executable`, async (t) => {
+  const f = fixture(t), grant = await f.designate('sample');
+  f.orphan('sample');
+  fs.symlinkSync(path.join(f.disks, 'colima-sample'), path.join(f.home, 'storage'), 'junction');
+  const bin = path.join(f.home, 'bin'), link = path.join(bin, 'runner');
+  fs.mkdirSync(bin);
+  fs.symlinkSync('/bin/zsh', link);
+  const programs = { direct: ['/bin/zsh'], linked: [link], wrapped: ['/usr/bin/nice', '/bin/zsh'], PATH: ['/usr/bin/env', 'runner'] };
+  const args = [...programs[kind], '-lc', 'test -f ~/storage/datadisk'];
+  f.job('shell', { ...unrelated, EnvironmentVariables: { HOME: f.home, PATH: bin }, ProgramArguments: args });
+  const row = await buildSweep({}, f.d);
+  assert.equal(row.colima.incomplete, true);
+  assert.deepEqual(f.effects, []);
+  assert.equal(f.permissions.get('sample'), grant);
+});
+
+for (const args of [
+  ['/usr/bin/grep', '-c', 'zsh', '/etc/shells'],
+  ['/usr/bin/grep', '-e', 'zsh', '-c', '/etc/shells'],
+  ['/usr/bin/env', '/usr/bin/grep', '-c', 'root', '/etc/shells'],
+]) test(`a search using ${args.join(' ')} is not a shell command`, async (t) => {
   const f = fixture(t);
   await f.designate('sample');
+  f.orphan('sample');
+  f.job('search', { ...unrelated, ProgramArguments: args });
+  const row = await buildSweep({}, f.d);
+  assert.equal(row.colima.incomplete, false);
+  assert.deepEqual(f.effects, ['colima-sample']);
+  assert.equal(row.freed, 0);
+  assert.deepEqual(row.removed, []);
+});
+
+test('a failed reread cannot forget a protected alias seen earlier in the sweep', async (t) => {
+  for (const dry_run of [false, true]) {
+    const f = fixture(t);
+    f.disk('first');
+    f.disk('second');
+    const [first, second] = fs.readdirSync(f.disks);
+    const alias = path.join(f.home, 'storage');
+    fs.symlinkSync(path.join(f.disks, second), alias, 'junction');
+    const job = { ...unrelated, WatchPaths: [alias] };
+    f.job('watch', job);
+    let reads = 0;
+    f.d.colima = realDiskDeps({ home: f.home, volume: f.home, env: {}, colimaJobDirs: [f.agents], readColimaPlist: () => ++reads === 1 ? job : null }).colima;
+    const row = await buildSweep({ dry_run }, f.d);
+    assert.deepEqual(row.colima, { retained_disks: 1, allocated_bytes: fs.statSync(path.join(f.disks, first, 'datadisk')).blocks * 512, incomplete: true });
+  }
+});
+
+test('both report modes notice an alias retargeted between disks even with an unreadable job', async (t) => {
+  for (const dry_run of [false, true]) for (const incomplete of [false, true]) {
+    const f = fixture(t);
+    delete f.d.colima.simulation;
+    const dirs = [f.disk('first'), f.disk('second')], alias = path.join(f.home, 'storage');
+    fs.symlinkSync(f.agents, alias, 'junction');
+    if (incomplete) f.job('a', null);
+    f.job('watch', { ...unrelated, WatchPaths: [alias] });
+    const checked = [];
+    f.d.openFresh = (file) => {
+      checked.push(file);
+      if (checked.length === 1) {
+        fs.renameSync(alias, `${alias}.original`);
+        fs.symlinkSync(dirs.find((dir) => dir !== path.dirname(file)), alias, 'junction');
+      }
+      return false;
+    };
+    const row = await buildSweep({ dry_run }, f.d);
+    assert.equal(checked.length, 1);
+    assert.deepEqual(row.colima, { retained_disks: 1, allocated_bytes: fs.statSync(checked[0]).blocks * 512, incomplete });
+    assert.deepEqual(row.removed, []);
+  }
+});
+
+for (const when of ['job scan', 'handle probe']) test(`an alias retargeted during the final ${when} prevents handoff`, async (t) => {
+  const f = fixture(t);
+  const grant = await f.designate('sample');
   f.orphan('sample');
   const target = path.join(f.home, 'unrelated'), alias = path.join(f.home, 'storage');
   fs.mkdirSync(target);
   fs.symlinkSync(target, alias, 'junction');
-  f.job('alias', { ...unrelated, WatchPaths: [alias] });
-  const protection = f.d.colima.protection;
+  f.job('alias', { ...unrelated, EnvironmentVariables: { HOME: f.home }, WatchPaths: [alias] });
+  const deps = when === 'job scan' ? f.d.colima : f.d;
+  const key = when === 'job scan' ? 'protection' : 'openFresh', probe = deps[key];
   let checks = 0;
-  f.d.colima.protection = (...args) => {
+  deps[key] = (...args) => {
     if (++checks === 2) {
       fs.renameSync(alias, `${alias}.original`);
       fs.symlinkSync(path.join(f.disks, 'colima-sample'), alias, 'junction');
     }
-    return protection(...args);
+    return probe(...args);
   };
   await buildSweep({}, f.d);
   assert.equal(checks, 2);
   assert.deepEqual(f.effects, []);
+  assert.equal(f.permissions.get('sample'), grant);
 });
 
 test('ordinary dependencies never load grants or enable Colima handoff', async (t) => {
