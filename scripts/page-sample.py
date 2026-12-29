@@ -295,7 +295,8 @@ def chat(rows):
             SAID.append({"sequence": len(SAID) + 1, "turnId": turn, "type": "turn_completed", "occurredAt": at, "data": {}})
 
 
-answer, BUSY, ASKED = page.Handler.do_GET, [0.0], [None]
+answer, BUSY, ASKED, TELLS = page.Handler.do_GET, [0.0], [None], threading.Event()
+TELLS.set()
 checks = itertools.count(1)
 
 
@@ -303,6 +304,9 @@ def get(self):
     """Addresses for tests: how often a Mac's hands were reached for, how many seconds ago the Macs were asked for, a KVM too
     busy to give its conversation for 15 s, a conversation that is long, or not begun, and an agent that reads what is said
     during its next long job only once `/sample/reads` is asked for."""
+    if self.path in ("/sample/macs/hold", "/sample/macs/go"):
+        (TELLS.set if self.path.endswith("go") else TELLS.clear)()
+        return self.answer(200, {"ok": True})
     if self.path in ("/sample/unread", "/sample/reads"):
         (READS.set if self.path.endswith("reads") else READS.clear)()
         return self.answer(200, {"ok": True})
@@ -330,6 +334,7 @@ def get(self):
         return self.answer(200, {"macs_asked_for_seconds_ago": ASKED[0] and round(time.time() - ASKED[0], 1)})
     if self.path == "/api/macs":
         ASKED[0] = time.time()
+        TELLS.wait(120)
     if self.path == "/sample/busy":
         BUSY[0] = time.time() + 15
         return self.answer(200, {"ok": True})
