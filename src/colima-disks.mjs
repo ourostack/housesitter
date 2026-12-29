@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 const SHELL = /(?:^|\/)(?:ba|z|k|da|fi|tc|c)?sh$/i;
+const LAUNCHER = /\/(?:env|nice|nohup|time|taskpolicy|arch|sudo|xargs)$/i;
 const same = (a, b) => a && b && ['dev', 'ino', 'birthtimeNs'].every((k) => a[k] === b[k]);
 const stat = (file) => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 export const colimaProbeError = (e) => e.syscall || e.code === 'ERR_ACCESS_DENIED' || Object.hasOwn(os.constants.errno, e.code);
@@ -69,6 +70,20 @@ export function readColimaJob(file, until) {
   }
 }
 
+// Follow explicit executable paths only. A wrapper that needs PATH lookup or option parsing cannot clear a disk.
+function ambiguousCommand(job, resolved) {
+  const args = job.ProgramArguments;
+  if (!args?.some((s) => /^-[^-]*c/.test(s) || s === '--command')) return false;
+  let program = job.Program ?? args[0];
+  for (let i = 1; i <= args.length; i++) {
+    const target = resolved.get(program);
+    if (!target || SHELL.test(program) || SHELL.test(target)) return true;
+    if (!LAUNCHER.test(target)) return false;
+    program = args[i];
+  }
+  return true;
+}
+
 export function colimaJobProtection({ home, root, dirs, readJob, stat, until, paths = [] }) {
   const result = { paths: [...paths], incomplete: !dirs.length, evidence: '' }, observed = [], checks = [];
   // An unreadable job rules out handoff, but other jobs can still identify protected paths for the report.
@@ -124,7 +139,7 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
           (job.WorkingDirectory !== undefined && (typeof job.WorkingDirectory !== 'string' || !path.isAbsolute(job.WorkingDirectory))) ||
           (job.EnvironmentVariables !== undefined && (!job.EnvironmentVariables || typeof job.EnvironmentVariables !== 'object' ||
             Array.isArray(job.EnvironmentVariables) || Object.values(job.EnvironmentVariables).some((s) => typeof s !== 'string')))) result.incomplete = true;
-      const strings = [];
+      const strings = [], resolved = new Map();
       const collect = (v) => {
         if (typeof v === 'string') { strings.push(v); return; }
         if (typeof v === 'boolean' || Number.isFinite(v)) return;
@@ -137,11 +152,6 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
         }
       };
       collect(job);
-      // A wrapper can run a shell. A shell name following the command option can just be search text.
-      const args = Array.isArray(job.ProgramArguments) ? job.ProgramArguments : [];
-      const option = args.findLastIndex((arg) => typeof arg === 'string' && (/^-[^-]*c/.test(arg) || arg === '--command'));
-      const commands = option < 0 ? [] : [job.Program ?? args[0], ...args.slice(1, option)];
-      if (commands.some((s) => typeof s === 'string' && SHELL.test(s))) result.incomplete = true;
       for (const s of strings) {
         if (s.includes('\0')) { result.incomplete = true; continue; }
         if (/[$`]/.test(s) || /^(?:~[^/]|\.{1,2}\/)/.test(s)) result.incomplete = true;
@@ -151,9 +161,11 @@ export function colimaJobProtection({ home, root, dirs, readJob, stat, until, pa
           result.paths.push(root);
         }
         if (!path.isAbsolute(expanded)) continue;
-        const resolved = probe(() => reference(expanded));
-        if (!resolved || (commands.includes(s) && SHELL.test(resolved))) result.incomplete = true;
+        const target = probe(() => reference(expanded));
+        if (!target) result.incomplete = true;
+        else resolved.set(s, target);
       }
+      if (!result.incomplete && ambiguousCommand(job, resolved)) result.incomplete = true;
       if (!probe(() => unchanged(file, beforeFile))) result.incomplete = true;
       observed.push([file, snapshot(beforeFile), job]);
     }
