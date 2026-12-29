@@ -10,6 +10,7 @@ import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor, signingBlocked, signingFacts, signingItem } from '../src/doctor.mjs';
 import { alertFacts, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
 import { pluginItem, readKvmPlugin } from '../src/kvm-plugin.mjs';
+import { readKvmReports, reportsBlocked, reportsItem } from '../src/kvm-reports.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
 import { glimpse as paintGlimpse, painter, beside } from '../src/paint.mjs';
 import { Refusal, driver, observeScreen, open, outboxTransport, passivePicture } from '../src/hands.mjs';
@@ -1038,6 +1039,7 @@ async function main() {
     const root = fs.existsSync(sshKeyPath(name)) ? sshRunner(name, kvmHost(mac), { check: true }) : null;
     const shell = root ? await root('true') : { status: 255, stderr: 'no root key here' };
     const plugin = await readKvmPlugin(shell.status === 0 ? root : null);
+    const reports = await readKvmReports(shell.status === 0 ? root : null);
     const sitter = await KvmUpdate.readKvmSitter(shell.status === 0 && !mac.kvm?.sitter_home ? root : null, sit.status);
     const admin = adminFacts({ name, mac, shell: shell.status === 0, has: (r) => secretStore().look(r), exists: (f) => fs.existsSync(f), here: Controller.hereName(), keyPath: sshKeyPath(name), signer: PeerSign.loadKey(path.dirname(configPath()))?.kid ?? null });
     const access = await Access.kvmAccess({ name, mac, mine: Access.here({ facts: admin, shell, kvmError: kvm.error }), local: Boolean(opt.local), vaultOf });
@@ -1047,9 +1049,9 @@ async function main() {
     const alerts = alertFacts({ mac, sit, local, peers, now });
     const startup = startupFacts(sit.status, local.automatic);
     const signing = opt.local ? null : signingFacts(mac, sit, access, now);
-    const signingExit = cmd === 'doctor' && signingBlocked(signing) ? 3 : 0;
+    const signingExit = cmd === 'doctor' && (signingBlocked(signing) || reportsBlocked(reports)) ? 3 : 0;
     if (json) {
-      emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, ...(sit.reading ? { sitter_read: sit.reading } : {}), access: access.map(({ self, ...h }) => h), signing, kvm_plugin: plugin, kvm_sitter: sitter, kvm_alerts: alerts, startup,
+      emit({ name, kvm, sitter: sit.status, sitter_via: sit.via, ...(sit.reading ? { sitter_read: sit.reading } : {}), access: access.map(({ self, ...h }) => h), signing, kvm_plugin: plugin, kvm_sitter: sitter, kvm_reports: reports, kvm_alerts: alerts, startup,
         ...(restored?.restored.length ? { restored: restored.restored, restored_from: restored.from } : {}), ...(cmd === 'doctor' ? { admin } : {}) });
       return signingExit;
     }
@@ -1063,6 +1065,8 @@ async function main() {
       }
       console.log(KvmUpdate.sitterItem(sitter, name).text);
       console.log(pluginItem(plugin, name).text);
+      const recipient = reportsItem(reports, name);
+      if (recipient) console.log(recipient.text);
       for (const item of kvmAlertItems(alerts, now)) console.log(`KVM alerts: ${item.text}`);
       if (alerts.install) console.log(`On this Mac: housesitter watch-kvm ${name} --install`);
       return signingExit;
@@ -1070,9 +1074,9 @@ async function main() {
     // This Mac's outbox token, as GitHub sees it now: one read of the status gist.
     const gh = mac.outbox?.gist ? O.gistClient({ token: () => (mac.outbox.token && secretStore().get(mac.outbox.token)) || O.ghCliToken() }) : null;
     if (gh) await gh.get(mac.outbox.gist).catch(() => {});
-    const model = buildDoctor({ name, mac, kvm, sit, access, signing, plugin, sitter, outboxToken: gh?.seen, alerts, startup, now });
+    const model = buildDoctor({ name, mac, kvm, sit, access, signing, plugin, sitter, reports, outboxToken: gh?.seen, alerts, startup, now });
     console.log(renderDoctor(model, { color: useColor(), hidePicture: !!opt.private }));
-    return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked || model.agentBlocked) ? 3 : 0;
+    return cmd === 'doctor' && (kvm.error || !sit.status || model.adminBlocked || model.agentBlocked || reportsBlocked(reports)) ? 3 : 0;
   }
 
   if (cmd === 'look') {

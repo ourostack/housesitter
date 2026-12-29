@@ -8,6 +8,7 @@ import { macHost } from './config.mjs';
 import { alertFacts, currentStatus } from './kvm-alerts.mjs';
 import { pluginItem } from './kvm-plugin.mjs';
 import { sitterItem } from './kvm-update.mjs';
+import { reportsItem } from './kvm-reports.mjs';
 import { watchOnly } from './kvm-vault.mjs';
 import { oomItems, replyItem, tailscaledItem } from './sitter.mjs';
 
@@ -159,7 +160,7 @@ export function kvmAlertItems({ mac, external, external_configured, peers, plug,
   return items;
 }
 
-export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, signing = access && signingFacts(mac, sit, access, now), plugin, sitter, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
+export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date.now(), access = null, signing = access && signingFacts(mac, sit, access, now), plugin, sitter, reports, outboxToken = null, alerts = alertFacts({ mac, sit, now }), startup }) {
   const st = sit?.status || null;
   const todo = [];
   const sec = [];
@@ -232,6 +233,8 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   if (replies) kItems.push(replies);
   if (sitter) kItems.push(sitterItem(sitter, name));
   if (plugin) kItems.push(pluginItem(plugin, name));
+  const recipient = reports && reportsItem(reports, name);
+  if (recipient) kItems.push(recipient);
   if (st?.agent?.stops_idle === false) {
     kItems.push({ dot: 'warn', text: 'its agent stays in memory when idle, so the agent\'s own updates may never find enough' });
     todo.push({ cmd: 'ouro service install --init sysv --min-mem-available-mb 250 --max-old-space-size 160 --worker-idle-minutes 10 --oom-score-adj 900', why: 'on the KVM: writes its start script again, with an idle stop; keep the lines you added to the old one' });
