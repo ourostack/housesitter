@@ -94,6 +94,38 @@ These were hit on the first run and fixed upstream; each links its pull request.
 
 ## 4. Supervision on a KVM with limited memory
 
+### Failure-report recipient
+
+Before handing over the KVM agent, ask its owner: **"Which existing agent should receive this KVM agent's tool-failure reports, or do you want nobody to receive them?"** There is no default friend. This is separate from the sitter's phone alerts and the Mac's setup profile.
+
+On the KVM, using its Ouro environment and the actual KVM agent's name, first read:
+
+```sh
+ouro a2a escalation list --agent <kvm-agent>
+ouro friend list --agent <kvm-agent> --json
+```
+
+Keep existing grants unchanged unless the owner explicitly requests a change. A rerun is not permission to add a second recipient or replace the first. Record a declined choice in your setup notes and reuse it on retries. No answer is an unanswered setup item, not consent: grant nothing. If an active holder already exists, say it is retained, whether the owner declines or has not answered. Only with no existing holder, say reports will be saved locally but reach nobody. Declining a new choice never revokes an existing grant.
+
+Before any grant, also run `housesitter doctor <mac> --json` from the controller and inspect `kvm_reports`. Stop this item if it says `unknown`, `untrusted` or `malformed`, if the grant list says `NOT TRUSTED`, or if either read fails. Ask the KVM administrator to inspect it. The plain Ouro list can omit malformed entries, so an empty list alone is not permission to write. An unreadable or malformed grant is not a missing grant, and writing a replacement can lose an existing choice.
+
+For an explicit selection, confirm the exact existing friend ID is active family. Have the recipient's operator read its DID on its own host with `ouro a2a identity --agent <recipient-agent> --json`. Compare that DID with the selected friend record; never guess a friend, infer one from the peer link, promote trust or create an account to finish this item. An unknown friend, mismatched DID, inactive friend or invalid answer leaves this item incomplete and changes nothing.
+
+Only the owner or their authorized KVM administrator runs this, **as root on the KVM**, with the chosen ID and verified DID:
+
+```sh
+ouro a2a escalation grant --friend <chosen-friend-id> --did <verified-recipient-did> --agent <kvm-agent> --source "owner chose failure-report recipient"
+ouro a2a escalation list --agent <kvm-agent>
+```
+
+The grant records the choice in Ouro's operator trust store, outside the agent bundle. Read it back and check the output for warnings: a command completing does not prove the grant is honoured. Never edit the grant file by hand.
+
+With the owner's permission, have the newly set-up agent file one clearly labelled synthetic test through its existing `report_failure` tool, containing no real machine, account or user data. Have the explicitly chosen recipient read its failure-report outbox and confirm that test's ID; check that unchosen fictional friends receive no copy in a disposable rehearsal. A saved report, `no_escalation_peer`, a grant listing or a queued outbox entry is not confirmed receipt. Do not send a test to a real recipient without separate permission.
+
+Finally run `housesitter doctor <mac>` from its controller. It identifies this KVM when its agent has no active recipient, distinguishes an unreadable/untrusted grant from a missing one, and never grants, revokes or repairs that choice. A configured recipient is not delivery proof. If the installed Ouro cannot expose its grant rules, Doctor says the recipient is unknown; inspect the two read commands above rather than assuming nobody was chosen.
+
+Doctor reads the KVM's `env.sh` without executing it. Literal exported `OURO_OPERATOR_TRUST_DIR` assignments are respected. If export state is ambiguous or the environment needs shell evaluation, it reports unknown instead of looking in a different trust directory.
+
 - `ouro service install --init sysv --min-mem-available-mb 250 --max-old-space-size 160 --worker-idle-minutes 10 --oom-score-adj 900` writes `/etc/init.d/S99ouro`. It waits for 250 MB MemAvailable before each start, backs off from 5 s to 10 minutes, opens a circuit breaker after 5 crashes in 10 minutes (one alert line, no respawn), caps the heap, lets the worker leave memory after 10 idle minutes (the next message starts it again; without this an update may never find its 250 MB, and `doctor` says so) and sets `oom_score_adj` to 900. That makes the agent a more likely target when memory runs out. Even with [picture decoders at 1000](tailscale.md), the kernel can still kill the agent, the sitter or `tailscaled`. Add `OURO_VAULT_UNLOCK_STORE=plaintext-file` to the script's environment.
 - `/etc/init.d/S99housesitter-watch` runs `plugins/housesitter/watch.py` (Python, about 15 MB), niced, with `oom_score_adj` 900. Every 30 s it reads the peer gist (ETag), the sitter's `status.json` and the Mac's fleet heartbeat. On news it wakes the agent with `ouro msg --to Housesitter "<what happened>"`, an ordinary turn with all of its tools. A wake that fails is tried again after a wait that grows from 30 s to 10 min. One that `ouro` refuses is tried once, and Ouroboros is told once that Housesitter can't be woken. A message over an hour old is only logged.
 - **Start at boot through cron, not only rcS.** After a reboot on the Comet, rcS started none of the `S99housesitter*` or `S99ouro` scripts, the sitter's own included. Root's crontab runs `boot-start.sh` every minute. Each run starts the sitter if it's down (an idempotent start). The first run after each boot (a marker in tmpfs `/run`) starts the agent's daemon, watcher and memory sampler, once only, so a deliberate `ouro stop` and the supervisor's breaker are respected. With it, everything was back by uptime 2 minutes.

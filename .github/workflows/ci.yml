@@ -4,6 +4,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -74,11 +75,36 @@ jobs:
         with:
           node-version: 22
       - run: node tools/ouro-actions/ouro-actions.mts check actions/housesitter.actions.mts actions/generated
+  reports:
+    name: synthetic failure-report recipients
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install released Ouro in a disposable prefix
+        run: npm install --prefix "$RUNNER_TEMP/recipient-runtime" --ignore-scripts --omit=optional --no-audit --no-fund @ouro.bot/cli@0.1.0-alpha.3446
+      - name: Run supported setup and read-only Doctor against fictional agents
+        id: proof
+        env:
+          OURO_REPORTS_PACKAGE: ${{ runner.temp }}/recipient-runtime/node_modules/@ouro.bot/cli
+        shell: bash
+        run: node --test test/kvm-reports.test.mjs test/kvm-reports-ouro.test.mjs | tee "$RUNNER_TEMP/recipient-proof.tap"
+      - name: Record actual proof totals
+        if: always()
+        run: |
+          {
+            echo '| Recipient proof | Actual result |'
+            echo '| --- | --- |'
+            awk '/^# (tests|pass|fail|skipped) / {printf "| %s | %s |\n", $2, $3}' "$RUNNER_TEMP/recipient-proof.tap"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
   ci:
     name: ci
     if: always()
-    needs: [node, sitter, actions]
+    needs: [node, sitter, actions, reports]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.node.result }}" = success && test "${{ needs.sitter.result }}" = success && test "${{ needs.actions.result }}" = success
+      - run: test "${{ needs.node.result }}" = success && test "${{ needs.sitter.result }}" = success && test "${{ needs.actions.result }}" = success && test "${{ needs.reports.result }}" = success
