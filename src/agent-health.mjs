@@ -131,7 +131,11 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
   const before = (a) => { const b = was.get(a.label); return b?.kind === a.kind ? b : undefined; };
   const toldOf = (l) => (st.told || '').split(',').includes(l);
   // One already told keeps its row while the hourly run tries again, so the set of failures stays the same.
-  const agents = (await check()).map((a) => (adding(a) && toldOf(a.label) && was.get(a.label)) || (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs, episode: was.get(a.label)?.episode || randomUUID() } : a));
+  const agents = (await check()).map((a) => {
+    const retained = adding(a) && toldOf(a.label) && was.get(a.label);
+    if (retained) return { ...retained, episode: retained.episode || randomUUID() };
+    return a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs, episode: was.get(a.label)?.episode || randomUUID() } : a;
+  });
   const bad = agents.filter((a) => a.state === 'failing');
   const again = bad.filter((a) => before(a) && !adding(a) && (!a.bad_run || a.runs !== a.since_runs));
   const next = { checked_at: iso(now), agents, told: st.told || '', ...(st.told_generation ? { told_generation: st.told_generation } : {}) };
@@ -148,15 +152,19 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
     }
   };
   const unconfirmed = [];
+  const acknowledged = [];
   for (const notice of st.unconfirmed || []) {
-    if (await tell.received?.(notice.key) === true) received(notice, false);
+    if (await tell.received?.(notice.key) === true) acknowledged.push({ notice, current: false });
     else unconfirmed.push(notice);
   }
   let pending = st.notice;
   if (pending && await tell.received?.(pending.key) === true) {
-    received(pending, true);
+    acknowledged.push({ notice: pending, current: true });
     pending = null;
   }
+  // Both can arrive between checks, with the stale failure last. Finish with healthy news when needed.
+  for (const { notice, current } of acknowledged.filter(({ notice }) => !notice.for)) received(notice, current);
+  for (const { notice, current } of acknowledged.filter(({ notice }) => notice.for)) received(notice, current);
   // Never resend an obsolete failure, but keep its key so a late receipt still gets a recovery.
   if (pending && (pending.for ? !pending.episodes.every((e) => bad.some((a) => a.episode === e)) : bad.length > 0)) {
     unconfirmed.push(pending);

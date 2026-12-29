@@ -25,6 +25,9 @@ function receiver(t, { local = true } = {}) {
   const attempts = [], delivered = [], finished = [], journal = new Set();
   const f = { home, state, attempts, delivered, finished, journal, bad: true, accept: true, receipt: 'matching', delay: 0, exit: null,
     messageResult: { code: 1, stderr: 'test-agent runs on ouro-v2' }, messageCalls: 0 };
+  f.admit = (key) => {
+    if (!journal.has(key)) { journal.add(key); delivered.push(attempts.find((a) => a.key === key)); }
+  };
   const spawn = (file, argv, { stdio }) => {
     assert.equal(file, path.join(home, '.local', 'bin', 'ouro-v2'));
     const key = argv[argv.indexOf('--inbound-key') + 1];
@@ -33,9 +36,7 @@ function receiver(t, { local = true } = {}) {
     assert.ok(argv.includes('--why'));
     attempts.push({ key, text, session: argv[argv.indexOf('--session') + 1] });
     const child = Object.assign(new EventEmitter(), { unref() {} });
-    if (f.accept) setTimeout(() => {
-      if (!journal.has(key)) { journal.add(key); delivered.push({ key, text }); }
-    }, f.delay);
+    if (f.accept) setTimeout(() => f.admit(key), f.delay);
     // The real receiver accepts before running the turn. Its eventual reply is not a receipt.
     setTimeout(() => { finished.push(key); child.emit('exit', 1); }, 180000);
     if (f.exit !== null) {
@@ -63,7 +64,7 @@ function receiver(t, { local = true } = {}) {
   };
   f.send = (text = 'synthetic notice', opts, ms) => f.settle(f.tell()(text, opts), ms);
   f.pass = (ms) => f.settle(pass({ state, now: Date.now(), host: 'test-host',
-    check: async () => [{ label: 'test-job', state: f.bad ? 'failing' : 'ok', why: f.bad ? 'not loaded' : 'running' }],
+    check: async () => f.agents || [{ label: 'test-job', state: f.bad ? 'failing' : 'ok', why: f.bad ? 'not loaded' : 'running' }],
     tell: f.tell(),
   }), ms);
   f.advance = (ms = EVERY_MS) => t.mock.timers.tick(ms);
@@ -316,4 +317,53 @@ test('a late KVM-silence receipt gets one recovery even when the next observatio
   await f.settle(tellOfSilence(answers, recovered, f.tell()));
   assert.equal(f.delivered.length, 2);
   assert.ok(f.logs().some((row) => row.ok && row.inboundKey === f.attempts[0].key));
+});
+
+test('a stale failure accepted after another episode recovery is followed by healthy news once', async (t) => {
+  const f = receiver(t);
+  f.accept = false;
+  await f.pass();
+  f.advance(); await f.pass(60000);
+  const first = f.attempts[0].key;
+  f.bad = false;
+  f.advance(); await f.pass();
+  f.bad = true;
+  f.accept = true;
+  f.advance(); await f.pass();
+  f.advance(); await f.pass();
+  f.bad = false;
+  f.accept = false;
+  f.advance(); await f.pass(60000);
+  f.admit(f.attempts[2].key);
+  f.admit(first);
+  assert.match(f.delivered.at(-1).text, /is failing/);
+  f.accept = true;
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 4);
+  assert.match(f.delivered.at(-1).text, /healthy again/);
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 4);
+});
+
+test('a legacy reported Shepherd row remains deduplicated while the installer is adding it', async (t) => {
+  const f = receiver(t);
+  const missing = { label: 'bot.ouro.shepherd', state: 'failing', why: 'not installed', missing: true, runs: null };
+  fs.mkdirSync(f.state);
+  fs.writeFileSync(path.join(f.state, 'agents.json'), JSON.stringify({
+    checked_at: new Date(Date.now() - EVERY_MS).toISOString(), told: missing.label, agents: [missing],
+  }));
+  for (const row of [{ ...missing, no_answer: true }, { ...missing, no_answer: true }, missing, missing]) {
+    f.agents = [row];
+    await f.pass();
+    f.advance();
+  }
+  assert.equal(f.attempts.length, 0);
+  f.agents = [{ label: missing.label, state: 'ok', why: 'running' }];
+  await f.pass();
+  f.agents = [missing];
+  f.advance(); await f.pass();
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 2);
+  assert.match(f.delivered[0].text, /healthy again/);
+  assert.match(f.delivered[1].text, /is failing/);
 });
