@@ -878,6 +878,7 @@ class Mail(ServerCase):
         return json.loads(self.ask("GET", "/api/asked")[1])["macs"]
 
     def test_what_the_owner_asked_for_is_kept_for_the_app_with_when_it_was_said(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         self.assertIs(self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True)[1]["asked"], True)
         self.assertEqual((self.asked_for(), self.tell_asked()), ([], (200, {"ok": True})))
         [mac] = self.asked_for()
@@ -888,6 +889,7 @@ class Mail(ServerCase):
         self.assertEqual([(m["quiet"], m["asks"]) for m in self.asked_for()], [(False, [])])
 
     def test_only_the_owners_own_macs_say_what_was_asked(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         other = {"Tailscale-User-Login": "someone@example.com"}
         self.assertIs(json.loads(self.ask("POST", "/api/check-in", json.dumps({"name": "Guest", "agent": "Bea", "takes": True}), dict(ME, **dict(other, **{"X-Forwarded-For": self.OTHER})))[1])["asked"], False)
         self.assertEqual(self.tell_asked(self.OTHER, other)[0], 403)
