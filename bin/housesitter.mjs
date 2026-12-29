@@ -51,6 +51,7 @@ import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shephe
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import { setMarksJob } from '../src/memory-marks.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
+import { pushLineProblem, setPushLineJob } from '../src/push-line.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
 import * as Hold from '../src/hold.mjs';
@@ -393,6 +394,11 @@ async function fleetCheckIn(opt, json, password = null) {
   const marks = opt.install || opt.uninstall ? setMarksJob({ remove: !!opt.uninstall, password }) : null;
   if (marks?.changed) say(opt.uninstall ? "✓ removed the job that clears macOS's paused marks" : "✓ macOS's memory box can be closed: a job clears the paused mark that keeps it up");
   if (marks && !marks.ok) say(`✗ the job that clears macOS's paused marks was not ${opt.uninstall ? 'removed' : "installed, so macOS's memory box can stay on the screen"}: ${marks.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
+  // Not on a work Mac: its owner's security software may not like a program that sends packets of its own.
+  const noLine = !!opt.uninstall || fleet.kind === 'work';
+  const line = opt.install || opt.uninstall ? setPushLineJob({ remove: noLine, password }) : null;
+  if (line?.changed) say(noLine ? "✓ removed the job that keeps this Mac's line to Apple open" : "✓ a job keeps this Mac's line to Apple open, so texts don't wait when it has been quiet");
+  if (line && !line.ok) say(`✗ the job that keeps this Mac's line to Apple open was not ${noLine ? 'removed' : 'installed, so texts can wait up to 10 minutes'}: ${line.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   // A fleet display name alone is not a destination for private folder names.
   const diskAgent = fleet.tell || process.env.HOUSESITTER_AGENT || cfg.agent;
   const checkDisk = async () => {
@@ -434,7 +440,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json'))], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[fleet.kind === 'work' ? null : pushLineProblem()].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
@@ -474,12 +480,12 @@ async function fleetCheckIn(opt, json, password = null) {
         : `○ nothing watches whether ${fleet.agent} can answer yet: the KVM or the Worker needs an update, or this Mac isn't signed in to Tailscale as the owner`);
     }
   }
-  if (json) emit({ told, ...(spotlight ? { spotlight } : {}), ...(marks ? { marks } : {}) });
+  if (json) emit({ told, ...(spotlight ? { spotlight } : {}), ...(marks ? { marks } : {}), ...(line ? { push_line: line } : {}) });
   else for (const t of told) { if (!opt.quiet || !t.ok) say(t.ok ? `✓ ${opt.uninstall ? 'off' : 'on'} the page at https://${t.kvm}:${CheckIn.PAGE_PORT}` : `✗ ${t.kvm}: ${t.why}`); }
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
   // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
   if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
-  return told.every((t) => t.ok) && spotlight?.ok !== false && marks?.ok !== false ? 0 : 1;
+  return told.every((t) => t.ok) && spotlight?.ok !== false && marks?.ok !== false && line?.ok !== false ? 0 : 1;
 }
 
 // build-sweep's launchd job, which `build-sweep --install` and a check-in both add.
