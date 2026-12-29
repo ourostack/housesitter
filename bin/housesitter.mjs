@@ -45,6 +45,7 @@ import * as Rec from '../src/recovery.mjs';
 import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
+import { askedOf, tellAsked } from '../src/asked.mjs';
 import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import * as Reply from '../src/app-reply.mjs';
@@ -418,7 +419,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
   const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json'))], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
-  const told = answers.map(({ house: _, mail: __, ...t }) => t);
+  const told = answers.map(({ house: _, mail: __, asked: ___, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
   // After the check-in, which must not wait for the log or the screen.
@@ -431,6 +432,12 @@ async function fleetCheckIn(opt, json, password = null) {
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
     if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
+  }
+  if (fleet.tell && !opt.uninstall && answers.some((a) => a.asked)) { // its own trouble never keeps a message from the agent
+    try {
+      const report = askedOf(fleet.tell, path.join(path.dirname(silentKvmsPath()), 'check-in-asked.json'));
+      for (const t of report ? await tellAsked(answers, { ...report, agent: fleet.agent ?? fleet.tell }, net) : []) if (!t.ok) console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
+    } catch (e) { console.error(`what the owner asked for was not sent, so the app says since when: ${e.message}`); }
   }
   // After the silence alerts, which must not wait for an agent that is slow to take a message.
   const mailDir = path.join(Copilot.stateDir(), 'app-mail');

@@ -1,0 +1,120 @@
+// What the owner asked this Mac's agent for, how far each thing is and who has the rest, read from ouro-v2's own records for
+// the app's "What you asked for". The check-in sends it to the KVMs that say this Mac is signed in as their owner.
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ouroDb, PAGE_PORT } from './check-in.mjs';
+import { readJson } from './recovery.mjs';
+
+const WATCHED_MS = 10 * 60000; // looks further apart than this can't say when a part was finished, only by when
+const LIVE = ['active', 'running', 'watching'];
+const GUESTS = ['acquaintance', 'stranger'];
+const short = (words) => String(words ?? '').slice(0, 8000); // the most a KVM takes, and one long ask must not cost the others
+
+/** The one person whose asks these are, by ouro's own rule: the only family member with an account on this Mac. */
+export function ownerOf(friends) {
+  const owners = friends.filter((f) => f?.trustLevel === 'family' && f.kind === 'human' && f.externalIds?.some?.((e) => e.provider === 'local'));
+  return owners.length === 1 ? owners[0].id : null;
+}
+
+/** The parts a job says it does: only a line of its own counts, as in ouro (`step_refs`). */
+export const partsOf = (prompt) => [...new Set(String(prompt ?? '').split('\n').flatMap((l) => {
+  const m = /^Promise-Step: (\S+)#(\d+)$/.exec(l.trim());
+  return m ? [`${m[1]}#${Number(m[2])}`] : [];
+}))];
+
+/** Whether a job is still going to do its work, as ouro decides it (`live_on_board` and `assigned_steps`). While the agent is paused, only one already running is. */
+export function live(task, monitor, { paused = false, now = Date.now() } = {}) {
+  if (!task.enabled || !LIVE.includes(task.status) || GUESTS.includes(task.trust) || (!task.trust && task.id.startsWith('refusal-'))) return false;
+  if (task.status === 'active' && task.next_run_ms == null) return false;
+  if (paused && task.status !== 'running') return false;
+  if (!monitor) return task.status !== 'watching' || /^(wake-)?handoff-/.test(task.id);
+  if (monitor.done) return false;
+  if (monitor.wake) return monitor.wake.reason !== 'expired';
+  return !monitor.ended && monitor.wakes < monitor.max_wakes && !(now >= monitor.expires_at_ms);
+}
+
+/** Whether the agent is paused. A pause chosen while its database was stuck is saved beside it, and the later choice stands. */
+export function isPaused(saved, beside) {
+  const last = beside && !(saved?.at >= beside.at_ms) ? beside : saved;
+  return !!last?.paused;
+}
+
+/** Every record needed, in one read. Throws when it can't be read: no list is not the same as an empty one. */
+export function records(agent, { home = os.homedir(), run = spawnSync } = {}) {
+  const sql = `select json_object('t', 'ask', 'b', json(body)) from obligations where json_valid(body) and json_extract(body, '$.status') = 'asked'
+union all select json_object('t', 'task', 'b', json(s.body), 'm', json(a.body)) from scheduled_tasks s left join arc_records a on a.kind = 'job_monitors' and a.id = s.id where s.body like '%Promise-Step: %' and json_valid(s.body) and json_extract(s.body, '$.enabled') and json_extract(s.body, '$.status') in ('active', 'running', 'watching')
+union all select json_object('t', 'leave', 'b', json(body)) from approvals where json_valid(body)
+union all select json_object('t', 'machine', 'b', json(body)) from runtime_blobs where key = 'machine' and json_valid(body)
+union all select json_object('t', 'pause', 'b', json_object('paused', value = 1, 'at', changed_at_ms)) from control_flags where name = 'paused';`;
+  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), sql], { encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 26 });
+  if (r.status !== 0) throw new Error(String(r.stderr || r.error?.message || 'sqlite3 gave no answer').trim());
+  const rows = r.stdout.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const of = (t) => rows.filter((x) => x.t === t);
+  const dir = path.join(home, 'AgentBundles', `${agent}.ouro`, 'friends');
+  const friends = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => readJson(path.join(dir, f))) : [];
+  return { asks: of('ask').map((x) => x.b), tasks: of('task').map((x) => ({ ...x.b, monitor: x.m })), leave: of('leave').map((x) => x.b), machine: of('machine')[0]?.b ?? null, paused: isPaused(of('pause')[0]?.b, readJson(path.join(path.dirname(ouroDb(agent, home)), 'pause.json'))), friends };
+}
+
+/** The status of the desk card that keeps an ask, from whichever of the agent's desks has the card, the latest word when more than one does. */
+export function cardStatus(card, desks) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(card ?? '') || card.split('/').includes('..')) return null;
+  const found = desks.flatMap((desk) => {
+    let text;
+    try { text = fs.readFileSync(path.join(desk, card, 'task.md'), 'utf8'); } catch { return []; }
+    const said = (k) => new RegExp(`^${k}:\\s*['"]?([^'"\\n]+)`, 'm').exec(text.split(/^---$/m)[1] ?? '')?.[1].trim();
+    return [{ status: said('status'), at: Date.parse(said('updated')) || 0 }];
+  });
+  return found.sort((a, b) => b.at - a.at)[0]?.status ?? null;
+}
+
+/** What to tell the KVMs, and what to remember for the next look. A part's finish has no time of its own in the records, only
+ *  the ask's last change. So `at` is that change for a part seen to finish between two close looks, and `by`, the latest it
+ *  can have been, for any other. */
+export function asked({ asks, tasks, leave, machine, paused, friends }, { was = null, now = Date.now(), status = () => null } = {}) {
+  const owner = ownerOf(friends);
+  if (!owner) return { report: null, memory: was };
+  const close = !!was && now - was.looked < WATCHED_MS;
+  const has = new Map();
+  for (const t of tasks) {
+    if ((t.machine_id && machine && t.machine_id !== machine) || !live(t, t.monitor, { paused, now })) continue; // each Mac says only what it does itself
+    for (const part of partsOf(t.prompt)) {
+      const next = t.status === 'active' && t.next_run_ms > now ? t.next_run_ms : null, before = has.get(part);
+      has.set(part, { now: t.status === 'running' || !!before?.now, next: [next, before?.next].filter(Boolean).sort((a, b) => a - b)[0] ?? null });
+    }
+  }
+  const memory = { looked: now, asks: {} };
+  const list = asks.filter((a) => a.origin?.friendId === owner && a.words && Array.isArray(a.steps)).map((a) => {
+    const changed = Date.parse(a.updatedAt) || null, known = was?.asks?.[a.id], done = {};
+    const parts = a.steps.map((s, i) => {
+      const text = short(s.step) || 'A part with no words';
+      if (!s.done) return { text, done: false, ...(has.has(`${a.id}#${i + 1}`) ? { who: has.get(`${a.id}#${i + 1}`) } : {}) };
+      done[text] = known?.[text] ?? (known && close ? { at: changed } : { by: changed });
+      return { text, done: true, ...done[text] };
+    });
+    memory.asks[a.id] = done;
+    return { id: a.id, words: short(a.words), asked: Date.parse(a.createdAt) || null, changed, waits: status(a.keptBy) === 'collaborating', parts };
+  });
+  const waiting = leave.filter((l) => (l.stage ?? 'pending') === 'pending' && l.expires_at_ms > now).map((l) => ({ id: l.id, tool: l.tool_call?.name ?? null, until: l.expires_at_ms }));
+  return { report: { asks: list, leave: waiting }, memory };
+}
+
+/** Reads it all and remembers what it saw in `file`. Null when this Mac's agent has no owner on record. */
+export function askedOf(agent, file, { home = os.homedir(), run = spawnSync, now = Date.now() } = {}) {
+  const bundle = path.join(home, 'AgentBundles', `${agent}.ouro`);
+  const kept = Object.values(readJson(path.join(bundle, 'agent.json'))?.desks ?? {}).filter((d) => typeof d === 'string').map((d) => d.replace(/^~(?=\/|$)/, home));
+  const { report, memory } = asked(records(agent, { home, run }), { was: readJson(file), now, status: (card) => cardStatus(card, [path.join(bundle, 'desk'), ...kept]) });
+  if (memory) fs.writeFileSync(file, JSON.stringify(memory), { mode: 0o600 });
+  return report;
+}
+
+/** Gives it to each KVM that said in its answer to the check-in that this Mac is signed in as its owner. No other gets a word of it. */
+export async function tellAsked(answers, report, { fetchFn = fetch } = {}) {
+  return Promise.all(answers.filter((a) => a.ok && a.asked).map(async ({ kvm }) => {
+    try {
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/asked`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report), signal: AbortSignal.timeout(20000) });
+      return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
+    } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
+  }));
+}
