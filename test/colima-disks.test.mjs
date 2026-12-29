@@ -316,15 +316,29 @@ test('the home environment is not a disk reference, but a job watching that same
   assert.equal((await buildSweep({}, f.d)).colima, undefined);
 });
 
-test('a shell command with combined options cannot vouch for an unrelated job', async (t) => {
+for (const alias of [false, true]) test(`combined shell options are ambiguous with a ${alias ? 'linked' : 'direct'} executable`, async (t) => {
   const f = fixture(t), grant = await f.designate('sample');
   f.orphan('sample');
   fs.symlinkSync(path.join(f.disks, 'colima-sample'), path.join(f.home, 'storage'), 'junction');
-  f.job('shell', { ...unrelated, EnvironmentVariables: { HOME: f.home }, ProgramArguments: ['/bin/zsh', '-lc', 'test -f ~/storage/datadisk'] });
+  const program = alias ? path.join(f.home, 'runner') : '/bin/zsh';
+  if (alias) fs.symlinkSync('/bin/zsh', program);
+  f.job('shell', { ...unrelated, EnvironmentVariables: { HOME: f.home }, ProgramArguments: [program, '-lc', 'test -f ~/storage/datadisk'] });
   const row = await buildSweep({}, f.d);
   assert.equal(row.colima.incomplete, true);
   assert.deepEqual(f.effects, []);
   assert.equal(f.permissions.get('sample'), grant);
+});
+
+test('a search for a shell name is not a shell command', async (t) => {
+  const f = fixture(t);
+  await f.designate('sample');
+  f.orphan('sample');
+  f.job('search', { ...unrelated, ProgramArguments: ['/usr/bin/grep', '-c', 'zsh', '/etc/shells'] });
+  const row = await buildSweep({}, f.d);
+  assert.equal(row.colima.incomplete, false);
+  assert.deepEqual(f.effects, ['colima-sample']);
+  assert.equal(row.freed, 0);
+  assert.deepEqual(row.removed, []);
 });
 
 test('a failed reread cannot forget a protected alias seen earlier in the sweep', async (t) => {
