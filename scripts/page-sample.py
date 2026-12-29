@@ -49,7 +49,7 @@ with open(page.JOURNAL, "w") as f:
     for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
         f.write(json.dumps({"ts": ago(minutes) / 1000, "started_ts": ago(minutes) / 1000 - 2, "tool": "sitter_click", "ok": True, "note": why}) + "\n")
 page.check_in({"name": "MacBook Pro", "kind": "work", "sleeps": True}, "3", now - 9 * 3600000)
-page.check_in({"name": "Garage mini", "kind": "personal", "agent": "Ada's agent"}, "4", now - 40 * 60000)
+page.check_in({"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "takes": True}, "4", now - 40 * 60000)
 frozen = {"name": "Garage mini", "kind": "personal", "agent": "Ada's agent", "word": "Frozen", "tone": "bad", "note": "It has power but isn't answering.", "at": now, "since": now - 40 * 60000}
 
 
@@ -68,7 +68,7 @@ def tell_asked(now):
     there = [ask("backup", "Check that the backups really open again", 4, [part("Open last week's backup", at=ago(90)), part("Do the same for the old laptop", job(True))]), dict(own[1], parts=[dict(p, who=None) for p in own[1]["parts"]])]
     away = [ask("trip", "Find a train to the coast for the long weekend", 5, [part("Compare the trains", by=ago(3 * 1440)), part("Hold two seats", job(True))])]
     page.check_in({"name": "Studio", "kind": "personal", "agent": "Ada's agent", "takes": True}, "5", now)
-    for device, agent, asks, leave, at in (("5", "Ada's agent", own, [], now), ("2", "Build agent", there, [{"id": "leave", "tool": "shell", "until": now + 3600000}], now), ("4", "Ada's agent", away, [], ago(40))):
+    for device, agent, asks, leave, at in (("5", "Ada's agent", own, [], now), ("2", "Build agent", there, [{"id": "leave", "tool": "shell", "until": now + 3600000}], now), ("4", "Ada's agent", away, [], ago(40)), ("1", "Build agent", [], [], now)):
         wrong = page.hear_asked({"agent": agent, "asks": asks, "leave": leave}, device, at)
         assert not wrong, wrong
 
@@ -78,8 +78,8 @@ def report():
     while True:
         now = frozen["at"] = int(time.time() * 1000)
         page.save("status.json", {"state": "hung", "at": now, "since": ago(25), "obs": {"watts": 11.6, "plug_on": True}, "can": {"plug": True}})
-        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent"}, "1", now)
-        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
+        page.check_in({"name": "Mac mini", "kind": "work", "agent": "Build agent", "takes": True}, "1", now)
+        page.check_in({"name": "Kitchen iMac with a rather long name", "kind": "personal", "agent": "Build agent", "takes": True, "problems": ["disk 3 GB free, below 20 GB"]}, "2", now)
         tell_asked(now)
         page.hear([{"kvm": "kvm-garage.example.ts.net", "online": True, "mac": frozen}, {"kvm": "kvm-new.example.ts.net", "online": True}], "kvm-studio.example.ts.net", now)
         reported.set()
