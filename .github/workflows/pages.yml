@@ -11,10 +11,11 @@ concurrency: pages
 jobs:
   pages:
     permissions: { contents: read, issues: write, actions: read }
-    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@arimendelow/ouro-ui-apple-744-reader
     with:
       name: Housesitter pages
       pages-only: true
+      tooling-ref: arimendelow/ouro-ui-apple-744-reader
       app-ref: ${{ inputs.sha }}
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
