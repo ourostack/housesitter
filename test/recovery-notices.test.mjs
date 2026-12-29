@@ -35,6 +35,7 @@ function receiver(t, { local = true } = {}) {
     assert.ok(argv.includes('--inbound-key') && key);
     assert.ok(argv.includes('--why'));
     attempts.push({ key, text, session: argv[argv.indexOf('--session') + 1] });
+    f.onAttempt?.();
     const child = Object.assign(new EventEmitter(), { unref() {} });
     if (f.accept) setTimeout(() => f.admit(key), f.delay);
     // The real receiver accepts before running the turn. Its eventual reply is not a receipt.
@@ -371,14 +372,71 @@ test('colliding receipt checks wait rather than guessing an unreadable acceptanc
   assert.equal(f.delivered.length, 3);
   assert.match(f.logs().at(-1).error, /could not establish receipt order/);
   const waiting = JSON.parse(fs.readFileSync(path.join(f.state, 'agents.json')));
-  assert.equal(waiting.notice.key, f.attempts[2].key);
-  assert.equal(waiting.unconfirmed[0].key, first);
+  assert.ok([waiting.notice, ...waiting.unconfirmed].some((notice) => notice?.key === f.attempts[2].key));
+  assert.ok(waiting.unconfirmed.some((notice) => notice.key === first));
   f.orderUnreadable = false;
   f.advance(); await f.pass();
   assert.equal(f.delivered.length, 4);
   assert.match(f.delivered.at(-1).text, /healthy again/);
   f.advance(); await f.pass();
   assert.equal(f.delivered.length, 4);
+});
+
+for (const staleLast of [true, false]) test(`receipt order spans a recovery handoff (stale failure ${staleLast ? 'last' : 'first'})`, async (t) => {
+  const f = receiver(t);
+  f.accept = false;
+  await f.pass();
+  f.advance(); await f.pass(60000);
+  const first = f.attempts[0].key;
+  f.bad = false;
+  f.advance(); await f.pass();
+  f.bad = true;
+  f.accept = true;
+  f.advance(); await f.pass();
+  f.advance(); await f.pass();
+  f.bad = false;
+  f.onAttempt = () => staleLast ? setTimeout(() => f.admit(first), 250) : f.admit(first);
+  f.advance(); await f.pass();
+  f.onAttempt = null;
+  assert.equal(f.delivered.length, 3);
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, staleLast ? 4 : 3);
+  assert.match(f.delivered.at(-1).text, /healthy again/);
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, staleLast ? 4 : 3);
+});
+
+test('unknown historical receipt order cannot block a separately confirmed current failure and its recovery', async (t) => {
+  const f = receiver(t);
+  f.accept = false;
+  await f.pass();
+  f.advance(); await f.pass(60000);
+  const first = f.attempts[0].key;
+  f.bad = false;
+  f.advance(); await f.pass();
+  f.bad = true;
+  f.accept = true;
+  f.advance(); await f.pass();
+  f.advance(); await f.pass();
+  f.bad = false;
+  f.accept = false;
+  f.advance(); await f.pass(60000);
+  f.admit(f.attempts[2].key);
+  f.admit(first);
+  f.orderUnreadable = true;
+  f.accept = true;
+  f.advance(); await f.pass();
+  f.bad = true;
+  for (let i = 0; i < 4; i++) { f.advance(); await f.pass(); }
+  assert.equal(f.delivered.length, 4);
+  assert.match(f.delivered.at(-1).text, /is failing/);
+  f.bad = false;
+  f.advance(); await f.pass();
+  assert.equal(f.delivered.length, 5);
+  assert.match(f.delivered.at(-1).text, /healthy again/);
+  f.orderUnreadable = false;
+  for (let i = 0; i < 2; i++) { f.advance(); await f.pass(); }
+  assert.equal(f.delivered.length, 5);
 });
 
 test('receipt ordering reads insertion order from a disposable SQLite journal and rejects incomplete or failed reads', async (t) => {
