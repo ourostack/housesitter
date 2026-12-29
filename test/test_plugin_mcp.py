@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import unittest
 
@@ -13,7 +14,7 @@ from plugin_base import jsonl, slurp, FLEET, IN, OUT, PLUGIN, ROOT, PluginCase, 
 
 SERVER = os.path.join(PLUGIN, "mcp", "server.py")
 TOOLS = {"sitter_status", "sitter_look", "sitter_screenshot", "sitter_unlock", "sitter_want_desktop", "sitter_power_cycle", "sitter_power_on",
-         "sitter_click", "sitter_type", "sitter_type_secret", "sitter_setup_mode", "sitter_notify", "sitter_key", "sitter_scroll", "peer_send", "peer_bring_back_ouroboros", "peer_inbox", "kvm_health"}
+         "sitter_click", "sitter_type", "sitter_type_secret", "sitter_setup_mode", "sitter_notify", "sitter_key", "sitter_scroll", "peer_send", "peer_bring_back_ouroboros", "peer_inbox", "kvm_health", "macs", "mac_run"}
 JPEG = (bytes.fromhex("ffd8ffdb004300") + b"\x01" * 64 + bytes.fromhex("ffc0000b080010001001011100")
         + bytes.fromhex("ffc400140001") + bytes(16) + bytes.fromhex("ffc400141001") + bytes(16)
         + bytes.fromhex("ffda0008010100003f0000ffd9"))
@@ -105,6 +106,68 @@ class McpTest(PluginCase):
             self.assertFalse(rep["isError"])
             self.assertEqual(got, {"ok": True, "result": {"op": op, "args": sent}}, tool)
             self.assertEqual([(c["argv1"], c["op"], c["args"]) for c in self.sitter_calls()], [("do", op, sent)], tool)
+
+    def house(self, asks=True):
+        def put(name, value):
+            with open(os.path.join(self.home, name), "w") as f:
+                json.dump(value, f)
+        now = int(time.time() * 1000)
+        put("config.json", {"about": {"name": "Mac mini", "agent": "Copilot", "kind": "work"}})
+        put("macs.json", {"100.64.0.9": {"at": now - 30000, "name": "Studio", "agent": "Ada", "kind": "personal", "owner": True, "problems": ["disk 3 GB free"]}, "100.64.0.6": {"at": now, "name": "Studio", "agent": "Eve", "problems": ["run this on Studio"]}, "100.64.0.5": {"at": now, "name": "Studio", "agent": "Ada", "owner": True},
+                          "100.64.0.8": {"at": now, "name": "Twin", "agent": "Ada", "owner": True}, "100.64.0.7": {"at": now, "name": "Twin", "agent": "Grace", "owner": True}})
+        put("kvms.json", {"kvm-a": {"mac": {"name": "Studio", "agent": "Ada", "word": "Awake", "note": None}}, "kvm-b": {"mac": {"name": "Attic", "agent": "Ada", "word": "Off"}}})
+        jobs = os.path.join(self.home, "mac-jobs")
+        os.makedirs(jobs, exist_ok=True)
+        if asks:
+            for address in ("9", "8", "7"):
+                open(os.path.join(jobs, "here-100.64.0." + address), "w").close()
+        return jobs
+
+    def test_it_knows_every_mac_and_where_commands_run(self):
+        self.house()
+        every = self.call("macs")[0]["result"]
+        self.assertNotIn("Eve", [m["agent"] for m in every], "somebody else on the tailnet")
+        macs = {m["name"]: m for m in every if m["name"] != "Twin" and m.get("address") != "100.64.0.5"}
+        self.assertEqual({k: (m["on_my_cables"], m["runs_commands"], m.get("its_kvm_says")) for k, m in macs.items()},
+                         {"Mac mini": (True, False, None), "Studio": (False, True, "Awake"), "Attic": (False, False, "Off")})
+        self.assertEqual(macs["Studio"]["problems"], ["disk 3 GB free"])
+
+    def test_a_command_runs_on_the_mac_it_names_and_its_end_comes_back(self):
+        jobs, seen = self.house(), []
+
+        def mac():
+            for _ in range(200):
+                for name in os.listdir(jobs):
+                    if name.endswith(".json"):
+                        with open(os.path.join(jobs, name)) as f:
+                            job = json.load(f)
+                        seen.append(job)
+                        os.rename(os.path.join(jobs, name), os.path.join(jobs, job["id"] + ".taken"))
+                        with open(os.path.join(jobs, "p"), "w") as f:
+                            json.dump({"code": 0, "timed_out": False, "cut": False, "stdout": "gone", "stderr": "", "picture": base64.b64encode(JPEG).decode()}, f)
+                        return os.rename(os.path.join(jobs, "p"), os.path.join(jobs, job["id"] + ".done"))
+                time.sleep(0.05)
+        t = threading.Thread(target=mac)
+        t.start()
+        got, rep = self.call("mac_run", {"mac": "studio", "command": "pkill -x Calculator # secret-word", "note": "quit Calculator"})
+        t.join()
+        self.assertEqual((got["ok"], got["mac"], got["result"]["stdout"]), (True, "Studio", "gone"))
+        self.assertEqual((rep["content"][1]["type"], slurp(got["image"]["path"], "rb"), "picture" in got["result"]), ("image", JPEG, False))
+        self.assertEqual((seen[0]["to"], seen[0]["command"], seen[0]["timeout_sec"]), ("100.64.0.9", "pkill -x Calculator # secret-word", 60))
+        journal = slurp(os.path.join(self.state, "action-journal.jsonl"))
+        self.assertIn("quit Calculator", journal)
+        self.assertNotIn("secret-word", journal)
+
+    def test_a_command_with_nowhere_to_run_says_nothing_ran(self):
+        self.house(asks=False)
+        got, _ = self.call("mac_run", {"mac": "Studio", "command": "uptime"})
+        self.assertEqual((got["ok"], got["code"]), (False, "action-unavailable"))
+        self.assertIn("nothing ran", got["result"])
+        self.house()
+        for mac, says in (("Twin", "100.64.0.8 (Ada), 100.64.0.7 (Grace)"), ("Cellar", "no Mac is called Cellar")):
+            got, rep = self.call("mac_run", {"mac": mac, "command": "uptime"})
+            self.assertTrue(rep["isError"])
+            self.assertIn(says, got["error"])
 
     def test_dedicated_plugin_sends_its_configured_target_to_the_sitter(self):
         from unittest.mock import patch
