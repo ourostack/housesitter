@@ -598,7 +598,7 @@ private extension XCUIElementQuery {
         let reports = try JSONDecoder().decode(Feed.self, from: data).macs
         let at = try XCTUnwrap(reports.first { $0.mac == "Garage mini" }?.at)
         let time = Date(timeIntervalSince1970: at / 1000).formatted(date: .abbreviated, time: .shortened)
-        _ = see("Garage mini, Last report: \(time)")
+        _ = see("Garage mini, Last heard from: \(time)")
         let trip = app.buttons.firstLabel(containing: "Find a train to the coast").label
         XCTAssertTrue(trip.contains("had it on Garage mini"), trip)
         XCTAssertFalse(trip.localizedCaseInsensitiveContains("last heard from") || trip.contains(time), "Only the Mac gives the time of its report: \(trip)")

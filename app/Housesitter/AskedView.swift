@@ -54,7 +54,7 @@ struct AskedView: View {
             if silent.count < wanted.quiet.count {
                 heading("Not heard from lately")
                 ForEach(wanted.quiet, id: \.self) { agent in
-                    if let report = agent.report(in: wanted.quiet, macs: fleet.macs) { Entry(text: fleet.macs.title(of: agent.mac), why: "Last report: \(report.time). What \(agent.name.typeset) has there may have changed, and something may be waiting for you.") }
+                    if let report = agent.report(in: wanted.quiet, macs: fleet.macs) { Entry(text: fleet.macs.title(of: agent.mac), why: "Last heard from: \(report.time). What \(agent.name.typeset) has there may have changed, and something may be waiting for you.") }
                 }
                 things(wanted, .old)
             }
@@ -216,7 +216,7 @@ private extension Wanted.Agent {
         let sameName = agents.contains {
             $0.heard != nil && $0 != self && $0.name.typeset == name.typeset && macs.title(of: $0.mac) == macs.title(of: mac)
         }
-        return (heard.formatted(date: .abbreviated, time: sameName ? .standard : .shortened), sameName)
+        return (heard.formatted(date: .abbreviated, time: sameName ? .complete : .shortened), sameName)
     }
 }
 
