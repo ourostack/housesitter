@@ -131,11 +131,11 @@ function run([pid]) {
   return $.proc_pidinfo(Number(pid), 2, 0, d.mutableBytes, 232) === 232 ? ObjC.unwrap(d.base64EncodedStringWithOptions(0)) : "";
 }`;
 
-function threadCount(pid) {
+function taskEvidence(pid) {
   if (process.platform === 'linux') {
     try {
       const fields = linuxStat(pid);
-      return fields && /^\d+$/.test(fields[19]) && /^[1-9]\d*$/.test(fields[17]) ? Number(fields[17]) : null;
+      return fields && /^\d+$/.test(fields[19]) && /^[1-9]\d*$/.test(fields[17]) ? { threads: Number(fields[17]) } : null;
     } catch (e) {
       if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(e.code)) return null;
       throw e;
@@ -145,7 +145,11 @@ function threadCount(pid) {
   const r = childProcess.spawnSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_TASK, String(pid)], { encoding: 'utf8', timeout: 5000 });
   if (r.error || r.status !== 0) return null;
   const b = Buffer.from(r.stdout.trim(), 'base64');
-  return b.length === 232 && b.readUInt32LE(12) === Number(pid) ? b.readInt32LE(220) : null;
+  if (b.length !== 232 || b.readUInt32LE(12) !== Number(pid)) return null;
+  // PROC_PIDTASKALLINFO starts with the same BSD record as the developer-tools probe.
+  const seconds = b.readBigUInt64LE(120), micros = b.readBigUInt64LE(128);
+  if (!seconds || micros >= 1000000n) return null;
+  return { identity: `darwin:${seconds}:${micros}`, threads: b.readInt32LE(220) };
 }
 
 function previousOwnerGone(pid, identity) {
@@ -159,7 +163,9 @@ function previousOwnerGone(pid, identity) {
     const current = processIdentity(pid);
     if (current) return current !== identity;
   }
-  return [1, 2].includes(threadCount(pid)) && threadCount(process.pid) >= 3;
+  const current = taskEvidence(pid);
+  if (identity && current?.identity) return current.identity !== identity;
+  return [1, 2].includes(current?.threads) && taskEvidence(process.pid)?.threads >= 3;
 }
 
 // Darwin locks at open; Linux flock inherits our open file description as descriptor 3.
