@@ -80,9 +80,11 @@ test('promiseOf: the last words that say something is still to come, and none fr
 
 for (const [waiting, words] of [
   [true, ['The check will run tomorrow.', 'CI is still running.', 'On hold until the review lands.',
-    "The app can't be released until Apple approves it.", 'Let me check in the morning.', 'Reminder set for 9am.']],
+    "The app can't be released until Apple approves it.", 'Let me check in the morning.', 'Reminder set for 9am.',
+    'Blocked by design review.', 'Waiting for review: not done.', 'Back to the app when CI passes.']],
   [false, ['Everything is blocked by design now.', 'Back to the old layout when the window is small.',
-    "It can't crash before login any more.", 'Waiting for review: done.']],
+    "It can't crash before login any more.", 'Waiting for review: done.', 'CI is no longer running.',
+    'No reminder set for 9am.', 'The job is not on hold until Friday.']],
 ]) {
   for (const content of words) test(`promiseOf: ${waiting ? 'keep' : 'finished'}: ${content}`, () => {
     const expected = waiting ? content : null;
@@ -93,8 +95,18 @@ for (const [waiting, words] of [
 
 for (const [content, summary, waiting] of [
   ["I'll look again when CI passes.", 'All tests pass. Opened the PR.', true],
+  ["I'll look again when CI passes.", 'All tests passed.', true],
   ['Waiting for review.', 'Reviewed the code and opened the PR.', true],
   ["I'll check #12 once it is approved.", 'Merged the docs fix.', true],
+  ["I'll check #12 once it is approved.", 'PR #12 was approved.', false],
+  ['Waiting for CI on #12.', 'Opened PR #13: CI passed.', true],
+  ['Waiting for CI.', "Opened PR #12: CI hasn't passed.", true],
+  ['Waiting for the server to start.', 'Fixed and tested the client.', true],
+  ['Waiting for the subagents to finish.', 'Some reviews are in.', true],
+  ["I'll set the flag when the app starts.", 'Set the timer.', true],
+  ["I'll verify the fix once the server starts.", 'Verified the docs.', true],
+  ["I'll check the logs after the deploy.", 'Deployed and checked the docs.', true],
+  ["I'll push after the review.", 'Reviewed but not pushed.', true],
   ['Waiting for the server to start.', 'Fixed and tested.', false],
   ['Waiting for the subagents to finish.', 'All three reviews are in.', false],
   ["I'll set the flag when the app starts.", 'Set the flag at start. Released.', false],
