@@ -143,6 +143,37 @@ test('a late plugin-only receipt cannot acknowledge a new sitter failure', async
   assert.match(attempts[1].text, /sitter took no look/);
 });
 
+test('a late combined receipt covers both failures and routes both recoveries', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const both = { ...plugin, text: `${plugin.text}. The sitter took no look`, whys: { ...plugin.whys, sitter: 'look' } };
+  const before = await tellOfUpdates([both], {}, route('caretaker'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  const stillFailed = await tellOfUpdates([both], before, route('caretaker'));
+  assert.equal(attempts.length, 1, 'neither failure should be repeated');
+  const good = await pluginUpdate(pluginCurrent).result;
+  assert.deepEqual(await tellOfUpdates([good], stillFailed, route('bystander')), {});
+  assert.deepEqual(attempts.slice(1).map(({ to }) => to), ['caretaker', 'caretaker']);
+  assert.match(attempts[1].text, /sitter is up to date again/);
+  assert.match(attempts[2].text, /plugin is up to date again/);
+});
+
+test('an older plugin receipt cannot hide a diagnosis that recurs after a different alert', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  online.add('caretaker');
+  state = await tellOfUpdates([invalid], state, route('caretaker'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  state = await tellOfUpdates([missing], state, route('caretaker'));
+  await tellOfUpdates([missing], state, route('caretaker'));
+  assert.equal(attempts.length, 3);
+  assert.match(attempts[2].text, /manifest is missing/);
+  assert.notEqual(attempts[2].inboundKey, attempts[0].inboundKey);
+});
+
 test('a confirmed legacy recovery is saved before attempting another recipient', async () => {
   const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
   const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
