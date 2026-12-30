@@ -149,6 +149,7 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     const due = Object.entries(r.whys).filter(([part]) => part !== 'sitter' || !waits || now - since >= DAY_MS).map(([part, why]) => [part, why === 'look' ? `look ${r.tried}` : why]);
     // A KVM that didn't answer says nothing about what was wrong with its other parts.
     let pluginNotices = (was.pluginNotices || []).map((entry) => ({ ...entry, pending: { ...entry.pending } }));
+    let pluginReceipt = was.pluginReceipt;
     const told = Object.fromEntries(Object.entries(was.told || {}).filter(([part]) => part === 'sitter' || part in r.whys || (part === 'plugin' && pluginNotices.some((entry) => !entry.closed)) || r.sitter?.state === 'unknown' || r.whys.sitter === 'unreached'));
     let recipients = [...(was.sitterRecipients || [])];
     let recovered = [...(was.recoveredRecipients || [])];
@@ -156,7 +157,7 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     const notice = `${r.text}.${waits && now - since >= DAY_MS ? ' It has waited a day.' : ''}`;
     const remember = () => {
       if (since === null && !Object.keys(told).length && !pluginNotices.length) delete next[r.name];
-      else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}), ...(pluginNotices.length ? { pluginNotices } : {}) };
+      else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}), ...(pluginNotices.length ? { pluginNotices } : {}), ...(told.plugin && pluginReceipt ? { pluginReceipt } : {}) };
     };
     const sender = (to) => to === tell.recipient ? tell : tell.forRecipient?.(to);
     const rememberSitterRecipient = (to) => {
@@ -165,21 +166,25 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     };
     for (const entry of pluginNotices) {
       const send = sender(entry.to);
-      for (const [identity, { key, parts, previous }] of Object.entries(entry.pending)) {
+      for (const [identity, { key, parts, previous, priorPluginReceipt, primary }] of Object.entries(entry.pending)) {
         if (!send?.received?.(key)) continue;
         entry.heard = true;
         delete entry.pending[identity];
         if ('sitter' in parts) rememberSitterRecipient(entry.to);
+        if (!primary) continue;
         for (const [part, why] of Object.entries(parts)) {
-          if (part === 'plugin' && entry.closed) continue;
+          if (part === 'plugin' && (entry.closed || pluginReceipt !== priorPluginReceipt)) continue;
           if (told[part] !== previous[part]) continue;
           if (due.some(([current, reason]) => current === part && reason === why)
-              || (part === 'sitter' && r.sitter?.state === 'current')) told[part] = why;
+              || (part === 'sitter' && r.sitter?.state === 'current')) {
+            told[part] = why;
+            if (part === 'plugin') pluginReceipt = key;
+          }
         }
       }
     }
     const needsNotice = due.some(([part, why]) => told[part] !== why);
-    const sendFailure = async (send, recipient) => {
+    const sendFailure = async (send, recipient, primary = true) => {
       if (!r.whys.plugin || !recipient) return send(notice);
       let entry = pluginNotices.find((row) => row.to === recipient && !row.closed);
       if (!entry) {
@@ -188,15 +193,18 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
       }
       const parts = Object.fromEntries(due);
       const previous = Object.fromEntries(due.map(([part]) => [part, told[part]]));
-      const identity = JSON.stringify([parts, previous]);
-      const { key: inboundKey } = entry.pending[identity] ??= { key: `housesitter-plugin-failure:${randomUUID()}`, parts, previous };
+      const identity = JSON.stringify([parts, previous, pluginReceipt, primary]);
+      const { key: inboundKey } = entry.pending[identity] ??= { key: `housesitter-plugin-failure:${randomUUID()}`, parts, previous, priorPluginReceipt: pluginReceipt, primary };
       remember();
       save(next); // A receipt can arrive after this job stopped waiting.
       const sent = await send(notice, { inboundKey });
       if (sent.ok) {
         entry.heard = true;
         delete entry.pending[identity];
-        Object.assign(told, parts);
+        if (primary) {
+          Object.assign(told, parts);
+          pluginReceipt = inboundKey;
+        }
         if ('sitter' in parts) rememberSitterRecipient(recipient);
         remember();
         save(next);
@@ -206,7 +214,10 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     if (due.some(([part]) => part === 'sitter')) {
       const pending = [];
       for (const recipient of recovered) {
-        if ((await sendFailure(tell.forRecipient(recipient), recipient)).ok) { recipients.push(recipient); notified.add(recipient); }
+        if ((await sendFailure(tell.forRecipient(recipient), recipient, recipient === tell.recipient)).ok) {
+          if (!recipients.includes(recipient)) recipients.push(recipient);
+          notified.add(recipient);
+        }
         else pending.push(recipient);
       }
       recovered = pending;
@@ -229,6 +240,7 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     }
     if (r.plugin?.state === 'current' && !pluginProblem(r.plugin)) {
       delete told.plugin;
+      pluginReceipt = undefined;
       if (pluginNotices.some((entry) => !entry.closed)) {
         for (const entry of pluginNotices) entry.closed = true;
         remember();

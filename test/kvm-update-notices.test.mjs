@@ -206,6 +206,38 @@ test('an older plugin receipt cannot hide a diagnosis that recurs after a differ
   assert.notEqual(attempts[2].inboundKey, attempts[0].inboundKey);
 });
 
+test('a late receipt cannot acknowledge a recurrence even if its predecessor also recurred', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const unreadable = await pluginUpdate(pluginUnknown('plugin-unreadable')).result;
+  online.add('caretaker');
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  online.delete('caretaker');
+  state = await tellOfUpdates([invalid], state, route('caretaker'));
+  online.add('caretaker');
+  state = await tellOfUpdates([unreadable], state, route('caretaker'));
+  state = await tellOfUpdates([missing], state, route('caretaker'));
+  receipts.set(attempts[1].inboundKey, 'caretaker');
+  await tellOfUpdates([invalid], state, route('caretaker'));
+  assert.equal(attempts.length, 5);
+  assert.match(attempts[4].text, /manifest is invalid/);
+  assert.notEqual(attempts[4].inboundKey, attempts[1].inboundKey);
+});
+
+test('a combined warning reaching a prior sitter recipient still retries the configured recipient', async () => {
+  const { attempts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
+  online.add('caretaker');
+  const before = { studio: { since: null, told: { sitter: 'look prior' }, recoveredRecipients: ['caretaker'] } };
+  const state = await tellOfUpdates([both], before, route('bystander'));
+  online.add('bystander');
+  await tellOfUpdates([both], state, route('bystander'));
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'bystander', 'bystander']);
+  assert.equal(attempts[1].inboundKey, attempts[2].inboundKey);
+});
+
 test('a confirmed legacy recovery is saved before attempting another recipient', async () => {
   const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
   const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
