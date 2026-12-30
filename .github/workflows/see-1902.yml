@@ -1,0 +1,31 @@
+name: See 1902
+on:
+  push:
+    branches: [probe/join-1902-e99c3d52]
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 2 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm install --omit=dev --no-audit --no-fund
+      - run: node --test --test-reporter=spec probe/integration.test.mjs
+      - if: always()
+        run: node --test --test-reporter=spec test/keychain-health.test.mjs test/prompt-delivery.test.mjs test/prompts.test.mjs test/recovery.test.mjs test/house-agent.test.mjs
+      - if: always()
+        run: npm test
+  without-the-rule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 2 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm install --omit=dev --no-audit --no-fund
+      - run: git checkout HEAD~1 -- src/prompt-delivery.mjs && (node --test --test-reporter=spec probe/integration.test.mjs || true)
