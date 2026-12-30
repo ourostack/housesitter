@@ -1,4 +1,4 @@
-export { audienceWho, checkSafety, claimSetHash, compareInventory, harvest, main, misspell, parseArgs, refsOf, refusalVerdict, renderHtml, renderMarkdown, renderText, requiredWords, splitCommand, stateDelta, summarize, usageWords, wordProblems, xray, XRAY_VERSION };
+export { audienceWho, checkSafety, claimSetHash, compareInventory, harvest, holdsHome, main, misspell, parseArgs, refsOf, refusalVerdict, renderHtml, renderMarkdown, renderText, requiredWords, splitCommand, stateDelta, summarize, usageWords, wordProblems, xray, XRAY_VERSION };
 export type { CheckResult, Coverage, Inventory, InventoryCompare, Report, Safety, Verdict, XrayOptions };
 
 // The export list comes first because the shadcn CLI drops comments before a file's
@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, relative, resolve } from "node:path";
+import nodePath, { basename, isAbsolute, resolve, type PlatformPath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CLAIM_SET, claimSetText, type Claim, type ClaimSurface, isChecksReport, type ChecksReport, isReservedPersonOnly, type UiEntry, devCommandIn, devCommandsIn, sourceCheckoutTexts, checkFailureCopyAllow, vagueFailureIn, vagueFailuresIn, type FailureCopyAllow, isGenericAudience, isOutcome, OUTCOME_STATES, validateOutcome, hasAnsi, stripAnsi, isWait, validateWait, checkWorkEvent, quietPipes, runCli, defineCli, defineCommand, parse, type FlagSpec, type Input, defineExitCodes, AxError, isAxError, shellWord as typedWord } from "./xray.kit.mts";
 import { isGateSource } from "./xray.kit.mts";
@@ -552,13 +552,72 @@ const realOrNull = (path: string): string | null => {
   }
 };
 
+/**
+ * Whether `path` is `folder` or inside it. For a path on another Windows drive, `relative` returns that path whole.
+ *
+ * @claim "`relative` returns that path whole" registry/ouro/ax/xray.test.mts verify:testExists(registry/ouro/ax/xray.test.mts::an isolated home on another Windows drive is not the real home, and one that is or holds it still is)
+ */
+function contains(folder: string, path: string, paths: PlatformPath = nodePath): boolean {
+  const rel = paths.relative(folder, path);
+  return rel !== ".." && !rel.startsWith(`..${paths.sep}`) && !paths.isAbsolute(rel);
+}
+
 function insideRoots(real: string, roots: readonly string[]): boolean {
   return roots.some((root) => {
     const base = realOrNull(root);
-    if (base === null) return false;
-    const rel = relative(base, real);
-    return !rel.startsWith("..") && !isAbsolute(rel);
+    return base !== null && contains(base, real);
   });
+}
+
+/** The folder's identity on disk, or false when that is unknown. */
+const folderId = (path: string): string | false => {
+  try {
+    const { dev, ino } = statSync(path, { bigint: true });
+    // Early Node 24 releases on Windows give a drive's number as zero, so folders on different drives would look the same.
+    return dev !== 0n && `${dev}:${ino}`;
+  } catch {
+    return false;
+  }
+};
+
+/** The real path of a folder as the system gives it, which also sees through a Windows drive letter made with `subst`. */
+const systemPathOrNull = (path: string): string | null => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return realOrNull(path);
+  }
+};
+
+/**
+ * Where `path` leads: the links are resolved in the part of it that exists, and the rest is kept as typed.
+ *
+ * @claim "the links are resolved in the part of it that exists" registry/ouro/ax/xray.test.mts verify:testExists(registry/ouro/ax/xray.test.mts::a link to the real home, or to a folder that holds it, is not an isolated home)
+ */
+function resolvedPath(path: string, paths: PlatformPath): string {
+  let folder = path;
+  let found = systemPathOrNull(folder);
+  while (found === null && paths.dirname(folder) !== folder) {
+    folder = paths.dirname(folder);
+    found = systemPathOrNull(folder);
+  }
+  return paths.join(found ?? folder, paths.relative(folder, path));
+}
+
+/** Whether `home` is or holds the real home, by its path or by the folder it leads to. A test passes `win32` as `paths`. */
+function holdsHome(home: string, real: string, paths: PlatformPath = nodePath): boolean {
+  const homeResolved = resolvedPath(home, paths);
+  const realResolved = resolvedPath(real, paths);
+  if (contains(home, real, paths) || contains(homeResolved, realResolved, paths)) return true;
+  // Resolving does not show that macOS's data volume holds the same folders as `/`: only the folder's identity does.
+  const id = folderId(home);
+  for (const start of [real, realResolved]) {
+    for (let folder = start; ; folder = paths.dirname(folder)) {
+      if (paths.relative(homeResolved, resolvedPath(folder, paths)) === "" || (id !== false && folderId(folder) === id)) return true;
+      if (paths.dirname(folder) === folder) break;
+    }
+  }
+  return false;
 }
 
 /** Only the adopter's guard can attest which database the server uses. A file in --env alone proves nothing. */
@@ -574,7 +633,7 @@ function mockFileProblem(opts: XrayOptions, name: string, guardPath?: string): s
   if (Object.keys(opts.env).some((key) => /^(?:HOME|USERPROFILE|XDG_.*_HOME|APPDATA|LOCALAPPDATA)$/i.test(key))) return "set the isolated home with --home, not --env";
   if (Object.entries(opts.env).some(([key, value]) => key !== name && /^[a-z][\w+.-]*:/i.test(value.trim()))) return "use only the test file as the server's address";
   const home = opts.home && realOrNull(opts.home);
-  if (!home || !statSync(home).isDirectory() || insideRoots(realpathSync(homedir()), [home])) return "use an existing isolated --home directory";
+  if (!home || !statSync(home).isDirectory() || holdsHome(home, homedir())) return "use an existing isolated --home directory";
   const value = opts.env[name]!;
   const invalid = `set --env ${name} to an absolute local path or file URL for an existing test file inside --home or the repository`;
   let path = value;
@@ -623,9 +682,8 @@ async function checkSafety(opts: XrayOptions, guardPassed: boolean, guardPath?: 
         ? { name: "loopback", ok: true, note: "no address: the CLI is pointed at a stub" }
         : { name: "loopback", ok: far.length === 0, note: far.length ? `not loopback: ${far.join(", ")}` : `${urls.length} address${urls.length === 1 ? "" : "es"}, all loopback` },
   );
-  const real = homedir();
   const home = opts.home ? resolve(opts.home) : null;
-  const inside = home !== null && (home === real || !relative(home, real).startsWith(".."));
+  const inside = home !== null && holdsHome(home, homedir());
   checks.push(home === null ? { name: "isolated home", ok: false, note: "no --home <dir>: the checked program would run with the real home" } : { name: "isolated home", ok: !inside, note: inside ? `${home} is or holds the real home` : `HOME=${home}` });
   const leaked = Object.keys(opts.env).filter((k) => CREDENTIAL.test(k));
   checks.push({ name: "no credentials", ok: leaked.length === 0, note: leaked.length ? `--env passes ${leaked.join(", ")}` : `only ${PASSED_ENV.filter((k) => process.env[k] !== undefined).join(", ")} and the --env values are passed on` });
