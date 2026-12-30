@@ -19,6 +19,7 @@ const print = ({ state = 'not running', runs = 3, exit = '0', pid = null }) => `
 const judge = (p, more = {}) => judgeAgent({ label: 'x', a: parseAgent(print(p)), ...more });
 
 const observer = `
+  import childProcess from 'node:child_process';
   import fs from 'node:fs';
   import path from 'node:path';
   import { once } from 'node:events';
@@ -26,10 +27,28 @@ const observer = `
   const pause = async (stage) => {
     const next = once(process, 'message');
     process.send(stage);
-    await next;
+    if ((await next)[0] === 'exit') process.exit(0);
   };
-  process.once('message', async ({ state, now, bad, ok = true }) => {
+  process.once('message', async ({ state, now, bad, ok = true, noBirth, stopBeforeWrite }) => {
     try {
+      if (noBirth) {
+        const read = fs.readFileSync, run = childProcess.spawnSync;
+        fs.readFileSync = (file, ...args) => {
+          if (file === '/proc/sys/kernel/random/boot_id') throw Object.assign(new Error('unavailable'), { code: 'EACCES' });
+          return read(file, ...args);
+        };
+        childProcess.spawnSync = (cmd, ...args) => cmd === '/usr/bin/xcode-select' ? { status: 1 } : run(cmd, ...args);
+      }
+      if (stopBeforeWrite) {
+        const write = fs.writeFileSync;
+        fs.writeFileSync = (file, ...args) => {
+          if (typeof file === 'string' && path.basename(file).startsWith('owner-')) {
+            fs.openSync(file, 'w');
+            process.exit(0);
+          }
+          return write(file, ...args);
+        };
+      }
       const result = await pass({
         state, now, host: 'test-host',
         check: async () => {
@@ -232,10 +251,9 @@ test('three checks reclaim a crashed owner whose number is reused by a real stan
   assert.equal(healthy.checked.filter((s) => s === 'telling').length, 1);
 });
 
-test('an empty legacy marker cannot yet recover a separately proven reused process number', {
+test('three checks recover an empty marker when a single-threaded program has the old number', {
   timeout: 15000,
   skip: process.platform === 'win32' && 'requires real POSIX directory admission',
-  todo: '#1968: the empty record cannot distinguish a stale owner from a genuine live legacy checker',
 }, async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-legacy-native-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
@@ -243,18 +261,60 @@ test('an empty legacy marker cannot yet recover a separately proven reused proce
   await simultaneous(t, { state, now, bad: true });
   const crashed = await observe(t);
   assert.equal(await crashed.advance({ state, now: now + EVERY_MS, bad: true }), 'checking');
+  const lock = path.join(state, 'agents.lock'), [owner] = fs.readdirSync(lock);
+  fs.writeFileSync(path.join(lock, owner), ''); // exact record format of the old released checker
+  assert.deepEqual((await simultaneous(t, { state, now: now + EVERY_MS, bad: true })).started, ['skipped', 'skipped', 'skipped']);
   crashed.child.kill('SIGKILL');
   await crashed.exited; // independent test evidence: the actual checker is gone
   const standIn = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
   const exited = once(standIn, 'exit');
   t.after(async () => { if (standIn.exitCode === null && standIn.signalCode === null) standIn.kill('SIGTERM'); await exited; });
-  const lock = path.join(state, 'agents.lock'), [owner] = fs.readdirSync(lock);
   const marker = path.join(lock, owner.replace(/^owner-\d+-/, `owner-${standIn.pid}-`));
   fs.renameSync(path.join(lock, owner), marker);
-  fs.writeFileSync(marker, ''); // exact record format of the old released checker
   const next = await simultaneous(t, { state, now: now + EVERY_MS, bad: true });
   assert.equal(standIn.exitCode, null);
-  assert.equal(next.checked.filter((s) => s === 'telling').length, 1, 'the unresolved legacy case would have to send at this check');
+  assert.equal(next.started.filter((s) => s === 'checking').length, 1);
+  assert.equal(next.checked.filter((s) => s === 'telling').length, 1);
+});
+
+test('without a birth probe, a live checker excludes peers and a crash with a reused number still sends once', {
+  timeout: 15000, skip: process.platform === 'win32' && 'requires POSIX admission',
+}, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-no-birth-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true, noBirth: true };
+  await simultaneous(t, args);
+  args.now += EVERY_MS;
+  const owner = await observe(t);
+  assert.equal(await owner.advance(args), 'checking');
+  assert.deepEqual((await simultaneous(t, args)).started, ['skipped', 'skipped', 'skipped']);
+  owner.child.send('exit');
+  await owner.finished();
+  const lock = path.join(state, 'agents.lock'), [name] = fs.readdirSync(lock);
+  // A different Node process holds the same number, and neither side can read a birth.
+  fs.renameSync(path.join(lock, name), path.join(lock, name.replace(/^owner-\d+-/, `owner-${process.pid}-`)));
+  const next = await simultaneous(t, args);
+  assert.equal(next.started.filter((s) => s === 'checking').length, 1);
+  assert.equal(next.checked.filter((s) => s === 'telling').length, 1);
+  const notices = fs.readFileSync(path.join(state, 'notices.jsonl'), 'utf8').trim().split('\n');
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /test-job: not loaded/);
+});
+
+test('a stop after creating the owner file but before writing it leaves only private staging', {
+  timeout: 15000, skip: process.platform === 'win32' && 'requires POSIX admission',
+}, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-staging-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true };
+  const writer = await observe(t);
+  writer.child.send({ ...args, stopBeforeWrite: true });
+  await writer.finished();
+  const [staging] = fs.readdirSync(state);
+  assert.match(staging, /^agents\.lock\.owner-/);
+  assert.equal(fs.statSync(path.join(state, staging, fs.readdirSync(path.join(state, staging))[0])).size, 0);
+  assert.equal(fs.existsSync(path.join(state, 'agents.lock')), false);
+  assert.equal((await simultaneous(t, args)).started.filter((s) => s === 'checking').length, 1);
 });
 
 test('three simultaneous observers send one notice per failure and recovery, including later cycles and failed sends', { timeout: 15000, skip: process.platform === 'win32' && 'launchd uses POSIX directory replacement; covered by Linux CI' }, async (t) => {
