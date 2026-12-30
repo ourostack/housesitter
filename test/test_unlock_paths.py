@@ -863,12 +863,12 @@ class RestartOrLock(Base):
     def setUp(self):
         self.fresh()
 
-    def run_mac(self, *scenes, opens="desktop", cfg=None, secret=PW, fails=(), busy=(), between=None, kvm_up=40000, enumerates=True, user_in=None, watch=True, state=None, odd=(), report_after=5, elsewhere=None, break_print=False, unplugged=(), slow=None, clock_set=None):
+    def run_mac(self, *scenes, opens="desktop", cfg=None, secret=PW, fails=(), busy=(), between=None, kvm_up=40000, enumerates=True, user_in=None, watch=True, state=None, odd=(), report_after=5, elsewhere=None, break_print=False, unplugged=(), slow=None, clock_set=None, again=()):
         """`scenes`: (seconds, picture) in order, after a dark screen and the keyboard enumerating again, which a restart
         and a wake both do. In the first scene that is a login screen, a click on the list of users brings its password
         field and the password brings `opens`; later ones only show what they say. `fails` and `busy`: (from, to) seconds
         with no picture, or with a sitter that doesn't look; `odd`: with one it doesn't know; `unplugged`: with no signal.
-        `clock_set`: the second the KVM's clock is set; until then it says 1970.
+        `again`: the seconds at which the keyboard enumerates once more. `clock_set`: the second the KVM's clock is set; until then it says 1970.
         `slow`: (second, seconds) for the first look from then on, which takes that long and shows its end. `user_in`: the second
         somebody logs in; `report_after` that, or after the sitter's own login, the Mac's own watch (`watch`) reports every
         minute, whatever is on the screen; "silent" is one that stops with the restart for good, False none at all. `elsewhere`: the second from which another computer does. Time passes while it acts."""
@@ -927,7 +927,7 @@ class RestartOrLock(Base):
         def sleep(s):
             now[0] += int(s * 1000)
             mac_reports()
-        with patch.multiple(W, usb_last_enum=lambda **kw: 900.0 + (enumerates and now[0] >= start), hdmi_mode=lambda **kw: None if now[0] < start or within(unplugged) else (2560, 1440),
+        with patch.multiple(W, usb_last_enum=lambda **kw: 900.0 + (enumerates and now[0] >= start) + sum(sec() >= t for t in again), hdmi_mode=lambda **kw: None if now[0] < start or within(unplugged) else (2560, 1440),
                             frame_raw=frame_raw, frame_features=frame, SLEEP=sleep,
                             startup_logo=lambda f, bar=True: any(f is v for v in self.LOGO.values()) if bar else f is self.ALONE,
                             kvm_uptime_s=lambda: kvm_up + sec(), kvm_boot_id=lambda: "b1",
@@ -992,12 +992,17 @@ class RestartOrLock(Base):
         """And one that worked isn't, whatever the screen did just after it. After a long update it types at FileVault too."""
         end, long = ((6, self.DARK), (760, self.LOCKED)), ((720, self.LOGO["logo-large"]),)
         slept = (6, self.DARK), (110, self.LOCKED), (60, self.DARK), (700, self.LOCKED)
-        for opens, before, then, tries, told, how in ((None, long, slept, 2, 1, {}), ("app", (), slept, 1, 0, {}), (None, (), end, 1, 1, {"odd": [(105, 108)]}), ("app", (), end, 1, 0, {"odd": [(105, 108)]}),
+        dims = (6, self.DARK), (90, self.LOCKED), (700, self.DARK)
+        for opens, before, then, tries, told, how in ((None, long, slept, 2, 1, {}), ("app", (), slept, 1, 1, {}), (None, (), end, 1, 1, {"odd": [(105, 125)]}), ("app", (), end, 1, 0, {"odd": [(105, 125)]}),
+                                                      (None, (), dims, 1, 1, {}), ("app", (), dims, 1, 0, {}),
+                                                      (None, (), end, 1, 1, {"odd": [(105, 108)]}), ("app", (), end, 1, 0, {"odd": [(105, 108)]}),
                                                       (None, (), end, 1, 1, {"unplugged": [(82, 130)]}), ("app", (), end, 1, 0, {"unplugged": [(82, 130)]})):
             self.fresh()
             old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
             k = self.run_mac((6, self.DARK), *before, (9, self.FILEVAULT), *then, watch=False, opens=opens, **how)
             self.assertEqual((len(k.typed()), len([at for at, _ in self.sent if at > self.typed_at[-1]])), (tries, told), (opens, how, self.sent))
+            if (opens, then) == ("app", slept):
+                self.assertIn("If you logged in and locked it, there is nothing to do", self.sent[-1][1])
 
     def test_it_never_says_it_wont_type_while_it_still_may(self):
         self.assertLoggedIn(self.run_mac((6, self.DARK), (21, self.LOGO["logo-large"]), (9, self.APP), (200, self.LOGIN)))
@@ -1116,15 +1121,40 @@ class RestartOrLock(Base):
                     self.assertEqual(len(k.typed()), 1, (opens, used))
                     self.assertEqual([body for _, body in self.sent if watch is True or "nothing it runs after login has reported" not in body], [], (opens, used, watch))
 
-    def test_a_second_restart_during_the_wait(self):
-        up = lambda r, look, times: [r := W.restart_step(r, look, t) for t in times][-1]  # noqa: E731
-        for dark in (30, 75, 120):
-            r = up({"phase": "proved", "proof": 0, "look": 0}, "login", range(3, 34, 3))
-            r = up(r, "dark", range(36, 36 + dark, 3))
-            r = up(r, "start", range(36 + dark, 60 + dark, 3))
-            self.assertEqual(r["phase"], "proved", dark)
-            self.assertFalse(W.restart_ready(up(r, "login", range(60 + dark, 117 + dark, 3))), dark)
-            self.assertTrue(W.restart_ready(up(r, "login", range(60 + dark, 123 + dark, 3))), dark)
+    def test_a_mac_locked_soon_after_its_login_is_not_told_of_as_a_wrong_password(self):
+        for used in (6, 9, 15, 30, 40):
+            for how in ({"watch": False}, {"watch": "silent"}):
+                self.fresh()
+                old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
+                k = self.run_mac((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK), (62 + used, self.LOCKED), (300, self.LOCKED), opens="app", **how)
+                self.assertEqual((len(k.typed()), [b for _, b in self.sent if "didn't open it" in b]), (1, []), (used, how))
+
+    def test_it_says_it_cannot_log_in_only_while_the_mac_still_waits(self):
+        k = self.run_mac(*self.restart((160, self.LOGIN)), user_in=82, odd=[(82, 9999)], report_after=60)
+        self.assertEqual((k.typed(), self.sent), ([], []))
+
+    def test_a_second_restart_ends_logged_in(self):
+        logo = self.LOGO["logo-large"]
+        for dark in (9, 30, 75):  # from the login screen
+            for enumerates in (3, dark - 3):
+                self.fresh()
+                self.assertEqual(self.run_mac(*self.restart((24, self.LOCKED), (dark, self.DARK), (9, logo), (6, self.DARK), (200, self.LOCKED)), again=(45 + enumerates,)).typed(), [b"correct horse"], (dark, enumerates))
+        for bare in (3, 18, 40):  # an update's second part
+            self.fresh()
+            self.assertLoggedIn(self.run_mac((6, self.DARK), (30, logo), (6, self.DARK), (bare, self.ALONE), (30, logo), (6, self.DARK), (200, self.LOGIN), again=(39,)), bare)
+
+    def test_a_virtual_machine_starting_in_a_session_after_the_restart(self):
+        """The Mac's own watch died with the restart, so only the pictures tell."""
+        logo, app = (12, self.LOGO["logo-large"]), (3, self.APP)
+        for used in (24, 300):
+            for shown, how in ((self.TERMINAL, {}), (self.DARK, {}), (self.APP, {"unplugged": [(45, 45 + used)]})):
+                self.fresh()
+                k = self.run_mac(*self.restart((24, self.LOCKED), (used, shown), logo, app, (120, self.LOCKED)), user_in=45, watch="silent", **how)
+                self.assertEqual((k.posts, len(self.sent) <= 1), ([], True), (used, how, self.sent))
+        for before in ((24, self.LOCKED),), ():  # it logs in by itself, or somebody does
+            self.fresh()
+            k = self.run_mac(*self.restart(*before, (9, self.APP), (30, self.LOGO["logo-large"]), (9, self.APP), (120, self.LOCKED)), user_in=21, watch="silent")
+            self.assertEqual(k.posts, [], before)
 
     def test_a_try_that_fails_says_what_went_wrong(self):
         for how, why in (({"cfg": {"dry_run": True}}, "dry"), ({"break_print": True}, "the keyboard is gone")):
