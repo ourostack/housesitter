@@ -348,7 +348,9 @@ import Observation
             // If it never got there, now it never will.
             let sent = try await kvm.ask("/api/talk", ["cancel": it.id], as: Settled.self).sent
             guard outgoing?.id == it.id, outgoing?.kvm == it.kvm else { return }
-            if sent { outgoing?.state = .sending } else if it.taking == true {
+            // The KVM was only away for a moment, so it goes again by itself, once. Hours later you decide.
+            let again = it.taking == true || all.count > 1 && got.moves == true && renamed[it.id] == nil
+            if sent { outgoing?.state = .sending } else if again, -it.triedAt.timeIntervalSinceNow < 120 {
                 rename()
                 await deliver(kvm)
             } else { fail(nil) }

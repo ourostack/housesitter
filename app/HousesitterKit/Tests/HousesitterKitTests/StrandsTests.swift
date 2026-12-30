@@ -210,6 +210,22 @@ import Testing
         #expect(turns("second", a) == 0)
     }
 
+    @Test func aMessageGoesAgainWhenItsKVMWasAwayForAMoment() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        a.stall(true)
+        let sending = Task { await talk.send("second") }
+        try await Task.sleep(for: .seconds(13)) // its post has timed out, and the phone hasn't given up on it
+        a.stall(false)
+        await until("one answer") { answers("second", talk) == 1 }
+        await until("it is settled") { talk.canSend }
+        await sending.value
+        #expect(turns("second", a, b) == 1)
+    }
+
     @Test func aChatOpenedMeanwhileTakesOver() async throws {
         let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
         let (left, leaving) = open(a, b, store)
