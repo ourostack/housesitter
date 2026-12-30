@@ -7,6 +7,9 @@ on:
     paths: [src/sealed-asked.mjs, scripts/off-network-sample.mjs, app/**, .github/workflows/off-network.yml]
 permissions:
   contents: read
+concurrency:
+  group: private-off-network-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   proof:
     runs-on: macos-26
@@ -24,7 +27,7 @@ jobs:
         run: |
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
           bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
-          cd app && xcodegen -q
+          cd app && "$RUNNER_TEMP/xcodegen/bin/xcodegen" -q
       - name: Run the real native screens with fictional off-network events
         run: |
           node scripts/off-network-sample.mjs > "$RUNNER_TEMP/sealed-sample.log" 2>&1 & sample=$!
