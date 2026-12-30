@@ -861,7 +861,7 @@ class Push(PageCase):
             page.hold_left()
             page.next_up()
             return begun
-        with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", lambda line: {"events": []}), patch.object(page, "offline", lambda: False), \
+        with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", lambda line: {"events": [], "lastSequence": 0}), patch.object(page, "offline", lambda: False), \
                 patch.object(page, "begin", lambda text, turn, *x: begun.append(turn)):
             self.assertEqual(stopped(2, moves), [a], "a restart")
             self.assertEqual(stopped(-600, moves), [], "its clock went back")
@@ -885,7 +885,7 @@ class Push(PageCase):
         row = {"text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True}
         back = lambda turn: page.say({"cancel": turn, "moved": True})
         self.addCleanup(page.TALKING.clear)
-        with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", lambda line: {"events": []}):
+        with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", lambda line: {"events": [], "lastSequence": 0}):
             page.TALKING.add(c)
             self.put("waiting.json", [dict(row, id=a, given=c, told=[]), dict(row, id=b)])
             self.assertEqual((back(c), back(a), back(b)), ((200, {"sent": True}), (200, {"sent": True}), (200, {"sent": False})))
@@ -899,9 +899,12 @@ class Push(PageCase):
             self.assertFalse(page.claim("9" * 32), "and it never will be")
             for at, sent in (("2020-01-01T00:00:00Z", False), ("2999-01-01T00:00:00Z", True)):
                 page.claim("7" * 32)
-                with patch.object(page, "recent", lambda line: {"events": [{"occurredAt": at, "turnId": "x"}]}):
+                with patch.object(page, "recent", lambda line: {"events": [{"occurredAt": at, "turnId": "x"}], "lastSequence": 900}):
                     self.assertEqual(back("7" * 32), (200, {"sent": sent}), "it isn't in the record" if not sent else "the record starts after it")
                 page.save("cancelled.json", [])
+            page.save("begun.json", {"7" * 32: "1970-01-01T00:00:00Z"})  # it had no clock, and all of the record is here
+            with patch.object(page, "recent", lambda line: {"events": [{"occurredAt": "2026-12-28T10:00:00Z", "turnId": "x"}], "lastSequence": 1}):
+                self.assertEqual(back("7" * 32), (200, {"sent": False}))
             d = "e" * 32
             self.put("waiting.json", [dict(row, id=d)])
             self.assertEqual((page.say({"go": d}), page.say({"go": b})), ((200, {"ok": True, "has": True}), (200, {"ok": True, "has": False})))
@@ -911,6 +914,46 @@ class Push(PageCase):
         with patch.object(page, "Agent", side_effect=OSError("the agent is down")):
             self.put("begun.json", {c: "2026-12-28T10:00:00Z"})
             self.assertEqual((back(c), back("d" * 32)), ((200, {"sent": True}), (200, {"sent": False})), "it may have acted on the one it began")
+
+    def test_a_message_left_here_while_the_agent_was_asked_about_it_is_kept(self):
+        turn, line, gone = "a" * 32, MagicMock(), []
+
+        def ask(method, **more):
+            if not gone:
+                gone.append(page.go(turn))
+            return {"events": [], "lastSequence": 0}
+        line.ask, line.__enter__.return_value = ask, line
+        self.put("waiting.json", [{"id": turn, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True}])
+        page.claim(turn)
+        with patch.object(page, "Agent", lambda: line), patch.object(page, "next_up", lambda: None):
+            self.assertEqual(page.say({"cancel": turn, "moved": True}), (200, {"sent": True}))
+        self.assertEqual((gone, [w["id"] for w in page.waiting()]), ([True], [turn]))
+
+    def test_a_message_whose_receipt_was_lost_is_not_given_back(self):
+        turn, line = "a" * 32, MagicMock()
+        back = lambda: page.say({"cancel": turn, "moved": True})
+        self.addCleanup(page.TALKING.clear)
+        line.__enter__.return_value = line
+        with patch.object(page, "Agent", lambda: line), patch.object(page, "recent", lambda line: {"events": [], "lastSequence": 0}), patch.object(page, "next_up", lambda: None):
+            for answer, sent in ((OSError("timed out"), True), (page.Refused("no"), False), ({"accepted": False}, False)):
+                page.save("cancelled.json", [])
+                self.put("waiting.json", [])
+                page.TALKING.add("b" * 32)
+                line.ask = MagicMock(side_effect=[answer])
+                self.assertEqual(page.say({"text": "hi", "id": turn, "moves": True})[0], 200)
+                self.assertEqual(back(), (200, {"sent": sent}), repr(answer))
+            page.TALKING.clear()
+            page.save("cancelled.json", [])
+            page.unclaim(turn)
+            page.add(line, {"id": turn, "text": "hi", "about": None})
+            self.assertNotIn(turn, page.load("begun.json", {}), "the turn had ended, so the agent was told nothing")
+
+    def test_a_message_given_back_holds_up_none_behind_it(self):
+        a, b, began = "a" * 32, "b" * 32, []
+        self.put("waiting.json", [{"id": i, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True} for i in (a, b)])
+        with patch.object(page, "offline", lambda: False), patch.object(page, "begin", lambda text, turn, *x: began.append(turn) or (page.refuse(a) or False if turn == a else None)):
+            page.next_up()
+        self.assertEqual((began, page.waiting()), ([a, b], []))
 
     def test_a_message_given_back_while_the_agent_was_asked_about_it_never_starts(self):
         turn, line = "a" * 32, MagicMock()

@@ -6,7 +6,7 @@ What the agent does goes by the owner's words: "slowly" is work that never ends,
 "then <name> loses power" that KVM takes the message and is gone before it says so. A file called `down` in <folder> stops the agent
 alone, `older` makes the page one that can't give a message back, `broken` makes everything answer 502, as when only the page is
 down, `unknown` makes it unable to tell who asks, `slow` holds the number of seconds it takes to read out the conversation, and `heavy`
-how many the agent takes to look something up, when it takes nothing into its job either. With `frozen` the agent takes what it is asked and never replies. "then the agent dies" stops the agent as it is told."""
+how many the agent takes to look something up, when it takes nothing into its job either. With `sure` it says it has every message it is asked to give back. With `frozen` the agent takes what it is asked and never replies. "then the agent dies" stops the agent as it is told."""
 import importlib.util
 import json
 import os
@@ -99,6 +99,8 @@ page.say = cut
 conversation = page.conversation
 page.conversation = lambda: {k: v for k, v in conversation().items() if k != "moves" or not os.path.exists(os.path.join(home, "older"))}
 page.offline = lambda: False
+take_back = page.take_back
+page.take_back = lambda turn: os.path.exists(os.path.join(home, "sure")) or take_back(turn)
 
 
 def unless_broken(answer):

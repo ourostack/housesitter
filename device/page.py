@@ -243,11 +243,21 @@ def note_control():
         pass  # a full disk must not end anybody's control
 
 
-def save(name, value):
+def save(name, value, sure=False):
+    """`sure`: it is still there after a power cut a moment later."""
     path = os.path.join(HOME, name)
     with open(path + ".new", "w") as f:
         json.dump(value, f)
+        if sure:
+            f.flush()
+            os.fsync(f.fileno())
     os.replace(path + ".new", path)
+    if sure:
+        folder = os.open(HOME, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
 def check_in(body, device, now=None, here="", owner=False, asked_only=False):
@@ -742,7 +752,7 @@ def claim(turn):
         if turn in load("cancelled.json", []):
             return False
         begun = {t: at for t, at in load("begun.json", {}).items() if t != turn}
-        save("begun.json", dict(list(begun.items())[-199:] + [(turn, stamp())]))
+        save("begun.json", dict(list(begun.items())[-199:] + [(turn, stamp())]), sure=True)
         return True
 
 
@@ -900,12 +910,16 @@ def take_back(turn):
             with Agent() as line:
                 if (answered if w else told)(line, turn):
                     return True
-                seen = recent(line)["events"]
+                got = recent(line)
         except (OSError, ValueError, KeyError):
             return True
-        if at and not w and seen and seen[0]["occurredAt"] > at:
+        seen = got["events"]
+        if at and not w and len(seen) < got["lastSequence"] and seen and seen[0]["occurredAt"] > at:
             return True  # what was read of the record starts after it, so it may have been answered
-        refuse(turn)
+        with BOOKS:
+            if ours()[1]:
+                return True  # its phone left it to this KVM meanwhile
+            refuse(turn)
         return False
     finally:
         TELLING.release()
@@ -1028,18 +1042,20 @@ def add(line, w):
     with_others = {k for other in waiting() if other.get("given") in TALKING for k in other["told"]}
     rows, more = unheard()
     rows = [row for row in rows if key(row) not in with_others]
-    if not claim(w["id"]):
+    turn = next(iter(TALKING), None)
+    if not turn or not claim(w["id"]):
         return
+    # Before it is told: if its reply is lost, it may have it all the same.
+    waiting(lambda kept: [dict(k, given=turn, told=[key(row) for row in rows]) if k["id"] == w["id"] else k for k in kept])
     try:
-        turn = next(iter(TALKING))
-        if line.ask("turn.say", turnId=turn, messageId=w["id"], message=asked(w["text"], w["about"], rows, more)).get("accepted"):
-            waiting(lambda kept: [dict(k, given=turn, told=[key(row) for row in rows]) if k["id"] == w["id"] else k for k in kept])
-        else:
-            unclaim(w["id"])
+        took = line.ask("turn.say", turnId=turn, messageId=w["id"], message=asked(w["text"], w["about"], rows, more)).get("accepted")
     except Refused:
+        took = False
+    except (OSError, ValueError, AttributeError):
+        return
+    if not took:  # an older agent, or the turn just ended: it waits for `next_up`
+        waiting(lambda kept: [{f: v for f, v in k.items() if f not in ("given", "told")} if k["id"] == w["id"] else k for k in kept])
         unclaim(w["id"])
-    except (OSError, ValueError, StopIteration, AttributeError):
-        pass  # an older agent, or the turn just ended: it waits for `next_up`
 
 
 def next_up():
@@ -1053,7 +1069,8 @@ def next_up():
             return
         first, *rest = ready
         try:
-            begin(first["text"], first["id"], first["about"], answered)
+            while begin(first["text"], first["id"], first["about"], answered) is False and rest:  # given back just now
+                first, *rest = rest
             waiting(lambda kept: [w for w in kept if w["id"] != first["id"]])
             if rest and TALKING:
                 with Agent() as line:

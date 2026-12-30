@@ -388,7 +388,17 @@ import Observation
         if let row = got.said.first(where: { $0.id == it.id }) {
             if row.waiting, got.moves == true { guard try await kvm.ask("/api/talk", ["go": it.id], as: Has.self).has == true else { return } }
         } else {
-            guard owns, outgoing == nil, try await !kvm.ask("/api/talk", ["cancel": it.id, "moved": true], as: Settled.self).sent, outgoing == nil else { return }
+            guard owns, outgoing == nil else { return }
+            let sent = try await kvm.ask("/api/talk", ["cancel": it.id, "moved": true], as: Settled.self).sent
+            guard outgoing == nil else { return }
+            if sent {
+                guard !it.fresh, !got.working else { return } // it may only just have begun
+                if it.seen != true, theirs[key]?.contains(where: { $0.id == it.id }) == true {
+                    outgoing = Outgoing(text: it.text, about: it.about, id: it.id, triedAt: it.triedAt, state: .failed, why: "Housesitter may have done this, but has no record of it. Send it again only if you still need it.", kvm: kvm.url)
+                }
+                theirs[key]?.removeAll { $0.id == it.id }
+                return
+            }
             // A record this long may only have dropped it.
             let dropped = got.said.count > 60 && got.said.first?.date.map { $0 > it.triedAt } == true
             if !dropped, theirs[key]?.contains(where: { $0.id == it.id }) == true {
