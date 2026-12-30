@@ -192,7 +192,7 @@ test('incomplete evidence never displaces an empty marker, and matching births a
       if (observation === 'same birth') f.observe(0);
       if (observation === 'unavailable' || observation === 'permission') f.unknown();
       t.mock.method(process, 'kill', () => {
-        if (observation === 'permission') throw Object.assign(new Error('permission'), { code: 'EPERM' });
+        if (['permission', 'same birth'].includes(observation)) throw Object.assign(new Error('permission'), { code: 'EPERM' });
       });
       assert.equal(await pass({ state: f.state, check: async () => assert.fail('owner must keep the lock') }), null);
       assert.equal(fs.existsSync(f.marker), true);
