@@ -340,3 +340,22 @@ test('a notice that can never be sent does not hold up its recovery or the next 
   await at(3, 'locked');
   assert.equal(told.length, 2);
 });
+
+test('a notice held for another recipient goes when that recipient is back, and never after its own recovery', async (t) => {
+  for (const back of [true, false]) {
+    const state = fixture(t), told = [];
+    let away = true;
+    const at = (n, status) => pass({ state, now: start + n * EVERY_MS, check: async () => sample(status), tell });
+    const first = `${(await pass({ state, now: start, check: async () => sample('locked') })).episode.id}:incident`;
+    const tell = async (text, { inboundKey }) => (away && inboundKey === first ? { ok: false, blocked: true, heldAlone: true, error: 'synthetic other recipient' } : (told.push(inboundKey), { ok: true, admitted: true, inboundKey }));
+    await assert.rejects(at(1, 'locked'), /not accepted: synthetic other recipient/);
+    assert.deepEqual(readHealth(state).pending.map((p) => p.phase), ['incident']);
+    if (back) away = false;
+    await at(2, back ? 'locked' : 'unlocked');
+    assert.deepEqual(told, [back ? first : first.replace(/incident$/, 'recovery')]);
+    assert.deepEqual(readHealth(state).pending, []);
+    const next = await at(3, back ? 'unlocked' : 'locked');
+    assert.equal(told.length, 2);
+    assert.equal(told[1], back ? first.replace(/incident$/, 'recovery') : `${next.episode.id}:incident`);
+  }
+});

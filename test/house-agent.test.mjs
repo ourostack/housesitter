@@ -42,10 +42,10 @@ const loader = `
     if (made.unreadable && p === process.env.HOME + '/code') throw Object.assign(new Error('unreadable'), { code: 'EIO' });
     return lstat(p, opts);
   };
-  const write = fs.writeFileSync, unlink = fs.unlinkSync, ownedLocks = new Set();
+  const writeLock = fs.writeFileSync, unlink = fs.unlinkSync, ownedLocks = new Set();
   const healthState = path.resolve(process.env.HOME, 'Library', 'Caches', 'housesitter', 'restart-copilot');
   fs.writeFileSync = (p, data, options) => {
-    const result = write(p, data, options);
+    const result = writeLock(p, data, options);
     if (options?.flag === 'wx' && path.dirname(path.resolve(p)) === healthState
       && path.basename(p).startsWith('keychain-health.' + process.pid + '.')
       && /^keychain-health\\.[1-9]\\d*\\.[0-9a-f-]{36}\\.lock$/.test(path.basename(p))) ownedLocks.add(path.resolve(p));

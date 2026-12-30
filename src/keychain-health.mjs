@@ -167,17 +167,26 @@ export async function pass({ state, now = Date.now(), check = observe, tell = nu
     publishCause(state, next);
     if (deliver && next.pending?.length && !tell) throw new Error('Keychain notice remains pending: durable incident admission adapter is unavailable');
     if (tell) {
-      while (next.pending?.length) {
-        const event = next.pending[0];
-        const inboundKey = `${event.id}:${event.phase}`;
+      const keyOf = (event) => `${event.id}:${event.phase}`, held = new Map();
+      for (let event; (event = next.pending?.find((p) => !held.has(keyOf(p))));) {
+        const inboundKey = keyOf(event);
         const result = await tell(event.text, { incident: { id: event.id, phase: event.phase }, actionable: true, inboundKey, logged: `keychain ${event.phase} (content not kept)` });
-        // Settled: this key can never be sent, since its incident has recovered or already had a notice, or its recipient changed.
-        // Waiting for it would hold every later notice, so it is dropped. Any other failure keeps its place and is tried again.
+        // Two refusals are about this key alone, and waiting on them would hold every later notice. Settled: it can never be sent,
+        // since its incident has recovered or already had a notice, so it is dropped. Held alone: it belongs to another recipient,
+        // who may come back, so it is kept and the later ones go first. Any other failure keeps its place and is tried again.
         const settled = result?.ok === false && result.settled === true;
-        if (!settled && (result?.ok !== true || result.admitted !== true || result.inboundKey !== inboundKey)) throw new Error(`Keychain ${event.phase} notice was not accepted: ${result?.error || 'durable admission was not confirmed'}`);
-        next = { ...next, pending: next.pending.slice(1) };
+        if (!settled && (result?.ok !== true || result.admitted !== true || result.inboundKey !== inboundKey)) {
+          const error = new Error(`Keychain ${event.phase} notice was not accepted: ${result?.error || 'durable admission was not confirmed'}`);
+          if (result?.ok !== false || result.heldAlone !== true) throw error;
+          held.set(inboundKey, error);
+          continue;
+        }
+        // Once a recovery is told, its held incident would only say the keychain is locked when it isn't.
+        const over = !settled && event.phase === 'recovery';
+        next = { ...next, pending: next.pending.filter((p) => p !== event && !(over && p.id === event.id)) };
         saveJson(fileOf(state), next);
       }
+      if (next.pending?.length) throw held.get(keyOf(next.pending[0]));
     }
     return next;
   } finally {
