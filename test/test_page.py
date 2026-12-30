@@ -972,6 +972,34 @@ class Asked(ServerCase):
     def asked_for(self):
         return json.loads(self.ask("GET", "/api/asked")[1])["macs"]
 
+    def test_list_check_in_needs_the_owner_and_does_not_refresh_health(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        probe = {"asked_from": "Studio", "kind": "personal", "agent": "Ada", "takes": True, "full": {"name": "Studio\u200e"}}
+        other = dict(ME, **{"Tailscale-User-Login": "guest@example.com", "X-Forwarded-For": self.OTHER})
+        code, body, _ = self.ask("POST", "/api/check-in", json.dumps(probe), other)
+        self.assertEqual((code, json.loads(body)["asked"]), (200, False))
+        self.assertEqual(page.load("macs.json", {}), {})
+        self.assertIs(self.post("/api/check-in", self.MAC, **probe)[1]["asked"], True)
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.assertEqual(self.asked_for()[0]["asks"][0]["words"], "paint\nthe shed")
+        self.assertEqual(self.asked_for()[0]["mac"], "Studio\u200e")
+        self.assertEqual(page.other_macs(NOW), [], "no health reading yet")
+        self.assertEqual(self.post("/api/jobs", self.MAC)[0], 404)
+        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada", takes=True, sleeps=True, problems=["space is low"])
+        before = page.load("macs.json", {})
+        self.assertIs(self.post("/api/check-in", self.MAC, **probe)[1]["asked"], True)
+        self.assertEqual(page.load("macs.json", {}), before)
+        before[self.MAC]["at"] = 1
+        self.put("macs.json", before)
+        self.assertIs(self.post("/api/check-in", self.MAC, **probe)[1]["asked"], True)
+        self.assertEqual(page.other_macs(NOW), [])
+        self.assertIsNone(self.asked_for()[0]["at"], "an expired address does not bring its old list back")
+        self.assertEqual(self.tell_asked()[0], 200)
+        before = page.load("macs.json", {})
+        self.put("config.json", {"owner": "new@example.com"})
+        self.assertIs(self.post("/api/check-in", self.MAC, **probe)[1]["asked"], False)
+        self.assertEqual(page.load("macs.json", {}), before)
+
     def test_what_the_owner_asked_for_is_kept_for_the_app_with_when_it_was_said(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         self.assertIs(self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True)[1]["asked"], True)
@@ -1010,8 +1038,13 @@ class Asked(ServerCase):
         self.put("macs.json", macs)
         self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "both were here at once")
         macs[self.MAC]["at"] = macs[self.OTHER]["since"] - 1
+        at = page.load("asked-at.json", {})
+        at[self.MAC] = macs[self.MAC]["at"]
+        self.put("asked-at.json", at)
         self.put("macs.json", macs)
         self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER])
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "both still send lists")
 
     def test_a_mac_whose_agent_does_not_say_is_never_taken_for_one_with_nothing(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})

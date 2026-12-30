@@ -161,6 +161,10 @@ const COMMANDS = [
   cmd({ name: 'deploy', summary: 'make a tool\'s release live in one atomic swap (housesitter or shepherd)', effect: 'others', args: [word('name', 'housesitter or shepherd')], examples: ['housesitter deploy housesitter --dry-run', 'housesitter deploy shepherd --ref v0.3.1', 'housesitter deploy housesitter --install'] }),
   cmd({ name: 'build-sweep', summary: 'remove the build output (Rust, Swift, Xcode, package caches) of worktrees idle 2 h; under the disk floor, idle 30 min, and scratch of Claude sessions ended 6 h; --install runs it daily, and every 10 min under the floor', effect: 'others', examples: ['housesitter build-sweep --dry-run', 'housesitter build-sweep --now', 'housesitter build-sweep --install'] }),
   cmd({ name: 'hold', summary: 'keep launchd jobs listed in config off, stopping any that came back', effect: 'others', examples: ['housesitter hold --dry-run'] }),
+  cmd({ name: 'push-line', summary: 'whether texts reach this Mac on time: the job that finds a dead line to Apple within a minute or so; needs no KVM and no Tailscale', effect: 'private', flags: {
+    install: { type: 'boolean', description: 'put the job on this Mac, or repair it (asks for an administrator\'s password once)' },
+    uninstall: { type: 'boolean', description: 'take the job off this Mac' },
+  }, examples: ['housesitter push-line', 'housesitter push-line --install'] }),
   cmd({ name: 'steer', summary: 'whether another computer can see and drive this Mac\'s agent sessions', effect: 'private', examples: ['housesitter steer --list'] }),
   cmd({ name: 'laptop-arrival', summary: 'when a Mac that was away is back, bring it up to date and tell the agent once', effect: 'others', args: [mac('the Mac that was away, as its name in the config')], examples: ['housesitter laptop-arrival <mac> --dry-run'] }),
   cmd({ name: 'fleet', summary: 'every Mac side by side, from the fleet gist\'s health records', effect: 'private', readOnly: true, examples: ['housesitter fleet --stale-min 15'] }),

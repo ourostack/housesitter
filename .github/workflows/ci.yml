@@ -4,6 +4,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +12,25 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  app-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      required: ${{ steps.changes.outputs.required }}
+      first-check-in: ${{ steps.changes.outputs.first-check-in }}
+      browser-copies: ${{ steps.changes.outputs.browser-copies }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - id: changes
+        run: node scripts/app-ci.mjs changes
+  app:
+    needs: app-changes
+    if: needs.app-changes.outputs.required == 'true'
+    permissions: { contents: read, issues: write }
+    uses: ./.github/workflows/app.yml
   node:
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
@@ -48,9 +68,18 @@ jobs:
       # Every tracked source file, not only what the tests import: a syntax error in an unimported module must fail CI too.
       - run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
       - name: Test large synthetic folder forests
-        run: node --test test/idle-agents.test.mjs
+        shell: bash
+        run: node --test test/idle-agents.test.mjs 2>&1 | tee "$RUNNER_TEMP/node-forest-tests.tap"
       - name: Test other Node behavior
-        run: git ls-files -z ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | xargs -0 node --test
+        shell: bash
+        run: git ls-files -z ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | xargs -0 node --test 2>&1 | tee "$RUNNER_TEMP/node-tests.tap"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: node-tests
+          path: |
+            ${{ runner.temp }}/node-forest-tests.tap
+            ${{ runner.temp }}/node-tests.tap
       - run: node bin/housesitter.mjs demo
   sitter:
     name: sitter on python ${{ matrix.python }}
@@ -69,6 +98,8 @@ jobs:
       - run: python -W error::SyntaxWarning -m unittest discover -s test -p 'test_*.py' -v
   first-check-in:
     name: first check-in on a disposable Mac
+    needs: app-changes
+    if: needs.app-changes.outputs.first-check-in == 'true'
     runs-on: macos-26
     timeout-minutes: 5
     steps:
@@ -81,6 +112,8 @@ jobs:
         run: node --test --test-name-pattern='manual check-in|on a new Mac|reinstalling|a failed or held minute job' test/house-agent.test.mjs
   browser-copies:
     name: browser-copy APFS accounting
+    needs: app-changes
+    if: needs.app-changes.outputs.browser-copies == 'true'
     runs-on: macos-15
     timeout-minutes: 5
     steps:
@@ -131,7 +164,8 @@ jobs:
         env:
           OURO_REPORTS_PACKAGE: ${{ runner.temp }}/recipient-runtime/node_modules/@ouro.bot/cli
         shell: bash
-        run: node --test test/kvm-reports.test.mjs test/kvm-reports-ouro.test.mjs | tee "$RUNNER_TEMP/recipient-proof.tap"
+        # As root, as the guide has its grant run. The runner is thrown away after the job.
+        run: sudo env "PATH=$PATH" "OURO_REPORTS_PACKAGE=$OURO_REPORTS_PACKAGE" node --test test/kvm-reports.test.mjs test/kvm-reports-ouro.test.mjs | tee "$RUNNER_TEMP/recipient-proof.tap"
       - name: Record actual proof totals
         if: always()
         run: |
@@ -143,8 +177,22 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [node, sitter, first-check-in, browser-copies, actions, reports]
+    needs: [node, sitter, first-check-in, browser-copies, actions, reports, app-changes, app]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.node.result }}" = success && test "${{ needs.sitter.result }}" = success && test "${{ needs.first-check-in.result }}" = success && test "${{ needs.browser-copies.result }}" = success && test "${{ needs.actions.result }}" = success && test "${{ needs.reports.result }}" = success
+      - run: test "${{ needs.node.result }}" = success && test "${{ needs.sitter.result }}" = success && test "${{ needs.actions.result }}" = success && test "${{ needs.reports.result }}" = success
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Require the app's UI evidence when it changed
+        env:
+          APP_CHANGES_RESULT: ${{ needs.app-changes.result }}
+          APP_REQUIRED: ${{ needs.app-changes.outputs.required }}
+          APP_RESULT: ${{ needs.app.result }}
+          APP_UI_EVIDENCE: ${{ needs.app.outputs.ui }}
+          CHECK_IN_REQUIRED: ${{ needs.app-changes.outputs.first-check-in }}
+          CHECK_IN_RESULT: ${{ needs.first-check-in.result }}
+          BROWSER_COPIES_REQUIRED: ${{ needs.app-changes.outputs.browser-copies }}
+          BROWSER_COPIES_RESULT: ${{ needs.browser-copies.result }}
+        run: node scripts/app-ci.mjs gate

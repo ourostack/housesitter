@@ -394,6 +394,14 @@
       ]
     },
     {
+      "id": "cli:push-line", "group": "sitter-control", "effect": "write",
+      "when": "When iMessages reach an agent minutes after they were sent, or iMessage is being set up on a Mac: says if its line to Apple is watched, and --install adds or repairs that.",
+      "errors": [
+        { "code": "input-invalid", "means": "Both --install and --uninstall were given.", "fix": "Pass one of them, or neither to only look." },
+        { "code": "action-failed", "means": "It did not do what was asked, and the message says why. If launchd wouldn't keep the job, a repair can leave the Mac without it.", "fix": "Run push-line to see what is there now. For a password, run it in Terminal or with SUDO_ASKPASS set." }
+      ]
+    },
+    {
       "id": "cli:steer", "group": "ouro-reins", "effect": "write",
       "when": "To check whether another computer can see and drive this Mac's agent sessions; --install keeps checking each few minutes.",
       "errors": [
