@@ -7,6 +7,8 @@ import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { defaultRefs, fakeDeps } from '../../src/adopt.mjs';
 import { PLUGIN_COMMAND } from '../../src/kvm-plugin.mjs';
+import { UPDATE_COMMAND } from '../../src/kvm-update.mjs';
+import { realTell as sendNotice } from '../../src/recovery.mjs';
 import { knownHostsPath } from '../../src/sitter.mjs';
 export * from '../../src/adopt.mjs';
 export * from '../../src/recovery.mjs';
@@ -54,6 +56,7 @@ child.spawnSync = (file, args, opts) => {
   if (process.env.FAKE_NO_ADMIN) return { status: 255, stderr: 'no admin route' };
   if (args.at(-1) === 'true') return { status: 0, stdout: '' };
   if (args.at(-1) === PLUGIN_COMMAND) return device(opts.input);
+  if (args.at(-1) === UPDATE_COMMAND) return process.env.FAKE_UPDATE_REPLY ? JSON.parse(process.env.FAKE_UPDATE_REPLY) : { status: 0, stdout: '{"state":"current","version":"0.3.33"}' };
   return denied();
 };
 globalThis.fetch = async (url, opts) => {
@@ -80,6 +83,14 @@ export function realDeps(name) {
 export async function installAgent() {
   console.error('fixture install');
   return { ok: true };
+}
+export function realTell(options) {
+  if (!process.env.FAKE_UPDATE_NOTICES) return sendNotice(options);
+  const forRecipient = (recipient) => Object.assign(async (text) => {
+    fs.appendFileSync(process.env.FAKE_UPDATE_NOTICES, `${JSON.stringify({ recipient, text })}\n`);
+    return { ok: true };
+  }, { recipient, forRecipient });
+  return forRecipient('caretaker');
 }
 registerHooks({
   resolve(specifier, context, next) {

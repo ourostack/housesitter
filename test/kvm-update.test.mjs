@@ -149,7 +149,9 @@ test('a sitter that takes no look is put back, not tried again each hour, and to
   const kept = await tellOfUpdates([again], await tellOfUpdates([r], {}, tell), tell);
   assert.equal(sent.length, 1);
   assert.match(sent[0], /To try again: housesitter update-kvm studio\.$/);
-  assert.deepEqual(await tellOfUpdates([{ name: 'studio', ok: true, whys: {} }], kept, tell), {});
+  assert.deepEqual(await tellOfUpdates([{ name: 'studio', ok: true, whys: {}, sitter: { state: 'current' }, release: '0.6.230' }], kept, tell), {});
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1], "studio's KVM: its sitter is up to date again with release 0.6.230.");
   await k.go(undefined, { restart });
   assert.equal(k.restarts(), 4, 'a run by hand tries again');
 });
