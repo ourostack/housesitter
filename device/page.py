@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -167,12 +168,12 @@ def macs(now=None):
     checked = other_macs(now)
     for m in checked:
         problems = m.pop("problems")
-        same = [k for k in seen if k["name"] == m["name"]]
+        same = [k for k in seen if as_read(k["name"]) == as_read(m["name"])]
         kvm = same[0] if len(same) == 1 else None
         if not kvm:
             out.append(m)
             continue
-        if "display_names" in m and (not kvm.get("agent") or kvm["agent"] == m.get("agent")) and sum(c["name"] == m["name"] for c in checked) == 1:
+        if "display_names" in m and (not kvm.get("agent") or as_read(kvm["agent"]) == as_read(m.get("agent"))) and sum(as_read(c["name"]) == as_read(m["name"]) for c in checked) == 1:
             kvm["display_names"] = m["display_names"]
         if kvm.get("silent"):
             kvm["silent"]["checked_in"] = m["at"]
@@ -186,7 +187,15 @@ def macs(now=None):
 
 
 def line(v, most):
-    return isinstance(v, str) and 0 < len(v) <= most and v.isprintable()
+    """Is this one line of text? Only what breaks a line or can't be saved is refused. isprintable() also refuses every
+    character newer than this KVM's Python, and one of those in a program's name must not cost a Mac its check-in."""
+    return isinstance(v, str) and 0 < len(v) <= most and not any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in v)
+
+
+def as_read(name):
+    """A name as a person reads it. Its Mac and its KVM can have it with different spaces or invisible marks."""
+    kinds = [(c, unicodedata.category(c)) for c in name or ""]
+    return " ".join("".join(" " if k in ("Cc", "Co", "Cs", "Zl", "Zp", "Zs") else c for c, k in kinds if k != "Cf").split())
 
 
 def plug_said(p):

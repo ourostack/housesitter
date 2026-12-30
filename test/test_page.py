@@ -111,6 +111,24 @@ class CheckIn(PageCase):
         self.see("hung")
         self.assertEqual([m["word"] for m in page.macs(NOW)], ["Frozen"])
 
+    def test_a_character_this_python_does_not_know_costs_no_check_in(self):
+        # U+1FAE9 is newer than Python 3.12, and U+0378 is in no Unicode yet: each is any character added later.
+        for c in ("\U0001fae0", "\U0001fae9", "\u0378", "\u200e", "\u00a0"):
+            said = {"name": "Studio " + c + "x", "agent": "Birch" + c + "x", "problems": [c + "Melt is waiting"]}
+            self.assertIsNone(page.check_in(said, "s", NOW), ascii(c))
+            self.assertEqual(page.load("macs.json", {})["s"]["problems"], said["problems"])
+            self.assertIsNone(page.hear_asked({"agent": said["agent"], "asks": [], "leave": []}, "s", NOW), ascii(c))
+        for c in ("\n", "\u2028", "\x1b", "\ud83d"):
+            self.assertIsNotNone(page.check_in({"name": "Studio", "problems": ["two" + c + "lines"]}, "s", NOW), ascii(c))
+
+    def test_a_mac_and_its_kvm_with_the_name_spaced_differently_are_one_row(self):
+        self.put("config.json", {"name": "mini", "about": {"name": "The Work\u00a0shop\u200e", "kind": "work", "agent": "Birch\u200e"}})
+        page.check_in({"name": "The Work shop", "agent": "Birch", "display_names": ["Shop"], "problems": ["disk 3 GB free"]}, "m", NOW)
+        page.check_in({"name": "The Workshop"}, "n", NOW)
+        self.assertEqual([(m["word"], m.get("display_names")) for m in page.macs(NOW)], [("Needs a look", ["Shop"]), ("Awake", None)])
+        page.hear([{"kvm": "b.tail.ts.net", "online": True, "mac": page.own_mac(NOW)}], "a.tail.ts.net", NOW)
+        self.assertEqual(page.load("kvms.json", {})["b.tail.ts.net"]["mac"]["name"], "The Work\u00a0shop\u200e")
+
     def test_memory_usage_stays_visible_without_replacing_the_kvms_status(self):
         problems = ["macOS's box saying that memory ran out is open on its screen", "most memory now: copilot 24.0 GB, claude 6.0 GB"]
         for state in ("healthy", "degraded", "hung", "unknown"):

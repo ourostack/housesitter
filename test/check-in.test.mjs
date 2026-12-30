@@ -69,6 +69,10 @@ test('no name of a program, a window or a Mac makes a KVM refuse a check-in', ()
   assert.deepEqual(said.at(-1).problems, [], 'nothing is left of it to say');
   said.push(record({ fleet: { name: 'The\u00a0Workshop', agent: '\u200eBirch' }, freeGb: 200 }), record({ fleet: { agent: 'Birch' }, hostname: 'x', freeGb: 200, run: mac('The\u00a0Work shop', 'Mac mini') }));
   assert.deepEqual([said.at(-2).name, said.at(-2).agent, said.at(-1).display_names[0]], ['The Workshop', 'Birch', 'The Work shop']);
+  const nameless = [{ name: '\u200b' }, { name: ' ', agent: 'Birch' }].flatMap((fleet) => ['oak-mini.local', '\u200b.local'].map((hostname) => record({ fleet, hostname, freeGb: 200, run: mac('', 'Mac mini') })));
+  assert.deepEqual(nameless.map((r) => r.name), ['oak-mini', 'A Mac with no name', 'oak-mini', "Birch's Mac"]);
+  said.push(...nameless);
+  assert.deepEqual(['The\u00a0Workshop', 'The\u3000Workshop', 'birch-mini', 'Mac\u00a0mini'].map((own) => goodName('Birch', mac(own, 'Mac mini'))), ['The Workshop', 'The Workshop', "Birch's Mac mini", "Birch's Mac mini"]);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-names-'));
   const r = spawnSync('python3', ['-c', 'import json, sys; sys.path.insert(0, "device"); import page; page.HOME = sys.argv[1]; print(json.dumps([page.check_in(b, "100.64.0.1") for b in json.load(sys.stdin)]))', home],
     { cwd: path.join(import.meta.dirname, '..'), input: JSON.stringify(said), encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });

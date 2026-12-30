@@ -148,8 +148,8 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 /** Whose tailnet sign-in this Mac has, or null on a tagged one: the person who may control a KVM from their phone. */
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
-// A KVM refuses a whole check-in over one character it can't print or a line that is too long, and a program, a window or a
-// Mac can have any name. Python's isprintable(), which the KVM asks, takes no invisible character and no space but the plain one.
+// A KVM refuses a whole check-in over a line break or a line that is too long, and a program, a window or a Mac can have any
+// name. One on an older release also refuses every invisible character, and every space but the plain one.
 const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
@@ -158,7 +158,8 @@ export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = 
   const names = !fleet.name && fleet.agent && !gone ? goodNames(fleet.agent, run) : [];
   const agent = fleet.agent || fleet.tell;
   const said = [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])];
-  return { name: printable(fleet.name || hostname.replace(/\.local$/, ''), 64), ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
+  const name = [fleet.name, hostname.replace(/\.local$/, ''), agent && `${printable(agent, 58)}'s Mac`].map((n) => printable(n ?? '', 64)).find(Boolean) || 'A Mac with no name';
+  return { name, ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
     agent: agent ? printable(agent, 64) || null : null, sleeps, gone, problems: said.map((p) => printable(p, 300)).filter(Boolean) };
 }
 
@@ -172,7 +173,7 @@ export function goodName(agent, run = spawnSync) {
 function goodNames(agent, run) {
   const read = (...cmd) => String(run(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: 10000 }).stdout || '');
   const model = /Model Name: (.+)/.exec(read('/usr/sbin/system_profiler', 'SPHardwareDataType'))?.[1].trim() || null;
-  const own = read('/usr/sbin/scutil', '--get', 'ComputerName').trim().replace(/ \(\d+\)$/, ''); // macOS numbers a name that is taken
+  const own = printable(read('/usr/sbin/scutil', '--get', 'ComputerName'), Infinity).replace(/ \(\d+\)$/, ''); // macOS numbers a name that is taken
   const names = own.includes(' ') && own !== model && own.length <= 64 ? [own] : [];
   if (model && agent) names.push(`${agent}'s ${model}`.slice(0, 64));
   return [...new Set(names)];
