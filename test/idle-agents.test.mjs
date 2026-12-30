@@ -179,7 +179,7 @@ test('among many old folders with no files, a big one goes within two runs too s
     for (let i = 0; i < 2; i++) { rows.push(await m.sweep(SHORT, {}, more)); counts.push(left()); }
     assert.ok(!fs.existsSync(path.join(root, 'z-big')), 'the big one went'); assert.ok(fs.existsSync(path.join(root, 'y-kept')));
     assert.ok(counts[0] > counts[1] && counts[1] > counts[2] + 1 && counts[2] > 2, `fewer each time, not all at once: ${counts}`);
-    assert.equal(rows[0].removed_without_files, counts[0] - counts[1]);
+    for (const [i, row] of rows.entries()) assert.equal(row.removed_without_files + row.removed.length, counts[i] - counts[i + 1], 'empty folders and the large folder are counted separately, whichever pass removes it');
     assert.ok(!rows.flatMap((r) => r.removed).some((x) => /^a\d/.test(path.basename(x.dir))), 'they are counted, not listed');
     // One kept for a reason has had its turn: it does not come first again.
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(m.home, 'st', 'build-sweep.json'), 'utf8')).unchecked, []);
