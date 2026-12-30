@@ -29,7 +29,7 @@ import Testing
         func unplug() {
             guard let process else { return }
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit()
+            while process.isRunning { usleep(10_000) } // on Linux `waitUntilExit` can miss the end and hold up every test
             self.process = nil
         }
 
