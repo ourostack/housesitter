@@ -33,7 +33,7 @@ jobs:
   node:
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       matrix:
         node: [22]
@@ -66,12 +66,19 @@ jobs:
       - run: npm install --omit=dev --no-audit --no-fund
       # Every tracked source file, not only what the tests import: a syntax error in an unimported module must fail CI too.
       - run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
-      - name: Test Node and retain the first failure
+      - name: Test large synthetic folder forests
         shell: bash
-        run: node --test test/*.test.mjs 2>&1 | tee "$RUNNER_TEMP/node-tests.tap"
+        run: node --test test/idle-agents.test.mjs 2>&1 | tee "$RUNNER_TEMP/node-forest-tests.tap"
+      - name: Test other Node behavior
+        shell: bash
+        run: git ls-files -z ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | xargs -0 node --test 2>&1 | tee "$RUNNER_TEMP/node-tests.tap"
       - uses: actions/upload-artifact@v4
         if: failure()
-        with: { name: node-tests, path: "${{ runner.temp }}/node-tests.tap" }
+        with:
+          name: node-tests
+          path: |
+            ${{ runner.temp }}/node-forest-tests.tap
+            ${{ runner.temp }}/node-tests.tap
       - run: node bin/housesitter.mjs demo
   sitter:
     name: sitter on python ${{ matrix.python }}

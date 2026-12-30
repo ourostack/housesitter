@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp } from '../src/disk-prune.mjs';
 import { ASIDE, EMPTYING, SAVE, isXcodeOutput, sweepIdleScratch } from '../src/idle-agents.mjs';
 
@@ -178,7 +179,7 @@ test('among many old folders with no files, a big one goes within two runs too s
     for (let i = 0; i < 2; i++) { rows.push(await m.sweep(SHORT, {}, more)); counts.push(left()); }
     assert.ok(!fs.existsSync(path.join(root, 'z-big')), 'the big one went'); assert.ok(fs.existsSync(path.join(root, 'y-kept')));
     assert.ok(counts[0] > counts[1] && counts[1] > counts[2] + 1 && counts[2] > 2, `fewer each time, not all at once: ${counts}`);
-    assert.equal(rows[0].removed_without_files, counts[0] - counts[1]);
+    for (const [i, row] of rows.entries()) assert.equal(row.removed_without_files + row.removed.length, counts[i] - counts[i + 1], 'empty folders and the large folder are counted separately, whichever pass removes it');
     assert.ok(!rows.flatMap((r) => r.removed).some((x) => /^a\d/.test(path.basename(x.dir))), 'they are counted, not listed');
     // One kept for a reason has had its turn: it does not come first again.
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(m.home, 'st', 'build-sweep.json'), 'utf8')).unchecked, []);
@@ -225,8 +226,8 @@ test('with a clock of its own: many folders with no files are checked against a 
     assert.deepEqual(run({ slow: { 'z-big': 80 }, ahead: [at('z-big')] }).removed.map((x) => x.dir), [at('z-big')], 'one that would take longer than there is goes all the same when it comes first');
     make(names, ['a0-stays', 'a1-big']);
     const r = run({ slow: { 'a1-big': 35 }, each: 10, saved: (d) => !d.endsWith('a0-stays') || 'it is not saved' });
-    assert.ok(left().includes('b39') && left().includes('a1-big'), 'there was no time for all');
-    assert.equal(r.next, at('a1-big'), 'the next run starts with the big one');
+    assert.ok(left().includes('b39'), 'there was no time for all the empty folders');
+    assert.deepEqual(r.removed.map((x) => x.dir), [at('a1-big')], 'the newly discovered big one no longer waits for the ordinary turn');
     // Big ones that stay, each taking a minute to judge, come before all of them: the empty ones go all the same, in a turn of their own.
     const stay = Array.from({ length: 9 }, (_, i) => `a-stays${i}`), slow = Object.fromEntries(stay.map((n) => [n, 60]));
     make(names, stay);
@@ -242,6 +243,175 @@ test('with a clock of its own: many folders with no files are checked against a 
     make([], ['a-quick', 'm-slow', 'n-slow']);
     assert.deepEqual(run({ slow: { 'a-quick': 1, 'm-slow': 60, 'n-slow': 60 }, ahead: [at('a-quick')], next: at('m-slow') }).removed.map((x) => x.dir), [at('a-quick'), at('m-slow')]);
   } finally { t.mock.timers.reset(); m.done(); }
+});
+
+for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders get decisions within two bounded sweeps, ${checkoutsFirst ? 'checkouts' : 'empty folders'} first`, async (t) => {
+  const m = mac(), root = path.join(m.home, 'shared'), at = (n) => path.join(root, n);
+  const empties = Array.from({ length: 40000 }, (_, i) => `${checkoutsFirst ? 'b' : 'a'}-empty-${String(i).padStart(5, '0')}`);
+  const checkouts = Array.from({ length: 300 }, (_, i) => `${checkoutsFirst ? 'a' : 'b'}-checkout-${String(i).padStart(3, '0')}`);
+  const large = ['z-large-12', 'z-large-24', 'z-large-48'], protectedNames = ['y-open', 'y-named', 'y-recent', 'y-changed', 'y-vault', 'y-held', 'y-locked'];
+  const checked = [], summaries = [], real = m.deps.idle(), budget = 300000;
+  const tick = (ms) => t.mock.timers.tick(ms);
+  try {
+    for (const [i, n] of empties.entries()) {
+      fs.mkdirSync(path.join(at(n), 'one', 'two', 'three', 'four', ...(i % 4 ? [] : ['five'])), { recursive: true });
+      if (i % 4) fs.mkdirSync(path.join(at(n), 'sibling'));
+    }
+    for (const [i, n] of checkouts.entries()) {
+      const checkout = i < 30 ? path.join(at(n), 'z-checkout') : at(n);
+      m.clone(checkout); write(path.join(checkout, 'work.txt'), 'only local');
+      if (i % 4 === 2) git(checkout, 'checkout', '-qb', 'local');
+      if (i % 4) git(checkout, 'add', 'work.txt');
+      if (i % 4 === 1 || i % 4 === 2) git(checkout, 'commit', '-qm', 'only local');
+      if (i % 4 === 2) git(checkout, 'checkout', '-q', 'x');
+      if (i % 4 === 3) git(checkout, 'stash', 'push', '-qm', 'only local');
+      write(path.join(at(n), 'out', 'payload.bin'), Buffer.alloc(i < 15 ? (64 + i) * 1048576 : i < 30 ? 48 * 1048576 + 1024 : 2 * 1048576));
+      if (i < 30) for (let j = 0; j < 100; j++) fs.mkdirSync(path.join(at(n), `a-empty-${j}`));
+    }
+    for (const n of [...large, ...protectedNames]) write(path.join(at(n), 'nested', 'inside', 'deeper', 'payload.bin'), Buffer.alloc(Number(n.split('-').at(-1)) * 1048576 || SAVE.file + 1));
+    for (const n of large) {
+      m.clone(path.join(at(n), 'nested', 'inside', 'deeper', 'checkout'));
+      for (let i = 0; i < 100; i++) fs.mkdirSync(path.join(at(n), `z-empty-${i}`));
+    }
+    write(path.join(at('y-vault'), 'vault', 'only-copy'), 'keep');
+    write(path.join(at('c-small'), 'only-copy'), 'keep');
+    age(root);
+    for (const p of [path.join(at('y-recent'), 'nested', 'inside', 'deeper', 'payload.bin'), path.join(at('y-changed'), 'nested')]) fs.utimesSync(p, new Date(m.now - HOUR), new Date(m.now - HOUR));
+    const fingerprint = (n) => files(at(n)).map((f) => [f, createHash('sha256').update(fs.readFileSync(path.join(at(n), f))).digest('hex')]);
+    const protectedFiles = [...checkouts, ...protectedNames, 'c-small'].map((n) => [n, fingerprint(n)]);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    for (const name of ['lstatSync', 'readdirSync']) {
+      const read = fs[name];
+      t.mock.method(fs, name, (...args) => { tick(1); return read(...args); });
+    }
+    const idle = () => ({
+      ...real, folders: () => [], processes: () => { tick(2000); return [{ command: `tool ${at('y-named')}` }]; },
+      git: (d, a) => { tick(10); return real.git(d, a); },
+      locked: (d) => d === at('y-locked'),
+      saved: (d, skip) => {
+        if (checkouts.includes(path.basename(d))) tick(15000);
+        const verdict = real.saved(d, skip);
+        checked.push({ pass: summaries.length + 1, name: path.basename(d), verdict });
+        return verdict;
+      },
+    });
+    const emptyCount = () => fs.readdirSync(root).filter((n) => n.includes('-empty-')).length;
+    let remaining = emptyCount();
+    for (let pass = 1; pass <= 2; pass++) {
+      const began = Date.now(), r = await m.sweep({ ...ON, buildOutputBudget: budget, buildSweepStage: budget }, {}, {
+        idle, buildOutputs: () => [], sessionScratch: () => [], leakedClones: () => [],
+        protectedDirect: (d) => d === at('y-held'),
+        openSnapshot: () => (d) => { if (path.dirname(d) === root) tick(500); return d === at('y-open') || d === at('y-open') + ASIDE; },
+      });
+      const left = emptyCount();
+      summaries.push({ pass, removed_without_files: r.removed_without_files || 0, empty_remaining: left, decisions: checked.filter((x) => x.pass === pass), elapsed_ms: Date.now() - began });
+      t.diagnostic(JSON.stringify(summaries.at(-1)));
+      assert.ok(left < remaining && left > 0, 'eligible empty folders keep declining without consuming the whole backlog');
+      assert.ok(Date.now() - began <= budget + 20000, 'the same overall budget, allowing one in-flight checkout check');
+      remaining = left;
+    }
+    for (const n of large) {
+      assert.ok(checked.some((x) => x.name === n && x.verdict === true), `${n} actually passed the saved-work decision within two sweeps`);
+    }
+    assert.ok(m.rows.some((r) => r.removed.some((x) => x.dir === at('z-large-48'))), 'the largest went through the real removal path');
+    for (const [n, before] of protectedFiles) assert.deepEqual(fingerprint(n), before, `${n} stayed intact`);
+  } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
+});
+
+test('a partial size survey continues inside a directory, drops vanished roots and leaves preview state untouched', (t) => {
+  const m = mac(), root = path.join(m.home, 'shared'), at = (n) => path.join(root, n);
+  try {
+    for (let i = 0; i < 80; i++) write(path.join(at('a-partial'), `f${String(i).padStart(3, '0')}`));
+    write(path.join(at('b-gone'), 'f'));
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    for (const name of ['lstatSync', 'readdirSync']) {
+      const read = fs[name];
+      t.mock.method(fs, name, (...args) => { t.mock.timers.tick(1); return read(...args); });
+    }
+    const idle = { ...m.deps.idle(), folders: () => fs.readdirSync(root).map(at), processes: () => [], locked: () => false, saved: () => true, gitsIn: () => [] };
+    const run = (more = {}) => sweepIdleScratch({ deps: { ...m.deps, idle, openSnapshot: () => () => false }, now: m.now, quiet: 24 * HOUR, dry: true, temp: true, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 30, ...more });
+    const first = run().nextSize, before = JSON.stringify(first);
+    const offset = (s) => s.queue.find(([i, rel]) => s.roots[i] === at('a-partial') && rel === '')?.[2];
+    assert.match(offset(first), /^f\d+$/, 'the cut is inside the directory, not just at its root');
+    fs.rmSync(at('b-gone'), { recursive: true }); write(path.join(at('c-new'), 'f'));
+    const second = run({ nextSize: first }).nextSize;
+    assert.ok(offset(second) > offset(first), 'the next preview advances beyond the same directory entries');
+    assert.equal(JSON.stringify(first), before, 'a preview does not mutate its input checkpoint');
+    assert.ok(!second.roots.includes(at('b-gone')) && second.roots.includes(at('c-new')));
+    assert.equal(files(at('a-partial')).length, 80, 'the preview removed no files');
+  } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
+});
+
+for (const kind of ['between', 'during', 'replacement']) test(`a partial survey catches ${kind === 'replacement' ? 'a same-name directory replacement' : `entries inserted ${kind} surveys`}`, (t) => {
+  const m = mac(), dir = path.join(m.home, 'shared', 'changing'), during = kind === 'during', replacement = kind === 'replacement';
+  try {
+    for (const n of ['a', 'b', 'c']) write(path.join(dir, n));
+    write(path.join(dir, 'z-payload'), Buffer.alloc(2 * 1048576));
+    let changed = false;
+    const change = () => {
+      changed = true; fs.unlinkSync(path.join(dir, 'a'));
+      if (replacement) write(path.join(dir, 'a', 'payload.bin'), Buffer.alloc(SAVE.file + 1));
+      else { fs.unlinkSync(path.join(dir, 'b')); write(path.join(dir, 'a-new-payload'), Buffer.alloc(SAVE.file + 1)); }
+    };
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    for (const name of ['lstatSync', 'readdirSync']) {
+      const read = fs[name];
+      t.mock.method(fs, name, (...args) => {
+        t.mock.timers.tick(name === 'lstatSync' && args[0] !== dir ? 7 : 1);
+        const result = read(...args);
+        if (during && !changed && name === 'lstatSync' && args[0] === path.join(dir, 'c')) change();
+        return result;
+      });
+    }
+    const idle = { ...m.deps.idle(), folders: () => [dir], processes: () => [], locked: () => false, saved: () => true, gitsIn: () => [] };
+    const run = (nextSize) => sweepIdleScratch({ deps: { ...m.deps, idle, openSnapshot: () => () => false }, now: m.now, quiet: 24 * HOUR, dry: true, temp: true, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 30, nextSize });
+    const first = run().nextSize;
+    assert.ok(first.queue.length && first.found[0][1].bytes < 1048576);
+    if (during) assert.ok(changed, 'the filesystem changed while the old listing was being assessed');
+    else change();
+    let second = run(first).nextSize;
+    if (replacement) second = run(second).nextSize;
+    assert.ok(second.found[0][1].bytes >= SAVE.file, 'the new payload preceding the old cursor was actually measured');
+    assert.deepEqual(files(dir), replacement ? ['a/payload.bin', 'b', 'c', 'z-payload'] : ['a-new-payload', 'c', 'z-payload']);
+  } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
+});
+
+test('cached checkouts preserve package-clone exemptions and do not outlive a removed checkout', async () => {
+  const m = mac(), root = path.join(m.home, 'shared'), at = (n) => path.join(root, n);
+  try {
+    write(path.join(at('swift'), 'Package.swift'));
+    write(path.join(at('swift'), '.build', 'output.bin'), Buffer.alloc(SAVE.file + 1));
+    xcode(at('xcode')); write(path.join(at('xcode'), 'Build', 'output.bin'), Buffer.alloc(SAVE.file + 1));
+    xcode(at('mixed')); write(path.join(at('mixed'), 'Build', 'output.bin'), Buffer.alloc(SAVE.file + 1));
+    write(path.join(at('mixed'), 'project', 'Package.swift'));
+    write(path.join(at('mixed'), 'project', '.build', 'output.bin'), Buffer.alloc(SAVE.file + 1));
+    for (const [n, rel] of [['swift', '.build/checkouts/dep'], ['xcode', 'SourcePackages/checkouts/dep'], ['mixed', 'project/.build/checkouts/dep']]) {
+      m.clone(path.join(at(n), rel)); write(path.join(at(n), rel, 'work.txt'), 'reproducible dependency');
+    }
+    write(path.join(at('vanished'), 'output.bin'), Buffer.alloc(SAVE.file + 1));
+    age(root);
+    m.deps.writeSweep({ next: { temp_size: {
+      roots: [at('swift'), at('xcode'), at('vanished'), at('mixed')], queue: [[0, 'not-there']],
+      found: [[0, { bytes: SAVE.worth, checkouts: ['.build/checkouts/dep'] }], [1, { bytes: SAVE.worth, checkouts: ['SourcePackages/checkouts/dep'] }], [2, { bytes: SAVE.worth, checkouts: ['a-oldrepo'] }], [3, { bytes: SAVE.worth, checkouts: ['project/.build/checkouts/dep'] }]],
+    } } });
+    const r = await m.sweep(ON, {}, { idle: () => ({ ...m.deps.idle(), processes: () => [], locked: () => false }), openSnapshot: () => () => false });
+    assert.deepEqual(r.removed.map((x) => path.basename(x.dir)).sort(), ['mixed', 'swift', 'vanished', 'xcode']);
+    assert.deepEqual(files(path.join(r.removed.find((x) => x.dir === at('swift')).saved, 'files')), ['Package.swift']);
+    assert.deepEqual(files(path.join(r.removed.find((x) => x.dir === at('mixed')).saved, 'files')), ['project/Package.swift']);
+  } finally { m.done(); }
+});
+
+test('early checkout decisions start no further git queries after the deadline', (t) => {
+  const m = mac(), dir = path.join(m.home, 'shared', 'repo'), calls = [], real = m.deps.idle();
+  try {
+    m.clone(dir); write(path.join(dir, 'out', 'payload.bin'), Buffer.alloc(SAVE.file + 1)); age(dir);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const idle = { ...real, folders: () => [dir], processes: () => [], git: (d, a) => { calls.push(a); t.mock.timers.tick(100); return real.git(d, a); } };
+    const nextSize = { roots: [dir], queue: [[0, 'not-there']], found: [[0, { bytes: SAVE.worth, checkouts: [''] }]] };
+    const r = sweepIdleScratch({ deps: { ...m.deps, idle, openSnapshot: () => () => false }, now: m.now, quiet: 24 * HOUR, dry: true, temp: true, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 30, nextSize });
+    assert.equal(calls.length, 1, 'only the already-running metadata query may finish after the deadline');
+    assert.deepEqual(r.removed, []); assert.ok(fs.existsSync(dir));
+  } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
 });
 
 test('more idle scratch than one run can check has all been checked after a few runs with the same short limit', async () => {
@@ -271,9 +441,9 @@ test('listing the temp folders takes longer than a run has, and every one still 
     const first = await m.sweep({ ...SHORT, keptMeasure: 1000 }, {}, { idle, size, openSnapshot: () => () => false });
     assert.ok(checked.length && checked.length < names.length, 'some were checked, not all');
     assert.deepEqual(first.largest_kept.map((x) => [path.basename(x.dir), x.why]), [['t0', 'temp folder: it is not saved']]);
-    for (let i = 0; fs.existsSync(path.join(root, 't9')) && i < 12; i++) await m.sweep(SHORT, {}, { idle, openSnapshot: () => () => false });
+    for (let i = 0; new Set(checked).size < names.length && i < 12; i++) await m.sweep(SHORT, {}, { idle, openSnapshot: () => () => false });
     assert.deepEqual(fs.readdirSync(root).sort(), ['a-small', ...names.slice(0, -1)]);
-    assert.deepEqual([...new Set(checked)], names);
+    assert.deepEqual([...new Set(checked)].sort(), names);
   } finally { m.done(); }
 });
 
