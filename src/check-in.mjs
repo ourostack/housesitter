@@ -48,7 +48,7 @@ export const lastNet = ({ status, via }) => ({ via, tun: status.TUN, kvms: kvmsO
 /** That tailnet again, or null. Whether a KVM is still on, only asking it can tell. */
 export function netAgain(last) {
   if (!Array.isArray(last?.kvms) || !last.kvms.length || !Array.isArray(last.via)) return null;
-  return { fetchFn: through(last.via, last.tun), kvms: last.kvms.map((kvm) => ({ kvm, online: true })) };
+  return { fetchFn: through(last.via, last.tun), kvms: last.kvms.map((kvm) => ({ kvm, online: true })), via: last.via, tun: last.tun };
 }
 
 /** The part of `fetch` used here, over `tailscale nc`. TLS runs inside it, so the KVM's certificate is still checked. */
@@ -148,11 +148,30 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 /** Whose tailnet sign-in this Mac has, or null on a tagged one: the person who may control a KVM from their phone. */
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
+// A KVM refuses a whole check-in over a line break or a line that is too long, and a program, a window or a Mac can have any
+// name. One on an older release also refuses every invisible character, every space but the plain one, and any character
+// newer than its Python (a new emoji), which this Mac can't tell: that one waits until the KVM has updated.
+const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
+// The same for a name that a KVM has to know again: one no KVM refuses goes as it is, with any space around it.
+const known = (s, most) => { const p = printable(s ?? '', most); return p === String(s).replace(/^ +| +$/g, '') && [...String(s)].length <= most ? s : p; };
+
+/** The same names on both check-ins, without waiting for the hardware description. */
+export function checkInNames(fleet, hostname = os.hostname()) {
+  const raw = { name: fleet.name || hostname.replace(/\.local$/, ''), agent: [fleet.agent, fleet.tell].find((a) => printable(a ?? '', 64)) };
+  const agent = raw.agent ? known(raw.agent, 64) : null;
+  const name = known([fleet.name, hostname.replace(/\.local$/, ''), agent && `${printable(agent, 58)}'s Mac`].find((n) => printable(n ?? '', 64)) || 'A Mac with no name', 64);
+  // What the KVM may already know it by, where cleaning changed it.
+  const full = Object.fromEntries(Object.entries(raw).filter(([k, v]) => v && v !== { name, agent }[k] && printable(v, 64)));
+  return { name, agent, ...(Object.keys(full).length ? { full } : {}) };
+}
+
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
 export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, cleaner = null, prompts = [], run = spawnSync }) {
   // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
-  const names = !fleet.name && fleet.agent && !gone ? goodNames(fleet.agent, run) : [];
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), ...(names.length ? { display_names: names } : {}), kind: fleet.kind || null, agent: fleet.agent || fleet.tell || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])] };
+  const names = !fleet.name && printable(fleet.agent ?? '', 64) && !gone ? goodNames(fleet.agent, run) : [];
+  const said = [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])];
+  return { ...checkInNames(fleet, hostname), ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
+    sleeps, gone, problems: said.map((p) => printable(p, 300)).filter(Boolean) };
 }
 
 /** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,
@@ -165,7 +184,7 @@ export function goodName(agent, run = spawnSync) {
 function goodNames(agent, run) {
   const read = (...cmd) => String(run(cmd[0], cmd.slice(1), { encoding: 'utf8', timeout: 10000 }).stdout || '');
   const model = /Model Name: (.+)/.exec(read('/usr/sbin/system_profiler', 'SPHardwareDataType'))?.[1].trim() || null;
-  const own = read('/usr/sbin/scutil', '--get', 'ComputerName').trim().replace(/ \(\d+\)$/, ''); // macOS numbers a name that is taken
+  const own = printable(read('/usr/sbin/scutil', '--get', 'ComputerName'), Infinity).replace(/ \(\d+\)$/, ''); // macOS numbers a name that is taken
   const names = own.includes(' ') && own !== model && own.length <= 64 ? [own] : [];
   if (model && agent) names.push(`${agent}'s ${model}`.slice(0, 64));
   return [...new Set(names)];
@@ -286,13 +305,22 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
 }
 
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `asked`, whether it is this Mac's owner's and takes what they asked its agent for (src/asked.mjs). One that fails never keeps the others from hearing. */
-export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
+export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
-      if (r.ok && (rec.house || rec.takes)) { const { house, asked } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes && asked === true ? { asked } : {}) }; }
-      return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
-    } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
+      const body = rec.asked_from ? rec : { ...rec, kvms: kvms.map(({ silent, ...k }) => k) };
+      const started = process.hrtime.bigint();
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      if (r.ok && (rec.house || rec.takes)) {
+        const { house, asked } = await r.json();
+        if (rec.takes && typeof asked === 'boolean') onAsked?.(kvm, asked, started);
+        return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes && asked === true ? { asked } : {}) };
+      }
+      if (r.ok) return { kvm, ok: true };
+      if (rec.takes && [401, 403].includes(r.status)) onAsked?.(kvm, false, started);
+      const why = (await r.json().catch(() => ({})))?.error || `HTTP ${r.status}`;
+      return { kvm, ok: false, why, ...(rec.asked_from && (r.status >= 500 || (r.status === 400 && /^name:/.test(why))) ? { unanswered: true } : {}) };
+    } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message, ...(rec.asked_from ? { unanswered: true } : {}) }; }
   }));
 }
 

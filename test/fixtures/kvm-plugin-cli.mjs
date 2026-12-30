@@ -5,8 +5,12 @@ import fs from 'node:fs';
 import https from 'node:https';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defaultRefs, fakeDeps } from '../../src/adopt.mjs';
 import { PLUGIN_COMMAND } from '../../src/kvm-plugin.mjs';
+import { UPDATE_COMMAND } from '../../src/kvm-update.mjs';
+import { realTell as sendNotice } from '../../src/recovery.mjs';
 import { knownHostsPath } from '../../src/sitter.mjs';
 export * from '../../src/adopt.mjs';
 export * from '../../src/recovery.mjs';
@@ -18,11 +22,18 @@ const denied = () => { throw new Error('unexpected host operation'); };
 os.hostname = () => 'controller.local';
 https.request = () => { throw new Error('offline'); };
 fs.existsSync = (file) => {
-  if (String(file).endsWith('/housesitter-studio-ecdsa')) return true;
+  if (path.basename(String(file)) === 'housesitter-studio-ecdsa') return true;
   if (String(file).endsWith('/tailscale')) return file === '/usr/local/bin/tailscale';
   return exists(file);
 };
-child.spawn = denied;
+const promptWorker = fileURLToPath(new URL('../../src/prompt-job.mjs', import.meta.url));
+// Only adopt --this-mac checks in, so only it may start the prompt worker. The test compares the whole call.
+child.spawn = (file, args, opts) => {
+  if (!process.argv.includes('--this-mac') || file !== process.execPath || args[0] !== promptWorker) return denied();
+  const [state, options, ...more] = args.slice(1), { stdio, ...rest } = opts;
+  console.error(`fixture prompt worker ${JSON.stringify({ state, options: JSON.parse(options), more, stdin: stdio[0], ...rest })}`);
+  return { on() { return this; }, unref() {} };
+};
 child.execFile = (file, args, opts, done) => (file === '/usr/bin/osascript' ? done(null, '[]', '') : denied()); // no window is open
 child.spawnSync = (file, args, opts) => {
   if (file === '/usr/sbin/scutil') return { status: 0, stdout: "Ada's Mac mini\n" };
@@ -53,7 +64,8 @@ child.spawnSync = (file, args, opts) => {
   if (!args.includes('StrictHostKeyChecking=yes')) return denied();
   if (process.env.FAKE_NO_ADMIN) return { status: 255, stderr: 'no admin route' };
   if (args.at(-1) === 'true') return { status: 0, stdout: '' };
-  if (args.at(-1) === PLUGIN_COMMAND) return device(opts.input);
+  if (args.at(-1) === PLUGIN_COMMAND) return process.env.FAKE_UPDATE_NOTICES ? { status: 0, stdout: '{"state":"missing"}' } : device(opts.input);
+  if (args.at(-1) === UPDATE_COMMAND) return process.env.FAKE_UPDATE_REPLY ? JSON.parse(process.env.FAKE_UPDATE_REPLY) : { status: 0, stdout: '{"state":"current","version":"0.3.33"}' };
   return denied();
 };
 globalThis.fetch = async (url, opts) => {
@@ -80,6 +92,14 @@ export function realDeps(name) {
 export async function installAgent() {
   console.error('fixture install');
   return { ok: true };
+}
+export function realTell(options) {
+  if (!process.env.FAKE_UPDATE_NOTICES) return sendNotice(options);
+  const forRecipient = (recipient) => Object.assign(async (text) => {
+    fs.appendFileSync(process.env.FAKE_UPDATE_NOTICES, `${JSON.stringify({ recipient, text })}\n`);
+    return { ok: true };
+  }, { recipient, forRecipient });
+  return forRecipient('caretaker');
 }
 registerHooks({
   resolve(specifier, context, next) {

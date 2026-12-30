@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { ouroDb, PAGE_PORT } from './check-in.mjs';
 import { readJson } from './recovery.mjs';
 
@@ -100,21 +101,64 @@ export function asked({ asks, tasks, leave, machine, paused, friends }, { was = 
   return { report: { asks: list, leave: waiting }, memory };
 }
 
-/** Reads it all and remembers what it saw in `file`. Null when this Mac's agent has no owner on record. */
-export function askedOf(agent, file, { home = os.homedir(), run = spawnSync, now = Date.now() } = {}) {
+/** Reads it all and remembers what it saw in `file`. Null without an owner or if the KVM withdrew permission. */
+export function askedOf(agent, file, { home = os.homedir(), run = spawnSync, now = Date.now(), allowed = () => true } = {}) {
   const bundle = path.join(home, 'AgentBundles', `${agent}.ouro`);
   const kept = Object.values(readJson(path.join(bundle, 'agent.json'))?.desks ?? {}).filter((d) => typeof d === 'string').map((d) => d.replace(/^~(?=\/|$)/, home));
+  if (!allowed()) return null;
   const { report, memory } = asked(records(agent, { home, run }), { was: readJson(file), now, status: (card) => cardStatus(card, [path.join(bundle, 'desk'), ...kept]) });
   if (memory) fs.writeFileSync(file, JSON.stringify(memory), { mode: 0o600 });
   return report;
 }
 
 /** Gives it to each KVM that said in its answer to the check-in that this Mac is signed in as its owner. No other gets a word of it. */
-export async function tellAsked(answers, report, { fetchFn = fetch } = {}) {
-  return Promise.all(answers.filter((a) => a.ok && a.asked).map(async ({ kvm }) => {
+export async function tellAsked(answers, report, { fetchFn = fetch, allowed = () => true } = {}) {
+  const ready = answers.filter((a) => a.ok && a.asked === true);
+  if (!ready.length) return [];
+  const body = JSON.stringify(report);
+  if (!allowed()) return [];
+  return Promise.all(ready.map(async ({ kvm }) => {
     try {
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/asked`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report), signal: AbortSignal.timeout(20000) });
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/asked`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(20000) });
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));
+}
+
+const missed = (e) => console.error(`what the owner asked for was not sent, so the app says since when: ${e.message}`);
+
+/** One read per pass, only after the first KVM admits it. A later full check-in can admit an older KVM. */
+export function shareAsked(tell, agent, dir) {
+  const sent = new Set();
+  let report;
+  return async (answers, net, allowed = () => true) => {
+    const ready = answers.filter((a) => a.ok && a.asked === true && !sent.has(a.kvm));
+    if (!ready.length || !allowed()) return;
+    try {
+      report ??= askedOf(tell, path.join(dir, 'check-in-asked.json'), { allowed });
+      if (!report || !allowed()) return;
+      for (const a of ready) sent.add(a.kvm);
+      for (const t of await tellAsked(ready, { ...report, agent }, { fetchFn: net.fetchFn, allowed })) {
+        if (!t.ok) {
+          sent.delete(t.kvm);
+          console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
+        }
+      }
+    } catch (e) { missed(e); }
+  };
+}
+
+/** launchd starts no second check-in while this one is busy. Even synchronous Mac probes must leave the list a turn. */
+export function keepAsked({ name, kind, tell, agent }, dir) {
+  try {
+    const worker = new Worker(new URL('./asked-worker.mjs', import.meta.url), { workerData: { fleet: { name, kind, tell, agent }, dir } });
+    const ended = new Promise((resolve) => worker.once('exit', resolve));
+    worker.on('error', missed);
+    return {
+      answer(kvm, asked, started, net) {
+        worker.postMessage({ kvm, asked, at: asked ? started : process.hrtime.bigint(), via: net.via, tun: net.status?.TUN ?? net.tun });
+      },
+      stop() { worker.postMessage(null); return ended; },
+    };
+  } catch (e) { missed(e); return null; }
 }
