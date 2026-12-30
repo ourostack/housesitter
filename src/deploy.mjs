@@ -444,8 +444,10 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
       if (loaded) failing.push({ label, why: `it still runs what it ran before: ${e.message}` });
       continue;
     }
+    // The note of one that a stopped deploy took out stays while it is off, so it goes back once it is allowed.
+    const cutOut = Boolean(readText(note)?.startsWith(RELOADING));
     if (held?.includes?.(label) || offList.includes(`"${label}" => disabled`)) {
-      if (!dry) fs.rmSync(note, { force: true });
+      if (!dry && (loaded || !cutOut)) fs.rmSync(note, { force: true });
       jobs.push({ label, action: 'off', detail: 'switched off on purpose, so it is left alone; the live release runs when it is switched on' });
       continue;
     }
@@ -457,10 +459,11 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     if (old && !dry && readText(note) === null) noteJob(label);
     // Noted: it has not run on this release yet. Not loaded as well means a deploy was stopped between taking it out and putting
     // it back.
+    if (!dry && loaded && cutOut) fs.writeFileSync(note, readText(note).replace(RELOADING, '')); // it is back, however that came
     const noteText = readText(note);
     // Somebody may have unloaded a cleaner to keep files, so a deploy never loads one again. If a stopped deploy left it out,
     // the Mac's page and doctor say that nothing cleans the disk. One that this very step took out goes back.
-    const out = !loaded && CLEANERS.includes(label) && !noteText?.startsWith(RELOADING);
+    const out = !loaded && CLEANERS.includes(label) && !cutOut;
     if (out && !dry) fs.rmSync(note, { force: true });
     const noted = !out && (noteText !== null || mine.has(label));
     const reload = (loaded && plan.rewrite) || old || (noted && (!loaded || !argsLive(launchctl, uid, label, liveBinPath, plan)));

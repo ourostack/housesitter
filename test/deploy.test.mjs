@@ -599,6 +599,19 @@ test("an update makes an installed build-sweep's job Interactive once, finishes 
     assert.ok(loaded.has(label), how); assert.equal(launchd.type, 'interactive (4)');
     assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), [], how);
   }
+  // One that comes back some other way after a failed reload is done with: nothing starts it again, and unloaded by hand it stays so.
+  writePlist(f, label, old); launchd.type = 'daemon (3)';
+  assert.equal((await run(f, { launchctl: launchd(loaded, 'lingers').fn, sleep: () => {} })).failed, 'reload');
+  launchd.type = 'interactive (4)';
+  await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} });
+  assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), []);
+  const quiet = launchd(loaded); await run(f, { launchctl: quiet.fn, sleep: () => {} }); assert.deepEqual(changed(quiet), []);
+  loaded.delete(label); await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} }); assert.ok(!loaded.has(label));
+  // Taken out by a stopped deploy, then switched off: it goes back only once it is allowed.
+  writePlist(f, label, old); launchd.type = 'daemon (3)'; loaded.add(label);
+  await assert.rejects(run(f, { launchctl: launchd(loaded, 'bootstrap').fn, sleep: () => {} }), /killed/);
+  await run(f, { launchctl: launchd(loaded).fn, held: [label], sleep: () => {} }); assert.ok(!loaded.has(label));
+  await run(f, { launchctl: launchd(loaded).fn, held: [], sleep: () => {} }); assert.ok(loaded.has(label));
   // Switched off when its file got the class, and allowed again.
   writePlist(f, label, old); launchd.type = 'daemon (3)';
   await run(f, { launchctl: launchd(loaded).fn, held: [label], sleep: () => {} });

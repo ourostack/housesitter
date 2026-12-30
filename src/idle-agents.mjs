@@ -319,6 +319,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
       stay(dir, 'a file in it is locked against changes, or it took too long to look for one');
       return false;
     });
+    deps.setAside?.(loose.map((c) => c.dir));
     for (const c of loose) {
       try { if (fs.existsSync(c.dir + ASIDE)) throw new Error('that name is taken'); fs.renameSync(c.dir, c.dir + ASIDE); moved.push(c); } catch (e) { stay(c.dir, `it could not be set aside and copied (${e.code || e.message})`); }
     }
@@ -346,6 +347,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
       } catch (e) { stay(dir, `part of it could not be removed (${e.code || e.message}); the rest is at ${emptying}${c.saved ? `, and ${c.saved} says what it held` : ''}`); continue; }
       gone(c);
     }
+    deps.setAside?.([]);
     deps.endBy?.(until);
     return used;
   };

@@ -1357,7 +1357,7 @@ function retainedColima(deps, until, simulation) {
 // the row names the largest folders that stayed; those it had no time to check come first in the next run. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
-  const now = deps.now(), before = deps.usage(), memory = deps.readSweep() || {}, last = memory.at || 0, floor = floorOf(t, before.size), given = deps, sources = deps.buildOutputs;
+  const now = deps.now(), before = deps.usage(), read = deps.readSweep() || {}, last = read.at || 0, floor = floorOf(t, before.size), given = deps, sources = deps.buildOutputs;
   const low = before.free < floor, due = low ? `free space ${gib(before.free)} is under ${gib(floor)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
   if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
   if (low) {
@@ -1366,7 +1366,8 @@ export async function buildSweep(opts, deps, say = () => {}) {
     deps = { ...deps, buildOutputs: (o) => [...sources(o), ...caches.map((dir) => ({ dir, standalone: true, cache: true }))] };
   }
   const late = () => low && opts.if_due && deps.usage().free >= floor + marginOf(t, before.size);
-  const keeps = {}, stayed = new Map(), turns = sweepTurns(memory.next);
+  let memory = read;
+  const keeps = {}, stayed = new Map(), turns = sweepTurns(read.next);
   const stay = (dir, why) => { if (dir) stayed.set(dir, why); };
   const keep = (_, why, dir) => { keeps[why] = (keeps[why] || 0) + 1; stay(dir, why); };
   const out = (m) => say(`${iso(now)} build-sweep: ${m}`), dry = opts.dry_run, preview = {};
@@ -1382,10 +1383,14 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const end = Date.now() + t.buildOutputBudget, share = Math.min(t.buildSweepStage, t.buildOutputBudget / (stages.length + 1));
   const until = (after) => { const at = Math.max(end - after * share, Date.now() + share); deps.endBy?.(at); return at; };
   // Saved after each stage, so a run that is cut short loses only the stage it was in. `at` stays the last whole run's.
-  const save = () => { if (!dry) try { deps.writeSweep({ ...memory, next: turns.all() }); } catch (e) { out(`could not save where this run is (${e.code || e.message})`); } };
-  // A stage that `sweepHardStop` had to end is passed over until a run gets to its end, or those after it would never have their turn.
+  const write = (o) => { if (dry) return false; try { deps.writeSweep(o); return true; } catch (e) { out(`could not save where this run is (${e.code || e.message})`); return false; } };
+  const save = () => write({ ...memory, next: turns.all() });
+  // Those that `sweepHardStop` had to end are passed over once, or the stages after them would never have their turn. That is saved
+  // first: on a disk too full to save it, they run. When this run gets stuck too, `passed` has the next one pass over them all.
+  const { stuck, passed: _, ...rest } = read, passing = Boolean(stuck?.length) && write({ ...rest, passed: stuck });
+  memory = passing ? { ...rest, passed: stuck } : rest;
   const starts = (label) => {
-    if (!dry && memory.stuck?.includes(label)) {
+    if (passing && stuck.includes(label)) {
       keeps[`${label}: a run got stuck in it, so this one passed it over`] = 1;
       out(`passed over ${label}: a run got stuck in it; the next one tries it again`);
       return false;
@@ -1433,7 +1438,8 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const { idle_agents: idle, idle_simulators: sims, session_images: images } = preview;
   if (dry) return { action: 'preview', ...row, ...(idle?.removed.length || idle?.hollow || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}), ...(images?.removed.length ? { with_session_images: images } : {}) };
   const largest = row.largest_kept || [];
-  deps.writeSweep({ at: now, next: turns.all(), largest: largest.map((x) => x.dir), unchecked: largest.filter((x) => x.bytes >= SAVE.worth && x.why.endsWith(NO_TIME)).map((x) => x.dir) }); deps.sweepLog(row);
+  write({ at: now, next: turns.all(), largest: largest.map((x) => x.dir), unchecked: largest.filter((x) => x.bytes >= SAVE.worth && x.why.endsWith(NO_TIME)).map((x) => x.dir) });
+  try { deps.sweepLog(row); } catch (e) { out(`could not log this run (${e.code || e.message})`); }
   return { action: 'swept', ...row };
 }
 
@@ -1441,33 +1447,39 @@ export async function buildSweep(opts, deps, say = () => {}) {
 export async function runBuildSweep(opts, deps, say, hardStop = sweepHardStop) {
   let stop = null;
   const onStage = opts.dry_run ? undefined : (name) => { stop ??= hardStop(); stop.stage(name); };
-  try { return await buildSweep({ ...opts, onStage }, deps, say); } finally { await stop?.done(); }
+  try { return await buildSweep({ ...opts, onStage }, { ...deps, setAside: (dirs) => stop?.aside(dirs) }, say); } finally { await stop?.done(); }
 }
 
 // Ends a build-sweep that is still running after `ms`, whatever call it is stuck in: the sweep never lets go of its own thread, so a
 // timer there could not fire. The log says which stage it was in, the next run passes that one over, and this counts as the last run, so
-// launchd doesn't start the same one ten minutes later. What it had set aside gets its name back in the next run.
+// launchd doesn't start the same one ten minutes later. What it had set aside gets its name back first; the sweep never deletes under
+// that name, so one that is only slow loses nothing by it. Time the Mac slept doesn't count: a tick that comes late counts as two.
 export function sweepHardStop({ ms = DP.buildSweepHardStop, home = os.homedir(), state = stateDir(home) } = {}) {
   const w = new Worker(`
     const { workerData: d, parentPort } = require('node:worker_threads'), fs = require('node:fs'), path = require('node:path'), began = new Date();
-    let stage = 'the start';
-    parentPort.on('message', (s) => { stage = s; });
-    setTimeout(() => {
+    let stage = 'the start', aside = [], awake = 0, seen = Date.now();
+    parentPort.on('message', (m) => { if (Array.isArray(m)) aside = m; else stage = m; });
+    const step = d.ms / 50, tick = setInterval(() => {
+      const t = Date.now(); awake += Math.max(0, Math.min(t - seen, 2 * step)); seen = t;
+      if (awake < d.ms) return;
+      clearInterval(tick);
       try {
         let last = {}; try { last = JSON.parse(fs.readFileSync(d.file, 'utf8')); } catch { /* none yet */ }
         fs.mkdirSync(path.dirname(d.file), { recursive: true });
-        fs.writeFileSync(d.file + '.stop', JSON.stringify({ ...last, at: Date.now(), stuck: [...new Set([...(last.stuck || []), stage])] })); fs.renameSync(d.file + '.stop', d.file);
+        fs.writeFileSync(d.file + '.stop', JSON.stringify({ ...last, at: Date.now(), stuck: [...new Set([...(last.passed || []), ...(last.stuck || []), stage])], passed: undefined })); fs.renameSync(d.file + '.stop', d.file);
       } catch { /* the next run comes sooner */ }
       try {
         fs.mkdirSync(path.dirname(d.log), { recursive: true });
         fs.appendFileSync(d.log, JSON.stringify({ at: began.toISOString(), action: 'hung', ms: Date.now() - began, stage }) + '\\n');
       } catch { /* a courtesy */ }
-      process.kill(process.pid, 'SIGKILL');
-    }, d.ms);
-  `, { eval: true, execArgv: [], workerData: { ms, file: path.join(state, 'build-sweep.json'), log: path.join(home, 'Library', 'Logs', 'housesitter', 'build-sweep.jsonl') } });
+      const end = () => process.kill(process.pid, 'SIGKILL');
+      setTimeout(end, 5000); // a rename can be stuck too
+      Promise.all(aside.map((dir) => new Promise((ok) => fs.lstat(dir, (e) => (e?.code === 'ENOENT' ? fs.rename(dir + d.mark, dir, ok) : ok()))))).then(end);
+    }, step);
+  `, { eval: true, execArgv: [], workerData: { ms, mark: ASIDE, file: path.join(state, 'build-sweep.json'), log: path.join(home, 'Library', 'Logs', 'housesitter', 'build-sweep.jsonl') } });
   w.on('error', () => {}); // without it a sweep still ends by its own times
   w.unref();
-  return { stage: (name) => w.postMessage(name), done: () => w.terminate() };
+  return { stage: (name) => w.postMessage(name), aside: (dirs) => w.postMessage(dirs), done: () => w.terminate() };
 }
 
 // Where each list of a sweep starts: at the entry the last run ran out of time at. A list that wasn't gone through keeps its place.

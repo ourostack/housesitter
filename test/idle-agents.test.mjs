@@ -492,17 +492,17 @@ test('a run that got stuck somewhere is followed by one that passes that over, a
     assert.deepEqual(passed.stages, ['idle agents']); assert.ok(fs.existsSync(old));
     assert.equal(Object.keys(passed.r.kept).filter((k) => /got stuck in it/.test(k)).length, 3); assert.equal(m.rows.length, 1);
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.equal(saved.stuck, undefined); assert.equal(saved.next.builds, '/a', 'its place waits for it');
+    assert.equal(saved.stuck, undefined); assert.equal(saved.passed, undefined); assert.equal(saved.next.builds, '/a', 'its place waits for it');
     const next = await go();
     assert.ok(['build output', 'temp folder', 'the end'].every((s) => next.stages.includes(s))); assert.ok(!fs.existsSync(old));
   } finally { m.done(); }
 });
 
-test('a place that cannot be saved on the way does not end the run', async () => {
-  const m = mac();
+test('on a disk too full to save anything a run still ends with its result, and passes nothing over', async () => {
+  const m = mac(), stages = [];
   try {
-    const r = await m.sweep(ON, {}, { writeSweep: (o) => { if (o.largest === undefined) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); m.deps.writeSweep(o); } });
-    assert.equal(r.action, 'swept'); assert.equal(m.rows.length, 1); assert.ok(m.lines.some((l) => /could not save where this run is \(ENOSPC\)/.test(l)));
+    const r = await m.sweep(ON, { onStage: (s) => stages.push(s) }, { readSweep: () => ({ at: 5, stuck: ['temp folder'] }), writeSweep: () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); } });
+    assert.equal(r.action, 'swept'); assert.equal(m.rows.length, 1); assert.ok(stages.includes('temp folder')); assert.ok(m.lines.some((l) => /could not save where this run is \(ENOSPC\)/.test(l)));
   } finally { m.done(); }
 });
 
@@ -514,7 +514,7 @@ test('a search whose time ran out before every checkout was listed keeps its pla
 });
 
 test('only a real build-sweep that has something to do is watched, and it is let go at the end', async () => {
-  const m = mac(), seen = [], watch = () => { seen.push('on'); return { stage: (s) => seen.push(s), done: async () => seen.push('off') }; };
+  const m = mac(), seen = [], watch = () => { seen.push('on'); return { stage: (s) => seen.push(s), aside: () => {}, done: async () => seen.push('off') }; };
   try {
     await runBuildSweep({ dry_run: true, t: ON }, m.deps, () => {}, watch);
     assert.equal((await runBuildSweep({ if_due: true, t: ON }, { ...m.deps, readSweep: () => ({ at: m.now }) }, () => {}, watch)).action, 'not-due');
@@ -544,18 +544,34 @@ test("another user's temp folders are left alone and not measured", async (t) =>
 test('a sweep stuck in a call that never returns is ended, and its log names the stage', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-')), state = path.join(home, 'st');
   try {
-    write(path.join(state, 'build-sweep.json'), JSON.stringify({ at: 5, next: { builds: '/a' } }));
+    write(path.join(state, 'build-sweep.json'), JSON.stringify({ at: 5, next: { builds: '/a' }, passed: ['idle agents'] }));
+    for (const d of [`free${ASIDE}`, `taken${ASIDE}`, 'taken', `gone${EMPTYING}`]) write(path.join(home, d, 'f'), d);
     const code = `const { sweepHardStop } = await import(${JSON.stringify(new URL('../src/disk-prune.mjs', import.meta.url).href)});
-      const s = sweepHardStop({ ms: 500, home: ${JSON.stringify(home)}, state: ${JSON.stringify(state)} }); s.stage('temp folder');
+      const s = sweepHardStop({ ms: 500, home: ${JSON.stringify(home)}, state: ${JSON.stringify(state)} }); s.stage('temp folder'); s.aside(${JSON.stringify(['free', 'taken', 'gone'].map((n) => path.join(home, n)))});
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);`;
     const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'inherit' });
     assert.equal(await new Promise((ok) => p.on('exit', (_, signal) => ok(signal))), 'SIGKILL');
     const log = fs.readFileSync(path.join(home, 'Library', 'Logs', 'housesitter', 'build-sweep.jsonl'), 'utf8'), row = JSON.parse(log);
     assert.ok(log.endsWith('}\n')); assert.equal(row.action, 'hung'); assert.equal(row.stage, 'temp folder');
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'build-sweep.json'), 'utf8'));
-    assert.ok(saved.at > 5, 'the same run does not start again ten minutes later'); assert.deepEqual(saved.next, { builds: '/a' }); assert.deepEqual(saved.stuck, ['temp folder']);
+    assert.ok(saved.at > 5, 'the same run does not start again ten minutes later'); assert.deepEqual(saved.next, { builds: '/a' }); assert.deepEqual(saved.stuck, ['idle agents', 'temp folder']); assert.equal(saved.passed, undefined);
+    // What it had set aside has its name again, unless something else took that.
+    assert.deepEqual(fs.readdirSync(home).filter((n) => /free|taken|gone/.test(n)).sort(), ['free', `gone${EMPTYING}`, 'taken', `taken${ASIDE}`]); assert.equal(fs.readFileSync(path.join(home, 'taken', 'f'), 'utf8'), 'taken');
     // One that ends in time is not touched.
     const s = sweepHardStop({ ms: 300, home, state }); await s.done(); await new Promise((ok) => setTimeout(ok, 500));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a run that was asleep for longer than it may take is not taken for a stuck one', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nap-'));
+  try {
+    const code = `const { sweepHardStop } = await import(${JSON.stringify(new URL('../src/disk-prune.mjs', import.meta.url).href)});
+      const s = sweepHardStop({ ms: 3000, home: ${JSON.stringify(home)}, state: ${JSON.stringify(home)} }); s.stage('temp folder');
+      await new Promise((ok) => setTimeout(ok, 300)); console.log('up'); await new Promise((ok) => setTimeout(ok, 1000)); s.stage('idle agents'); await new Promise((ok) => setTimeout(ok, 300)); await s.done();`;
+    const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] }), end = new Promise((ok) => p.on('exit', (n, signal) => ok(signal ?? n)));
+    await new Promise((ok) => p.stdout.once('data', ok));
+    p.kill('SIGSTOP'); await new Promise((ok) => setTimeout(ok, 4000)); p.kill('SIGCONT');
+    assert.equal(await end, 0); assert.deepEqual(fs.readdirSync(home), []);
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
