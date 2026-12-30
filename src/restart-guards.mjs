@@ -139,9 +139,13 @@ function settled(s, worked, summary, said) {
   const reports = (re) => clauses.some((c) => news(re, c));
   const awaited = event ? s.slice(event.index) : s;
   const startupWait = /^(?:still )?waiting for (?:the )?server to start[.!]?$/i.test(s);
-  const startup = /^(?:when|once|as soon as) (?:the )?(?:server|app) (?:starts|is (?:up|ready))[.!]?$/i.test(awaited);
+  const startup = /^(?:when|once|as soon as) (?:the )?(server|app) (?:starts|is (?:up|ready))[.!]?$/i.exec(awaited);
   if (startupWait || startup) {
-    const last = parts.findLast((c) => NOT_STARTED.test(c) || STARTED.test(c));
+    const target = startupWait ? 'server' : startup[1].toLowerCase();
+    const last = parts.findLast((c) => {
+      const subject = /\b(server|app)\b/i.exec(c);
+      return (!subject || subject[1].toLowerCase() === target) && (NOT_STARTED.test(c) || STARTED.test(c));
+    });
     if (last && NOT_STARTED.test(last)) return false;
     if (startupWait && reports(/^fixed$/i) && reports(/^tested$/i)) return true;
   }
