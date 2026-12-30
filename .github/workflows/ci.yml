@@ -18,6 +18,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   app-changes:
+    if: inputs.peer-proof == ''
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
@@ -36,6 +37,7 @@ jobs:
     permissions: { contents: read, issues: write }
     uses: ./.github/workflows/app.yml
   node:
+    if: inputs.peer-proof == ''
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -86,6 +88,7 @@ jobs:
             ${{ runner.temp }}/node-tests.tap
       - run: node bin/housesitter.mjs demo
   sitter:
+    if: inputs.peer-proof == ''
     name: sitter on python ${{ matrix.python }}
     # ubuntu-latest moved to 26.04 on 2026-11-16, which has no Python 3.9 build; 24.04 still does.
     runs-on: ubuntu-24.04
@@ -115,6 +118,7 @@ jobs:
       - name: Check in by hand with no settings, then preserve installed behavior
         run: node --test --test-name-pattern='manual check-in|on a new Mac|reinstalling|a failed or held minute job' test/house-agent.test.mjs
   actions:
+    if: inputs.peer-proof == ''
     # The generator runs TypeScript as it is, which needs Node 22.18 or later.
     name: actions
     runs-on: ubuntu-latest
@@ -126,6 +130,7 @@ jobs:
           node-version: 22
       - run: node tools/ouro-actions/ouro-actions.mts check actions/housesitter.actions.mts actions/generated
   reports:
+    if: inputs.peer-proof == ''
     name: synthetic failure-report recipients
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -204,9 +209,9 @@ jobs:
           trap 'rmdir "$TMPDIR"' EXIT
           PEER_PROOF_PACKAGE="$prefix/node_modules/@ouro.bot/housesitter" PEER_PROOF_OURO="$prefix/native/ouro-v2" \
             node --test --test-name-pattern='native peer proof|late keyed peer answer' test/peer.test.mjs | tee "$prefix/result.tap"
-          grep -E '^# (Hosted peer proof:|tests |pass |fail )' "$prefix/result.tap" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -E '^# (Native peer proof:|tests |pass |fail )' "$prefix/result.tap" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && inputs.peer-proof == ''
         with:
           name: isolated-mac-peer-reply
           path: |

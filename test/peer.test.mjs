@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,9 +34,11 @@ async function fakeGists(gists) {
       const send = (code, obj, headers = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...headers }); res.end(obj === undefined ? '' : typeof obj === 'string' ? obj : JSON.stringify(obj)); };
       if (kind === 'raw') return send(200, gists[id][file]);
       if (kind !== 'gists' || !gists[id]) return send(404, { message: 'Not Found' });
-      if (req.method === 'PATCH' && fail.length) { const f = fail.shift(); return send(f.status, { message: f.message }, f.headers || {}); }
       if (req.method === 'PATCH') {
+        const f = fail.shift();
+        if (f && !f.afterWrite) return send(f.status, { message: f.message }, f.headers || {});
         for (const [n, f] of Object.entries(body.files)) { if (f === null) delete gists[id][n]; else gists[id][n] = f.content; }
+        if (f) return send(f.status, { message: f.message }, f.headers || {});
         return send(200, { id }, { ETag: etag(id) });
       }
       if (req.headers['if-none-match'] === etag(id)) return send(304, undefined, { ETag: etag(id) });
@@ -107,6 +110,7 @@ test('a late keyed peer answer survives watcher restart and reuses its file afte
   const { gists, gh, dir, time, make, patches } = await setup();
   t.after(() => gh.close());
   gists[H_TO_O]['20261109T120000Z-000000a1.json'] = JSON.stringify({ id: 'a1', at: new Date(time.now).toISOString(), text: 'Is it ready?' });
+  fs.writeFileSync(path.join(dir, 'peer-watch.json'), JSON.stringify({ waking: [{ session: 'cli', ids: ['a1'] }] }));
   const attempts = [];
   let accepted = false, lost = true;
   const watch = () => {
@@ -119,8 +123,8 @@ test('a late keyed peer answer survives watcher restart and reuses its file afte
     return peerWatch({
       p, dir, home: dir, agent: 'ada', ouro: '/bin/ouro', bin: 'hs', clock: () => time.now,
       probe: async () => true, has: () => accepted, exec: async () => ({ code: 1, stderr: 'ada runs on ouro-v2' }),
-      turn: async ({ inboundKey, replyFile }) => {
-        attempts.push({ inboundKey, replyFile });
+      turn: async ({ inboundKey, replyFile, session }) => {
+        attempts.push({ inboundKey, replyFile, session });
         if (attempts.length === 2) {
           accepted = true;
           fs.writeFileSync(replyFile, JSON.stringify({ ax: 'outcome/1', state: 'done', data: { status: 'duplicate', text: 'already handled' } }));
@@ -134,12 +138,20 @@ test('a late keyed peer answer survives watcher restart and reuses its file afte
   await watch().tick();
   assert.equal(attempts.length, 2);
   assert.equal(attempts[0].inboundKey, attempts[1].inboundKey);
+  assert.match(attempts[0].session, /^peer-[0-9a-f]{64}$/, 'a retry after upgrading cannot join an unrelated CLI turn');
+  assert.equal(attempts[0].session, attempts[1].session);
   assert.equal(patches().length, 0, 'a duplicate receipt is not a reply');
   fs.writeFileSync(attempts[0].replyFile, JSON.stringify({ ax: 'outcome/1', state: 'done', data: { status: 'completed', text: 'Yes, it is ready.' } }));
   await assert.rejects(watch().tick(), /stopped just after sending/);
   time.now += 30e3;
+  const readFile = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === attempts[1].replyFile) throw Object.assign(new Error('synthetic read fault'), { code: 'EIO' });
+    return readFile(file, ...args);
+  });
   await watch().tick();
   await watch().tick();
+  assert.match(readFile(path.join(dir, 'peer-watch.log'), 'utf8'), /could not read peer turn result for a1 \(EIO\)/);
   assert.equal(attempts.length, 2, 'retrying the send never starts a new turn');
   assert.equal(patches().length, 2, 'the interrupted write was retried once');
   assert.deepEqual(patches()[0].body, patches()[1].body, 'both writes refer to the identical gist file and message');
@@ -159,9 +171,12 @@ test('native peer proof: the original own-trust turn answers over the link once'
   const home = fs.mkdtempSync(path.join(scratchRoot, 'native-'));
   const bundle = path.join(home, 'AgentBundles', 'ada.ouro');
   const dir = path.join(home, 'peer');
+  const macCli = process.platform === 'darwin' && installed;
+  const config = path.join(dir, 'config.json');
   const lane = { provider: 'github-copilot', model: 'synthetic-peer' };
   fs.mkdirSync(path.join(bundle, 'psyche'), { recursive: true });
   fs.mkdirSync(dir);
+  fs.writeFileSync(config, JSON.stringify({ macs: { fixture: {} } }));
   fs.writeFileSync(path.join(bundle, 'agent.json'), JSON.stringify({ name: 'ada', outward: lane, inner: lane, senses: {}, desk: false, autoUpdate: false }));
   fs.writeFileSync(path.join(bundle, 'psyche', 'SOUL.md'), 'You are a synthetic peer in a disposable test.');
 
@@ -205,7 +220,7 @@ test('native peer proof: the original own-trust turn answers over the link once'
   const ready = path.join(bundle, 'state', 'daemon.json');
   const children = new Set();
   const launch = (file, args, opts) => {
-    const child = spawn(file, args, { ...opts, cwd: home, env });
+    const child = spawn(file, args, { ...opts, cwd: home, env: { ...env, ...opts.env } });
     const done = once(child, 'close');
     children.add(child);
     void done.then(() => children.delete(child), () => children.delete(child));
@@ -238,6 +253,15 @@ test('native peer proof: the original own-trust turn answers over the link once'
   const gists = { in: {}, out: {} };
   const gh = await fakeGists(gists);
   t.after(() => gh.close());
+  if (macCli) {
+    const socket = net.createServer((connection) => connection.destroy());
+    socket.listen('/tmp/ouroboros-daemon.sock');
+    await once(socket, 'listening');
+    t.after(() => new Promise((resolve) => socket.close(resolve)));
+    const localBin = path.join(home, '.local', 'bin');
+    fs.mkdirSync(localBin, { recursive: true });
+    fs.symlinkSync(nativeOuro, path.join(localBin, 'ouro-v2'));
+  }
   const insert = (id, text) => {
     const at = Date.now();
     gists.in[`${stamp(at)}-${id}.json`] = JSON.stringify({ id, at: new Date(at).toISOString(), text });
@@ -262,43 +286,60 @@ test('native peer proof: the original own-trust turn answers over the link once'
       return child;
     } }),
   });
+  const tick = async () => {
+    if (!macCli) return watch().tick();
+    const { child, done } = launch(process.execPath, [path.join(installed, 'bin', 'housesitter.mjs'),
+      'peer', 'watch', 'fixture', '--once', '--agent', 'ada', '--why', 'synthetic peer verification'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { HOUSESITTER_CONFIG: config, HOUSESITTER_GITHUB_API: gh.url, HOUSESITTER_PEER_IN: 'in', HOUSESITTER_PEER_OUT: 'out', GH_TOKEN: 'synthetic-gist-token' },
+    });
+    let diagnostic = '';
+    for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', (text) => { diagnostic += text; });
+    assert.equal((await done)[0], 0, diagnostic);
+  };
+  const writes = () => gh.requests.filter((r) => r.method === 'PATCH');
+  gh.fail.push({ status: 503, message: 'synthetic response lost', afterWrite: true },
+    { status: 429, message: 'synthetic backoff', headers: { 'Retry-After': '1' } });
 
   insert('000000a1', 'Is the synthetic fixture ready?');
-  await watch().tick();
+  await tick();
   await until('the original turn reaches the model', () => requests.length === 1);
-  const key = attempts[0][attempts[0].indexOf('--inbound-key') + 1];
+  const [{ idempotency_key: key, payload }] = journal();
   assert.equal(received(key), true);
   assert.deepEqual(journal().map((row) => row.idempotency_key), [key]);
-  assert.equal(JSON.parse(journal()[0].payload).trust, 'own');
+  const original = JSON.parse(payload);
+  assert.equal(original.trust, 'own');
   assert.deepEqual(gists.out, {}, 'the held turn has not answered yet');
-  await watch().tick();
-  assert.equal(attempts.length, 1);
+  await tick();
+  assert.deepEqual(journal().map((row) => row.idempotency_key), [key]);
   release();
-  await until('the original completed answer reaches the other peer', async () => {
-    await watch().tick();
-    return Object.keys(gists.out).length === 1;
+  await until('the original answer reaches the peer and its queued retry succeeds', async () => {
+    await tick();
+    return writes().length === 3;
   });
+  assert.deepEqual(writes().map((request) => request.body), Array(3).fill(writes()[0].body));
   assert.deepEqual(Object.values(gists.out).map((value) => {
     const { re, text, to, op } = JSON.parse(value);
     return { re, text, to, op };
   }), [{ re: '000000a1', text: 'The synthetic fixture is ready.', to: 'housesitter', op: undefined }]);
   assert.equal(requests.length, 1, 'one original model turn; there is no later turn to relay its reply');
 
-  const replay = launch(nativeOuro, attempts[0], { stdio: 'ignore' });
+  const replay = launch(nativeOuro, ['run-turn', '--bundle', bundle, '--session', original.session,
+    '--message', original.text, '--inbound-key', key, '--why', 'synthetic peer retry', '--json'], { stdio: 'ignore' });
   assert.equal((await replay.done)[0], 0);
-  await watch().tick();
+  await tick();
   assert.equal(requests.length, 1, 'the same inbound key does not start another model turn');
   assert.deepEqual(journal().map((row) => row.idempotency_key), [key]);
   assert.equal(Object.keys(gists.out).length, 1);
 
   insert('000000a2', 'Thanks; no reply needed.');
-  await watch().tick();
-  await until('intentional silence settles', async () => { await watch().tick(); return pending().length === 0; });
-  assert.equal(attempts.length, 2);
+  await tick();
+  await until('intentional silence settles', async () => { await tick(); return pending().length === 0; });
+  assert.equal(journal().length, 2);
   assert.equal(requests.length, 2);
-  assert.equal(gh.requests.filter((r) => r.method === 'PATCH').length, 1, 'only the one correlated answer was sent');
+  assert.equal(writes().length, 3, 'no more writes after the one logical answer and its transport retries');
   assert.match(fs.readFileSync(path.join(dir, 'peer-watch.log'), 'utf8'), /no peer reply needed for 000000a2/);
-  console.log('Hosted peer proof: one original keyed answer, one gist write, no new model call after replay, intentional silence.');
+  console.log(`Native peer proof: ${macCli ? 'installed watcher' : 'watcher modules'}; one original own-trust answer, identical outbox retry, no new turn after replay, intentional silence.`);
 });
 
 test('peer send: the first goes at once, one immutable file in the Ouroboros-to-Housesitter gist; files over a day old go in the same PATCH', async () => {

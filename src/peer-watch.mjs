@@ -149,10 +149,10 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     const inboundKey = wakeKey(batch.ids);
     // Keep an automatically relayed answer in its own conversation. Ouro can join waiting requests in
     // the same session after a restart; an ordinary CLI turn must not become part of a peer reply.
-    batch.session ??= `peer-${inboundKey.slice('housesitter-peer:'.length)}`;
     let taken = false;
     const accepted = () => taken ||= has(inboundKey);
     if (accepted()) { woke(st, batch); return; }
+    batch.session = `peer-${inboundKey.slice('housesitter-peer:'.length)}`;
     const re = messages.slice(-WAKE_SHOWN).findLast((m) => m.do !== 'ouro-up')?.id ?? null;
     let replyFile;
     if (re) {
@@ -168,10 +168,10 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     else backoff(batch, r.code && !r.timedOut ? `exit ${r.code}: ${oneLine(r.stderr || r.stdout, 300)}` : 'no receipt from ouro-v2');
   }
 
-  function turnResult(file) {
+  function turnResult(file, re) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
     catch (e) {
-      if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
+      if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) log(`could not read peer turn result for ${re} (${e.code || 'read failed'})`);
       return null; // absent or still being written by the detached run-turn client
     }
   }
@@ -179,7 +179,7 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
   async function returnReplies(st) {
     for (const [key, pending] of Object.entries(st.replies || {})) {
       const files = pending.attempts.map((_, i) => replyPath(key, i + 1));
-      const results = files.map(turnResult);
+      const results = files.map((file, i) => turnResult(file, pending.attempts[i].re));
       const i = pending.delivery?.attempt ?? results.findIndex((r) => r?.ax === 'outcome/1' && r.state === 'done'
         && r.data?.status === 'completed' && !r.data.approval && typeof r.data.text === 'string');
       if (i !== -1 && results[i] && has(key)) {
