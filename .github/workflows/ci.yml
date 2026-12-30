@@ -177,12 +177,12 @@ jobs:
             package="git+file://$GITHUB_WORKSPACE#$GITHUB_SHA"
             proof_sha="$GITHUB_SHA"
           elif [[ "$PROOF_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            package="github:ourostack/housesitter#$PROOF_REF"
             proof_sha=$(git ls-remote https://github.com/ourostack/housesitter.git "refs/tags/$PROOF_REF^{}" | cut -f1)
             if [[ -z "$proof_sha" ]]; then
               proof_sha=$(git ls-remote https://github.com/ourostack/housesitter.git "refs/tags/$PROOF_REF" | cut -f1)
             fi
             test -n "$proof_sha"
+            package="github:ourostack/housesitter#$proof_sha"
           else
             echo 'Use head or a published v0.x.y tag for the Mac peer proof' >&2
             exit 2
@@ -211,7 +211,7 @@ jobs:
             node --test --test-name-pattern='native peer proof|late keyed peer answer' test/peer.test.mjs | tee "$prefix/result.tap"
           grep -E '^# (Native peer proof:|tests |pass |fail )' "$prefix/result.tap" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: always() && inputs.peer-proof == ''
+        if: always()
         with:
           name: isolated-mac-peer-reply
           path: |
@@ -219,7 +219,7 @@ jobs:
             ${{ runner.temp }}/peer-proof/result.tap
   ci:
     name: ci
-    if: always()
+    if: always() && inputs.peer-proof == ''
     needs: [node, sitter, first-check-in, actions, reports, app-changes, app]
     runs-on: ubuntu-latest
     timeout-minutes: 2
