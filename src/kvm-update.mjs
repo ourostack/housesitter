@@ -158,6 +158,16 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
       if (since === null && !Object.keys(told).length && !pluginNotices.length) delete next[r.name];
       else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}), ...(pluginNotices.length ? { pluginNotices } : {}) };
     };
+    const sender = (to) => to === tell.recipient ? tell : tell.forRecipient?.(to);
+    for (const entry of pluginNotices) {
+      const send = sender(entry.to);
+      for (const [identity, { key, why }] of Object.entries(entry.pending)) {
+        if (!send?.received?.(key)) continue;
+        entry.heard = true;
+        delete entry.pending[identity];
+        if (!entry.closed && r.whys.plugin === why) told.plugin = why;
+      }
+    }
     const sendFailure = async (send, recipient) => {
       if (!r.whys.plugin || !recipient) return send(notice);
       let entry = pluginNotices.find((row) => row.to === recipient && !row.closed);
@@ -166,13 +176,17 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         pluginNotices.push(entry);
       }
       const why = r.whys.plugin;
-      const inboundKey = entry.pending[why] ??= `housesitter-plugin-failure:${randomUUID()}`;
+      const identity = JSON.stringify(due);
+      const { key: inboundKey } = entry.pending[identity] ??= { key: `housesitter-plugin-failure:${randomUUID()}`, why };
       remember();
       save(next); // A receipt can arrive after this job stopped waiting.
       const sent = await send(notice, { inboundKey });
       if (sent.ok) {
         entry.heard = true;
-        delete entry.pending[why];
+        delete entry.pending[identity];
+        told.plugin = why;
+        remember();
+        save(next);
       }
       return sent;
     };
@@ -208,21 +222,22 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         save(next);
       }
       const text = `${r.name}'s KVM: its Housesitter plugin is up to date again at ${r.plugin.installed}.`;
-      const pending = [];
       let delivered = false;
       for (const entry of pluginNotices) {
-        const send = entry.to === tell.recipient ? tell : tell.forRecipient?.(entry.to);
-        if (!send) { pending.push(entry); continue; }
-        entry.heard ||= Object.values(entry.pending).some((key) => send.received?.(key));
+        const send = sender(entry.to);
+        if (!send) continue;
         if (!entry.heard) {
-          if (send.received && Object.keys(entry.pending).length) pending.push(entry);
+          if (!send.received || !Object.keys(entry.pending).length) pluginNotices = pluginNotices.filter((row) => row !== entry);
           continue;
         }
         const inboundKey = `housesitter-plugin-recovery:${entry.id}`;
-        if (send.received?.(inboundKey) || (await send(text, { inboundKey })).ok) delivered = true;
-        else pending.push(entry);
+        if (send.received?.(inboundKey) || (await send(text, { inboundKey })).ok) {
+          pluginNotices = pluginNotices.filter((row) => row !== entry);
+          delivered = true;
+          remember();
+          save(next);
+        }
       }
-      pluginNotices = pending;
       if (delivered) {
         try { log(text); } catch { /* the log is a courtesy */ }
       }

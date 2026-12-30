@@ -118,7 +118,9 @@ test('a late plugin failure receipt and an interrupted recovery retain the same 
   await tellOfUpdates([failed], {}, route('caretaker'), undefined, undefined, save);
   assert.equal(attempts.length, 1);
   receipts.set(attempts[0].inboundKey, 'caretaker');
-  await tellOfUpdates([good], saved, route('bystander'), undefined, undefined, save);
+  const stillFailed = await tellOfUpdates([failed], saved, route('bystander'));
+  assert.equal(attempts.length, 1, 'a late receipt suppresses the same fault after rerouting');
+  await tellOfUpdates([good], stillFailed, route('bystander'), undefined, undefined, save);
   assert.equal(attempts.length, 2);
   assert.match(attempts[1].text, /plugin is up to date again/);
   receipts.set(attempts[1].inboundKey, 'caretaker');
@@ -126,6 +128,41 @@ test('a late plugin failure receipt and an interrupted recovery retain the same 
   const nextVersion = { ...good, plugin: { ...good.plugin, installed: '99.0.0', release: '99.0.0' } };
   assert.deepEqual(await tellOfUpdates([nextVersion], saved, route('bystander')), {});
   assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'caretaker']);
+});
+
+test('a late plugin-only receipt cannot acknowledge a new sitter failure', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const failed = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const before = await tellOfUpdates([failed], {}, route('caretaker'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  const both = { ...failed, text: `${failed.text}. The sitter took no look`, whys: { ...failed.whys, sitter: 'look' } };
+  await tellOfUpdates([both], before, route('caretaker'));
+  assert.equal(attempts.length, 2);
+  assert.notEqual(attempts[0].inboundKey, attempts[1].inboundKey);
+  assert.match(attempts[1].text, /sitter took no look/);
+});
+
+test('a confirmed legacy recovery is saved before attempting another recipient', async () => {
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  const heard = [];
+  let interrupted = false, saved;
+  const route = (to) => Object.assign(async (text) => {
+    if (interrupted && to === 'bystander') throw new Error('test interruption');
+    if (/up to date again/.test(text)) heard.push(to);
+    return { ok: true };
+  }, { recipient: to, forRecipient: route });
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  state = await tellOfUpdates([invalid], state, route('bystander'));
+  interrupted = true;
+  await assert.rejects(tellOfUpdates([good], state, route('bystander'), undefined, undefined, (next) => {
+    saved = JSON.parse(JSON.stringify(next));
+  }), /test interruption/);
+  interrupted = false;
+  assert.deepEqual(await tellOfUpdates([good], saved, route('bystander')), {});
+  assert.deepEqual(heard, ['caretaker', 'bystander']);
 });
 
 test('an offline recipient with a pending plugin recovery does not hide a recurrence from another', async () => {
