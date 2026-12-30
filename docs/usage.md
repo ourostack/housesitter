@@ -10,7 +10,12 @@ It checks the box twice before the KVM gets any input, and again after the KVM h
 
 - the login window has exactly one box open, in the same place each time, and nothing covers its close button;
 - the KVM's live picture is exactly as large as the Mac's screen, and shows the box's English words and a round button there;
-- macOS says that the pointer is on the button and that a press there reaches this box, within the last 3 seconds.
+- macOS says that the pointer is on the button and that a press there reaches this box, within the last 3 seconds;
+- the KVM doesn't say that its mouse is offline or busy.
+
+The press goes out once, on a connection to the KVM that is already open, and only while those 3 seconds last. When it gets no answer, Housesitter lets go of the button and presses again only after a full new check.
+
+**A small gap remains.** A press that the KVM has accepted has no expiry. If the KVM's USB stalls at that moment, the press can reach the Mac late, at the place where the box was, whatever is there by then.
 
 Otherwise the box stays, and it tries again after five minutes. The latest reason is in `boxes[].why` in `memory.json`, and the one message to the Mac's agent has the first. It counts as closed once the box is gone from the list of windows, and the message says when one of the listed apps ended meanwhile. It needs the KVM's own API (an `endpoints` entry that answers): the GitHub outbox can't move and press apart. Every move and press is in the action log, written before it is sent.
 

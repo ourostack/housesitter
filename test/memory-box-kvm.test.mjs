@@ -179,6 +179,14 @@ test('a press that was never sent needs a new reading of the Mac before the next
   assert.deepEqual(moved.input, ['move', 'down']);
 });
 
+test('the KVM says for itself whether its mouse and its video work', async () => {
+  const says = (hid) => directTransport({ hid: async () => hid }).mouse();
+  assert.deepEqual(await says({ online: true, busy: false, mouse: { online: false } }), { online: false, busy: false });
+  assert.deepEqual(await says({ online: false, busy: true, mouse: { online: true } }), { online: false, busy: true });
+  assert.deepEqual(await says({ online: true, busy: false }), { online: true, busy: false });
+  assert.deepEqual(await says({}), { online: undefined, busy: undefined });
+});
+
 test('an old sitter is never asked for the kind of picture that can move the pointer', async () => {
   const asked = [], says = { '/api/info': {}, '/api/streamer': {} };
   const request = async ({ url }) => { const p = new URL(url).pathname; return p in says ? { status: 200, headers: {}, body: Buffer.from('{"result":{}}') } : { status: 503, headers: {}, body: Buffer.from('') }; };
