@@ -380,7 +380,7 @@ import Observation
     private func hear(_ it: Outgoing, _ kvm: KVM, _ got: Record) async throws {
         let key = kvm.url.absoluteString
         if let row = got.said.first(where: { $0.id == it.id }) {
-            guard try await !row.waiting || kvm.ask("/api/talk", ["go": it.id], as: Has.self).has == true else { return }
+            if row.waiting { guard try await kvm.ask("/api/talk", ["go": it.id], as: Has.self).has == true else { return } }
         } else {
             guard owns, outgoing == nil, try await !kvm.ask("/api/talk", ["cancel": it.id, "moved": true], as: Settled.self).sent, outgoing == nil else { return }
             // A record this long may only have dropped it.
