@@ -3321,7 +3321,9 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         bw["reported"] = True  # kept, because setting the KVM's clock moves both times
     if since(desktop, bw.get("proof_at")) or (same_kvm and bw.get("reported")):
         # The Mac's own watch runs once its user has logged in, and goes on behind a locked screen.
-        obs["used"], bw["typed_at"] = True, None
+        obs["used"] = True
+        if bw.get("typed_at"):
+            bw.update(typed_at=None, boot_at=None, pending=None)  # the password worked: this restart is over
     armed = boot_armed(bw, now, bcfg)
     new_usb = bw.get("usb_seen") is not None and obs["usb"] > bw["usb_seen"]
     obs["frame"] = None

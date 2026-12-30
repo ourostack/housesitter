@@ -989,11 +989,13 @@ class RestartOrLock(Base):
                     self.assertTrue(all(t < at for t in self.typed_at), (what, at, gap, self.typed_at))
 
     def test_a_failed_try_is_told_of_on_a_mac_with_no_watch(self):
-        for opens, told in ((None, 1), ("app", 0)):
+        then = (6, self.DARK), (110, self.LOCKED), (60, self.DARK), (700, self.LOCKED)
+        # After a long update it types at FileVault too.
+        for opens, before, tries, told in ((None, ((720, self.LOGO["logo-large"]),), 2, 1), ("app", (), 1, 0)):
             self.fresh()
             old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
-            k = self.run_mac((6, self.DARK), (720, self.LOGO["logo-large"]), (9, self.FILEVAULT), (6, self.DARK), (110, self.LOCKED), (60, self.DARK), (700, self.LOCKED), watch=False, opens=opens)
-            self.assertEqual((len(k.typed()), len([at for at, _ in self.sent if at > self.typed_at[0]])), (1, told), (opens, self.sent))
+            k = self.run_mac((6, self.DARK), *before, (9, self.FILEVAULT), *then, watch=False, opens=opens)
+            self.assertEqual((len(k.typed()), len([at for at, _ in self.sent if at > self.typed_at[-1]])), (tries, told), (opens, self.sent))
 
     def test_a_locked_screen_stays_locked_whatever_the_macs_own_watch_says(self):
         """None, one that can't reach the KVM, one that died before the restart, and one that is slow to report."""
