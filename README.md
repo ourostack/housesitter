@@ -78,6 +78,7 @@ config names only once it says unlocked. A confirmed lock produces one
 pending incident and an unlocked status produces one pending recovery update.
 Delivery requires the durable admission adapter owned by #1649; until that is
 connected, scheduled checks explicitly report pending delivery, not a sent notice.
+A notice the adapter says can never be sent is dropped, so its recovery and later incidents still go.
 A timeout or failed check means **unknown**, not locked or a
 revoked sign-in, and sends no notice: only doctor shows a keychain that never answers. The incident time is when the lock was first observed, not when
 it began; a changed `securityd` process is reported only after two observations

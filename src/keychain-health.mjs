@@ -171,7 +171,10 @@ export async function pass({ state, now = Date.now(), check = observe, tell = nu
         const event = next.pending[0];
         const inboundKey = `${event.id}:${event.phase}`;
         const result = await tell(event.text, { incident: { id: event.id, phase: event.phase }, actionable: true, inboundKey, logged: `keychain ${event.phase} (content not kept)` });
-        if (result?.ok !== true || result.admitted !== true || result.inboundKey !== inboundKey) throw new Error(`Keychain ${event.phase} notice was not accepted: ${result?.error || 'durable admission was not confirmed'}`);
+        // Settled: this key can never be sent, since its incident has recovered or already had a notice, or its recipient changed.
+        // Waiting for it would hold every later notice, so it is dropped. Any other failure keeps its place and is tried again.
+        const settled = result?.ok === false && result.settled === true;
+        if (!settled && (result?.ok !== true || result.admitted !== true || result.inboundKey !== inboundKey)) throw new Error(`Keychain ${event.phase} notice was not accepted: ${result?.error || 'durable admission was not confirmed'}`);
         next = { ...next, pending: next.pending.slice(1) };
         saveJson(fileOf(state), next);
       }

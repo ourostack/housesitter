@@ -318,3 +318,25 @@ test('recovery stays pending without support or an exact boolean receipt, even a
   assert.equal(new Set(keys).size, 1);
   assert.equal(readHealth(state).pending.length, 0);
 });
+
+test('a notice that can never be sent does not hold up its recovery or the next incident, and any other failure still does', async (t) => {
+  const state = fixture(t), told = [];
+  let refusal = { ok: false, blocked: true, error: 'synthetic refusal' };
+  const tell = async (text, { inboundKey }) => (inboundKey === closed ? refusal : (told.push(inboundKey), { ok: true, admitted: true, inboundKey }));
+  let closed;
+  const at = (n, status) => pass({ state, now: start + n * EVERY_MS, check: async () => sample(status), tell });
+  closed = `${(await pass({ state, now: start, check: async () => sample('locked') })).episode.id}:incident`;
+  await assert.rejects(at(1, 'unlocked'), /not accepted: synthetic refusal/);
+  await assert.rejects(at(2, 'locked'), /not accepted/);
+  for (const settled of ['true', 1]) {
+    refusal = { ok: false, settled };
+    await assert.rejects(at(2, 'locked'), /not accepted/);
+  }
+  assert.deepEqual(told, []);
+  refusal = { ok: false, blocked: true, settled: true, error: 'synthetic refusal' };
+  const next = await at(2, 'locked');
+  assert.deepEqual(told, [closed.replace(/incident$/, 'recovery'), `${next.episode.id}:incident`]);
+  assert.deepEqual(readHealth(state).pending, []);
+  await at(3, 'locked');
+  assert.equal(told.length, 2);
+});
