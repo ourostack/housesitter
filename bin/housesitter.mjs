@@ -333,7 +333,7 @@ async function updateKvms() {
   if (opt['dry-run']) return 0;
   if (process.env.HOUSESITTER_JOB === 'deploy') {
     const f = path.join(Copilot.stateDir(), 'kvm-updates.json'), before = Rec.readJson(f) ?? {};
-    const after = await KvmUpdate.tellOfUpdates(results, before, Rec.realTell({ state: Copilot.stateDir(), ...(loadConfig().fleet?.tell ? { agent: loadConfig().fleet.tell } : {}), notice: null }));
+    const after = await KvmUpdate.tellOfUpdates(results, before, Rec.realTell({ state: Copilot.stateDir(), ...(loadConfig().fleet?.tell ? { agent: loadConfig().fleet.tell } : {}), notice: null }), undefined, json ? undefined : (text) => say(`✓ ${text}`));
     if (JSON.stringify(after) !== JSON.stringify(before)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(after)); }
     return 0;
   }
