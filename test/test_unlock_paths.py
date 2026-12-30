@@ -860,16 +860,29 @@ class RestartOrLock(Base):
     def setUp(self):
         self.fresh()
 
-    def run_mac(self, *scenes, opens="desktop", cfg=None, secret=PW, fails=(), busy=(), between=None, kvm_up=40000, enumerates=True):
+    def run_mac(self, *scenes, opens="desktop", cfg=None, secret=PW, fails=(), busy=(), between=None, kvm_up=40000, enumerates=True, user_in=None, watch=True, state=None):
         """`scenes`: (seconds, picture) in order, after a dark screen and the keyboard enumerating again, which a restart
         and a wake both do. In the first scene that is a login screen, a click on the list of users brings its password
         field and the password brings `opens`; later ones only show what they say. `fails` and `busy`: (from, to) seconds
-        with no picture, or with a sitter that doesn't look. Time passes while it acts."""
+        with no picture, or with a sitter that doesn't look. `user_in`: the second somebody logs in; from then on, and once
+        the sitter has logged in, the Mac's own watch (`watch`) reports, whatever is on the screen. Time passes while it acts."""
         start, k, self.sent, self.typed_at = W.CLOCK_SET + 86400000, Keys(), [], []
         now, first = [start - (6000 if enumerates else 0)], next((i for i, (_, f) in enumerate(scenes) if f in (self.LOGIN, self.LOCKED)), None)
         sec = lambda: (now[0] - start) / 1000  # noqa: E731
         within = lambda spans: any(a <= sec() < b for a, b in spans)  # noqa: E731
         post = k.post
+        st = W.load("state.json", {})
+        st.update({"desktop_at": start - 90000, "watcher": {"by": "mini", "at": start - 60000} if watch else None}, **(state or {}))
+        W.save("state.json", st)
+        reported = [None]
+
+        def mac_reports():
+            since = min([t for t in (user_in, self.typed_at[0] if self.typed_at and opens else None) if t is not None], default=None)
+            if watch and since is not None and sec() >= since + 5 and (reported[0] is None or sec() - reported[0] >= 60):
+                reported[0] = sec()
+                st = W.load("state.json", {})
+                st["watcher"] = {"by": "mini", "at": now[0]}
+                W.save("state.json", st)
 
         def timed(path, *a, **kw):
             if path.startswith("/hid/print"):
@@ -892,6 +905,7 @@ class RestartOrLock(Base):
 
         def sleep(s):
             now[0] += int(s * 1000)
+            mac_reports()
         with patch.multiple(W, usb_last_enum=lambda **kw: 900.0 + (enumerates and now[0] >= start), hdmi_mode=lambda **kw: None if now[0] < start else (2560, 1440),
                             frame_raw=lambda *a, **kw: None if within(fails) else (b"", 2560, 1440), frame_features=frame, SLEEP=sleep,
                             startup_logo=lambda f: any(f is v for v in self.LOGO.values()),
@@ -903,6 +917,7 @@ class RestartOrLock(Base):
                 if between:
                     between(sec(), now[0])
                 now[0] += 3000
+                mac_reports()
         return k
 
     def fresh(self, trust="verified"):
@@ -919,67 +934,98 @@ class RestartOrLock(Base):
         self.assertEqual(k.posts, [], "no key, no click: %s" % (msg,))
         self.assertEqual(len(self.sent), 1, "its owner hears of it once: %s" % (msg,))
 
+    def restart(self, *then, logo=9):
+        return ((6, self.DARK), (logo, self.LOGO["logo-large"]), (6, self.DARK)) + then
+
     def test_a_restart_ends_logged_in(self):
         for name, logo in self.LOGO.items():
             for screen in (self.LOGIN, self.LOCKED):
                 self.fresh()
-                self.assertLoggedIn(self.run_mac((6, self.DARK), (9, logo), (6, self.DARK), (60, screen)), name)
+                self.assertLoggedIn(self.run_mac((6, self.DARK), (9, logo), (6, self.DARK), (300, screen)), name)
+                self.assertGreaterEqual(self.typed_at[0], 21 + 180)
 
     def test_a_restart_past_filevault_ends_logged_in_though_no_look_caught_the_logo(self):
         old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
-        self.assertLoggedIn(self.run_mac((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK), (60, self.LOGIN)))
+        self.assertLoggedIn(self.run_mac((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK), (300, self.LOGIN)))
 
     def test_a_wake_to_the_lock_screen_or_the_list_of_users_is_left_alone(self):
         for screen in (self.LOCKED, self.LOGIN):
-            self.fresh()
-            self.assertLeftAlone(self.run_mac((6, self.DARK), (120, screen)))
-
-    def test_a_mac_locked_after_its_restart_is_left_alone_whatever_was_seen_meanwhile(self):
-        """It is locked `gap` seconds after its login screen went, before the sitter had typed there."""
-        restart = ((3, self.DARK), (6, self.LOGO["logo-large"]), (6, self.LOGIN))
-        for gap in (3, 9, 12, 15, 24, 30, 45, 60):
-            for what, meanwhile, how in (("a desktop", LUM["desktop"], {}), ("an app", self.APP, {}), ("a dark screen", self.DARK, {}),
-                                         ("no picture", self.APP, {"fails": [(15, 15 + gap)]}), ("a busy sitter", self.APP, {"busy": [(15, 15 + gap)]})):
-                if gap < 12 and how:
-                    continue  # too short to log in and lock: a passing failure, below
+            for user_in in (None, 0):  # None: a watch that has stopped reporting
                 self.fresh()
-                self.assertEqual(self.run_mac(*restart, (gap, meanwhile), (120, self.LOCKED), **how).posts, [], (what, gap))
+                self.assertLeftAlone(self.run_mac((6, self.DARK), (400, screen), user_in=user_in))
+                self.assertIn("If you locked it, there is nothing to do", self.sent[0][1])
+
+    def test_a_mac_locked_after_its_restart_is_left_alone_however_little_was_seen(self):
+        """Somebody logs in at `at` and locks it `gap` seconds later: automatic login, FileVault, or by hand while it waits.
+        A desktop is caught, or nothing is: an app, no picture, or a sitter busy elsewhere."""
+        for at in (15, 21, 60, 150):
+            for gap in (6, 9, 15, 45):
+                for what, meanwhile, how in (("a desktop", LUM["desktop"], {}), ("an app", self.APP, {}), ("a dark screen", self.DARK, {}),
+                                             ("no picture", self.APP, {"fails": [(at, at + gap)]}), ("a busy sitter", self.APP, {"busy": [(at, at + gap)]})):
+                    self.fresh()
+                    wait = ((at - 15, self.LOCKED),) if at > 15 else ()
+                    k = self.run_mac((6, self.DARK), (9, self.LOGO["logo-large"]), *wait, (gap, meanwhile), (400, self.LOCKED), user_in=at, **how)
+                    self.assertEqual(k.posts, [], (what, at, gap))
+
+    def test_somebody_who_logs_in_as_it_is_about_to_is_never_followed_by_its_password(self):
+        for busy in (12, 15, 30):
+            for at in range(150, 201, 3):
+                self.fresh()
+                k = self.run_mac(*self.restart((400, self.LOCKED)), user_in=at, busy=[(at, at + busy)])
+                self.assertTrue(all(t < at for t in self.typed_at), (at, busy, self.typed_at))
+
+    def test_a_report_while_it_clicks_stops_it(self):
+        self.run_mac(*self.restart((400, self.LOGIN)))
+        clicked = self.typed_at[0]
+        self.fresh()
+        k = self.run_mac(*self.restart((400, self.LOGIN)), user_in=clicked - 6)
+        self.assertEqual(k.typed(), [])
+
+    def test_without_the_macs_own_watch_it_waits_and_says_why(self):
+        day = W.CLOCK_SET + 86400000
+        for how in ({"watch": False}, {"state": {"watcher": {"by": "mini", "at": day - 3600000}}}):
+            self.fresh()
+            self.assertLeftAlone(self.run_mac(*self.restart((400, self.LOCKED)), **how))
+            self.assertIn("It restarted to its login screen, and its housesitter can't log it in: the Mac's own watch", self.sent[0][1])
 
     def test_a_mac_it_logged_in_and_somebody_then_locked_is_left_alone(self):
         for screen in (self.LOGIN, self.LOCKED):
             for opens in ("desktop", "app"):
-                for stays in (24, 30, 36, 48, 75):
+                for stays in (210, 225, 240, 300):
                     self.fresh()
-                    k = self.run_mac((3, self.DARK), (6, self.LOGO["logo-large"]), (stays, screen), (120, self.LOCKED), opens=opens)
-                    self.assertLessEqual(len(k.typed()), 1, (opens, stays))
-                    self.assertTrue(all(at < 9 + stays for at in self.typed_at), (opens, stays, self.typed_at))
+                    k = self.run_mac((3, self.DARK), (6, self.LOGO["logo-large"]), (stays, screen), (400, self.LOCKED), opens=opens)
+                    self.assertEqual(len(k.typed()), 1, (opens, stays))
+                    self.assertLess(self.typed_at[0], 9 + stays)
 
-    def test_a_long_dark_or_the_rules_seeing_a_desktop_ends_it(self):
-        logo = self.LOGO["logo-large"]
-        for dark in (15, 30, 60):
-            self.fresh()
-            self.assertLeftAlone(self.run_mac((6, self.DARK), (9, logo), (dark, self.DARK), (120, self.LOCKED)), dark)
-
-        for key in ("desktop_at", "watcher"):
-            def somebody_is_in(sec, now):
-                if sec == 15:
-                    st = W.load("state.json", {})
-                    st[key] = {"at": now} if key == "watcher" else now
-                    W.save("state.json", st)
-            self.fresh()
-            self.assertEqual(self.run_mac((6, self.DARK), (9, logo), (6, self.DARK), (120, self.LOCKED), between=somebody_is_in).posts, [], key)
+    def test_the_rules_seeing_a_desktop_ends_it(self):
+        def rules_saw_a_desktop(sec, now):
+            if sec == 60:
+                st = W.load("state.json", {})
+                st["desktop_at"] = now
+                W.save("state.json", st)
+        self.assertEqual(self.run_mac(*self.restart((400, self.LOCKED)), between=rules_saw_a_desktop).posts, [])
 
     def test_a_startup_picture_inside_somebodys_session_proves_nothing(self):
-        for before in (3, 30, 20 * 60):
-            self.fresh()
-            k = self.run_mac((3, self.DARK), (before, self.APP), (12, self.LOGO["logo-large"]), (3, self.APP), (120, self.LOCKED))
-            self.assertEqual(k.posts, [], before)
-
-    def test_one_failed_picture_at_any_moment_changes_nothing(self):
-        for screen in (self.LOGIN, self.LOCKED):
-            for at in range(0, 60):
+        """A full-screen virtual machine starting, right after a wake or a power cut only the KVM had."""
+        for before in (0, 3, 30, 20 * 60):
+            for how in ({}, {"kvm_up": 5, "enumerates": False}):
                 self.fresh()
-                self.assertLoggedIn(self.run_mac((6, self.DARK), (9, self.LOGO["logo-large"]), (6, self.DARK), (90, screen), fails=[(at, at + 1)]), at)
+                k = self.run_mac((3, self.DARK), (before, self.APP), (12, self.LOGO["logo-large"]), (3, self.APP), (400, self.LOCKED), user_in=-60, **how)
+                self.assertEqual(k.posts, [], (before, how))
+
+    def test_one_odd_look_changes_nothing(self):
+        bare = dict(self.APP)  # the logo before its bar, or anything else it doesn't know
+        for at in (15, 18, 21, 24, 60, 120):
+            self.fresh()
+            k = self.run_mac((6, self.DARK), (at - 6, self.LOGO["logo-large"]) if at < 21 else (9, self.LOGO["logo-large"]), *(((at - 15, self.LOGIN),) if at >= 21 else ()), (3, bare), (400, self.LOGIN))
+            if at < 21:
+                self.assertLoggedIn(k, at)
+            else:
+                self.assertEqual(self.sent, [], at)
+        for screen in (self.LOGIN, self.LOCKED):
+            for at in (0, 3, 9, 15, 21, 60, 150, 195, 198, 201, 204, 207):
+                self.fresh()
+                self.assertLoggedIn(self.run_mac(*self.restart((400, screen)), fails=[(at, at + 1)]), at)
 
     def test_a_restart_it_cannot_log_in_says_why_once_however_long_it_took(self):
         why = "It restarted to its login screen, and its housesitter can't log it in: "
@@ -995,26 +1041,32 @@ class RestartOrLock(Base):
     def test_an_update_longer_than_the_boot_watch_still_ends_logged_in(self):
         for minutes in (17, 60):
             self.fresh()
-            k = self.run_mac((6, self.DARK), (minutes * 60, self.LOGO["logo-small"]), (6, self.DARK), (60, self.LOGIN))
+            k = self.run_mac((6, self.DARK), (minutes * 60, self.LOGO["logo-small"]), (6, self.DARK), (300, self.LOGIN))
             self.assertEqual(k.typed(), [b"correct horse"], minutes)
 
-    def test_a_password_that_does_not_open_it_is_tried_once_and_told(self):
-        k = self.run_mac((6, self.DARK), (9, self.LOGO["logo-large"]), (300, self.LOCKED), opens=None)
+    def test_a_password_that_does_not_open_it_is_tried_once_and_told_only_once_a_slow_login_would_be_done(self):
+        k = self.run_mac(*self.restart((600, self.LOCKED)), opens=None)
         self.assertEqual(len(k.typed()), 1)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("the password it typed didn't open it", self.sent[0][1])
+        self.assertGreater(self.sent[0][0], self.typed_at[0] + 120)
+        self.fresh()
+        k = self.run_mac(*self.restart((300, self.LOCKED), (120, self.LOCKED), (30, LUM["desktop"])), opens=None, user_in=270)
+        self.assertEqual((len(k.typed()), self.sent), (1, []), "a login that took a minute")
 
     def test_a_power_cut_that_takes_the_kvm_down_too(self):
+        old = {"boot": {"kvm_boot": "b0", "usb_seen": 900.0, "proof_at": W.CLOCK_SET + 1000, "restart": {"phase": "over"}}}
         for up in (5, 60, 120):
+            for state in (None, old):
+                self.fresh()
+                k = self.run_mac((21, self.LOGO["logo-large"]), (6, self.DARK), (300, self.LOGIN), kvm_up=up, enumerates=False, state=state)
+                self.assertLoggedIn(k, up)
             self.fresh()
-            k = self.run_mac((21, self.LOGO["logo-large"]), (6, self.DARK), (60, self.LOGIN), kvm_up=up, enumerates=False)
-            self.assertLoggedIn(k, up)
-            self.fresh()
-            k = self.run_mac((6, self.DARK), (300, self.LOCKED), kvm_up=up, enumerates=False)
+            k = self.run_mac((6, self.DARK), (400, self.LOCKED), kvm_up=up, enumerates=False)
             self.assertEqual(k.posts, [], "only the KVM lost power: %s" % up)
 
     def test_a_kvm_that_restarted_forgets_the_restart_it_saw(self):
-        r = {"phase": "login", "proof": 500, "look": 505}
+        r = {"phase": "login", "proof": 500, "look": 505, "since": 503, "clear": 503}
         self.assertEqual(W.restart_step(r, "login", 508)["phase"], "login")
         self.assertEqual(W.restart_step(r, "login", 40)["phase"], "over")
         obs = {"usb": 1.0, "mode": (2560, 1440), "frame": self.LOCKED, "prompt_visible": True, "prompt_kind": "lock", "kvm_boot": "b2"}
