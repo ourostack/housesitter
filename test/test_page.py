@@ -129,7 +129,10 @@ class CheckIn(PageCase):
             self.assertEqual([(m["name"], m["word"], m.get("display_names")) for m in page.macs(NOW)], [(own, "Needs a look", ["Shop"]), (clean, "Awake", None)])
 
     def test_a_line_with_nothing_to_read_in_it_is_not_one(self):
-        self.assertEqual([page.line(v, 64) for v in ("\u200b", " ", "\u00a0\u200e", "\u200bx", "\uf8ff")], [False, False, False, True, True])
+        self.assertEqual([page.line(v, 64) for v in ("\u200b", " ", "\u00a0\u200e", "\u200bx", "\uf8ff")], [False, True, False, True, True])
+        self.assertIsNone(page.check_in({"name": "Studio", "agent": " ", "problems": ["disk 3 GB free"]}, "s", NOW), "an older Mac says this")
+        self.assertIsNone(page.check_in({"name": " ", "problems": ["disk 3 GB free"]}, "t", NOW))
+        self.assertEqual([(m["name"], m["agent"]) for m in page.load("macs.json", {}).values() if m["problems"] == ["disk 3 GB free"]], [("Studio", None), ("A Mac with no name", None)])
 
     def test_memory_usage_stays_visible_without_replacing_the_kvms_status(self):
         problems = ["macOS's box saying that memory ran out is open on its screen", "most memory now: copilot 24.0 GB, claude 6.0 GB"]

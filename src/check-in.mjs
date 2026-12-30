@@ -152,17 +152,19 @@ export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID
 // name. One on an older release also refuses every invisible character, every space but the plain one, and any character
 // newer than its Python (a new emoji), which this Mac can't tell: that one waits until the KVM has updated.
 const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
+// The same for a name that a KVM has to know again: one no KVM refuses goes as it is, with any space around it.
+const known = (s, most) => { const p = printable(s ?? '', most); return p === String(s).replace(/^ +| +$/g, '') && [...String(s)].length <= most ? s : p; };
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
 export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, cleaner = null, prompts = [], run = spawnSync }) {
   // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
   const names = !fleet.name && printable(fleet.agent ?? '', 64) && !gone ? goodNames(fleet.agent, run) : [];
   const raw = { name: fleet.name || hostname.replace(/\.local$/, ''), agent: [fleet.agent, fleet.tell].find((a) => printable(a ?? '', 64)) };
-  const agent = raw.agent ? printable(raw.agent, 64) : null;
+  const agent = raw.agent ? known(raw.agent, 64) : null;
   const said = [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])];
-  const name = [fleet.name, hostname.replace(/\.local$/, ''), agent && `${agent.slice(0, 58)}'s Mac`].map((n) => printable(n ?? '', 64)).find(Boolean) || 'A Mac with no name';
+  const name = known([fleet.name, hostname.replace(/\.local$/, ''), agent && `${printable(agent, 58)}'s Mac`].find((n) => printable(n ?? '', 64)) || 'A Mac with no name', 64);
   // What the KVM may already know it by, where cleaning changed it.
-  const full = Object.fromEntries(Object.entries(raw).filter(([k, v]) => v && v !== { name, agent }[k] && printable(v, 1)));
+  const full = Object.fromEntries(Object.entries(raw).filter(([k, v]) => v && v !== { name, agent }[k] && printable(v, 64)));
   return { name, ...(Object.keys(full).length ? { full } : {}), ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
     agent, sleeps, gone, problems: said.map((p) => printable(p, 300)).filter(Boolean) };
 }

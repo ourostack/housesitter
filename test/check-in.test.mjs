@@ -70,6 +70,9 @@ test('no name of a program, a window or a Mac makes a KVM refuse a check-in', ()
   said.push(record({ fleet: { name: 'The\u00a0Workshop', agent: '\u200eBirch' }, freeGb: 200 }), record({ fleet: { agent: 'Birch' }, hostname: 'x', freeGb: 200, run: mac('The\u00a0Work shop', 'Mac mini') }));
   assert.deepEqual([said.at(-2).name, said.at(-2).agent, said.at(-1).display_names[0]], ['The Workshop', 'Birch', 'The Work shop']);
   assert.deepEqual([said.at(-2).full, said.at(-1).full], [{ name: 'The\u00a0Workshop', agent: '\u200eBirch' }, undefined], 'what its own KVM may know it by');
+  // Its KVM matches it by the exact name: on an older release `name`, on this one `full` where there is one.
+  for (const name of [' Studio', 'Studio ', 'The  Studio']) for (const r of [record({ fleet: { name, agent: name }, freeGb: 200 })]) assert.deepEqual([r.name, r.agent, r.full], [name, name, undefined]);
+  for (const name of ['\u00a0Studio', '\uf8ff Studio', '\u0378 Studio', '\u200eStudio', 'x'.repeat(75)]) assert.equal(record({ fleet: { name }, freeGb: 200 }).full.name, name);
   const nameless = [{ name: '\u200b' }, { name: ' ', agent: 'Birch' }].flatMap((fleet) => ['oak-mini.local', '\u200b.local'].map((hostname) => record({ fleet, hostname, freeGb: 200, run: mac('', 'Mac mini') })));
   assert.deepEqual(nameless.map((r) => r.name), ['oak-mini', 'A Mac with no name', 'oak-mini', "Birch's Mac"]);
   said.push(...nameless);
