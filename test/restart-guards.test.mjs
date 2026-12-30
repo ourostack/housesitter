@@ -83,10 +83,12 @@ for (const [waiting, words] of [
     "The app can't be released until Apple approves it.", 'Let me check in the morning.', 'Reminder set for 9am.',
     'Blocked by design review.', 'Waiting for review: not done.', 'Back to the app when CI passes.',
     "We can't fail over until we rule out any more writes.", 'Resuming work on the app layout when the build finishes.',
-    "QA signed off, but we're still blocked by Design."]],
+    "QA signed off, but we're still blocked by Design.", 'The release check will run tomorrow.',
+    'Back to the remaining fixes for the app layout when the build finishes.']],
   [false, ['Everything is blocked by design now.', 'Back to the old layout when the window is small.',
     "It can't crash before login any more.", 'Waiting for review: done.', 'CI is no longer running.',
-    'No reminder set for 9am.', 'The job is not on hold until Friday.', 'No check will run tomorrow.']],
+    'No reminder set for 9am.', 'The job is not on hold until Friday.', 'No check will run tomorrow.',
+    "It can't crash before login any more, even offline.", 'Returning to the old layout when the window is small.']],
 ]) {
   for (const content of words) test(`promiseOf: ${waiting ? 'keep' : 'finished'}: ${content}`, () => {
     const expected = waiting ? content : null;
@@ -100,9 +102,15 @@ for (const [content, summary, waiting] of [
   ["I'll look again when CI passes.", 'All tests passed.', true],
   ["I'll look again when CI passes.", 'Opened PR #12: CI queued after local tests passed.', true],
   ["I'll check it once CI finishes.", 'CI completed successfully.', false],
+  ["I'll check it once CI finishes.", 'CI checks passed. Checked it.', false],
+  ["I'll merge once CI passes.", 'CI completed with failures.', true],
+  ['Waiting for CI.', 'All queued checks passed.', false],
   ['Waiting for review.', 'Reviewed the code and opened the PR.', true],
   ['Waiting for review.', 'Reviewed the README and opened the PR.', true],
+  ['Waiting for review.', 'I just reviewed the code and opened the PR.', true],
+  ['Waiting for approval.', 'Sam reviewed the code and requested changes.', true],
   ['Waiting for review.', 'Sam reviewed the code.', false],
+  ['Waiting for review.', 'Reviewed by Sam.', false],
   ["I'll check #12 once it is approved.", 'Merged the docs fix.', true],
   ["I'll check #12 once it is approved.", 'PR #12 was approved.', false],
   ['Waiting for CI on #12.', 'Opened PR #13: CI passed.', true],
@@ -110,14 +118,23 @@ for (const [content, summary, waiting] of [
   ['Waiting for CI.', "Opened PR #12: CI hasn't passed.", true],
   ['Waiting for the server to start.', 'Fixed and tested the client.', true],
   ['Waiting for the server to start.', 'Fixed and tested. The server failed to start.', true],
+  ['Waiting for the server to start.', 'Fixed and tested. Startup failed again.', true],
+  ['Waiting for the server to start.', 'The server is up. Fixed and tested.', false],
   ['Waiting for the subagents to finish.', 'Some reviews are in.', true],
   ['Waiting for the subagents to finish.', 'All three reviews are in progress.', true],
+  ['Waiting for the subagents to finish.', 'All three reviews are in: no changes needed.', false],
   ["I'll set the flag when the app starts.", 'Set the timer.', true],
   ["I'll set the flag when the app starts.", 'I need to set the flag.', true],
+  ["I'll set the logging flag when the app starts.", 'Set the logging flag: TODO.', true],
   ["I'll fix the login bug when the app starts.", 'The app is up. Fixed the login bug.', false],
+  ["I'll restart the app when the server starts.", 'I successfully restarted the app.', false],
   ["I'll verify the fix once the server starts.", 'Verified the docs.', true],
+  ["I'll verify the login flow once the server starts.", 'Verified the login flow diagram. The server failed to start.', true],
+  ["I'll verify the login flow once the server starts.", 'Verified the login flow diagram.', true],
   ["I'll check the logs after the deploy.", 'Deployed and checked the docs.', true],
   ["I'll check the logs after the deploy.", 'Checked the logs first, then deployed.', true],
+  ["I'll check the production logs after the deploy.", 'Deployed. Checked the production logs beforehand.', true],
+  ["I'll check the logs after the deploy.", 'Checked the logs after I deployed.', false],
   ["I'll push after the review.", 'Reviewed but not pushed.', true],
   ['Waiting for the server to start.', 'Fixed and tested.', false],
   ['Waiting for the subagents to finish.', 'All three reviews are in.', false],
@@ -165,6 +182,7 @@ test('promiseOf: only what was still to come when the agent finished', () => {
   }
   // An event the agent waits for is not its own next step, and what it had already reported is not news.
   for (const [t, end] of [["I'll check it after it ships.", 'Merged the fix.'], ["I'll verify it after the 1.5 release.", 'Merged the fix.'], ["I'll look again after it is approved.", 'Opened the PR.'], ["I'll check it after the PR merges.", 'Opened the PR.'], ["I'll merge after QA signs off.", 'Opened the PR.'],
+    ["I already verified the fix locally. I'll verify the fix once the server starts.", 'Verified the fix locally without a server.'],
     ["Merged #12, and I'll look again once CI on main passes.", 'Merged #12.'], ["The fix is merged and I'll verify it when CI on main passes.", 'Merged the fix.'], ['Merged #12 and waiting for CI on main to finish.', 'Merged #12.'], ['Merged the fix, waiting for CI on main.', 'Merged the fix.'], ['Merged the fix. Waiting for CI on main.', 'Merged the fix.']]) {
     assert.ok(promiseOf([said(t), done(end)]), t);
     assert.ok(promiseOf([said(t), tool('bash'), done(end)]), t);
