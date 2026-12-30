@@ -432,12 +432,12 @@ async function fleetCheckIn(opt, json, password = null) {
     catch (e) { console.error(`the KVMs were not saved for a check-in without Tailscale: ${e.message}`); }
   }
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
-  if (opt.install) fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
   const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
   const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
   const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
   keepPrompts(up, seen);
-  // Only --install and the job add a cleaner: a check-in by hand changes nothing on this Mac.
+  // Only --install and the job add a cleaner: a check-in by hand never installs one.
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
@@ -460,7 +460,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (fleet.tell && !opt.uninstall && answers.some((a) => a.asked)) { // its own trouble never keeps the rest from going on
     try {
       const report = askedOf(fleet.tell, path.join(path.dirname(silentKvmsPath()), 'check-in-asked.json'));
-      for (const t of report ? await tellAsked(answers, { ...report, agent: fleet.agent ?? fleet.tell }, net) : []) if (!t.ok) console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
+      for (const t of report ? await tellAsked(answers, { ...report, agent: rec.agent }, net) : []) if (!t.ok) console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
     } catch (e) { console.error(`what the owner asked for was not sent, so the app says since when: ${e.message}`); }
   }
   await checkDisk();
