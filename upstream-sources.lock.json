@@ -4,7 +4,7 @@
     {
       "id": "ourostack-ouro-ui-ax",
       "repository": "ourostack/ouro-ui",
-      "commit": "67175a8daba83693dd47cf1fa77e6fde63ded98e",
+      "commit": "6948a4f23dcf4782a74394f7292a68e1f18659a3",
       "license": "MIT",
       "files": [
         {
@@ -175,7 +175,7 @@
         {
           "sourcePath": "scripts/ouro-census/census.mts",
           "generatedPath": "ax/scripts/ouro-census/census.mts",
-          "sha256": "d0c4766c0e7902c6858958d3b62b94650a2e3111a741f1118bca70c3e0329c2b"
+          "sha256": "9ab11ff55011d4940c551b232edb7d68dc72b0558ec01a5a729fd4c137df8484"
         },
         {
           "sourcePath": "scripts/ouro-census/checker.mts",
@@ -190,7 +190,7 @@
         {
           "sourcePath": "scripts/ouro-census/dist-manifest.json",
           "generatedPath": "ax/scripts/ouro-census/dist-manifest.json",
-          "sha256": "2ec8796f2e5b8c7de7f2d786c3993a6368a5755e54d4dde9d7110de15f6087df"
+          "sha256": "5fc57571d6a8df578efe5c01b92a43ebcc9bd6a7ab5cbbc784e21b485bf945cc"
         },
         {
           "sourcePath": "scripts/ouro-census/guard.mjs",
@@ -210,17 +210,17 @@
         {
           "sourcePath": "scripts/ouro-census/walkers/argv-entries.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/argv-entries.mts",
-          "sha256": "4359358c115dfc320294edd39f52f8c7af0824ba4985669932829040dabdb82b"
+          "sha256": "5c700e5b52af99a233f58b4143797e1a7736450dbedf05ec6a9c142fa4259146"
         },
         {
           "sourcePath": "scripts/ouro-census/walkers/cli-cards.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/cli-cards.mts",
-          "sha256": "0bc8b21d7da196a09cf302ebeda14f6ef3631b4e7a396e70cf21ac7f61ec533c"
+          "sha256": "fb7e5c05f65be1ad845b9ff267e9b76a4f76cd3a9f8c4473a00c7c5bcfa82d1f"
         },
         {
           "sourcePath": "scripts/ouro-census/walkers/declared-tools.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/declared-tools.mts",
-          "sha256": "979604f93bf798479de2a1cb808393c4345f392c9608453a034794abaf30b128"
+          "sha256": "cc9ab76405dfd0c561796db280677b3183b06dc35cb1b44f80e4d04160d5def5"
         },
         {
           "sourcePath": "scripts/ouro-census/walkers/literals.mts",
@@ -230,7 +230,7 @@
         {
           "sourcePath": "scripts/ouro-census/walkers/mcp-schemas.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/mcp-schemas.mts",
-          "sha256": "4ea014694750d9c0e80a85bfcdf2442ce5524904cc9874532720793263f4c991"
+          "sha256": "4574ba0d759f58e787e00ad6d7a3ba515bdd130d257d9261348c29603dcea7a0"
         },
         {
           "sourcePath": "scripts/ouro-census/walkers/registry.mts",
@@ -240,12 +240,12 @@
         {
           "sourcePath": "scripts/ouro-census/walkers/source-files.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/source-files.mts",
-          "sha256": "4f12c2e19b930e44d23391679180f1d060a27552d949c4a7edf920940eb7b0bb"
+          "sha256": "8406e66b7225d68295f716f0c5b8fe3b9fd7af5424a0e611772d3d62077d1d8c"
         },
         {
           "sourcePath": "scripts/ouro-census/walkers/tool-schemas.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/tool-schemas.mts",
-          "sha256": "7bcb38585884cc24f6b6f28faab4cd80fe2f471a48c4e28af69da283f79137a8"
+          "sha256": "c58b65112b483a2ce5a88d4091ac6c9f1b631fa5b2c79b8743a55db145bcff4b"
         },
         {
           "sourcePath": "scripts/ouro-census/walkers/ts-argv.mts",
@@ -255,7 +255,7 @@
         {
           "sourcePath": "scripts/ouro-census/walkers/ts-parser.mts",
           "generatedPath": "ax/scripts/ouro-census/walkers/ts-parser.mts",
-          "sha256": "0ce06b5c80a9179f6b6f178ef23bf55be0f4906bdfaa1ce8396ddb2bbd827820"
+          "sha256": "33e67e7bf5086bc800412629f66880caca81ff056d31552b356d3431926b4f97"
         },
         {
           "sourcePath": "site/public/css/ouro-base.css",
@@ -270,7 +270,7 @@
         {
           "sourcePath": "site/public/css/ouro-plain.css",
           "generatedPath": "device/page/ouro/ouro-plain.css",
-          "sha256": "6a30a2470c6fb19c4f74a3f6894cbef1fdbe6712b29a8f447c0ac3aee0d65e56"
+          "sha256": "77d6cf9e984986f026e8ae4920666a9e41dfd9a9f1579a50de9fb6a38770f5a6"
         },
         {
           "sourcePath": "site/public/css/ouro-fragment-focus.js",
