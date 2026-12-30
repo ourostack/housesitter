@@ -290,15 +290,16 @@ export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const body = rec.asked_from ? rec : { ...rec, kvms: kvms.map(({ silent, ...k }) => k) };
+      const started = process.hrtime.bigint();
       const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
       if (r.ok && (rec.house || rec.takes)) {
         const { house, asked } = await r.json();
-        if (rec.takes && typeof asked === 'boolean') onAsked?.(kvm, asked);
+        if (rec.takes && typeof asked === 'boolean') onAsked?.(kvm, asked, started);
         return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes && asked === true ? { asked } : {}) };
       }
       if (r.ok) return { kvm, ok: true };
-      if (rec.takes && [401, 403].includes(r.status)) onAsked?.(kvm, false);
-      const why = (await r.json().catch(() => ({}))).error || `HTTP ${r.status}`;
+      if (rec.takes && [401, 403].includes(r.status)) onAsked?.(kvm, false, started);
+      const why = (await r.json().catch(() => ({})))?.error || `HTTP ${r.status}`;
       return { kvm, ok: false, why, ...(rec.asked_from && (r.status >= 500 || (r.status === 400 && /^name:/.test(why))) ? { unanswered: true } : {}) };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message, ...(rec.asked_from ? { unanswered: true } : {}) }; }
   }));

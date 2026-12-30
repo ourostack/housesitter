@@ -126,12 +126,12 @@ const missed = (e) => console.error(`what the owner asked for was not sent, so t
 export function shareAsked({ tell, agent }, dir) {
   const sent = new Set();
   let report;
-  return async (answers, net) => {
+  return async (answers, net, allowed = () => true) => {
     const ready = answers.filter((a) => a.ok && a.asked === true && !sent.has(a.kvm));
-    if (!ready.length) return;
+    if (!ready.length || !allowed()) return;
     try {
       if (report === undefined) report = askedOf(tell, path.join(dir, 'check-in-asked.json'));
-      if (!report) return;
+      if (!report || !allowed()) return;
       for (const a of ready) sent.add(a.kvm);
       for (const t of await tellAsked(ready, { ...report, agent: agent ?? tell }, net)) {
         if (!t.ok) {
@@ -150,8 +150,8 @@ export function keepAsked({ name, kind, tell, agent }, dir) {
     const ended = new Promise((resolve) => worker.once('exit', resolve));
     worker.on('error', missed);
     return {
-      answer(kvm, asked, net) {
-        worker.postMessage({ kvm, asked, via: net.via, tun: net.status?.TUN ?? net.tun });
+      answer(kvm, asked, started, net) {
+        worker.postMessage({ kvm, asked, at: asked ? started : process.hrtime.bigint(), via: net.via, tun: net.status?.TUN ?? net.tun });
       },
       stop() { worker.postMessage(null); return ended; },
     };

@@ -21,7 +21,7 @@ const loader = `
     const limit = Date.now() + 5000;
     while (!fs.readFileSync(process.env.SEEN, 'utf8').includes(event) && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 10));
   };
-  if (made.slowWindows) {
+  if (made.slowWindows || made.nextTick) {
     for (const timer of ['setInterval', 'setTimeout']) {
       const start = globalThis[timer];
       globalThis[timer] = (fn, ms, ...args) => start(fn, ms === 60000 ? 150 : ms, ...args);
@@ -128,9 +128,19 @@ const loader = `
           note({ probe: host, redirect: opts.redirect });
           if (made.legacy) return Response.json({ error: 'name: the Mac needs a name' }, { status: 400 });
           if (made.noProbe) throw new Error('list check-in timed out');
+          if (made.nextTick) {
+            if (fs.readFileSync(process.env.SEEN, 'utf8').includes('refused')) {
+              note({ timedOut: true });
+              throw new Error('no answer this minute');
+            }
+            await waitFor('fullStarted');
+            note({ refused: true });
+            return Response.json({ ok: true, asked: false });
+          }
           if (made.refuseFull && host === 'desk') {
-            await waitFor('refused');
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            const limit = Date.now() + 5000, wait = new Int32Array(new SharedArrayBuffer(4));
+            while (!fs.readFileSync(process.env.SEEN, 'utf8').includes('refused') && Date.now() < limit) Atomics.wait(wait, 0, 0, 10);
+            Atomics.wait(wait, 0, 0, 100); // the refusal is queued while this thread cannot process events
             note({ delayed: true });
             return Response.json({ ok: true, asked: true });
           }
@@ -140,6 +150,10 @@ const loader = `
             return Response.json({ ok: true, asked: false });
           }
           if (host === 'slow' && !made.revoke && !made.refuseFull) await waitFor('listAt');
+        } else if (made.nextTick) {
+          note({ fullStarted: true });
+          await waitFor('timedOut');
+          note({ granted: true });
         } else if (made.refuseFull) {
           if (host === 'desk') {
             await waitFor('probe');
@@ -220,13 +234,18 @@ test('the minute job refreshes requested work while windows are stuck and the fu
   assert.ok(r.all.filter((x) => x.probe === 'desk').length >= sent.length);
 });
 
-test('a delayed full check-in cannot override an owner refusal from the list check-in', (t) => {
+test('a delayed grant cannot override a refusal on either check-in, even across minutes', (t) => {
   const r = reportingMac(t).job({ peers: ['desk', 'slow'], revoke: true });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.all.filter((x) => x.granted || x.refused || x.readList || x.listAt), [{ granted: true }, { refused: true }]);
   const later = reportingMac(t).job({ peers: ['desk', 'slow'], refuseFull: true });
   assert.equal(later.status, 0, later.stderr);
   assert.deepEqual(later.all.filter((x) => x.refused || x.delayed || x.readList || x.listAt), [{ refused: true }, { delayed: true }]);
+  const next = reportingMac(t).job({ nextTick: true });
+  assert.equal(next.status, 0, next.stderr);
+  assert.deepEqual(next.all.filter((x) => x.fullStarted || x.refused || x.timedOut || x.granted || x.readList || x.listAt).slice(0, 4),
+    [{ fullStarted: true }, { refused: true }, { timedOut: true }, { granted: true }]);
+  assert.ok(!next.all.some((x) => x.readList || x.listAt));
 });
 
 test('saved KVM addresses still need fresh owner permission when the rest of check-in fails', (t) => {
