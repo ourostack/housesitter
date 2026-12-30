@@ -25,7 +25,7 @@ big(`${T}/zz-old-48`, 48); big(`${T}/zz-old-24`, 24); big(`${T}/zz-old-12`, 12);
 clone(`${T}/zz-old-pushed-20`); big(`${T}/zz-old-pushed-20`, 20); git(`${T}/zz-old-pushed-20`, 'add', '.'); git(`${T}/zz-old-pushed-20`, 'commit', '-qm', 'two'); git(`${T}/zz-old-pushed-20`, 'push', '-q', 'origin', 'HEAD');
 // Must stay.
 big(`${T}/zz-keep-open`, 20); big(`${T}/zz-keep-recent`, 20); big(`${T}/zz-keep-changed`, 20);
-clone(`${T}/zz-keep-unpushed`); big(`${T}/zz-keep-unpushed`, 20); git(`${T}/zz-keep-unpushed`, 'add', '.'); git(`${T}/zz-keep-unpushed`, 'commit', '-qm', 'mine');
+clone(`${T}/zz-keep-unpushed`); big(`${T}/zz-keep-unpushed`, 20, 'mine.bin'); git(`${T}/zz-keep-unpushed`, 'add', '.'); git(`${T}/zz-keep-unpushed`, 'commit', '-qm', 'mine');
 git(`${T}/zz-keep-changed`, 'init', '-q');
 const holder = spawn('/bin/sleep', ['100000'], { stdio: [fs.openSync(`${T}/zz-keep-open/payload.bin`, 'r'), 'ignore', 'ignore'] });
 const at = (d) => ['zz-old', 'zz-keep', 'aa-old'].some((p) => path.basename(d).startsWith(p));
