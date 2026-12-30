@@ -642,7 +642,7 @@ private extension XCUIElementQuery {
         XCTAssertTrue(draft.hasPrefix("About “Make the album”, part of “Put last summer’s photos"), draft)
         XCTAssertTrue(app.buttons["Don’t ask about Studio"].firstMatch.exists, "it says which Mac")
         words.tap()
-        words.typeText("How far is it?")
+        words.typeText("How far is it, in full?")
         picture("asking about a part")
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
@@ -701,7 +701,9 @@ private extension XCUIElementQuery {
         words.typeText("Tidy it up")
         app.buttons["Send"].firstMatch.tap()
         _ = see("7 windows", 20)
-        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Build agent'")).firstMatch.exists, "nobody else answers here")
+        let chat = app.scrollViews.containing(NSPredicate(format: "label CONTAINS '7 windows'")).firstMatch // the Mac's page behind it says "Build agent’s Mac"
+        XCTAssertTrue(chat.exists, "the conversation")
+        XCTAssertFalse(chat.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Build agent'")).firstMatch.exists, "nobody else answers here")
         picture("answered about another Mac")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
