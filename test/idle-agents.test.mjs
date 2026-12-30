@@ -339,21 +339,22 @@ test('a partial size survey continues inside a directory, drops vanished roots a
   } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
 });
 
-for (const during of [false, true]) test(`a directory changed ${during ? 'during' : 'between'} partial surveys includes a new payload before its cursor`, (t) => {
-  const m = mac(), dir = path.join(m.home, 'shared', 'changing');
+for (const kind of ['between', 'during', 'replacement']) test(`a partial survey catches ${kind === 'replacement' ? 'a same-name directory replacement' : `entries inserted ${kind} surveys`}`, (t) => {
+  const m = mac(), dir = path.join(m.home, 'shared', 'changing'), during = kind === 'during', replacement = kind === 'replacement';
   try {
     for (const n of ['a', 'b', 'c']) write(path.join(dir, n));
     write(path.join(dir, 'z-payload'), Buffer.alloc(2 * 1048576));
     let changed = false;
     const change = () => {
-      changed = true; fs.unlinkSync(path.join(dir, 'a')); fs.unlinkSync(path.join(dir, 'b'));
-      write(path.join(dir, 'a-new-payload'), Buffer.alloc(SAVE.file + 1));
+      changed = true; fs.unlinkSync(path.join(dir, 'a'));
+      if (replacement) write(path.join(dir, 'a', 'payload.bin'), Buffer.alloc(SAVE.file + 1));
+      else { fs.unlinkSync(path.join(dir, 'b')); write(path.join(dir, 'a-new-payload'), Buffer.alloc(SAVE.file + 1)); }
     };
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     for (const name of ['lstatSync', 'readdirSync']) {
       const read = fs[name];
       t.mock.method(fs, name, (...args) => {
-        t.mock.timers.tick(name === 'lstatSync' ? 7 : 1);
+        t.mock.timers.tick(name === 'lstatSync' && args[0] !== dir ? 7 : 1);
         const result = read(...args);
         if (during && !changed && name === 'lstatSync' && args[0] === path.join(dir, 'c')) change();
         return result;
@@ -365,9 +366,10 @@ for (const during of [false, true]) test(`a directory changed ${during ? 'during
     assert.ok(first.queue.length && first.found[0][1].bytes < 1048576);
     if (during) assert.ok(changed, 'the filesystem changed while the old listing was being assessed');
     else change();
-    const second = run(first).nextSize;
+    let second = run(first).nextSize;
+    if (replacement) second = run(second).nextSize;
     assert.ok(second.found[0][1].bytes >= SAVE.file, 'the new payload preceding the old cursor was actually measured');
-    assert.deepEqual(files(dir), ['a-new-payload', 'c', 'z-payload']);
+    assert.deepEqual(files(dir), replacement ? ['a/payload.bin', 'b', 'c', 'z-payload'] : ['a-new-payload', 'c', 'z-payload']);
   } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
 });
 
