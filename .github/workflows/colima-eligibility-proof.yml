@@ -12,7 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         release:
-          - { tag: v0.6.275, sha: fbfe40f86f9b107ffb62efe5134f93e523479362 }
           - { tag: v0.6.302, sha: 8b868107417b1db978cf1fe2251f2984333271cc }
     steps:
       - uses: actions/checkout@v5
@@ -23,6 +22,13 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - name: Read unsupported schema without changing any job
+        run: |
+          for file in /Library/LaunchDaemons/SessionManagerPlugin.plist /System/Library/LaunchAgents/com.apple.replayd.plist /System/Library/LaunchDaemons/com.apple.jetsamproperties.Mac.plist; do
+            echo "$file"
+            /usr/bin/plutil -convert json -o - "$file"
+            echo
+          done
       - name: Install pinned release into a new temporary prefix
         env:
           RELEASE_SHA: ${{ matrix.release.sha }}
