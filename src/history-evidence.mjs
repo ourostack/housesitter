@@ -12,22 +12,27 @@ const BACKGROUND = new Set([
 ]);
 
 // Keep the ends of long strings (a shell reports its status last). Validate all
-// escapes and the surrounding JSON, even when collapsing an array of output lines.
+// escapes and the surrounding JSON, even when collapsing large arrays of output.
 function largeRecord(background) {
-  const bytes = [];
+  const bytes = [], containers = [];
   let string = false, escape = 0, keptEscape = false, count = 0, elided = false;
-  let previous = [], suffix = [], arrayEnd = -1, arrayItem = false, repeated = false;
+  let previous = [], suffix = [];
   const put = (byte) => { bytes.push(byte); if (bytes.length > TAIL) throw new Error('history structure exceeds its read budget'); };
   return {
     write(buf) {
       for (const byte of buf) {
         if (!string) {
-          if (byte === 34) {
-            string = true;
-            count = 0;
-            repeated = bytes.at(-1) === 44 && bytes.length === arrayEnd + 1;
-            arrayItem = bytes.at(-1) === 91 || repeated;
+          if (byte === 34) { string = true; count = 0; }
+          const array = containers.at(-1);
+          if (array != null && (byte === 44 || byte === 93) && bytes.length - array > 65536) {
+            // At an element boundary a complete prefix can be checked independently.
+            JSON.parse(`${Buffer.from(bytes.slice(array)).toString('utf8')}]`);
+            bytes.length = array + 1;
+            put(48);
+            elided = true;
           }
+          if (byte === 91 || byte === 123) containers.push(byte === 91 ? bytes.length : null);
+          if (byte === 93 || byte === 125) containers.pop();
           put(byte);
         } else if (escape) {
           if (escape === -1) {
@@ -47,8 +52,6 @@ function largeRecord(background) {
             previous = []; suffix = [];
           }
           put(byte);
-          if (repeated) { bytes.length = arrayEnd; elided = true; }
-          arrayEnd = arrayItem ? bytes.length : -1;
         } else {
           if (byte < 32) throw new Error('invalid history string');
           const keep = count++ < 256;
@@ -124,8 +127,10 @@ function backgroundEvidence(deadline) {
           if (start.data.toolName === 'read_bash') {
             // A diagnostic in stdout such as "file not found" says nothing about the shell.
             const out = resultText(d.result).trimEnd();
-            const status = out.slice(out.lastIndexOf('\n') + 1);
-            text = JSON.stringify({ type: event.type, data: { toolCallId: d.toolCallId, result: /still running/i.test(status) ? '' : status } });
+            const status = out.slice(out.lastIndexOf('\n') + 1).trim();
+            const terminal = /(?:completed with exit code -?\d+|has completed)[.>]?$/i.test(status) ||
+              /^(?:no (?:such )?shell\b.*|(?:<?shell(?:Id)?:? [^ ]+ (?:was )?)?(?:not found|stopped))[.>]?$/i.test(status);
+            text = JSON.stringify({ type: event.type, data: { toolCallId: d.toolCallId, result: terminal ? status : '' } });
           }
           add({ name: `shell "${start.data.arguments.description}"`, lines: [line, text ?? JSON.stringify(event)] }, start, d.result);
         }

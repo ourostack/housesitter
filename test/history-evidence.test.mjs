@@ -92,15 +92,17 @@ for (const compressed of [false, true]) {
     assert.deepEqual(await check([...lines, event('system.notification', { kind: { shellId: 'build' } })]), [null, null]);
     assert.deepEqual(await check([...lines, event('session.shutdown')]), [null, null]);
     assert.deepEqual(await check(read(`${'x'.repeat(5 * 1024 * 1024)} file not found\n<shellId: build still running>`)), running);
+    assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\nfile not found`)), running);
     assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\n<shellId: build completed with exit code 0>`)), [null, null]);
-    const structured = [
-      event('tool.execution_start', { toolCallId: 'v', toolName: 'view' }),
-      event('tool.execution_complete', { toolCallId: 'v', result: Array(36864).fill('x'.repeat(253)) }),
-    ];
-    assert.deepEqual(await check([structured[0], event('tool.execution_complete', { toolCallId: 'v', result: Array(5120).fill('x'.repeat(1024)) })]), [null, null]);
-    assert.deepEqual(await check(structured), [null, null]);
-    assert.deepEqual(await check([...start, ...structured]), running);
-    assert.deepEqual(await check([...start, ...structured, event('session.shutdown')]), [null, null]);
+    for (const result of [Array(5120).fill('x'.repeat(1024)), Array(36864).fill('x'.repeat(253)), Array(9216).fill({ text: 'x'.repeat(1024) })]) {
+      const structured = [
+        event('tool.execution_start', { toolCallId: 'v', toolName: 'view' }),
+        event('tool.execution_complete', { toolCallId: 'v', result }),
+      ];
+      assert.deepEqual(await check(structured), [null, null]);
+      assert.deepEqual(await check([...start, ...structured]), running);
+      assert.deepEqual(await check([...start, ...structured, event('session.shutdown')]), [null, null]);
+    }
   });
 }
 
