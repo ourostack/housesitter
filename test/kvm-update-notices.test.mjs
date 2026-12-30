@@ -238,6 +238,35 @@ test('a combined warning reaching a prior sitter recipient still retries the con
   assert.equal(attempts[1].inboundKey, attempts[2].inboundKey);
 });
 
+test('a late acknowledgment follows the same recipient when they become configured', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
+  const before = { studio: { since: null, told: { sitter: 'look prior' }, recoveredRecipients: ['caretaker'] } };
+  const state = await tellOfUpdates([both], before, route('bystander'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  await tellOfUpdates([both], state, route('caretaker'));
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'bystander']);
+});
+
+test('plugin recovery preserves a pending sitter receipt until the sitter is current', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  online.add('caretaker');
+  let state = await tellOfUpdates([plugin], {}, route('caretaker'));
+  online.delete('caretaker');
+  const sitterFailure = { sitter: 'look' };
+  state = await tellOfUpdates([{ ...plugin, whys: { ...plugin.whys, ...sitterFailure } }], state, route('caretaker'));
+  online.add('caretaker');
+  state = await tellOfUpdates([{ ...good, sitter: { state: 'behind' }, whys: sitterFailure }], state, route('bystander'));
+  receipts.set(attempts[1].inboundKey, 'caretaker');
+  assert.deepEqual(await tellOfUpdates([good], state, route('bystander')), {});
+  assert.equal(attempts.filter(({ text }) => /sitter is up to date again/.test(text)).length, 1);
+  assert.equal(attempts.filter(({ text }) => /plugin is up to date again/.test(text)).length, 1);
+});
+
 test('a confirmed legacy recovery is saved before attempting another recipient', async () => {
   const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
   const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;

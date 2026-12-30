@@ -171,7 +171,7 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         entry.heard = true;
         delete entry.pending[identity];
         if ('sitter' in parts) rememberSitterRecipient(entry.to);
-        if (!primary) continue;
+        if (!primary && entry.to !== tell.recipient) continue;
         for (const [part, why] of Object.entries(parts)) {
           if (part === 'plugin' && (entry.closed || pluginReceipt !== priorPluginReceipt)) continue;
           if (told[part] !== previous[part]) continue;
@@ -181,6 +181,7 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
             if (part === 'plugin') pluginReceipt = key;
           }
         }
+        pluginNotices = pluginNotices.filter((entry) => !entry.recovered || Object.keys(entry.pending).length);
       }
     }
     const needsNotice = due.some(([part, why]) => told[part] !== why);
@@ -249,6 +250,7 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
       const text = `${r.name}'s KVM: its Housesitter plugin is up to date again at ${r.plugin.installed}.`;
       let delivered = false;
       for (const entry of pluginNotices) {
+        if (entry.recovered) continue;
         const send = sender(entry.to);
         if (!send) continue;
         if (!entry.heard) {
@@ -257,7 +259,9 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         }
         const inboundKey = `housesitter-plugin-recovery:${entry.id}`;
         if (send.received?.(inboundKey) || (await send(text, { inboundKey })).ok) {
-          pluginNotices = pluginNotices.filter((row) => row !== entry);
+          entry.recovered = true;
+          entry.pending = Object.fromEntries(Object.entries(entry.pending).filter(([, pending]) => 'sitter' in pending.parts));
+          if (!Object.keys(entry.pending).length) pluginNotices = pluginNotices.filter((row) => row !== entry);
           delivered = true;
           remember();
           save(next);
