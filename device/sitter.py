@@ -3073,7 +3073,7 @@ def reports_stopped(bw, heard, until, cfg=BOOT):
     """Did the Mac's own watch, which reports every minute while somebody is logged in, report until just before `until`?
     Only then does its silence mean that nobody is. An update restarts a Mac more than once: what was true at the
     first restart holds at the next, while the start-up picture was there and nothing has reported."""
-    recent = lambda at: 0 <= until - (at or 0) <= cfg["restart_heard_sec"] * 1000  # noqa: E731
+    recent = lambda at: bool(at) and 0 <= until - at <= cfg["restart_heard_sec"] * 1000  # noqa: E731
     return recent(heard) or bool(bw.get("stopped") and recent(bw.get("proof_at")) and (heard or 0) <= (bw.get("began_at") or 0))
 
 
@@ -3091,7 +3091,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     up = kvm_up_s if kvm_up_s is not None else now / 1000
     if obs.get("kvm_boot") and obs["kvm_boot"] != bw.get("kvm_boot"):
         # The KVM itself rebooted: kernel time (dmesg) started again from zero, so the old mark means nothing.
-        bw.update(stopped=bool(bw.get("tick_at")) and reports_stopped(bw, obs.get("heard"), bw["tick_at"], cfg), began_at=now)
+        bw.update(stopped=bool(bw.get("tick_at")) and reports_stopped(bw, obs.get("heard"), bw["tick_at"], cfg), began_at=now, reported=None)
         if bw.get("kvm_boot"):
             bw.update(usb_seen=None, proof_at=None, typed_at=None)
         bw["kvm_boot"] = obs["kvm_boot"]
@@ -3109,10 +3109,10 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         # A KVM that has just started proves nothing about the Mac by itself: pulling the KVM's power must never unlock
         # a lock screen. Only a dark screen this KVM saw shortly before counts.
         dark = bw.get("dark_at")
-        if dark is not None and now - dark <= cfg.get("boot_dark_sec", 180) * 1000:
+        if dark is not None and 0 <= now - dark <= cfg.get("boot_dark_sec", 180) * 1000:  # "later" than now: from before the clock was lost
             bw.update(usb_seen=obs["usb"], boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None, login_noted=None)
             if (bw.get("restart") or {}).get("phase") not in ("proved", "login"):  # a starting Mac can enumerate twice
-                bw.update(stopped=reports_stopped(bw, obs.get("heard"), now, cfg), began_at=now)
+                bw.update(stopped=reports_stopped(bw, obs.get("heard"), now, cfg), began_at=now, reported=None)
                 bw.update(restart={"phase": "starting", "proof": up, "look": up}, proof_at=None, typed_at=None)
             note = "boot seen (a restart, or a wake): the screen went dark, then the Mac enumerated the KVM's keyboard again"
         else:
@@ -3127,6 +3127,8 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         # The login screen went away after the password, or it lost sight of it. Never call that password wrong: a Mac
         # that stays at its login screen after all is told of by quiet_restart.
         bw.update(typed_at=None, boot_at=None, pending=None)
+        if look in ("desktop", "other") and not obs.get("heard"):
+            bw["restart_at"] = None  # the password opened it, and there is no watch to wait for
     if look == "start" and phase == "proved":
         bw["proof_at"] = now
     if obs.get("mode") is None:
@@ -3185,7 +3187,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         else:
             bw["stuck"] = "it restarted or woke, and %s is on the KVM's picture. If you locked it, there is nothing to do" % (
                 "the login window's list of users" if grid else "the lock screen it was taught")
-        if bw.get("login_noted"):
+        if bw.get("login_noted") or (bw.get("blind_noted") and not typed):
             return bw, None, note
         bw["login_noted"] = now
         return bw, "blind", bw["stuck"]
@@ -3227,15 +3229,19 @@ def uptime_s():
 QUIET_MIN = 10
 
 
-def watch_told(st, at):
+def watch_told(st, at, tried_at=None):
+    """Has its owner heard that nothing has reported since `at`? What was said before a login was tried doesn't count."""
     mem = st.get("mem") or {}
     told = [(st.get("boot") or {}).get("told_at"), (mem.get("incident") or {}).get("notified_at")]
+    if tried_at:
+        return any(t is not None and t >= tried_at for t in told)
     return at is not None and (mem.get("watch_quiet_since") == at or any(t is not None and t >= at for t in told))
 
 
 def quiet_restart(bw, now, watcher_at, desktop):
     """Pure: a restart this sitter saw QUIET_MIN ago after which the Mac is not back at work: its own watch (a job of the
-    logged-in user) has not reported since, or, on a Mac with no watch, no desktop has shown. True once a restart."""
+    logged-in user) has not reported since, or, on a Mac with no watch, no desktop has shown. True once a restart, and
+    once more after a login this sitter tried (restart_login)."""
     r = bw.get("restart_at")
     if not r or now - r < QUIET_MIN * 60000:
         return False
@@ -3288,8 +3294,7 @@ def restart_login(cfg, kvmd, st, now, note, log, secret=None):
     elif res.startswith("typed"):
         if "the desktop is back" not in res:  # a login can take a while, so boot_tick looks again before saying it didn't work
             b["typed_at"], b["restart"] = now, {"phase": "typed", "look": uptime_s()}
-            if heard(st):
-                b["restart_at"] = now  # quiet_restart counts from this try, so one that failed is told of after any restart
+            b["restart_at"] = b["tried_at"] = now  # quiet_restart counts from this try, so one that failed is told of after any restart
     elif not res.startswith(("already", "refused: the login screen")):  # those say themselves that somebody may be there
         return res, res[len("refused: "):] if res.startswith("refused: ") else res
     return res, None
@@ -3304,7 +3309,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     if setup_mode(now, log):
         return {"setup": True, "act": None, "note": "setup mode: no boot watch, no typing at any lesson"}
     obs = {"usb": usb_last_enum(run=run), "mode": hdmi_mode(kvmd=kvmd), "kvm_boot": kvm_boot_id(), "heard": (st.get("watcher") or {}).get("at") or 0}
-    for k in ("boot_at", "pending", "restart_at", "began_at", "proof_at", "typed_at", "frame_at", "tick_at"):
+    for k in ("boot_at", "pending", "restart_at", "began_at", "proof_at", "typed_at", "tried_at", "frame_at", "tick_at"):
         if 0 < (bw.get(k) or 0) < CLOCK_SET <= now:
             bw[k] = now  # the KVM's clock was just set
     kvm_up = kvm_uptime_s()
@@ -3312,7 +3317,9 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     desktop, since = st.get("desktop_at") or 0, lambda u, t: same_kvm and t and u > t and (u < CLOCK_SET) == (t < CLOCK_SET)
     if since(desktop, bw.get("proof_at")):
         bw["restart"] = {"phase": "over"}  # the rules saw a desktop
-    if since(desktop, bw.get("proof_at")) or since(obs["heard"], bw.get("began_at")):
+    if since(obs["heard"], bw.get("began_at")):
+        bw["reported"] = True  # kept, because setting the KVM's clock moves both times
+    if since(desktop, bw.get("proof_at")) or (same_kvm and bw.get("reported")):
         # The Mac's own watch runs once its user has logged in, and goes on behind a locked screen.
         obs["used"], bw["typed_at"] = True, None
     armed = boot_armed(bw, now, bcfg)
@@ -3340,11 +3347,11 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         log("boot-watch: %s" % note)
         b2["last_note"] = note
     if b2.get("boot_at") == now:
-        b2["restart_at"] = now
+        b2["restart_at"], b2["tried_at"] = now, None
     watcher_at = (st.get("watcher") or {}).get("at")
     told = bool(b2.get("told_at")) and b2["told_at"] >= (b2.get("restart_at") or now)
     if quiet_restart(b2, now, watcher_at, act == "desktop" or (st.get("desktop_at") or 0) > (b2.get("restart_at") or now)):
-        if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at)):
+        if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at, b2.get("tried_at"))):
             b2["told_at"] = now
     st["boot"] = b2
     if act == "desktop":
