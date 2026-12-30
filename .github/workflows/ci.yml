@@ -79,6 +79,31 @@ jobs:
       - run: npm install --omit=dev --no-audit --no-fund
       - name: Check in by hand with no settings, then preserve installed behavior
         run: node --test --test-name-pattern='manual check-in|on a new Mac|reinstalling|a failed or held minute job' test/house-agent.test.mjs
+  browser-copies:
+    name: browser-copy APFS accounting
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install --omit=dev --no-audit --no-fund
+      - name: Exercise only disposable browser copies and synthetic build output
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test --test-timeout=90000 test/browser-copies.test.mjs | tee "$RUNNER_TEMP/browser-copy-proof.tap"
+      - name: Record actual APFS measurements
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### Disposable APFS browser-copy proof'
+            echo '```text'
+            sed -n '/^# {/p; /^# tests /p; /^# pass /p; /^# fail /p; /^# skipped /p' "$RUNNER_TEMP/browser-copy-proof.tap"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
   actions:
     # The generator runs TypeScript as it is, which needs Node 22.18 or later.
     name: actions
@@ -118,8 +143,8 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [node, sitter, first-check-in, actions, reports]
+    needs: [node, sitter, first-check-in, browser-copies, actions, reports]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: test "${{ needs.node.result }}" = success && test "${{ needs.sitter.result }}" = success && test "${{ needs.first-check-in.result }}" = success && test "${{ needs.actions.result }}" = success && test "${{ needs.reports.result }}" = success
+      - run: test "${{ needs.node.result }}" = success && test "${{ needs.sitter.result }}" = success && test "${{ needs.first-check-in.result }}" = success && test "${{ needs.browser-copies.result }}" = success && test "${{ needs.actions.result }}" = success && test "${{ needs.reports.result }}" = success

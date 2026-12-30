@@ -51,6 +51,7 @@ function fake(over = {}) {
     archivedScratch: (id) => (over.scratchOf || {})[id] || null,
     ghCacheOld: () => over.ghOld || [],
     size: (p) => over.sizes?.[p] ?? 2 * GIB,
+    browserSpace: () => ({ device: 1, free }),
     clonesIn: (dirs) => over.clones?.[dirs[0]] || [],
     scratch: () => over.scratchList || [],
     leakedClones: () => over.leaked || [],
