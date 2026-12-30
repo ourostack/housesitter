@@ -450,11 +450,10 @@ test('ordinary hygiene keeps shells older than the tail, then archives ended and
     q: async (sql) => sql.includes('LEFT JOIN worktrees') ? rows : [],
   });
   const f = fakeDeps();
-  f.d.iterSessions = async function* (...args) {
-    for await (const s of real.iterSessions(...args)) {
-      s.tips = () => [{ hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' }];
-      yield s;
-    }
+  f.d.sessions = async (...args) => {
+    const sessions = await real.sessions(...args);
+    for (const s of sessions) s.tips = () => [{ hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' }];
+    return sessions;
   };
   f.d.repos = () => [];
   const result = await hygiene(HYGIENE, f.d, { now: NOW, dry: false });
@@ -481,11 +480,10 @@ test('history gathering shares the hygiene budget, archives earlier candidates a
   });
   const f = fakeDeps();
   f.d.repos = () => [];
-  f.d.iterSessions = async function* (...args) {
-    for await (const s of real.iterSessions(...args)) {
-      s.tips = () => [{ hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' }];
-      yield s;
-    }
+  f.d.sessions = async (...args) => {
+    const sessions = await real.sessions(...args);
+    for (const s of sessions) s.tips = () => [{ hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' }];
+    return sessions;
   };
   let clock = 1000, reads = 0;
   const create = fs.createReadStream;

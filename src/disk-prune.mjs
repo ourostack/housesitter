@@ -781,7 +781,7 @@ export async function pass(opts, deps, say = () => {}) {
   const hs = t.hygiene || hygieneSettings();
   if (hs.enabled && deps.hygiene) {
     await timed('hygiene', async () => {
-      try { hyg = await hygiene(hs, deps.hygiene, { now, dry: Boolean(opts.dry_run), out, late }); }
+      try { hyg = await hygiene(hs, deps.hygiene, { now, dry: Boolean(opts.dry_run), out, late, deadline: started + t.passDeadline }); }
       catch (e) { out(`hygiene stage failed: ${e.message}`); }
     });
   }
@@ -964,7 +964,8 @@ export async function pass(opts, deps, say = () => {}) {
     let pin = used.has(dir) ? (deps.sessionPin ? deps.sessionPin(dir) : 'session state unknown') : null;
     let finished = used.has(dir) && !pin && !deps.protectedBy?.(dir) && Boolean(deps.branchDone?.(dir));
     // Read only once the rest says finished: a history can be long.
-    if (finished && (pin = deps.sessionWaits ? await deps.sessionWaits(dir, { late, deadline: started + t.passDeadline }) : 'session state unknown')) finished = false;
+    const checks = [];
+    if (finished && (pin = deps.sessionWaits ? await deps.sessionWaits(dir, { late, deadline: started + t.passDeadline, checks }) : 'session state unknown')) finished = false;
     if (late()) break;
     const w = { dir, linked: deps.linked(dir), usedByApp: used.has(dir) && !finished, open: false, changedAt: 0, protectedBy: deps.protectedBy?.(dir) || null };
     if (w.linked && !w.usedByApp && !w.protectedBy) { w.open = deps.open(dir); if (!w.open) w.changedAt = deps.changedAt(dir); }
@@ -980,7 +981,12 @@ export async function pass(opts, deps, say = () => {}) {
       if (g.unknown) { keep('worktrees', 'git did not answer or it holds unsaved work'); out(`kept ${dir}: git did not answer or it holds unsaved work`); continue; }
       if (b) { reclaimed.rescued.push(b); out(`saved ${dir}'s unsaved work to ${b}`); }
       // A session that still lists the folder is archived first (reversible), so none is left pointing at a missing folder.
-      if (used.has(dir)) { const a = await deps.archiveSessions(dir); if (!a.ok) { out(`kept ${dir}: could not archive its session first (${a.error})`); continue; } }
+      if (used.has(dir)) {
+        if (!checks.every((current) => current())) { keep('worktrees', 'its history could not be read'); out(`kept ${dir}: session history changed`); continue; }
+        if (late()) break;
+        const a = await deps.archiveSessions(dir);
+        if (!a.ok) { out(`kept ${dir}: could not archive its session first (${a.error})`); continue; }
+      }
       deps.removalLog?.({ dir, kind: 'unused worktree', bytes: n, bundle: b, at: iso(now) });
       if (deps.removeWorktree(dir) === false) { keep('worktrees', 'git worktree remove refused'); out(`kept ${dir}: git worktree remove refused`); continue; }
     }
@@ -2302,13 +2308,13 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // What a session using this worktree still waits for, or null.
     sessionWaits: async (d, limits = {}) => {
       if (!appRows) return 'session state unknown';
-      const rd = canon(d);
+      const rd = canon(d), checks = limits.checks ?? [];
       for (const r of appRows) {
         if (r.p !== d && canon(r.p) !== rd) continue;
-        const why = await sessionWaits(path.join(sessions, r.sid), limits);
+        const why = await sessionWaits(path.join(sessions, r.sid), { ...limits, checks });
         if (why) return why;
       }
-      return null;
+      return checks.every((current) => current()) ? null : 'its history could not be read';
     },
     archiveSessions: async (d) => {
       try {
