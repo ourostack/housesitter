@@ -53,8 +53,27 @@ jobs:
         env:
           MEMORY_EVIDENCE: ${{ runner.temp }}/memory-report-${{ github.run_id }}/evidence
         run: node --test test/memory-page.browser.mjs
+      - name: Prove browser-page handoff without replay, phone first
+        if: ${{ !cancelled() }}
+        env:
+          FAILOVER_EVIDENCE: ${{ runner.temp }}/browser-handoff-${{ github.run_id }}
+          OURO_FEEL_PROBE: .ouro-ui/registry/ouro/feel/ouro-feel-probe.js
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            git fetch --depth=1 origin main
+            git show FETCH_HEAD:device/page/page.js > "$RUNNER_TEMP/page-before-handoff.js"
+            if ! grep -q 'const alternative = async' "$RUNNER_TEMP/page-before-handoff.js"; then
+              FAILOVER_BASELINE_SOURCE="$RUNNER_TEMP/page-before-handoff.js" node --test --test-name-pattern='original failure' test/page-failover.browser.mjs
+            fi
+          fi
+          node --test test/page-failover.browser.mjs
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: memory-report
           path: ${{ runner.temp }}/memory-report-${{ github.run_id }}/evidence
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-handoff
+          path: ${{ runner.temp }}/browser-handoff-${{ github.run_id }}
