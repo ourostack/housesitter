@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""One KVM with Housesitter on it, for tests that need two: device/page.py as it is, and a stand-in for the agent's daemon,
+in one process, so stopping it is that KVM losing power. It keeps its records in <folder>, its port too, and prints its address.
+    strand.py <folder> <name>
+What the agent does goes by the owner's words: "slowly" is work that never ends, "may you" asks leave first, and with
+"then the power goes" the KVM takes the message and is gone before it says so."""
+import importlib.util
+import json
+import os
+import socketserver
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
+page = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(page)
+home, name = sys.argv[1:3]
+page.HOME = home
+page.socket.getfqdn = lambda host="": "localhost"
+page.Handler.person = page.Handler.owner = lambda self: True
+page.Handler.from_app = lambda self: self.headers.get("Origin", "").startswith("http://127.0.0.1:")
+page.tell_phones = lambda *a: None
+page.AGENTS = os.path.join(home, "agents")
+os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro"), exist_ok=True)
+with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f:
+    json.dump({"enabled": True}, f)
+page.save("config.json", {"name": name, "about": {"name": name}})
+page.save("status.json", {"state": "healthy", "at": int(time.time() * 1000), "obs": {}})
+page.save("kvms.json", {"another.example.ts.net": {"read": 0, "mac": None, "listed": int(time.time() * 1000), "online": True}})
+JOURNAL, WRITING, LEAVE = page.load("journal.json", []), threading.Lock(), {}
+
+
+class Daemon(socketserver.StreamRequestHandler):
+    def out(self, **row):
+        self.wfile.write(json.dumps(row).encode("utf-8") + b"\n")
+
+    def note(self, kind, turn, **data):
+        with WRITING:
+            JOURNAL.append({"sequence": len(JOURNAL) + 1, "turnId": turn, "type": kind, "occurredAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "data": data})
+            page.save("journal.json", JOURNAL)
+        self.out(event=kind.replace("_", "."), turnId=turn, **data)
+
+    def handle(self):
+        for raw in self.rfile:
+            q = json.loads(raw)
+            p, result = q["params"], {}
+            if q["method"] == "session.load":
+                result = {"events": [e for e in JOURNAL if e["sequence"] > p.get("afterSequence", 0)][:p["limit"]], "lastSequence": len(JOURNAL),
+                          "pendingPermissions": [{"requestId": k, "title": "Restart it"} for k, v in LEAVE.items() if not v.is_set()]}
+            if q["method"] == "permission.resolve":
+                LEAVE[p["requestId"]].set()
+            self.out(id=q["id"], ok=True, result=result)
+            if q["method"] == "turn.start":
+                self.note("user_message", p["turnId"], text=p["message"])
+                words = page.about_and_words(p["message"])[1]
+                if "slowly" in words:
+                    threading.Event().wait()
+                if "may you" in words:
+                    LEAVE["leave-" + name] = threading.Event()
+                    LEAVE["leave-" + name].wait()
+                time.sleep(0.5)
+                self.note("assistant_delivery", p["turnId"], text="%s answers: %s" % (name, words))
+                self.note("turn_completed", p["turnId"])
+
+
+class Socket(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+say = page.say
+
+
+def cut(body):
+    said = say(body)
+    if "then the power goes" in str(body.get("text")) and not page.load("cut.json", False):
+        page.save("cut.json", True)
+        os._exit(1)
+    return said
+
+
+page.say = cut
+page.AGENT_SOCKET = os.path.join(tempfile.mkdtemp(dir="/tmp"), "agent")  # a socket's address must be short
+threading.Thread(target=Socket(page.AGENT_SOCKET, Daemon).serve_forever, daemon=True).start()
+server = page.serve(page.load("port.json", 0))
+page.save("port.json", server.server_address[1])
+page.wake()
+print("http://127.0.0.1:%d" % server.server_address[1], flush=True)
+server.serve_forever()

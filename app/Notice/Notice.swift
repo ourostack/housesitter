@@ -28,13 +28,23 @@ final class Notice: UNNotificationServiceExtension, @unchecked Sendable {
         }
     }
 
+    /// From whichever of its KVMs has them: the notification doesn't say which sent it.
     private func words(_ kind: String, _ turn: String?) async -> String? {
-        guard let kvm = Told.kvm, kind != "mac", let url = URL(string: "/api/talk?notice", relativeTo: kvm) else { return nil }
+        let kvms = Told.kvms
+        guard !kvms.isEmpty, kind != "mac" else { return nil }
+        return await withTaskGroup(of: String?.self) { group in
+            for kvm in kvms { group.addTask { await Self.words(kind, turn, kvm) } }
+            for await words in group { if let words { group.cancelAll(); return words } }
+            return nil
+        }
+    }
+
+    private static func words(_ kind: String, _ turn: String?, _ kvm: URL) async -> String? {
+        guard let url = URL(string: "/api/talk?notice", relativeTo: kvm) else { return nil }
         let until = Date.now + 20
-        while Date.now < until {
+        while Date.now < until, !Task.isCancelled {
             if let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)), let record = try? JSONDecoder().decode(Record.self, from: data) {
-                if kind == "leave" { return record.asks.first?.text }
-                return record.said.last { $0.from != "me" && (turn == nil || $0.id == turn) }.map { String(plainWords($0.text).prefix(600)) }
+                return kind == "leave" ? record.asks.first?.text : record.said.last { $0.from != "me" && (turn == nil || $0.id == turn) }.map { String(plainWords($0.text).prefix(600)) }
             }
             try? await Task.sleep(for: .seconds(1))
         }

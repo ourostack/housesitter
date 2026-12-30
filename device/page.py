@@ -767,6 +767,59 @@ def stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+AWAY = 10  # seconds this page can be gone before a phone may have sent its messages to another KVM. The app waits 15 (Fleet.patience).
+
+
+def here_still(wait=3):
+    """While something waits, note that this page runs, so the next one can tell how long none did."""
+    while True:
+        if waiting():
+            os.utime(os.path.join(HOME, "waiting.json"))
+        time.sleep(wait)
+
+
+def hold_left():
+    """As the page starts: after a long absence, a phone may have sent what waited here to Housesitter on another KVM. No KVM can
+    ask another, so it waits until a phone looks here, which takes back what it moved before it reads. A short restart holds
+    nothing, and neither does a KVM with no other beside it. A clock that went back counts as long."""
+    try:
+        gone = time.time() - os.path.getmtime(os.path.join(HOME, "waiting.json"))
+    except OSError:
+        return
+    if not 0 <= gone < AWAY and waiting() and load("kvms.json", {}):
+        waiting(lambda kept: [dict(w, held=True) for w in kept])
+
+
+def wake():
+    """See to what waited when this page last stopped, and go on noting that it runs."""
+    hold_left()
+    for keep in (catch_up, here_still):
+        threading.Thread(target=keep, daemon=True).start()
+
+
+def let_go():
+    """A phone is reading, so it has taken back what it moved. The rest is this KVM's to answer."""
+    with TELLING:
+        if any(w.get("held") for w in waiting()):
+            waiting(lambda kept: [{k: v for k, v in w.items() if k != "held"} for w in kept])
+
+
+def take_back(turn):
+    """The phone has sent this message to Housesitter on another KVM, so it must not start here. Returns whether it already had."""
+    with TELLING:
+        save("cancelled.json", ([t for t in load("cancelled.json", []) if t != turn] + [turn])[-200:])
+        gone = next((w for w in waiting() if w["id"] == turn), None)
+        if gone:
+            waiting(lambda kept: [w for w in kept if w["id"] != turn])
+            lost = {key(row) for row in gone.get("before") or []}
+            save("heard.json", [k for k in load("heard.json", []) if k not in lost])
+            return bool(TALKING)  # the turn under way may have been given it
+        if turn in TALKING:
+            return True
+        with Agent() as line:
+            return told(line, turn)
+
+
 def cancel(turn):
     """The phone never heard whether this message arrived. Returns whether it did; if not, it never will."""
     with TELLING:
@@ -782,18 +835,51 @@ def cancel(turn):
 ASKED = re.compile(r"\A\[Asked in the app(?:, about “([^”\n]{1,64})”)?[.,][^\n]*\]\n\n")
 
 
-def asked(text, about):
+BEFORE = re.compile(r"\A\[Said with your owner through another of your KVMs[^\n]*\]\n(?:\{[^\n]*\}\n)+\n")
+
+
+def key(row):
+    return hashlib.sha256(json.dumps([row["from"], row.get("id"), row["text"]]).encode("utf-8")).hexdigest()[:20]
+
+
+def unheard(before):
+    """What was said on another KVM that the agent here hasn't been told yet."""
+    heard = set(load("heard.json", []))
+    return [row for row in before if key(row) not in heard]
+
+
+def note_heard(before):
+    if before:
+        save("heard.json", (load("heard.json", []) + [key(row) for row in before])[-1000:])
+
+
+def of_before(rows):
+    """What the phone says was said on another KVM, or None if it isn't that."""
+    if not isinstance(rows, list) or len(rows) > 40:
+        return None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("from") not in ("me", "agent") or not isinstance(row.get("text"), str) or len(row["text"]) > 8000 \
+                or any(row.get(k) is not None and not line(row[k], 64) for k in ("id", "at", "about")):
+            return None
+    return [{k: row[k] for k in ("from", "id", "at", "about", "text") if row.get(k) is not None} for row in rows]
+
+
+def asked(text, about, before=()):
     """The owner's words as the agent hears them, after a line that says which Mac they are about and what its hands reach. On
-    2026-12-24 it was asked to tidy another Mac's desktop, and tidied its own."""
+    2026-12-24 it was asked to tidy another Mac's desktop, and tidied its own. `before` goes ahead of both, a row to a line."""
     own = own_mac(0)["name"]
     only = "You look after every Mac of the owner's, and this is for you alone to answer. The screen, keyboard and power your tools reach are %s's." % own
     if about not in (None, own):
         only = "That is another Mac than the one on your cables. macs says how it is. Work on that one with mac_run, and do nothing to yours for this. " + only
-    return "[Asked in the app%s. %s]\n\n%s" % (", about “%s”" % about if about else "", only, text)
+    earlier = "".join(json.dumps(dict({k: row[k] for k in ("at", "about") if k in row}, said_by="owner" if row["from"] == "me" else "you", text=row["text"])) + "\n" for row in before)
+    if earlier:
+        earlier = "[Said with your owner through another of your KVMs, in this same conversation. It has been dealt with there: know it, and answer only what comes after.]\n%s\n" % earlier
+    return "%s[Asked in the app%s. %s]\n\n%s" % (earlier, ", about “%s”" % about if about else "", only, text)
 
 
 def about_and_words(text, names=None):
     """Which Mac a message is about, or None, and the owner's own words. The app's builds up to 6 wrote the Mac's name into the words."""
+    text = BEFORE.sub("", text)
     head = ASKED.match(text)
     if head:
         return head[1], text[head.end():]
@@ -801,7 +887,7 @@ def about_and_words(text, names=None):
     return name, text[len("About %s: " % name):] if name else text
 
 
-def tell(text, turn, about=None):
+def tell(text, turn, about=None, before=()):
     """Send the owner's words to the agent, once for each `turn`: a phone that lost the answer may send it again. Returns
     False for one the phone has cancelled. While it works on something else they go into that turn, which reads them before
     its next action. Where it can't take them, they start the next turn."""
@@ -810,20 +896,23 @@ def tell(text, turn, about=None):
             return True
         if turn in load("cancelled.json", []):
             return False
+        before = unheard(before)
         if not TALKING and not waiting():
-            begin(text, turn, about)
+            begin(text, turn, about, before=before)
+            note_heard(before)
             return True
         with Agent() as line:
             if not told(line, turn):
-                waiting(lambda kept: kept + [{"id": turn, "text": text, "about": about, "at": stamp()}])
-                add(line, turn, text, about)
+                waiting(lambda kept: kept + [dict({"id": turn, "text": text, "about": about, "at": stamp()}, **({"before": before} if before else {}))])
+                note_heard(before)
+                add(line, turn, text, about, before)
     next_up()
     return True
 
 
-def add(line, message, text, about):
+def add(line, message, text, about, before=()):
     try:
-        line.ask("turn.say", turnId=next(iter(TALKING)), messageId=message, message=asked(text, about))
+        line.ask("turn.say", turnId=next(iter(TALKING)), messageId=message, message=asked(text, about, before))
     except (OSError, ValueError, StopIteration):
         pass  # an older agent, or the turn just ended: it waits for `next_up`
 
@@ -831,16 +920,16 @@ def add(line, message, text, about):
 def next_up():
     """Start on what the last turn ended without reading."""
     with TELLING:
-        if TALKING or not waiting():
+        if TALKING or not waiting() or any(w.get("held") for w in waiting()):
             return
         first, *rest = waiting()
         try:
-            begin(first["text"], first["id"], first["about"], answered)
+            begin(first["text"], first["id"], first["about"], answered, first.get("before") or ())
             waiting(lambda kept: kept[1:])
             if rest and TALKING:
                 with Agent() as line:
                     for w in rest:
-                        add(line, w["id"], w["text"], w["about"])
+                        add(line, w["id"], w["text"], w["about"], w.get("before") or ())
         except (OSError, ValueError, KeyError):
             pass  # it is restarting; the next look at the conversation tries again
 
@@ -852,7 +941,7 @@ def catch_up(wait=5):
         time.sleep(wait)
 
 
-def begin(text, turn, about, had=told):
+def begin(text, turn, about, had=told, before=()):
     """Start a turn. The daemon drops it when the line that started it closes, so this holds the line until the turn ends,
     whoever is still looking."""
     line = Agent()
@@ -862,7 +951,7 @@ def begin(text, turn, about, had=told):
             return
         line.ask("session.subscribe")
         began = int(time.time() * 1000)
-        line.ask("turn.start", turnId=turn, channel="cli", message=asked(text, about))
+        line.ask("turn.start", turnId=turn, channel="cli", message=asked(text, about, before))
     except (OSError, ValueError, KeyError):
         line.__exit__()
         raise
@@ -896,7 +985,7 @@ def say(body):
     """The owner's message, or their answer to something the agent asked leave for. Returns the HTTP status and body."""
     # The app calls the words `message` when they are about one Mac.
     text, turn = body.get("message", body.get("words", body.get("text"))), body.get("cancel", body.get("id", uuid.uuid4().hex))
-    phone, about = body.get("phone"), body.get("about")
+    phone, about, before = body.get("phone"), body.get("about"), of_before(body.get("before") or [])
     if about is None and isinstance(text, str):
         about, text = about_and_words(text)
     if phone is not None:
@@ -912,12 +1001,14 @@ def say(body):
         elif not isinstance(turn, str) or not UUID.fullmatch(turn):
             return 400, {"error": "The message's id must be a UUID."}
         elif "cancel" in body:
-            return 200, {"sent": cancel(turn)}
+            return 200, {"sent": (take_back if body.get("moved") is True else cancel)(turn)}
         elif not isinstance(text, str) or not text.strip() or len(text) > 8000 or "\0" in text:
             return 400, {"error": "Write something first, up to 8,000 characters."}
         elif about is not None and not line(about, 64):
             return 400, {"error": "That isn't the name of a Mac."}
-        if not tell(text, turn, about):
+        elif before is None:
+            return 400, {"error": "What was said before must be rows of the conversation."}
+        if not tell(text, turn, about, before):
             return 410, {"error": "You cancelled this message."}
         return 200, {"ok": True}
     except (OSError, ValueError, KeyError):
@@ -1110,6 +1201,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.answer(200, {"key": b64(push_key()[1])})
                 if self.path != "/api/talk?notice":  # a notification fetching its words, not the owner reading
                     READ[0] = time.monotonic()
+                    let_go()
                 return self.answer(200, conversation())
             except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                 return self.answer(503, {"error": "It isn't answering. It may be restarting."})
@@ -1221,7 +1313,7 @@ def main():
             time.sleep(5)
         os._exit(0)  # the sitter that started it is gone; the next one starts its own
     threading.Thread(target=with_sitter, daemon=True).start()
-    threading.Thread(target=catch_up, daemon=True).start()
+    wake()
     s.serve_forever()
 
 

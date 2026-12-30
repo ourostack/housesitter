@@ -3,7 +3,7 @@ name: App
 on:
   push:
     branches: [main]
-    paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
+    paths: &paths [app/**, device/page.py, scripts/page-sample.py, test/fixtures/strand.py, .github/workflows/app.yml]
   pull_request:
     paths: *paths
 permissions:

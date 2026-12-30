@@ -22,6 +22,7 @@ struct TalkView: View {
     @Environment(\.ouroFoldSheetClose) private var close
     @Environment(\.colorScheme) private var scheme
 
+    private struct Following: Equatable { var here: Bool, strands: [URL] }
     private let sitter: Fleet.Sitter
 
     init(sitter: Fleet.Sitter, about: String? = nil, starting: String = "") {
@@ -118,7 +119,11 @@ struct TalkView: View {
             alerts.talking = false
         }
         .onChange(of: fleet.sitterDown, initial: true) { talk.down = $1 }
-        .task(id: here) { if here { await talk.follow() } }
+        .onChange(of: fleet.lost, initial: true) { talk.lost = $1 }
+        .task(id: Following(here: here, strands: fleet.strands)) {
+            talk.others = fleet.strands.filter { $0 != sitter.kvm }.compactMap { KVM($0.absoluteString) }
+            if here { await talk.follow() }
+        }
     }
 
     private func answer(_ ask: Talk.Ask, allow: Bool) {

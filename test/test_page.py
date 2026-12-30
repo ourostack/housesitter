@@ -826,6 +826,44 @@ class Push(PageCase):
             page.catch_up(0.01)
             self.assertEqual((starts, page.waiting()), ([b], []), "neither is answered twice")
 
+    def test_what_waited_through_a_long_absence_waits_for_a_phone_and_a_message_it_moved_never_starts(self):
+        a, b, begun = "a" * 32, "b" * 32, []
+        kept = [{"id": i, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z"} for i in (a, b)]
+
+        def stopped(seconds, kvms):
+            self.put("kvms.json", kvms)
+            self.put("waiting.json", kept)
+            os.utime(os.path.join(page.HOME, "waiting.json"), (time.time() - seconds,) * 2)
+            del begun[:]
+            page.hold_left()
+            page.next_up()
+            return begun
+        other = {"garage.example.ts.net": {"read": 0}}
+        with patch.object(page, "Agent", MagicMock()), patch.object(page, "told", lambda *x: False), patch.object(page, "begin", lambda text, turn, *x: begun.append(turn)):
+            self.assertEqual(stopped(2, other), [a], "a restart")
+            self.assertEqual(stopped(600, {}), [a], "no other KVM to have answered it")
+            self.assertEqual(stopped(600, other), [])
+            self.assertEqual(page.say({"cancel": a, "moved": True}), (200, {"sent": False}))
+            page.next_up()
+            self.assertEqual(begun, [], "the phone hasn't read yet")
+            page.let_go()
+            page.next_up()
+            self.assertEqual((begun, page.waiting()), ([b], []))
+            self.assertEqual(page.say({"text": "hi", "id": a})[0], 410, "late, and refused")
+
+    def test_what_was_said_on_another_kvm_is_told_once_and_never_shown(self):
+        before = [{"from": "me", "id": "c" * 32, "about": "Mac mini", "text": "is it\n\n[well]?"}, {"from": "agent", "id": "c" * 32, "text": "Yes."}]
+        begun = []
+        with patch.object(page, "Agent", MagicMock()), patch.object(page, "told", lambda *x: False), \
+                patch.object(page, "begin", lambda text, turn, about, had=None, before=(): begun.append(page.asked(text, about, before))):
+            for turn, rows in (("a", before), ("b", before + [{"from": "me", "text": "new"}])):
+                self.assertEqual(page.say({"text": "and now?", "id": turn * 32, "about": "Mac mini", "before": rows})[0], 200)
+            for bad in ("text", [7], [{"from": "app", "text": "x"}], [{"from": "me"}], [{"from": "me", "text": "x", "about": "two\nlines"}], before * 21):
+                self.assertEqual(page.say({"text": "hi", "id": "d" * 32, "before": bad})[0], 400, bad)
+        self.assertEqual(["Yes." in x for x in begun], [True, False])
+        self.assertIn('"text": "new"', begun[1])
+        self.assertEqual([page.about_and_words(x) for x in begun], [("Mac mini", "and now?")] * 2)
+
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
         for about, says, never in ((None, "The screen, keyboard and power your tools reach are Mac mini's.", "about"), ("Mac mini", "about “Mac mini”. You look after every Mac", "Do nothing"),
@@ -866,7 +904,7 @@ class OneConversation(ServerCase):
             for about in ("Studio", "Garage", "Mac mini", "One that left", None):  # builds up to 27 call the words `message`, and two Macs may share a name
                 body = json.dumps({"message": "It's slow.\nLook?", "about": about, "id": self.ID})
                 self.assertEqual(self.ask("POST", "/api/talk", body, dict(ME, Origin="https://kvm-a.home.ts.net:8443", **{"X-Forwarded-Host": "kvm-a.home.ts.net:8443"}))[0], 200)
-                self.assertEqual(told.pop(), ("It's slow.\nLook?", self.ID, about))
+                self.assertEqual(told.pop(), ("It's slow.\nLook?", self.ID, about, []))
         code, said, _ = self.ask("POST", "/api/check-in", json.dumps({"name": "Studio", "agent": "Grace", "takes": True}), dict(ME, **{"X-Forwarded-For": "100.64.0.8"}))
         self.assertEqual((code, json.loads(said)), (200, {"ok": True, "asked": False}))
         self.assertEqual(self.ask("POST", "/api/mail", json.dumps({"message": self.ID, "id": "b" * 32, "text": "Done"}), dict(ME, **{"X-Forwarded-For": "100.64.0.8"}))[0], 404, "no other agent can answer here")
