@@ -565,7 +565,9 @@ test("an update makes an installed build-sweep's job Interactive once, finishes 
   const launchd = (loaded, dies = false) => {
     const lc = statefulLaunchctl(loaded);
     return { calls: lc.calls, fn: (a) => {
-      if (dies && a[0] === 'bootout') throw new Error('killed');
+      if (dies === a[0]) throw new Error('killed');
+      if (dies === 'lingers' && a[0] === 'bootout') return { code: 0, stdout: '', stderr: '' };
+      if (dies === 'lingers' && a[0] === 'bootstrap') return { code: 5, stdout: '', stderr: 'Bootstrap failed: 5' };
       const r = lc.fn(a);
       if (a[0] === 'bootstrap') launchd.type = types().length ? 'interactive (4)' : 'daemon (3)';
       return a[0] === 'print' && a[1].endsWith(label) ? { ...r, stdout: `${r.stdout.slice(0, -1)}\tspawn type = ${launchd.type}\n}` } : r;
@@ -577,7 +579,7 @@ test("an update makes an installed build-sweep's job Interactive once, finishes 
 
   // Nothing new to install, and the deploy is stopped once the file is written.
   const loaded = new Set([label, other]);
-  await assert.rejects(run(f, { launchctl: launchd(loaded, true).fn, sleep: () => {} }), /killed/);
+  await assert.rejects(run(f, { launchctl: launchd(loaded, 'bootout').fn, sleep: () => {} }), /killed/);
   assert.equal(types().length, 1); assert.equal(launchd.type, 'daemon (3)');
   assert.ok((await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} })).ok);
   assert.equal(launchd.type, 'interactive (4)'); assert.ok(loaded.has(label));
@@ -586,6 +588,23 @@ test("an update makes an installed build-sweep's job Interactive once, finishes 
   const again = launchd(loaded);
   await run(f, { launchctl: again.fn, sleep: () => {} });
   assert.equal(types().length, 1); assert.deepEqual(changed(again), [], 'the next one has nothing to do');
+
+  // Stopped after it was taken out, or its last run was still ending when it should have gone back: the next deploy puts it back.
+  for (const how of ['bootstrap', 'lingers']) {
+    writePlist(f, label, old); launchd.type = 'daemon (3)'; loaded.add(label);
+    const cut = run(f, { launchctl: launchd(loaded, how).fn, sleep: () => {} });
+    if (how === 'bootstrap') await assert.rejects(cut, /killed/); else assert.equal((await cut).failed, 'reload');
+    loaded.delete(label);
+    assert.ok((await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} })).ok);
+    assert.ok(loaded.has(label), how); assert.equal(launchd.type, 'interactive (4)');
+    assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), [], how);
+  }
+  // Switched off when its file got the class, and allowed again.
+  writePlist(f, label, old); launchd.type = 'daemon (3)';
+  await run(f, { launchctl: launchd(loaded).fn, held: [label], sleep: () => {} });
+  assert.equal(launchd.type, 'daemon (3)');
+  await run(f, { launchctl: launchd(loaded).fn, held: [], sleep: () => {} });
+  assert.equal(launchd.type, 'interactive (4)');
 
   // A class somebody chose stays, and a sweep somebody unloaded is not started again.
   writePlist(f, label, old.replace('</dict>', '<key>ProcessType</key><string>Background</string></dict>'));

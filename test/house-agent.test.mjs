@@ -671,6 +671,7 @@ test('a check-in adds build-sweep to a Mac with no cleaner, and to none where so
   assert.deepEqual([first.status, has(fresh), loads(first), problems(first).includes(none)], [0, true, 1, false], first.stdout + first.stderr);
   assert.match(first.stdout, /build-sweep now cleans idle build output/);
   assert.match(fs.readFileSync(sweep(fresh), 'utf8'), /<string>build-sweep<\/string>\s*<string>--if-due<\/string>/);
+  assert.match(fs.readFileSync(sweep(fresh), 'utf8'), /<key>ProcessType<\/key>\s*<string>Interactive</);
 
   // One that already checked in, on its first run after the update. A check-in by hand adds nothing.
   const joined = mac(t, { name: 'Studio' }), byHand = joined.run([]);

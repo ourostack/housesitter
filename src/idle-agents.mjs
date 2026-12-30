@@ -323,6 +323,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
       try { if (fs.existsSync(c.dir + ASIDE)) throw new Error('that name is taken'); fs.renameSync(c.dir, c.dir + ASIDE); moved.push(c); } catch (e) { stay(c.dir, `it could not be set aside and copied (${e.code || e.message})`); }
     }
     if (!moved.length) return null;
+    deps.endBy?.(Infinity); // each command still has a limit of its own
     const used = uses();
     for (const c of moved) {
       const { dir, small, big } = c, aside = dir + ASIDE, emptying = dir + EMPTYING;
@@ -345,6 +346,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
       } catch (e) { stay(dir, `part of it could not be removed (${e.code || e.message}); the rest is at ${emptying}${c.saved ? `, and ${c.saved} says what it held` : ''}`); continue; }
       gone(c);
     }
+    deps.endBy?.(until);
     return used;
   };
   // Folders with no files in them have nothing to copy, and `rmdir` never takes one that got a file meanwhile. A tool can leave a hundred

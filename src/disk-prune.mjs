@@ -129,7 +129,7 @@ export const DP = {
   buildSweepBudget: 30 * 60000, // one build-sweep, all its stages together
   buildSweepStage: 5 * 60000, // ... of which each stage after the build output is left at least this much, so a slow one can't use up the time of those after it
   buildSweepGrace: 60000, // what a stage began may go on this long past its end; after that nothing more is asked, and an unfinished check keeps the folder
-  buildSweepHardStop: 45 * 60000, // every stage using all its extra time ends by about 41 min, so a build-sweep still running after this is stuck: sweepHardStop records it and ends the process
+  buildSweepHardStop: 75 * 60000, // every stage using all its extra time ends within an hour, so a build-sweep still running after this is stuck: sweepHardStop records it and ends the process
   keptMeasure: 60000, // at its end a build-sweep spends this long measuring what it kept, to name the largest
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
@@ -1382,14 +1382,26 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const end = Date.now() + t.buildOutputBudget, share = Math.min(t.buildSweepStage, t.buildOutputBudget / (stages.length + 1));
   const until = (after) => { const at = Math.max(end - after * share, Date.now() + share); deps.endBy?.(at); return at; };
   // Saved after each stage, so a run that is cut short loses only the stage it was in. `at` stays the last whole run's.
-  const save = () => { if (!dry) deps.writeSweep({ ...memory, next: turns.all() }); };
-  opts.onStage?.('build output');
-  const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: until(stages.length), keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
-  const r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length), turn: turns('') });
-  r.removed.unshift(...browsers.removed); r.bytes += browsers.bytes;
-  save();
+  const save = () => { if (!dry) try { deps.writeSweep({ ...memory, next: turns.all() }); } catch (e) { out(`could not save where this run is (${e.code || e.message})`); } };
+  // A stage that `sweepHardStop` had to end is passed over until a run gets to its end, or those after it would never have their turn.
+  const starts = (label) => {
+    if (!dry && memory.stuck?.includes(label)) {
+      keeps[`${label}: a run got stuck in it, so this one passed it over`] = 1;
+      out(`passed over ${label}: a run got stuck in it; the next one tries it again`);
+      return false;
+    }
+    opts.onStage?.(label);
+    return true;
+  };
+  let r = { removed: [], bytes: 0, open: [], scratchKept: [] };
+  if (starts('build output')) {
+    const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: until(stages.length), keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
+    r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length), turn: turns('') });
+    r.removed.unshift(...browsers.removed); r.bytes += browsers.bytes;
+    save();
+  }
   for (const [i, s] of stages.entries()) {
-    opts.onStage?.(s.label);
+    if (!starts(s.label)) continue;
     const kept = {}, x = { kept, ...s.run(until(stages.length - 1 - i), s.on ? out : (m) => out(`with disk_prune.${s.name} on: ${m}`), kept) };
     save();
     if (!s.on) {
@@ -1402,9 +1414,9 @@ export async function buildSweep(opts, deps, say = () => {}) {
     for (const [k, v] of Object.entries(x.kept)) keeps[`${s.label}: ${k}`] = v;
   }
   deps.endBy?.(Infinity);
-  opts.onStage?.('the end');
+  const measured = starts('the end');
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, ...(r.hollow ? { removed_without_files: r.hollow } : {}), kept: keeps, open: r.open, scratch_kept: r.scratchKept };
-  if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
+  if (measured && low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
     const c = retainedColima(deps, end, opts.dry_run ? undefined : deps.colima.simulation);
     if (c?.retained_disks || c?.incomplete) {
       row.colima = c;
@@ -1413,7 +1425,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
       out(`${kept}${c.incomplete ? 'Colima check incomplete. ' : ''}${check}`);
     }
   }
-  if (!dry) {
+  if (!dry && measured) {
     const largest = largestKept({ deps: given, stayed, last: memory.largest, until: Date.now() + t.keptMeasure, turn: turns('') });
     if (largest.length) row.largest_kept = largest;
     for (const x of largest.slice(0, 3)) out(`one of the largest kept: ${x.dir}, ${x.at_least ? 'at least ' : ''}${gib(x.bytes)}: ${x.why}`);
@@ -1425,9 +1437,16 @@ export async function buildSweep(opts, deps, say = () => {}) {
   return { action: 'swept', ...row };
 }
 
+/** `buildSweep`, ended by `hardStop` when it gets stuck. That starts with the first stage, so a check that finds nothing due starts none. */
+export async function runBuildSweep(opts, deps, say, hardStop = sweepHardStop) {
+  let stop = null;
+  const onStage = opts.dry_run ? undefined : (name) => { stop ??= hardStop(); stop.stage(name); };
+  try { return await buildSweep({ ...opts, onStage }, deps, say); } finally { await stop?.done(); }
+}
+
 // Ends a build-sweep that is still running after `ms`, whatever call it is stuck in: the sweep never lets go of its own thread, so a
-// timer there could not fire. The log says which stage it was in, and it counts as the last run, so launchd doesn't start the same one ten
-// minutes later. What it had set aside gets its name back in the next run.
+// timer there could not fire. The log says which stage it was in, the next run passes that one over, and this counts as the last run, so
+// launchd doesn't start the same one ten minutes later. What it had set aside gets its name back in the next run.
 export function sweepHardStop({ ms = DP.buildSweepHardStop, home = os.homedir(), state = stateDir(home) } = {}) {
   const w = new Worker(`
     const { workerData: d, parentPort } = require('node:worker_threads'), fs = require('node:fs'), path = require('node:path'), began = new Date();
@@ -1437,7 +1456,7 @@ export function sweepHardStop({ ms = DP.buildSweepHardStop, home = os.homedir(),
       try {
         let last = {}; try { last = JSON.parse(fs.readFileSync(d.file, 'utf8')); } catch { /* none yet */ }
         fs.mkdirSync(path.dirname(d.file), { recursive: true });
-        fs.writeFileSync(d.file + '.stop', JSON.stringify({ ...last, at: Date.now() })); fs.renameSync(d.file + '.stop', d.file);
+        fs.writeFileSync(d.file + '.stop', JSON.stringify({ ...last, at: Date.now(), stuck: [...new Set([...(last.stuck || []), stage])] })); fs.renameSync(d.file + '.stop', d.file);
       } catch { /* the next run comes sooner */ }
       try {
         fs.mkdirSync(path.dirname(d.log), { recursive: true });
@@ -1445,7 +1464,7 @@ export function sweepHardStop({ ms = DP.buildSweepHardStop, home = os.homedir(),
       } catch { /* a courtesy */ }
       process.kill(process.pid, 'SIGKILL');
     }, d.ms);
-  `, { eval: true, workerData: { ms, file: path.join(state, 'build-sweep.json'), log: path.join(home, 'Library', 'Logs', 'housesitter', 'build-sweep.jsonl') } });
+  `, { eval: true, execArgv: [], workerData: { ms, file: path.join(state, 'build-sweep.json'), log: path.join(home, 'Library', 'Logs', 'housesitter', 'build-sweep.jsonl') } });
   w.on('error', () => {}); // without it a sweep still ends by its own times
   w.unref();
   return { stage: (name) => w.postMessage(name), done: () => w.terminate() };
@@ -1823,7 +1842,7 @@ export function realOpenFresh(p, { until = Infinity, checkedFile = false, strict
     try { p = fs.realpathSync(p); } catch { /* a missing path is judged below */ }
     try { isDir = fs.statSync(p).isDirectory(); } catch (e) { return e.code !== 'ENOENT'; }
   }
-  const timeout = Math.min(120000, until - Date.now());
+  const timeout = Math.min(120000, Math.ceil(until - Date.now()));
   if (timeout <= 0) return true;
   const r = spawnSync(LSOF, ['-nP', ...(strict ? [] : ['-w']), '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout, ...(strict ? { killSignal: 'SIGKILL' } : {}) });
   if (r.error || r.status === null) return true;
@@ -1835,7 +1854,7 @@ export function realOpenFresh(p, { until = Infinity, checkedFile = false, strict
 // which hard-link the browser's main executable to /Applications), an open file with more than one link is ignored: removing one link
 // leaves the running app's intact, while any file only the clone has (frameworks, helpers, plists, lockfiles) still keeps the clone.
 export function realOpenSnapshot({ ignoreHardLinks = false, until = Infinity } = {}) {
-  const timeout = Math.min(240000, until - Date.now());
+  const timeout = Math.min(240000, Math.ceil(until - Date.now()));
   if (timeout <= 0) return () => true;
   const r = spawnSync(LSOF, ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout, maxBuffer: 512 * 1024 * 1024 }), open = new Set();
   const shared = (p) => { try { const st = fs.lstatSync(p); return st.isFile() && st.nlink > 1; } catch { return false; } };
@@ -2181,14 +2200,17 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     buildOutputs: ({ until = Infinity, xcode, from, onCut } = {}) => {
       const seen = new Set(), out = [], links = [];
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      const trees = worktreesOf(reposUnder(repoRoots, { late: () => Date.now() >= until })).map((w) => ({ dir: w.dir, tree: true })), turned = from !== undefined, skip = new Set(turned ? trees.map((w) => canon(w.dir)) : []);
+      const turned = from !== undefined, trees = worktreesOf(reposUnder(repoRoots, { late: () => Date.now() >= until })).map((w) => ({ dir: w.dir, tree: true })), skip = new Set(turned ? trees.map((w) => canon(w.dir)) : []);
       const roots = [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp].map((dir) => ({ dir }));
       const all = [...trees, ...roots], places = turned ? inTurn(all, from, (p) => p.dir) : all;
+      // The time ran out before every checkout was listed, so what comes after the place it has can't be known: it keeps that one.
+      const listed = Date.now() < until;
+      if (turned && !listed && from) onCut?.(from);
       for (const [i, p] of places.entries()) {
         for (const dir of buildOutputsIn(p.dir, { ...(p.tree ? {} : { maxDepth: 7 }), until, xcode, links, skip })) { const checkout = p.tree ? p.dir : checkoutOf(dir); if (checkout) add({ dir, checkout }); }
         if (p.tree) skip.add(canon(p.dir)); // searched, or in its turn
         // One too big for a search of its own must not hold up the rest.
-        if (turned && Date.now() >= until) { const next = places[i || 1]; if (next) onCut?.(next.dir); break; }
+        if (turned && Date.now() >= until) { const next = listed && places[i || 1]; if (next) onCut?.(next.dir); break; }
       }
       const partial = Date.now() >= until;
       for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
@@ -2815,7 +2837,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         // True too when it can't be looked through by `until`.
         locked: (d, until = Infinity) => {
           if (process.platform !== 'darwin') return false;
-          const r = inTime('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: Math.max(1, Math.min(120000, until - Date.now())) });
+          const r = inTime('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: Math.max(1, Math.min(120000, Math.ceil(until - Date.now()))) });
           return Boolean(r.error || r.status !== 0 || r.stdout);
         },
       };
@@ -2922,7 +2944,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     readState: () => readJson(path.join(state, 'disk-prune.json'), {}),
     writeState: (o) => writeJson(path.join(state, 'disk-prune.json'), o),
     readSweep: () => readJson(path.join(state, 'build-sweep.json'), {}),
-    writeSweep: (o) => writeJson(path.join(state, 'build-sweep.json'), o),
+    // Whole or not at all: a full disk must not cost it its place.
+    writeSweep: (o) => { const f = path.join(state, 'build-sweep.json'); writeJson(`${f}.new`, o); fs.renameSync(`${f}.new`, f); },
     sweepLog: (row) => { const dir = path.join(home, 'Library', 'Logs', 'housesitter'); fs.mkdirSync(dir, { recursive: true }); fs.appendFileSync(path.join(dir, 'build-sweep.jsonl'), `${JSON.stringify(row)}\n`); },
     // Reads the app's database once per pass; the pass calls this first.
     inReusablePool: (d) => {

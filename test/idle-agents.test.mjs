@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp, sweepHardStop } from '../src/disk-prune.mjs';
+import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp, runBuildSweep, sweepHardStop } from '../src/disk-prune.mjs';
 import { ASIDE, EMPTYING, SAVE, isXcodeOutput, sweepIdleScratch } from '../src/idle-agents.mjs';
 
 const GIB = 1073741824, HOUR = 3600000, ON = diskPruneSettings({ idle_agents: true });
@@ -461,7 +461,9 @@ test('a git that never answers cannot carry a run past its time, and the folder 
     // Past the end nothing answers as if it had looked.
     write(path.join(root, 'old', 'f')); age(path.join(root, 'old'));
     const old = path.join(root, 'old');
-    assert.ok(m.deps.quietSince(old, HOUR)); m.deps.endBy(Date.now() - HOUR);
+    m.deps.endBy(Date.now() + HOUR + 0.5); // a share of the time is seldom a whole number
+    assert.ok(m.deps.quietSince(old, HOUR)); assert.equal(m.deps.openSnapshot()(old), false); assert.equal(m.deps.openFresh(old), false);
+    m.deps.endBy(Date.now() - HOUR);
     assert.equal(m.deps.quietSince(old, HOUR), false); assert.equal(m.deps.openSnapshot()(old), true); assert.equal(m.deps.buildCommands(), null); assert.equal(m.deps.idle().processes(), null); assert.equal(m.deps.idle().locked(old), true); assert.notEqual(m.deps.scratchSaved(old), true);
     // A folder already being removed is still finished.
     m.deps.remove(old); assert.ok(!fs.existsSync(old));
@@ -477,6 +479,48 @@ test('a run cut short keeps the place of the stages it finished, and does not co
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(saved.at, 5); assert.equal(saved.next.builds, null, 'the builds were gone through');
     assert.equal(stages[0], 'build output'); assert.ok(stages.length > 1, stages.join());
+  } finally { m.done(); }
+});
+
+test('a run that got stuck somewhere is followed by one that passes that over, and the one after tries it again', async () => {
+  const m = mac(), file = path.join(m.home, 'st', 'build-sweep.json'), old = path.join(m.home, 'shared', 'old'), more = { idle: () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: () => true }), openSnapshot: () => () => false };
+  const go = async () => { const stages = []; const r = await m.sweep(ON, { onStage: (s) => stages.push(s) }, more); return { r, stages }; };
+  try {
+    write(path.join(old, 'f')); age(path.join(m.home, 'shared'));
+    write(file, JSON.stringify({ at: 5, next: { builds: '/a' }, stuck: ['build output', 'temp folder', 'the end'] }));
+    const passed = await go();
+    assert.deepEqual(passed.stages, ['idle agents']); assert.ok(fs.existsSync(old));
+    assert.equal(Object.keys(passed.r.kept).filter((k) => /got stuck in it/.test(k)).length, 3); assert.equal(m.rows.length, 1);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.stuck, undefined); assert.equal(saved.next.builds, '/a', 'its place waits for it');
+    const next = await go();
+    assert.ok(['build output', 'temp folder', 'the end'].every((s) => next.stages.includes(s))); assert.ok(!fs.existsSync(old));
+  } finally { m.done(); }
+});
+
+test('a place that cannot be saved on the way does not end the run', async () => {
+  const m = mac();
+  try {
+    const r = await m.sweep(ON, {}, { writeSweep: (o) => { if (o.largest === undefined) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); m.deps.writeSweep(o); } });
+    assert.equal(r.action, 'swept'); assert.equal(m.rows.length, 1); assert.ok(m.lines.some((l) => /could not save where this run is \(ENOSPC\)/.test(l)));
+  } finally { m.done(); }
+});
+
+test('a search whose time ran out before every checkout was listed keeps its place', () => {
+  const m = mac(), cuts = [], look = (from, until) => { cuts.length = 0; m.deps.buildOutputs({ until, from, onCut: (d) => cuts.push(d) }); return [...cuts]; };
+  try {
+    assert.deepEqual(look('/zz/last', Date.now() - 1), ['/zz/last']); assert.deepEqual(look(null, Date.now() - 1), []); assert.deepEqual(look('/zz/last', Date.now() + HOUR), []);
+  } finally { m.done(); }
+});
+
+test('only a real build-sweep that has something to do is watched, and it is let go at the end', async () => {
+  const m = mac(), seen = [], watch = () => { seen.push('on'); return { stage: (s) => seen.push(s), done: async () => seen.push('off') }; };
+  try {
+    await runBuildSweep({ dry_run: true, t: ON }, m.deps, () => {}, watch);
+    assert.equal((await runBuildSweep({ if_due: true, t: ON }, { ...m.deps, readSweep: () => ({ at: m.now }) }, () => {}, watch)).action, 'not-due');
+    assert.deepEqual(seen, []);
+    await runBuildSweep({ if_due: true, t: ON }, m.deps, () => {}, watch);
+    assert.deepEqual([seen[0], seen[1], seen.at(-2), seen.at(-1)], ['on', 'build output', 'the end', 'off']); assert.equal(seen.filter((x) => x === 'on').length, 1);
   } finally { m.done(); }
 });
 
@@ -509,7 +553,7 @@ test('a sweep stuck in a call that never returns is ended, and its log names the
     const log = fs.readFileSync(path.join(home, 'Library', 'Logs', 'housesitter', 'build-sweep.jsonl'), 'utf8'), row = JSON.parse(log);
     assert.ok(log.endsWith('}\n')); assert.equal(row.action, 'hung'); assert.equal(row.stage, 'temp folder');
     const saved = JSON.parse(fs.readFileSync(path.join(state, 'build-sweep.json'), 'utf8'));
-    assert.ok(saved.at > 5, 'the same run does not start again ten minutes later'); assert.deepEqual(saved.next, { builds: '/a' });
+    assert.ok(saved.at > 5, 'the same run does not start again ten minutes later'); assert.deepEqual(saved.next, { builds: '/a' }); assert.deepEqual(saved.stuck, ['temp folder']);
     // One that ends in time is not touched.
     const s = sweepHardStop({ ms: 300, home, state }); await s.done(); await new Promise((ok) => setTimeout(ok, 500));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
@@ -528,6 +572,18 @@ test('a run that ends while it clears folders gives none of them a new change ti
       for (const n of left()) assert.equal(fs.lstatSync(path.join(m.pad, n)).ctimeMs, changed[n], `${n} was left alone`);
     }
     assert.deepEqual(left(), []); assert.ok(runs > 1, 'one run could not clear them all');
+  } finally { m.done(); }
+});
+
+test('folders already set aside are finished when listing what is open outlasts the time there is', async () => {
+  const m = mac(); let stop = Infinity;
+  const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: () => true });
+  const openSnapshot = () => { if (fs.readdirSync(m.pad).some((n) => n.endsWith(ASIDE))) slowly(7000); const late = Date.now() > stop; return () => late; };
+  try {
+    for (const n of ['a', 'b']) write(path.join(m.pad, n, 'f'));
+    age(m.pad);
+    await m.sweep(SHORT, {}, { idle, openSnapshot, endBy: (at) => { stop = at; } });
+    assert.deepEqual(fs.readdirSync(m.pad), []);
   } finally { m.done(); }
 });
 
