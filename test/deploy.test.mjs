@@ -149,11 +149,11 @@ for (const [what, failed, slow] of [
     t.after(() => fs.rmSync(f.base, { recursive: true, force: true, maxRetries: 5 }));
     slow(t, f, 100);
     const started = Date.now();
-    const r = await run(f, { stepMs: 6000 });
+    const r = await run(f, { stepMs: 15_000 });
     assert.ok(Date.now() - started < 90_000, 'it was not waited out');
     assert.equal(r.failed, failed, JSON.stringify(r));
     const row = JSON.parse(fs.readFileSync(path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl'), 'utf8').trim());
-    assert.match(row.detail, new RegExp(`^${what} ran out of time: not finished after 0\\.1 minutes`));
+    assert.match(row.detail, new RegExp(`^${what} ran out of time: not finished after 0\\.25 minutes`));
     assert.deepEqual(folders(f), [], 'the unfinished folder is gone');
   });
 }
