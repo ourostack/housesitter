@@ -51,12 +51,12 @@ import { realDeps, snapshot, stateDir } from './copilot-app.mjs';
 import { iso, readJson, realTell, writeJson } from './recovery.mjs';
 import { withBlock } from './lean-hook.mjs';
 import { sessionIndex } from './session-index.mjs';
-import { hygiene, hygieneSettings, realHygieneDeps } from './worktree-hygiene.mjs';
+import { hygiene, hygieneSettings, realHygieneDeps, sessionWaits } from './worktree-hygiene.mjs';
 import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
-import { inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
+import { checkoutWork, inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
 import { colimaDiskIdentity, colimaJobProtection, colimaProbeError, consumeThrowawayGrant, readColimaJob, throwawayGrantAvailable } from './colima-disks.mjs';
 
 export const DP = {
@@ -521,7 +521,7 @@ export async function pass(opts, deps, say = () => {}) {
     const gt = deps.gitTimeouts?.() || [];
     const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes ? deps.usage().free : before.free), ms, phases,
       reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {}, ...(spotlight.length ? { spotlightJournals: spotlight } : {}),
-      ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
+      ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, promised: hyg.promised, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
       ...(shared ? { sharedFiles: shared } : {}),
       ...(smaller ? { sessionLogs: smaller } : {}),
       ...(packs ? { gitPacks: packs, after: res.after ?? deps.usage().free } : {}),
@@ -961,12 +961,14 @@ export async function pass(opts, deps, say = () => {}) {
     if (done()) break;
     // A session still lists the worktree, but its branch is merged or gone: the work is on the remote, so only the quiet and open rules remain.
     // Never when the session is running, has an automation, coordinates others or is a drain target: its wake would find no folder.
-    const pin = used.has(dir) ? (deps.sessionPin ? deps.sessionPin(dir) : 'session state unknown') : null;
-    const finished = used.has(dir) && !pin && !deps.protectedBy?.(dir) && Boolean(deps.branchDone?.(dir));
+    let pin = used.has(dir) ? (deps.sessionPin ? deps.sessionPin(dir) : 'session state unknown') : null;
+    let finished = used.has(dir) && !pin && !deps.protectedBy?.(dir) && Boolean(deps.branchDone?.(dir));
+    // Read only once the rest says finished: a history can be long.
+    if (finished && (pin = deps.sessionWaits ? await deps.sessionWaits(dir) : 'session state unknown')) finished = false;
     const w = { dir, linked: deps.linked(dir), usedByApp: used.has(dir) && !finished, open: false, changedAt: 0, protectedBy: deps.protectedBy?.(dir) || null };
     if (w.linked && !w.usedByApp && !w.protectedBy) { w.open = deps.open(dir); if (!w.open) w.changedAt = deps.changedAt(dir); }
     const why = whyKeep(w, now, t);
-    if (why) { keep('worktrees', pin || why); out(`kept ${dir}: ${why}${pin ? ` (${pin})` : ''}`); continue; }
+    if (why) { keep('worktrees', pin ? pin.replace(/: ".*$/s, '') : why); out(`kept ${dir}: ${why}${pin ? ` (${pin})` : ''}`); continue; }
     const n = deps.size(dir);
     if (!opts.dry_run) {
       let g, b = null;
@@ -1452,12 +1454,12 @@ const whyHeld = (deps, dir) => (HELD.test(dir) ? 'it is under AgentBundles or a 
 
 // `sweepIdleScratch`, unless another run is at it.
 function idleScratch({ t, deps, idle, folders, now, dry, late, until, turn, held, keep, out, ahead, temp = false }) {
-  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, ahead, next: turn.from('scratch'), nextHollow: turn.from('hollow') });
+  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, ahead, next: turn.from('scratch'), nextHollow: turn.from('hollow'), nextSize: turn.from('size') });
   const s = dry ? work() : oneAtATime(idle.lock, pidNumAlive, work);
   if (!s) { keep('another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); return { removed: [], bytes: 0, hollow: 0 }; }
   if (s.next) turn.cut('scratch', s.next);
   turn.done('scratch');
-  if (temp) turn.cut('hollow', s.nextHollow);
+  if (temp) { turn.cut('hollow', s.nextHollow); turn.cut('size', s.nextSize); }
   return s;
 }
 
@@ -2296,6 +2298,17 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       }
       return null;
     },
+    // What a session using this worktree still waits for, or null.
+    sessionWaits: async (d) => {
+      if (!appRows) return 'session state unknown';
+      const rd = canon(d);
+      for (const r of appRows) {
+        if (r.p !== d && canon(r.p) !== rd) continue;
+        const why = await sessionWaits(path.join(sessions, r.sid));
+        if (why) return why;
+      }
+      return null;
+    },
     archiveSessions: async (d) => {
       try {
         const rows = await snapshot(base);
@@ -2674,13 +2687,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       for (const { dir: c, own } of gits) {
         const bad = 'a git checkout in it could not be read', ask = (...a) => { const r = git(c, ['--no-optional-locks', ...a]); return r.status !== 0 || hung.has(c) ? null : r.stdout.trim(); };
         if (own == null) return bad;
-        const st = ask('status', '--porcelain', '--untracked-files=normal'), lg = ask('log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes');
-        if (st) return 'a git checkout in it has uncommitted or untracked changes';
-        if (lg) return 'a git checkout in it has commits that are not on a remote';
-        const sl = own ? ask('stash', 'list') : '', wl = own ? ask('worktree', 'list', '--porcelain') : '';
-        if (sl) return 'a git checkout in it has a stash';
-        if ([st, lg, sl, wl].includes(null)) return bad;
-        if ([...wl.matchAll(/^worktree (.+)$/gm)].some((m) => fs.existsSync(m[1]) && !`${canon(m[1])}/`.startsWith(`${canon(d)}/`))) return 'a git repository in it has a worktree elsewhere';
+        const work = checkoutWork(ask, own, d);
+        if (work.why) return work.why;
+        if (work.unknown) return bad;
       }
       return true;
     },

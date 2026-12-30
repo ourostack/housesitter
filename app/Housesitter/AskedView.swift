@@ -189,6 +189,9 @@ extension Wanted {
         return all.isEmpty ? things.isEmpty && quiet.isEmpty ? "Nothing is open" : "No news lately" : all.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
     }
 
+    /// What needs you first: an agent that waits for your OK gives up in time.
+    var first: String? { leave.first.map { "\($0.agent.name.typeset) needs your OK before \($0.until.deadline)" } ?? things(.needsYou).first?.words }
+
     func nothingWaits(_ macs: [Mac]) -> String {
         guard let one = quiet.first else { return "Nothing you asked for is waiting for you" }
         if quiet.count == 1 { return "\(macs.title(of: one.mac)) \(one.heard == nil ? "doesn’t say what you asked for" : "was \(one.since)")" }
@@ -215,7 +218,7 @@ private extension Wanted.Part {
     var first: Wanted.Holder? { done ? nil : who.first(where: \.now) ?? who.min { $0.next ?? .distantFuture < $1.next ?? .distantFuture } }
 
     func how(_ macs: [Mac]) -> String {
-        if done { return finished.map { $0.seen ? "Finished \($0.at.said)" : "Finished by \($0.at.short)" } ?? "Done" }
+        if done { return finished.map { $0.seen ? "Finished \($0.at.said)" : "Finished \($0.at.said) or before" } ?? "Done" }
         return first?.said(macs) ?? "No one is listed for this"
     }
 }
@@ -238,7 +241,7 @@ private extension Wanted.Thing {
     var progress: String {
         let much = parts.isEmpty ? "Not done yet" : done == parts.count ? "Every part is done, but it isn’t closed yet" : parts.count == 1 ? "Not done yet" : "\(done) of \(parts.count) done"
         guard let moved else { return parts.count < 2 ? much : much + ". No part finished yet" }
-        return much + (moved.seen ? ". Last part finished \(moved.at.said)" : ". Last part finished by \(moved.at.short)")
+        return "\(much)\(done == parts.count ? ". The latest finished" : ", the latest") \(moved.at.said)\(moved.seen ? "" : " or before")"
     }
 }
 

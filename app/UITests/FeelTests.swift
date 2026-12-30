@@ -20,6 +20,22 @@ import XCTest
 
     func testEveryScreen() async throws { for (light, hour) in hours { try await walk("shut, \(light)", hour: hour) } }
 
+    /// Straight after launch: the first, and the next, which remembers its Macs.
+    func testNothingOpensUnasked() {
+        for (when, kept) in [("the first launch", ["-fresh", "YES"]), ("the next launch", ["-looked", "YES"])] {
+            app.launchArguments = kept + ["-hour", "13", "-kvms", "(\"\(sample)\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+            starts += 1
+            app.launch()
+            XCTContext.runActivity(named: when) { _ in
+                let feel = OuroFeel(app)
+                feel.expect(feel.nothingOpensUnasked())
+                _ = see("Studio")
+            }
+        }
+    }
+
+    // No feel.keepsMoving: nothing of Housesitter's own travels when tapped; it fades, and iOS does the zooms and pushes.
+
     /// The house's clock as you come and go: when the app opens, back from a Mac, and with Housesitter's work open and
     /// closed again. By day it was white, too faint to read, until you had been to another page (2026-12-24).
     func testTheClockOnTheHouse() {
