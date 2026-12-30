@@ -1,15 +1,7 @@
 name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
-  push:
-    branches: [main]
-    paths: [
-      app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml, .github/workflows/ci.yml,
-      scripts/app-ci.mjs, test/app-ci.test.mjs, test/screen.h264, test/fixtures/existing-macs.mjs,
-      src/check-in.mjs, src/fleet.mjs, src/recovery.mjs, src/peer-watch.mjs, src/config.mjs,
-      src/outbox.mjs, src/peer.mjs, src/peer-sign.mjs, src/watch.mjs
-    ]
-  # Required CI calls the whole workflow for app-affecting PRs and merge groups.
+  # Required CI calls the whole workflow for app-affecting PRs, main pushes and merge groups.
   workflow_call:
     outputs:
       ui:

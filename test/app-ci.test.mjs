@@ -95,10 +95,11 @@ test('ordinary native check-in evidence is preserved without holding unrelated c
   assert.equal(run.status, 0, run.stderr);
 });
 
-test('required ci includes the whole App workflow without a second PR run or a Mac for unrelated changes', () => {
+test('required ci includes the whole App workflow without a second PR or main run or a Mac for unrelated changes', () => {
   const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../.github/workflows/app.yml', import.meta.url), 'utf8');
   assert.match(ci, /merge_group:/);
+  assert.match(ci, /push:\s+branches: \[main\]/);
   assert.match(ci, /if: needs\.app-changes\.outputs\.required == 'true'\s+permissions: \{ contents: read, issues: write \}\s+uses: \.\/\.github\/workflows\/app\.yml/);
   assert.match(ci, /if: always\(\)[\s\S]*needs: \[node, sitter, first-check-in, actions, reports, app-changes, app\]/);
   assert.match(ci, /name: first check-in on a disposable Mac\s+needs: app-changes\s+if: needs\.app-changes\.outputs\.first-check-in == 'true'/);
@@ -114,7 +115,6 @@ test('required ci includes the whole App workflow without a second PR run or a M
   assert.match(app, /evidence:\s+if: always\(\)\s+needs: \[app, duo, feel\]/);
   for (const job of ['app', 'duo', 'feel']) assert.match(app, new RegExp(`UI_${job.toUpperCase()}_RESULT: \\$\\{\\{ needs\\.${job}\\.result \\}\\}`));
   assert.match(app, /run: node scripts\/app-ci\.mjs ui/);
-  assert.doesNotMatch(app, /^  pull_request:/m);
+  assert.doesNotMatch(app, /^  (push|pull_request):/m);
   assert.match(app, /group: app-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}/);
-  assert.match(app, /branches: \[main\]/);
 });
