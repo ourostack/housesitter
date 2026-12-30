@@ -33,6 +33,28 @@ private extension XCUIElementQuery {
         add(shot)
     }
 
+    private struct Message: Decodable {
+        let from: String, text: String
+        let id: String?, about: String?
+    }
+
+    private func conversation() async throws -> [Message] {
+        struct Record: Decodable { let said: [Message] }
+        let (data, response) = try await URLSession.shared.data(from: URL(string: "\(sample)/api/talk")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(Record.self, from: data).said
+    }
+
+    /// Read the real sample agent's record, not just an older answer with the same words on screen.
+    private func delivered(_ text: String, about: String, after before: [Message], answer: String) async throws {
+        let said = try await conversation(), earlier = Set(before.compactMap(\.id))
+        let sent = said.filter { $0.from == "me" && $0.text == text && $0.id.map { !earlier.contains($0) } == true }
+        XCTAssertEqual(sent.count, 1, "your new message reaches Housesitter exactly once")
+        let message = try XCTUnwrap(sent.first)
+        XCTAssertEqual(message.about, about, "Housesitter receives the Mac separately from your words")
+        XCTAssertTrue(said.contains { $0.from == "agent" && $0.id == message.id && $0.text.contains(answer) }, "Housesitter answers this message, not an earlier one")
+    }
+
     /// A new phone finds every Mac with nothing typed, and says what is wrong when Tailscale is off.
     func testANewPhoneFindsYourMacs() {
         launch(adding: false, ["-tailnet", "()"])
@@ -613,7 +635,8 @@ private extension XCUIElementQuery {
     }
 
     /// What you asked for comes with what needs you first, and a part opens the chat with Housesitter, with that part in the draft.
-    func testShowsWhatYouAskedForAndAsksHousesitterAboutAPart() {
+    func testShowsWhatYouAskedForAndAsksHousesitterAboutAPart() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
         launch(adding: true, ["-looked", "YES"])
         let note = see("What you asked for", 40)
         XCTAssertTrue(note.label.contains("2 things need you"), note.label)
@@ -643,11 +666,15 @@ private extension XCUIElementQuery {
         XCTAssertTrue(app.buttons["Don’t ask about Studio"].firstMatch.exists, "it says which Mac")
         words.tap()
         words.typeText("How far is it, in full?")
+        let sent = try XCTUnwrap(words.value as? String)
+        XCTAssertTrue(sent.contains(draft) && sent.contains("How far is it, in full?"), "the complete part and your question stay together")
+        let before = try await conversation()
         picture("asking about a part")
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 5) { no.tap() }
         XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "Housesitter answers")
+        try await delivered(sent, about: "Studio", after: before, answer: "That is all of it.")
         picture("Housesitter answers about a part")
     }
 
@@ -663,6 +690,7 @@ private extension XCUIElementQuery {
 
     /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
     func testHousesitterAnswers() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
         launch()
         tapAboveTheBox(see("Studio"), in: app)
         see("Ask about it").tap()
@@ -672,6 +700,7 @@ private extension XCUIElementQuery {
         XCTAssertFalse((words.value as? String ?? "").contains("Studio"), "and your words are only yours")
         words.tap()
         words.typeText("How is it?")
+        let beforeStudio = try await conversation()
         picture("asking about one")
         let were = about.count // a second try finds the first one's message
         app.buttons["Send"].firstMatch.tap()
@@ -681,6 +710,7 @@ private extension XCUIElementQuery {
             no.tap() // so a simulator never signs up for real notifications
         }
         _ = see("Studio froze at 9:16")
+        try await delivered("How is it?", about: "Studio", after: beforeStudio, answer: "Studio froze at 9:16")
         XCTAssertTrue(app.staticTexts["How is it?"].firstMatch.exists, "what you sent is only your words")
         XCTAssertEqual(about.count, were + 1, "beside the message, and still in the box")
         picture("answered")
@@ -699,8 +729,10 @@ private extension XCUIElementQuery {
         words.tap()
         XCTAssertEqual(words.placeholderValue, "Message Housesitter", "you see who gets it")
         words.typeText("Tidy it up")
+        let beforeKitchen = try await conversation()
         app.buttons["Send"].firstMatch.tap()
         _ = see("7 windows", 20)
+        try await delivered("Tidy it up", about: "Kitchen iMac with a rather long name", after: beforeKitchen, answer: "7 windows")
         let chat = app.scrollViews.containing(NSPredicate(format: "label CONTAINS '7 windows'")).firstMatch // the Mac's page behind it says "Build agent’s Mac"
         XCTAssertTrue(chat.exists, "the conversation")
         XCTAssertFalse(chat.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Build agent'")).firstMatch.exists, "nobody else answers here")

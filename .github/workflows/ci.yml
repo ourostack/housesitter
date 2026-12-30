@@ -4,6 +4,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +12,23 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  app-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      required: ${{ steps.changes.outputs.required }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - id: changes
+        run: node scripts/app-ci.mjs changes
+  app:
+    needs: app-changes
+    if: needs.app-changes.outputs.required == 'true'
+    permissions: { contents: read, issues: write }
+    uses: ./.github/workflows/app.yml
   node:
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
@@ -103,8 +121,18 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [node, sitter, actions, reports]
+    needs: [node, sitter, actions, reports, app-changes, app]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - run: test "${{ needs.node.result }}" = success && test "${{ needs.sitter.result }}" = success && test "${{ needs.actions.result }}" = success && test "${{ needs.reports.result }}" = success
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Require the app's UI evidence when it changed
+        env:
+          APP_CHANGES_RESULT: ${{ needs.app-changes.result }}
+          APP_REQUIRED: ${{ needs.app-changes.outputs.required }}
+          APP_RESULT: ${{ needs.app.result }}
+          APP_UI_EVIDENCE: ${{ needs.app.outputs.ui }}
+        run: node scripts/app-ci.mjs gate

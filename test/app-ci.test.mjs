@@ -1,0 +1,102 @@
+import { sandbox } from './setup.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { affectsApp, appChanged, requireAppEvidence, requireUIEvidence } from '../scripts/app-ci.mjs';
+
+test('all app and simulator inputs require evidence; unrelated sources do not', () => {
+  for (const path of ['app/Housesitter/TalkView.swift', 'app/UITests/AppUITests.swift', 'device/page.py', 'scripts/page-sample.py', '.github/workflows/app.yml', '.github/workflows/ci.yml', 'scripts/app-ci.mjs', 'test/app-ci.test.mjs']) {
+    assert.equal(affectsApp([path]), true, path);
+  }
+  assert.equal(affectsApp(['README.md', 'src/watchdog.mjs', 'device/sitter.py']), false);
+});
+
+test('complete PR, main and queue diffs notice app changes, including deleted and renamed files', () => {
+  const cwd = join(sandbox, 'app-ci-git');
+  mkdirSync(cwd);
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Synthetic builder');
+  git('config', 'user.email', 'builder@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  const commit = (path, text) => {
+    writeFileSync(join(cwd, path), text);
+    git('add', '.');
+    git('commit', '-qm', 'Synthetic change');
+    return git('rev-parse', 'HEAD');
+  };
+  const base = commit('README.md', 'Base');
+  mkdirSync(join(cwd, 'app'));
+  const head = commit('app/Screen.swift', 'App');
+  const pr = (base, head) => ({ pull_request: { base: { sha: base }, head: { sha: head } } });
+  const queue = (base, head) => ({ merge_group: { base_sha: base, head_sha: head } });
+  assert.equal(appChanged('pull_request', pr(base, head), cwd), true);
+  assert.equal(appChanged('merge_group', queue(base, head), cwd), true);
+  assert.equal(appChanged('push', { before: base, after: head }, cwd), true);
+  const docs = commit('README.md', 'Unrelated');
+  assert.equal(appChanged('pull_request', pr(head, docs), cwd), false);
+  assert.equal(appChanged('merge_group', queue(head, docs), cwd), false);
+  assert.equal(appChanged('push', { before: head, after: docs }, cwd), false);
+  // Main can advance independently of the PR: compare its merge base, not just its current tree.
+  git('checkout', '-qb', 'other-base', base);
+  const advanced = commit('README.md', 'Main advanced');
+  assert.equal(appChanged('pull_request', pr(advanced, head), cwd), true);
+  git('checkout', '-q', docs);
+  git('mv', 'app/Screen.swift', 'Screen.swift');
+  git('commit', '-qm', 'Move out of app');
+  assert.equal(appChanged('merge_group', queue(docs, git('rev-parse', 'HEAD')), cwd), true);
+  assert.equal(appChanged('push', { before: '0'.repeat(40), after: head, ref: 'refs/tags/v1' }, cwd), true);
+  assert.equal(appChanged('push', { before: '0'.repeat(40), after: base, ref: 'refs/tags/v0' }, cwd), false);
+  assert.throws(() => appChanged('pull_request', pr(base, 'f'.repeat(40)), cwd));
+  assert.throws(() => appChanged('merge_group', queue('', head), cwd), /endpoint/);
+  assert.throws(() => appChanged('push', { after: head }, cwd), /endpoint/);
+  assert.equal(appChanged('workflow_dispatch', {}, cwd), true);
+});
+
+test('the executable required gate rejects cancelled, failed, skipped and missing UI evidence', () => {
+  const script = fileURLToPath(new URL('../scripts/app-ci.mjs', import.meta.url));
+  for (const result of ['failure', 'cancelled', 'skipped', '']) {
+    const run = spawnSync(process.execPath, [script, 'gate'], { encoding: 'utf8', env: { ...process.env, APP_CHANGES_RESULT: 'success', APP_REQUIRED: 'true', APP_RESULT: result } });
+    assert.notEqual(run.status, 0, result || 'missing');
+    assert.match(run.stderr, /App workflow must pass/);
+  }
+  assert.match(requireAppEvidence('success', 'true', 'success', 'true'), /passed/);
+  for (const ui of ['', 'false', undefined]) assert.throws(() => requireAppEvidence('success', 'true', 'success', ui), /no passing evidence/);
+  assert.match(requireAppEvidence('success', 'false', 'skipped'), /no Mac/);
+  for (const changes of ['failure', 'cancelled', 'skipped', '']) assert.throws(() => requireAppEvidence(changes, 'false', 'skipped'), /cannot be waived/);
+  assert.throws(() => requireAppEvidence('success', '', 'skipped'), /cannot be waived/);
+  assert.throws(() => requireAppEvidence('success', 'false', 'success'), /must skip/);
+});
+
+test('successful siblings cannot hide cancelled, skipped or missing native UI evidence', () => {
+  requireUIEvidence('success', 'success', 'success');
+  for (const result of ['failure', 'cancelled', 'skipped', '', undefined]) {
+    assert.throws(() => requireUIEvidence(result, 'success', 'success'), /app UI job/);
+    assert.throws(() => requireUIEvidence('success', result, 'success'), /duo UI job/);
+    assert.throws(() => requireUIEvidence('success', 'success', result), /feel UI job/);
+  }
+});
+
+test('required ci includes the whole App workflow without a second PR run or a Mac for unrelated changes', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../.github/workflows/app.yml', import.meta.url), 'utf8');
+  assert.match(ci, /merge_group:/);
+  assert.match(ci, /if: needs\.app-changes\.outputs\.required == 'true'\s+permissions: \{ contents: read, issues: write \}\s+uses: \.\/\.github\/workflows\/app\.yml/);
+  assert.match(ci, /if: always\(\)[\s\S]*needs: \[node, sitter, actions, reports, app-changes, app\]/);
+  assert.match(ci, /APP_CHANGES_RESULT: \$\{\{ needs\.app-changes\.result \}\}/);
+  assert.match(ci, /APP_REQUIRED: \$\{\{ needs\.app-changes\.outputs\.required \}\}/);
+  assert.match(ci, /APP_RESULT: \$\{\{ needs\.app\.result \}\}/);
+  assert.match(ci, /APP_UI_EVIDENCE: \$\{\{ needs\.app\.outputs\.ui \}\}/);
+  assert.match(ci, /run: node scripts\/app-ci\.mjs gate/);
+  assert.match(app, /workflow_call:/);
+  assert.match(app, /value: \$\{\{ jobs\.evidence\.outputs\.passed \}\}/);
+  assert.match(app, /evidence:\s+if: always\(\)\s+needs: \[app, duo, feel\]/);
+  for (const job of ['app', 'duo', 'feel']) assert.match(app, new RegExp(`UI_${job.toUpperCase()}_RESULT: \\$\\{\\{ needs\\.${job}\\.result \\}\\}`));
+  assert.match(app, /run: node scripts\/app-ci\.mjs ui/);
+  assert.doesNotMatch(app, /^  pull_request:/m);
+  assert.match(app, /group: app-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}/);
+  assert.match(app, /branches: \[main\]/);
+});

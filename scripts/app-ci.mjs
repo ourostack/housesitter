@@ -1,0 +1,66 @@
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const inputs = new Set([
+  'device/page.py', 'scripts/page-sample.py',
+  '.github/workflows/app.yml', '.github/workflows/ci.yml',
+  'scripts/app-ci.mjs', 'test/app-ci.test.mjs',
+]);
+
+export const affectsApp = (paths) => paths.some((path) => path.startsWith('app/') || inputs.has(path));
+
+/** Use the complete Git diff, not GitHub's bounded workflow path filters or changed-file API. */
+export function appChanged(eventName, event, cwd) {
+  if (eventName === 'workflow_dispatch') return true;
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  const sha = (value) => {
+    if (!/^[a-f0-9]{40}$/.test(value ?? '') || /^0+$/.test(value)) throw new Error('The app diff has no valid commit endpoint');
+    return value;
+  };
+  let paths;
+  if (eventName === 'pull_request') {
+    paths = git('diff', '--name-only', '-z', '--no-renames', `${sha(event.pull_request?.base?.sha)}...${sha(event.pull_request?.head?.sha)}`);
+  } else if (eventName === 'merge_group') {
+    paths = git('diff', '--name-only', '-z', '--no-renames', sha(event.merge_group?.base_sha), sha(event.merge_group?.head_sha));
+  } else if (eventName === 'push') {
+    const head = sha(event.after);
+    // A newly created branch or release tag has no before commit. Compare the whole tree conservatively.
+    paths = /^0{40}$/.test(event.before ?? '')
+      ? git('ls-tree', '-r', '--name-only', '-z', head)
+      : git('diff', '--name-only', '-z', '--no-renames', sha(event.before), head);
+  } else {
+    throw new Error(`No app diff is defined for ${eventName}`);
+  }
+  return affectsApp(paths.split('\0').filter(Boolean));
+}
+
+export function requireUIEvidence(app, duo, feel) {
+  for (const [job, result] of Object.entries({ app, duo, feel })) {
+    if (result !== 'success') throw new Error(`The ${job} UI job is ${result || 'missing'}; every UI job must pass`);
+  }
+}
+
+export function requireAppEvidence(changes, required, result, ui) {
+  if (changes !== 'success' || !['true', 'false'].includes(required)) throw new Error('App change detection did not complete; UI evidence cannot be waived');
+  if (required === 'true' && result !== 'success') throw new Error(`The app changed but its UI evidence is ${result || 'missing'}; the App workflow must pass`);
+  if (required === 'true' && ui !== 'true') throw new Error('The App workflow has no passing evidence from every UI job');
+  if (required === 'false' && result !== 'skipped') throw new Error(`An unrelated change must skip the App workflow, not report ${result || 'no result'}`);
+  return required === 'true' ? 'The app changed, and its App workflow passed.' : 'Nothing affecting the app changed; no Mac was needed.';
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === 'changes') {
+    const required = appChanged(process.env.GITHUB_EVENT_NAME, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')));
+    appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\n`);
+    console.log(required ? 'App inputs changed; the App workflow is required.' : 'No app inputs changed; skip the App workflow.');
+  } else if (process.argv[2] === 'gate') {
+    console.log(requireAppEvidence(process.env.APP_CHANGES_RESULT, process.env.APP_REQUIRED, process.env.APP_RESULT, process.env.APP_UI_EVIDENCE));
+  } else if (process.argv[2] === 'ui') {
+    requireUIEvidence(process.env.UI_APP_RESULT, process.env.UI_DUO_RESULT, process.env.UI_FEEL_RESULT);
+    appendFileSync(process.env.GITHUB_OUTPUT, 'passed=true\n');
+    console.log('The native app, Duo and Feel UI jobs all passed.');
+  } else {
+    throw new Error('Use app-ci.mjs changes, app-ci.mjs ui or app-ci.mjs gate');
+  }
+}
