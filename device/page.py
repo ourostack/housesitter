@@ -759,7 +759,7 @@ def claim(turn):
 def unclaim(turn):
     """The agent said it didn't take it."""
     with BOOKS:
-        save("begun.json", {t: at for t, at in load("begun.json", {}).items() if t != turn})
+        save("begun.json", {t: at for t, at in load("begun.json", {}).items() if t != turn}, sure=True)
 
 
 def job_for(device, wait=25, look=0.5):

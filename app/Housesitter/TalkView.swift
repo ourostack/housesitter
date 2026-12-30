@@ -153,7 +153,7 @@ struct TalkView: View {
     /// Why a new message can't go yet.
     private var wait: String? {
         switch talk.outgoing?.state {
-        case .failed: "Retry, edit or delete the one that didn’t go"
+        case .failed: talk.outgoing?.mayBeDone == true ? "Send again, edit or delete the one that may be done" : "Retry, edit or delete the one that didn’t go"
         case .unsure: "Checking whether your last message arrived"
         case .sending: "Sending your last message"
         case nil: talk.canSend ? nil : "Housesitter is waiting for your answer"
@@ -241,6 +241,7 @@ struct TalkView: View {
         OuroMessage(role: .user) { Text(sent.text) } footer: { about(sent.about) }
             .pending(sent.state == .sending, since: sent.triedAt)
             .unconfirmed(sent.state == .unsure)
-            .failed(sent.state == .failed, onRetry: { Task { await talk.retry() } }, onEdit: { talk.edit() }, onDelete: { talk.drop() })
+            .failed(sent.state == .failed, onRetry: { Task { await talk.retry() } }, onEdit: { talk.edit() }, onDelete: { talk.drop() },
+                    labels: sent.mayBeDone == true ? OuroMessageLabels(failed: "Housesitter may have done this, but has no record of it", retry: "Send again") : nil)
     }
 }

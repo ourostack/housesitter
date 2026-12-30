@@ -47,6 +47,8 @@ import Observation
         public var triedAt: Date
         public var state: State
         public var why: String?
+        /// It failed, but the agent may have acted on it, so sending it again may do it twice.
+        public var mayBeDone: Bool?
         /// Where it was sent, and where before that. Nil from a build that knew one KVM.
         var kvm: URL?
         var tried: [URL]?
@@ -393,8 +395,8 @@ import Observation
             guard outgoing == nil else { return }
             if sent {
                 guard !it.fresh, !got.working else { return } // it may only just have begun
-                if it.seen != true, theirs[key]?.contains(where: { $0.id == it.id }) == true {
-                    outgoing = Outgoing(text: it.text, about: it.about, id: it.id, triedAt: it.triedAt, state: .failed, why: "Housesitter may have done this, but has no record of it. Send it again only if you still need it.", kvm: kvm.url)
+                if theirs[key]?.contains(where: { $0.id == it.id }) == true {
+                    outgoing = Outgoing(text: it.text, about: it.about, id: it.id, triedAt: it.triedAt, state: .failed, mayBeDone: true, kvm: kvm.url)
                 }
                 theirs[key]?.removeAll { $0.id == it.id }
                 return

@@ -948,6 +948,15 @@ class Push(PageCase):
             page.add(line, {"id": turn, "text": "hi", "about": None})
             self.assertNotIn(turn, page.load("begun.json", {}), "the turn had ended, so the agent was told nothing")
 
+    def test_what_was_begun_outlasts_a_power_cut_when_another_is_refused(self):
+        begun, refused, order, replace = "a" * 32, "b" * 32, [], os.replace
+        page.claim(begun)
+        page.claim(refused)
+        with patch.object(page.os, "fsync", side_effect=lambda f: order.append("sync")), patch.object(page.os, "replace", side_effect=lambda *a: (order.append("replace"), replace(*a))):
+            page.unclaim(refused)
+        self.assertEqual(order[:2], ["sync", "replace"])
+        self.assertEqual(list(page.load("begun.json", {})), [begun])
+
     def test_a_message_given_back_holds_up_none_behind_it(self):
         a, b, began = "a" * 32, "b" * 32, []
         self.put("waiting.json", [{"id": i, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True} for i in (a, b)])

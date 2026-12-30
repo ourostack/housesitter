@@ -376,14 +376,16 @@ import Testing
     }
 
     /// More has happened there than its page looks back on.
-    @Test func whatAKVMCannotAccountForIsSaid() async throws {
+    @Test(arguments: [nil, true] as [Bool?]) func whatAKVMCannotAccountForIsSaid(seen: Bool?) async throws {
         let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
         try a.mark("sure")
-        let words = "restart it", left = Talk.Outgoing(text: words, id: UUID().uuidString.lowercased(), triedAt: .now - 600, state: .unsure)
+        let words = "restart it"
+        var left = Talk.Outgoing(text: words, id: UUID().uuidString.lowercased(), triedAt: .now - 600, state: .unsure)
+        left.seen = seen
         store.set(try JSONEncoder().encode([a.kvm.url.absoluteString: [left]]), forKey: "theirs")
         let (talk, following) = open(a, b, store)
         defer { following.cancel() }
-        await until("you are told, and can send it again") { talk.outgoing?.text == words && talk.outgoing?.why?.contains("may have done this") == true }
+        await until("you are told, and can send it again") { talk.outgoing?.text == words && talk.outgoing?.state == .failed && talk.outgoing?.mayBeDone == true }
         talk.drop()
         try await Task.sleep(for: .seconds(3))
         #expect(talk.canSend && !talk.unfinished && turns(words, a, b) == 0)
