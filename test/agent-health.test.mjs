@@ -210,6 +210,31 @@ test('three checks reclaim a crashed owner whose number is reused by a real stan
   assert.equal(healthy.checked.filter((s) => s === 'telling').length, 1);
 });
 
+test('an empty legacy marker cannot yet recover a separately proven reused process number', {
+  timeout: 15000,
+  skip: process.platform === 'win32' && 'requires real POSIX directory admission',
+  todo: '#1968: the empty record cannot distinguish a stale owner from a genuine live legacy checker',
+}, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-legacy-native-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  await simultaneous(t, { state, now, bad: true });
+  const crashed = await observe(t);
+  assert.equal(await crashed.advance({ state, now: now + EVERY_MS, bad: true }), 'checking');
+  crashed.child.kill('SIGKILL');
+  await crashed.exited; // independent test evidence: the actual checker is gone
+  const standIn = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
+  const exited = once(standIn, 'exit');
+  t.after(async () => { if (standIn.exitCode === null && standIn.signalCode === null) standIn.kill('SIGTERM'); await exited; });
+  const lock = path.join(state, 'agents.lock'), [owner] = fs.readdirSync(lock);
+  const marker = path.join(lock, owner.replace(/^owner-\d+-/, `owner-${standIn.pid}-`));
+  fs.renameSync(path.join(lock, owner), marker);
+  fs.writeFileSync(marker, ''); // exact record format of the old released checker
+  const next = await simultaneous(t, { state, now: now + EVERY_MS, bad: true });
+  assert.equal(standIn.exitCode, null);
+  assert.equal(next.checked.filter((s) => s === 'telling').length, 1, 'the unresolved legacy case would have to send at this check');
+});
+
 test('three simultaneous observers send one notice per failure and recovery, including later cycles and failed sends', { timeout: 15000, skip: process.platform === 'win32' && 'launchd uses POSIX directory replacement; covered by Linux CI' }, async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-concurrent-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
