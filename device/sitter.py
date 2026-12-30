@@ -2246,7 +2246,7 @@ def grab_frame(kvmd):
     return frame_features(*raw) if raw else None
 
 
-def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, grab=None, click=None, confirm_sec=20, tries=8, expired=None, unseen_sec=None):
+def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, grab=None, click=None, confirm_sec=20, tries=8, expired=None, unseen_sec=None, last_seen=None):
     """From whatever the KVM sees to the desktop, one step at a time, each from a fresh frame:
       - a dark display or a screen saver: Shift (wakes it, types nothing);
       - the login window's list of users, taught with its account tile (learn-prompt --grid): click that tile;
@@ -2254,8 +2254,15 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
       - a taught lock screen hiding its password field: Backspace (shows the field, types nothing);
       - anything else: Shift once more, then give up and say so.
     Never Escape: at a macOS login window it leaves the password field for the list of users (2026-11-08).
-    `unseen_sec` is for a login after a restart: it wakes nothing, and stops at a dark screen, at one it doesn't know
-    that its own click didn't bring, or after that long without a login screen, since somebody may have logged in."""
+    `unseen_sec` is for a login after a restart: it wakes nothing, and stops at a screen it doesn't know that its own
+    click didn't bring. No key or click comes later than that after the last look that showed a login screen began
+    (`last_seen`, the KVM's uptime, to begin with), however slow a look or a match is: somebody may have logged in."""
+    known = last_seen
+    if unseen_sec is not None:
+        asked = expired
+
+        def expired():
+            return not 0 <= uptime_s() - known <= unseen_sec or bool(asked and asked())
     request = load("desktop_wanted.json", {}) if lock_policy(cfg) == "on_request" else None
     kinds = kinds_for(cfg, by, now, request)
     if by == "lock-watch" and "lock" not in kinds:
@@ -2280,8 +2287,6 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
             return None
     click = click or (lambda fx, fy: click_at(kvmd, fx, fy, expired) if expired else click_at(kvmd, fx, fy))
     steps, clicks, shown, t = [], 0, 0, now
-    known, began = now, time.monotonic()  # when it last saw a login screen, on `spent`'s clock
-    spent = lambda: max(t, now + int((time.monotonic() - began) * 1000))  # noqa: E731
 
     def pause(sec):
         nonlocal t
@@ -2289,18 +2294,14 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
         t += int(sec * 1000)
     done = lambda: ", ".join(steps) or "no steps"  # noqa: E731
     for _ in range(tries):
+        began = uptime_s()
         f = grab()
         if expired and expired():
             return "refused: request expired while checking the screen"
         k = classify_frame(f)
         if k == "desktop":
             return "already at the desktop (%s); nothing typed" % done()
-        if unseen_sec is not None and k != "none":
-            if k == "black" or spent() - known > unseen_sec * 1000:
-                return "refused: the login screen went away for a moment, so somebody may have used the Mac (%s)" % done()
-        elif unseen_sec is not None:
-            if spent() - known > unseen_sec * 1000:
-                break
+        if unseen_sec is not None and k in ("none", "black"):
             pause(1)
             continue
         if k in ("none", "black"):
@@ -2312,7 +2313,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
             continue
         seen = prompt_seen(f)
         if seen[0]:
-            known = spent()
+            known = began
             if seen[3] not in kinds:
                 return "refused: the %s prompt it was taught is on the picture, and unlock_lock_screen doesn't allow that for %s (%s)" % (LESSON[seen[3]], by, done())
             res = type_at_field(cfg, kvmd, st, t, why, by, log, secret, visible=(True, LESSON[seen[3]], "frame"), expired=expired)
@@ -2330,7 +2331,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
             return "%s, but no desktop within %d s (%s)" % (res, confirm_sec, done())
         g = grid_seen(f)
         if g is not None:
-            known = spent()
+            known = began
             if "grid" not in kinds:
                 return "refused: the login window's list of users is on the picture, and unlock_lock_screen doesn't allow that for %s (%s)" % (by, done())
             if clicks >= 2:
@@ -2346,6 +2347,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
         if hidden and (cfg.get("unlock") is False or cfg.get("dry_run") or gate_refusal(password_gate())):
             return "refused: the lock screen hides its password field, and this sitter may not type there now (%s)" % done()
         # Matching is slow on a KVM, and somebody may have unlocked meanwhile: look once more.
+        known = began if hidden else known
         again = grab() if hidden else None
         if hidden and again is None and unseen_sec is not None:
             pause(1)
@@ -2355,7 +2357,6 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
             return "refused: request expired before waking the screen"
         if hidden:
             show_field(kvmd)
-            known = spent()
             shown += 1
             steps.append("the lock screen hid its password field: Backspace")
             pause(1.5)
@@ -2368,7 +2369,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
         wake(kvmd)
         steps.append("not a screen it was taught (%s): Shift" % k)
         pause(1.5)
-    if unseen_sec is not None and k == "none" and not steps:
+    if unseen_sec is not None and k in ("none", "black") and not steps:
         return "refused: no picture just now"
     return "refused: no password prompt it was taught is on the KVM's own picture (it reads as %s; %s); blind unlock is unsupported" % (classify_frame(grab()), done())
 
@@ -2850,9 +2851,10 @@ APPLE_LOGO = (".......##...", "......###...", "......##....", "...##...##..", ".
 APPLE_LOGO_MISSES = 12
 
 
-def startup_logo(f):
+def startup_logo(f, bar=True):
     """Is this picture macOS's start-up picture, and nothing else? The whole screen is dark but for the two, each with
-    its own shape, size and place, whatever the resolution. Text, a dialog, a wallpaper or a lone logo is not it."""
+    its own shape, size and place, whatever the resolution. Text, a dialog or a wallpaper is not it, nor is a lone logo:
+    `bar=False` asks for that one, which a Mac shows before its bar."""
     y, size = (f or {}).get("_lock"), (f or {}).get("size")
     if not y or not size or not 0 < f.get("lit", 0) <= len(y) * 0.03:
         return False
@@ -2874,17 +2876,18 @@ def startup_logo(f):
             return False
         else:
             bands.append((x0, r, x1, r + 1))
-    if len(bands) != 2:
+    if len(bands) != (2 if bar else 1):
         return False
-    (lx0, ly0, lx1, ly1), (bx0, by0, bx1, by1) = bands
-    lw, lh, bw, bh = lx1 - lx0, ly1 - ly0, bx1 - bx0, by1 - by0
-    if not (all(abs(a + b - w) <= w * 0.01 for a, b in ((lx0, lx1), (bx0, bx1))) and abs(ly0 + ly1 - h) <= h * 0.05
-            and h * 0.05 <= lh <= h * 0.2 and 0.75 <= lw / lh <= 0.9
-            and 2.7 <= bw / lw <= 3.5 and bh * 20 <= bw and h * 0.84 <= by0 and by1 <= h * 0.96):
+    lx0, ly0, lx1, ly1 = bands[0]
+    lw, lh = lx1 - lx0, ly1 - ly0
+    if not (abs(lx0 + lx1 - w) <= w * 0.01 and abs(ly0 + ly1 - h) <= h * 0.05 and h * 0.05 <= lh <= h * 0.2 and 0.75 <= lw / lh <= 0.9):
         return False
-    middle = (by0 + by1) // 2 * w
-    if y[middle + bx0:middle + bx1].translate(marks).count(1) < bw * 0.95:
-        return False
+    if bar:
+        bx0, by0, bx1, by1 = bands[1]
+        bw, bh, middle = bx1 - bx0, by1 - by0, (by0 + by1) // 2 * w
+        if not (abs(bx0 + bx1 - w) <= w * 0.01 and 2.7 <= bw / lw <= 3.5 and bh * 20 <= bw and h * 0.84 <= by0 and by1 <= h * 0.96
+                and y[middle + bx0:middle + bx1].translate(marks).count(1) >= bw * 0.95):
+            return False
     misses = sum((y[int(ly0 + (j + 0.5) * lh / 14) * w + int(lx0 + (i + 0.5) * lw / 12)] >= 128) != (c == "#")
                  for j, line in enumerate(APPLE_LOGO) for i, c in enumerate(line))
     return misses <= APPLE_LOGO_MISSES
@@ -3000,8 +3003,8 @@ def boot_recent(boot, now=None, cfg=BOOT):
 
 def restart_look(obs, cfg=BOOT):
     """What this look says about a restart: "start" (only a starting Mac shows it: macOS's start-up picture, or the
-    FileVault screen it was taught), "login" (a lock screen or list of users it was taught), "dark", "desktop", "other",
-    or None when there was no picture to judge."""
+    FileVault screen it was taught), "login" (a lock screen or list of users it was taught), "dark" (or the logo before its
+    bar), "desktop", "other", or None when there was no picture to judge."""
     f = obs.get("frame")
     if obs.get("mode") is None:
         return "dark"
@@ -3011,6 +3014,8 @@ def restart_look(obs, cfg=BOOT):
         return "start"
     if obs.get("prompt_visible") or obs.get("grid") or obs.get("hidden"):
         return "login"
+    if obs.get("logo_alone"):
+        return "dark"
     kind = classify_frame(f, cfg)
     w, h = f.get("size") or (0, 0)
     # A screen fading in from black: the recorded FileVault one had 0.17% of its pixels lit.
@@ -3019,29 +3024,35 @@ def restart_look(obs, cfg=BOOT):
     return "desktop" if kind == "desktop" else "other"
 
 
-def restart_step(r, look, at, cfg=BOOT):
+def restart_step(r, look, began, ended=None, cfg=BOOT):
     """Follow a restart to its login screen: starting -> "proved" (a start-up look) -> "login" (a login screen after it)
-    -> "over". A dark screen and the keyboard enumerating again also come from a wake, so they only begin the question.
-    A screen somebody locked looks the same as a restart's, so what tells them apart is that nobody can have used the Mac
-    in between: from the start-up look on, every look shows it starting, dark or at its login screen, and no more than
-    restart_look_sec passes without one. A desktop, a longer gap or a longer unknown picture ends it.
-    `at` is seconds on a clock that nothing sets back (the KVM's uptime)."""
+    -> "typed" or "over". A dark screen and the keyboard enumerating again also come from a wake, so they only begin the
+    question. A screen somebody locked looks the same as a restart's, so what tells them apart is that nobody can have used
+    the Mac in between: from the start-up look on, no more than restart_look_sec passes without a look that shows it
+    starting or at its login screen. Nothing else counts, a dark screen included: a full-screen terminal is dark too, and
+    so is a Mac used on another display. After longer than that it takes a new start-up look.
+    `began` and `ended` are when this look did, in seconds on a clock that nothing sets back (the KVM's uptime). The
+    picture is from somewhere between them, so a gap runs from the start of one look to the end of the next."""
     if not r or r["phase"] == "over":
         return r
-    over = {"phase": "over"}
-    # Before the start-up look nothing is trusted yet, and a KVM that has just started has no picture at first.
-    patient = look == "start" or (r["phase"] == "starting" and look != "other")
-    if look == "desktop" or not 0 <= at - r["look"] <= cfg["restart_blind_sec" if patient else "restart_look_sec"]:
+    over, gap = {"phase": "over"}, (began if ended is None else ended) - r["look"]
+    if look == "desktop" or gap < 0:
+        return over
+    lost = gap > cfg["restart_look_sec"]
+    if r["phase"] == "typed":
+        return r if look is None and not lost else dict(r, look=began) if look == "login" and not lost else over
+    if r["phase"] != "starting" and not lost:
+        if look == "start":
+            return {"phase": "proved", "proof": began, "look": began}
+        if look == "login":
+            return dict(r, look=began) if r["phase"] == "login" else dict(r, phase="login", look=began, since=began if ended is None else ended)
+        return r
+    # Nothing is trusted before a start-up look, and a KVM that has just started has no picture at first.
+    if look == "login" or began - r["proof"] > cfg["armed_min"] * 60 or (lost if look == "other" else gap > cfg["restart_blind_sec"]):
         return over
     if look == "start":
-        return {"phase": "proved", "proof": at, "look": at}
-    if r["phase"] != "login" and at - r["proof"] > cfg["armed_min"] * 60:
-        return over
-    if look == "dark":
-        return dict(r, look=at, phase="proved" if r["phase"] == "login" else r["phase"])  # it waits its minute in the light
-    if look == "login":
-        return over if r["phase"] == "starting" else dict(r, look=at) if r["phase"] == "login" else dict(r, phase="login", look=at, since=at)
-    return r
+        return {"phase": "proved", "proof": began, "look": began}
+    return {"phase": "starting", "proof": r["proof"], "look": began if look == "dark" else r["look"]}
 
 
 def restart_ready(r, cfg=BOOT):
@@ -3059,7 +3070,8 @@ NOT_LOGGED_IN = "it restarted to its login screen, and its housesitter can't log
 
 def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     """Pure: given what was seen this tick and the boot-watch memory, decide. Returns (bw, action, note).
-    obs: {"usb": last enumeration (kernel s), "mode": (w, h) or None, "frame": features or None, "prompt_visible": bool}.
+    obs: {"usb": last enumeration (kernel s), "mode": (w, h) or None, "frame": features or None, "prompt_visible": bool,
+    "ended": the KVM's uptime when the picture was in; kvm_up_s is from before it was asked for}.
     A boot only tells the sitter when to look closely. It types only where the password field is visible on the KVM's
     own picture ("type"); a settled screen without it is "blind", which is refused and reported, never typed into.
     bw["pending"] is a boot that hasn't reached a desktop yet. Budgets and the password gate live in state.json, so a
@@ -3097,8 +3109,12 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
             note = "the Mac enumerated the KVM's keyboard again with no dark screen before it (a wake, or a cable?): not a boot"
     was = (bw.get("restart") or {}).get("phase")
     look = restart_look(obs, cfg)
-    bw["restart"] = restart_step(bw.get("restart"), look, up, cfg)
+    bw["restart"] = restart_step(bw.get("restart"), look, up, obs.get("ended"), cfg)
     phase = (bw["restart"] or {}).get("phase")
+    if bw.get("typed_at") and phase != "typed":
+        # The login screen went away after the password, or it lost sight of it. Never call that password wrong: a Mac
+        # that stays at its login screen after all is told of by quiet_restart.
+        bw.update(typed_at=None, boot_at=None, pending=None)
     if look == "start" and phase == "proved":
         bw["proof_at"] = now
     if obs.get("mode") is None:
@@ -3153,7 +3169,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
             bw["stuck"] = NOT_LOGGED_IN % ("the password it typed didn't open it" if typed else
                                            "something that runs only after a login has reported since. If you logged in and locked it, there is nothing to do" if ready else
                                            "it lost sight of the screen for a while, so somebody may have logged in and locked it since")
-            bw["restart"] = {"phase": "over"}
+            bw["restart"], bw["typed_at"] = {"phase": "over"}, None
         else:
             bw["stuck"] = "it restarted or woke, and %s is on the KVM's picture. If you locked it, there is nothing to do" % (
                 "the login window's list of users" if grid else "the lock screen it was taught")
@@ -3188,6 +3204,12 @@ def kvm_uptime_s(read=lambda: open("/proc/uptime").read()):
         return float(read().split()[0])
     except (OSError, ValueError, IndexError):
         return None
+
+
+def uptime_s():
+    """The KVM's uptime. Off Linux (tests, a Mac) the monotonic clock, which is as good for measuring a gap."""
+    up = kvm_uptime_s()
+    return time.monotonic() if up is None else up
 
 
 QUIET_MIN = 10
@@ -3234,8 +3256,8 @@ def tell_quiet(cfg, kvmd, log, now, run=subprocess.run, already_told=False):
 def restart_login(cfg, kvmd, st, now, note, log, secret=None):
     """Log in where a restart ended: one try. Returns (what it did, why it can't, or None). The permission is given up and
     saved before a key is pressed, so no crash, slow login or full-screen app after it can bring a second try to a screen
-    somebody has locked since. It is given back only when nothing was typed and the wait is short: no picture just now,
-    a pause since the FileVault try, or a report from the Mac's own watch, which boot_tick then judges."""
+    somebody has locked since. It is given back only when nothing was typed and boot_tick has to judge again: no picture
+    just now, a look that took too long, a pause since the FileVault try, or a report from the Mac's own watch."""
     b, bcfg = st["boot"], dict(BOOT, **cfg.get("boot", {}))
     why = typing_refusal(cfg, st, now, "unlock") or (None if (secret or load_secret)("mac") else NO_PASSWORD)
     if why and why.startswith("waiting "):
@@ -3246,13 +3268,14 @@ def restart_login(cfg, kvmd, st, now, note, log, secret=None):
     save_state(st, ("boot",))
     heard = lambda s: (s.get("watcher") or {}).get("at") or 0  # noqa: E731
     try:
-        res = unlock_steps(cfg, kvmd, st, now, note, "restart", log, secret, expired=lambda: heard(load("state.json", {})) != heard(st), unseen_sec=bcfg["restart_look_sec"])
+        res = unlock_steps(cfg, kvmd, st, now, note, "restart", log, secret, expired=lambda: heard(load("state.json", {})) != heard(st), unseen_sec=bcfg["restart_look_sec"], last_seen=held["look"])
     except Exception as e:  # noqa: BLE001
         res = "failed: %s" % str(e)[:160]
     if res.startswith(("refused: no picture", "refused: request expired")):
         b["restart"] = held
     elif res.startswith("typed"):
-        b["typed_at"] = None if "the desktop is back" in res else now  # a login can take a while, so boot_tick looks again before saying it didn't work
+        if "the desktop is back" not in res:  # a login can take a while, so boot_tick looks again before saying it didn't work
+            b["typed_at"], b["restart"] = now, {"phase": "typed", "look": uptime_s()}
     elif not res.startswith(("already", "refused: the login screen")):  # those say themselves that somebody may be there
         return res, res[len("refused: "):] if res.startswith("refused: ") else res
     return res, None
@@ -3288,13 +3311,14 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
             obs["frame"] = frame_features(*raw) if raw else None
         except Exception as e:  # noqa: BLE001
             log("boot-watch: frame failed: %s" % str(e)[:120])
-        bw["frame_at"] = now
+        bw["frame_at"], obs["ended"] = now, kvm_uptime_s()
     if obs["frame"]:
         seen = prompt_seen(obs["frame"])
         obs["prompt_visible"], obs["prompt_kind"] = seen[0], seen[3]
         obs["grid"] = grid_seen(obs["frame"]) is not None
         obs["hidden"] = field_hidden(obs["frame"], seen=seen)
         obs["logo"] = startup_logo(obs["frame"])
+        obs["logo_alone"] = not obs["logo"] and startup_logo(obs["frame"], bar=False)
         obs["lock_ok"] = lock_allowed(cfg, now)
         obs["filevault_taught"] = lesson_counts()["boot"] > 0
     b2, act, note = boot_tick(bw, now, obs, bcfg, kvm_up)
