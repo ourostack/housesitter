@@ -176,7 +176,7 @@ for (const [how, end] of Object.entries(ends)) for (const closed of [true, false
   const error = await r.run('locked').then(() => null, (e) => e.message);
   const pending = () => Health.readHealth(r.state).pending.map((p) => p.phase);
   const first = { pending: pending(), heard: [...heard, ...freshKeys(r).map(phase)] };
-  if (!closed) await show(r, [box(7)], named(), 90, async (text, o) => { if (o.informational) heard.push('information again'); return r.tell(text, o); }).catch(() => {});
+  if (!closed) await show(r, [box(7)], named(), 90, async (text, o) => { if (!o.informational) return r.tell(text, o); heard.push('information again'); return { ok: false }; }).catch(() => {});
   const before = [...heard, ...freshKeys(r).map(phase)];
   const later = [];
   for (const s of ['unlocked', 'locked', 'unlocked']) later.push(await r.run(s).then(() => null, (e) => e.message));

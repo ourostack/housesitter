@@ -205,8 +205,8 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
       if (guard && guard(ledger) !== true) return false;
       const episode = ledger.episodes.find((e) => e.inboundKey === inboundKey), route = ledger.routes.find((r) => r.inboundKey === inboundKey);
       if (episode?.status === 'recovered' || (episode?.informationalAttemptedAt !== undefined && episode.outcome === 'informational-sent')) { refused('settled'); return false; }
-      // Tried is not told: only a known failure lets this one go. Any other may have arrived, so it waits alone.
-      if (episode?.informationalAttemptedAt !== undefined && episode.outcome !== 'informational-failed') { refused('heldAlone'); return false; }
+      // Tried is not told: this one may go only if every try is known to have failed. Any other may have arrived, so it waits alone.
+      if (episode?.informationalAttemptedAt !== undefined && (episode.outcome !== 'informational-failed' || episode.informationalTimeouts)) { refused('heldAlone'); return false; }
       if (route && route.fingerprint !== fingerprint) { refused('heldAlone'); return false; }
       if (!route) ledger.routes.push({ inboundKey, fingerprint });
       if (episode) delete episode.informationalAttemptedAt; // Or its prompt would send the failed information again beside this.
