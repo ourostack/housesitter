@@ -3145,7 +3145,9 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         typed = bw.get("typed_at")
         if (now - typed < cfg["restart_told_sec"] * 1000) if typed else (phase == "login" and obs.get("watched")):
             return bw, None, note  # it is still logging in, or still waiting to hear whether somebody already has
-        if bw.get("proof_at") and not obs.get("used"):
+        if bw.get("proof_at") and obs.get("used"):
+            return bw, None, note  # somebody has logged in since: the Mac is at work behind this screen
+        if bw.get("proof_at"):
             bw["stuck"] = NOT_LOGGED_IN % ("the password it typed didn't open it" if typed else
                                            "it lost sight of the screen for a while, so somebody may have logged in and locked it since" if obs.get("watched") else
                                            "the Mac's own watch (housesitter watch-kvm) isn't reporting, and without it a restart looks the same as a screen you locked")

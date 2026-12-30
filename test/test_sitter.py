@@ -3352,7 +3352,7 @@ class OnlyTheBootLesson(unittest.TestCase):
             acts.append(act)
         self.assertNotIn("type", acts)
         self.assertEqual(acts.count("blind"), 1)
-        self.assertIn("only when you ask", bw["stuck"])
+        self.assertIn("If you locked it, there is nothing to do", bw["stuck"])
 
     def test_the_rules_never_type_at_a_lock_lesson_by_themselves(self):
         old_lesson(W, [LUM["lock-a"], LUM["lock-b"], LUM["lock-c"]], "lock")

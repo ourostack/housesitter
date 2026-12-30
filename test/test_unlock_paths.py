@@ -860,11 +860,11 @@ class RestartOrLock(Base):
     def setUp(self):
         self.fresh()
 
-    def run_mac(self, *scenes, opens="desktop", cfg=None, secret=PW, fails=(), busy=(), between=None, kvm_up=40000, enumerates=True, user_in=None, watch=True, state=None):
+    def run_mac(self, *scenes, opens="desktop", cfg=None, secret=PW, fails=(), busy=(), between=None, kvm_up=40000, enumerates=True, user_in=None, watch=True, state=None, odd=()):
         """`scenes`: (seconds, picture) in order, after a dark screen and the keyboard enumerating again, which a restart
         and a wake both do. In the first scene that is a login screen, a click on the list of users brings its password
         field and the password brings `opens`; later ones only show what they say. `fails` and `busy`: (from, to) seconds
-        with no picture, or with a sitter that doesn't look. `user_in`: the second somebody logs in; from then on, and once
+        with no picture, or with a sitter that doesn't look; `odd`: with one it doesn't know. `user_in`: the second somebody logs in; from then on, and once
         the sitter has logged in, the Mac's own watch (`watch`) reports, whatever is on the screen. Time passes while it acts."""
         start, k, self.sent, self.typed_at = W.CLOCK_SET + 86400000, Keys(), [], []
         now, first = [start - (6000 if enumerates else 0)], next((i for i, (_, f) in enumerate(scenes) if f in (self.LOGIN, self.LOCKED)), None)
@@ -891,6 +891,8 @@ class RestartOrLock(Base):
         k.post = timed
 
         def frame(*_):
+            if within(odd):
+                return self.APP
             at, i = sec(), -1
             for i, (length, _) in enumerate(scenes):
                 at -= length
@@ -1014,18 +1016,12 @@ class RestartOrLock(Base):
                 self.assertEqual(k.posts, [], (before, how))
 
     def test_one_odd_look_changes_nothing(self):
-        bare = dict(self.APP)  # the logo before its bar, or anything else it doesn't know
-        for at in (15, 18, 21, 24, 60, 120):
-            self.fresh()
-            k = self.run_mac((6, self.DARK), (at - 6, self.LOGO["logo-large"]) if at < 21 else (9, self.LOGO["logo-large"]), *(((at - 15, self.LOGIN),) if at >= 21 else ()), (3, bare), (400, self.LOGIN))
-            if at < 21:
-                self.assertLoggedIn(k, at)
-            else:
-                self.assertEqual(self.sent, [], at)
+        """An unknown picture (the logo before its bar, say), or a failed one."""
         for screen in (self.LOGIN, self.LOCKED):
-            for at in (0, 3, 9, 15, 21, 60, 150, 195, 198, 201, 204, 207):
-                self.fresh()
-                self.assertLoggedIn(self.run_mac(*self.restart((400, screen)), fails=[(at, at + 1)]), at)
+            for at in (0, 3, 9, 15, 18, 21, 60, 150, 195, 198, 201, 204, 207):
+                for how in ("odd", "fails"):
+                    self.fresh()
+                    self.assertLoggedIn(self.run_mac(*self.restart((400, screen)), **{how: [(at, at + 1)]}), (at, how))
 
     def test_a_restart_it_cannot_log_in_says_why_once_however_long_it_took(self):
         why = "It restarted to its login screen, and its housesitter can't log it in: "
