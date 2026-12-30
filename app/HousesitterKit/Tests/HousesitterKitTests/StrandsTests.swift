@@ -266,6 +266,55 @@ import Testing
         #expect(turns("second", a) == 0 && talk.canSend)
     }
 
+    /// It gives the message back after the phone has stopped listening.
+    @Test func aSlowGiveBackLosesNothing() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("slowly count the Macs")
+        await until("it is at work") { talk.working }
+        try a.mark("slow", "20")
+        try a.mark("heavy", "9")
+        await talk.send("second")
+        var shown = true
+        await until("the other answers", for: 90) {
+            shown = shown && (talk.outgoing?.text == "second" || talk.said.contains { $0.text == "second" })
+            return answers("second", talk) == 1
+        }
+        #expect(shown, "it never left the chat")
+        #expect(turns("second", a, b) == 1)
+    }
+
+    @Test func oneThatCannotTellWhoAsksHoldsUpNothing() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        try a.mark("unknown")
+        await talk.send("second")
+        await until("the other answers") { answers("second", talk) == 1 && talk.canSend }
+        #expect(turns("second", a, b) == 1)
+    }
+
+    /// Nobody can say whether it began, so nobody else does it, and you hear that.
+    @Test func whatTheAgentDiedOnGoesNowhereElseAndYouGoOn() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        let words = "restart it, then the agent dies"
+        await talk.send(words)
+        await until("you can go on") { talk.canSend }
+        #expect(talk.said.contains { $0.text == words })
+        await talk.send("third")
+        await until("the other answers that") { answers("third", talk) == 1 }
+        try FileManager.default.removeItem(at: a.folder.appending(path: "down"))
+        await until("it never arrived, so you can send it again") { talk.outgoing?.text == words && talk.outgoing?.state == .failed }
+        #expect(turns(words, a, b) == 0)
+    }
+
     @Test func whatYouSayAsItOpensReachesTheOneAtWork() async throws {
         let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
         var (talk, following) = open(a, b, store)

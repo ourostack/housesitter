@@ -890,6 +890,8 @@ class Push(PageCase):
             self.put("waiting.json", [dict(row, id=a, given=c, told=[]), dict(row, id=b)])
             self.assertEqual((back(c), back(a), back(b)), ((200, {"sent": True}), (200, {"sent": True}), (200, {"sent": False})))
             self.assertEqual([w["id"] for w in page.waiting()], [a])
+            with patch.object(page, "Agent", side_effect=AssertionError("it has said so already")):
+                self.assertEqual(back(b), (200, {"sent": False}))
             with page.TELLING:
                 self.assertEqual(back(b)[0], 503, "one is on its way to the agent: ask again")
             d = "e" * 32
@@ -900,11 +902,11 @@ class Push(PageCase):
         page.TALKING.clear()
         with patch.object(page, "Agent", side_effect=OSError("the agent is down")):
             self.put("begun.json", [c])
-            self.assertEqual((back(c)[0], back("d" * 32)), (503, (200, {"sent": False})), "it may have acted on the one it began")
+            self.assertEqual((back(c), back("d" * 32)), ((200, {"sent": True}), (200, {"sent": False})), "it may have acted on the one it began")
 
     def test_a_message_that_was_stuck_here_does_not_start_after_the_phone_gave_up(self):
         with patch.object(page, "AWAY", -1), patch.object(page, "Agent", MagicMock()), patch.object(page, "begin") as begin:
-            self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "moves": True})[0], 503)
+            self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "moves": True})[1].get("untaken"), True)
             begin.assert_not_called()
             self.assertEqual(page.say({"text": "hi", "id": "a" * 32})[0], 200)
 

@@ -5,7 +5,8 @@ in one process, so stopping it is that KVM losing power. It keeps its records in
 What the agent does goes by the owner's words: "slowly" is work that never ends, "may you" asks leave first, and with
 "then <name> loses power" that KVM takes the message and is gone before it says so. A file called `down` in <folder> stops the agent
 alone, `older` makes the page one that can't give a message back, `broken` makes everything answer 502, as when only the page is
-down, and `slow` holds the number of seconds it takes to read out the conversation."""
+down, `unknown` makes it unable to tell who asks, `slow` holds the number of seconds it takes to read out the conversation, and `heavy`
+how many the agent takes to look something up, when it takes nothing into its job either. "then the agent dies" stops the agent as it is told."""
 import importlib.util
 import json
 import os
@@ -22,7 +23,8 @@ spec.loader.exec_module(page)
 home, name = sys.argv[1:3]
 page.HOME = home
 page.socket.getfqdn = lambda host="": "localhost"
-page.Handler.person = page.Handler.owner = lambda self: True
+page.Handler.person = lambda self: True
+page.Handler.owner = lambda self: None if os.path.exists(os.path.join(home, "unknown")) else True
 page.Handler.from_app = lambda self: self.headers.get("Origin", "").startswith("http://127.0.0.1:")
 page.tell_phones = lambda *a: None
 page.AGENTS = os.path.join(home, "agents")
@@ -50,13 +52,18 @@ class Daemon(socketserver.StreamRequestHandler):
         for raw in self.rfile:
             q = json.loads(raw)
             p, result = q["params"], {}
+            heavy = page.load("heavy", 0)
             if q["method"] == "session.load":
+                time.sleep(heavy / 2)  # the page asks twice for each look
                 result = {"events": [e for e in JOURNAL if e["sequence"] > p.get("afterSequence", 0)][:p["limit"]], "lastSequence": len(JOURNAL),
                           "pendingPermissions": [{"requestId": k, "title": "Restart it"} for k, v in LEAVE.items() if not v.is_set()]}
             if q["method"] == "permission.resolve":
                 LEAVE[p["requestId"]].set()
             if q["method"] == "turn.say":
-                result = {"accepted": True}
+                result = {"accepted": not heavy}
+            if q["method"] == "turn.start" and "then the agent dies" in page.about_and_words(p["message"])[1]:
+                page.save("down", 1)
+                return
             self.out(id=q["id"], ok=True, result=result)
             if q["method"] == "turn.start":
                 self.note("user_message", p["turnId"], text=p["message"])

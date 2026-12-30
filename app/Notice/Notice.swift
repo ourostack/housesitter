@@ -35,11 +35,14 @@ final class Notice: UNNotificationServiceExtension, @unchecked Sendable {
         return await withTaskGroup(of: Words?.self) { group in
             for kvm in kvms { group.addTask { await Self.words(kind, turn, kvm) } }
             // One KVM can say a message was stopped, or ask about another, while the next one has the answer.
-            var second: String?
+            var second: String?, waiting = kvms.count
             for await words in group {
+                waiting -= 1
                 if let words, words.sure { group.cancelAll(); return words.text }
-                guard second == nil, let words else { continue }
-                second = words.text
+                let first = second == nil
+                second = second ?? words?.text
+                if waiting == 0 { group.cancelAll(); return second }
+                guard first, let words else { continue }
                 // iOS shows the plain words after 30 seconds, and a KVM that is off never answers.
                 group.addTask { try? await Task.sleep(for: .seconds(5)); return Words(text: words.text, sure: true) }
             }

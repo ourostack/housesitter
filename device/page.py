@@ -831,20 +831,22 @@ def go(turn):
 
 def take_back(turn):
     """The phone wants to send this message to Housesitter on another KVM, so it must not start here. Returns whether this one
-    keeps it, because the agent has it. Raises when that can't be told."""
+    keeps it, because the agent has it, or may. Raises while it is still finding out."""
     if not TELLING.acquire(timeout=3):
         raise OSError("still sending one")
     try:
         w = next((w for w in waiting() if w["id"] == turn), None)
         if turn in TALKING or w and (w.get("given") in TALKING or not w.get("moves")):
             return True
+        if not w and turn in load("cancelled.json", []):
+            return False  # it said so before, to a phone that had stopped listening
         try:
             with Agent() as line:
                 if (answered if w else told)(line, turn):
                     return True
         except (OSError, ValueError, KeyError):
             if w and w.get("given") or turn in load("begun.json", []):
-                raise
+                return True
         save("cancelled.json", (load("cancelled.json", []) + [turn])[-200:])
         waiting(lambda kept: [w for w in kept if w["id"] != turn])
         return False
@@ -933,6 +935,10 @@ def about_and_words(text, names=None):
     return name, text[len("About %s: " % name):] if name else text
 
 
+class Untaken(OSError):
+    """Nothing was done with this request, and nothing will be."""
+
+
 def tell(text, turn, about=None, moves=False, left=lambda: False):
     """Send the owner's words to the agent, once for each `turn`: a phone that lost the answer may send it again. Returns
     False for one the phone has cancelled. While it works on something else they go into that turn, which reads them before
@@ -945,7 +951,7 @@ def tell(text, turn, about=None, moves=False, left=lambda: False):
         if turn in load("cancelled.json", []):
             return False
         if moves and (left() or time.monotonic() - came > AWAY):
-            raise OSError("the phone has stopped waiting, and may have sent it elsewhere")
+            raise Untaken("the phone has stopped waiting, and may have sent it elsewhere")
         if not TALKING and all(w.get("held") for w in waiting()):
             begin(text, turn, about)
             return True
@@ -1077,8 +1083,8 @@ def say(body, left=lambda: False):
         if not tell(text, turn, about, body.get("moves") is True, left):
             return 410, {"error": "You cancelled this message."}
         return 200, {"ok": True}
-    except (OSError, ValueError, KeyError):
-        return 503, {"error": "It didn't get that. It may be restarting, or still answering."}
+    except (OSError, ValueError, KeyError) as e:
+        return 503, {"error": "It didn't get that. It may be restarting, or still answering.", **({"untaken": True} if isinstance(e, Untaken) else {})}
 
 
 def recent(line, most=400):
@@ -1293,7 +1299,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(403, {"error": OWNER_ONLY})
             owner = self.owner()
             if owner is None:
-                return self.answer(503, {"error": IDENTITY_UNKNOWN})
+                return self.answer(503, {"error": IDENTITY_UNKNOWN, "untaken": True})
             if not owner:
                 return self.answer(403, {"error": OWNER_ONLY})
         elif self.path not in ("/api/check-in", "/api/asked", "/api/jobs"):

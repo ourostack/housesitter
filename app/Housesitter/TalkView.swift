@@ -130,7 +130,7 @@ struct TalkView: View {
 
     /// A message on its way when you leave goes on for as long as iOS allows. If it hasn't gone by then, you are told.
     private func goOn() {
-        guard !talk.others.isEmpty, let sent = talk.outgoing, sent.state != .failed else { return }
+        guard !talk.others.isEmpty, talk.unfinished else { return }
         let talk = talk, alerts = alerts, app = UIApplication.shared
         var work: Task<Void, Never>?
         let time = app.beginBackgroundTask { work?.cancel() }
