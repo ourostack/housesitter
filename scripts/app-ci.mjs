@@ -17,6 +17,10 @@ export const affectsCheckIn = (paths) => paths.some((path) =>
   /^(bin|src|lib|device|plugins|spec|test)\//.test(path) ||
   ['package.json', '.npmrc', 'assets/evening.json', 'docs/tailnet-policy.hujson', '.github/workflows/ci.yml', 'scripts/app-ci.mjs'].includes(path));
 
+// Only what a sweep of real browser copies runs through: hosted Macs queue too long to ask for one more often.
+const browserCopyInputs = new Set(['src/disk-prune.mjs', 'src/idle-agents.mjs', 'test/browser-copies.test.mjs', 'test/setup.mjs', 'package.json', '.github/workflows/ci.yml', 'scripts/app-ci.mjs']);
+export const affectsBrowserCopies = (paths) => paths.some((path) => browserCopyInputs.has(path));
+
 /** Use the complete Git diff, not GitHub's bounded workflow path filters or changed-file API. */
 export function changedPaths(eventName, event, cwd) {
   if (eventName === 'workflow_dispatch') return null;
@@ -62,20 +66,21 @@ export function requireAppEvidence(changes, required, result, ui) {
   return required === 'true' ? 'The app changed, and its App workflow passed.' : 'Nothing affecting the app changed; its Mac jobs were skipped.';
 }
 
-export function requireCheckInEvidence(required, result) {
-  if (!['true', 'false'].includes(required)) throw new Error('The check-in inputs were not classified; native evidence cannot be waived');
-  if (result !== (required === 'true' ? 'success' : 'skipped')) throw new Error(`The native check-in job is ${result || 'missing'}; it must ${required === 'true' ? 'pass' : 'skip unchanged inputs'}`);
+export function requireCheckInEvidence(required, result, job = 'check-in') {
+  if (!['true', 'false'].includes(required)) throw new Error(`The ${job} inputs were not classified; native evidence cannot be waived`);
+  if (result !== (required === 'true' ? 'success' : 'skipped')) throw new Error(`The native ${job} job is ${result || 'missing'}; it must ${required === 'true' ? 'pass' : 'skip unchanged inputs'}`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === 'changes') {
     const paths = changedPaths(process.env.GITHUB_EVENT_NAME, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')));
     const required = paths === null || affectsApp(paths), checkIn = paths === null || affectsCheckIn(paths);
-    appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\nfirst-check-in=${checkIn}\n`);
+    appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\nfirst-check-in=${checkIn}\nbrowser-copies=${paths === null || affectsBrowserCopies(paths)}\n`);
     console.log(required ? 'App inputs changed; the App workflow is required.' : 'No app inputs changed; skip the App workflow.');
   } else if (process.argv[2] === 'gate') {
     console.log(requireAppEvidence(process.env.APP_CHANGES_RESULT, process.env.APP_REQUIRED, process.env.APP_RESULT, process.env.APP_UI_EVIDENCE));
     requireCheckInEvidence(process.env.CHECK_IN_REQUIRED, process.env.CHECK_IN_RESULT);
+    requireCheckInEvidence(process.env.BROWSER_COPIES_REQUIRED, process.env.BROWSER_COPIES_RESULT, 'browser-copy');
   } else if (process.argv[2] === 'ui') {
     requireUIEvidence(process.env.UI_APP_RESULT, process.env.UI_DUO_RESULT, process.env.UI_FEEL_RESULT, process.env.UI_FEEL_EVIDENCE);
     appendFileSync(process.env.GITHUB_OUTPUT, 'passed=true\n');

@@ -18,6 +18,7 @@ jobs:
     outputs:
       required: ${{ steps.changes.outputs.required }}
       first-check-in: ${{ steps.changes.outputs.first-check-in }}
+      browser-copies: ${{ steps.changes.outputs.browser-copies }}
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
@@ -109,6 +110,33 @@ jobs:
       - run: npm install --omit=dev --no-audit --no-fund
       - name: Check in by hand with no settings, then preserve installed behavior
         run: node --test --test-name-pattern='manual check-in|on a new Mac|reinstalling|a failed or held minute job' test/house-agent.test.mjs
+  browser-copies:
+    name: browser-copy APFS accounting
+    needs: app-changes
+    if: needs.app-changes.outputs.browser-copies == 'true'
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install --omit=dev --no-audit --no-fund
+      - name: Exercise only disposable browser copies and synthetic build output
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test --test-timeout=90000 test/browser-copies.test.mjs | tee "$RUNNER_TEMP/browser-copy-proof.tap"
+      - name: Record actual APFS measurements
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### Disposable APFS browser-copy proof'
+            echo '```text'
+            sed -n '/^# {/p; /^# tests /p; /^# pass /p; /^# fail /p; /^# skipped /p' "$RUNNER_TEMP/browser-copy-proof.tap"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
   actions:
     # The generator runs TypeScript as it is, which needs Node 22.18 or later.
     name: actions
@@ -149,7 +177,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [node, sitter, first-check-in, actions, reports, app-changes, app]
+    needs: [node, sitter, first-check-in, browser-copies, actions, reports, app-changes, app]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -165,4 +193,6 @@ jobs:
           APP_UI_EVIDENCE: ${{ needs.app.outputs.ui }}
           CHECK_IN_REQUIRED: ${{ needs.app-changes.outputs.first-check-in }}
           CHECK_IN_RESULT: ${{ needs.first-check-in.result }}
+          BROWSER_COPIES_REQUIRED: ${{ needs.app-changes.outputs.browser-copies }}
+          BROWSER_COPIES_RESULT: ${{ needs.browser-copies.result }}
         run: node scripts/app-ci.mjs gate

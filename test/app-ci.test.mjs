@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { affectsApp, affectsCheckIn, appChanged, changedPaths, requireAppEvidence, requireCheckInEvidence, requireUIEvidence } from '../scripts/app-ci.mjs';
+import { affectsApp, affectsBrowserCopies, affectsCheckIn, appChanged, changedPaths, requireAppEvidence, requireCheckInEvidence, requireUIEvidence } from '../scripts/app-ci.mjs';
 
 test('all app and simulator inputs require evidence; unrelated sources do not', () => {
   for (const path of ['app/Housesitter/TalkView.swift', 'app/UITests/AppUITests.swift', 'device/page.py', 'scripts/page-sample.py', '.github/workflows/app.yml', '.github/workflows/ci.yml', 'scripts/app-ci.mjs', 'test/app-ci.test.mjs', 'test/screen.h264', 'test/fixtures/existing-macs.mjs', 'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs', 'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs']) {
@@ -107,8 +107,17 @@ test('ordinary native check-in evidence is preserved without holding unrelated c
   assert.throws(() => requireCheckInEvidence('false', 'success'), /must skip/);
   assert.throws(() => requireCheckInEvidence('', 'skipped'), /cannot be waived/);
   const script = fileURLToPath(new URL('../scripts/app-ci.mjs', import.meta.url));
-  const run = spawnSync(process.execPath, [script, 'gate'], { encoding: 'utf8', env: { ...process.env, APP_CHANGES_RESULT: 'success', APP_REQUIRED: 'false', APP_RESULT: 'skipped', APP_UI_EVIDENCE: '', CHECK_IN_REQUIRED: 'false', CHECK_IN_RESULT: 'skipped' } });
+  const run = spawnSync(process.execPath, [script, 'gate'], { encoding: 'utf8', env: { ...process.env, APP_CHANGES_RESULT: 'success', APP_REQUIRED: 'false', APP_RESULT: 'skipped', APP_UI_EVIDENCE: '', CHECK_IN_REQUIRED: 'false', CHECK_IN_RESULT: 'skipped', BROWSER_COPIES_REQUIRED: 'false', BROWSER_COPIES_RESULT: 'skipped' } });
   assert.equal(run.status, 0, run.stderr);
+});
+
+test('real browser copies are swept on a Mac when the sweep changed, and required ci asks for it', () => {
+  for (const path of ['src/disk-prune.mjs', 'test/browser-copies.test.mjs', '.github/workflows/ci.yml']) assert.equal(affectsBrowserCopies([path]), true, path);
+  assert.equal(affectsBrowserCopies(['src/house-agent.mjs', 'README.md', 'app/Housesitter/TalkView.swift']), false);
+  const script = fileURLToPath(new URL('../scripts/app-ci.mjs', import.meta.url));
+  const gate = (required, result) => spawnSync(process.execPath, [script, 'gate'], { encoding: 'utf8', env: { ...process.env, APP_CHANGES_RESULT: 'success', APP_REQUIRED: 'false', APP_RESULT: 'skipped', APP_UI_EVIDENCE: '', CHECK_IN_REQUIRED: 'false', CHECK_IN_RESULT: 'skipped', BROWSER_COPIES_REQUIRED: required, BROWSER_COPIES_RESULT: result } });
+  assert.equal(gate('true', 'success').status, 0);
+  for (const [required, result] of [['true', 'failure'], ['true', 'skipped'], ['', 'skipped']]) assert.match(gate(required, result).stderr, /browser-copy/, `${required} ${result}`);
 });
 
 test('required ci includes the whole App workflow without a second PR or main run or a Mac for unrelated changes', () => {
@@ -117,7 +126,8 @@ test('required ci includes the whole App workflow without a second PR or main ru
   assert.match(ci, /merge_group:/);
   assert.match(ci, /push:\s+branches: \[main\]/);
   assert.match(ci, /if: needs\.app-changes\.outputs\.required == 'true'\s+permissions: \{ contents: read, issues: write \}\s+uses: \.\/\.github\/workflows\/app\.yml/);
-  assert.match(ci, /if: always\(\)[\s\S]*needs: \[node, sitter, first-check-in, actions, reports, app-changes, app\]/);
+  assert.match(ci, /if: always\(\)[\s\S]*needs: \[node, sitter, first-check-in, browser-copies, actions, reports, app-changes, app\]/);
+  assert.match(ci, /name: browser-copy APFS accounting\s+needs: app-changes\s+if: needs\.app-changes\.outputs\.browser-copies == 'true'/);
   assert.match(ci, /name: first check-in on a disposable Mac\s+needs: app-changes\s+if: needs\.app-changes\.outputs\.first-check-in == 'true'/);
   assert.match(ci, /CHECK_IN_REQUIRED: \$\{\{ needs\.app-changes\.outputs\.first-check-in \}\}/);
   assert.match(ci, /CHECK_IN_RESULT: \$\{\{ needs\.first-check-in\.result \}\}/);
