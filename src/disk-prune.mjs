@@ -964,7 +964,8 @@ export async function pass(opts, deps, say = () => {}) {
     let pin = used.has(dir) ? (deps.sessionPin ? deps.sessionPin(dir) : 'session state unknown') : null;
     let finished = used.has(dir) && !pin && !deps.protectedBy?.(dir) && Boolean(deps.branchDone?.(dir));
     // Read only once the rest says finished: a history can be long.
-    if (finished && (pin = deps.sessionWaits ? await deps.sessionWaits(dir) : 'session state unknown')) finished = false;
+    if (finished && (pin = deps.sessionWaits ? await deps.sessionWaits(dir, { late, deadline: started + t.passDeadline }) : 'session state unknown')) finished = false;
+    if (late()) break;
     const w = { dir, linked: deps.linked(dir), usedByApp: used.has(dir) && !finished, open: false, changedAt: 0, protectedBy: deps.protectedBy?.(dir) || null };
     if (w.linked && !w.usedByApp && !w.protectedBy) { w.open = deps.open(dir); if (!w.open) w.changedAt = deps.changedAt(dir); }
     const why = whyKeep(w, now, t);
@@ -2299,12 +2300,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       return null;
     },
     // What a session using this worktree still waits for, or null.
-    sessionWaits: async (d) => {
+    sessionWaits: async (d, limits = {}) => {
       if (!appRows) return 'session state unknown';
       const rd = canon(d);
       for (const r of appRows) {
         if (r.p !== d && canon(r.p) !== rd) continue;
-        const why = await sessionWaits(path.join(sessions, r.sid));
+        const why = await sessionWaits(path.join(sessions, r.sid), limits);
         if (why) return why;
       }
       return null;
