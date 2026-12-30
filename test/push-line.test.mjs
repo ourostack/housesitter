@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { command, jobText, keptByHand, PLIST, pushLineCommand, pushLineFinding, pushLineProblem, setPushLineJob, workMac } from '../src/push-line.mjs';
+import { command, jobText, keptByHand, PLIST, pushLineCommand, pushLineFinding, pushLineProblem, setPushLineJob, workMac, workMacKept } from '../src/push-line.mjs';
 
 test("the plist holds the whole program, so root runs nothing a user can edit", { skip: process.platform !== 'darwin' && 'needs macOS' }, (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-line-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -47,6 +47,18 @@ test('a work Mac is one the person marked, or one with no mark that an organisat
   assert.match(workMac(undefined, yes).why, /an organisation manages it/);
   assert.deepEqual(workMac(undefined, no), { why: null, unsaid: false });
   assert.deepEqual(workMac(undefined, { platform: 'darwin', run: () => ({ status: null, error: new Error('timed out') }) }), { why: null, unsaid: true });
+});
+
+test('the check-in asks macOS once a day, and goes by its last answer when it gives none', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-line-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'new', 'work-mac.json'), hour = 3600000, managed = { why: 'an organisation manages it', unsaid: false }, none = { why: null, unsaid: true };
+  let asked = 0;
+  const at = (now, answer) => workMacKept(undefined, { file, now: now * hour, ask: () => { asked++; return answer; } });
+  assert.deepEqual([at(0, none), at(0.5, managed), asked], [none, none, 1]);
+  assert.deepEqual([at(1, managed), at(24, none), asked], [managed, managed, 2]);
+  assert.deepEqual([at(25, none), at(25.5, none), asked], [managed, managed, 3]);
+  assert.deepEqual([at(26, { why: null, unsaid: false }).why, asked], [null, 4]);
+  assert.match(workMacKept('work', { file }).why, /--kind work/);
 });
 
 test('a work Mac that has the job is told to take it off, and one macOS did not answer for is told nothing', (t) => {

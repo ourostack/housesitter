@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { configPath } from './config.mjs';
 import { CHECK_IN } from './disk-cleaner.mjs';
-import { agentPath, agentPlist } from './recovery.mjs';
+import { agentPath, agentPlist, readJson } from './recovery.mjs';
 import { rootJob, rootPlist, setRootJob } from './root-job.mjs';
 
 const LABEL = 'bot.ouro.housesitter.push-line';
@@ -43,6 +43,17 @@ export function workMac(kind, { run = spawnSync, platform = process.platform } =
   const r = run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 60000 });
   const [, managed] = /^MDM enrollment: (\w+)/m.exec(r.stdout ?? '') ?? [];
   return { why: managed === 'Yes' ? 'an organisation manages it' : null, unsaid: !['Yes', 'No'].includes(managed) };
+}
+
+/** workMac for the check-in, which runs every minute: macOS is asked once a day, or an hour after it didn't answer. */
+export function workMacKept(kind, { ask = workMac, now = Date.now(), file = path.join(path.dirname(configPath()), 'work-mac.json') } = {}) {
+  if (kind) return ask(kind);
+  const last = readJson(file);
+  if (last && now < last.until) return last.said;
+  const answer = ask(kind), said = answer.unsaid && last ? last.said : answer;
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify({ said, until: now + (answer.unsaid ? 1 : 24) * 3600000 }));
+  return said;
 }
 
 /** What to say about the job on a Mac of this sort, or null: a work Mac shouldn't have it, and nothing is asked of one macOS didn't answer for. */
