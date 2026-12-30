@@ -106,7 +106,7 @@ function staleFixture(t) {
   const marker = path.join(lock, 'owner-123-00000000-0000-0000-0000-000000000001');
   const tools = path.join(state, 'developer-tools'), python = path.join(tools, 'usr', 'bin', 'python3');
   const exists = fs.existsSync;
-  t.mock.method(fs, 'existsSync', (file) => file === python || exists(file));
+  t.mock.method(fs, 'existsSync', (file) => file !== '/usr/bin/flock' && (file === python || exists(file)));
   const boot = '00000000-0000-0000-0000-000000000003';
   const born = BigInt(Date.parse('2026-01-01T00:00:00Z') / 1000);
   let observed = 1, uncertain = false, threads = 4;
@@ -123,7 +123,13 @@ function staleFixture(t) {
     if (_cmd === '/usr/bin/xcode-select') return { status: 0, stdout: `${tools}\n` };
     if (uncertain) return { error: Object.assign(new Error('unavailable'), { code: 'EACCES' }), status: null, stdout: '' };
     const pid = Number(args.at(-1));
-    return { status: 0, stdout: `${pid} ${born} ${100 + (pid === 123 ? observed : 0)} ${pid === 123 ? threads : 4}\n` };
+    if (_cmd === '/usr/bin/osascript') {
+      const record = Buffer.alloc(232);
+      record.writeUInt32LE(pid, 12);
+      record.writeInt32LE(pid === 123 ? threads : 4, 220);
+      return { status: 0, stdout: record.toString('base64') };
+    }
+    return { status: 0, stdout: `${pid} ${born} ${100 + (pid === 123 ? observed : 0)}\n` };
   });
   // Windows cannot replace an occupied directory; these deterministic cases model POSIX admission.
   if (process.platform === 'win32') {
@@ -188,7 +194,7 @@ test('incomplete evidence never displaces an empty marker, and matching births a
   }
 });
 
-test('an empty marker cannot belong to a two-thread process', async (t) => {
+test('an empty marker cannot belong to a two-thread process', { skip: process.platform === 'win32' && 'requires a POSIX thread count' }, async (t) => {
   const f = staleFixture(t), told = [];
   const options = { state: f.state, now: Date.parse('2026-12-21T12:00:00Z'),
     check: async () => [{ label: 'test-job', state: 'failing', why: 'not loaded' }],
@@ -291,7 +297,9 @@ for (const noBirth of [false, true]) test(`three checks recover an empty marker 
   await simultaneous(t, { state, now, bad: true });
   const crashed = await observe(t);
   assert.equal(await crashed.advance({ state, now: now + EVERY_MS, bad: true }), 'checking');
-  const lock = path.join(state, 'agents.lock'), [owner] = fs.readdirSync(lock);
+  const lock = path.join(state, 'agents.lock'), [published] = fs.readdirSync(lock);
+  const owner = `owner-${crashed.child.pid}-00000000-0000-4000-8000-000000000001`;
+  fs.renameSync(path.join(lock, published), path.join(lock, owner));
   fs.writeFileSync(path.join(lock, owner), ''); // exact record format of the old released checker
   const due = { state, now: now + EVERY_MS, bad: true, noBirth };
   assert.deepEqual((await simultaneous(t, due)).started, ['skipped', 'skipped', 'skipped']);
@@ -308,12 +316,12 @@ for (const noBirth of [false, true]) test(`three checks recover an empty marker 
   assert.equal(next.checked.filter((s) => s === 'telling').length, 1);
 });
 
-test('without a birth probe, a live checker excludes peers and a crash with a reused number still sends once', {
+for (const noBirth of [false, true]) test(`a live checker excludes peers and after exit a signal-denied replacement cannot silence the notice (birth probe: ${!noBirth})`, {
   timeout: 15000, skip: process.platform === 'win32' && 'requires POSIX admission',
 }, async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-no-birth-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
-  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true, noBirth: true, noSignal: true };
+  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true, noBirth, noSignal: true };
   await simultaneous(t, args);
   args.now += EVERY_MS;
   const owner = await observe(t);
@@ -324,8 +332,10 @@ test('without a birth probe, a live checker excludes peers and a crash with a re
   const lock = path.join(state, 'agents.lock'), [name] = fs.readdirSync(lock);
   // The previous release must still recognize the marker and be able to retire it on ESRCH.
   assert.match(name, /^owner-[1-9]\d*-[0-9a-f-]{36}$/);
-  assert.equal(fs.readFileSync(path.join(lock, name), 'utf8'), '');
-  // A different Node process holds the same number, and neither side can read a birth.
+  const record = fs.readFileSync(path.join(lock, name), 'utf8');
+  if (noBirth) assert.equal(record, '');
+  else if (record) assert.match(record, /^(linux:[0-9a-f-]{36}:\d+|darwin:\d+:\d+)$/);
+  // The unrelated process has the old number but cannot be signalled.
   fs.renameSync(path.join(lock, name), path.join(lock, name.replace(/^owner-\d+-/, `owner-${process.pid}-`)));
   const next = await simultaneous(t, args);
   assert.equal(next.started.filter((s) => s === 'checking').length, 1);
