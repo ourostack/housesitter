@@ -12,6 +12,84 @@ import { HYGIENE, realHygieneDeps, sessionWaits, whyKeepSession } from '../src/w
 
 const event = (type, data = {}) => JSON.stringify({ type, data });
 
+async function decisions(home, id, bytes, compressed) {
+  const dir = path.join(home, 'session-state', id);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, compressed ? 'events.jsonl.gz' : 'events.jsonl');
+  fs.writeFileSync(file, compressed ? zlib.gzipSync(bytes) : bytes);
+  const now = Date.parse('2026-11-16T12:00:00Z'), old = new Date(now - 10 * 3600000);
+  fs.utimesSync(file, old, old);
+  const deps = realHygieneDeps({
+    home, copilotHome: home, state: path.join(home, 'state'), canon: (p) => p, drains: () => new Set(),
+    q: async (sql) => sql.includes('LEFT JOIN worktrees') ? [{ id, dir, running: 0, loc: 'local', updated: old.toISOString() }] : [],
+  });
+  const [session] = await deps.sessions(HYGIENE, now);
+  session.tips = () => [{ hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' }];
+  return [whyKeepSession(session, now), await sessionWaits(dir)];
+}
+
+for (const compressed of [false, true]) {
+  const format = compressed ? 'gzip' : 'plain';
+  test(`${format}: a multiline label or a generated ID cannot hide a running shell`, async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'history-id-'));
+    const output = event('tool.output', { text: 'x'.repeat(5 * 1024 * 1024) });
+    const end = (shellId) => event('system.notification', { kind: { shellId } });
+    for (const [shellId, description, result, actual] of [
+      ['watch', 'watch\nrelease', 'Started', 'watch'],
+      ['release 2', 'watch', 'Started', 'release 2'],
+      [undefined, 'watch', { content: '<shellId: generated-42 running>' }, 'generated-42'],
+    ]) {
+      const lines = [
+        event('tool.execution_start', { toolName: 'bash', toolCallId: 'b', arguments: { mode: 'async', description, shellId } }),
+        event('tool.execution_complete', { toolCallId: 'b', result }), output, end('release'), event('session.task_complete'),
+      ];
+      const check = () => decisions(home, 'fixture', lines.join('\n'), compressed);
+      assert.deepEqual(await check(), ['it waits on background work', 'it waits on background work'], actual);
+      lines.push(end(actual));
+      assert.deepEqual(await check(), [null, null], actual);
+    }
+  });
+
+  test(`${format}: a large synchronous tool result does not determine whether a shell is open`, async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'history-result-'));
+    const output = [
+      event('tool.execution_start', { toolName: 'view', toolCallId: 'v' }),
+      event('tool.execution_complete', { toolCallId: 'v', result: { content: 'x'.repeat(5 * 1024 * 1024) } }),
+      event('session.task_complete'),
+    ];
+    const check = () => decisions(home, 'fixture', output.join('\n'), compressed);
+    assert.deepEqual(await check(), [null, null]);
+    output.unshift(event('tool.execution_start', { toolName: 'bash', toolCallId: 'b', arguments: { mode: 'async' } }),
+      event('tool.execution_complete', { toolCallId: 'b', result: 'shellId: generated-42' }));
+    assert.deepEqual(await check(), ['it waits on background work', 'it waits on background work']);
+    output.push(event('system.notification', { kind: { shellId: 'generated-42' } }));
+    assert.deepEqual(await check(), [null, null]);
+  });
+
+  test(`${format}: malformed UTF-8 cannot erase a launch from the evidence`, async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'history-invalid-'));
+    const bytes = Buffer.from([event('tool.execution_start'), event('session.task_complete')].join('\n'));
+    bytes[bytes.indexOf('tool.')] = 0xff;
+    assert.deepEqual(await decisions(home, 'fixture', bytes, compressed), ['its history could not be read', 'its history could not be read']);
+  });
+}
+
+test('a plain history appearing during a gzip read invalidates the finished snapshot', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'history-replaced-'));
+  const create = fs.createReadStream;
+  t.mock.method(fs, 'createReadStream', (file, options) => {
+    const stream = create(file, options);
+    if (file.endsWith('.gz')) stream.once('open', () => fs.writeFileSync(file.slice(0, -3), [
+      event('tool.execution_start', { toolName: 'bash', toolCallId: 'b', arguments: { mode: 'async' } }),
+      event('tool.execution_complete', { toolCallId: 'b', result: 'shellId: new' }),
+    ].join('\n')));
+    return stream;
+  });
+  const [ordinary, low] = await decisions(home, 'fixture', event('session.task_complete'), true);
+  assert.equal(ordinary, 'its history could not be read');
+  assert.equal(low, 'it waits on background work');
+});
+
 test('full background evidence survives the tail boundary, and a recorded end releases it', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-tail-1975-attempt-1-'));
   const start = [
@@ -105,7 +183,6 @@ test('compaction preserves all outstanding shells and Shepherd still decides whe
 
 test('large harmless records and delayed shell completions remain eligible in both decision paths', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-tail-1975-attempt-1-delayed-'));
-  const now = Date.parse('2026-11-16T12:00:00Z'), old = new Date(now - 10 * 3600000);
   const starts = Array.from({ length: 50 }, (_, i) => [
     event('tool.execution_start', { toolCallId: String(i), toolName: 'bash', arguments: { mode: 'async', shellId: String(i) } }),
     event('tool.execution_complete', { toolCallId: String(i), result: `shellId: ${i} ${'x'.repeat(100000)}` }),
@@ -114,20 +191,8 @@ test('large harmless records and delayed shell completions remain eligible in bo
   const output = event('tool.output', { text: 'x'.repeat(5 * 1024 * 1024) });
   for (const [name, lines] of [['delayed', [...starts, ...ends]], ['large', [output]]]) {
     for (const compressed of [false, true]) {
-      const id = `${name}-${compressed}`, home = path.join(root, id), dir = path.join(home, 'session-state', id);
-      fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, compressed ? 'events.jsonl.gz' : 'events.jsonl');
       const text = `${[event('session.start'), ...lines, event('session.task_complete')].join('\n')}\n`;
-      fs.writeFileSync(file, compressed ? zlib.gzipSync(text) : text);
-      fs.utimesSync(file, old, old);
-      assert.equal(await sessionWaits(dir), null, 'the low-space gate permits completion');
-      const deps = realHygieneDeps({
-        home, copilotHome: home, state: path.join(home, 'state'), canon: (p) => p, drains: () => new Set(),
-        q: async (sql) => sql.includes('LEFT JOIN worktrees') ? [{ id, dir, running: 0, loc: 'local', updated: old.toISOString() }] : [],
-      });
-      const [session] = await deps.sessions(HYGIENE, now);
-      session.tips = () => [{ hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' }];
-      assert.equal(whyKeepSession(session, now), null, 'the ordinary gate permits completion');
+      assert.deepEqual(await decisions(root, `${name}-${compressed}`, text, compressed), [null, null]);
     }
   }
 });

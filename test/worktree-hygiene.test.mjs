@@ -409,7 +409,6 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
       canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q, open: () => false, quietSince: () => true,
       dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(),
     });
-
     const sessions = await x.sessions(HYGIENE, NOW);
     const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
     assert.equal(whyKeepSession(byId['gz-clean'], NOW), null, 'clean compressed history is archiveable');
@@ -499,5 +498,9 @@ test('history gathering shares the hygiene budget, archives earlier candidates a
   reads = 0;
   await hygiene(HYGIENE, f.d, { now: NOW, dry: false, late: () => true });
   assert.equal(reads, 0, 'an expired pass reads no history');
+  clock = 1000;
+  const outer = await hygiene(HYGIENE, f.d, { now: NOW, dry: false, deadline: 11000 });
+  assert.equal(reads, 2, 'the outer pass can end before the session budget');
+  assert.deepEqual(f.log.archived, ['0', '0']);
+  assert.equal(outer.waiting, 11);
 });
-

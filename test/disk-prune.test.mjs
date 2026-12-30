@@ -858,10 +858,14 @@ test('low-space history gathering shares the pass deadline across sessions and p
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  let clock = 1000, reads = 0;
+  let clock = 1000, reads = 0, changeEarlier;
   const create = fs.createReadStream;
   t.mock.method(Date, 'now', () => clock);
-  t.mock.method(fs, 'createReadStream', (...args) => { reads++; clock += 6000; return create(...args); });
+  t.mock.method(fs, 'createReadStream', (...args) => {
+    reads++; clock += 6000;
+    if (reads === 3) changeEarlier?.();
+    return create(...args);
+  });
   for (const gz of [false, true]) {
     const home = path.join(root, String(gz)), copilotHome = path.join(home, '.copilot');
     const earlier = path.join(home, 'earlier'), shared = path.join(home, 'shared');
@@ -901,10 +905,14 @@ test('low-space history gathering shares the pass deadline across sessions and p
     const complete = await run(200000);
     assert.equal(reads, 13);
     assert.deepEqual(complete.f.log.archived, [earlier, shared]);
-    history('1', [
+    changeEarlier = () => history('1', [
       e('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'rel' } }),
       e('tool.execution_complete', { toolCallId: 'b', result: 'shellId: rel' }), e('session.task_complete'),
     ]);
+    const changing = await run(200000);
+    assert.deepEqual(changing.f.log.archived, [earlier]);
+    assert.deepEqual(changing.f.log.removed, [earlier]);
+    changeEarlier = null;
     const open = await run(200000);
     assert.deepEqual(open.f.log.removed, [earlier]);
     assert.equal(open.result.keeps.worktrees['it waits on background work'], 1);
