@@ -19,11 +19,20 @@ export const jobText = () => agentPlist({
 /** What is wrong with the job on this Mac, as a sentence for the fleet page, or null. */
 export function pushLineProblem({ file = PLIST, known = KNOWN, run = spawnSync, platform = process.platform } = {}) {
   if (platform !== 'darwin') return null;
-  const fix = 'run housesitter fleet check-in --install on it';
+  const fix = 'run housesitter push-line --install on it';
   if (!fs.existsSync(file)) return `texts to this Mac can wait up to 10 minutes, because nothing keeps its line to Apple open: ${fix}`;
   const { loaded, running } = rootJob(LABEL, run);
   if (running && Date.now() - (fs.statSync(known, { throwIfNoEntry: false })?.mtimeMs ?? 0) < 10 * 60000) return null;
-  return `texts to this Mac can wait up to 10 minutes, because the job that keeps its line to Apple open ${running ? `isn't listening: see ${LOG}` : loaded ? `isn't running: see ${LOG}` : `isn't loaded: ${fix}`}`;
+  return `texts to this Mac can wait up to 10 minutes, because the job that keeps its line to Apple open ${running ? `isn't listening: ${fix}, and see ${LOG} if that doesn't help` : loaded ? `isn't running: ${fix}, and see ${LOG} if that doesn't help` : `isn't loaded: ${fix}`}`;
+}
+
+/** Why this Mac doesn't get the job, or null. Its owner's security software may not like a program that sends packets of its own.
+ *  What the person said about the Mac counts first; without that, one an organisation manages is a work Mac. */
+export function workMac(kind, { run = spawnSync, platform = process.platform } = {}) {
+  if (kind) return kind === 'work' ? 'it is marked --kind work' : null;
+  if (platform !== 'darwin') return null;
+  const r = run('/usr/bin/profiles', ['status', '-type', 'enrollment'], { encoding: 'utf8', timeout: 5000 });
+  return /^MDM enrollment: Yes/m.test(r.stdout ?? '') ? 'an organisation manages it' : null;
 }
 
 /** Installs or removes the job, only where that changes something (see setRootJob). */

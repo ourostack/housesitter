@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { jobText, PLIST, pushLineProblem, setPushLineJob } from '../src/push-line.mjs';
+import { fileURLToPath } from 'node:url';
+import { jobText, PLIST, pushLineProblem, setPushLineJob, workMac } from '../src/push-line.mjs';
 
 test("the plist holds the whole program, so root runs nothing a user can edit", { skip: process.platform !== 'darwin' && 'needs macOS' }, (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-line-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -26,15 +27,42 @@ test("the fleet page hears when nothing keeps the line open, and nothing while t
   assert.match(said(), /nothing keeps its line to Apple open: run housesitter/);
   fs.writeFileSync(file, 'a job');
   assert.match(said(launchd(113)), /isn't loaded: run housesitter/);
-  assert.match(said(launchd(0, 'system/x = {\n\tstate = spawn scheduled\n\tlast exit code = 1\n')), /isn't running: see \/var\/log/);
+  assert.match(said(launchd(0, 'system/x = {\n\tstate = spawn scheduled\n\tlast exit code = 1\n')), /isn't running: run housesitter push-line --install on it, and see \/var\/log/);
   const running = launchd(0, 'system/x = {\n\tstate = running\n\tlast exit code = (never exited)\n');
-  assert.match(said(running), /isn't listening: see/);
+  assert.match(said(running), /isn't listening: run housesitter push-line --install/);
   fs.writeFileSync(known, '');
   assert.equal(said(running), null);
   fs.utimesSync(known, new Date(Date.now() - 11 * 60000), new Date(Date.now() - 11 * 60000));
-  assert.match(said(running), /isn't listening: see/);
+  assert.match(said(running), /isn't listening: run housesitter push-line --install/);
   assert.ok(fs.readFileSync(new URL('../src/push_line.py', import.meta.url), 'utf8').includes('"/var/run/bot.ouro.housesitter.push-line.json"'));
   assert.equal(pushLineProblem({ file: '/nowhere', platform: 'linux' }), null);
+});
+
+test('a work Mac is one the person marked, or one with no mark that an organisation manages', () => {
+  const mdm = (stdout) => ({ platform: 'darwin', run: () => ({ status: 0, stdout }) });
+  const yes = mdm('Enrolled via DEP: No\nMDM enrollment: Yes (User Approved)\n'), no = mdm('Enrolled via DEP: No\nMDM enrollment: No\n');
+  assert.match(workMac('work', no), /--kind work/);
+  assert.equal(workMac('personal', yes), null);
+  assert.match(workMac(undefined, yes), /an organisation manages it/);
+  assert.equal(workMac(undefined, no), null);
+  assert.equal(workMac(undefined, { platform: 'darwin', run: () => ({ status: null, error: new Error('timed out') }) }), null);
+});
+
+const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
+const cli = (kind, ...args) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-line-')), config = path.join(dir, 'config.json');
+  fs.writeFileSync(config, JSON.stringify({ fleet: { kind } }));
+  try { return spawnSync(process.execPath, [BIN, 'push-line', ...args], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: config } }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+};
+
+test('push-line leaves a work Mac as it is and says why', { skip: process.platform !== 'darwin' && 'needs macOS' }, () => {
+  const look = cli('work');
+  assert.equal(look.status, 0, look.stderr);
+  assert.match(look.stdout, /this is a work Mac \(it is marked --kind work\)/);
+  const put = cli('work', '--install');
+  assert.equal(put.status, 1);
+  assert.match(put.stderr, /nothing was installed: this is a work Mac/);
+  assert.equal(cli('personal', '--install', '--uninstall').status, 2);
 });
 
 test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on a Mac nobody uses' }, (t) => {
@@ -46,4 +74,13 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
   assert.match(fs.readFileSync('/var/log/housesitter-push-line.log', 'utf8'), /"started".*\n.*"on": "en/, 'it found the network and listens');
   assert.deepEqual(setPushLineJob({ remove: true }), { ok: true, changed: true });
   assert.match(pushLineProblem(), /nothing keeps/);
+  // The same by hand, on a Mac with no KVM and no Tailscale.
+  const before = cli('personal');
+  assert.equal(before.status, 3, before.stderr);
+  assert.match(before.stdout, /nothing keeps its line to Apple open/);
+  const put = cli('personal', '--install');
+  assert.equal(put.status, 0, put.stderr);
+  assert.match(put.stdout, /^installed: /);
+  assert.deepEqual(JSON.parse(cli('personal', '--json').stdout), { ok: true, changed: false, problem: null, work_mac: null });
+  assert.match(cli('personal', '--uninstall').stdout, /^removed the job/);
 });
