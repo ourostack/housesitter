@@ -106,7 +106,8 @@ jobs:
         env:
           OURO_REPORTS_PACKAGE: ${{ runner.temp }}/recipient-runtime/node_modules/@ouro.bot/cli
         shell: bash
-        run: node --test test/kvm-reports.test.mjs test/kvm-reports-ouro.test.mjs | tee "$RUNNER_TEMP/recipient-proof.tap"
+        # As root, as the guide has its grant run. The runner is thrown away after the job.
+        run: sudo env "PATH=$PATH" "OURO_REPORTS_PACKAGE=$OURO_REPORTS_PACKAGE" node --test test/kvm-reports.test.mjs test/kvm-reports-ouro.test.mjs | tee "$RUNNER_TEMP/recipient-proof.tap"
       - name: Record actual proof totals
         if: always()
         run: |

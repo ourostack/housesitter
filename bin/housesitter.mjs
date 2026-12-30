@@ -47,7 +47,7 @@ import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
 import * as MacJobs from '../src/mac-jobs.mjs';
-import { askedOf, tellAsked } from '../src/asked.mjs';
+import { keepAsked, shareAsked } from '../src/asked.mjs';
 import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import { setMarksJob } from '../src/memory-marks.mjs';
@@ -374,6 +374,14 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
     throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
   }
+  const job = launchdJob === label;
+  const sending = job && !opt.uninstall && CheckIn.takes(fleet.tell) ? keepAsked(fleet, path.dirname(configPath())) : null;
+  try { return await checkInThisMac({ opt, json, password, cfg, fleet, said, job, sending }); }
+  finally { await sending?.stop(); }
+}
+
+async function checkInThisMac({ opt, json, password, cfg, fleet, said, job, sending }) {
+  const label = CHECK_IN;
   const notHouse = fleet.house === 'on' && !opt.uninstall ? CheckIn.notForHouse(fleet) : null;
   if (notHouse && opt.house) throw new Refusal('input-invalid', `--house on: ${notHouse}. Nothing was sent or installed`);
   if (notHouse && !opt.quiet && !json) say(`○ not checking in for the house: ${notHouse}`);
@@ -382,7 +390,6 @@ async function fleetCheckIn(opt, json, password = null) {
   const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
   // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
   // would go on saying it, and 15 minutes later the phone would hear that the agent can't answer.
-  const job = launchdJob === label;
   const retired = opt.uninstall || (job && notHouse !== CheckIn.UNSAID) ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
   const heldFile = path.join(path.dirname(phones), 'agent-notices-not-sent.json');
   const { known, held } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
@@ -445,7 +452,9 @@ async function fleetCheckIn(opt, json, password = null) {
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
   const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...(saveTo ? [] : ['it cannot save which prompts are open, so one may be waiting on its screen']), ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[fleet.kind === 'work' ? null : pushLineProblem()].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
-  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
+  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms,
+    { fetchFn: net.fetchFn, onAsked: (kvm, asked, started) => sending?.answer(kvm, asked, started, net) });
+  if (!sending && fleet.tell && !opt.uninstall) await shareAsked(fleet.tell, rec.agent, path.dirname(phones))(answers, net);
   const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
@@ -462,12 +471,6 @@ async function fleetCheckIn(opt, json, password = null) {
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
     if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
-  }
-  if (fleet.tell && !opt.uninstall && answers.some((a) => a.asked)) { // its own trouble never keeps the rest from going on
-    try {
-      const report = askedOf(fleet.tell, path.join(path.dirname(silentKvmsPath()), 'check-in-asked.json'));
-      for (const t of report ? await tellAsked(answers, { ...report, agent: rec.agent }, net) : []) if (!t.ok) console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
-    } catch (e) { console.error(`what the owner asked for was not sent, so the app says since when: ${e.message}`); }
   }
   await checkDisk();
   if (opt.install) {
