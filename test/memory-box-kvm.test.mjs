@@ -71,6 +71,8 @@ const CHANGES = [
   ...['x', 'y', 'w', 'h'].map((k) => [`of another ${k}`, (m) => { m.box[k] += 1; }, /moved while/, 'later']),
   ['covered', (m) => { m.over.push(cover); }, /window of Orca covers/],
   ['covered by a small Dock window', (m) => { m.over.push({ ...cover, owner: 'Dock' }); }, /window of Dock covers/],
+  ['covered by a Dock window as wide as the screen', (m) => { m.over.push({ ...cover, owner: 'Dock', x: 0, w: 2560 }); }, /window of Dock covers/],
+  ['covered by a Dock window as high as the screen', (m) => { m.over.push({ ...cover, owner: 'Dock', y: 0, h: 1440 }); }, /window of Dock covers/],
   ['one of two boxes', (m) => { m.over.push({ ...m.box, id: 8, x: 1500 }); }, /2 boxes open/],
   ['under something the list does not show', (m) => { m.hit = 3; }, /reach another window/],
   ['on a Mac with two screens', (m) => { m.screens = 2; }, /2 screens/],
@@ -127,6 +129,7 @@ test('an old reading of the windows is taken again, and never pressed on', async
 test('the button stays up unless the pointer is on the target on this very Mac; one that arrives late is waited for', async () => {
   const off = desk(); off.aimOff = 3;
   await refused(off, /the pointer is at 519,216 on this Mac, and its close button at 516,216/, ['move']);
+  await refused(desk({ at: (step, m) => { if (step === 'move') m.pointer = [516, 219]; } }), /the pointer is at 516,219 on this Mac/, ['move']);
   const late = desk({ at: (step, m) => { if (step === 'move') m.pointer = [900, 700]; if (step === 'reading 4') m.pointer = [516, 216]; } });
   assert.deepEqual([await late.go(), late.input], [{}, ['move', 'down', 'up']]);
 });
@@ -152,7 +155,7 @@ test('the pointer that an earlier press left on the button does not hide it', as
 
 test('a pointer that hides the button is not read as the button', async () => {
   const m = desk();
-  Object.assign(m, { arrow: true, button: m.around, pointer: [509, 207] });
+  Object.assign(m, { arrow: true, button: m.around, pointer: [510, 207] });
   await refused(m, /no round close button/);
 });
 
