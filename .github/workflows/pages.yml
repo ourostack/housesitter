@@ -7,7 +7,7 @@ on:
     inputs:
       sha: { description: "The commit that went out (default main's newest)", type: string }
 permissions: {}
-concurrency: pages
+concurrency: pages-${{ github.ref }} # so a branch's run never takes the place of a build's that waits
 jobs:
   pages:
     permissions: { contents: read, issues: write, actions: read }
