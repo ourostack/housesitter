@@ -193,8 +193,8 @@ export async function sessionWaits(sdir, limits = {}) {
     evidence = await readWaitEvidence(sdir, limits.deadline);
   } catch { return 'its history could not be read'; }
   if (expired()) return 'its history could not be read';
-  limits.checks?.push(evidence.current);
-  if (evidence.open.waits.length) return 'it waits on an answer';
+  limits.checks?.set(path.basename(sdir), evidence.current);
+  if (evidence.open.waits?.length) return 'it waits on an answer';
   if (evidence.background.length) return 'it waits on background work';
   const said = evidence.promise;
   return said ? `${PROMISED}: "${said}"` : null;
@@ -250,7 +250,7 @@ export async function hygiene(t, deps, ctx) {
     if (t.flagOnly) { res.flagged.push({ id: s.id, dir: s.dir }); continue; }
     if (res.sessions.length >= t.archivesPerPass) { keep('hygiene sessions', 'the per-pass archive cap was reached'); continue; }
     if (!dry) {
-      const a = await deps.archive(s.id);
+      const a = await deps.archive(s.id, () => !sessionsOver() && (!s.historyCurrent || s.historyCurrent()));
       if (!a?.ok) { keep('hygiene sessions', 'the app did not archive it'); ctx.out?.(`kept session ${s.id.slice(0, 8)}: could not archive it (${a?.error || 'no answer'})`); continue; }
       deps.log?.({ dir: s.dir, kind: 'finished session archived', session: s.id, at: new Date(now).toISOString(), restore: 'unarchive it in the app' });
     }
@@ -482,7 +482,7 @@ export function realHygieneDeps(x) {
     isAncestor,
     // Compare-and-delete: only if the branch still points at the proven SHA.
     deleteBranch: (repo, name, sha) => ok(git(repo, ['update-ref', '-d', `refs/heads/${name}`, sha])),
-    archive: (id) => archiveSession(id),
+    archive: archiveSession,
     log: (r) => removalLog(r),
     // The app's sessions with a checkout, unarchived, with what each rule needs. null when the database cannot be read.
     sessions: async (t = HYGIENE, now = Date.now(), { deferHistory = false } = {}) => {

@@ -37,7 +37,7 @@ function largeRecord(background) {
           put(byte);
         } else {
           if (byte < 32) throw new Error('invalid history string');
-          const keep = count++ < 4096;
+          const keep = count++ < 256;
           if (keep) put(byte); else elided = true;
           if (byte === 92) { escape = -1; keptEscape = keep; }
         }
@@ -47,7 +47,12 @@ function largeRecord(background) {
       if (string || escape) throw new Error('incomplete history string');
       const event = JSON.parse(Buffer.from(bytes).toString('utf8'));
       if (!event || typeof event.type !== 'string') throw new Error('invalid history event');
-      if (event.type === 'tool.execution_complete' && !background.needsResult(event.data?.toolCallId)) return;
+      if (event.type === 'tool.execution_complete') {
+        const id = event.data?.toolCallId;
+        if (typeof id !== 'string' || Buffer.byteLength(id) >= 256) throw new Error('incomplete history tool identity');
+        background.oversizedResult(id);
+        return;
+      }
       if (!elided || BACKGROUND.has(event.type)) throw new Error('background history record exceeds its read budget');
     },
   };
@@ -78,7 +83,15 @@ function backgroundEvidence(deadline) {
     if (open) records.push(record);
   };
   return {
-    needsResult: (id) => starts.has(id),
+    oversizedResult(id) {
+      const line = starts.get(id);
+      if (!line) return;
+      const { toolName } = JSON.parse(line).data;
+      if (toolName === 'bash') throw new Error('incomplete shell launch result');
+      // An elided read cannot prove completion. A later notification or shutdown still can.
+      if (toolName === 'stop_bash') settle([line, JSON.stringify({ type: 'tool.execution_complete', data: { toolCallId: id } })]);
+      starts.delete(id);
+    },
     observe(event, text) {
       const d = event.data || {};
       if (event.type === 'session.shutdown' || event.type === 'session.start' || event.type === 'session.resume') {
@@ -125,11 +138,13 @@ export async function readHistoryEvidence(file, compressed = false, timeoutMs = 
     const text = buf.toString('utf8');
     const event = JSON.parse(text);
     if (!event || typeof event.type !== 'string') throw new Error('invalid history event');
+    if (buf.length > TAIL && event.type === 'tool.execution_start') throw new Error('background history record exceeds its read budget');
     if (BACKGROUND.has(event.type)) background.observe(event, text);
   };
   const fragment = (part, end) => {
     pending += part.length;
-    if (!large && pending > TAIL) {
+    // As in Shepherd's history reader, parse individual records up to 8 MiB intact.
+    if (!large && pending > 8 * 1024 * 1024) {
       large = largeRecord(background);
       for (const chunk of carry) large.write(chunk);
       carry = [];
