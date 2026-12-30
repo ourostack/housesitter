@@ -122,6 +122,7 @@ for (const [content, summary, waiting] of [
   ['Waiting for CI.', "Opened PR #12: CI hasn't passed.", true],
   ['Waiting for the server to start.', 'Fixed and tested the client.', true],
   ['Waiting for the server to start.', 'Fixed and tested. The server failed to start.', true],
+  ['Waiting for the server to start.', 'Fixed and tested. The server failed to start. The app is up.', true],
   ['Waiting for the server to start.', 'Fixed and tested. Startup failed again.', true],
   ['Waiting for the server to start.', 'Fixed and tested. The server is still starting.', true],
   ['Waiting for the server to start.', 'The server failed to start. The server is ready. Fixed and tested.', false],
