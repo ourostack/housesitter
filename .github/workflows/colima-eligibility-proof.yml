@@ -1,0 +1,50 @@
+name: Installed Colima eligibility proof
+on:
+  push:
+    branches: [probe/colima-native-grant-1524]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        release:
+          - { tag: v0.6.275, sha: fbfe40f86f9b107ffb62efe5134f93e523479362 }
+          - { tag: v0.6.302, sha: 8b868107417b1db978cf1fe2251f2984333271cc }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.release.sha }}
+          path: release-source
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install pinned release into a new temporary prefix
+        env:
+          RELEASE_SHA: ${{ matrix.release.sha }}
+        run: |
+          sw_vers
+          echo "Runner image: $ImageOS $ImageVersion"
+          npm install --prefix "$RUNNER_TEMP/installed" --ignore-scripts --no-audit --no-fund "github:ourostack/housesitter#$RELEASE_SHA"
+          node "$RUNNER_TEMP/installed/node_modules/@ouro.bot/housesitter/bin/housesitter.mjs" --version
+      - name: Compare real job inventory and isolated protection controls
+        env:
+          RELEASE_TAG: ${{ matrix.release.tag }}
+          RELEASE_SHA: ${{ matrix.release.sha }}
+          RELEASE_SOURCE: ${{ github.workspace }}/release-source
+          RELEASE_PACKAGE: ${{ runner.temp }}/installed/node_modules/@ouro.bot/housesitter
+        run: |
+          mkdir "$RUNNER_TEMP/eligibility-witnesses"
+          cp .github/scripts/colima-eligibility-proof.mjs "$RUNNER_TEMP/eligibility-witnesses/proof.mjs"
+          cd "$RUNNER_TEMP/eligibility-witnesses"
+          set -o pipefail
+          node proof.mjs | tee proof.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eligibility-${{ matrix.release.tag }}
+          path: ${{ runner.temp }}/eligibility-witnesses/
