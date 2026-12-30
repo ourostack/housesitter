@@ -15,9 +15,10 @@ It decides with the same rules as src/watchdog.mjs (both run spec/watchdog-cases
     minutes with no laptop, cloud or internet. Only where the password field itself is on the KVM's own picture: read
     by OCR, or matched against a prompt an operator taught it from three frames (learn-prompt). By itself only after a
     boot (the screen went dark, then the Mac enumerated the KVM's keyboard again; or the prompt it was taught at a boot
-    is on the picture of a KVM that has itself just started); a plain lock screen, or the login window's list of users
-    (it clicks the account's tile it was taught), only when you ask over SSH or the config's unlock_lock_screen allows
-    it ("on_request": while an agent's want_desktop request stands). Never blind: a settled screen without the field is
+    is on the picture of a KVM that has itself just started). A plain lock screen, or the login window's list of users
+    (it clicks the account's tile it was taught), only straight after it saw the Mac start (macOS's start-up picture, or
+    FileVault: a wake shows neither), when you ask over SSH, or when the config's unlock_lock_screen allows it
+    ("on_request": while an agent's want_desktop request stands). Never blind: a settled screen without the field is
     reported, never typed into. At most twice a boot, three times an hour (attended tests have their own budget);
   - power-cycle a hung Mac through a smart plug (Shelly Switch.Set with toggle_after, so the plug switches itself
     back on even if this process dies), switch it on, or press its power button with a Fingerbot;
@@ -1878,7 +1879,8 @@ LESSON = {"boot": "FileVault", "lock": "lock-screen", "grid": "user-list"}
 
 
 def lock_policy(cfg):
-    """unlock_lock_screen: false (the default: a plain lock screen is your lock, unlocked only when you ask over SSH),
+    """unlock_lock_screen: false (the default: a plain lock screen is your lock, unlocked only when you ask over SSH; the
+    login window a restart ends at is not, see restart_proof),
     "on_request" (also while an agent's want-desktop request stands) or true (any lock screen it sees)."""
     p = cfg.get("unlock_lock_screen", False)
     return p if p in (True, "on_request") else False
@@ -1911,7 +1913,7 @@ def desktop_wanted(now=None, request=None):
 
 def standing_expiry(cfg, by, now, expired, request=None):
     """A slow frame or disk write must not carry the lock watch past the original outbox deadline."""
-    if by in ("request", "attended-test", "want-desktop") or lock_policy(cfg) != "on_request":
+    if by in ("request", "attended-test", "want-desktop", "restart") or lock_policy(cfg) != "on_request":
         return expired
     w = load("desktop_wanted.json", {}) if request is None else request
     if not desktop_wanted(now, w):
@@ -1959,9 +1961,10 @@ def lock_allowed(cfg, now=None, request=None):
 
 def kinds_for(cfg, by, now=None, request=None):
     """The lessons the sitter may act on for this caller. You over SSH ("request", "attended-test"): every lesson.
-    Anyone else (the boot watch, the rules, the outbox): the FileVault lesson, plus the lock screen and the login
-    window's user list only when unlock_lock_screen allows it right now."""
-    if by in ("request", "attended-test") or lock_allowed(cfg, now, request):
+    So does the boot watch once it has seen the Mac restart ("restart", see restart_proof). Anyone else (the boot watch
+    before that, the rules, the outbox): the FileVault lesson, plus the lock screen and the login window's user list
+    only when unlock_lock_screen allows it right now."""
+    if by in ("request", "attended-test", "restart") or lock_allowed(cfg, now, request):
         return ("boot", "lock", "grid")
     return ("boot",)
 
@@ -2357,7 +2360,7 @@ FRAME_JPEG = H264_DUMP + " | ffmpeg -hide_banner -loglevel quiet -f h264 -i - -f
 SIZES = {w * h * 3 // 2: (w, h) for w, h in ((2560, 1440), (1920, 1080), (1920, 1200), (3840, 2160), (1280, 720), (1680, 1050), (1440, 900), (2560, 1600), (3008, 1692))}
 
 BOOT = {"tick_sec": 2, "frame_every_sec": 3, "armed_min": 15, "settle_sec": 20, "stable_frames": 2,
-        "retry_sec": 40, "per_boot": 2, "desktop_edges": 40, "black_mean": 10, "video_black_mean": 20, "same_diff": 6}
+        "retry_sec": 40, "restart_sec": 45, "restart_unknown": 3, "per_boot": 2, "desktop_edges": 40, "black_mean": 10, "video_black_mean": 20, "same_diff": 6}
 # Many Macs send HDMI in the video range, where black is luma 16 and not 0. A pixel this bright is something drawn.
 LIT_LUMA = 40
 UNLIT = bytes(range(LIT_LUMA))
@@ -2799,6 +2802,54 @@ def classify_frame(f, cfg=BOOT):
     return "prompt_like"
 
 
+# macOS's start-up picture: the Apple logo in the middle of a dark screen and a thin progress bar below it. A Mac shows it
+# only while it starts, installs an update or shuts down, never when it wakes or is locked. Measured on the recorded
+# restart of 2026-11-09, which has it in two sizes. Each row is the logo's outline at 12 points across, 14 down.
+APPLE_LOGO = (".......##...", "......###...", "......##....", "...##...##..", ".##########.", "###########.", "##########..",
+              "##########..", "##########..", "###########.", ".###########", ".##########.", "..#########.", "...##..###..")
+APPLE_LOGO_MISSES = 12
+
+
+def startup_logo(f):
+    """Is this picture macOS's start-up picture, and nothing else? The whole screen is dark but for the two, each with
+    its own shape, size and place, whatever the resolution. Text, a dialog, a wallpaper or a lone logo is not it."""
+    y, size = (f or {}).get("_lock"), (f or {}).get("size")
+    if not y or not size or not 0 < f.get("lit", 0) <= len(y) * 0.03:
+        return False
+    w, h = size
+    # The bar's unfilled part is a faint grey, so "drawn" is measured from this screen's own black (0 or 16).
+    drawn = min(LIT_LUMA, sorted(y[:w])[w // 2] + 20)
+    marks = bytes(0 if v < drawn else 1 for v in range(256))
+    bands = []
+    for r in range(h):
+        row = y[r * w:(r + 1) * w].translate(marks)
+        x0 = row.find(1)
+        if x0 < 0:
+            continue
+        x1 = row.rfind(1) + 1
+        if bands and r - bands[-1][3] <= h // 300:
+            b = bands[-1]
+            bands[-1] = (min(b[0], x0), b[1], max(b[2], x1), r + 1)
+        elif len(bands) == 2:
+            return False
+        else:
+            bands.append((x0, r, x1, r + 1))
+    if len(bands) != 2:
+        return False
+    (lx0, ly0, lx1, ly1), (bx0, by0, bx1, by1) = bands
+    lw, lh, bw, bh = lx1 - lx0, ly1 - ly0, bx1 - bx0, by1 - by0
+    if not (all(abs(a + b - w) <= w * 0.01 for a, b in ((lx0, lx1), (bx0, bx1))) and abs(ly0 + ly1 - h) <= h * 0.05
+            and h * 0.05 <= lh <= h * 0.2 and 0.75 <= lw / lh <= 0.9
+            and 2.7 <= bw / lw <= 3.5 and bh * 20 <= bw and h * 0.84 <= by0 and by1 <= h * 0.96):
+        return False
+    middle = (by0 + by1) // 2 * w
+    if y[middle + bx0:middle + bx1].translate(marks).count(1) < bw * 0.95:
+        return False
+    misses = sum((y[int(ly0 + (j + 0.5) * lh / 14) * w + int(lx0 + (i + 0.5) * lw / 12)] >= 128) != (c == "#")
+                 for j, line in enumerate(APPLE_LOGO) for i, c in enumerate(line))
+    return misses <= APPLE_LOGO_MISSES
+
+
 def thumb_diff(a, b):
     if not a or not b or len(a) != len(b):
         return 255
@@ -2907,6 +2958,33 @@ def boot_recent(boot, now=None, cfg=BOOT):
     return bool(p) and now - p <= cfg.get("armed_min", 15) * 60000
 
 
+def restart_proof(bw, now, obs, cfg=BOOT):
+    """Did the Mac restart, so that the lock screen or list of users now on the picture is where the restart ended and
+    not a screen somebody locked? A dark screen and the keyboard enumerating again also come from a wake, so they prove
+    nothing here. What only a starting Mac shows does: macOS's start-up picture, or the FileVault screen it was taught.
+    Returns {"at": the last such look, "look": the last look at a screen it knows, "unknown": looks in a row at one it
+    doesn't}, or None. It ends at a desktop, and as soon as somebody could have logged in and locked the Mac unseen:
+    restart_sec without a look at a screen it knows, or restart_unknown looks in a row at one it doesn't."""
+    r, f = bw.get("restarted"), obs.get("frame")
+    if not bw.get("pending") or (f is not None and classify_frame(f, cfg) == "desktop"):
+        return None
+    if obs.get("logo") or (obs.get("prompt_visible") and obs.get("prompt_kind") == "boot"):
+        return {"at": now, "look": now, "unknown": 0}
+    if not r or not 0 <= now - r["look"] <= cfg.get("restart_sec", 45) * 1000:
+        return None
+    if f is None or classify_frame(f, cfg) == "black":
+        return r
+    if obs.get("prompt_visible") or obs.get("grid") or obs.get("hidden"):
+        return dict(r, look=now, unknown=0)
+    return dict(r, unknown=r["unknown"] + 1) if r["unknown"] < cfg.get("restart_unknown", 3) else None
+
+
+def boot_armed(bw, now, cfg=BOOT):
+    """armed_min from the boot, or from the last look that proved the restart: an update can take longer than that."""
+    at = max(bw.get("boot_at") or 0, (bw.get("restarted") or {}).get("at", 0))
+    return bool(bw.get("boot_at")) and now - at <= cfg["armed_min"] * 60000
+
+
 def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     """Pure: given what was seen this tick and the boot-watch memory, decide. Returns (bw, action, note).
     obs: {"usb": last enumeration (kernel s), "mode": (w, h) or None, "frame": features or None, "prompt_visible": bool}.
@@ -2934,7 +3012,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         # a lock screen. Only a dark screen this KVM saw shortly before counts.
         dark = bw.get("dark_at")
         if dark is not None and now - dark <= cfg.get("boot_dark_sec", 180) * 1000:
-            bw.update(usb_seen=obs["usb"], boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None)
+            bw.update(usb_seen=obs["usb"], boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None, restarted=None, cant_log_in=None)
             note = "boot seen (a restart, or a wake): the screen went dark, then the Mac enumerated the KVM's keyboard again"
         else:
             # A wake from sleep or a reseated cable re-enumerates too. A restart always darkens HDMI first.
@@ -2954,14 +3032,18 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
             and f is not None and classify_frame(f, cfg) == "prompt_like"):
         # The KVM has just started (a power cut takes both down) and missed the Mac's dark screen, but the prompt it
         # was taught at a boot, the FileVault screen, is on its picture: only a boot shows that screen.
-        bw.update(boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None)
+        bw.update(boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None, restarted=None, cant_log_in=None)
         note = "boot seen: the KVM just started, and the FileVault prompt it was taught at a boot is on its picture"
+    proved = bw.get("restarted")
+    bw["restarted"] = restart_proof(bw, now, obs, cfg)
+    if bw["restarted"] and not proved:
+        note = note or "the Mac is restarting (%s is on its picture, which a wake never shows): it may log in at the screen this ends at" % ("macOS's start-up picture" if obs.get("logo") else "FileVault")
     if f is not None and classify_frame(f, cfg) == "desktop":
         was = bw.get("pending")
         bw.update(boot_at=None, pending=None, stuck=None, last_kind="desktop", desktop_at=now)
         return bw, "desktop", ("the desktop is up after the boot" if was else None)
     boot_at = bw.get("boot_at")
-    if not boot_at or now - boot_at > cfg["armed_min"] * 60000:
+    if not boot_armed(bw, now, cfg):
         return bw, None, note
     if f is None:
         return bw, "frame", note
@@ -2973,19 +3055,21 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     bw["last_thumb"] = f.get("thumb")
     if kind == "black":
         return bw, None, note  # between two screens, or asleep: nothing to type at or name. quiet_restart tells if it stays
-    if now - boot_at < cfg["settle_sec"] * 1000 or bw["stable"] < cfg["stable_frames"]:
+    if obs.get("logo") or now - boot_at < cfg["settle_sec"] * 1000 or bw["stable"] < cfg["stable_frames"]:
         return bw, None, note
-    if obs.get("prompt_visible") and obs.get("prompt_kind") != "boot" and not obs.get("lock_ok"):
-        bw["stuck"] = "the prompt on the KVM's picture is the lock screen it was taught, not the FileVault screen taught at a boot; it types there only when you ask (housesitter unlock <mac>)"
+    lock_ok = obs.get("lock_ok") or bool(bw["restarted"])
+    cant = bw.get("cant_log_in") and "it restarted to its login screen, and its housesitter can't log it in: %s" % bw["cant_log_in"]
+    if obs.get("prompt_visible") and obs.get("prompt_kind") != "boot" and not lock_ok:
+        bw["stuck"] = cant or "the prompt on the KVM's picture is the lock screen it was taught, not the FileVault screen taught at a boot; it types there only when you ask (housesitter unlock <mac>)"
         if bw.get("blind_noted"):
             return bw, None, note
         bw["blind_noted"] = now
         return bw, "blind", bw["stuck"]
     if (obs.get("grid") or obs.get("hidden")) and not obs.get("prompt_visible"):
-        if obs.get("lock_ok"):
+        if lock_ok:
             return bw, "steps", ("the Mac booted to the login window's list of users it was taught; it clicks the account and types at the prompt that follows" if obs.get("grid") else
                                  "the Mac booted to the lock screen it was taught, with its password field hidden; it shows the field and types there")
-        bw["stuck"] = ("the login window's list of users" if obs.get("grid") else "the lock screen it was taught") + " is on the KVM's picture; unlock_lock_screen is off, so it waits for you (housesitter unlock <mac>)"
+        bw["stuck"] = cant or ("the login window's list of users" if obs.get("grid") else "the lock screen it was taught") + " is on the KVM's picture. It saw no restart just before, so you may have locked it: it waits for you (housesitter unlock <mac>)"
         if bw.get("blind_noted"):
             return bw, None, note
         bw["blind_noted"] = now
@@ -3066,7 +3150,9 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     if setup_mode(now, log):
         return {"setup": True, "act": None, "note": "setup mode: no boot watch, no typing at any lesson"}
     obs = {"usb": usb_last_enum(run=run), "mode": hdmi_mode(kvmd=kvmd), "kvm_boot": kvm_boot_id()}
-    armed = bool(bw.get("boot_at")) and now - bw["boot_at"] <= bcfg["armed_min"] * 60000
+    if (st.get("desktop_at") or 0) > (bw.get("restarted") or {}).get("look", now):
+        bw["restarted"] = None  # the rules' own look saw the desktop in between
+    armed = boot_armed(bw, now, bcfg)
     new_usb = bw.get("usb_seen") is not None and obs["usb"] > bw["usb_seen"]
     obs["frame"] = None
     if obs["mode"] and (armed or new_usb or bw.get("pending")) and now - bw.get("frame_at", 0) >= bcfg["frame_every_sec"] * 1000:
@@ -3081,6 +3167,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         obs["prompt_visible"], obs["prompt_kind"] = seen[0], seen[3]
         obs["grid"] = grid_seen(obs["frame"]) is not None
         obs["hidden"] = field_hidden(obs["frame"], seen=seen)
+        obs["logo"] = startup_logo(obs["frame"])
         obs["lock_ok"] = lock_allowed(cfg, now)
         obs["filevault_taught"] = lesson_counts()["boot"] > 0
     b2, act, note = boot_tick(bw, now, obs, bcfg, kvm_uptime_s())
@@ -3100,11 +3187,19 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     else:
         settle_trial(now, False, log)
     if act in ("type", "steps"):
+        by = "restart" if b2.get("restarted") and not obs["lock_ok"] and obs["prompt_kind"] != "boot" else "boot-watch"
+        began = time.monotonic()
         if act == "type":
-            res = type_at_field(cfg, kvmd, st, now, note, "boot-watch", log, secret)
+            res = type_at_field(cfg, kvmd, st, now, note, by, log, secret)
         else:
-            res = unlock_steps(cfg, kvmd, st, now, note, "boot-watch", log, secret)
+            res = unlock_steps(cfg, kvmd, st, now, note, by, log, secret)
             log("boot-watch: %s" % res)
+        if b2.get("restarted"):
+            if "desktop is back" in res or res.startswith("already") or (by == "restart" and res.startswith("refused") and not res.startswith("refused: waiting ")):
+                b2["restarted"] = None  # logged in; or it can't log in here, so the next look tells you why it waits
+                b2["cant_log_in"] = res[len("refused: "):] if res.startswith("refused") else None
+            else:
+                b2["restarted"]["look"] = now + int((time.monotonic() - began) * 1000)  # it was watching meanwhile
         if res.startswith("refused"):
             b2["stuck"] = res[len("refused: "):]
         b2["stable"] = 0

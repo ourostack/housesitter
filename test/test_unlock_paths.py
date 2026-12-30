@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import zlib
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -824,6 +825,144 @@ class ARestartInTheDark(unittest.TestCase):
         bw, _, _ = W.boot_tick(None, 0, {"usb": 1.0, "mode": (1280, 720), "frame": self.shot()}, W.BOOT, 40000)
         bw, _, note = W.boot_tick(bw, 3000, {"usb": 2.0, "mode": (1280, 720), "frame": None}, W.BOOT, 40000)
         self.assertIn("boot seen", note)
+
+
+def startup(name, size=1, black=16):
+    """The recorded start-up picture, every `size`th pixel of it, with this Mac's black at `black`."""
+    with open(os.path.join(HERE, "fixtures", "comet-startup-20261109.json")) as f:
+        r = json.load(f)[name]
+    (w, h), y = r["size"], zlib.decompress(base64.b64decode(r["y"]))
+    y = b"".join(y[row * w:(row + 1) * w:size] for row in range(0, h, size))
+    if black == 0:
+        y = y.translate(bytes(max(0, min(255, (v - 16) * 255 // 219)) for v in range(256)))
+    return y, w // size, h // size
+
+
+def drawn(y, w, h, *boxes):
+    y = bytearray(y)
+    for x0, y0, x1, y1, luma in boxes:
+        for row in range(y0, y1):
+            y[row * w + x0:row * w + x1] = bytes([luma]) * (x1 - x0)
+    return W.frame_features(bytes(y), w, h)
+
+
+class RestartOrLock(Base):
+    """#1960: a Mac that restarted to its login screen is logged in; one that woke, or that a person locked, never is.
+    The login, lock, FileVault and start-up pictures are recorded; what the Mac does between them is acted out."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.LOGO = {k: W.frame_features(*startup(k)) for k in ("logo-large", "logo-small")}
+        cls.DARK = W.frame_features(bytes([16]) * (320 * 180), 320, 180)
+        cls.LOGIN, cls.LOCKED, cls.FILEVAULT = G["grid-later"], G["lock-x"], FV["filevault-023232"]
+
+    def setUp(self):
+        super().setUp()
+        self.teach()
+
+    def run_mac(self, *scenes, opens=True, between=None):
+        """`scenes`: (seconds, picture) in order, after a dark screen and the keyboard enumerating again, which a restart
+        and a wake both do. A click on the list of users brings its password field; the password brings the desktop."""
+        start, k, self.sent = W.CLOCK_SET + 86400000, Keys(), []
+        now = [start - 6000]
+
+        def frame(*_):
+            at, shown = (now[0] - start) / 1000, self.DARK
+            for sec, shown in scenes:
+                at -= sec
+                if at < 0:
+                    break
+            if shown not in (self.LOGIN, self.LOCKED):
+                return shown
+            if k.typed() and opens:
+                return LUM["desktop"]
+            return G["field-a"] if any("mouse_button" in p for p, _ in k.posts) else shown
+
+        with patch.multiple(W, usb_last_enum=lambda **kw: 900.0 + (now[0] >= start), hdmi_mode=lambda **kw: None if now[0] < start else (2560, 1440),
+                            frame_raw=lambda *a, **kw: (b"", 2560, 1440), frame_features=frame, kvm_uptime_s=lambda: 40000, kvm_boot_id=lambda: "b1",
+                            notify=lambda cfg, title, body, **kw: self.sent.append(body) or "posted 200"):
+            while now[0] < start + sum(sec for sec, _ in scenes) * 1000:
+                W.boot_watch({"name": "mini"}, k, lambda m: None, now=now[0], secret=PW)
+                if between:
+                    between((now[0] - start) / 1000, now[0])
+                now[0] += 3000
+        return k
+
+    def assertLoggedIn(self, k):
+        self.assertEqual(k.typed(), [b"correct horse"])
+        self.assertEqual(W.load("state.json", {})["ledger"][-1]["by"], "restart")
+        self.assertEqual(self.sent, [])
+
+    def assertLeftAlone(self, k):
+        self.assertEqual(k.posts, [], "no key, no click")
+        self.assertEqual(len(self.sent), 1, "its owner hears of it once")
+
+    def test_a_restart_ends_logged_in(self):
+        for logo in self.LOGO.values():
+            for screen in (self.LOGIN, self.LOCKED):
+                W.HOME = scratch()
+                self.setUp()
+                self.assertLoggedIn(self.run_mac((6, self.DARK), (9, logo), (12, self.DARK), (60, screen)))
+
+    def test_a_restart_past_filevault_ends_logged_in_though_no_look_caught_the_logo(self):
+        old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
+        self.assertLoggedIn(self.run_mac((6, self.DARK), (9, self.FILEVAULT), (12, self.DARK), (60, self.LOGIN)))
+
+    def test_a_wake_to_the_lock_screen_or_the_list_of_users_is_left_alone(self):
+        for screen in (self.LOCKED, self.LOGIN):
+            W.HOME = scratch()
+            self.setUp()
+            self.assertLeftAlone(self.run_mac((6, self.DARK), (120, screen)))
+
+    def test_a_mac_locked_after_its_restart_is_left_alone(self):
+        k = self.run_mac((6, self.DARK), (9, self.LOGO["logo-large"]), (3, LUM["desktop"]), (120, self.LOCKED))
+        self.assertEqual(k.posts, [])
+
+    def test_a_mac_somebody_could_have_used_unseen_since_its_restart_is_left_alone(self):
+        logo = self.LOGO["logo-large"]
+        unknown = self.FILEVAULT  # not taught here
+        self.assertLeftAlone(self.run_mac((6, self.DARK), (9, logo), (60, self.DARK), (120, self.LOCKED)))
+        W.HOME = scratch()
+        self.setUp()
+        self.assertEqual(self.run_mac((6, self.DARK), (9, logo), (15, unknown), (120, self.LOCKED)).posts, [])
+        W.HOME = scratch()
+        self.setUp()
+
+        def rules_saw_the_desktop(sec, now):
+            if sec == 18:
+                st = W.load("state.json", {})
+                st["desktop_at"] = now
+                W.save("state.json", st)
+        self.assertLeftAlone(self.run_mac((6, self.DARK), (9, logo), (6, self.DARK), (120, self.LOCKED), between=rules_saw_the_desktop))
+
+    def test_an_update_longer_than_the_boot_watch_still_ends_logged_in(self):
+        k = self.run_mac((6, self.DARK), (17 * 60, self.LOGO["logo-small"]), (9, self.DARK), (60, self.LOGIN))
+        self.assertEqual(k.typed(), [b"correct horse"])
+
+    def test_a_restart_it_cannot_log_in_says_why_once(self):
+        armed("unverified")
+        k = self.run_mac((6, self.DARK), (9, self.LOGO["logo-large"]), (120, self.LOCKED))
+        self.assertLeftAlone(k)
+        self.assertIn("It restarted to its login screen, and its housesitter can't log it in: ", self.sent[0])
+
+    def test_a_password_that_does_not_open_it_is_tried_twice_and_told(self):
+        k = self.run_mac((6, self.DARK), (9, self.LOGO["logo-large"]), (300, self.LOCKED), opens=False)
+        self.assertEqual(len(k.typed()), 2)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_the_startup_picture_is_known_at_any_size_and_nothing_else_is(self):
+        for name in self.LOGO:
+            for size in (1, 2):
+                for black in (0, 16):
+                    self.assertTrue(W.startup_logo(W.frame_features(*startup(name, size, black))), (name, size, black))
+        y, w, h = startup("logo-large")
+        logo, bar = (1190, 620, 1362, 822), (1040, 1275, 1520, 1296)
+        for why, boxes in {"no bar": [(*bar, 16)], "no logo": [(*logo, 16)], "a line of text too": [(1100, 1000, 1460, 1020, 235)],
+                           "a block for a logo": [(1201, 629, 1352, 814, 235)], "a broken bar": [(1200, 1275, 1300, 1296, 16)],
+                           "a status icon": [(2500, 10, 2520, 30, 235)]}.items():
+            self.assertFalse(W.startup_logo(drawn(y, w, h, *boxes)), why)
+        for changes in ({}, {"field": False}, {"wallpaper": 1}, {"desktop": True}):
+            self.assertFalse(W.startup_logo(W.frame_features(*picture(**changes))), changes)
 
 
 class WaitingToBeTaught(unittest.TestCase):
