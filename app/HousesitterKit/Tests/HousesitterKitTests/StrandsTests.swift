@@ -194,9 +194,9 @@ import Testing
         defer { following.cancel() }
         await talk.send("first")
         await until("both are up") { answers("first", talk) == 1 }
-        await talk.send("slowly count, then the power goes")
+        await talk.send("slowly count, then Studio loses power")
         try await Task.sleep(for: .seconds(25))
-        #expect(turns("slowly count, then the power goes", b) == 0)
+        #expect(turns("slowly count, then Studio loses power", b) == 0)
     }
 
     /// Another KVM comes first now, and it still knows what was on its way and who has yet to give it back.
