@@ -62,7 +62,7 @@ async function plugin(ssh, update) {
     throw e;
   }
   const p = await askPlugin(ssh, input, update);
-  if (p.reason === 'busy' || (p.reason === 'ssh' && [255, null].includes(p.sshStatus))) {
+  if (['busy', 'answer'].includes(p.reason) || (p.reason === 'ssh' && [255, null].includes(p.sshStatus))) {
     // Re-entering the check is safe even if the first update completed: it only replaces an older release.
     await pause(500);
     return askPlugin(ssh, input, update);

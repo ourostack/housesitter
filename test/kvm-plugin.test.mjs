@@ -163,7 +163,7 @@ test('the device helper reports a locked plugins folder and hides manifest read 
   const helper = fs.readFileSync(new URL('../device/kvm-plugin.py', import.meta.url), 'utf8');
   const check = (code, files = '{}') => {
     const r = spawnSync('python3', ['-IB', '-', kvm.dir], {
-      input: `${helper}\n${code}\nmain(${JSON.stringify(release)}, ${files}, proc="")\n`, encoding: 'utf8',
+      input: `${helper}\n${code}\nmain(${JSON.stringify(release)}, ${files}, proc=sys.argv[1])\n`, encoding: 'utf8',
     });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');

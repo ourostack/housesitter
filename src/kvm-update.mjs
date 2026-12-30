@@ -1,7 +1,7 @@
 // `housesitter update-kvm [mac]`: a KVM gets this release's sitter, page and plugin. The hourly deploy job runs it for every
 // KVM this Mac holds the root key of. device/kvm-update.py does the work on the KVM: it waits while the sitter is unlocking,
 // power-cycling or in setup mode, and puts the old files back if the new sitter doesn't take a look.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { RELEASE, RESTART } from './adopt.mjs';
@@ -141,23 +141,45 @@ function said({ name, sitter: s, tools, dryRun, release }) {
 
 // The job's word to its agent: once for each failure, and for a KVM that has kept it waiting for a day. `before` is
 // { [mac]: { told: { [part]: why }, since } }.
-export async function tellOfUpdates(results, before, tell, now = Date.now(), log = () => {}) {
+export async function tellOfUpdates(results, before, tell, now = Date.now(), log = () => {}, save = () => {}) {
   const next = { ...before };
   for (const r of results) {
     const was = next[r.name] || {}, waits = ['waiting', 'unreached'].includes(r.whys.sitter), since = waits ? was.since ?? now : null;
     // The same failure is not news in the next release; another sitter that didn't work is.
     const due = Object.entries(r.whys).filter(([part]) => part !== 'sitter' || !waits || now - since >= DAY_MS).map(([part, why]) => [part, why === 'look' ? `look ${r.tried}` : why]);
     // A KVM that didn't answer says nothing about what was wrong with its other parts.
-    let pluginRecipients = [...(was.pluginRecipients || [])];
-    const told = Object.fromEntries(Object.entries(was.told || {}).filter(([part]) => part === 'sitter' || part in r.whys || (part === 'plugin' && pluginRecipients.length) || r.sitter?.state === 'unknown' || r.whys.sitter === 'unreached'));
+    let pluginNotices = (was.pluginNotices || []).map((entry) => ({ ...entry, pending: { ...entry.pending } }));
+    const told = Object.fromEntries(Object.entries(was.told || {}).filter(([part]) => part === 'sitter' || part in r.whys || (part === 'plugin' && pluginNotices.some((entry) => !entry.closed)) || r.sitter?.state === 'unknown' || r.whys.sitter === 'unreached'));
     let recipients = [...(was.sitterRecipients || [])];
     let recovered = [...(was.recoveredRecipients || [])];
     const notified = new Set();
     const notice = `${r.text}.${waits && now - since >= DAY_MS ? ' It has waited a day.' : ''}`;
+    const remember = () => {
+      if (since === null && !Object.keys(told).length && !pluginNotices.length) delete next[r.name];
+      else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}), ...(pluginNotices.length ? { pluginNotices } : {}) };
+    };
+    const sendFailure = async (send, recipient) => {
+      if (!r.whys.plugin || !recipient) return send(notice);
+      let entry = pluginNotices.find((row) => row.to === recipient && !row.closed);
+      if (!entry) {
+        entry = { to: recipient, id: randomUUID(), pending: {} };
+        pluginNotices.push(entry);
+      }
+      const why = r.whys.plugin;
+      const inboundKey = entry.pending[why] ??= `housesitter-plugin-failure:${randomUUID()}`;
+      remember();
+      save(next); // A receipt can arrive after this job stopped waiting.
+      const sent = await send(notice, { inboundKey });
+      if (sent.ok) {
+        entry.heard = true;
+        delete entry.pending[why];
+      }
+      return sent;
+    };
     if (due.some(([part]) => part === 'sitter')) {
       const pending = [];
       for (const recipient of recovered) {
-        if ((await tell.forRecipient(recipient)(notice)).ok) { recipients.push(recipient); notified.add(recipient); }
+        if ((await sendFailure(tell.forRecipient(recipient), recipient)).ok) { recipients.push(recipient); notified.add(recipient); }
         else pending.push(recipient);
       }
       recovered = pending;
@@ -178,33 +200,44 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         try { log(text); } catch { /* the log is a courtesy */ }
       }
     }
-    if (pluginRecipients.length && r.plugin?.state === 'current' && !pluginProblem(r.plugin)) {
+    if (r.plugin?.state === 'current' && !pluginProblem(r.plugin)) {
+      delete told.plugin;
+      if (pluginNotices.some((entry) => !entry.closed)) {
+        for (const entry of pluginNotices) entry.closed = true;
+        remember();
+        save(next);
+      }
       const text = `${r.name}'s KVM: its Housesitter plugin is up to date again at ${r.plugin.installed}.`;
       const pending = [];
-      for (const recipient of pluginRecipients) {
-        const send = recipient === tell.recipient ? tell : tell.forRecipient?.(recipient);
-        if (!send || !(await send(text)).ok) pending.push(recipient);
+      let delivered = false;
+      for (const entry of pluginNotices) {
+        const send = entry.to === tell.recipient ? tell : tell.forRecipient?.(entry.to);
+        if (!send) { pending.push(entry); continue; }
+        entry.heard ||= Object.values(entry.pending).some((key) => send.received?.(key));
+        if (!entry.heard) {
+          if (send.received && Object.keys(entry.pending).length) pending.push(entry);
+          continue;
+        }
+        const inboundKey = `housesitter-plugin-recovery:${entry.id}`;
+        if (send.received?.(inboundKey) || (await send(text, { inboundKey })).ok) delivered = true;
+        else pending.push(entry);
       }
-      pluginRecipients = pending;
-      if (!pending.length) {
-        delete told.plugin;
+      pluginNotices = pending;
+      if (delivered) {
         try { log(text); } catch { /* the log is a courtesy */ }
       }
     }
     if (due.some(([part, why]) => told[part] !== why)) {
-      const t = tell.recipient && notified.has(tell.recipient) ? { ok: true } : await tell(notice);
+      const t = tell.recipient && notified.has(tell.recipient) ? { ok: true } : await sendFailure(tell, tell.recipient);
       if (t.ok) {
         Object.assign(told, Object.fromEntries(due));
-        if (r.whys.plugin && tell.recipient) notified.add(tell.recipient);
         if (due.some(([part]) => part === 'sitter') && tell.recipient) {
           recipients = [...new Set([...recipients, tell.recipient])];
           recovered = recovered.filter((recipient) => recipient !== tell.recipient);
         }
       }
     }
-    if (r.whys.plugin && notified.size) pluginRecipients = [...new Set([...pluginRecipients, ...notified])];
-    if (since === null && !Object.keys(told).length) delete next[r.name];
-    else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}), ...(pluginRecipients.length ? { pluginRecipients } : {}) };
+    remember();
   }
   return next;
 }

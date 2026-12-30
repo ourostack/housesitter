@@ -42,8 +42,8 @@ for (const [label, reply, text, count] of [
   ['manifest missing', pluginUnknown('manifest-missing'), /plugin manifest is missing/, 1],
   ['manifest invalid', pluginUnknown('manifest-invalid'), /plugin manifest is invalid/, 1],
   ['permission denied', pluginUnknown('plugin-unreadable'), /plugin could not be read/, 1],
-  ['answer is not JSON', { status: 0, stdout: 'fixture-private' }, /plugin answer could not be read/, 1],
-  ['answer has an unrecognized reason', pluginUnknown('fixture-private'), /plugin answer could not be read/, 1],
+  ['answer is not JSON', { status: 0, stdout: 'fixture-private' }, /plugin answer could not be read/, 2],
+  ['answer has an unrecognized reason', pluginUnknown('fixture-private'), /plugin answer could not be read/, 2],
 ]) {
   test(`plugin check reports ${label} without forwarding diagnostics`, async () => {
     const update = pluginUpdate(reply);
@@ -65,8 +65,8 @@ for (const [label, reply, text, count] of [
   });
 }
 
-for (const reply of [{ status: 255 }, pluginUnknown('busy')]) {
-  test(`plugin check clears ${reply.status || 'a busy folder'} on retry without an alert`, async () => {
+for (const [label, reply] of [['a dropped connection', { status: 255 }], ['a busy folder', pluginUnknown('busy')], ['an empty reply', { status: 0, stdout: '' }]]) {
+  test(`plugin check clears ${label} on retry without an alert`, async () => {
     const update = pluginUpdate(reply, pluginCurrent);
     const r = await update.result;
     assert.equal(r.ok, true);
@@ -97,6 +97,57 @@ test('only the recipient told about the plugin gets one recovery, even after rou
   assert.match(calls[1].notice, /manifest is invalid/);
   assert.match(calls[3].notice, /plugin is up to date again/);
   assert.equal(calls[2].notice, calls[3].notice);
+});
+
+function pluginOutbox() {
+  const attempts = [], receipts = new Map(), online = new Set();
+  const route = (to) => Object.assign(async (text, { inboundKey } = {}) => {
+    attempts.push({ to, text, inboundKey });
+    if (online.has(to)) receipts.set(inboundKey, to);
+    return { ok: online.has(to) };
+  }, { recipient: to, forRecipient: route, received: (key) => receipts.get(key) === to });
+  return { attempts, receipts, online, route };
+}
+
+test('a late plugin failure receipt and an interrupted recovery retain the same recipient and identity', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const failed = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  let saved;
+  const save = (next) => { saved = JSON.parse(JSON.stringify(next)); };
+  await tellOfUpdates([failed], {}, route('caretaker'), undefined, undefined, save);
+  assert.equal(attempts.length, 1);
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  await tellOfUpdates([good], saved, route('bystander'), undefined, undefined, save);
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[1].text, /plugin is up to date again/);
+  receipts.set(attempts[1].inboundKey, 'caretaker');
+  online.add('bystander');
+  const nextVersion = { ...good, plugin: { ...good.plugin, installed: '99.0.0', release: '99.0.0' } };
+  assert.deepEqual(await tellOfUpdates([nextVersion], saved, route('bystander')), {});
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'caretaker']);
+});
+
+test('an offline recipient with a pending plugin recovery does not hide a recurrence from another', async () => {
+  const { attempts, online, route } = pluginOutbox();
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  online.add('caretaker');
+  online.add('bystander');
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  state = await tellOfUpdates([invalid], state, route('bystander'));
+  online.delete('bystander');
+  state = await tellOfUpdates([good], state, route('caretaker'));
+  state = await tellOfUpdates([invalid], state, route('caretaker'));
+  online.add('bystander');
+  state = await tellOfUpdates([good], state, route('caretaker'));
+  assert.deepEqual(await tellOfUpdates([good], state, route('caretaker')), {});
+  assert.equal(attempts.filter(({ to, text }) => to === 'caretaker' && /plugin is up to date again/.test(text)).length, 2);
+  assert.equal(attempts.filter(({ to, text }) => to === 'caretaker' && /manifest is invalid/.test(text)).length, 1);
+  const bystanderRecoveries = attempts.filter(({ to, text }) => to === 'bystander' && /plugin is up to date again/.test(text));
+  assert.equal(bystanderRecoveries.length, 2);
+  assert.equal(bystanderRecoveries[0].inboundKey, bystanderRecoveries[1].inboundKey);
 });
 
 for (const status of [42, 255]) {
