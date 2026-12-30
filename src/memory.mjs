@@ -2,6 +2,9 @@
 // messages then stop. This tells a paused app to carry on, closes that box and tells the agent, who decides what to do about
 // the memory. Nothing here quits an app.
 //
+// Once a minute it also writes down how full macOS's table of compressed memory is, and tells the agent once as it fills (#2022):
+// a Mac whose table is full can restart from a kernel panic, and the memory level alone can't tell that from a slow Mac.
+//
 // It is a job of its own that never ends (`node src/memory.mjs --watch <state folder>`), which the check-in or the heartbeat
 // adds. As a step of theirs a look could come seven minutes after the one before on a busy Mac, and a message that waits for a
 // paused app is lost after two (#1789). It looks at the apps and at the box side by side: closing the box can take a minute.
@@ -26,6 +29,15 @@ const LOOK = 8, UNKNOWN = 5 * MIN, IDLE = 5 * MIN, RETRY = 5 * MIN, PRESSES = 5;
 const EVERY = 10 * SEC, AGAIN = 5 * SEC, FAILS = 5; // a look can take 38 seconds to fail, and one that fails must not cost the two minutes
 const fileOf = (state) => path.join(state, 'memory.json');
 const toldOf = (state) => path.join(state, 'memory-told.json');
+export const tableOf = (state) => path.join(state, 'memory-table.jsonl');
+// macOS keeps compressed memory in a table of a fixed number of segments. XNU calls a table more than 98% full "nearing limit":
+// it then stops programs to free memory, and a panic report marks it BAD (osfmk/vm/vm_compressor.c, osfmk/kern/debug.c). On
+// 30 December 2026 a Mac restarted from a kernel panic with it 99% full (#2022). A busy Mac that was well, up for almost 7 days,
+// was at 35%, and one just started at 7%. How fast a table fills is not known yet: SPEAK lies between the highest share seen on a
+// Mac that was well and the share where macOS acts, and the readings in memory-table.jsonl are there to move it.
+export const SPEAK = 0.7, QUIET = 0.5; // said once as it reaches SPEAK, and again only after it has fallen below QUIET
+const KEEP = 48 * HOUR;
+const pct = (share) => `${Math.floor(share * 100)}%`;
 const and = (names) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
 /** What macOS says of one process (proc_pidinfo, PROC_PIDTASKALLINFO): when it started, how many turns it had on a processor,
@@ -137,7 +149,7 @@ async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
 
 /** One look at the login window's own boxes. The memory box is closed. */
 async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
-  const { event, end } = begin({ state, st, deps, now, log, own: (e) => !e.key.startsWith('woke ') });
+  const { event, end } = begin({ state, st, deps, now, log, own: (e) => !e.key.startsWith('woke ') && e.key !== 'table' });
   seen ??= (await deps.look(0)).boxes;
   st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.includes(Number(e.key.split(' ')[1])));
   const boxes = [];
@@ -190,6 +202,36 @@ async function lookAtBoxes({ state, kvm, deps, now, log, st, seen = null }) {
   return end();
 }
 
+/** Adds one reading of the table to memory-table.jsonl, which keeps two days: `{ at, used, limit }`, or `{ at, unread: true }`. */
+function noteTable(state, now, r) {
+  const file = tableOf(state), from = now - KEEP;
+  let lines = [];
+  try { lines = fs.readFileSync(file, 'utf8').split('\n').filter((l) => { try { return Date.parse(JSON.parse(l).at) >= from; } catch { return false; } }); } catch { /* the first reading */ }
+  lines.push(JSON.stringify(r ? { at: iso(now), used: r.used, limit: r.limit } : { at: iso(now), unread: true }));
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(`${file}.part`, `${lines.join('\n')}\n`);
+  fs.renameSync(`${file}.part`, file);
+}
+
+/** One look at macOS's table of compressed memory: written down each time, and told once as it fills. */
+export async function lookAtTable({ state, deps = realDeps(), now = Date.now(), log = () => {}, st = load(state) }) {
+  const { event, end } = begin({ state, st, deps, now, log, own: (e) => e.key === 'table' });
+  let r = null;
+  try { r = await deps.table(); } catch (e) { log(`could not read the table of compressed memory: ${e.message}`); }
+  if (!(r && Number.isInteger(r.used) && Number.isInteger(r.limit) && r.used >= 0 && r.limit > 0 && r.used <= r.limit)) r = null;
+  noteTable(state, now, r);
+  if (!r) return end(); // nothing is known, so what was said stands
+  const share = r.used / r.limit, t = st.table ?? {};
+  st.table = { ...t, at: iso(now), share };
+  if (share < QUIET) delete st.table.said;
+  else if (share >= SPEAK && !t.said) {
+    st.table.said = iso(now);
+    event('table', `At ${hhmm(now)} macOS's table of compressed memory was ${pct(share)} full (${r.used} of ${r.limit} segments). Near 98% macOS stops programs to free memory, and on 30 December 2026 a Mac restarted from a kernel panic with this table 99% full. Housesitter says this again only after it has fallen below ${pct(QUIET)}.`);
+  }
+  save(state, st);
+  return end();
+}
+
 /** Looks again and again. A look that fails is tried again at once; one that goes on failing, at the usual pace. */
 export async function watch({ once, every = EVERY, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.error, turns = Infinity }) {
   for (let i = 0, fails = 0; i < turns; i += 1) {
@@ -225,7 +267,7 @@ export async function tellAgent({ state, name, tell, users = realDeps().users, n
   const most = await users().catch(() => []);
   const { ok } = await tell([`Memory on ${name}:`, ...due.map((e) => `- ${e.line}${e.times > 1 ? ` (The latest of ${e.times} times.)` : ''}`), 'Housesitter quit no app.',
     `Most memory now: ${most.length ? most.map((u) => `${u.name} ${u.gb.toFixed(1)} GB`).join(', ') : 'unavailable; per-program usage could not be read'}.`,
-    "The numbers in macOS's memory box count everything started from the same place, not just the named app. The same group total can appear beside several apps, and a named app may use very little itself. Go by \"Most memory now\" for per-program usage, not the box's figures.",
+    ...(due.some((e) => e.key !== 'table') ? ["The numbers in macOS's memory box count everything started from the same place, not just the named app. The same group total can appear beside several apps, and a named app may use very little itself. Go by \"Most memory now\" for per-program usage, not the box's figures."] : []),
     'Please find out what fills the memory and put that right. Keep every app and chat that has work in it open.'].join('\n'));
   if (ok) writeJson(toldOf(state), { ...told, ...Object.fromEntries(due.map((e) => [e.key, { at: iso(now), upto: e.at }])) });
 }
@@ -235,13 +277,14 @@ export async function memoryProblems(state, now = Date.now(), users = realDeps()
   let st = readJson(fileOf(state), {});
   const recent = (t) => now - Date.parse(t) < HOUR, out = [], shown = [];
   if (!recent(st.at)) return [];
-  const before = (st.boxes ?? []).filter((b) => b.memory);
+  const before = (st.boxes ?? []).filter((b) => b.memory), filling = (s) => !!s.table?.said && recent(s.table.at);
   let most = [];
-  if (before.length) {
+  if (before.length || filling(st)) {
     most = await users(3000).catch(() => []);
     st = readJson(fileOf(state), {}); // The watcher may have closed or replaced the box during the reading.
     if (!recent(st.at)) return [];
   }
+  const mostNow = (list) => list.length ? `most memory now: ${list.slice(0, 5).map((u) => `${u.name.length > 32 ? `${u.name.slice(0, 29)}...` : u.name} ${u.gb.toFixed(1)} GB`).join(', ')}` : 'per-program memory usage could not be read';
   const apps = Object.entries(st.paused ?? {}).filter(([, p]) => recent(p.at) || ['still', 'unread'].includes(p.now)), of = (what) => apps.filter(([, p]) => p.now === what).map(([app]) => app);
   if (apps.length) {
     const stuck = of('still'), unread = of('unread'), first = apps.map(([, p]) => p.at).sort()[0];
@@ -255,10 +298,15 @@ export async function memoryProblems(state, now = Date.now(), users = realDeps()
   if (open.length) {
     out.push("macOS's box saying that memory ran out is open on its screen");
     const current = open.some((b) => before.some((was) => was.id === b.id && was.since === b.since));
-    out.push(current && most.length ? `most memory now: ${most.slice(0, 5).map((u) => `${u.name.length > 32 ? `${u.name.slice(0, 29)}...` : u.name} ${u.gb.toFixed(1)} GB`).join(', ')}` : 'per-program memory usage could not be read');
+    out.push(current ? mostNow(most) : 'per-program memory usage could not be read');
     shown.push(...open.map((b) => [`box ${b.id}`, b.since]));
   }
   else if (recent(st.closed) && !out.length) { out.push(`it ran out of memory at ${hhmm(Date.parse(st.closed))}; no app was quit`); shown.push(['closed', st.closed]); }
+  if (filling(st)) {
+    out.push(`its compressed memory is ${pct(st.table.share)} full (at ${hhmm(Date.parse(st.table.at))}); when it is full, macOS stops programs and the Mac can restart`);
+    if (!open.length) out.push(mostNow(most));
+    shown.push(['table', st.table.said]);
+  }
   if (!out.length) return out;
   const told = readJson(toldOf(state), {});
   return [...out, shown.every(([key, at]) => told[key]?.upto >= at) ? 'its agent has been asked to find out why' : 'its agent has not been told of this yet'];
@@ -325,6 +373,11 @@ export function realDeps() {
     clock: () => Date.now(),
     pause: (ms) => new Promise((r) => setTimeout(r, ms)),
     users: async (timeoutMs = 120000) => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs })),
+    // Segments in use and the most there can be. Neither needs root.
+    table: async () => {
+      const [used, limit] = (await must('reading the table of compressed memory', '/usr/sbin/sysctl', ['-n', 'vm.compressor.segment.total', 'vm.compressor.segment.limit'], { timeoutMs: 10000 })).trim().split(/\s+/).map(Number);
+      return { used, limit };
+    },
   };
 }
 
@@ -340,7 +393,7 @@ async function watchThisMac(state) {
     const { tell } = await what({ state, st, now: Date.now(), deps: realDeps(), log, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null });
     if (tell) startTelling({ state, agent: cfg.fleet?.tell || cfg.agent, name: cfg.fleet?.name || os.hostname().replace(/\.local$/, '') });
   };
-  await Promise.all([watch({ once: once(lookAtApps) }), watch({ once: once(lookAtBoxes), every: MIN })]);
+  await Promise.all([watch({ once: once(lookAtApps) }), watch({ once: once(lookAtBoxes), every: MIN }), watch({ once: once(lookAtTable), every: MIN })]);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === PROGRAM) {
