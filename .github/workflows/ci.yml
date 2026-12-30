@@ -81,7 +81,7 @@ jobs:
         run: node --test --test-name-pattern='manual check-in|on a new Mac|reinstalling|a failed or held minute job' test/house-agent.test.mjs
   browser-copies:
     name: browser-copy APFS accounting
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
