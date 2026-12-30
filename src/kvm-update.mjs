@@ -132,7 +132,7 @@ function said({ name, sitter: s, tools, dryRun, release }) {
   if (s.adopt && s.state !== 'newer') { whys.adopt = s.adopt.join(' '); L.push(`its ${parts(s.adopt)} older than release ${release}, and only adopt replaces that: housesitter adopt ${name}`); }
   const p = tools?.plugin;
   if (p && p.state !== 'missing') {
-    if (pluginProblem(p) && !dryRun) whys.plugin = `${p.state} ${p.problem || ''}`;
+    if (pluginProblem(p) && !dryRun) whys.plugin = `${p.state} ${p.problem || p.reason || ''}${p.reason === 'ssh' ? ` ${p.sshStatus}` : ''}`;
     L.push(whys.plugin ? tools.detail : pluginItem(p, name).text);
   }
   const bad = Object.values(whys);
@@ -148,7 +148,8 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     // The same failure is not news in the next release; another sitter that didn't work is.
     const due = Object.entries(r.whys).filter(([part]) => part !== 'sitter' || !waits || now - since >= DAY_MS).map(([part, why]) => [part, why === 'look' ? `look ${r.tried}` : why]);
     // A KVM that didn't answer says nothing about what was wrong with its other parts.
-    const told = Object.fromEntries(Object.entries(was.told || {}).filter(([part]) => part === 'sitter' || part in r.whys || r.sitter?.state === 'unknown' || r.whys.sitter === 'unreached'));
+    let pluginRecipients = [...(was.pluginRecipients || [])];
+    const told = Object.fromEntries(Object.entries(was.told || {}).filter(([part]) => part === 'sitter' || part in r.whys || (part === 'plugin' && pluginRecipients.length) || r.sitter?.state === 'unknown' || r.whys.sitter === 'unreached'));
     let recipients = [...(was.sitterRecipients || [])];
     let recovered = [...(was.recoveredRecipients || [])];
     const notified = new Set();
@@ -177,18 +178,33 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         try { log(text); } catch { /* the log is a courtesy */ }
       }
     }
+    if (pluginRecipients.length && r.plugin?.state === 'current' && !pluginProblem(r.plugin)) {
+      const text = `${r.name}'s KVM: its Housesitter plugin is up to date again at ${r.plugin.installed}.`;
+      const pending = [];
+      for (const recipient of pluginRecipients) {
+        const send = recipient === tell.recipient ? tell : tell.forRecipient?.(recipient);
+        if (!send || !(await send(text)).ok) pending.push(recipient);
+      }
+      pluginRecipients = pending;
+      if (!pending.length) {
+        delete told.plugin;
+        try { log(text); } catch { /* the log is a courtesy */ }
+      }
+    }
     if (due.some(([part, why]) => told[part] !== why)) {
       const t = tell.recipient && notified.has(tell.recipient) ? { ok: true } : await tell(notice);
       if (t.ok) {
         Object.assign(told, Object.fromEntries(due));
+        if (r.whys.plugin && tell.recipient) notified.add(tell.recipient);
         if (due.some(([part]) => part === 'sitter') && tell.recipient) {
           recipients = [...new Set([...recipients, tell.recipient])];
           recovered = recovered.filter((recipient) => recipient !== tell.recipient);
         }
       }
     }
+    if (r.whys.plugin && notified.size) pluginRecipients = [...new Set([...pluginRecipients, ...notified])];
     if (since === null && !Object.keys(told).length) delete next[r.name];
-    else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}) };
+    else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}), ...(pluginRecipients.length ? { pluginRecipients } : {}) };
   }
   return next;
 }

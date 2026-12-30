@@ -16,6 +16,89 @@ const run = (reply, name = 'studio') => updateKvm({ name, b, ssh: async (command
 const current = (name = 'studio') => run({ status: 0, stdout: '{"state":"current","failed_release":"0.6.229"}' }, name);
 const retry = 'To try again: housesitter update-kvm studio';
 
+const pluginRelease = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
+const pluginReply = (answer) => ({ status: 0, stdout: JSON.stringify(answer) });
+const pluginCurrent = pluginReply({ state: 'current', installed: pluginRelease, missing: [], unresolved: [] });
+const pluginUnknown = (reason) => pluginReply({ state: 'unknown', reason, diagnostic: 'fixture-private' });
+function pluginUpdate(...replies) {
+  let checks = 0, sitterChecks = 0;
+  const result = updateKvm({ name: 'studio', b, ssh: async (command) => {
+    if (command === PLUGIN_COMMAND) {
+      const reply = replies[Math.min(checks++, replies.length - 1)];
+      return typeof reply === 'function' ? reply() : reply;
+    }
+    sitterChecks++;
+    return pluginReply({ state: 'current' });
+  } });
+  return { result, checks: () => checks, sitterChecks: () => sitterChecks };
+}
+
+for (const [label, reply, text, count] of [
+  ['SSH disconnected', { status: 255, stderr: 'fixture-private' }, /SSH exited 255/, 2],
+  ['SSH command failed', { status: 42, stderr: 'fixture-private' }, /SSH exited 42/, 1],
+  ['SSH threw with an exit status', () => { throw Object.assign(new Error('fixture-private'), { code: 43 }); }, /SSH exited 43/, 1],
+  ['SSH timed out', { status: null, error: new Error('fixture-private') }, /SSH ended without an exit status/, 2],
+  ['folder busy', pluginUnknown('busy'), /plugins folder is busy/, 2],
+  ['manifest missing', pluginUnknown('manifest-missing'), /plugin manifest is missing/, 1],
+  ['manifest invalid', pluginUnknown('manifest-invalid'), /plugin manifest is invalid/, 1],
+  ['permission denied', pluginUnknown('plugin-unreadable'), /plugin could not be read/, 1],
+  ['answer is not JSON', { status: 0, stdout: 'fixture-private' }, /plugin answer could not be read/, 1],
+  ['answer has an unrecognized reason', pluginUnknown('fixture-private'), /plugin answer could not be read/, 1],
+]) {
+  test(`plugin check reports ${label} without forwarding diagnostics`, async () => {
+    const update = pluginUpdate(reply);
+    const r = await update.result;
+    const notices = [];
+    const tell = async (notice) => { notices.push(notice); return { ok: true }; };
+    const before = await tellOfUpdates([r], {}, tell);
+    await tellOfUpdates([r], before, tell);
+    assert.equal(r.ok, false);
+    assert.equal(r.sitter.state, 'current');
+    assert.equal(update.sitterChecks(), 1);
+    assert.equal(update.checks(), count);
+    assert.equal(notices.length, 1);
+    for (const shown of [r.text, notices[0]]) {
+      assert.match(shown, text);
+      assert.match(shown, /housesitter update-kvm studio/);
+    }
+    assert.doesNotMatch(JSON.stringify({ r, before, notices }), /fixture-private/);
+  });
+}
+
+for (const reply of [{ status: 255 }, pluginUnknown('busy')]) {
+  test(`plugin check clears ${reply.status || 'a busy folder'} on retry without an alert`, async () => {
+    const update = pluginUpdate(reply, pluginCurrent);
+    const r = await update.result;
+    assert.equal(r.ok, true);
+    assert.equal(update.checks(), 2);
+    assert.equal(update.sitterChecks(), 1);
+    assert.deepEqual(await tellOfUpdates([r], {}, async () => assert.fail('transient failure was told')), {});
+  });
+}
+
+test('only the recipient told about the plugin gets one recovery, even after routing changes', async () => {
+  const calls = [];
+  const send = (to, ok = true) => async (notice) => { calls.push({ to, notice }); return { ok }; };
+  const route = (to, online = true) => Object.assign(send(to), {
+    recipient: to, forRecipient: (original) => send(original, online),
+  });
+  const failed = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const stillFailed = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  let state = await tellOfUpdates([failed], {}, route('caretaker'));
+  state = await tellOfUpdates([stillFailed], state, route('caretaker'));
+  state = await tellOfUpdates([await current()], state, route('bystander'));
+  state = await tellOfUpdates([good], state, route('bystander', false));
+  state = await tellOfUpdates([good], state, route('bystander'));
+  state = await tellOfUpdates([good], state, route('bystander'));
+  assert.deepEqual(state, {});
+  assert.deepEqual(calls.map(({ to }) => to), Array(4).fill('caretaker'));
+  assert.match(calls[0].notice, /manifest is missing/);
+  assert.match(calls[1].notice, /manifest is invalid/);
+  assert.match(calls[3].notice, /plugin is up to date again/);
+  assert.equal(calls[2].notice, calls[3].notice);
+});
+
 for (const status of [42, 255]) {
   test(`SSH exit ${status} keeps its last error line in the log and notice`, async () => {
     const r = await run({ status, stderr: 'earlier error\nprocess could not be started\n\n' });
@@ -246,11 +329,16 @@ test('the isolated quiet deploy CLI logs failure and recovery, without breaking 
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const config = path.join(home, 'config.json'), notices = path.join(home, 'notices.jsonl');
   fs.writeFileSync(config, JSON.stringify({ macs: { studio: { kvm: { endpoints: [{ url: 'https://studio.example.invalid', fallback: true }] } } } }));
-  const cli = (reply, flags = []) => {
+  const cli = (reply, flags = [], plugin, agent) => {
+    if (agent) {
+      const cfg = JSON.parse(fs.readFileSync(config, 'utf8'));
+      fs.writeFileSync(config, JSON.stringify({ ...cfg, fleet: { tell: agent } }));
+    }
     const r = spawnSync(process.execPath, ['--import', './test/fixtures/kvm-plugin-cli.mjs', 'bin/housesitter.mjs', 'update-kvm', 'studio', '--quiet', ...flags], {
       cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', env: {
         ...process.env, HOME: home, USERPROFILE: home, HOUSESITTER_CONFIG: config, HOUSESITTER_JOB: 'deploy', NO_COLOR: '1',
         FAKE_PLUGIN: path.join(home, 'plugins/housesitter'), FAKE_UPDATE_NOTICES: notices, FAKE_UPDATE_REPLY: JSON.stringify(reply),
+        ...(plugin ? { FAKE_PLUGIN_REPLY: JSON.stringify(plugin) } : {}),
       },
     });
     assert.equal(r.status, 0, r.stderr);
@@ -269,4 +357,16 @@ test('the isolated quiet deploy CLI logs failure and recovery, without breaking 
   assert.equal(JSON.parse(cli(good, ['--json'])).ok, true);
   const sent = fs.readFileSync(notices, 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(sent, [text + '.', recovery, text + '.', recovery].map((text) => ({ recipient: 'caretaker', text })));
+
+  const pluginFailure = cli(good, [], pluginUnknown('manifest-invalid'), 'caretaker').trim();
+  assert.match(pluginFailure, /^✗ .*plugin manifest is invalid/);
+  assert.doesNotMatch(pluginFailure, /fixture-private/);
+  const pluginRecovery = `studio's KVM: its Housesitter plugin is up to date again at ${pluginRelease}.`;
+  assert.equal(cli(good, [], pluginCurrent, 'bystander').trim(), `✓ ${pluginRecovery}`);
+  assert.equal(cli(good, [], pluginCurrent, 'bystander'), '');
+  const all = fs.readFileSync(notices, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(all.slice(sent.length), [
+    { recipient: 'caretaker', text: pluginFailure.slice(2) + '.' },
+    { recipient: 'caretaker', text: pluginRecovery },
+  ]);
 });
