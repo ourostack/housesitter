@@ -100,7 +100,7 @@ const loader = `
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
     if (file.endsWith('/tailscale')) {
       if (made.tailnetBug) throw new Error('unknown check-in fault');
-      return made.offline ? { status: 1 } : made.words && (note({ tailscale: true }), fs.readFileSync(process.env.SEEN, 'utf8').split('"tailscale"').length - 1 <= made.words) ? { status: 0, stdout: 'The Tailscale CLI failed to start' } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
+      return made.offline ? { status: 1 } : made.words && (note({ tailscale: true }), fs.readFileSync(process.env.SEEN, 'utf8').split('"tailscale"').length - 1 <= made.words) ? { status: 0, stdout: 'The Tailscale CLI failed to start' } : { status: 0, stdout: JSON.stringify({ Peer: made.noKvm ? {} : { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
     }
     if (file.endsWith('/ouro-v2')) return ['ferry', 'gull'].includes(args[2]) ? { status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) } : { status: 1, stdout: '{"ok":false}' }; // a running agent answers only to its own spelling
     if (file === '/usr/bin/sudo') return { status: 0 };
@@ -346,7 +346,15 @@ test('a prompt that cannot be saved in its usual file still reaches the page, by
     const neither = look(3);
     // A launchd job exits 0 for trouble it has told: here, the page.
     assert.deepEqual([neither.status, neither.unsaved], [byHand ? 1 : 0, true], neither.stderr);
+    if (!byHand) {
+      for (const page of [{ noKvm: true }, { kvmDown: true }]) {
+        const untold = m.job({ minute: 3, promptCase: 'live', ...page });
+        assert.equal(untold.status, 1, 'no page took it, so agent-health has to see it');
+        assert.match(untold.stderr, /open prompts cannot be saved, and no KVM took the check-in/);
+      }
+    }
     fs.chmodSync(usual, 0o600);
+    if (!byHand) assert.equal(m.job({ minute: 3, promptCase: 'live', kvmDown: true }).status, 0, 'an unreachable page alone is no new alarm');
     assert.deepEqual(((r) => [r.status, r.unsaved, /cannot be saved/.test(r.stderr)])(look(4)), [0, false, false]);
     assert.equal(look(5).waiting, true, 'back in the usual file, it is reported as usual');
   }

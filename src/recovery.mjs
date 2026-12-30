@@ -147,7 +147,7 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
         try { route = loadConfig().prompt_delivery; } catch { return { ok: false, blocked: true, error: 'Prompt delivery held: configuration could not be read; no trust was changed' }; }
       }
       const r = await authorizedPromptTell({ recipient: route, agent, execute: promptExecute,
-        reserve: (program) => promptDelivery({ state, causes: [] }).commitRoute(inboundKey, createHash('sha256').update(JSON.stringify([agent, program])).digest('hex'), promptGuard),
+        reserve: (program, refused) => promptDelivery({ state, causes: [] }).commitRoute(inboundKey, createHash('sha256').update(JSON.stringify([agent, program])).digest('hex'), promptGuard, refused),
       })(text, { inboundKey });
       fs.mkdirSync(state, { recursive: true, mode: 0o700 });
       fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.ok, text: logged === text ? 'Prompt episode notice (content not kept)' : logged, error: r.error, inboundKey })}\n`, { mode: 0o600 });

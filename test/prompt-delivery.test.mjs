@@ -494,6 +494,37 @@ test('overlapping processes preserve shared identities, unrelated episodes and a
   assert.equal(promptDelivery({ state, causes: [] }).commitRoute(route.inboundKey, 'f'.repeat(64)), false);
 });
 
+test('a refused key says whether waiting can help, so its caller can let later notices pass', async (t) => {
+  const tellAt = (state, program = [process.execPath]) => realTell({ state, agent: 'synthetic-agent', recipient: { protocol: PROTOCOL, program },
+    promptExecute: async (_, r) => r.kind === 'capabilities' ? { protocol: PROTOCOL, authorized: true, can_act: true, idempotent: true }
+      : { protocol: PROTOCOL, inbound_key: r.inbound_key, accepted: true } });
+  const ask = async (tell, o) => {
+    const { ok, settled, heldAlone } = await tell('Synthetic incident', { actionable: true, ...o });
+    return { ok, settled, heldAlone };
+  };
+  const never = { ok: false, settled: true, heldAlone: undefined }, notNow = { ok: false, settled: undefined, heldAlone: undefined };
+
+  const told = stateOf(t), informed = [];
+  const first = promptDelivery({ state: told, causes: [], now: T0 + 5 * MIN });
+  await first.send(first.groups([window(1)])[0], 'Synthetic prompt', async (_, o) => {
+    if (o.actionable) return { ok: false, blocked: true, missingRecipient: true };
+    informed.push(o.inboundKey); return { ok: true };
+  });
+  assert.deepEqual(await ask(tellAt(told), { inboundKey: informed[0] }), never, 'already told as information');
+
+  const over = stateOf(t), causes = [{ ...cause('first', [1]), inboundKey: 'shared-cause:first' }];
+  const open = promptDelivery({ state: over, causes, now: T0 + 5 * MIN });
+  await open.send(open.groups([window(1)])[0], 'Synthetic prompt', async () => ({ ok: false }));
+  promptDelivery({ state: over, causes: [{ ...causes[0], status: 'recovered' }], now: T0 + 6 * MIN }).groups([]);
+  assert.deepEqual(await ask(tellAt(over), { inboundKey: 'shared-cause:first' }), never, 'its incident has recovered');
+
+  const moved = stateOf(t);
+  assert.equal((await ask(tellAt(moved), { inboundKey: 'shared-cause:first' })).ok, true);
+  assert.deepEqual(await ask(tellAt(moved, [process.execPath, 'other']), { inboundKey: 'shared-cause:first' }), { ok: false, settled: undefined, heldAlone: true }, 'it belongs to another recipient');
+  assert.equal((await ask(tellAt(moved), { inboundKey: 'shared-cause:first' })).ok, true, 'which can still take it');
+  assert.deepEqual(await ask(tellAt(moved), { inboundKey: 'shared-cause:second', promptGuard: () => () => false }), notNow, 'a changed prompt is tried again');
+});
+
 test('unavailable process-owned transaction holds delivery before any recipient request', async (t) => {
   const state = stateOf(t);
   fs.writeFileSync(path.join(state, 'prompt-delivery.txn.db'), 'not a database');

@@ -197,13 +197,15 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
           && JSON.stringify(learning) !== JSON.stringify(learningOf(sighting.learning ?? {}))) sighting.learning = { ...learning, updatedAt: now };
       }
     }); },
-    commitRoute(inboundKey, fingerprint, promptGuard) {
+    // `refused` hears why when waiting cannot help this key, so that its caller need not hold what is queued behind it.
+    commitRoute(inboundKey, fingerprint, promptGuard, refused = () => {}) {
       const guard = promptGuard?.();
       return locked((ledger) => {
       if (!identifier(inboundKey) || typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error('Invalid prompt route commitment; prompt delivery is held');
       if (guard && guard(ledger) !== true) return false;
       const episode = ledger.episodes.find((e) => e.inboundKey === inboundKey), route = ledger.routes.find((r) => r.inboundKey === inboundKey);
-      if (episode?.informationalAttemptedAt !== undefined || episode?.status === 'recovered' || (route && route.fingerprint !== fingerprint)) return false;
+      if (episode?.informationalAttemptedAt !== undefined || episode?.status === 'recovered') { refused('settled'); return false; }
+      if (route && route.fingerprint !== fingerprint) { refused('heldAlone'); return false; }
       if (!route) ledger.routes.push({ inboundKey, fingerprint });
       return true; // A route commitment is not an admission receipt.
     }); },
@@ -401,10 +403,10 @@ export function authorizedPromptTell({ recipient, agent, execute = runPromptReci
       return { ok: false, blocked: true, error: 'Prompt recipient cannot confirm authorized same-turn access and idempotent admission; nothing was sent' };
     }
     if (reserve) {
-      let committed;
-      try { committed = await reserve(fixedProgram); }
+      let committed, why;
+      try { committed = await reserve(fixedProgram, (reason) => { why = reason; }); }
       catch { return { ok: false, blocked: true, error: 'Prompt delivery held: shared admission state could not be reserved; repair the ledger or retry after its writer ends. Nothing was sent' }; }
-      if (committed !== true) return { ok: false, blocked: true, error: 'Prompt delivery held: this key has an informational notice, a recovered episode, a different recipient or a changed prompt observation. A fresh authorized continuation is required; no second notice was sent' };
+      if (committed !== true) return { ok: false, blocked: true, ...(why ? { [why]: true } : {}), error: 'Prompt delivery held: this key has an informational notice, a recovered episode, a different recipient or a changed prompt observation. A fresh authorized continuation is required; no second notice was sent' };
     }
     const receipt = await execute(fixedProgram, { ...scope, kind: 'deliver', message: text });
     if (receipt?.protocol !== PROTOCOL || receipt.inbound_key !== inboundKey || receipt.accepted !== true) {

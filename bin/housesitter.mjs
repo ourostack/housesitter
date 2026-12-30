@@ -492,6 +492,8 @@ async function fleetCheckIn(opt, json, password = null) {
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
   // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
   if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
+  // A launchd job's other failures end in 0 because they were told. This one reached nobody, so agent-health has to see it.
+  if (job && !saveTo && !told.some((t) => t.ok)) throw new Refusal('action-failed', 'open prompts cannot be saved, and no KVM took the check-in that says so');
   return told.every((t) => t.ok) && saveTo && spotlight?.ok !== false && marks?.ok !== false && line?.ok !== false ? 0 : 1;
 }
 
