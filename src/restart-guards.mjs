@@ -86,7 +86,10 @@ const THING = /\b(?:the|an?|this|that|its) $/i;
 const SHORT = /\bin (?:\d+|an?|one|two|a few|a couple of) (?:second|minute|moment)s?\b/gi;
 const LATER_ON = /\blater\b|(?<!\bas )\bsoon\b|\bafter (?:the |a |your |my )?(?:next )?(?:release|merge|deploy|review|rollout|launch|lunch|dinner|breakfast|meeting|weekend|holidays?|call)\b|\bafter you\b|\bevery (?:\d|\w*(?:minute|hour|day|week|morning|evening|night))|\bnext (?:week|month|morning|time)\b|\bleave\b.*\brunning\b/i;
 // Somebody by name, or the vendor and the like: "after Sam looks", "when Sam answers". Not CI or PR, which have no small letters.
-const SOMEBODY = /\b(?:after|when|once|until|as soon as|for) (?:[A-Z][a-z]+|(?:the|a|our|your) (?:vendor|customer|client|reviewer|owner|team|user))\b/;
+const SOMEBODY = /\b(?:after|when|once|until|as soon as|for) (?:[A-Z][a-z]+\b(?! (?:tests?|checks|builds?|CI|lint|jobs?|releases?|deploys?|deployments?)\b)|(?:the|a|our|your) (?:vendor|customer|client|reviewer|owner|team|user))\b/;
+// "after it ships" waits for something outside; "after that" and "after this edit" only order the agent's own steps.
+const AFTER = /\bafter (?!(?:that|this|these|those|\w+ing)\b)(?=.*\b(?:is|are|has|ships?|lands?|pass(?:es)?|signs?|approv\w*|reviews?|releases?|merges?|deploys?|CI|checks|tests|build)\b)/i;
+const PART = /\b(?:rest|remaining|remainder|others?|first|second|half|part|some)\b/i; // half a job done is not the job
 const STAYS = /\b(?:tell|update|message|ping|notify|keep) you\b|\blet you know\b|\bfollow(?:ing)? up\b|\b(?:come|check|report|be) back\b|\brevisit\b|\bkeep (?:an eye|watching|monitoring|checking)\b/i;
 const OPEN = /\b(?:not|never|no|none|nothing|nobody|yet|still|pending|waiting|awaiting|until|once|when|before|will|to be|(?:can|could|may|might|should|must)(?: \w+)? be|is being|opened|started|created|filed)\b|n['’]t\b/i;
 const HAPPENED = /\b(?:pass(?:ed|es)?|green|clean|finished|completed?|done|succeeded|landed|out|live|ready|answered|replied|confirmed|agreed)\b/i;
@@ -101,27 +104,37 @@ const THINGS = [
   [/\b(?:CI|checks?|build|tests?|lint)\b/i, [RELEASED, MERGED, /^(?!.*\blocal).*\b(?:CI|checks?|tests|build)\b.*\b(?:pass(?:ed|es)?|green|succeeded)\b/i]],
   [/\b(?:merged?|merges|lands?)\b/i, [RELEASED, MERGED]],
 ];
+const CHECKS = THINGS[2];
 const COMMON = new Set('the and for with this that its his her our your from until once when after soon still waiting awaiting pending blocked will all any out finish finishes finished complete completes done pass passes ready'.split(' '));
 function settled(s, worked, summary, said) {
-  const rest = s.replace(SHORT, ''), watching = WATCHING.test(s), event = EVENT.exec(s), waits = !!s.match(WAITS);
-  const person = SOMEBODY.test(s);
+  const rest = s.replace(SHORT, ''), watching = WATCHING.test(s), event = EVENT.exec(s) || AFTER.exec(s), waits = !!s.match(WAITS);
+  const person = SOMEBODY.exec(s);
   if (CLOCK.test(rest) || LATER_ON.test(s) || STAYS.test(s) || (person && /\bafter\b/i.test(s))) return false;
   const step = PROMISE.test(s) ? /(?:['’]ll|\bwill|going to|plan to|intend to) (?:now |then |also )?(\w+)/i.exec(s)?.[1].toLowerCase() : null;
   if (step && worked && !waits && !event && !watching && rest === s && (summary || !TELL.test(s))) return true;
-  const refs = /#\d/.test(summary) ? s.match(/#\d+/g) || [] : [];
+  // What the agent had already reported, in this sentence or another, is not the news it waited for.
+  const start = Math.min(...[s.search(PROMISE), s.search(WAITS), event?.index ?? -1, s.length].filter((n) => n >= 0));
+  const reported = said.replace(s, s.slice(0, start));
+  const news = (re, c) => re.test(c) && (!re.test(reported) || (c.match(/#\d+/g) || []).some((x) => !new RegExp(`${x}\\b`).test(reported)));
+  const refs = /#\d/.test(summary) ? s.slice(start).match(/#\d+/g) || s.match(/#\d+/g) || [] : [];
   const good = summary.replace(/\b(?:(?:with )?(?:no|zero|0)|without(?: any)?) (?:failures|errors|problems|regressions|warnings|conflicts)\b/gi, '');
-  const clauses = good.split(/[.!?;,\n]\s*|\s(?:and|but)\s|\s[-–—]\s/).filter((c) => c && !OPEN.test(c) && refs.every((x) => new RegExp(`${x}\\b`).test(c)));
-  if (step && !person && !VAGUE.test(step) && !watching && clauses.some((c) => did(step).test(c))) return true;
+  const clauses = good.split(/[.!?;,\n]\s*|\s(?:and|but)\s|\s[-–—]\s/).filter((c) => c && !OPEN.test(c) && !reported.toLowerCase().includes(c.toLowerCase()) && refs.every((x) => new RegExp(`${x}\\b`).test(c)));
+  if (step && !VAGUE.test(step) && !watching && clauses.some((c) => news(did(step), c) && PART.exec(s)?.[0] === PART.exec(c)?.[0])) return true;
   const awaited = event ? s.slice(event.index) : s;
-  const news = (re, c) => re.test(c) && !re.test(said.replace(s, '')); // what the words already said had happened is not what they waited for
-  const thing = person ? undefined : THINGS.find(([what]) => what.test(awaited)) || (event ? THINGS.find(([what]) => what.test(s)) : undefined);
+  if (person) {
+    const act = /^(?:['’]s (?:\w+ (?=\w))?| (?:to )?)(\w+)/.exec(s.slice(person.index + person[0].length))?.[1].toLowerCase();
+    const thing = act && THINGS.find(([what]) => what.test(act));
+    const name = new RegExp(`\\b${person[0].split(' ').pop()}\\b`, 'i');
+    return clauses.some((c) => (name.test(c) && (HAPPENED.test(c) || /\b(?:looked|approved|reviewed|signed off)\b/i.test(c)))
+      || (thing && thing !== CHECKS && thing[1].some((re) => news(re, c))) || (act && !VAGUE.test(act) && news(did(act), c)));
+  }
+  const thing = THINGS.find(([what]) => what.test(awaited)) || (event ? THINGS.find(([what]) => what.test(s)) : undefined);
   if (thing?.[1].some((re) => clauses.some((c) => news(re, c)))) return true;
   const named = (awaited.toLowerCase().match(/[a-z]{3,}|\bci\b/g) || []).filter((w) => !COMMON.has(w)).map((w) => w.replace(/s$/, ''));
-  if (person) return clauses.some((c) => /\b(?:answered|replied|confirmed|agreed|approved|looked|reviewed|signed off)\b/i.test(c) && named.some((w) => new RegExp(`\\b${w}`, 'i').test(c)));
-  if (!thing || thing === THINGS[2]) {
+  if (!thing || thing === CHECKS) {
     if (clauses.some((c) => named.some((w) => (new RegExp(`\\b${w}`, 'i').test(c) && HAPPENED.test(c)) || (!thing && w.length > 4 && did(w).test(c))))) return true;
   }
-  return !thing && !waits && !event && !watching && rest !== s && clauses.some((c) => RELEASED.test(c) || MERGED.test(c));
+  return !thing && !waits && !event && !watching && rest !== s && clauses.some((c) => news(RELEASED, c) || news(MERGED, c));
 }
 
 function toCome(sentence) {

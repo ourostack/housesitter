@@ -105,6 +105,20 @@ test('promiseOf: only what was still to come when the agent finished', () => {
     assert.ok(promiseOf([said(t), done(end)]), t);
     assert.ok(promiseOf([said(t), tool('bash'), done(end)]), t);
   }
+  // An event the agent waits for is not its own next step, and what it had already reported is not news.
+  for (const [t, end] of [["I'll check it after it ships.", 'Merged the fix.'], ["I'll verify it after the 1.5 release.", 'Merged the fix.'], ["I'll look again after it is approved.", 'Opened the PR.'], ["I'll check it after the PR merges.", 'Opened the PR.'], ["I'll merge after QA signs off.", 'Opened the PR.'],
+    ["Merged #12, and I'll look again once CI on main passes.", 'Merged #12.'], ["The fix is merged and I'll verify it when CI on main passes.", 'Merged the fix.'], ['Merged #12 and waiting for CI on main to finish.', 'Merged #12.'], ['Merged the fix, waiting for CI on main.', 'Merged the fix.'], ['Merged the fix. Waiting for CI on main.', 'Merged the fix.']]) {
+    assert.ok(promiseOf([said(t), done(end)]), t);
+    assert.ok(promiseOf([said(t), tool('bash'), done(end)]), t);
+  }
+  assert.ok(promiseOf([said("I'll check it after it ships."), tool('bash')]));
+  // A named person, tool or service has answered once the summary says so, or says the step that needed them is done.
+  for (const [t, end] of [["I'll merge when Sam approves.", 'Merged PR #12.'], ["Waiting for Sam's review.", 'Merged PR #12.'], ['Waiting for Copilot to review.', 'Addressed the review and merged PR #12.'], ['Waiting for Playwright tests to finish.', 'All tests pass. Merged.'],
+    ['Waiting for Docker to start.', 'Docker is ready. Fixed and released.'], ['Waiting for Vercel to deploy.', 'Deployed.'],
+    ["Merged #11, and I'll merge #12 once CI passes.", 'Merged #12.']]) {
+    assert.equal(promiseOf([said(t), done(end)]), null, t);
+    assert.equal(promiseOf([said(t), tool('bash'), done(end)]), null, t);
+  }
   for (const t of ["I'll look again soon.", "I'll revisit this soon.", "I'll check it after lunch.", "I'll merge after Sam looks.", "I'll merge after the vendor confirms.", "I'll be back soon."]) {
     assert.ok(promiseOf([said(t), tool('sql')]), t);
     assert.ok(promiseOf([said(t), tool('sql'), done('Merged the fix.')]), t);
