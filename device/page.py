@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -186,7 +187,11 @@ def macs(now=None):
 
 
 def line(v, most):
-    return isinstance(v, str) and 0 < len(v) <= most and v.isprintable()
+    """Is this one line of text with something to read in it? Only what breaks a line or can't be saved is refused.
+    isprintable() also refuses every character newer than this KVM's Python, and one of those in a program's name must
+    not cost a Mac its check-in. Plain spaces alone were always taken, so a Mac on an older release may send them."""
+    kinds = {unicodedata.category(c) for c in v} if isinstance(v, str) and 0 < len(v) <= most else set()
+    return bool(kinds - {"Cf", "Zs"} or kinds and v.isprintable()) and not kinds & {"Cc", "Cs", "Zl", "Zp"}
 
 
 def plug_said(p):
@@ -252,12 +257,16 @@ def check_in(body, device, now=None, here="", owner=False):
         return "kind: personal or work"
     if body.get("agent") is not None and not line(body["agent"], 64):
         return "agent: one line up to 64 characters"
+    # The Mac cleans both for older KVMs. The one its own KVM knows it by, so that they stay one row, is `full`.
+    full = body.get("full") if isinstance(body.get("full"), dict) else {}
+    name, agent = (full[k] if line(full.get(k), 300) else body.get(k) for k in ("name", "agent"))
+    name, agent = name if name.strip() else "A Mac with no name", agent if (agent or "").strip() else None
     problems = body.get("problems") or []
     if not isinstance(problems, list) or not all(line(p, 300) for p in problems):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
+        known[device] = {"at": now, "name": name, "kind": body.get("kind"), "agent": agent, "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
                          "for": load("config.json", {}).get("owner") if owner else None,  # the KVM can be given a new owner before this Mac is heard again
                          "since": known[device].get("since", 0) if device in known else now}  # 0: here before this was kept
         names = body.get("display_names")
