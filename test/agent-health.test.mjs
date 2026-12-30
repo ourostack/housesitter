@@ -85,6 +85,9 @@ function staleFixture(t) {
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   const lock = path.join(state, 'agents.lock');
   const marker = path.join(lock, 'owner-123-00000000-0000-0000-0000-000000000001');
+  const tools = path.join(state, 'developer-tools'), python = path.join(tools, 'usr', 'bin', 'python3');
+  const exists = fs.existsSync;
+  t.mock.method(fs, 'existsSync', (file) => file === python || exists(file));
   const boot = '00000000-0000-0000-0000-000000000003';
   const born = BigInt(Date.parse('2026-01-01T00:00:00Z') / 1000);
   let observed = 1, uncertain = false;
@@ -98,6 +101,7 @@ function staleFixture(t) {
     return read(file, ...args);
   });
   t.mock.method(childProcess, 'spawnSync', (_cmd, args) => {
+    if (_cmd === '/usr/bin/xcode-select') return { status: 0, stdout: `${tools}\n` };
     if (uncertain) return { error: Object.assign(new Error('unavailable'), { code: 'EACCES' }), status: null, stdout: '' };
     const pid = Number(args.at(-1));
     return { status: 0, stdout: `${pid} ${born} ${100 + (pid === 123 ? observed : 0)}\n` };
@@ -158,6 +162,24 @@ test('wall-clock changes cannot evict the same live owner', async (t) => {
     t.mock.method(childProcess, 'spawnSync', () => ({ status: 0, stdout: 'Thu Jan  1 00:00:05 2026\n' }));
   }
   assert.equal(await pass({ state: f.state, check: async () => { assert.fail('the same owner still excludes peers'); } }), null);
+  assert.equal(fs.existsSync(f.marker), true);
+});
+
+test('missing developer tools cannot start the system Python installer or evict an uncertain owner', async (t) => {
+  const f = staleFixture(t);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  f.put();
+  t.mock.method(process, 'kill', () => {});
+  let interpreterCalls = 0;
+  t.mock.method(childProcess, 'spawnSync', (cmd) => {
+    if (cmd === '/usr/bin/xcode-select') return { status: 1, stdout: '' };
+    interpreterCalls++;
+    throw new Error('must not start the developer tools installer');
+  });
+  assert.equal(await pass({ state: f.state, check: async () => { assert.fail('unknown ownership must exclude'); } }), null);
+  assert.equal(interpreterCalls, 0);
   assert.equal(fs.existsSync(f.marker), true);
 });
 

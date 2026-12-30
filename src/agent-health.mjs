@@ -104,8 +104,14 @@ function processIdentity(pid) {
     }
   }
   if (!['arm64', 'x64'].includes(process.arch)) return null;
+  const tools = childProcess.spawnSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8', timeout: 5000 });
+  const directory = tools.stdout?.trim();
+  if (tools.error || tools.status !== 0 || !directory || !path.isAbsolute(directory)) return null;
+  const python = path.join(directory, 'usr', 'bin', 'python3');
+  // Never invoke /usr/bin/python3's installer stub on a Mac without developer tools.
+  if (!fs.existsSync(python)) return null;
   // PROC_PIDTBSDINFO supplies the kernel's microsecond birth, not ps's rounded wall-clock rendering.
-  const record = childProcess.spawnSync('/usr/bin/python3', ['-I', '-c', MAC_BIRTH, String(pid)], { encoding: 'utf8', timeout: 5000 });
+  const record = childProcess.spawnSync(python, ['-I', '-c', MAC_BIRTH, String(pid)], { encoding: 'utf8', timeout: 5000 });
   const birth = record.stdout?.trim().match(/^([1-9]\d*) ([1-9]\d*) (\d+)$/);
   return !record.error && record.status === 0 && birth?.[1] === String(pid) && Number(birth[3]) < 1000000
     ? `darwin:${birth[2]}:${birth[3]}` : null;
