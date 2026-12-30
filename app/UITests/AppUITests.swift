@@ -591,6 +591,19 @@ private extension XCUIElementQuery {
         picture("stopped")
     }
 
+    private func checkQuietRequest() throws {
+        struct Report: Decodable { let mac: String, at: Double? }
+        struct Feed: Decodable { let macs: [Report] }
+        let data = try Data(contentsOf: URL(string: "\(sample)/api/asked")!)
+        let reports = try JSONDecoder().decode(Feed.self, from: data).macs
+        let at = try XCTUnwrap(reports.first { $0.mac == "Garage mini" }?.at)
+        let time = Date(timeIntervalSince1970: at / 1000).formatted(date: .abbreviated, time: .shortened)
+        _ = see("Garage mini, Last report: \(time)")
+        let trip = app.buttons.firstLabel(containing: "Find a train to the coast").label
+        XCTAssertTrue(trip.contains("had it on Garage mini"), trip)
+        XCTAssertFalse(trip.localizedCaseInsensitiveContains("last heard from") || trip.contains(time), "Only the Mac gives the time of its report: \(trip)")
+    }
+
     /// Its own work is on the house, and opens to what is on hold and what it did before, each with why.
     func testShowsWhatHousesitterIsWorkingOn() {
         launch(adding: true, ["-looked", "YES"])
@@ -628,6 +641,7 @@ private extension XCUIElementQuery {
             XCTAssertTrue(it.exists && it.isHittable, "no \(group)")
             picture(name)
         }
+        XCTAssertNoThrow(try checkQuietRequest())
         let photos = app.buttons.matching(NSPredicate(format: "label CONTAINS 'photos in one album'")).firstMatch
         let title = app.navigationBars["What you asked for"].firstMatch // a row behind it counts as hittable
         for _ in 0..<8 where !(photos.exists && photos.isHittable && photos.frame.minY > title.frame.maxY) { app.swipeDown() }
