@@ -22,6 +22,7 @@ import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { readTail } from '@ouro.bot/shepherd';
 import { backgroundOf, openRequests, promiseOf } from './restart-guards.mjs';
+import { readHistoryEvidence } from './history-evidence.mjs';
 
 // Stream-decompresses a gzipped JSONL history, keeping only a rolling tail window so large histories stay bounded in memory.
 export async function readTailGz(file, bytes = 4 * 1024 * 1024) {
@@ -51,6 +52,12 @@ export async function readTailGz(file, bytes = 4 * 1024 * 1024) {
 
 // A history that is there but gives no line (it can't be read, or it is empty) says nothing about what is owed, so it is an error.
 function sure(lines) { if (!lines.some((l) => l)) throw new Error('the history could not be read'); return lines; }
+
+async function readWaitEvidence(file, compressed = false, timeoutMs = 10000) {
+  const { lines, backgroundLines } = await readHistoryEvidence(file, compressed, timeoutMs);
+  sure(lines);
+  return { open: openRequests(lines), background: backgroundOf(backgroundLines), promise: promiseOf(lines) };
+}
 
 const H = 3600000;
 const PROMISED = 'its agent said something is still to come';
@@ -154,16 +161,20 @@ export function whyKeepBranch(b, t = HYGIENE) {
 
 // What a session whose folder is `sdir` still waits for, from its history alone, or null. No folder is no wait; a folder whose
 // history is missing or can't be read counts as one. For the low-disk pass, which archives without the rest of whyKeepSession.
-export async function sessionWaits(sdir) {
+export async function sessionWaits(sdir, limits = {}) {
   const file = path.join(sdir, 'events.jsonl');
-  let lines;
+  const expired = () => Boolean(limits.late?.()) || (limits.deadline != null && Date.now() >= limits.deadline);
+  if (expired()) return 'its history could not be read';
+  let evidence;
   try {
     try { fs.statSync(sdir); } catch (e) { if (e?.code === 'ENOENT') return null; throw e; }
-    lines = sure(fs.existsSync(file) ? readTail(file) : await readTailGz(`${file}.gz`));
+    const timeoutMs = Math.min(10000, limits.deadline == null ? 10000 : Math.max(1, limits.deadline - Date.now()));
+    evidence = fs.existsSync(file) ? await readWaitEvidence(file, false, timeoutMs) : await readWaitEvidence(`${file}.gz`, true, timeoutMs);
   } catch { return 'its history could not be read'; }
-  if (openRequests(lines).waits.length) return 'it waits on an answer';
-  if (backgroundOf(lines).length) return 'it waits on background work';
-  const said = promiseOf(lines);
+  if (expired()) return 'its history could not be read';
+  if (evidence.open.waits.length) return 'it waits on an answer';
+  if (evidence.background.length) return 'it waits on background work';
+  const said = evidence.promise;
   return said ? `${PROMISED}: "${said}"` : null;
 }
 
@@ -202,11 +213,12 @@ export async function hygiene(t, deps, ctx) {
   const archived = new Set();
 
   // 1. Sessions.
-  const sessions = await deps.sessions(t, now);
-  if (!sessions) keep('hygiene sessions', "the app's sessions could not be read");
   // Sessions get half the budget, so the worktrees and branches get the rest.
   const sessionsOver = () => over() || Date.now() - started > t.budgetMs / 2;
-  for (const s of sessions || []) {
+  const sessions = deps.iterSessions ? deps.iterSessions(t, now, { late: sessionsOver, deadline: started + t.budgetMs / 2 }) : await deps.sessions(t, now);
+  if (!sessions) keep('hygiene sessions', "the app's sessions could not be read");
+  for await (const s of sessions || []) {
+    if (!s) { keep('hygiene sessions', "the app's sessions could not be read"); continue; }
     if (sessionsOver()) { res.waiting++; continue; }
     const why = whyKeepSession(s, now, t);
     if (why === PROMISED) res.promised.push({ id: s.id, dir: s.dir, said: s.promise });
@@ -449,7 +461,15 @@ export function realHygieneDeps(x) {
     archive: (id) => archiveSession(id),
     log: (r) => removalLog(r),
     // The app's sessions with a checkout, unarchived, with what each rule needs. null when the database cannot be read.
-    sessions: async (t = HYGIENE, now = Date.now()) => {
+    sessions: async (...args) => {
+      const out = [];
+      for await (const s of api.iterSessions(...args)) {
+        if (!s) return null;
+        out.push(s);
+      }
+      return out;
+    },
+    iterSessions: async function* (t = HYGIENE, now = Date.now(), limits = {}) {
       settings = t;
       const rows = await q(`SELECT s.id AS id, s.is_running AS running, s.execution_location AS loc, s.updated_at AS updated, k.workspace_type AS wtype, k.branch AS branch, k.created_pr_state AS pr, w.path AS dir
         FROM workspaces k JOIN sessions s ON s.id = k.session_id LEFT JOIN worktrees w ON w.id = k.worktree_id WHERE k.archived_at IS NULL AND s.archived_at IS NULL`);
@@ -459,7 +479,7 @@ export function realHygieneDeps(x) {
       branchNames = names ? new Set(names.map((r) => r.branch).filter(Boolean)) : null;
       const pool = await q('SELECT path FROM reusable_worktree_pool');
       poolSet = pool ? new Set(pool.flatMap((r) => [r.path, canon(r.path)])) : null;
-      if (!rows) return null;
+      if (!rows) { yield null; return; }
       const autos = await sqlSet('SELECT session_id AS id FROM session_automations UNION SELECT owner_session_id FROM session_automations', 'id');
       // A session coordinates others while a session it created or parents is unarchived.
       const coord = await sqlSet(`SELECT k.creator_session_id AS id FROM workspaces k WHERE k.archived_at IS NULL
@@ -467,7 +487,6 @@ export function realHygieneDeps(x) {
         UNION SELECT c.coordinating_creator_session_id FROM chat_parent_links c JOIN sessions s ON s.id = c.session_id WHERE s.archived_at IS NULL
         UNION SELECT c.parent_session_id FROM chat_parent_links c JOIN sessions s ON s.id = c.session_id WHERE s.archived_at IS NULL`, 'id');
       const drain = drains();
-      const out = [];
       for (const r of rows) {
         const sdir = path.join(copilotHome, 'session-state', r.id);
         const file = path.join(sdir, 'events.jsonl');
@@ -478,23 +497,25 @@ export function realHygieneDeps(x) {
           dir: r.dir || null, exists: Boolean(r.dir && fs.existsSync(r.dir)), appPr: String(r.pr || '').toLowerCase() || null,
         };
         let hist = null;
-        // Preload compressed history only for local idle checkout candidates so chats, active sessions and huge branches stay cheap.
-        if (!s.remote && !s.running && s.automation === false && s.coordinates === false && !s.drain && s.dir && s.exists && s.appPr !== 'open') {
-          let hasPlain = false;
-          try { fs.statSync(file); hasPlain = true; } catch { /* check gz */ }
-          if (!hasPlain) {
-            let gzStat = null;
-            try { gzStat = fs.statSync(gzFile); } catch { /* none */ }
-            if (gzStat) {
-              const updatedMs = Date.parse(r.updated) || 0;
-              if (now - Math.max(gzStat.mtimeMs, updatedMs) < t.sessionIdleMs) {
-                hist = { mtime: gzStat.mtimeMs, open: {}, background: [] };
-              } else {
-                try {
-                  const lines = sure(await readTailGz(gzFile));
-                  hist = { mtime: gzStat.mtimeMs, open: openRequests(lines), background: backgroundOf(lines), promise: promiseOf(lines) };
-                } catch { hist = {}; }
-              }
+        // Read full background evidence only for local idle checkout candidates.
+        if (!limits.late?.() && !s.remote && !s.running && s.automation === false && s.coordinates === false && !s.drain && s.dir && s.exists && s.appPr !== 'open') {
+          let st = null, compressed = false;
+          try { st = fs.statSync(file); } catch (e) {
+            if (e?.code === 'ENOENT') {
+              compressed = true;
+              try { st = fs.statSync(gzFile); } catch { /* none */ }
+            } else hist = {};
+          }
+          if (st && !st.isFile()) hist = {};
+          else if (st) {
+            const updatedMs = Date.parse(r.updated) || 0;
+            if (now - Math.max(st.mtimeMs, updatedMs) < t.sessionIdleMs) {
+              hist = { mtime: st.mtimeMs, open: {}, background: [] };
+            } else {
+              try {
+                const timeoutMs = Math.min(10000, limits.deadline == null ? 10000 : Math.max(1, limits.deadline - Date.now()));
+                hist = { mtime: st.mtimeMs, ...await readWaitEvidence(compressed ? gzFile : file, compressed, timeoutMs) };
+              } catch { hist = {}; }
             }
           }
         }
@@ -524,9 +545,8 @@ export function realHygieneDeps(x) {
         Object.defineProperty(s, 'background', { enumerable: true, get: () => history().background || [] });
         Object.defineProperty(s, 'promise', { enumerable: true, get: () => history().promise || null });
         s.tips = () => sessionTips(r);
-        out.push(s);
+        yield s;
       }
-      return out;
     },
   };
   return api;

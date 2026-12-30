@@ -409,6 +409,7 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
       canon: (p) => { try { return fs.realpathSync(p); } catch { return p; } }, q, open: () => false, quietSince: () => true,
       dirty: (d) => git(d, ['status', '--porcelain']).stdout.trim() !== '', protectedDirect: () => null, size: () => 0, removalLog: () => {}, archiveSession: async () => ({ ok: true }), drains: () => new Set(),
     });
+
     const sessions = await x.sessions(HYGIENE, NOW);
     const byId = Object.fromEntries(sessions.map((s) => [s.id, s]));
     assert.equal(whyKeepSession(byId['gz-clean'], NOW), null, 'clean compressed history is archiveable');
@@ -421,5 +422,82 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     assert.equal(whyKeepSession(byId['no-dir'], NOW), null, 'absent session-state/<id> dir falls back to updated_at');
     assert.match(whyKeepSession(byId['empty-dir'], NOW), /history could not be read/, 'existing session-state/<id> dir missing events file still fails closed');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ordinary hygiene keeps shells older than the tail, then archives ended and known-finished long histories', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-tail-1975-attempt-1-hygiene-'));
+  const copilotHome = path.join(root, '.copilot'), dir = path.join(root, 'checkout');
+  fs.mkdirSync(dir);
+  const e = (type, data = {}) => JSON.stringify({ type, data });
+  const shell = [e('session.start'), e('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'rel' } }), e('tool.execution_complete', { toolCallId: 'b', result: 'shellId: rel' })];
+  const output = Array.from({ length: 4300 }, () => e('tool.output', { text: 'x'.repeat(1024) }));
+  const end = e('system.notification', { kind: { shellId: 'rel' } });
+  const finish = e('session.task_complete', { summary: 'Finished and released.' });
+  const old = new Date(NOW - 10 * H), rows = [];
+  for (const gz of [false, true]) {
+    for (const state of ['open', 'ended', 'finished']) {
+      const id = `${state}-${gz}`, sdir = path.join(copilotHome, 'session-state', id);
+      fs.mkdirSync(sdir, { recursive: true });
+      const ls = [...(state === 'finished' ? [e('session.start')] : shell), ...output, ...(state === 'ended' ? [end] : []), finish];
+      const text = `${ls.join('\n')}\n`, file = path.join(sdir, gz ? 'events.jsonl.gz' : 'events.jsonl');
+      assert.ok(Buffer.byteLength(text) > 4 * 1024 * 1024);
+      fs.writeFileSync(file, gz ? zlib.gzipSync(text) : text);
+      fs.utimesSync(file, old, old);
+      rows.push({ id, dir, running: 0, loc: 'local', updated: old.toISOString(), pr: null });
+    }
+  }
+  const real = realHygieneDeps({
+    home: root, copilotHome, state: path.join(root, 'state'), canon: (p) => p, drains: () => new Set(),
+    q: async (sql) => sql.includes('LEFT JOIN worktrees') ? rows : [],
+  });
+  const f = fakeDeps();
+  f.d.iterSessions = async function* (...args) {
+    for await (const s of real.iterSessions(...args)) {
+      s.tips = () => [{ hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' }];
+      yield s;
+    }
+  };
+  f.d.repos = () => [];
+  const result = await hygiene(HYGIENE, f.d, { now: NOW, dry: false });
+  assert.deepEqual(f.log.archived.sort(), ['ended-false', 'ended-true', 'finished-false', 'finished-true']);
+  assert.equal(result.keeps['hygiene sessions']['it waits on background work'], 2);
+});
+
+test('history gathering shares the hygiene budget, archives earlier candidates and leaves the rest unread', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-tail-1975-attempt-1-budget-'));
+  const copilotHome = path.join(root, '.copilot'), dir = path.join(root, 'checkout');
+  fs.mkdirSync(dir);
+  const old = new Date(NOW - 10 * H), rows = [];
+  for (let i = 0; i < 12; i++) {
+    const id = String(i), sdir = path.join(copilotHome, 'session-state', id);
+    fs.mkdirSync(sdir, { recursive: true });
+    const file = path.join(sdir, 'events.jsonl');
+    fs.writeFileSync(file, '{"type":"session.task_complete"}\n');
+    fs.utimesSync(file, old, old);
+    rows.push({ id, dir, running: 0, loc: 'local', updated: old.toISOString(), pr: null });
+  }
+  const real = realHygieneDeps({
+    home: root, copilotHome, state: path.join(root, 'state'), canon: (p) => p, drains: () => new Set(),
+    q: async (sql) => sql.includes('LEFT JOIN worktrees') ? rows : [],
+  });
+  const f = fakeDeps();
+  f.d.repos = () => [];
+  f.d.iterSessions = async function* (...args) {
+    for await (const s of real.iterSessions(...args)) {
+      s.tips = () => [{ hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' }];
+      yield s;
+    }
+  };
+  let clock = 1000, reads = 0;
+  const create = fs.createReadStream;
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(fs, 'createReadStream', (...args) => { reads++; clock += 6000; return create(...args); });
+  const result = await hygiene({ ...HYGIENE, budgetMs: 20000 }, f.d, { now: NOW, dry: false });
+  assert.equal(reads, 2);
+  assert.deepEqual(f.log.archived, ['0']);
+  assert.equal(result.waiting, 11);
+  reads = 0;
+  await hygiene(HYGIENE, f.d, { now: NOW, dry: false, late: () => true });
+  assert.equal(reads, 0, 'an expired pass reads no history');
 });
 
