@@ -72,14 +72,17 @@ So housesitter types only where it sees the password prompt on its own picture, 
 ## housesitter doctor
 
 **Login keychain health (on this Mac):** bare `housesitter doctor` reports a bounded,
-non-interactive status check, also made by the existing scheduled checks. It reads
-only status metadata, never a keychain item. A confirmed lock produces one
+non-interactive status check, also made by the existing scheduled checks. That check
+reads only status metadata, never a keychain item; doctor looks up the secrets your
+config names only once it says unlocked. A confirmed lock produces one
 pending incident and an unlocked status produces one pending recovery update.
 Delivery requires the durable admission adapter owned by #1649; until that is
 connected, scheduled checks explicitly report pending delivery, not a sent notice.
 A timeout or failed check means **unknown**, not locked or a
 revoked sign-in. The incident time is when the lock was first observed, not when
-it began; a changed `securityd` process is reported only after two observations.
+it began; a changed `securityd` process is reported only after two observations
+since the Mac last started. Lock state belongs to a login session, so over SSH doctor shows
+the last reading from the desktop login and records nothing.
 Housesitter does not unlock, restart or change authentication. Native no-prompt
 acceptance remains unverified; synthetic checks do not establish it.
 

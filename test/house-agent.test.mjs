@@ -57,7 +57,7 @@ const loader = `
       proc.kill = () => { throw new Error('Unexpected status helper kill'); };
       note({ keychainHelper: file });
       process.nextTick(() => {
-        proc.stdout.end(file === '/bin/ps' ? '42 Mon Dec 28 22:40:00 2026 /usr/sbin/securityd\\n' : JSON.stringify(made.keychain ?? { flags: 1 }));
+        proc.stdout.end(file === '/bin/ps' ? '42 Mon Dec 28 22:40:00 2026 /usr/sbin/securityd\\n' : JSON.stringify(made.keychain ?? { desktop: true, flags: 1 }));
         proc.emit('close', 0);
       });
       return proc;
@@ -241,6 +241,10 @@ test('only a scheduled check-in with a known Tailscale failure uses the external
   const scheduled = m.job({ offline: true });
   assert.equal(scheduled.status, TAILNET_UNAVAILABLE_EXIT, scheduled.stderr);
   assert.match(scheduled.stderr, /Tailscale is not answering.*then run this again/);
+  assert.equal(scheduled.all.some((x) => x.keychainHelper), false, 'no agent to tell, so no keychain check');
+  const told = mac(t, { ...on, tell: 'ferry' }).job({ offline: true });
+  assert.equal(told.status, TAILNET_UNAVAILABLE_EXIT, told.stderr);
+  assert.ok(told.all.some((x) => x.keychainHelper), 'the keychain is still checked without Tailscale');
   const interactive = m.run(['--json'], { offline: true });
   assert.equal(interactive.status, 1);
   assert.equal(JSON.parse(interactive.stdout).code, 'action-failed');
@@ -291,7 +295,7 @@ test('check-in cleanup permits only its exclusively created keychain lock, never
 });
 
 test('pending or unknown keychain health neither suppresses disk warnings nor misreports an observation failure', (t) => {
-  for (const keychain of [{ flags: 0 }, { osStatus: -25293 }]) {
+  for (const keychain of [{ desktop: true, flags: 0 }, { osStatus: -25293 }]) {
     const m = mac(t, { ...on, tell: 'ferry' });
     const r = m.job({ minute: 0, free: 10, keychain });
     assert.equal(r.status, 0, r.stderr);

@@ -115,15 +115,17 @@ test('only non-secret status flags confirm a lock or unlocked state; failures an
   assert.equal(securityProcess(ps + ps), null);
   assert.equal(securityProcess('42 00:01 securityd'), null);
   for (const [answer, status, why] of [
-    [{ stdout: '{"flags":7}', code: 0 }, 'unlocked', undefined],
-    [{ stdout: '{"flags":6}', code: 0 }, 'locked', undefined],
+    [{ stdout: '{"desktop":true,"flags":7}', code: 0 }, 'unlocked', undefined],
+    [{ stdout: '{"desktop":true,"flags":6}', code: 0 }, 'locked', undefined],
     [{ stdout: '{"osStatus":-25293}', code: 0 }, 'unknown', 'status API returned -25293'],
     [{ stdout: 'PRIVATE_DIAGNOSTIC', code: 0 }, 'unknown', 'invalid status metadata'],
-    [{ stdout: '{"flags":8}', code: 0 }, 'unknown', 'invalid status metadata'],
+    [{ stdout: '{"desktop":true,"flags":8}', code: 0 }, 'unknown', 'invalid status metadata'],
+    [{ stdout: '{"flags":1}', code: 0 }, 'unknown', 'invalid status metadata'],
+    [{ stdout: '{"desktop":false}', code: 0 }, 'unknown', 'this session is not the desktop login'],
     [{ stdout: '{}', code: 0 }, 'unknown', 'invalid status metadata'],
-    [{ stdout: '{"flags":1}', code: 1 }, 'unknown', 'status helper failed'],
-    [{ stdout: '{"flags":1}', code: 0, failed: true }, 'unknown', 'status helper failed'],
-    [{ stdout: '{"flags":0}', code: 0, timedOut: true }, 'unknown', 'status check timed out'],
+    [{ stdout: '{"desktop":true,"flags":1}', code: 1 }, 'unknown', 'status helper failed'],
+    [{ stdout: '{"desktop":true,"flags":1}', code: 0, failed: true }, 'unknown', 'status helper failed'],
+    [{ stdout: '{"desktop":true,"flags":0}', code: 0, timedOut: true }, 'unknown', 'status check timed out'],
   ]) {
     const calls = [];
     const result = await observe({ platform: 'darwin', exec: async (file, args, options) => {
@@ -196,13 +198,43 @@ test('concurrent observers cannot send duplicates and a failed check releases on
   await assert.rejects(pass({ state }), SyntaxError);
 });
 
+test('a session without the desktop, such as SSH, changes nothing and says whose reading it shows', async (t) => {
+  const state = fixture(t), away = async () => ({ status: 'unknown', why: 'this session is not the desktop login', elsewhere: true, process: '9:other' });
+  assert.match(renderHealth(await pass({ state, force: true, check: away })), /this session.*can't read.*No scheduled check has read it yet/);
+  assert.equal(fs.existsSync(fileOf(state)), false);
+  await pass({ state, now: start, check: async () => sample('unlocked') });
+  const saved = fs.readFileSync(fileOf(state), 'utf8');
+  const seen = await pass({ state, now: start + EVERY_MS, check: away });
+  assert.match(renderHealth(seen), /this session.*can't read.*Last reading there: unlocked \(checked 2026-12-28T22:40:00Z\)/);
+  assert.equal(fs.readFileSync(fileOf(state), 'utf8'), saved);
+  assert.equal(readIncidents(state).length, 0);
+});
+
+test("a dead observer's claim whose PID went to another program does not block the next check", async (t) => {
+  const state = fixture(t), claim = path.join(state, `keychain-health.${process.ppid}.00000000-0000-0000-0000-000000000000.lock`);
+  fs.writeFileSync(claim, '');
+  await assert.rejects(pass({ state, now: start, check: async () => sample('locked') }), /Another keychain observation/);
+  fs.utimesSync(claim, new Date('2020-01-01'), new Date('2020-01-01'));
+  assert.equal((await pass({ state, now: start, check: async () => sample('locked') })).status, 'locked');
+  assert.equal(fs.existsSync(claim), false);
+});
+
+test('a restart of the Mac is no securityd crash, a crash shows through a check that hangs, and an unlock ends it', () => {
+  const before = advance({}, sample('unlocked'), start), later = start + EVERY_MS;
+  assert.equal(advance(before, { ...sample('locked', '2:after'), booted_at: start + 1000 }, later).process_changed_at, undefined);
+  const hung = advance(before, { ...sample('unknown', '2:after'), booted_at: start - 1000 }, later);
+  assert.match(renderHealth(hung), /unknown.*process changed between observations.*check it before signing in again/);
+  assert.equal(hung.pending.length, 0);
+  assert.equal(advance(hung, sample('unlocked', '2:after'), later + EVERY_MS).process_changed_at, undefined);
+});
+
 test('real local doctor text, JSON and exit status agree with stored health; blocked keychain skips item lookups', (t) => {
   const home = fixture(t), root = fileURLToPath(new URL('..', import.meta.url));
   const config = path.join(home, 'config.json');
   process.env.FIXTURE_SAFE_VALUE = 'synthetic';
   t.after(() => { delete process.env.FIXTURE_SAFE_VALUE; });
   fs.writeFileSync(config, JSON.stringify({ macs: { studio: { mac_password: 'keychain:fixture/status-only', outbox: { token: 'env:FIXTURE_SAFE_VALUE' } } } }));
-  for (const [metadata, status] of [['{"flags":6}', 'locked'], ['{"osStatus":-25293}', 'unknown']]) {
+  for (const [metadata, status] of [['{"desktop":true,"flags":6}', 'locked'], ['{"osStatus":-25293}', 'unknown']]) {
     const run = (args) => spawnSync(process.execPath, [
       '--experimental-strip-types', '--disable-warning=ExperimentalWarning',
       '--import', new URL('fixtures/keychain-doctor.mjs', import.meta.url).href,
@@ -220,6 +252,29 @@ test('real local doctor text, JSON and exit status agree with stored health; blo
     assert.ok(out.lines.includes(renderHealth(out.keychain_health)));
     assert.equal(readHealth(path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot')).status, status);
   }
+});
+
+test('doctor still reports everything else when the keychain check fails or this session cannot tell', (t) => {
+  const home = fixture(t), root = fileURLToPath(new URL('..', import.meta.url)), state = path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot');
+  const config = path.join(home, 'config.json');
+  fs.writeFileSync(config, JSON.stringify({ macs: { studio: { mac_password: 'keychain:fixture/status-only' } } }));
+  fs.mkdirSync(state, { recursive: true });
+  const run = () => spawnSync(process.execPath, [
+    '--experimental-strip-types', '--disable-warning=ExperimentalWarning',
+    '--import', new URL('fixtures/keychain-doctor.mjs', import.meta.url).href,
+    path.join(root, 'bin', 'housesitter.mjs'), 'doctor',
+  ], { encoding: 'utf8', timeout: 15000, env: { ...process.env, FIXTURE_HOME: home, FIXTURE_STATUS: '{"desktop":false}', HOUSESITTER_CONFIG: config } });
+  const away = run();
+  assert.equal(away.status, 0, away.stderr);
+  assert.match(away.stdout, /login keychain: this session.*can't read[^]*studio:.*Mac password \(not checked: this session can't read the login keychain\)/);
+  fs.writeFileSync(fileOf(state), JSON.stringify(advance({}, sample('locked'), start)));
+  const locked = run();
+  assert.equal(locked.status, 1, locked.stderr);
+  assert.match(locked.stdout, /Last reading there: locked/);
+  fs.writeFileSync(fileOf(state), '{broken');
+  const broken = run();
+  assert.equal(broken.status, 1);
+  assert.match(broken.stdout, /login keychain: not checked \(.*JSON.*\)[^]*studio: 0 endpoint/, broken.stderr);
 });
 
 test('unconfirmed admission never consumes an event, and retries use the same phase key', async (t) => {
