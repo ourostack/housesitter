@@ -311,6 +311,30 @@ for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders 
   } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
 });
 
+test('a partial size survey continues inside a directory, drops vanished roots and leaves preview state untouched', (t) => {
+  const m = mac(), root = path.join(m.home, 'shared'), at = (n) => path.join(root, n);
+  try {
+    for (let i = 0; i < 80; i++) write(path.join(at('a-partial'), `f${String(i).padStart(3, '0')}`));
+    write(path.join(at('b-gone'), 'f'));
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    for (const name of ['lstatSync', 'readdirSync']) {
+      const read = fs[name];
+      t.mock.method(fs, name, (...args) => { t.mock.timers.tick(1); return read(...args); });
+    }
+    const idle = { ...m.deps.idle(), folders: () => fs.readdirSync(root).map(at), processes: () => [], locked: () => false, saved: () => true, gitsIn: () => [] };
+    const run = (more = {}) => sweepIdleScratch({ deps: { ...m.deps, idle, openSnapshot: () => () => false }, now: m.now, quiet: 24 * HOUR, dry: true, temp: true, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 30, ...more });
+    const first = run().nextSize, before = JSON.stringify(first);
+    const offset = (s) => s.queue.find(([i, rel]) => s.roots[i] === at('a-partial') && rel === '')?.[2];
+    assert.ok(offset(first) > 0, 'the cut is inside the directory, not just at its root');
+    fs.rmSync(at('b-gone'), { recursive: true }); write(path.join(at('c-new'), 'f'));
+    const second = run({ nextSize: first }).nextSize;
+    assert.ok(offset(second) > offset(first), 'the next preview advances beyond the same directory entries');
+    assert.equal(JSON.stringify(first), before, 'a preview does not mutate its input checkpoint');
+    assert.ok(!second.roots.includes(at('b-gone')) && second.roots.includes(at('c-new')));
+    assert.equal(files(at('a-partial')).length, 80, 'the preview removed no files');
+  } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
+});
+
 test('more idle scratch than one run can check has all been checked after a few runs with the same short limit', async () => {
   const m = mac(), names = Array.from({ length: 12 }, (_, i) => `s${String(i).padStart(2, '0')}`), runs = [], WHY = 'a git checkout in it has commits that are not on a remote';
   const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: (d) => { runs.at(-1).push(path.basename(d)); slowly(700); return d.endsWith('s11') || WHY; } });
