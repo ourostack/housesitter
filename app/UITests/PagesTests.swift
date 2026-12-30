@@ -11,19 +11,13 @@ import XCTest
         let feel = OuroFeel(app)
         func save(_ page: String) { sleep(2); feel.expect(feel.savePage(page)) }
 
-        // What people open Housesitter to do, a page at a time, so the review can count the taps.
+        // For the sample's first two minutes Housesitter is still at Studio's screen, and Studio's page says more.
         start()
-        save("Main job 1: The house")
         tapAboveTheBox(see("Studio"), in: app)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 40), "the Mac didn't open")
-        // For the sample's first two minutes Housesitter is still at this Mac's screen, and its page says more.
         let busy = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Using its screen'")).firstMatch
         XCTAssertTrue(busy.waitForNonExistence(timeout: 180), "Housesitter is still using the Mac's screen")
-        save("Main job 2: A Mac")
-        control.tap()
-        _ = see("Trackpad")
-        save("Main job 3: Controlling it")
 
         start()
         app.buttons["Ask Housesitter"].firstMatch.tap()
@@ -83,6 +77,17 @@ import XCTest
         save("First run 1: Tailscale is off")
         start(looked: "NO")
         save("First run 2: The house")
+
+        // What people open Housesitter to do, a page at a time, so the review can count the taps. Last, because the review
+        // then goes back to the house from where this ends and looks at it again.
+        start()
+        save("Main job 1: The house")
+        tapAboveTheBox(see("Studio"), in: app)
+        XCTAssertTrue(control.waitForExistence(timeout: 40), "the Mac didn't open")
+        save("Main job 2: A Mac")
+        control.tap()
+        _ = see("Trackpad")
+        save("Main job 3: Controlling it")
     }
 
     /// Asks the made-up Macs to hold their answers, or to give them (scripts/page-sample.py).

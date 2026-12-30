@@ -1105,6 +1105,32 @@ test('without configuration a failed information notice retries with prompt fact
   assert.equal(new Set(attempts.filter((a) => a.inboundKey).map((a) => a.inboundKey)).size, 1);
 });
 
+test('an information notice to ouro-v2 is sent once it has the receipt, under a key that leaves the prompt\'s own free', async (t) => {
+  const state = stateOf(t), home = path.join(state, 'home'), config = path.join(state, 'config.json'), turns = [], accepted = new Set();
+  fs.mkdirSync(path.join(home, 'AgentBundles', 'synthetic-agent.ouro', 'state'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'AgentBundles', 'synthetic-agent.ouro', 'state', 'daemon.json'), '{}');
+  fs.writeFileSync(config, '{}');
+  process.env.HOUSESITTER_CONFIG = config;
+  t.after(() => { delete process.env.HOUSESITTER_CONFIG; });
+  const tell = realTell({ state, home, agent: 'synthetic-agent', has: (key) => accepted.has(key), messageRun: async () => assert.fail('ouro-v2 does not read the queue'),
+    turn: async (o) => { turns.push(o); return { code: 1, stderr: 'no receipt from ouro-v2', timedOut: true }; } });
+  const look = async (min) => {
+    await tellOfPrompts([window(1)], tell, { state, name: 'Test Mac', causes: [], deps, now: T0 + min * MIN });
+    return JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0];
+  };
+  const episode = await look(5);
+  assert.equal(episode.outcome, 'informational-timed-out', 'a turn still running is not a receipt');
+  await look(10);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[1].inboundKey, turns[0].inboundKey);
+  assert.notEqual(turns[0].inboundKey, episode.inboundKey);
+  assert.equal(turns[0].text.match(/take no action/g).length, 1);
+  assert.equal(turns[0].notice, null);
+  accepted.add(turns[0].inboundKey);
+  assert.equal((await look(20)).outcome, 'informational-sent', 'it was accepted after the wait ended');
+  assert.equal(turns.length, 2, 'and is not sent again');
+});
+
 test('a failed information notice stays on its information-only route even after configuration changes', async (t) => {
   const state = stateOf(t), sent = [], options = { state, causes: [], now: T0 + 5 * MIN };
   const initial = promptDelivery(options);

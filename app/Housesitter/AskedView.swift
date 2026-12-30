@@ -206,7 +206,7 @@ private extension Wanted.Holder {
         let who = agent.name.typeset, place = "on \(macs.title(of: agent.mac))"
         if agent.quiet { return "\(who) had it \(place), \(agent.since)" }
         if now { return "\(who) is on it, \(place)" }
-        return next.map { "\(who) carries on \($0.said), \(place)" } ?? "\(who) carries on when what it waits for is ready, \(place)"
+        return next.map { "\(who) continues \($0.said), \(place)" } ?? "\(who) continues when what it waits for is ready, \(place)"
     }
 }
 
