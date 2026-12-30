@@ -124,7 +124,7 @@ import Observation
             for kvm in others {
                 if records[kvm.url] == nil { records[kvm.url] = Record(said: Self.kept(kvm, store)) }
                 // What was on its way when the app last had this one first.
-                if outgoing == nil, var it = Self.unsent(kvm, store) { 
+                if outgoing == nil, var it = Self.unsent(kvm, store) {
                     it.kvm = it.kvm ?? kvm.url
                     outgoing = it
                     store.removeObject(forKey: "outgoing \(kvm.url)")
@@ -365,7 +365,8 @@ import Observation
         guard let it = outgoing else { return }
         let id = UUID().uuidString.lowercased()
         renamed[id] = renamed[it.id] ?? it.id
-        (outgoing?.id, outgoing?.taking) = (id, nil)
+        outgoing?.id = id
+        outgoing?.taking = nil
     }
 
     /// Says what becomes of a message this KVM holds, once that is known: another has it, or none has and it goes ahead here.
@@ -434,7 +435,8 @@ import Observation
         if been.contains(to.url) { rename() }
         outgoing?.kvm = to.url
         outgoing?.tried = been
-        (outgoing?.taken, outgoing?.taking) = (nil, nil)
+        outgoing?.taken = nil
+        outgoing?.taking = nil
         outgoing?.state = .sending
         await deliver(to)
     }
@@ -488,15 +490,15 @@ import Observation
 
     private var merged: [Row] {
         let quiet = all.contains(where: answers) ? Set(all.filter(dead).map(\.url)) : [], first = renamed
-        let records = all.map { kvm in
-            (kvm.url, (records[kvm.url]?.said ?? []).map { row in
+        let every = all.map { kvm in
+            (kvm: kvm.url, said: (records[kvm.url]?.said ?? []).map { row in
                 var row = row
                 row.id = row.id.map { first[$0] ?? $0 }
                 return row
             })
         }
         let stuck = { (row: Row) in row.said.held == true && !quiet.contains(row.kvm) && self.foreign(row.said.id ?? "", row.kvm) && self.all.contains { $0.url != row.kvm && self.dead($0) } }
-        return Self.merge(records, silent: quiet).flatMap { row in
+        return Self.merge(every, silent: quiet).flatMap { row in
             stuck(row) ? [row, Row(said: Said(from: .app, text: "This came from another phone, which may have sent it to another KVM too. Housesitter reads it once that phone opens this chat, or that KVM is back. Ask again if you need it now.", id: row.said.id), kvm: row.kvm)] : [row]
         }
     }
