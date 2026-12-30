@@ -3039,9 +3039,9 @@ def restart_step(r, look, began, ended=None, cfg=BOOT):
     question. A screen somebody locked looks the same as a restart's, so what tells them apart is that nobody can have used
     the Mac in between: from the start-up look on, no more than restart_look_sec passes without a look that shows it
     starting or at its login screen. Nothing else counts, a dark screen included: a full-screen terminal is dark too, and
-    so is a Mac used on another display. After longer than that it is over, and so it is at a start-up look that follows
-    the login screen or anything unknown: a virtual machine shows the same one. Only the Mac enumerating the keyboard
-    again begins anew (boot_tick), or allows more darkness before the next start-up look (`again`).
+    so is a Mac used on another display. After longer than that it is over, and so it is at a start-up look after two
+    unknown ones: a virtual machine shows the same picture. From the login screen only FileVault proves a new restart
+    (boot_tick clears `stopped`). The Mac enumerating the keyboard again (`again`) allows more darkness before that look.
     `began` and `ended` are when this look did, in seconds on a clock that nothing sets back (the KVM's uptime). The
     picture is from somewhere between them, so a gap runs from the start of one look to the end of the next."""
     if not r or r["phase"] == "over":
@@ -3057,13 +3057,13 @@ def restart_step(r, look, began, ended=None, cfg=BOOT):
     if r["phase"] != "starting":
         more = r.get("again") is not None and began - r["again"] <= cfg["restart_blind_sec"]
         if look == "start":
-            return over if r["phase"] == "login" or r.get("strange") or (lost and not more) else {"phase": "proved", "proof": began, "look": began}
+            return over if r.get("strange") or (lost and not more) else {"phase": "proved", "proof": began, "look": began}
         if lost:
-            return r if more and look == "dark" and r["phase"] == "proved" else over
+            if not (more and look == "dark"):
+                return over
+            return r if r["phase"] == "proved" else {"phase": "starting", "proof": r["again"], "look": began}
         if look == "login":
-            return dict(r, look=began, dark=False) if r["phase"] == "login" else {"phase": "login", "proof": r["proof"], "look": began, "since": began if ended is None else ended}
-        if look == "dark":
-            return dict(r, dark=True)
+            return dict(r, look=began) if r["phase"] == "login" else {"phase": "login", "again": r.get("again"), "proof": r["proof"], "look": began, "since": began if ended is None else ended}
         return dict(r, odd=True, strange=bool(r.get("odd"))) if look == "other" else r
     # Nothing is trusted before a start-up look, and a KVM that has just started has no picture at first.
     if look == "login" or began - r["proof"] > cfg["armed_min"] * 60 or (lost if look == "other" else gap > cfg["restart_blind_sec"]):
@@ -3084,12 +3084,16 @@ def boot_armed(bw, now, cfg=BOOT):
 
 
 NOT_LOGGED_IN = "it restarted to its login screen, and its housesitter can't log it in: %s"
+FLASHED = "it typed the password, something else showed for a moment, and the login screen is back. If you logged in and locked it, there is nothing to do"
 
 
 def reports_stopped(bw, heard, until, cfg=BOOT):
     """Did the Mac's own watch, which reports every minute while somebody is logged in, report until just before `until`?
     Only then does its silence mean that nobody is. An update restarts a Mac more than once: what was true at the
-    first restart holds at the next, while the start-up picture was there and nothing has reported."""
+    first restart holds at the next, while the start-up picture was there and nothing has reported. Once the login screen
+    has been there (`waited`), somebody may have used the Mac, so it takes a report from after that."""
+    if bw.get("waited") and not bw.get("reported"):
+        return False
     recent = lambda at: bool(at) and 0 <= until - at <= cfg["restart_heard_sec"] * 1000  # noqa: E731
     return recent(heard) or bool(bw.get("stopped") and recent(bw.get("proof_at")) and (heard or 0) <= (bw.get("began_at") or 0))
 
@@ -3108,7 +3112,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     up = kvm_up_s if kvm_up_s is not None else now / 1000
     if obs.get("kvm_boot") and obs["kvm_boot"] != bw.get("kvm_boot"):
         # The KVM itself rebooted: kernel time (dmesg) started again from zero, so the old mark means nothing.
-        bw.update(stopped=bool(bw.get("tick_at")) and reports_stopped(bw, obs.get("heard"), bw["tick_at"], cfg), began_at=now, reported=None)
+        bw.update(stopped=bool(bw.get("tick_at")) and reports_stopped(bw, obs.get("heard"), bw["tick_at"], cfg), waited=bool(bw.get("waited") and not bw.get("reported")), began_at=now, reported=None)
         if bw.get("kvm_boot"):
             bw.update(usb_seen=None, proof_at=None, typed_at=None)
         bw["kvm_boot"] = obs["kvm_boot"]
@@ -3128,11 +3132,10 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         dark = bw.get("dark_at")
         if dark is not None and 0 <= now - dark <= cfg.get("boot_dark_sec", 180) * 1000:  # "later" than now: from before the clock was lost
             bw.update(usb_seen=obs["usb"], boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None, login_noted=None)
-            following = bw.get("restart") or {}
-            if following.get("phase") == "proved":  # a starting Mac can enumerate twice; from darkness, it may be a second restart
-                bw["restart"] = dict(following, again=up) if following.get("dark") else following
-            elif not (following.get("phase") == "login" and not following.get("dark")):
-                bw.update(stopped=reports_stopped(bw, obs.get("heard"), now, cfg), began_at=now, reported=None)
+            if (bw.get("restart") or {}).get("phase") in ("proved", "login"):  # a starting Mac can enumerate twice, or restart again
+                bw["restart"] = dict(bw["restart"], again=up)
+            else:
+                bw.update(stopped=reports_stopped(bw, obs.get("heard"), now, cfg), waited=bool(bw.get("waited") and not bw.get("reported")), began_at=now, reported=None)
                 bw.update(restart={"phase": "starting", "proof": up, "look": up}, proof_at=None, typed_at=None)
             note = "boot seen (a restart, or a wake): the screen went dark, then the Mac enumerated the KVM's keyboard again"
         else:
@@ -3143,6 +3146,10 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     look = restart_look(dict(obs, stopped=bw.get("stopped")), cfg)
     bw["restart"] = restart_step(bw.get("restart"), look, up, obs.get("ended"), cfg)
     phase = (bw["restart"] or {}).get("phase")
+    if phase == "login":
+        bw.update(stopped=False, waited=True)
+    if phase == "typed" and look == "other":
+        bw["flashed"] = True
     if bw.get("typed_at") and phase != "typed":
         # The login screen went away after the password, or it lost sight of it. Never call that password wrong: a Mac
         # that stays at its login screen after all is told of by quiet_restart.
@@ -3199,9 +3206,9 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         if bw.get("proof_at") and obs.get("used") and not ready:
             return bw, None, note  # somebody has logged in since: the Mac is at work behind this screen
         if bw.get("proof_at"):
-            bw["stuck"] = NOT_LOGGED_IN % (bw.get("tried_why") or "the password it typed didn't open it" if typed else
+            bw["stuck"] = NOT_LOGGED_IN % (bw.get("tried_why") or (FLASHED if bw.get("flashed") else "the password it typed didn't open it") if typed else
                                            "something that runs only after a login has reported since. If you logged in and locked it, there is nothing to do" if ready else
-                                           "it lost sight of the screen for a while, so somebody may have logged in and locked it since")
+                                           "it lost sight of the screen or saw something it doesn't know, so somebody may have logged in and locked it since")
             bw["restart"], bw["typed_at"] = {"phase": "over"}, None
         else:
             bw["stuck"] = "it restarted or woke, and %s is on the KVM's picture. If you locked it, there is nothing to do" % (
@@ -3214,7 +3221,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         return bw, "steps", ("the Mac booted to the login window's list of users it was taught; it clicks the account and types at the prompt that follows" if grid else
                              "the Mac booted to the lock screen it was taught, with its password field hidden; it shows the field and types there")
     if not obs.get("prompt_visible"):
-        if phase in ("proved", "login", "typed"):
+        if phase in ("proved", "login", "typed") or (phase == "starting" and look == "dark"):
             return bw, None, note  # it may still log in, or just has: this picture has to stay before it means anything
         bw["stuck"] = "no password prompt it was taught is on the KVM's own picture after the boot (it reads as %s); blind unlock is unsupported, so it never types" % kind
         if bw.get("blind_noted") or bw.get("unknown_noted") or bw.get("login_noted"):
@@ -3270,6 +3277,9 @@ def quiet_restart(bw, now, watcher_at, desktop):
     return watcher_at < r if watcher_at else not desktop
 
 
+NOT_TYPED = "nothing was typed: "
+
+
 def login_seen(f):
     """Is this a login or lock screen the sitter was taught?"""
     seen = prompt_seen(f)
@@ -3278,7 +3288,7 @@ def login_seen(f):
 
 def tell_quiet(cfg, kvmd, log, now, run=subprocess.run, already_told=False, tried=False, opened=False):
     """Say what is on the screen of a Mac that restarted and did not come back, and keep the picture. Types nothing.
-    `tried`: it was logged in here and has no watch to say so, so anything but a login screen on its picture means it
+    `tried`: its password was typed here and has no watch to say so, so anything but a login screen on its picture means it
     worked. `opened`: something else has shown since, so a dark screen says nothing, and a login screen may be a lock."""
     try:
         raw = frame_raw(kvmd, run=run)
@@ -3327,8 +3337,8 @@ def restart_login(cfg, kvmd, st, now, note, log, secret=None):
         b["restart"] = held
     elif "the desktop is back" not in res and not res.startswith(("already", "refused: the login screen")):  # those say themselves that somebody may be there
         # A login can take a while, and somebody may have logged in just then, so boot_tick looks again before it says why.
-        b["opened"] = OPENED in res
-        b["tried_why"] = None if res.startswith("typed") else res[len("refused: "):] if res.startswith("refused: ") else res
+        b["opened"], b["flashed"] = OPENED in res, False
+        b["tried_why"] = None if res.startswith("typed") else NOT_TYPED + res[len("refused: "):] if res.startswith("refused: ") else res
         if b["opened"]:
             b.update(typed_at=None, boot_at=None, pending=None)
         else:
@@ -3390,7 +3400,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     watcher_at = (st.get("watcher") or {}).get("at")
     told = bool(b2.get("told_at")) and b2["told_at"] >= (b2.get("restart_at") or now)
     if quiet_restart(b2, now, watcher_at, act == "desktop" or (st.get("desktop_at") or 0) > (b2.get("restart_at") or now)):
-        if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at, b2.get("tried_at")), tried=bool(b2.get("tried_at")) and not watcher_at, opened=bool(b2.get("opened"))):
+        if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at, b2.get("tried_at")), tried=bool(b2.get("tried_at")) and not (b2.get("tried_why") or "").startswith(NOT_TYPED) and not watcher_at, opened=bool(b2.get("opened"))):
             b2["told_at"] = now
     st["boot"] = b2
     if act == "desktop":

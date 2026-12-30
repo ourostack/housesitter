@@ -1099,7 +1099,7 @@ class RestartOrLock(Base):
         for lit in (30, 50):
             self.fresh()
             self.assertLeftAlone(self.run_mac(*self.restart((lit, self.LOGIN), (60, self.DARK), (200, self.LOGIN))), lit)
-            self.assertIn("it lost sight of the screen for a while", self.sent[0][1])
+            self.assertIn("it lost sight of the screen or saw something", self.sent[0][1])
             self.fresh()
             self.assertLeftAlone(self.run_mac(*self.restart((lit, self.LOGIN), (900, self.DARK))), lit)
             self.assertIn("nothing it runs after login has reported since", self.sent[0][1])
@@ -1135,13 +1135,45 @@ class RestartOrLock(Base):
 
     def test_a_second_restart_ends_logged_in(self):
         logo = self.LOGO["logo-large"]
-        for dark in (9, 30, 75):  # from the login screen
-            for enumerates in (3, dark - 3):
+        lesson = [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3]
+        for dark, enumerates in ((9, 3), (9, 6), (30, 3), (30, 27), (75, 72)):  # from the login screen, only FileVault proves it
+            for start, typed in ((self.FILEVAULT, [b"correct horse"]), (logo, [])):
                 self.fresh()
-                self.assertEqual(self.run_mac(*self.restart((24, self.LOCKED), (dark, self.DARK), (9, logo), (6, self.DARK), (200, self.LOCKED)), again=(45 + enumerates,)).typed(), [b"correct horse"], (dark, enumerates))
+                old_lesson(W, lesson, "filevault", kind="boot")
+                k = self.run_mac(*self.restart((24, self.LOCKED), (dark, self.DARK), (9, start), (6, self.DARK), (200, self.LOCKED)), again=(45 + enumerates,), opens="desktop")
+                self.assertEqual(k.typed(), typed, (dark, enumerates))  # at FileVault itself where that stands long enough
+                if not typed:
+                    self.assertEqual(len(self.sent), 1, (dark, enumerates))
+        self.fresh()  # the screen flickers there, and the keyboard comes back
+        self.assertEqual(self.run_mac(*self.restart((6, self.LOCKED), (6, self.DARK), (200, self.LOCKED)), again=(28,), opens="desktop").typed(), [b"correct horse"])
         for bare in (3, 18, 40):  # an update's second part
             self.fresh()
             self.assertLoggedIn(self.run_mac((6, self.DARK), (30, logo), (6, self.DARK), (bare, self.ALONE), (30, logo), (6, self.DARK), (200, self.LOGIN), again=(39,)), bare)
+        self.fresh()  # the keyboard comes back just as the screen goes dark
+        self.assertLoggedIn(self.run_mac((6, self.DARK), (30, logo), (18, self.DARK), (30, logo), (6, self.DARK), (200, self.LOGIN), again=(36,)))
+
+    def test_the_keyboard_coming_back_never_reopens_a_used_mac(self):
+        logo, app = (12, self.LOGO["logo-large"]), (3, self.APP)
+        for used, again in ((150, 198), (60, 75), (60, 48)):
+            self.fresh()
+            k = self.run_mac(*self.restart((24, self.LOCKED), (used, self.TERMINAL), logo, app, (120, self.LOCKED)), user_in=45, watch="silent", again=(again,))
+            self.assertEqual(k.posts, [], (used, again))
+
+    def test_a_mac_nothing_was_typed_at_is_told_of(self):
+        """Its account's tile was clicked, and the field that came up is one it wasn't taught."""
+        old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
+        k = self.run_mac((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK), (760, self.LOGIN), watch=False, odd=[(82, 9999)])
+        self.assertEqual((k.typed(), len(self.sent)), ([], 1), self.sent)
+
+    def test_it_never_says_it_will_not_type_and_then_does(self):
+        k = self.run_mac((6, self.DARK), (33, self.TERMINAL), (9, self.LOGO["logo-large"]), (6, self.DARK), (200, self.LOCKED), opens="desktop")
+        self.assertEqual((k.typed(), self.sent), ([b"correct horse"], []))
+
+    def test_a_password_that_may_have_worked_is_not_called_wrong(self):
+        old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
+        self.run_mac((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK), (84, self.LOCKED), (3, self.APP), (300, self.LOCKED), watch=False, opens=None)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("something else showed for a moment", self.sent[0][1])
 
     def test_a_virtual_machine_starting_in_a_session_after_the_restart(self):
         """The Mac's own watch died with the restart, so only the pictures tell."""
