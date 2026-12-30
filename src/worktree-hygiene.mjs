@@ -609,8 +609,8 @@ export function realHygieneDeps(x) {
       else if (r.wtype === 'branch') {
         // Its branch is gone locally: nothing local to lose, so a merged or closed PR for it is the proof.
         const list = prs();
-        const f = prFacts(list, r.branch, null);
-        const ended = !f.open && Array.isArray(list) ? list.find((p) => p.headRefName === r.branch && p.state !== 'OPEN') : null;
+        const f = ownPr(primary, r.branch, null, list);
+        const ended = !f.open && Array.isArray(list) ? [...list, ...(branchPrCache.get(`${primary}\0${r.branch}`) || [])].find((p) => p.headRefName === r.branch && p.state !== 'OPEN') : null;
         tips.push({ hung: false, dirty: false, unpushed: false, detached: false, landedBy: null, pr: { ...f, done: ended ? `PR #${ended.number} ${ended.state.toLowerCase()} and the branch is gone` : null } });
       }
     }
