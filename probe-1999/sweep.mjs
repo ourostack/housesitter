@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-const [name, slow, days] = process.argv.slice(2), mac = process.platform === 'darwin', H = os.homedir();
+const [name, slow, days, fast] = process.argv.slice(2), mac = process.platform === 'darwin', H = os.homedir();
 const pkg = path.join(execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim(), '@ouro.bot/housesitter'), version = JSON.parse(fs.readFileSync(`${pkg}/package.json`)).version;
 const bin = `${pkg}/bin/housesitter.mjs`;
 console.log('installed', pkg, version, '| says', execFileSync(process.execPath, [bin, '--version'], { encoding: 'utf8' }).trim());
@@ -14,7 +14,7 @@ const git = (cwd, ...a) => { const r = spawnSync('/usr/bin/git', ['-c', 'user.na
 const pad = (i) => String(i).padStart(6, '0');
 const hollow = (n, from = 0) => { for (let i = from; i < from + n; i++) { fs.mkdirSync(`${T}/posts-site-test-${pad(i)}/a`, { recursive: true }); fs.mkdirSync(`${T}/posts-site-test-${pad(i)}/b`); } };
 const tiny = (n) => { for (let i = 0; i < n; i++) { fs.mkdirSync(`${T}/cfg-${pad(i)}`); fs.writeFileSync(`${T}/cfg-${pad(i)}/settings.json`, '{"a":1}\n'); } };
-const crowd = { report: [100000, 20000, 0], checkouts: [60000, 10000, 300], small: [100, 50, 0] }[name];
+const crowd = { report: [24000, 12000, 0], growing: [24000, 12000, 0], checkouts: [12000, 6000, 200], small: [100, 50, 0] }[name];
 hollow(crowd[0]); tiny(crowd[1]);
 const work = `${H}/probe-git`; fs.mkdirSync(work, { recursive: true }); git(work, 'init', '--bare', 'far.git');
 const clone = (dir) => { git(work, 'clone', '-q', `${work}/far.git`, dir); };
@@ -34,12 +34,13 @@ const list = () => [shared, own].filter(Boolean).flatMap((r) => fs.readdirSync(r
 console.log(`START v${version} | ${name}, ${slow} ms | empty ${left('posts-')} tiny ${left('cfg-')} checkouts ${left('repo-')} | ${list().filter(at).map((d) => path.basename(d)).join(' ')}`);
 for (let day = 1; day <= Number(days); day++) {
   const ahead = 24 + day * 25, soon = new Date(Date.now() + (ahead - 2) * 3600000);
+  if (name === 'growing' && day > 1) hollow(2400, 24000 + (day - 2) * 2400);
   fs.utimesSync(`${T}/zz-keep-recent/payload.bin`, soon, soon);
   const began = Date.now(), before = left('posts-');
-  const r = spawnSync(process.execPath, [bin, 'build-sweep', '--if-due', '--json'], { encoding: 'utf8', maxBuffer: 1e9, timeout: 3600000, env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: H, NODE_OPTIONS: `--import=${process.cwd()}/slow.mjs`, FAST: '1', SLOW: slow, DAY: String(ahead), ROOTS: [shared, own].filter(Boolean).join(':') } });
+  const r = spawnSync(process.execPath, [bin, 'build-sweep', '--if-due', '--json'], { encoding: 'utf8', maxBuffer: 1e9, timeout: 3600000, env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: H, NODE_OPTIONS: `--import=${process.cwd()}/slow.mjs`, FAST: fast, SLOW: slow, DAY: String(ahead), ROOTS: [shared, own].filter(Boolean).join(':') } });
   let j = {}; try { j = JSON.parse(r.stdout); } catch { console.log('NO JSON', r.status, r.stdout.slice(0, 600), r.stderr.slice(0, 1500)); }
   const kept = Object.entries(j.kept ?? {}).filter(([k]) => k.startsWith('temp folder')).map(([k, v]) => `${k.slice(13)}: ${v}`).join('; ');
-  console.log(`DAY ${day} v${version} | ${name}, ${slow} ms | exit ${r.status} ${j.action} ${j.why ?? ''} | took ${((Date.now() - began) / 60000).toFixed(1)} min by its clock | empty ${before} -> ${left('posts-')} | tiny ${left('cfg-')} | checkouts ${left('repo-')} | big ones gone today: ${(j.removed ?? []).map((x) => path.basename(x.dir)).filter((d) => at(d)).join(' ') || 'none'} | still there: ${list().filter(at).map((d) => path.basename(d)).join(' ')}`);
+  console.log(`DAY ${day} v${version} | ${name}, ${slow} ms | exit ${r.status} ${j.action} ${j.why ?? ''} | took ${((Date.now() - began) * Number(fast) / 60000).toFixed(1)} min by its clock | empty ${before} -> ${left('posts-')} | tiny ${left('cfg-')} | checkouts ${left('repo-')} | big ones gone today: ${(j.removed ?? []).map((x) => path.basename(x.dir)).filter((d) => at(d)).join(' ') || 'none'} | still there: ${list().filter(at).map((d) => path.basename(d)).join(' ')}`);
   console.log(`   kept: ${kept} | largest kept: ${(j.largest_kept ?? []).slice(0, 4).map((x) => `${path.basename(x.dir)} (${x.why})`).join(', ')}${r.stderr ? ` | said: ${r.stderr.slice(0, 300)}` : ''}`);
 }
 const odd = list().filter((d) => /housesitter-(removing|emptying)$/.test(d));

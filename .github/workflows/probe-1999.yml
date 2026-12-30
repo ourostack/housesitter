@@ -3,7 +3,7 @@ on: { push: { branches: ['probe/1999-released-fixes'] } }
 permissions: { contents: read }
 jobs:
   sweep:
-    strategy: { fail-fast: false, matrix: { os: [macos-latest], tag: [v0.6.294, v0.6.295], crowd: [report, checkouts] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-latest], tag: [v0.6.294, v0.6.295], crowd: [report, growing, checkouts] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     steps:
@@ -16,7 +16,7 @@ jobs:
       - run: |
           cd probe-1999
           clean() { find "$1" -mindepth 1 -maxdepth 1 \( -name 'posts-*' -o -name 'cfg-*' -o -name 'repo-*' -o -name 'zz-*' -o -name 'aa-old*' \) -exec rm -rf {} + ; }
-          for c in "small 0 1" "${{ matrix.crowd }} 0 4"; do
+          for c in "small 1 1 10" "${{ matrix.crowd }} 1 8 10"; do
             echo "== $c"; node sweep.mjs $c || echo "PROBE BROKE: $c"
             clean /private/tmp; if [ "$RUNNER_OS" = macOS ]; then clean "$(getconf DARWIN_USER_TEMP_DIR)"; fi
             rm -rf "$HOME/probe-git" "$HOME/AgentBundles" "$HOME/Library/Caches/housesitter"
