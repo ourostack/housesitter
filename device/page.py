@@ -438,6 +438,7 @@ DEEDS = {
 # Why, where the sitter's record holds only who asked.
 WHY = {
     ("unlock", "boot-watch"): "It had started and was waiting for its password.",
+    ("unlock", "restart"): "It had restarted and was waiting at its login screen.",
     ("unlock", "rules"): "It was waiting for its password.",
     ("unlock", "want-desktop"): "Its screen was needed for some work.",
     ("power_cycle", "rules"): "It was frozen.",
