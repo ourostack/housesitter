@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { ouroDb, PAGE_PORT } from './check-in.mjs';
 import { readJson } from './recovery.mjs';
 
@@ -111,10 +112,49 @@ export function askedOf(agent, file, { home = os.homedir(), run = spawnSync, now
 
 /** Gives it to each KVM that said in its answer to the check-in that this Mac is signed in as its owner. No other gets a word of it. */
 export async function tellAsked(answers, report, { fetchFn = fetch } = {}) {
-  return Promise.all(answers.filter((a) => a.ok && a.asked).map(async ({ kvm }) => {
+  return Promise.all(answers.filter((a) => a.ok && a.asked === true).map(async ({ kvm }) => {
     try {
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/asked`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report), signal: AbortSignal.timeout(20000) });
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/asked`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report), signal: AbortSignal.timeout(20000) });
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
   }));
+}
+
+const missed = (e) => console.error(`what the owner asked for was not sent, so the app says since when: ${e.message}`);
+
+/** One read per pass, only after the first KVM admits it. A later full check-in can admit an older KVM. */
+export function shareAsked({ tell, agent }, dir) {
+  const sent = new Set();
+  let report;
+  return async (answers, net) => {
+    const ready = answers.filter((a) => a.ok && a.asked === true && !sent.has(a.kvm));
+    if (!ready.length) return;
+    try {
+      if (report === undefined) report = askedOf(tell, path.join(dir, 'check-in-asked.json'));
+      if (!report) return;
+      for (const a of ready) sent.add(a.kvm);
+      for (const t of await tellAsked(ready, { ...report, agent: agent ?? tell }, net)) {
+        if (!t.ok) {
+          sent.delete(t.kvm);
+          console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
+        }
+      }
+    } catch (e) { missed(e); }
+  };
+}
+
+/** launchd starts no second check-in while this one is busy. Even synchronous Mac probes must leave the list a turn. */
+export function keepAsked({ name, kind, tell, agent }, dir) {
+  try {
+    const worker = new Worker(new URL('./asked-worker.mjs', import.meta.url), { workerData: { fleet: { name, kind, tell, agent }, dir } });
+    const ended = new Promise((resolve) => worker.once('exit', resolve));
+    worker.on('error', missed);
+    return {
+      admitted(answers, net) {
+        const ready = answers.filter((a) => a.ok && a.asked === true).map(({ kvm, ok, asked }) => ({ kvm, ok, asked }));
+        if (ready.length) worker.postMessage({ answers: ready, kvms: ready.map((a) => a.kvm), via: net.via, tun: net.status?.TUN ?? net.tun });
+      },
+      stop() { worker.postMessage(null); return ended; },
+    };
+  } catch (e) { missed(e); return null; }
 }

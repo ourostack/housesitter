@@ -243,7 +243,7 @@ def save(name, value):
     os.replace(path + ".new", path)
 
 
-def check_in(body, device, now=None, here="", owner=False):
+def check_in(body, device, now=None, here="", owner=False, asked_only=False):
     """The Mac at this tailnet address says it's here, or that it's leaving. Returns None, or what is wrong with what it sent."""
     now = now or int(time.time() * 1000)
     if not isinstance(body, dict) or not line(body.get("name"), 64):
@@ -257,6 +257,12 @@ def check_in(body, device, now=None, here="", owner=False):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
+        if asked_only and device in known:
+            # A list is not a fresh reading of this Mac's health or of any other KVM.
+            if not known[device].get("takes"):
+                known[device]["takes"] = True
+                save("macs.json", known)
+            return None
         known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
                          "for": load("config.json", {}).get("owner") if owner else None,  # the KVM can be given a new owner before this Mac is heard again
                          "since": known[device].get("since", 0) if device in known else now}  # 0: here before this was kept
@@ -1145,7 +1151,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/api/check-in":
                 # Tailscale sets X-Forwarded-For to the caller's tailnet address, whatever the client sent.
                 device = self.headers.get("X-Forwarded-For", "")
-                wrong = check_in(body, device, here=self.here(), owner=self.owners())
+                asking = isinstance(body, dict) and "asked_from" in body and body.get("takes") is True
+                if asking:
+                    if not self.owners():
+                        return self.answer(200, {"ok": True, "asked": False})
+                    body = {"name": body["asked_from"], "agent": body.get("agent"), "kind": body.get("kind"), "takes": True}
+                wrong = check_in(body, device, here=self.here(), owner=self.owners(), asked_only=asking)
                 if not wrong:
                     said = {"ok": True}
                     if body.get("house") is True:

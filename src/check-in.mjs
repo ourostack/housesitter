@@ -48,7 +48,7 @@ export const lastNet = ({ status, via }) => ({ via, tun: status.TUN, kvms: kvmsO
 /** That tailnet again, or null. Whether a KVM is still on, only asking it can tell. */
 export function netAgain(last) {
   if (!Array.isArray(last?.kvms) || !last.kvms.length || !Array.isArray(last.via)) return null;
-  return { fetchFn: through(last.via, last.tun), kvms: last.kvms.map((kvm) => ({ kvm, online: true })) };
+  return { fetchFn: through(last.via, last.tun), kvms: last.kvms.map((kvm) => ({ kvm, online: true })), via: last.via, tun: last.tun };
 }
 
 /** The part of `fetch` used here, over `tailscale nc`. TLS runs inside it, so the KVM's certificate is still checked. */
@@ -289,7 +289,8 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
 export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
+      const body = rec.asked_from ? rec : { ...rec, kvms: kvms.map(({ silent, ...k }) => k) };
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
       if (r.ok && (rec.house || rec.takes)) { const { house, asked } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes && asked === true ? { asked } : {}) }; }
       return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
