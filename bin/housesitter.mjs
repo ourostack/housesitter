@@ -8,7 +8,7 @@ import { configPath, loadConfig, macConfig, macName, secretStore, saveConfig, up
 import { adopt, defaultRefs, fakeDeps, hostIfconfig, pushPeerTrust, realDeps } from '../src/adopt.mjs';
 import { night, render } from '../src/demo.mjs';
 import { accessLine, adminFacts, buildDoctor, kvmAlertItems, renderDoctor, signingBlocked, signingFacts, signingItem } from '../src/doctor.mjs';
-import { alertFacts, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
+import { alertFacts, destination, localChecks, silentKvmsPath, startupFacts, targetKvm } from '../src/kvm-alerts.mjs';
 import { pluginItem, readKvmPlugin } from '../src/kvm-plugin.mjs';
 import { readKvmReports, reportsBlocked, reportsItem } from '../src/kvm-reports.mjs';
 import { renderEvening, replay } from '../src/evening.mjs';
@@ -173,6 +173,7 @@ async function watchKvm(mac) {
   const agent = path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`);
   const uid = process.getuid();
   if (opt.install) {
+    if (!kvmHost(mac) && !mac.outbox?.gist) throw new Refusal('action-unavailable', `no KVM address or outbox for ${name}; run housesitter adopt ${name} to record an address`);
     fs.mkdirSync(path.dirname(agent), { recursive: true });
     fs.mkdirSync(path.join(os.homedir(), 'Library', 'Logs'), { recursive: true });
     const extra = [...(opt['silent-min'] ? ['--silent-min', String(silentMin)] : []), ...(test ? ['--test'] : [])];
@@ -180,7 +181,10 @@ async function watchKvm(mac) {
     spawnSync('/bin/launchctl', ['bootout', `gui/${uid}/${label}`], { encoding: 'utf8' });
     const r = spawnSync('/bin/launchctl', ['bootstrap', `gui/${uid}`, agent], { encoding: 'utf8' });
     if (r.status !== 0) throw new Refusal('action-failed', `launchctl bootstrap of ${label} failed: ${String(r.stderr).trim() || `exit ${r.status}`}. Run housesitter watch-kvm ${name} --install again, or read the log in ~/Library/Logs`);
-    say(`✓ this Mac now checks ${name}'s KVM every minute (${label}); one message if it's silent for ${silentMin} min, one when it's back${test ? ' (TEST messages)' : ''}`);
+    const messages = destination(mac.notify)
+      ? `configured to send a message if it's silent for ${silentMin} min and when it's back${test ? ' (TEST messages)' : ''}`
+      : `no ntfy topic configured for this watch, so it cannot notify you; run housesitter adopt ${name} --notify ntfy`;
+    say(`✓ this Mac now checks ${name}'s KVM every minute (${label}); ${messages}`);
     return 0;
   }
   const sh = sitterSsh(mac);

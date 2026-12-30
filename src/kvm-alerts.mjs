@@ -14,7 +14,7 @@ export const silentKvmsPath = () => path.join(path.dirname(configPath()), 'silen
 
 const recent = (at, now) => Number.isSafeInteger(at) && at > 0 && at <= now && now - at < 180000;
 const safeName = (s) => typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(s);
-const destination = (n) => {
+export const destination = (n) => {
   // watch-kvm posts ntfy messages. Only the sitter sends a webhook's JSON body.
   if (n?.kind !== 'ntfy' || typeof n.url !== 'string' || !URL.canParse(n.url)) return null;
   const url = new URL(n.url);
