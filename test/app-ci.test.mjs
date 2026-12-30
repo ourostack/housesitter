@@ -6,10 +6,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { affectsApp, appChanged, requireAppEvidence, requireUIEvidence } from '../scripts/app-ci.mjs';
+import { affectsApp, affectsCheckIn, appChanged, changedPaths, requireAppEvidence, requireCheckInEvidence, requireUIEvidence } from '../scripts/app-ci.mjs';
 
 test('all app and simulator inputs require evidence; unrelated sources do not', () => {
-  for (const path of ['app/Housesitter/TalkView.swift', 'app/UITests/AppUITests.swift', 'device/page.py', 'scripts/page-sample.py', '.github/workflows/app.yml', '.github/workflows/ci.yml', 'scripts/app-ci.mjs', 'test/app-ci.test.mjs']) {
+  for (const path of ['app/Housesitter/TalkView.swift', 'app/UITests/AppUITests.swift', 'device/page.py', 'scripts/page-sample.py', '.github/workflows/app.yml', '.github/workflows/ci.yml', 'scripts/app-ci.mjs', 'test/app-ci.test.mjs', 'test/screen.h264', 'test/fixtures/existing-macs.mjs', 'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs', 'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs']) {
     assert.equal(affectsApp([path]), true, path);
   }
   assert.equal(affectsApp(['README.md', 'src/watchdog.mjs', 'device/sitter.py']), false);
@@ -41,6 +41,7 @@ test('complete PR, main and queue diffs notice app changes, including deleted an
   assert.equal(appChanged('pull_request', pr(head, docs), cwd), false);
   assert.equal(appChanged('merge_group', queue(head, docs), cwd), false);
   assert.equal(appChanged('push', { before: head, after: docs }, cwd), false);
+  assert.equal(affectsCheckIn(changedPaths('pull_request', pr(head, docs), cwd)), false);
   // Main can advance independently of the PR: compare its merge base, not just its current tree.
   git('checkout', '-qb', 'other-base', base);
   const advanced = commit('README.md', 'Main advanced');
@@ -66,7 +67,7 @@ test('the executable required gate rejects cancelled, failed, skipped and missin
   }
   assert.match(requireAppEvidence('success', 'true', 'success', 'true'), /passed/);
   for (const ui of ['', 'false', undefined]) assert.throws(() => requireAppEvidence('success', 'true', 'success', ui), /no passing evidence/);
-  assert.match(requireAppEvidence('success', 'false', 'skipped'), /no Mac/);
+  assert.match(requireAppEvidence('success', 'false', 'skipped'), /Mac jobs were skipped/);
   for (const changes of ['failure', 'cancelled', 'skipped', '']) assert.throws(() => requireAppEvidence(changes, 'false', 'skipped'), /cannot be waived/);
   assert.throws(() => requireAppEvidence('success', '', 'skipped'), /cannot be waived/);
   assert.throws(() => requireAppEvidence('success', 'false', 'success'), /must skip/);
@@ -81,12 +82,28 @@ test('successful siblings cannot hide cancelled, skipped or missing native UI ev
   }
 });
 
+test('ordinary native check-in evidence is preserved without holding unrelated changes for a Mac', () => {
+  for (const path of ['bin/housesitter.mjs', 'src/house-agent.mjs', 'lib/agent.mjs', 'device/page.py', 'plugins/housesitter/index.mjs', 'spec/watchdog-cases.json', 'test/house-agent.test.mjs', 'test/setup.mjs', 'package.json', '.npmrc', '.github/workflows/ci.yml', 'scripts/app-ci.mjs']) assert.equal(affectsCheckIn([path]), true, path);
+  assert.equal(affectsCheckIn(['README.md', 'docs/usage.md', 'app/Housesitter/TalkView.swift']), false);
+  requireCheckInEvidence('true', 'success');
+  requireCheckInEvidence('false', 'skipped');
+  for (const result of ['failure', 'cancelled', 'skipped', '']) assert.throws(() => requireCheckInEvidence('true', result), /must pass/);
+  assert.throws(() => requireCheckInEvidence('false', 'success'), /must skip/);
+  assert.throws(() => requireCheckInEvidence('', 'skipped'), /cannot be waived/);
+  const script = fileURLToPath(new URL('../scripts/app-ci.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [script, 'gate'], { encoding: 'utf8', env: { ...process.env, APP_CHANGES_RESULT: 'success', APP_REQUIRED: 'false', APP_RESULT: 'skipped', APP_UI_EVIDENCE: '', CHECK_IN_REQUIRED: 'false', CHECK_IN_RESULT: 'skipped' } });
+  assert.equal(run.status, 0, run.stderr);
+});
+
 test('required ci includes the whole App workflow without a second PR run or a Mac for unrelated changes', () => {
   const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../.github/workflows/app.yml', import.meta.url), 'utf8');
   assert.match(ci, /merge_group:/);
   assert.match(ci, /if: needs\.app-changes\.outputs\.required == 'true'\s+permissions: \{ contents: read, issues: write \}\s+uses: \.\/\.github\/workflows\/app\.yml/);
-  assert.match(ci, /if: always\(\)[\s\S]*needs: \[node, sitter, actions, reports, app-changes, app\]/);
+  assert.match(ci, /if: always\(\)[\s\S]*needs: \[node, sitter, first-check-in, actions, reports, app-changes, app\]/);
+  assert.match(ci, /name: first check-in on a disposable Mac\s+needs: app-changes\s+if: needs\.app-changes\.outputs\.first-check-in == 'true'/);
+  assert.match(ci, /CHECK_IN_REQUIRED: \$\{\{ needs\.app-changes\.outputs\.first-check-in \}\}/);
+  assert.match(ci, /CHECK_IN_RESULT: \$\{\{ needs\.first-check-in\.result \}\}/);
   assert.match(ci, /APP_CHANGES_RESULT: \$\{\{ needs\.app-changes\.result \}\}/);
   assert.match(ci, /APP_REQUIRED: \$\{\{ needs\.app-changes\.outputs\.required \}\}/);
   assert.match(ci, /APP_RESULT: \$\{\{ needs\.app\.result \}\}/);
