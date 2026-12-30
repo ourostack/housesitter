@@ -301,6 +301,20 @@ import XCTest
         try look("its own work")
 
         start(hour)
+        let wanted = see("What you asked for")
+        scroll(to: wanted)
+        wanted.tap()
+        _ = see("Needs you")
+        try look("what you asked for")
+        let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+        scroll(to: garden)
+        XCTAssertTrue(garden.isHittable)
+        garden.tap()
+        _ = see("Waiting: a review of the invitation")
+        _ = see("No one is listed for this")
+        try look("a part's recorded wait")
+
+        start(hour)
         tapAboveTheBox(see("Studio"), in: app)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20))
