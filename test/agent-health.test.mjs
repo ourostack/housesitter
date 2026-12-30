@@ -29,7 +29,7 @@ const observer = `
     process.send(stage);
     if ((await next)[0] === 'exit') process.exit(0);
   };
-  process.once('message', async ({ state, now, bad, ok = true, noBirth, noSignal, stopBeforeWrite }) => {
+  process.once('message', async ({ state, now, bad, ok = true, noBirth, noSignal, noFlock, stopBeforeWrite }) => {
     try {
       if (noBirth) {
         const read = fs.readFileSync, run = childProcess.spawnSync;
@@ -38,6 +38,12 @@ const observer = `
           return read(file, ...args);
         };
         childProcess.spawnSync = (cmd, ...args) => cmd === '/usr/bin/xcode-select' ? { status: 1 } : run(cmd, ...args);
+      }
+      if (noFlock) {
+        const exists = fs.existsSync, run = childProcess.spawnSync;
+        fs.existsSync = (file) => file !== '/usr/bin/flock' && exists(file);
+        childProcess.spawnSync = (cmd, ...args) => cmd === '/usr/bin/flock'
+          ? { error: Object.assign(new Error('missing flock'), { code: 'ENOENT' }) } : run(cmd, ...args);
       }
       if (noSignal) process.kill = () => { throw Object.assign(new Error('permission'), { code: 'EPERM' }); };
       if (stopBeforeWrite) {
@@ -166,7 +172,7 @@ test('a genuine live owner or uncertain liveness keeps admission, regardless of 
     await t.test(observation, async (t) => {
       const f = staleFixture(t); f.put(observation === 'legacy marker' ? '' : undefined);
       if (observation === 'same birth') f.observe(0);
-      if (['unavailable', 'empty output', 'failed probe'].includes(observation)) f.unknown();
+      if (['unavailable', 'empty output', 'failed probe', 'permission'].includes(observation)) f.unknown();
       t.mock.method(process, 'kill', () => {
         if (observation === 'permission') throw Object.assign(new Error('permission'), { code: 'EPERM' });
       });
@@ -184,7 +190,7 @@ test('incomplete evidence never displaces an empty marker, and matching births a
       f.put(observation === 'same birth' ? undefined : '');
       f.threads(observation === 'zero threads' ? 0 : observation === 'three threads' ? 3 : 1);
       if (observation === 'same birth') f.observe(0);
-      if (observation === 'unavailable') f.unknown();
+      if (observation === 'unavailable' || observation === 'permission') f.unknown();
       t.mock.method(process, 'kill', () => {
         if (observation === 'permission') throw Object.assign(new Error('permission'), { code: 'EPERM' });
       });
@@ -229,7 +235,7 @@ test('missing developer tools cannot start the system Python installer or evict 
   t.mock.method(process, 'kill', () => {});
   let interpreterCalls = 0;
   t.mock.method(childProcess, 'spawnSync', (cmd) => {
-    if (cmd === '/usr/bin/xcode-select') return { status: 1, stdout: '' };
+    if (cmd === '/usr/bin/xcode-select' || cmd === '/usr/bin/osascript') return { status: 1, stdout: '' };
     interpreterCalls++;
     throw new Error('must not start the developer tools installer');
   });
@@ -287,7 +293,7 @@ test('three checks reclaim a crashed owner whose number is reused by a real stan
   assert.equal(healthy.checked.filter((s) => s === 'telling').length, 1);
 });
 
-for (const noBirth of [false, true]) test(`three checks recover an empty marker when a single-threaded program has the old number (birth probe: ${!noBirth})`, {
+for (const [empty, noBirth, noSignal] of [[true, false, false], [true, true, true], [false, false, true], [false, true, false]]) test(`three checks recover a legacy ${empty ? 'empty' : 'recorded'} marker (birth probe: ${!noBirth}, signal permission: ${!noSignal})`, {
   timeout: 15000,
   skip: process.platform === 'win32' && 'requires real POSIX directory admission',
 }, async (t) => {
@@ -300,8 +306,8 @@ for (const noBirth of [false, true]) test(`three checks recover an empty marker 
   const lock = path.join(state, 'agents.lock'), [published] = fs.readdirSync(lock);
   const owner = `owner-${crashed.child.pid}-00000000-0000-4000-8000-000000000001`;
   fs.renameSync(path.join(lock, published), path.join(lock, owner));
-  fs.writeFileSync(path.join(lock, owner), ''); // exact record format of the old released checker
-  const due = { state, now: now + EVERY_MS, bad: true, noBirth };
+  if (empty) fs.writeFileSync(path.join(lock, owner), '');
+  const due = { state, now: now + EVERY_MS, bad: true, noBirth, noSignal };
   assert.deepEqual((await simultaneous(t, due)).started, ['skipped', 'skipped', 'skipped']);
   crashed.child.kill('SIGKILL');
   await crashed.exited; // independent test evidence: the actual checker is gone
@@ -314,6 +320,24 @@ for (const noBirth of [false, true]) test(`three checks recover an empty marker 
   assert.equal(standIn.exitCode, null);
   assert.equal(next.started.filter((s) => s === 'checking').length, 1);
   assert.equal(next.checked.filter((s) => s === 'telling').length, 1);
+  const recovery = await simultaneous(t, { ...due, now: due.now + EVERY_MS, bad: false });
+  assert.equal(recovery.checked.filter((s) => s === 'telling').length, 1);
+  const notices = fs.readFileSync(path.join(state, 'notices.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(notices.map((s) => /healthy again/.test(s)), [false, true]);
+});
+
+if (process.platform === 'linux') test('without flock or a boot ID, checks still exclude a live peer and recover after exit', { timeout: 15000 }, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-no-flock-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true, noBirth: true, noFlock: true };
+  await simultaneous(t, args);
+  args.now += EVERY_MS;
+  const owner = await observe(t);
+  assert.equal(await owner.advance(args), 'checking');
+  assert.deepEqual((await simultaneous(t, args)).started, ['skipped', 'skipped', 'skipped']);
+  owner.child.send('exit');
+  await owner.finished();
+  assert.equal((await simultaneous(t, args)).checked.filter((s) => s === 'telling').length, 1);
 });
 
 for (const noBirth of [false, true]) test(`a live checker excludes peers and after exit a signal-denied replacement cannot silence the notice (birth probe: ${!noBirth})`, {
