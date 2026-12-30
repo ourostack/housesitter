@@ -264,6 +264,7 @@ const VERBS = [
   ['controller backup mini --agent slugger --dry-run', 'controller backup', { mac: 'mini', agent: 'slugger', 'dry-run': true }],
   ['apple-account mini --watch', 'apple-account', { mac: 'mini', watch: true }],
   ['proof mini --record /tmp/proof --minutes 5 --all-frames', 'proof', { mac: 'mini', record: '/tmp/proof', minutes: '5', 'all-frames': true }],
+  ['push-line --install --json', 'push-line', { install: true, json: true }],
   [`plug mini adopt 10.0.0.9 ${WHY.join(' ')}`, 'plug', { mac: 'mini', action: 'adopt', address: '10.0.0.9' }],
   ['doctor mini --private --json', 'doctor', { mac: 'mini', private: true }],
   ['status mini', 'status', { mac: 'mini' }],

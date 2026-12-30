@@ -5,7 +5,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { configPath } from './config.mjs';
-import { agentPlist } from './recovery.mjs';
+import { CHECK_IN } from './disk-cleaner.mjs';
+import { agentPath, agentPlist } from './recovery.mjs';
 import { rootJob, rootPlist, setRootJob } from './root-job.mjs';
 
 const LABEL = 'bot.ouro.housesitter.push-line';
@@ -52,10 +53,10 @@ export function pushLineFinding({ why, unsaid }, { file = PLIST, problem = pushL
 
 const byHand = () => path.join(path.dirname(configPath()), 'push-line-by-hand');
 /** Whether `fleet check-in --uninstall` leaves the job: somebody installed it by itself, for a Mac that gets texts. */
-export const keptByHand = ({ why }) => !why && fs.existsSync(byHand());
+export const keptByHand = ({ why }, { file = PLIST, note = byHand() } = {}) => !why && fs.existsSync(file) && fs.existsSync(note);
 
 /** `housesitter push-line`. Returns { ok, changed, problem, work_mac }, or { refused } when it did nothing or failed. */
-export function pushLineCommand({ install, uninstall, kind }, { platform = process.platform, set = setPushLineJob, mac = workMac, finding = pushLineFinding, note = byHand() } = {}) {
+export function pushLineCommand({ install, uninstall, kind }, { platform = process.platform, set = setPushLineJob, mac = workMac, finding = pushLineFinding, file = PLIST, note = byHand(), checksIn = () => fs.existsSync(agentPath(CHECK_IN)) } = {}) {
   if (platform !== 'darwin') return { refused: 'action-failed', why: 'push-line: only a Mac has a line to Apple to keep open.' };
   if (install && uninstall) return { refused: 'input-invalid', why: 'push-line: choose --install or --uninstall, not both.' };
   const is = uninstall ? { why: null, unsaid: false } : mac(kind);
@@ -66,15 +67,22 @@ export function pushLineCommand({ install, uninstall, kind }, { platform = proce
   if (install && is.unsaid) return { refused: 'action-failed', why: 'nothing was installed: macOS did not say whether an organisation manages this Mac, and a work Mac stays without the job. Run this again in a few minutes' };
   let changed = false;
   if (install || uninstall) {
+    // A check-in's own job that is only repaired here stays the check-in's.
+    const own = install && !fs.existsSync(file) && !checksIn();
     const r = set({ remove: !!uninstall });
     if (!r.ok) return { refused: 'action-failed', why: `the job that keeps this Mac's line to Apple open was not ${uninstall ? 'removed' : 'installed'}: ${r.why}. It needs an administrator's password: run this in Terminal, or with SUDO_ASKPASS set. Then look with ${command()}` };
     changed = r.changed;
-    if (uninstall) fs.rmSync(note, { force: true });
-    else { fs.mkdirSync(path.dirname(note), { recursive: true, mode: 0o700 }); fs.writeFileSync(note, ''); }
+    if (own) { fs.mkdirSync(path.dirname(note), { recursive: true, mode: 0o700 }); fs.writeFileSync(note, ''); }
   }
   const problem = uninstall ? null : is.unsaid ? 'macOS did not say whether an organisation manages this Mac, so whether it should have the job is not known: look again in a few minutes' : finding(is);
   return { ok: !problem, changed, problem, work_mac: is.why };
 }
 
 /** Installs or removes the job, only where that changes something (see setRootJob). */
-export const setPushLineJob = ({ problem = pushLineProblem, ...o } = {}) => setRootJob({ label: LABEL, text: jobText(), log: LOG, fine: () => !problem(), ...o });
+export function setPushLineJob({ problem = pushLineProblem, file = PLIST, note = byHand(), ...o } = {}) {
+  const had = fs.existsSync(file);
+  const r = setRootJob({ label: LABEL, text: jobText(), log: LOG, fine: () => !problem(), file, ...o });
+  // The note is about a job that is gone.
+  if (!had || (o.remove && r.ok)) fs.rmSync(note, { force: true });
+  return r;
+}

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { command, jobText, PLIST, pushLineCommand, pushLineFinding, pushLineProblem, setPushLineJob, workMac } from '../src/push-line.mjs';
+import { command, jobText, keptByHand, PLIST, pushLineCommand, pushLineFinding, pushLineProblem, setPushLineJob, workMac } from '../src/push-line.mjs';
 
 test("the plist holds the whole program, so root runs nothing a user can edit", { skip: process.platform !== 'darwin' && 'needs macOS' }, (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-line-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -61,8 +61,8 @@ test('a work Mac that has the job is told to take it off, and one macOS did not 
 
 test('the command changes a Mac only when it may, and remembers that it was asked', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-line-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const note = path.join(dir, 'new', 'by-hand'), did = [];
-  const run = (o, is = { why: null, unsaid: false }, problem = null) => pushLineCommand(o, { platform: 'darwin', note, mac: () => is, finding: () => problem, set: (s) => { did.push(s); return { ok: true, changed: true }; } });
+  const note = path.join(dir, 'new', 'by-hand'), file = path.join(dir, 'job.plist'), did = [];
+  const run = (o, is = { why: null, unsaid: false }, problem = null) => pushLineCommand(o, { platform: 'darwin', note, file, checksIn: () => false, mac: () => is, finding: () => problem, set: (s) => { did.push(s); return { ok: true, changed: true }; } });
   assert.match(run({ install: true }, { why: 'it is marked --kind work' }).why, /nothing was installed: this is a work Mac/);
   assert.match(run({ install: true }, { why: 'managed' }, 'it has the job: run housesitter push-line --uninstall').why, /--uninstall/);
   assert.match(run({ install: true }, { why: null, unsaid: true }).why, /macOS did not say/);
@@ -75,8 +75,29 @@ test('the command changes a Mac only when it may, and remembers that it was aske
   assert.deepEqual(run({ install: true }), { ok: true, changed: true, problem: null, work_mac: null });
   assert.ok(fs.existsSync(note));
   run({ uninstall: true }, { why: 'managed' });
-  assert.ok(!fs.existsSync(note));
   assert.deepEqual(did, [{ remove: false }, { remove: true }]);
+});
+
+test('a check-in leaves the job only when it was installed by itself and is still there', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-line-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = { file: path.join(dir, 'job.plist'), note: path.join(dir, 'by-hand') }, personal = { why: null, unsaid: false };
+  const sudo = (ends) => (c, args) => { const text = args.at(-3); if (text && ends === 0) fs.writeFileSync(at.file, text); else fs.rmSync(at.file, { force: true }); return { status: ends, stderr: 'no' }; };
+  const set = (o, ends = 0) => setPushLineJob({ ...at, platform: 'darwin', env: {}, problem: () => 'broken', run: sudo(ends), ...o });
+  const install = (checksIn, ends) => pushLineCommand({ install: true }, { ...at, platform: 'darwin', checksIn: () => checksIn, mac: () => personal, finding: () => null, set: (o) => set(o, ends) });
+  const kept = () => keptByHand(personal, at);
+  set({}); install(true);
+  assert.equal(kept(), false, "repairing a check-in's job leaves it the check-in's");
+  set({ remove: true }); install(false);
+  assert.equal(kept(), true);
+  install(false);
+  assert.equal(kept(), true, 'a repair keeps it');
+  assert.equal(keptByHand({ why: 'work' }, at), false);
+  install(false, 1);
+  assert.equal(kept(), false, 'the repair failed and took the job away');
+  set({});
+  assert.equal(kept(), false, 'a check-in put it back');
+  set({ remove: true }); install(false); set({ remove: true });
+  assert.equal(fs.existsSync(at.note), false);
 });
 
 test('a Mac without Housesitter is told the whole command', () => {

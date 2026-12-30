@@ -51,7 +51,7 @@ import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shephe
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import { setMarksJob } from '../src/memory-marks.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
-import { keptByHand, pushLineCommand, pushLineFinding, setPushLineJob, workMac } from '../src/push-line.mjs';
+import { keptByHand, pushLineCommand, pushLineFinding, pushLineProblem, setPushLineJob, workMac } from '../src/push-line.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
 import * as Hold from '../src/hold.mjs';
@@ -394,7 +394,9 @@ async function fleetCheckIn(opt, json, password = null) {
   const marks = opt.install || opt.uninstall ? setMarksJob({ remove: !!opt.uninstall, password }) : null;
   if (marks?.changed) say(opt.uninstall ? "✓ removed the job that clears macOS's paused marks" : "✓ macOS's memory box can be closed: a job clears the paused mark that keeps it up");
   if (marks && !marks.ok) say(`✗ the job that clears macOS's paused marks was not ${opt.uninstall ? 'removed' : "installed, so macOS's memory box can stay on the screen"}: ${marks.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
-  const mac = workMac(fleet.kind), noLine = !!opt.uninstall || !!mac.why;
+  // This runs every minute, and macOS can take 20 seconds to say what sort of Mac it is: a job that works isn't worth asking for.
+  const asks = opt.install || opt.uninstall || pushLineProblem();
+  const mac = workMac(fleet.kind || (asks ? null : 'personal')), noLine = !!opt.uninstall || !!mac.why;
   const line = (opt.install && !mac.unsaid) || (opt.uninstall && !keptByHand(mac)) ? setPushLineJob({ remove: noLine, password }) : null;
   if (opt.install && mac.unsaid) say(`○ macOS did not say whether an organisation manages this Mac, so nothing was changed about its line to Apple: run housesitter push-line --install if it gets texts`);
   if (opt.uninstall && !line) say("○ the job that keeps this Mac's line to Apple open stays, because it was installed by itself: housesitter push-line --uninstall takes it off");
