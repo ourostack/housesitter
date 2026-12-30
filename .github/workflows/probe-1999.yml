@@ -1,0 +1,23 @@
+name: probe-1999
+on: { push: { branches: ['probe/1999-released-fixes'] } }
+permissions: { contents: read }
+jobs:
+  sweep:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, ubuntu-latest], tag: [v0.6.294, v0.6.295] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: sudo mkdir -p /private/tmp /System/Volumes/Data && sudo chmod 1777 /private/tmp
+        if: runner.os == 'Linux'
+      - run: npm install -g "github:ourostack/housesitter#${{ matrix.tag }}"
+      - run: |
+          cd probe-1999
+          clean() { find "$1" -mindepth 1 -maxdepth 1 \( -name 'posts-*' -o -name 'cfg-*' -o -name 'repo-*' -o -name 'zz-*' -o -name 'aa-old*' \) -exec rm -rf {} + ; }
+          for c in "small 1 2" "report 1 6" "growing 1 6" "checkouts 1 6" "report 3 8"; do
+            echo "== $c"; node sweep.mjs $c || echo "PROBE BROKE: $c"
+            clean /private/tmp; if [ "$RUNNER_OS" = macOS ]; then clean "$(getconf DARWIN_USER_TEMP_DIR)"; fi
+            rm -rf "$HOME/probe-git" "$HOME/AgentBundles" "$HOME/Library/Caches/housesitter"
+          done
