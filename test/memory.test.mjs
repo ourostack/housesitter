@@ -343,7 +343,7 @@ test('while a press through the KVM is not over, every look lets go first: with 
   Object.assign(m, { boxes: [], held: 'letting go failed: timeout' });
   for (const min of [0, 1]) await m.look(min, { kvm: 'fictional', mac: {} });
   assert.deepEqual([m.letting, m.asked, m.sent.length], [2, [], 1]);
-  assert.match(m.sent[0], /mouse button of this Mac's KVM may be down, or go down late: letting go failed: timeout\./);
+  assert.match(m.sent[0], /mouse button of this Mac's KVM may be down, or go down late: letting go failed: timeout\..*more than 10 minutes after it was sent is no longer watched for/);
   assert.match(await m.page(1), /mouse button may be down, or go down late.*its agent has been asked/);
   await m.look(2 * 24 * 60, { kvm: 'fictional', mac: {} });
   assert.equal(m.sent.length, 1, 'told once');

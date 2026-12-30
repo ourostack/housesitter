@@ -152,7 +152,7 @@ async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null })
   // Before anything else, and also with the box gone or the setting off: a button that is down makes a drag of every later move.
   const stuck = await deps.letGo(kvm).catch((e) => e.message);
   if (stuck) {
-    if (!st.held) event('held', `The left mouse button of this Mac's KVM may be down, or go down late: ${stuck}. Housesitter's press on macOS's memory box is not over, and Housesitter tells the KVM to let go at every look.`);
+    if (!st.held) event('held', `The left mouse button of this Mac's KVM may be down, or go down late: ${stuck}. Housesitter's press on macOS's memory box is not over, and Housesitter tells the KVM to let go at every look. Until then a move of the pointer can drag. A press that arrives more than 10 minutes after it was sent is no longer watched for, and would keep the button down.`);
     st.held = { at: st.held?.at ?? iso(now), why: stuck };
   } else if (stuck === null && st.held) { delete st.held; st.events = st.events.filter((e) => e.key !== 'held'); }
   // The outcome of a press that no look has judged: the look after it failed, or this job was started again meanwhile.
