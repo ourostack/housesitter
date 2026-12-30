@@ -1,0 +1,75 @@
+name: Either KVM probe
+on: { push: { branches: [probe/either-kvm] } }
+permissions: { contents: read }
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    container: { image: 'swift:6.2', options: '--cap-add SYS_PTRACE' }
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: apt-get update -qq && apt-get install -yqq python3 openssl procps bsdutils > /dev/null && python3 --version
+      - name: The chat alone, against two real pages
+        run: |
+          k=app/HousesitterKit; s=$k/Sources/HousesitterKit; t=$k/Tests/HousesitterKitTests
+          rm -rf $k/Tests/NoticeTests; mkdir /tmp/keep
+          mv $s/Talk.swift $s/KVM.swift /tmp/keep; mv $t/StrandsTests.swift $t/TalkTests.swift /tmp/keep
+          rm -rf $s/* $t/*; mv /tmp/keep/Talk.swift /tmp/keep/KVM.swift $s; mv /tmp/keep/*.swift $t
+          sed -i '/NoticeTests/d' $k/Package.swift
+          sed -i 's/^import Foundation$/import Foundation\nimport FoundationNetworking/' $s/*.swift $t/*.swift
+          sed -i '/waitsForConnectivity/d' $s/KVM.swift
+          printf 'import Foundation\npublic enum Fleet { static let patience: TimeInterval = 15 }\n' > $s/Fleet.swift
+          sed -i -e '/onlyTheSameHousesitterIsAStrand/,$d' -e '/^#if os(macOS)/d' $t/StrandsTests.swift
+          echo '}' >> $t/StrandsTests.swift
+          swift build --build-tests --package-path $k
+          for n in 1 2 3; do echo "ROUND $n"
+          script -qefc "swift test --skip-build --package-path $k" /dev/null &
+          t=$!
+          for i in $(seq 90); do sleep 5; kill -0 $t 2>/dev/null || { wait $t; x=$?; [ $x = 0 ] || exit $x; break; }; done
+          kill -0 $t 2>/dev/null || continue
+          echo "STALLED"; ps -eo pid,ppid,stat,etime,args | cut -c1-200
+          for p in $(pgrep -f 'xctest|swiftpm-testing'); do echo "== $p"; timeout 90 lldb -p $p --batch -o "thread backtrace all" 2>&1 | grep -v "^warning" | head -300; done
+          exit 1
+          done
+  oldwait:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    container: { image: 'swift:6.2', options: '--cap-add SYS_PTRACE' }
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: apt-get update -qq && apt-get install -yqq python3 openssl procps bsdutils > /dev/null && python3 --version
+      - name: The chat alone, against two real pages
+        run: |
+          k=app/HousesitterKit; s=$k/Sources/HousesitterKit; t=$k/Tests/HousesitterKitTests
+          rm -rf $k/Tests/NoticeTests; mkdir /tmp/keep
+          mv $s/Talk.swift $s/KVM.swift /tmp/keep; mv $t/StrandsTests.swift $t/TalkTests.swift /tmp/keep
+          rm -rf $s/* $t/*; mv /tmp/keep/Talk.swift /tmp/keep/KVM.swift $s; mv /tmp/keep/*.swift $t
+          sed -i '/NoticeTests/d' $k/Package.swift
+          sed -i 's/^import Foundation$/import Foundation\nimport FoundationNetworking/' $s/*.swift $t/*.swift
+          sed -i '/waitsForConnectivity/d' $s/KVM.swift
+          printf 'import Foundation\npublic enum Fleet { static let patience: TimeInterval = 15 }\n' > $s/Fleet.swift
+          sed -i -e '/onlyTheSameHousesitterIsAStrand/,$d' -e '/^#if os(macOS)/d' $t/StrandsTests.swift
+          echo '}' >> $t/StrandsTests.swift
+          sed -i 's/while process.isRunning .*/process.waitUntilExit()/' $t/StrandsTests.swift; grep -n waitUntilExit $t/StrandsTests.swift
+          swift build --build-tests --package-path $k
+          script -qefc "swift test --skip-build --package-path $k" /dev/null &
+          t=$!
+          for i in $(seq 90); do sleep 5; kill -0 $t 2>/dev/null || { wait $t; exit $?; }; done
+          echo "STALLED"; ps -eo pid,ppid,stat,etime,args | cut -c1-200
+          for p in $(pgrep -f 'xctest|swiftpm-testing'); do echo "== $p"; timeout 90 lldb -p $p --batch -o "thread backtrace all" 2>&1 | grep -v "^warning" | head -300; done
+          exit 1
+  swift:
+    runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift test --package-path app/HousesitterKit
+      - name: The same tests with one KVM only, as before
+        if: always()
+        run: |
+          sed -i '' 's/private var all: \[KVM\] { .*/private var all: [KVM] { [kvm] }/' app/HousesitterKit/Sources/HousesitterKit/Talk.swift
+          git diff --stat
+          ! swift test --package-path app/HousesitterKit --filter StrandsTests
