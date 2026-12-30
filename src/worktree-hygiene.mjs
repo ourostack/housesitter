@@ -175,7 +175,8 @@ export function whyKeepWorktree(w, t = HYGIENE) {
   return whyKeepTip(val(w.tip));
 }
 
-// Why a local branch is kept, or null when it may be deleted. `b`: { name, isDefault, checkedOut, named, quiet, merged, pr }.
+// Why a local branch is kept, or null when it may be deleted. `b`: { name, isDefault, checkedOut, named, quiet, merged, pr, own }.
+// `own`: what the branch's own lookup adds when the repository has more PRs than its list shows, asked only of one about to go.
 export function whyKeepBranch(b, t = HYGIENE) {
   if (b.isDefault) return 'it is the default branch';
   if (b.checkedOut) return 'a worktree has it checked out';
@@ -185,7 +186,9 @@ export function whyKeepBranch(b, t = HYGIENE) {
   const pr = val(b.pr);
   if (pr?.open) return 'it has an open PR';
   if (!(val(b.merged) || (pr?.done && pr.done.endsWith('at its tip')))) return 'it is not on the default branch and no merged or closed PR ends at its tip';
-  return null;
+  const own = val(b.own);
+  if (own?.open) return 'it has an open PR';
+  return own?.unsure ? UNSURE : null;
 }
 
 // What a session whose folder is `sdir` still waits for, from its history alone, or null. No folder is no wait; a folder whose
@@ -243,9 +246,15 @@ export async function hygiene(t, deps, ctx) {
   const places = { ...(deps.places?.() || {}) };
   const goThrough = (list, name, key) => { const from = places[name]; delete places[name]; return inTurn(list, from, key); };
   const cut = (name, key) => { places[name] ??= key; };
-  // Notes whether a list began with lookups left. If it did and they ran out, the first entry left unsure goes first in the next pass.
+  // Each list may use half of the lookups left, so an early one can't use up those of the next. When a list's share runs out, the
+  // first entry left unsure goes first in the next pass. A list that had none goes on from there only if nothing else stopped it.
   const lookups = () => deps.branchLookupsLeft?.(t) ?? 0;
-  const unsureCut = () => { const had = lookups() > 0; return (why, name, key) => { if (why === UNSURE && had && !lookups()) cut(name, key); }; };
+  const later = {};
+  const unsureCut = () => {
+    deps.shareLookups?.(t);
+    const had = lookups() > 0;
+    return (why, name, key) => { if (why === UNSURE && !lookups()) { if (had) cut(name, key); else later[name] ??= key; } };
+  };
 
   // 1. Sessions.
   const sessions = await deps.sessions(t, now, { deferHistory: true });
@@ -279,7 +288,8 @@ export async function hygiene(t, deps, ctx) {
   if (res.flagged.length) ctx.out?.(`hygiene: ${res.flagged.length} finished session(s) would be archived (flag_only): ${res.flagged.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
   if (res.sessions.length) ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} finished session(s): ${res.sessions.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
 
-  // 2. Worktrees, then 3. branches, one repository at a time. Where the time ran out, the other list goes first in the next pass.
+  // 2. Worktrees, then 3. branches, one repository at a time. Where the time ran out, the other list goes first in the next pass,
+  // once the first has had an entry judged.
   const pool = deps.pool();
   const users = deps.appUsers(); // Map dir -> [session ids] of unarchived workspaces, or null
   const usedBy = (dir) => {
@@ -296,10 +306,13 @@ export async function hygiene(t, deps, ctx) {
     const prs = () => deps.prs(repo, t);
     const list = deps.worktrees(repo);
     if (!list) { keep('hygiene worktrees', 'git did not list its worktrees'); continue; }
+    // Both say whether they had their turn: an entry was judged, or there was none to judge.
     const doWorktrees = () => {
-      const unsure = unsureCut();
-      for (const w of goThrough(list.filter((x) => !x.main), `worktrees ${repo}`, (x) => x.dir)) {
+      const unsure = unsureCut(), mine = list.filter((x) => !x.main);
+      let had = !mine.length;
+      for (const w of goThrough(mine, `worktrees ${repo}`, (x) => x.dir)) {
         if (over()) { res.waiting++; cut(`worktrees ${repo}`, w.dir); continue; }
+        had = true;
         if (res.worktrees.length >= t.worktreesPerPass) { keep('hygiene worktrees', 'the per-pass removal cap was reached'); cut(`worktrees ${repo}`, w.dir); continue; }
         let tip = null;
         const why = whyKeepWorktree({
@@ -319,27 +332,32 @@ export async function hygiene(t, deps, ctx) {
         res.worktrees.push(entry); res.bytes += bytes;
         ctx.out?.(`hygiene: ${verb('removed', 'would remove')} finished worktree ${w.dir} (${w.branch || 'detached'} at ${String(w.head).slice(0, 12)}; ${how})`);
       }
+      return had;
     };
     const doBranches = () => {
-      if (over()) { res.waiting++; return; }
+      if (over()) { res.waiting++; return false; }
       const after = dry ? list.filter((w) => !res.worktrees.some((x) => x.dir === w.dir)) : deps.worktrees(repo);
-      if (!after) return;
+      if (!after) return true;
       const out = new Set(after.map((w) => w.branch).filter(Boolean));
       const def = deps.defaultBranch(repo);
-      if (!def) { keep('hygiene branches', "origin's default branch is unknown"); return; }
+      if (!def) { keep('hygiene branches', "origin's default branch is unknown"); return true; }
       const merged = deps.merged(repo, def.ref);
       const branches = deps.branches(repo);
-      if (!branches) { keep('hygiene branches', 'git did not list its branches'); return; }
+      if (!branches) { keep('hygiene branches', 'git did not list its branches'); return true; }
+      const unsure = unsureCut();
+      let had = !branches.length;
       for (const b of goThrough(branches, `branches ${repo}`, (x) => x.name)) {
         if (over()) { res.waiting++; cut(`branches ${repo}`, b.name); break; }
+        had = true;
         if (res.branches.length >= t.branchesPerPass) { keep('hygiene branches', 'the per-pass deletion cap was reached'); cut(`branches ${repo}`, b.name); break; }
         let pr = null;
         const why = whyKeepBranch({
           name: b.name, isDefault: b.name === def.name, checkedOut: out.has(b.name), named: named == null ? null : named.has(b.name),
           quiet: () => now - b.movedAt >= t.quietMs, merged: () => Boolean(merged?.has(b.name)),
           pr: () => (pr = prFacts(prs(), b.name, b.sha, (a, c) => deps.isAncestor(repo, a, c))),
+          own: () => deps.ownPr?.(repo, b.name, b.sha, prs()),
         }, t);
-        if (why) { keep('hygiene branches', why); continue; }
+        if (why) { keep('hygiene branches', why); unsure(why, `branches ${repo}`, b.name); continue; }
         const how = merged?.has(b.name) ? `on ${def.short}` : pr?.done;
         if (!dry) {
           if (!deps.deleteBranch(repo, b.name, b.sha)) { keep('hygiene branches', 'git did not delete it'); continue; }
@@ -347,12 +365,14 @@ export async function hygiene(t, deps, ctx) {
         }
         res.branches.push({ repo, branch: b.name, sha: b.sha, why: how });
       }
+      return had;
     };
     const flip = `branches first ${repo}`, flipped = Boolean(places[flip]);
     delete places[flip];
-    for (const go of flipped ? [doBranches, doWorktrees] : [doWorktrees, doBranches]) go();
-    if (over() && !flipped) places[flip] = true;
+    const [had] = (flipped ? [doBranches, doWorktrees] : [doWorktrees, doBranches]).map((go) => go());
+    if (over() && had !== flipped) places[flip] = true;
   }
+  for (const [name, key] of Object.entries(later)) cut(name, key);
   if (!dry) deps.savePlaces?.(places);
   const n = (cat) => Object.values(res.keeps[cat] || {}).reduce((a, b) => a + b, 0);
   ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} session(s)${res.flagged.length ? ` (${res.flagged.length} flagged)` : ''}, ${verb('removed', 'would remove')} ${res.worktrees.length} worktree(s) (${(res.bytes / 1073741824).toFixed(1)} GiB) and ${verb('deleted', 'would delete')} ${res.branches.length} merged branch(es); kept ${n('hygiene sessions')} session(s), ${n('hygiene worktrees')} worktree(s), ${n('hygiene branches')} branch(es)${res.waiting ? `; ${res.waiting} wait for the next pass` : ''}`);
@@ -367,7 +387,7 @@ const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBu
 export function realHygieneDeps(x) {
   const { home, copilotHome, state, git, remove, hung, gitCommon, fetch, ghBin, canon, q, open, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, prListLimit = PR_LIST_LIMIT } = x;
   const ok = (r) => r.status === 0;
-  let ghCalls = 0, branchGhCalls = 0;
+  let ghCalls = 0, branchGhCalls = 0, share = Infinity;
   const prCache = new Map(), branchPrCache = new Map();
   const cacheFile = path.join(state, 'hygiene-prs.json'), placesFile = path.join(state, 'hygiene-places.json');
   let disk = null;
@@ -410,9 +430,9 @@ export function realHygieneDeps(x) {
     if (branchPrCache.has(key)) return branchPrCache.get(key);
     const c = readCache()[repo]?.branches?.[branch];
     if (c && Date.now() - c.at < t.prCacheMs) { branchPrCache.set(key, c.prs); return c.prs; }
-    if (branchGhCalls >= t.branchGhLookups) return null;
+    if (branchGhCalls >= Math.min(share, t.branchGhLookups)) return null;
     branchGhCalls++;
-    const r = sh(ghBin, ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '10', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 30000 });
+    const r = sh(ghBin, ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '100', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 30000 });
     let prs = null;
     try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
     branchPrCache.set(key, prs);
@@ -423,6 +443,15 @@ export function realHygieneDeps(x) {
       fs.writeFileSync(cacheFile, JSON.stringify(all));
     } catch { /* a courtesy */ }
     return prs;
+  };
+  // What a branch's PRs say. A list at its limit can miss an open one, also when it shows an ended one, so unless it shows an open
+  // PR the branch is looked up on its own. No answer leaves it unsure.
+  const ownPr = (repo, branch, sha, list) => {
+    const say = (l) => prFacts(l, branch, sha, (a, b) => isAncestor(repo, a, b));
+    const pr = say(list);
+    if (!branch || !Array.isArray(list) || list.length < prListLimit || pr.open) return pr;
+    const extra = branchPrs(repo, branch, settings);
+    return extra ? say([...list, ...extra]) : { ...pr, known: false, unsure: true };
   };
 
   const api = {
@@ -459,7 +488,9 @@ export function realHygieneDeps(x) {
       return prs;
     },
     branchPrs,
-    branchLookupsLeft: (t = HYGIENE) => Math.max(0, t.branchGhLookups - branchGhCalls),
+    ownPr,
+    branchLookupsLeft: (t = HYGIENE) => Math.max(0, Math.min(share, t.branchGhLookups) - branchGhCalls),
+    shareLookups: (t = HYGIENE) => { share = branchGhCalls + Math.ceil(Math.max(0, t.branchGhLookups - branchGhCalls) / 2); },
     worktrees: (repo) => { const r = git(repo, ['worktree', 'list', '--porcelain']); return ok(r) && !hung.has(repo) ? parseWorktrees(r.stdout).filter((w) => w.main || fs.existsSync(w.dir)) : null; },
     pool: () => poolSet,
     inPool: (pool, dir) => pool.has(dir) || pool.has(canon(dir)),
@@ -478,13 +509,7 @@ export function realHygieneDeps(x) {
       const facts = { hung: hung.has(where) || !ok(un), dirty: isDirty, unpushed: Boolean(un.stdout.trim()), detached: Boolean(detached), landedBy: null, pr: null };
       if (facts.hung || facts.dirty) return facts;
       facts.landedBy = landed(repo, sha);
-      const list = typeof prs === 'function' ? prs() : prs;
-      let pr = prFacts(list, branch, sha, (a, b) => isAncestor(repo, a, b));
-      if (branch && Array.isArray(list) && list.length >= prListLimit && !pr.open && !pr.done) {
-        const extra = branchPrs(repo, branch, settings);
-        pr = extra ? prFacts(extra, branch, sha, (a, b) => isAncestor(repo, a, b)) : { ...pr, known: false, unsure: true };
-      }
-      facts.pr = pr;
+      facts.pr = ownPr(repo, branch, sha, typeof prs === 'function' ? prs() : prs);
       facts.hung = hung.has(where) || hung.has(repo);
       return facts;
     },
