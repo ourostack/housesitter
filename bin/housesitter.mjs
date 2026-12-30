@@ -901,14 +901,15 @@ async function main() {
 
   if (cmd === 'doctor' && !name) {
     const cfg = loadConfig();
-    const keychain = await KeychainHealth.pass({ state: Copilot.stateDir(), force: true }).catch((e) => ({ status: 'unknown', why: e.message, pending: [] }));
+    const keychain = await KeychainHealth.pass({ state: Copilot.stateDir(), force: true }).catch((e) => KeychainHealth.unchecked(Copilot.stateDir(), e.message));
+    const unreadable = process.platform !== 'darwin' ? null : keychain.elsewhere ? "this session can't read the login keychain" : keychain.failed ? 'the login keychain check failed' : keychain.status !== 'unlocked' ? `login keychain status is ${keychain.status}` : null;
     const store = secretStore();
     const lines = [`node ${process.version}${Number(process.versions.node.split('.')[0]) >= 20 ? ' ✓' : ' ✗ (needs 20+)'}`, `config ${configPath()}${fs.existsSync(configPath()) ? '' : ' (none yet: housesitter adopt makes it)'}`];
     lines.push(KeychainHealth.renderHealth(keychain));
     if (keychain.pending.length) lines.push(`login keychain notices: ${keychain.pending.length} pending; durable admission is not confirmed`);
     for (const [n, m] of Object.entries(cfg.macs || {})) {
       const refs = [['KVM admin password', m.kvm?.admin_password], ['Mac password', m.mac_password], ['outbox token', m.outbox?.token]].filter(([, r]) => r);
-      lines.push(`${n}: ${m.kvm?.endpoints?.length || 0} endpoint(s)${m.kvm?.tls_sha256 ? ', pinned' : ', NOT pinned'}; ${refs.map(([l, r]) => `${l} ${r.startsWith('keychain:') && process.platform === 'darwin' && (keychain.elsewhere || keychain.status !== 'unlocked') ? `(not checked: ${keychain.elsewhere ? "this session can't read the login keychain" : `login keychain status is ${keychain.status}`})` : store.has(r) ? '✓' : '✗'}`).join(', ') || 'no secrets referenced'}; power ${m.power?.kind || 'none'}; notify ${m.notify?.kind || 'none'}`);
+      lines.push(`${n}: ${m.kvm?.endpoints?.length || 0} endpoint(s)${m.kvm?.tls_sha256 ? ', pinned' : ', NOT pinned'}; ${refs.map(([l, r]) => `${l} ${r.startsWith('keychain:') && unreadable ? `(not checked: ${unreadable})` : store.has(r) ? '✓' : '✗'}`).join(', ') || 'no secrets referenced'}; power ${m.power?.kind || 'none'}; notify ${m.notify?.kind || 'none'}`);
     }
     const broken = Deploy.brokenReleases();
     lines.push(...broken);
@@ -923,7 +924,7 @@ async function main() {
     const shepherd = await shepherdJob();
     lines.push(...doctorShepherd(shepherd));
     if (json) emit({ lines, keychain_health: keychain, ...(cleaner ? { disk_cleaner: cleaner.state } : {}), ...(shepherd ? { shepherd: shepherd.state } : {}) }); else console.log(lines.join('\n'));
-    return unreachable || broken.length || keychain.status === 'locked' || (process.platform === 'darwin' && !keychain.elsewhere && keychain.status === 'unknown') ? 1 : 0;
+    return unreachable || broken.length || keychain.status === 'locked' || (process.platform === 'darwin' && !keychain.elsewhere && (keychain.failed || keychain.status === 'unknown')) ? 1 : 0;
   }
 
   if (cmd === 'adopt') {

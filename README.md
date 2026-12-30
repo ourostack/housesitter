@@ -79,7 +79,7 @@ pending incident and an unlocked status produces one pending recovery update.
 Delivery requires the durable admission adapter owned by #1649; until that is
 connected, scheduled checks explicitly report pending delivery, not a sent notice.
 A timeout or failed check means **unknown**, not locked or a
-revoked sign-in. The incident time is when the lock was first observed, not when
+revoked sign-in, and sends no notice: only doctor shows a keychain that never answers. The incident time is when the lock was first observed, not when
 it began; a changed `securityd` process is reported only after two observations
 since the Mac last started. Lock state belongs to a login session, so over SSH doctor shows
 the last reading from the desktop login and records nothing.

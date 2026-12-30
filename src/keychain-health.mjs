@@ -77,6 +77,8 @@ export async function observe({ platform = process.platform, exec = bounded } = 
 
 export function renderHealth(current) {
   if (current?.elsewhere) return `login keychain: this session, for example over SSH, can't read the desktop login's. ${current.checked_at ? `Last reading there: ${renderHealth({ ...current, elsewhere: false }).replace('login keychain: ', '')}` : 'No scheduled check has read it yet.'}`;
+  if (current?.failed) return `login keychain: could not check now (${current.failed}).${current.checked_at ? ` Last reading: ${renderHealth({ ...current, failed: undefined }).replace('login keychain: ', '')}` : ''}`;
+  if (current?.why === 'not macOS') return 'login keychain: not checked (not macOS)';
   if (!current?.checked_at) return `login keychain: not checked${current?.why ? ` (${current.why})` : ''}`;
   const when = `checked ${current.checked_at}`;
   const changed = current.process_changed_at ? ` Securityd's process changed between observations; first noticed ${current.process_changed_at}.` : '';
@@ -117,7 +119,7 @@ export function advance(before, sample, now) {
   const next = {
     ...before, checked_at, status: sample.status,
     why: sample.status === 'unknown' ? sample.why || 'status unavailable' : undefined,
-    process: sample.process || before.process || null,
+    process: sample.process || (rebooted ? null : before.process) || null,
     process_changed_at: changed ? checked_at : rebooted || sample.status === 'unlocked' ? undefined : before.process_changed_at,
     pending: [...(before.pending || [])],
   };
@@ -156,6 +158,7 @@ export async function pass({ state, now = Date.now(), check = observe, tell = nu
       const sample = await check();
       if (sample.elsewhere) return { status: 'unknown', ...before, pending: before.pending || [], elsewhere: true };
       next = advance(before, sample, now);
+      if (force && sample.status === 'unknown') return next; // doctor's own failure, perhaps before it could tell which session this is
       saveJson(fileOf(state), next);
       for (const event of next.pending.filter((p) => !(before.pending || []).some((b) => b.id === p.id && b.phase === p.phase))) {
         recordIncident(state, { at: next.checked_at, kind: 'login-keychain', id: event.id, phase: event.phase, status: next.status });
@@ -180,3 +183,10 @@ export async function pass({ state, now = Date.now(), check = observe, tell = nu
 }
 
 export const readHealth = (state) => readState(state);
+
+// Doctor's answer when the check itself fails: why, with the last reading if that can be read.
+export function unchecked(state, why) {
+  let last = {};
+  try { last = readState(state); } catch { /* why already says so */ }
+  return { status: 'unknown', ...last, pending: last.pending || [], failed: why };
+}

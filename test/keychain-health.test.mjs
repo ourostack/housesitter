@@ -225,6 +225,8 @@ test('a restart of the Mac is no securityd crash, a crash shows through a check 
   const hung = advance(before, { ...sample('unknown', '2:after'), booted_at: start - 1000 }, later);
   assert.match(renderHealth(hung), /unknown.*process changed between observations.*check it before signing in again/);
   assert.equal(hung.pending.length, 0);
+  const booted = advance(before, { ...sample('unknown', null), booted_at: start + 1000 }, later);
+  assert.equal(advance(booted, { ...sample('locked', '2:after'), booted_at: start + 1000 }, later + EVERY_MS).process_changed_at, undefined);
   assert.equal(advance(hung, sample('unlocked', '2:after'), later + EVERY_MS).process_changed_at, undefined);
 });
 
@@ -250,7 +252,7 @@ test('real local doctor text, JSON and exit status agree with stored health; blo
     const out = JSON.parse(json.stdout);
     assert.equal(out.keychain_health.status, status);
     assert.ok(out.lines.includes(renderHealth(out.keychain_health)));
-    assert.equal(readHealth(path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot')).status, status);
+    assert.equal(readHealth(path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot')).status, status === 'unknown' ? 'locked' : status, 'a reading doctor could not make replaces nothing');
   }
 });
 
@@ -271,10 +273,16 @@ test('doctor still reports everything else when the keychain check fails or this
   const locked = run();
   assert.equal(locked.status, 1, locked.stderr);
   assert.match(locked.stdout, /Last reading there: locked/);
+  const claim = path.join(state, `keychain-health.${process.pid}.00000000-0000-0000-0000-000000000000.lock`);
+  fs.writeFileSync(claim, '');
+  const busy = run();
+  assert.equal(busy.status, 1, busy.stderr);
+  assert.match(busy.stdout, /login keychain: could not check now \(Another keychain observation.*Last reading: locked.*Don't sign in again/);
+  fs.unlinkSync(claim);
   fs.writeFileSync(fileOf(state), '{broken');
   const broken = run();
   assert.equal(broken.status, 1);
-  assert.match(broken.stdout, /login keychain: not checked \(.*JSON.*\)[^]*studio: 0 endpoint/, broken.stderr);
+  assert.match(broken.stdout, /login keychain: could not check now \(.*JSON.*\)[^]*studio: 0 endpoint/, broken.stderr);
 });
 
 test('unconfirmed admission never consumes an event, and retries use the same phase key', async (t) => {

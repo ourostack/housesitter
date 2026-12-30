@@ -9,7 +9,8 @@ os.homedir = () => process.env.FIXTURE_HOME;
 Object.defineProperty(process, 'platform', { value: 'darwin' });
 process.getuid = () => 501;
 const deny = () => { throw new Error('Unexpected host operation in keychain doctor fixture'); };
-globalThis.fetch = child.spawnSync = deny;
+globalThis.fetch = deny;
+child.spawnSync = (file, args) => (file === '/bin/ps' && args[0] === '-p' ? { status: 0, stdout: 'Mon Jan 20 09:00:00 2020\n' } : deny());
 child.execFile = (file, args, options, done) => {
   if (file !== '/bin/launchctl' || args[0] !== 'print-disabled') return deny();
   done(null, '', '');
