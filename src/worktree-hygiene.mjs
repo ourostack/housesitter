@@ -3,7 +3,7 @@
 // recoverable before it is taken and an unknown answer keeps the item. In this order:
 //   1. finished sessions: an app session idle for `sessionIdleMs`, not running, with no automation, no unarchived session it
 //      coordinates, not a drain target, nothing awaited or in flight in its history, whose checkout is clean, saved and
-//      finished (below), is archived through the app (reversible, worktree kept). A chat with
+//      finished (below), and whose agent didn't last say something is still to come (that one is listed), is archived through the app (reversible, worktree kept). A chat with
 //      no checkout is never taken. `flagOnly` lists them instead.
 //   2. finished worktrees: a linked worktree of any primary clone (~/code/*, the desk, the CIT workspace), wherever it lives,
 //      that is not locked, held (AgentBundles, a vault), a Housesitter release, a keeper or prewarm, in the app's reusable
@@ -21,12 +21,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
-import { readTail } from '@ouro.bot/shepherd';
 import { inTurn } from './idle-agents.mjs';
-import { backgroundOf, openRequests } from './restart-guards.mjs';
+import { backgroundOf, openRequests, promiseOf } from './restart-guards.mjs';
+import { readHistoryEvidence } from './history-evidence.mjs';
 
 // Stream-decompresses a gzipped JSONL history, keeping only a rolling tail window so large histories stay bounded in memory.
-export async function readTailGz(file, bytes = 262144) {
+export async function readTailGz(file, bytes = 4 * 1024 * 1024) {
   return await new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0, dropped = false;
@@ -51,7 +51,43 @@ export async function readTailGz(file, bytes = 262144) {
   });
 }
 
+// A history that is there but gives no line (it can't be read, or it is empty) says nothing about what is owed, so it is an error.
+function sure(lines) { if (!lines.some((l) => l)) throw new Error('the history could not be read'); return lines; }
+
+const stat = (file) => fs.statSync(file, { throwIfNoEntry: false });
+
+// A session can resume into a new plain file while we are reading the compressed one.
+function historySnapshot(sdir) {
+  const plain = path.join(sdir, 'events.jsonl');
+  const direct = stat(plain), before = direct ?? stat(`${plain}.gz`);
+  if (!before && stat(sdir)) throw new Error('missing history');
+  if (before && !before.isFile()) throw new Error('history is not a regular file');
+  const file = direct ? plain : `${plain}.gz`;
+  const current = () => {
+    try {
+      if (!before) return !stat(sdir);
+      if (!direct && stat(plain)) return false;
+      const after = stat(file);
+      return ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'].every((key) => before[key] === after?.[key]);
+    } catch { return false; }
+  };
+  return before ? { file, compressed: !direct, mtime: before.mtimeMs, current } : { current };
+}
+
+async function readWaitEvidence(sdir, deadline = Infinity, idleBefore = Infinity) {
+  const { file, compressed, mtime, current } = historySnapshot(sdir);
+  if (!file || mtime > idleBefore) return { mtime, current, open: {}, background: [] };
+  const timeoutMs = Math.min(10000, deadline - Date.now());
+  if (timeoutMs <= 0) throw new Error('history evidence exceeded its time budget');
+  const { lines, backgroundLines } = await readHistoryEvidence(file, compressed, timeoutMs);
+  if (!current()) throw new Error('history changed during the read');
+  sure(lines);
+  return { mtime, current, open: openRequests(lines), background: backgroundOf(backgroundLines), promise: promiseOf(lines) };
+}
+
 const H = 3600000;
+const PROMISED = 'its agent said something is still to come';
+const UNSURE = 'its branch may have an open PR that could not be looked up';
 export const PR_LIST_LIMIT = 1000;
 export const HYGIENE = {
   enabled: true,
@@ -108,11 +144,13 @@ export function prFacts(prs, branch, sha, isAncestor = () => false) {
 }
 
 // Why a checkout's tip may not be let go, or null when it may. `c`: { hung, dirty, unpushed, landedBy, detached, pr: prFacts }.
+// `pr.unsure`: the repository has more PRs than its list shows, and the branch's own lookup gave no answer.
 // Shared by the worktree and session rules.
 export function whyKeepTip(c) {
   if (!c || c.hung) return 'git did not answer';
   if (c.dirty) return 'it has uncommitted, untracked or unsaved ignored files';
   if (c.pr?.open) return 'its branch has an open PR';
+  if (c.pr?.unsure) return UNSURE;
   if (c.unpushed && !c.pr?.savedBy) return 'it has commits no remote has';
   if (!(c.landedBy || c.pr?.done || (c.detached && !c.unpushed))) return c.pr?.known ? 'its work has not landed and no merged or closed PR ends at its tip' : 'its work has not landed and its PRs could not be read';
   return null;
@@ -150,8 +188,25 @@ export function whyKeepBranch(b, t = HYGIENE) {
   return null;
 }
 
+// What a session whose folder is `sdir` still waits for, from its history alone, or null. No folder is no wait; a folder whose
+// history is missing or can't be read counts as one. For the low-disk pass, which archives without the rest of whyKeepSession.
+export async function sessionWaits(sdir, limits = {}) {
+  const expired = () => Boolean(limits.late?.()) || (limits.deadline != null && Date.now() >= limits.deadline);
+  if (expired()) return 'its history could not be read';
+  let evidence;
+  try {
+    evidence = await readWaitEvidence(sdir, limits.deadline);
+  } catch { return 'its history could not be read'; }
+  if (expired()) return 'its history could not be read';
+  limits.checks?.set(path.basename(sdir), evidence.current);
+  if (evidence.open.waits?.length) return 'it waits on an answer';
+  if (evidence.background.length) return 'it waits on background work';
+  const said = evidence.promise;
+  return said ? `${PROMISED}: "${said}"` : null;
+}
+
 // Why an app session is kept, or null when it may be archived. `s`: { id, remote, running, automation, coordinates, drain,
-// idleAt, waits, tools, background, dir, exists, appPr, tips }; `tips` may be a function returning [facts for whyKeepTip].
+// idleAt, waits, tools, background, promise, dir, exists, appPr, tips }; `tips` may be a function returning [facts for whyKeepTip].
 export function whyKeepSession(s, now, t = HYGIENE) {
   if (s.remote) return 'it runs in the cloud';
   if (s.running) return 'it is running';
@@ -170,15 +225,17 @@ export function whyKeepSession(s, now, t = HYGIENE) {
   const tips = val(s.tips);
   if (!tips?.length) return 'nothing says its work finished';
   for (const c of tips) { const why = whyKeepTip(c); if (why) return why; }
+  if (s.promise) return PROMISED;
+  if (s.historyCurrent && !s.historyCurrent()) return 'its history could not be read';
   return null;
 }
 
-// The stage. `deps`: realHygieneDeps or fakes. `ctx`: { now, dry, keep(cat, why), out(line), late() }.
+// The stage. `deps`: realHygieneDeps or fakes. `ctx`: { now, dry, keep(cat, why), out(line), late(), deadline }.
 export async function hygiene(t, deps, ctx) {
   const { now, dry } = ctx;
   const started = Date.now();
   const over = () => Date.now() - started > t.budgetMs || Boolean(ctx.late?.());
-  const res = { sessions: [], flagged: [], worktrees: [], branches: [], bytes: 0, waiting: 0, keeps: {} };
+  const res = { sessions: [], flagged: [], promised: [], worktrees: [], branches: [], bytes: 0, waiting: 0, keeps: {} };
   const keep = (cat, why) => { const c = (res.keeps[cat] ||= {}); c[why] = (c[why] || 0) + 1; ctx.keep?.(cat, why); };
   const verb = (did, would) => (dry ? would : did);
   const archived = new Set();
@@ -186,30 +243,43 @@ export async function hygiene(t, deps, ctx) {
   const places = { ...(deps.places?.() || {}) };
   const goThrough = (list, name, key) => { const from = places[name]; delete places[name]; return inTurn(list, from, key); };
   const cut = (name, key) => { places[name] ??= key; };
+  // Notes whether a list began with lookups left. If it did and they ran out, the first entry left unsure goes first in the next pass.
+  const lookups = () => deps.branchLookupsLeft?.(t) ?? 0;
+  const unsureCut = () => { const had = lookups() > 0; return (why, name, key) => { if (why === UNSURE && had && !lookups()) cut(name, key); }; };
 
   // 1. Sessions.
-  const sessions = await deps.sessions(t, now);
+  const sessions = await deps.sessions(t, now, { deferHistory: true });
   if (!sessions) keep('hygiene sessions', "the app's sessions could not be read");
   // Sessions get half the budget, so the worktrees and branches get the rest.
-  const sessionsOver = () => over() || Date.now() - started > t.budgetMs / 2;
-  for (const s of goThrough(sessions || [], 'sessions', (x) => x.id)) {
+  const deadline = Math.min(ctx.deadline ?? Infinity, started + t.budgetMs / 2);
+  const sessionsOver = () => over() || Date.now() >= deadline;
+  const sessionUnsure = unsureCut();
+  let reads = 0;
+  for (const s of sessions ? goThrough(sessions, 'sessions', (x) => x.id) : []) {
+    if (s.readHistory && !sessionsOver()) {
+      await s.readHistory(deadline);
+      // The first history had all the time there was. Starting with it again would stop every pass here, so the next one goes first.
+      if (!reads++ && sessionsOver()) { res.waiting++; continue; }
+    }
     if (sessionsOver()) { res.waiting++; cut('sessions', s.id); continue; }
     const why = whyKeepSession(s, now, t);
-    if (why) { keep('hygiene sessions', why); continue; }
+    if (why === PROMISED) res.promised.push({ id: s.id, dir: s.dir, said: s.promise });
+    if (why) { keep('hygiene sessions', why); sessionUnsure(why, 'sessions', s.id); continue; }
     if (t.flagOnly) { res.flagged.push({ id: s.id, dir: s.dir }); continue; }
     if (res.sessions.length >= t.archivesPerPass) { keep('hygiene sessions', 'the per-pass archive cap was reached'); cut('sessions', s.id); continue; }
     if (!dry) {
-      const a = await deps.archive(s.id);
+      const a = await deps.archive(s.id, () => !sessionsOver() && (!s.historyCurrent || s.historyCurrent()));
       if (!a?.ok) { keep('hygiene sessions', 'the app did not archive it'); ctx.out?.(`kept session ${s.id.slice(0, 8)}: could not archive it (${a?.error || 'no answer'})`); continue; }
       deps.log?.({ dir: s.dir, kind: 'finished session archived', session: s.id, at: new Date(now).toISOString(), restore: 'unarchive it in the app' });
     }
     archived.add(s.id);
     res.sessions.push({ id: s.id, dir: s.dir });
   }
+  if (res.promised.length) ctx.out?.(`hygiene: left ${res.promised.length} session(s) open that still have something to come: ${res.promised.map((x) => `${x.id.slice(0, 8)} ("${x.said}")`).join(', ')}`);
   if (res.flagged.length) ctx.out?.(`hygiene: ${res.flagged.length} finished session(s) would be archived (flag_only): ${res.flagged.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
   if (res.sessions.length) ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} finished session(s): ${res.sessions.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
 
-  // 2. Worktrees, then 3. branches, one repository at a time.
+  // 2. Worktrees, then 3. branches, one repository at a time. Where the time ran out, the other list goes first in the next pass.
   const pool = deps.pool();
   const users = deps.appUsers(); // Map dir -> [session ids] of unarchived workspaces, or null
   const usedBy = (dir) => {
@@ -226,51 +296,62 @@ export async function hygiene(t, deps, ctx) {
     const prs = () => deps.prs(repo, t);
     const list = deps.worktrees(repo);
     if (!list) { keep('hygiene worktrees', 'git did not list its worktrees'); continue; }
-    for (const w of goThrough(list.filter((x) => !x.main), `worktrees ${repo}`, (x) => x.dir)) {
-      if (over()) { res.waiting++; cut(`worktrees ${repo}`, w.dir); continue; }
-      if (res.worktrees.length >= t.worktreesPerPass) { keep('hygiene worktrees', 'the per-pass removal cap was reached'); cut(`worktrees ${repo}`, w.dir); continue; }
-      let tip = null;
-      const why = whyKeepWorktree({
-        ...w, pool: pool == null ? null : deps.inPool(pool, w.dir), protectedBy: deps.protectedBy(w.dir), usedBy: usedBy(w.dir),
-        open: () => deps.open(w.dir), quiet: () => deps.quiet(w.dir, t.quietMs),
-        tip: () => (tip = deps.tip(repo, { dir: w.dir, sha: w.head, branch: w.branch, detached: w.detached, prs })),
-      }, t);
-      if (why) { keep('hygiene worktrees', why); continue; }
-      if (deps.cwdHeld(w.dir)) { keep('hygiene worktrees', 'a process has it as its working directory'); continue; }
-      const bytes = deps.size(w.dir);
-      const how = tip.landedBy || tip.pr?.done || 'a detached checkout of commits a remote has';
-      const entry = { dir: w.dir, branch: w.branch, sha: w.head, bytes, why: how };
-      if (!dry) {
-        deps.log?.({ ...entry, kind: 'finished worktree', at: new Date(now).toISOString(), restore: `git worktree add ${w.dir} ${w.branch || w.head}` });
-        if (!deps.remove(repo, w.dir, w)) { keep('hygiene worktrees', 'git worktree remove refused'); ctx.out?.(`could not remove finished worktree ${w.dir}`); continue; }
+    const doWorktrees = () => {
+      const unsure = unsureCut();
+      for (const w of goThrough(list.filter((x) => !x.main), `worktrees ${repo}`, (x) => x.dir)) {
+        if (over()) { res.waiting++; cut(`worktrees ${repo}`, w.dir); continue; }
+        if (res.worktrees.length >= t.worktreesPerPass) { keep('hygiene worktrees', 'the per-pass removal cap was reached'); cut(`worktrees ${repo}`, w.dir); continue; }
+        let tip = null;
+        const why = whyKeepWorktree({
+          ...w, pool: pool == null ? null : deps.inPool(pool, w.dir), protectedBy: deps.protectedBy(w.dir), usedBy: usedBy(w.dir),
+          open: () => deps.open(w.dir), quiet: () => deps.quiet(w.dir, t.quietMs),
+          tip: () => (tip = deps.tip(repo, { dir: w.dir, sha: w.head, branch: w.branch, detached: w.detached, prs })),
+        }, t);
+        if (why) { keep('hygiene worktrees', why); unsure(why, `worktrees ${repo}`, w.dir); continue; }
+        if (deps.cwdHeld(w.dir)) { keep('hygiene worktrees', 'a process has it as its working directory'); continue; }
+        const bytes = deps.size(w.dir);
+        const how = tip.landedBy || tip.pr?.done || 'a detached checkout of commits a remote has';
+        const entry = { dir: w.dir, branch: w.branch, sha: w.head, bytes, why: how };
+        if (!dry) {
+          deps.log?.({ ...entry, kind: 'finished worktree', at: new Date(now).toISOString(), restore: `git worktree add ${w.dir} ${w.branch || w.head}` });
+          if (!deps.remove(repo, w.dir, w)) { keep('hygiene worktrees', 'git worktree remove refused'); ctx.out?.(`could not remove finished worktree ${w.dir}`); continue; }
+        }
+        res.worktrees.push(entry); res.bytes += bytes;
+        ctx.out?.(`hygiene: ${verb('removed', 'would remove')} finished worktree ${w.dir} (${w.branch || 'detached'} at ${String(w.head).slice(0, 12)}; ${how})`);
       }
-      res.worktrees.push(entry); res.bytes += bytes;
-      ctx.out?.(`hygiene: ${verb('removed', 'would remove')} finished worktree ${w.dir} (${w.branch || 'detached'} at ${String(w.head).slice(0, 12)}; ${how})`);
-    }
-
-    const after = dry ? list.filter((w) => !res.worktrees.some((x) => x.dir === w.dir)) : deps.worktrees(repo);
-    if (!after) continue;
-    const out = new Set(after.map((w) => w.branch).filter(Boolean));
-    const def = deps.defaultBranch(repo);
-    if (!def) { keep('hygiene branches', "origin's default branch is unknown"); continue; }
-    const merged = deps.merged(repo, def.ref);
-    for (const b of goThrough(deps.branches(repo) || [], `branches ${repo}`, (x) => x.name)) {
-      if (over()) { res.waiting++; cut(`branches ${repo}`, b.name); break; }
-      if (res.branches.length >= t.branchesPerPass) { keep('hygiene branches', 'the per-pass deletion cap was reached'); cut(`branches ${repo}`, b.name); break; }
-      let pr = null;
-      const why = whyKeepBranch({
-        name: b.name, isDefault: b.name === def.name, checkedOut: out.has(b.name), named: named == null ? null : named.has(b.name),
-        quiet: () => now - b.movedAt >= t.quietMs, merged: () => Boolean(merged?.has(b.name)),
-        pr: () => (pr = prFacts(prs(), b.name, b.sha, (a, c) => deps.isAncestor(repo, a, c))),
-      }, t);
-      if (why) { keep('hygiene branches', why); continue; }
-      const how = merged?.has(b.name) ? `on ${def.short}` : pr?.done;
-      if (!dry) {
-        if (!deps.deleteBranch(repo, b.name, b.sha)) { keep('hygiene branches', 'git did not delete it'); continue; }
-        deps.log?.({ dir: repo, kind: 'merged branch', branch: b.name, sha: b.sha, why: how, at: new Date(now).toISOString(), restore: `git branch ${b.name} ${b.sha}` });
+    };
+    const doBranches = () => {
+      if (over()) { res.waiting++; return; }
+      const after = dry ? list.filter((w) => !res.worktrees.some((x) => x.dir === w.dir)) : deps.worktrees(repo);
+      if (!after) return;
+      const out = new Set(after.map((w) => w.branch).filter(Boolean));
+      const def = deps.defaultBranch(repo);
+      if (!def) { keep('hygiene branches', "origin's default branch is unknown"); return; }
+      const merged = deps.merged(repo, def.ref);
+      const branches = deps.branches(repo);
+      if (!branches) { keep('hygiene branches', 'git did not list its branches'); return; }
+      for (const b of goThrough(branches, `branches ${repo}`, (x) => x.name)) {
+        if (over()) { res.waiting++; cut(`branches ${repo}`, b.name); break; }
+        if (res.branches.length >= t.branchesPerPass) { keep('hygiene branches', 'the per-pass deletion cap was reached'); cut(`branches ${repo}`, b.name); break; }
+        let pr = null;
+        const why = whyKeepBranch({
+          name: b.name, isDefault: b.name === def.name, checkedOut: out.has(b.name), named: named == null ? null : named.has(b.name),
+          quiet: () => now - b.movedAt >= t.quietMs, merged: () => Boolean(merged?.has(b.name)),
+          pr: () => (pr = prFacts(prs(), b.name, b.sha, (a, c) => deps.isAncestor(repo, a, c))),
+        }, t);
+        if (why) { keep('hygiene branches', why); continue; }
+        const how = merged?.has(b.name) ? `on ${def.short}` : pr?.done;
+        if (!dry) {
+          if (!deps.deleteBranch(repo, b.name, b.sha)) { keep('hygiene branches', 'git did not delete it'); continue; }
+          deps.log?.({ dir: repo, kind: 'merged branch', branch: b.name, sha: b.sha, why: how, at: new Date(now).toISOString(), restore: `git branch ${b.name} ${b.sha}` });
+        }
+        res.branches.push({ repo, branch: b.name, sha: b.sha, why: how });
       }
-      res.branches.push({ repo, branch: b.name, sha: b.sha, why: how });
-    }
+    };
+    const flip = `branches first ${repo}`, flipped = Boolean(places[flip]);
+    delete places[flip];
+    for (const go of flipped ? [doBranches, doWorktrees] : [doWorktrees, doBranches]) go();
+    if (over() && !flipped) places[flip] = true;
   }
   if (!dry) deps.savePlaces?.(places);
   const n = (cat) => Object.values(res.keeps[cat] || {}).reduce((a, b) => a + b, 0);
@@ -378,6 +459,7 @@ export function realHygieneDeps(x) {
       return prs;
     },
     branchPrs,
+    branchLookupsLeft: (t = HYGIENE) => Math.max(0, t.branchGhLookups - branchGhCalls),
     worktrees: (repo) => { const r = git(repo, ['worktree', 'list', '--porcelain']); return ok(r) && !hung.has(repo) ? parseWorktrees(r.stdout).filter((w) => w.main || fs.existsSync(w.dir)) : null; },
     pool: () => poolSet,
     inPool: (pool, dir) => pool.has(dir) || pool.has(canon(dir)),
@@ -400,7 +482,7 @@ export function realHygieneDeps(x) {
       let pr = prFacts(list, branch, sha, (a, b) => isAncestor(repo, a, b));
       if (branch && Array.isArray(list) && list.length >= prListLimit && !pr.open && !pr.done) {
         const extra = branchPrs(repo, branch, settings);
-        if (extra) pr = prFacts(extra, branch, sha, (a, b) => isAncestor(repo, a, b));
+        pr = extra ? prFacts(extra, branch, sha, (a, b) => isAncestor(repo, a, b)) : { ...pr, known: false, unsure: true };
       }
       facts.pr = pr;
       facts.hung = hung.has(where) || hung.has(repo);
@@ -432,10 +514,10 @@ export function realHygieneDeps(x) {
     isAncestor,
     // Compare-and-delete: only if the branch still points at the proven SHA.
     deleteBranch: (repo, name, sha) => ok(git(repo, ['update-ref', '-d', `refs/heads/${name}`, sha])),
-    archive: (id) => archiveSession(id),
+    archive: archiveSession,
     log: (r) => removalLog(r),
     // The app's sessions with a checkout, unarchived, with what each rule needs. null when the database cannot be read.
-    sessions: async (t = HYGIENE, now = Date.now()) => {
+    sessions: async (t = HYGIENE, now = Date.now(), { deferHistory = false } = {}) => {
       settings = t;
       const rows = await q(`SELECT s.id AS id, s.is_running AS running, s.execution_location AS loc, s.updated_at AS updated, k.workspace_type AS wtype, k.branch AS branch, k.created_pr_state AS pr, w.path AS dir
         FROM workspaces k JOIN sessions s ON s.id = k.session_id LEFT JOIN worktrees w ON w.id = k.worktree_id WHERE k.archived_at IS NULL AND s.archived_at IS NULL`);
@@ -456,58 +538,24 @@ export function realHygieneDeps(x) {
       const out = [];
       for (const r of rows) {
         const sdir = path.join(copilotHome, 'session-state', r.id);
-        const file = path.join(sdir, 'events.jsonl');
-        const gzFile = `${file}.gz`;
+        const updated = Date.parse(r.updated) || 0;
         const local = !r.loc || r.loc === 'local';
         const s = {
           id: r.id, remote: !local, running: Boolean(r.running), automation: autos ? autos.has(r.id) : null, coordinates: coord ? coord.has(r.id) : null, drain: drain.has(r.id),
           dir: r.dir || null, exists: Boolean(r.dir && fs.existsSync(r.dir)), appPr: String(r.pr || '').toLowerCase() || null,
         };
-        let hist = null;
-        // Preload compressed history only for local idle checkout candidates so chats, active sessions and huge branches stay cheap.
-        if (!s.remote && !s.running && s.automation === false && s.coordinates === false && !s.drain && s.dir && s.exists && s.appPr !== 'open') {
-          let hasPlain = false;
-          try { fs.statSync(file); hasPlain = true; } catch { /* check gz */ }
-          if (!hasPlain) {
-            let gzStat = null;
-            try { gzStat = fs.statSync(gzFile); } catch { /* none */ }
-            if (gzStat) {
-              const updatedMs = Date.parse(r.updated) || 0;
-              if (now - Math.max(gzStat.mtimeMs, updatedMs) < t.sessionIdleMs) {
-                hist = { mtime: gzStat.mtimeMs, open: {}, background: [] };
-              } else {
-                try {
-                  const lines = await readTailGz(gzFile);
-                  hist = { mtime: gzStat.mtimeMs, open: openRequests(lines), background: backgroundOf(lines) };
-                } catch { hist = {}; }
-              }
-            }
-          }
+        s.idleAt = updated;
+        // Keep the inventory sortable without reading every history before the first decision.
+        if (!s.remote && !s.running && s.automation === false && s.coordinates === false && !s.drain && s.dir && s.exists && s.appPr !== 'open' && now - updated >= t.sessionIdleMs) {
+          s.idleAt = 0;
+          s.readHistory = async (deadline) => {
+            try {
+              const h = await readWaitEvidence(sdir, deadline, now - t.sessionIdleMs);
+              Object.assign(s, h.open, { idleAt: Math.max(h.mtime ?? 0, updated), background: h.background, promise: h.promise, historyCurrent: h.current });
+            } catch { s.idleAt = 0; }
+          };
+          if (!deferHistory) await s.readHistory();
         }
-        const history = () => {
-          if (hist) return hist;
-          try {
-            const mtime = fs.statSync(file).mtimeMs;
-            const lines = readTail(file);
-            hist = { mtime, open: openRequests(lines), background: backgroundOf(lines) };
-            return hist;
-          } catch (e) {
-            if (e?.code !== 'ENOENT') { hist = {}; return hist; }
-          }
-          // When the session-state folder is absent (ENOENT), no local history holds pending prompts or tool calls; fall back to updated_at.
-          try {
-            fs.statSync(sdir);
-            hist = {};
-          } catch (e) {
-            const updatedMs = Date.parse(r.updated) || 0;
-            hist = e?.code === 'ENOENT' && updatedMs > 0 ? { mtime: updatedMs, open: {}, background: [] } : {};
-          }
-          return hist;
-        };
-        // Read lazily: the cheap rules settle most sessions first.
-        Object.defineProperty(s, 'idleAt', { enumerable: true, get: () => Math.max(history().mtime || 0, ...(history().mtime ? [Date.parse(r.updated) || 0] : [])) });
-        for (const k of ['waits', 'tools']) Object.defineProperty(s, k, { enumerable: true, get: () => history().open?.[k] || [] });
-        Object.defineProperty(s, 'background', { enumerable: true, get: () => history().background || [] });
         s.tips = () => sessionTips(r);
         out.push(s);
       }

@@ -447,6 +447,9 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
       jobs.push({ label, action: 'off', detail: 'switched off on purpose, so it is left alone; the live release runs when it is switched on' });
       continue;
     }
+    // An older deploy may have accepted the previous exit while this run was starting and already cleared its note.
+    if (!dry && live && loaded && plan.runsLive && !plan.keepAlive && readText(note) === null
+      && judgeAgent({ label, a: readAgent(launchctl, uid, label) }).bad_run) noteJob(label);
     // Noted: it has not run on this release yet. Not loaded as well means a deploy was stopped between taking it out and putting
     // it back.
     const noteText = readText(note);
@@ -490,7 +493,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     row.detail += `; ${external ? `ran on this release, but could not read Tailscale (exit ${a.exit}); see ~/Library/Logs and retry housesitter fleet check-in` : h.why}`;
     if (external) row.action = 'ran-with-warning';
     if (h.state === 'failing' && !external) { row.action = 'run-failed'; failing.push({ label, why: h.why }); }
-    else if (!external && readText(path.join(notes, label)) === noteText) fs.rmSync(path.join(notes, label), { force: true });
+    else if (!external && !a.busy && readText(path.join(notes, label)) === noteText) fs.rmSync(path.join(notes, label), { force: true });
   }
 
   // The one live until now may still be running a job.
@@ -527,11 +530,12 @@ const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gu
 // that is still busy after runWait is left alone and said so: the regular check judges it when it ends.
 function runOnce({ label, uid, launchctl, sleep, runWait }) {
   const until = (done) => { let a = readAgent(launchctl, uid, label); for (let ms = 0; !done(a) && ms < runWait; ms += 500) { sleep(500); a = readAgent(launchctl, uid, label); } return a; };
-  const before = until((a) => !a.running);
-  if (before.running) return { ...before, busy: true };
+  const active = (a) => a.running || a.starting;
+  const before = until((a) => !active(a));
+  if (active(before)) return { ...before, busy: true };
   launchctl(['kickstart', `gui/${uid}/${label}`]);
-  const a = until((x) => !x.loaded || (x.runs > before.runs && !x.running));
-  if (a.running) return { ...a, busy: true };
+  const a = until((x) => !x.loaded || (x.runs > before.runs && !active(x)));
+  if (active(a)) return { ...a, busy: true };
   return a.loaded && a.runs <= before.runs ? { ...a, runs: 0 } : a;
 }
 
