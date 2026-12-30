@@ -150,9 +150,8 @@ export function keepAsked({ name, kind, tell, agent }, dir) {
     const ended = new Promise((resolve) => worker.once('exit', resolve));
     worker.on('error', missed);
     return {
-      admitted(answers, net) {
-        const ready = answers.filter((a) => a.ok && a.asked === true).map(({ kvm, ok, asked }) => ({ kvm, ok, asked }));
-        if (ready.length) worker.postMessage({ answers: ready, kvms: ready.map((a) => a.kvm), via: net.via, tun: net.status?.TUN ?? net.tun });
+      answer(kvm, asked, net) {
+        worker.postMessage({ kvm, asked, via: net.via, tun: net.status?.TUN ?? net.tun });
       },
       stop() { worker.postMessage(null); return ended; },
     };

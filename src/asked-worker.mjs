@@ -13,16 +13,17 @@ const probe = { asked_from: fleet.name || os.hostname().replace(/\.local$/, ''),
 let offer;
 
 function round() {
-  const checked = new Map(), share = shareAsked(fleet, dir);
-  return async (kvms, net, admitted = []) => {
-    await Promise.all(kvms.filter((k) => k.online).map(async (k) => {
-      if (!checked.has(k.kvm)) checked.set(k.kvm, checkIn(probe, [k], net));
-      const [answer] = await checked.get(k.kvm);
-      // Only older pages that don't know this request need the full check-in's answer. It can arrive after a refusal.
-      if (answer.legacy) return share(admitted.filter((a) => a.kvm === k.kvm), net);
-      if (!answer.ok) console.error(`${k.kvm} did not answer the list check-in: ${answer.why}`);
-      else await share([answer], net);
-    }));
+  const checked = new Map(), refused = new Set(), share = shareAsked(fleet, dir);
+  return async (kvm, net, asked) => {
+    // A refusal on either request wins over a delayed grant from the other one.
+    if (asked === false) { refused.add(kvm); return; }
+    if (refused.has(kvm)) return;
+    if (!checked.has(kvm)) checked.set(kvm, checkIn(probe, [{ kvm, online: true }], net));
+    const [answer] = await checked.get(kvm);
+    if (refused.has(kvm)) return;
+    if (answer.ok) return share([answer], net);
+    if (answer.unanswered && asked === true) return share([{ kvm, ok: true, asked }], net);
+    if (asked === undefined) console.error(`${kvm} did not answer the list check-in: ${answer.why}`);
   };
 }
 
@@ -39,23 +40,26 @@ async function refresh() {
       net = netAgain(readJson(path.join(dir, 'check-in-tailnet.json')));
       if (!net) throw e;
     }
-    await offer(net.kvms ?? kvmsOf(net.status), net);
+    const kvms = net.kvms ?? kvmsOf(net.status);
+    await Promise.all(kvms.filter((k) => k.online).map(({ kvm }) => offer(kvm, net)));
   } catch (e) { console.error(`Could not check in for what the owner asked for: ${e.message}`); }
 }
 
-let pass, full;
+let pass;
+const full = new Set();
 function tick() {
-  if (!pass && !full) pass = refresh().finally(() => { pass = null; });
+  if (!pass && !full.size) pass = refresh().finally(() => { pass = null; });
 }
 tick();
 const timer = setInterval(tick, 60000);
 await new Promise((resolve) => parentPort.on('message', (admission) => {
   if (!admission) { resolve(); return; }
   if (offer) {
-    const net = netAgain(admission);
-    full = offer(net.kvms, net, admission.answers).finally(() => { full = null; });
+    const net = netAgain({ ...admission, kvms: [admission.kvm] });
+    const pending = offer(admission.kvm, net, admission.asked).finally(() => full.delete(pending));
+    full.add(pending);
   }
 }));
 clearInterval(timer);
-await Promise.all([pass, full]);
+await Promise.all([pass, ...full]);
 parentPort.close();

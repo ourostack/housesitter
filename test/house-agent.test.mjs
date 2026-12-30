@@ -127,12 +127,25 @@ const loader = `
         if (b.asked_from) {
           note({ probe: host, redirect: opts.redirect });
           if (made.legacy) return Response.json({ error: 'name: the Mac needs a name' }, { status: 400 });
+          if (made.noProbe) throw new Error('list check-in timed out');
+          if (made.refuseFull && host === 'desk') {
+            await waitFor('refused');
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            note({ delayed: true });
+            return Response.json({ ok: true, asked: true });
+          }
           if (made.revoke && host === 'desk') {
             await waitFor('granted');
             note({ refused: true });
             return Response.json({ ok: true, asked: false });
           }
-          if (host === 'slow' && !made.revoke) await waitFor('listAt');
+          if (host === 'slow' && !made.revoke && !made.refuseFull) await waitFor('listAt');
+        } else if (made.refuseFull) {
+          if (host === 'desk') {
+            await waitFor('probe');
+            note({ refused: true });
+          } else await waitFor('delayed');
+          return Response.json({ ok: true, asked: false });
         } else if (made.revoke) {
           if (host === 'desk') note({ granted: true });
           else await waitFor('refused');
@@ -211,11 +224,16 @@ test('a delayed full check-in cannot override an owner refusal from the list che
   const r = reportingMac(t).job({ peers: ['desk', 'slow'], revoke: true });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.all.filter((x) => x.granted || x.refused || x.readList || x.listAt), [{ granted: true }, { refused: true }]);
+  const later = reportingMac(t).job({ peers: ['desk', 'slow'], refuseFull: true });
+  assert.equal(later.status, 0, later.stderr);
+  assert.deepEqual(later.all.filter((x) => x.refused || x.delayed || x.readList || x.listAt), [{ refused: true }, { delayed: true }]);
 });
 
 test('saved KVM addresses still need fresh owner permission when the rest of check-in fails', (t) => {
   const m = reportingMac(t), lists = (r) => r.all.filter((x) => x.listAt).map((x) => x.listAt);
   assert.deepEqual(lists(m.job({ legacy: true })), ['desk'], 'an older KVM can still admit the list at full check-in');
+  assert.deepEqual(lists(m.job({ noProbe: true })), ['desk'], 'a timeout cannot lose a full admission');
+  assert.deepEqual(lists(m.job({ noProbe: true, denied: true })), []);
   const broken = { offline: true, failPrompts: true, windows: [{ owner: 'SecurityAgent', id: 7, width: 300 }] };
   const r = m.job(broken);
   assert.equal(r.status, 1);
