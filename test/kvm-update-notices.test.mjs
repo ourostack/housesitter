@@ -16,6 +16,319 @@ const run = (reply, name = 'studio') => updateKvm({ name, b, ssh: async (command
 const current = (name = 'studio') => run({ status: 0, stdout: '{"state":"current","failed_release":"0.6.229"}' }, name);
 const retry = 'To try again: housesitter update-kvm studio';
 
+const pluginRelease = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
+const pluginReply = (answer) => ({ status: 0, stdout: JSON.stringify(answer) });
+const pluginCurrent = pluginReply({ state: 'current', installed: pluginRelease, missing: [], unresolved: [] });
+const pluginUnknown = (reason) => pluginReply({ state: 'unknown', reason, diagnostic: 'fixture-private' });
+function pluginUpdate(...replies) {
+  let checks = 0, sitterChecks = 0;
+  const result = updateKvm({ name: 'studio', b, ssh: async (command) => {
+    if (command === PLUGIN_COMMAND) {
+      const reply = replies[Math.min(checks++, replies.length - 1)];
+      return typeof reply === 'function' ? reply() : reply;
+    }
+    sitterChecks++;
+    return pluginReply({ state: 'current' });
+  } });
+  return { result, checks: () => checks, sitterChecks: () => sitterChecks };
+}
+
+for (const [label, reply, text, count] of [
+  ['SSH disconnected', { status: 255, stderr: 'fixture-private' }, /SSH exited 255/, 2],
+  ['SSH command failed', { status: 42, stderr: 'fixture-private' }, /SSH exited 42/, 1],
+  ['SSH threw with an exit status', () => { throw Object.assign(new Error('fixture-private'), { code: 43 }); }, /SSH exited 43/, 1],
+  ['SSH timed out', { status: null, error: new Error('fixture-private') }, /SSH ended without an exit status/, 2],
+  ['folder busy', pluginUnknown('busy'), /plugins folder is busy/, 2],
+  ['manifest missing', pluginUnknown('manifest-missing'), /plugin manifest is missing/, 1],
+  ['manifest invalid', pluginUnknown('manifest-invalid'), /plugin manifest is invalid/, 1],
+  ['permission denied', pluginUnknown('plugin-unreadable'), /plugin could not be read/, 1],
+  ['answer is not JSON', { status: 0, stdout: 'fixture-private' }, /plugin answer could not be read/, 2],
+  ['answer has an unrecognized reason', pluginUnknown('fixture-private'), /plugin answer could not be read/, 2],
+]) {
+  test(`plugin check reports ${label} without forwarding diagnostics`, async () => {
+    const update = pluginUpdate(reply);
+    const r = await update.result;
+    const notices = [];
+    const tell = async (notice) => { notices.push(notice); return { ok: true }; };
+    const before = await tellOfUpdates([r], {}, tell);
+    await tellOfUpdates([r], before, tell);
+    assert.equal(r.ok, false);
+    assert.equal(r.sitter.state, 'current');
+    assert.equal(update.sitterChecks(), 1);
+    assert.equal(update.checks(), count);
+    assert.equal(notices.length, 1);
+    for (const shown of [r.text, notices[0]]) {
+      assert.match(shown, text);
+      assert.match(shown, /housesitter update-kvm studio/);
+    }
+    assert.doesNotMatch(JSON.stringify({ r, before, notices }), /fixture-private/);
+  });
+}
+
+for (const [label, reply] of [['a dropped connection', { status: 255 }], ['a busy folder', pluginUnknown('busy')], ['an empty reply', { status: 0, stdout: '' }]]) {
+  test(`plugin check clears ${label} on retry without an alert`, async () => {
+    const update = pluginUpdate(reply, pluginCurrent);
+    const r = await update.result;
+    assert.equal(r.ok, true);
+    assert.equal(update.checks(), 2);
+    assert.equal(update.sitterChecks(), 1);
+    assert.deepEqual(await tellOfUpdates([r], {}, async () => assert.fail('transient failure was told')), {});
+  });
+}
+
+test('only the recipient told about the plugin gets one recovery, even after routing changes', async () => {
+  const calls = [];
+  const send = (to, ok = true) => async (notice) => { calls.push({ to, notice }); return { ok }; };
+  const route = (to, online = true) => Object.assign(send(to), {
+    recipient: to, forRecipient: (original) => send(original, online),
+  });
+  const failed = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const stillFailed = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  let state = await tellOfUpdates([failed], {}, route('caretaker'));
+  state = await tellOfUpdates([stillFailed], state, route('caretaker'));
+  state = await tellOfUpdates([await current()], state, route('bystander'));
+  state = await tellOfUpdates([good], state, route('bystander', false));
+  state = await tellOfUpdates([good], state, route('bystander'));
+  state = await tellOfUpdates([good], state, route('bystander'));
+  assert.deepEqual(state, {});
+  assert.deepEqual(calls.map(({ to }) => to), Array(4).fill('caretaker'));
+  assert.match(calls[0].notice, /manifest is missing/);
+  assert.match(calls[1].notice, /manifest is invalid/);
+  assert.match(calls[3].notice, /plugin is up to date again/);
+  assert.equal(calls[2].notice, calls[3].notice);
+});
+
+function pluginOutbox() {
+  const attempts = [], receipts = new Map(), online = new Set();
+  const route = (to) => Object.assign(async (text, { inboundKey } = {}) => {
+    attempts.push({ to, text, inboundKey });
+    if (online.has(to)) receipts.set(inboundKey, to);
+    return { ok: online.has(to) };
+  }, { recipient: to, forRecipient: route, received: (key) => receipts.get(key) === to });
+  return { attempts, receipts, online, route };
+}
+
+test('a late plugin failure receipt and an interrupted recovery retain the same recipient and identity', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const failed = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  let saved;
+  const save = (next) => { saved = JSON.parse(JSON.stringify(next)); };
+  await tellOfUpdates([failed], {}, route('caretaker'), undefined, undefined, save);
+  assert.equal(attempts.length, 1);
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  const stillFailed = await tellOfUpdates([failed], saved, route('bystander'));
+  assert.equal(attempts.length, 1, 'a late receipt suppresses the same fault after rerouting');
+  await tellOfUpdates([good], stillFailed, route('bystander'), undefined, undefined, save);
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[1].text, /plugin is up to date again/);
+  receipts.set(attempts[1].inboundKey, 'caretaker');
+  online.add('bystander');
+  const nextVersion = { ...good, plugin: { ...good.plugin, installed: '99.0.0', release: '99.0.0' } };
+  assert.deepEqual(await tellOfUpdates([nextVersion], saved, route('bystander')), {});
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'caretaker']);
+});
+
+test('a late plugin-only receipt cannot acknowledge a new sitter failure', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const failed = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const before = await tellOfUpdates([failed], {}, route('caretaker'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  const both = { ...failed, text: `${failed.text}. The sitter took no look`, whys: { ...failed.whys, sitter: 'look' } };
+  await tellOfUpdates([both], before, route('caretaker'));
+  assert.equal(attempts.length, 2);
+  assert.notEqual(attempts[0].inboundKey, attempts[1].inboundKey);
+  assert.match(attempts[1].text, /sitter took no look/);
+});
+
+test('a late combined receipt covers both failures and routes both recoveries', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const both = { ...plugin, text: `${plugin.text}. The sitter took no look`, whys: { ...plugin.whys, sitter: 'look' } };
+  const before = await tellOfUpdates([both], {}, route('caretaker'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  const stillFailed = await tellOfUpdates([both], before, route('caretaker'));
+  assert.equal(attempts.length, 1, 'neither failure should be repeated');
+  const good = await pluginUpdate(pluginCurrent).result;
+  assert.deepEqual(await tellOfUpdates([good], stillFailed, route('bystander')), {});
+  assert.deepEqual(attempts.slice(1).map(({ to }) => to), ['caretaker', 'caretaker']);
+  assert.match(attempts[1].text, /sitter is up to date again/);
+  assert.match(attempts[2].text, /plugin is up to date again/);
+});
+
+test('a combined alert checkpoint retains both recipients after an interruption', async () => {
+  const { attempts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
+  online.add('caretaker');
+  let saved;
+  await assert.rejects(tellOfUpdates([both], {}, route('caretaker'), undefined, undefined, (next) => {
+    saved = JSON.parse(JSON.stringify(next));
+    if (attempts.length) throw new Error('test interruption');
+  }), /test interruption/);
+  const good = await pluginUpdate(pluginCurrent).result;
+  assert.deepEqual(await tellOfUpdates([good], saved, route('bystander')), {});
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'caretaker', 'caretaker']);
+  assert.match(attempts[1].text, /sitter is up to date again/);
+  assert.match(attempts[2].text, /plugin is up to date again/);
+});
+
+test('a late receipt from before confirmed recovery does not hide a new episode', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  state = await tellOfUpdates([good], state, route('caretaker'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  state = await tellOfUpdates([missing], state, route('caretaker'));
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[1].text, /manifest is missing/);
+  assert.notEqual(attempts[1].inboundKey, attempts[0].inboundKey);
+  assert.deepEqual(await tellOfUpdates([good], state, route('caretaker')), {});
+});
+
+test('an older plugin receipt cannot hide a diagnosis that recurs after a different alert', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  online.add('caretaker');
+  state = await tellOfUpdates([invalid], state, route('caretaker'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  state = await tellOfUpdates([missing], state, route('caretaker'));
+  await tellOfUpdates([missing], state, route('caretaker'));
+  assert.equal(attempts.length, 3);
+  assert.match(attempts[2].text, /manifest is missing/);
+  assert.notEqual(attempts[2].inboundKey, attempts[0].inboundKey);
+});
+
+test('a late receipt cannot acknowledge a recurrence even if its predecessor also recurred', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const unreadable = await pluginUpdate(pluginUnknown('plugin-unreadable')).result;
+  online.add('caretaker');
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  online.delete('caretaker');
+  state = await tellOfUpdates([invalid], state, route('caretaker'));
+  online.add('caretaker');
+  state = await tellOfUpdates([unreadable], state, route('caretaker'));
+  state = await tellOfUpdates([missing], state, route('caretaker'));
+  receipts.set(attempts[1].inboundKey, 'caretaker');
+  await tellOfUpdates([invalid], state, route('caretaker'));
+  assert.equal(attempts.length, 5);
+  assert.match(attempts[4].text, /manifest is invalid/);
+  assert.notEqual(attempts[4].inboundKey, attempts[1].inboundKey);
+});
+
+test('a combined warning reaching a prior sitter recipient still retries the configured recipient', async () => {
+  const { attempts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
+  online.add('caretaker');
+  const before = { studio: { since: null, told: { sitter: 'look prior' }, recoveredRecipients: ['caretaker'] } };
+  const state = await tellOfUpdates([both], before, route('bystander'));
+  online.add('bystander');
+  await tellOfUpdates([both], state, route('bystander'));
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'bystander', 'bystander']);
+  assert.equal(attempts[1].inboundKey, attempts[2].inboundKey);
+});
+
+test('a late acknowledgment follows the same recipient when they become configured', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
+  const before = { studio: { since: null, told: { sitter: 'look prior' }, recoveredRecipients: ['caretaker'] } };
+  let state = await tellOfUpdates([both], before, route('bystander'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  state = await tellOfUpdates([both], state, route('bystander'));
+  online.add('caretaker');
+  await tellOfUpdates([both], state, route('caretaker'));
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'bystander', 'bystander']);
+});
+
+test('a late joint receipt recovers both components for a recipient who is no longer configured', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
+  const before = { studio: { since: null, told: { sitter: 'look prior' }, recoveredRecipients: ['caretaker'] } };
+  let state = await tellOfUpdates([both], before, route('bystander'));
+  state = await tellOfUpdates([plugin], state, route('bystander'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  const good = await pluginUpdate(pluginCurrent).result;
+  await tellOfUpdates([good], state, route('bystander'));
+  const recoveries = attempts.filter(({ text }) => /up to date again/.test(text));
+  assert.deepEqual(recoveries.map(({ to }) => to), ['caretaker', 'caretaker']);
+  assert.match(recoveries[0].text, /sitter is up to date again/);
+  assert.match(recoveries[1].text, /plugin is up to date again/);
+});
+
+test('plugin recovery preserves a pending sitter receipt until the sitter is current', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  online.add('caretaker');
+  let state = await tellOfUpdates([plugin], {}, route('caretaker'));
+  online.delete('caretaker');
+  const sitterFailure = { sitter: 'look' };
+  state = await tellOfUpdates([{ ...plugin, whys: { ...plugin.whys, ...sitterFailure } }], state, route('caretaker'));
+  online.add('caretaker');
+  state = await tellOfUpdates([{ ...good, sitter: { state: 'behind' }, whys: sitterFailure }], state, route('bystander'));
+  receipts.set(attempts[1].inboundKey, 'caretaker');
+  assert.deepEqual(await tellOfUpdates([good], state, route('bystander')), {});
+  assert.equal(attempts.filter(({ text }) => /sitter is up to date again/.test(text)).length, 1);
+  assert.equal(attempts.filter(({ text }) => /plugin is up to date again/.test(text)).length, 1);
+});
+
+test('a confirmed legacy recovery is saved before attempting another recipient', async () => {
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  const heard = [];
+  let interrupted = false, saved;
+  const route = (to) => Object.assign(async (text) => {
+    if (interrupted && to === 'bystander') throw new Error('test interruption');
+    if (/up to date again/.test(text)) heard.push(to);
+    return { ok: true };
+  }, { recipient: to, forRecipient: route });
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  state = await tellOfUpdates([invalid], state, route('bystander'));
+  interrupted = true;
+  await assert.rejects(tellOfUpdates([good], state, route('bystander'), undefined, undefined, (next) => {
+    saved = JSON.parse(JSON.stringify(next));
+  }), /test interruption/);
+  interrupted = false;
+  assert.deepEqual(await tellOfUpdates([good], saved, route('bystander')), {});
+  assert.deepEqual(heard, ['caretaker', 'bystander']);
+});
+
+test('an offline recipient with a pending plugin recovery does not hide a recurrence from another', async () => {
+  const { attempts, online, route } = pluginOutbox();
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const invalid = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  online.add('caretaker');
+  online.add('bystander');
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  state = await tellOfUpdates([invalid], state, route('bystander'));
+  online.delete('bystander');
+  state = await tellOfUpdates([good], state, route('caretaker'));
+  state = await tellOfUpdates([invalid], state, route('caretaker'));
+  online.add('bystander');
+  state = await tellOfUpdates([good], state, route('caretaker'));
+  assert.deepEqual(await tellOfUpdates([good], state, route('caretaker')), {});
+  assert.equal(attempts.filter(({ to, text }) => to === 'caretaker' && /plugin is up to date again/.test(text)).length, 2);
+  assert.equal(attempts.filter(({ to, text }) => to === 'caretaker' && /manifest is invalid/.test(text)).length, 1);
+  const bystanderRecoveries = attempts.filter(({ to, text }) => to === 'bystander' && /plugin is up to date again/.test(text));
+  assert.equal(bystanderRecoveries.length, 2);
+  assert.equal(bystanderRecoveries[0].inboundKey, bystanderRecoveries[1].inboundKey);
+});
+
 for (const status of [42, 255]) {
   test(`SSH exit ${status} keeps its last error line in the log and notice`, async () => {
     const r = await run({ status, stderr: 'earlier error\nprocess could not be started\n\n' });
@@ -246,11 +559,16 @@ test('the isolated quiet deploy CLI logs failure and recovery, without breaking 
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const config = path.join(home, 'config.json'), notices = path.join(home, 'notices.jsonl');
   fs.writeFileSync(config, JSON.stringify({ macs: { studio: { kvm: { endpoints: [{ url: 'https://studio.example.invalid', fallback: true }] } } } }));
-  const cli = (reply, flags = []) => {
+  const cli = (reply, flags = [], plugin, agent) => {
+    if (agent) {
+      const cfg = JSON.parse(fs.readFileSync(config, 'utf8'));
+      fs.writeFileSync(config, JSON.stringify({ ...cfg, fleet: { tell: agent } }));
+    }
     const r = spawnSync(process.execPath, ['--import', './test/fixtures/kvm-plugin-cli.mjs', 'bin/housesitter.mjs', 'update-kvm', 'studio', '--quiet', ...flags], {
       cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', env: {
         ...process.env, HOME: home, USERPROFILE: home, HOUSESITTER_CONFIG: config, HOUSESITTER_JOB: 'deploy', NO_COLOR: '1',
         FAKE_PLUGIN: path.join(home, 'plugins/housesitter'), FAKE_UPDATE_NOTICES: notices, FAKE_UPDATE_REPLY: JSON.stringify(reply),
+        ...(plugin ? { FAKE_PLUGIN_REPLY: JSON.stringify(plugin) } : {}),
       },
     });
     assert.equal(r.status, 0, r.stderr);
@@ -269,4 +587,16 @@ test('the isolated quiet deploy CLI logs failure and recovery, without breaking 
   assert.equal(JSON.parse(cli(good, ['--json'])).ok, true);
   const sent = fs.readFileSync(notices, 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(sent, [text + '.', recovery, text + '.', recovery].map((text) => ({ recipient: 'caretaker', text })));
+
+  const pluginFailure = cli(good, [], pluginUnknown('manifest-invalid'), 'caretaker').trim();
+  assert.match(pluginFailure, /^✗ .*plugin manifest is invalid/);
+  assert.doesNotMatch(pluginFailure, /fixture-private/);
+  const pluginRecovery = `studio's KVM: its Housesitter plugin is up to date again at ${pluginRelease}.`;
+  assert.equal(cli(good, [], pluginCurrent, 'bystander').trim(), `✓ ${pluginRecovery}`);
+  assert.equal(cli(good, [], pluginCurrent, 'bystander'), '');
+  const all = fs.readFileSync(notices, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(all.slice(sent.length), [
+    { recipient: 'caretaker', text: pluginFailure.slice(2) + '.' },
+    { recipient: 'caretaker', text: pluginRecovery },
+  ]);
 });

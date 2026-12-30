@@ -51,6 +51,7 @@ function fake(over = {}) {
     archivedScratch: (id) => (over.scratchOf || {})[id] || null,
     ghCacheOld: () => over.ghOld || [],
     size: (p) => over.sizes?.[p] ?? 2 * GIB,
+    browserSpace: () => ({ device: 1, free }),
     clonesIn: (dirs) => over.clones?.[dirs[0]] || [],
     scratch: () => over.scratchList || [],
     leakedClones: () => over.leaked || [],
@@ -496,6 +497,51 @@ test('leaked browser code-sign clones go on every pass, even above the floor, un
   const dry = fake({ freeGib: 900, leaked: [leaked[0]] });
   await pass({ dry_run: true }, dry.d);
   assert.deepEqual(dry.log.cache, []);
+});
+
+test('ordinary passes include observed browser-copy gains in returned and logged totals above the floor and while resting', async () => {
+  for (const resting of [false, true]) {
+    const dir = '/X/browser.code_sign_clone/code_sign_clone.last', gain = 64 * 1048576;
+    const f = fake({ leaked: [dir] }), rows = [];
+    let free = (resting ? 100 : 600) * GIB;
+    f.d.usage = () => ({ free });
+    f.d.browserSpace = () => ({ device: 1, free });
+    f.d.remove = (p) => { f.log.cache.push(p); free += gain; };
+    f.d.passLog = (r) => rows.push(r);
+    if (resting) Object.assign(f.log.state, { restUntil: NOW + 600000, restFree: free });
+    const r = await pass({}, f.d);
+    assert.equal(r.action, resting ? 'resting' : 'ok');
+    assert.equal(r.reclaimed.browserClones, gain);
+    assert.equal(r.reclaimedBytes, gain);
+    assert.equal(rows[0].reclaimedBytes, gain);
+    assert.equal(rows[0].after - rows[0].free, gain);
+    assert.equal(r.free, free);
+  }
+});
+
+test('near-floor lane output is reclaimed before a zero-return browser copy can consume the deadline', async () => {
+  const dir = '/X/browser.code_sign_clone/code_sign_clone.shared', target = '/lane/run/engine/target';
+  const f = fake({ freeGib: 45, leaked: [dir] }), order = [];
+  f.d.laneBuildOutputs = () => [{ dir: target, runDir: '/lane/run', alive: false }];
+  f.d.size = () => GIB;
+  f.d.browserSpace = () => ({ device: 1, free: 45 * GIB });
+  let clock = 0;
+  f.d.remove = (p) => { order.push(p); if (p === dir) clock += 150; };
+  const original = Date.now;
+  Date.now = () => clock;
+  try {
+    const r = await pass({ t: { floor: 40 * GIB, margin: 10 * GIB, passDeadline: 100 } }, f.d);
+    assert.deepEqual(order, [target, dir]);
+    assert.equal(r.reclaimed.laneBytes, GIB);
+    assert.equal(r.reclaimed.browserClones, 0);
+  } finally { Date.now = original; }
+});
+
+test('near the floor, old session files go before landed worktrees, which stay when that frees enough', async () => {
+  const f = fake({ freeGib: 45, archived: ['old'], scratchOf: { old: { id: 'old', dir: '/s/old', files: '/s/old/files' } }, landed: { '/w/landed': {} } });
+  await pass({ t: { floor: 40 * GIB, margin: 10 * GIB } }, f.d);
+  assert.deepEqual(f.log.cache, ['/s/old/files']);
+  assert.equal(f.log.landed, undefined);
 });
 
 test('Spotlight journals older than 3 days go every pass, safe mode included, each one logged, hard links counted once', async () => {

@@ -489,7 +489,7 @@ test('a run that got stuck somewhere is followed by one that passes that over, a
     write(path.join(old, 'big.bin'), Buffer.alloc(SAVE.file + 1)); age(path.join(m.home, 'shared'));
     write(file, JSON.stringify({ at: 5, next: { builds: '/a' }, stuck: ['build output', 'temp folder', 'the end'] }));
     const passed = await go();
-    assert.deepEqual(passed.stages, ['idle agents']); assert.ok(fs.existsSync(old));
+    assert.deepEqual(passed.stages, ['idle agents', 'browser copies']); assert.ok(fs.existsSync(old));
     assert.equal(Object.keys(passed.r.kept).filter((k) => /got stuck in it/.test(k)).length, 3); assert.equal(m.rows.length, 1);
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(saved.stuck, undefined); assert.equal(saved.passed, undefined); assert.equal(saved.next.builds, '/a', 'its place waits for it');
