@@ -57,7 +57,7 @@ import Testing
         return (talk, Task { await talk.follow() })
     }
 
-    private func until(_ seconds: Double = 60, _ what: Comment, _ done: @MainActor () -> Bool) async {
+    private func until(_ what: Comment, for seconds: Double = 60, _ done: @MainActor () -> Bool) async {
         let end = Date.now + seconds
         while !done(), Date.now < end { try? await Task.sleep(for: .milliseconds(100)) }
         #expect(done(), what)
@@ -98,7 +98,7 @@ import Testing
         defer { following.cancel() }
         b.unplug()
         await talk.send("first")
-        await until(10, "at once") { answers("first", talk) == 1 }
+        await until("at once", for: 10) { answers("first", talk) == 1 }
         try b.plug()
         try await Task.sleep(for: .seconds(10))
         #expect(turns("first", a, b) == 1 && answers("first", talk) == 1)
