@@ -39,9 +39,13 @@ function lastError(text) {
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
+    .replace(/(["']?\b[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|auth[-_]?key|authorization)[A-Za-z0-9_-]*["']?[ \t]*[:=][ \t]*)(?!["'])[^\r\n]+(?:\r?\n[\s\S]+)$/gi, '$1[redacted]')
     .replace(/(["']?\b[A-Za-z0-9_-]*(?:token|secret|password|passwd|api[-_]?key|auth[-_]?key|authorization)[A-Za-z0-9_-]*["']?[ \t]*[:=][ \t]*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|(?:Basic|Bearer)[ \t]+\S+|\S+)/gi, '$1[redacted]'),
   { lines: Infinity, chars: Infinity })
+    .replace(/(["']?\bauthorization["']?[ \t]*[:=][ \t]*)[^\r\n]+/gi, '$1[redacted]')
     .replace(/\b(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-\S+)[ \t]+\S+(?:[ \t]+[^\r\n]*)?/g, '[redacted]')
+    .replace(/((?:\bconnect to host|\bresolve hostname|\bConnection to)[ \t]+)[^\s:]+/gi, '$1[redacted]')
+    .replace(/(["'])(?:[A-Za-z]:[\\/]|~?\/)[^\r\n]*?\1/g, '[redacted]')
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/gi, '[redacted]')
     .replace(/\S+@\S+/g, '[redacted]')
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[redacted]')
@@ -142,28 +146,41 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     // A KVM that didn't answer says nothing about what was wrong with its other parts.
     const told = Object.fromEntries(Object.entries(was.told || {}).filter(([part]) => part === 'sitter' || part in r.whys || r.sitter?.state === 'unknown' || r.whys.sitter === 'unreached'));
     let recipients = [...(was.sitterRecipients || [])];
+    let recovered = [...(was.recoveredRecipients || [])];
+    const notice = `${r.text}.${waits && now - since >= DAY_MS ? ' It has waited a day.' : ''}`;
+    if (due.some(([part]) => part === 'sitter')) {
+      const pending = [];
+      for (const recipient of recovered) {
+        if ((await tell.forRecipient(recipient)(notice)).ok) recipients.push(recipient);
+        else pending.push(recipient);
+      }
+      recovered = pending;
+    }
     if (told.sitter && r.sitter?.state === 'current' && !r.whys.sitter) {
       const text = `${r.name}'s KVM: its sitter is up to date again with release ${r.release}.`;
       const pending = [];
-      for (const recipient of recipients.length ? recipients : [tell.recipient]) {
+      // Old records did not say who heard the failure. Never guess a recipient for them.
+      for (const recipient of recipients.length ? recipients : tell.recipient ? [] : [undefined]) {
         const send = recipient && tell.forRecipient ? tell.forRecipient(recipient) : tell;
         if (!(await send(text)).ok) pending.push(recipient);
+        else if (recipient) recovered.push(recipient);
       }
       recipients = pending.filter(Boolean);
       if (!pending.length) {
         delete told.sitter;
+        recovered = [];
         try { log(text); } catch { /* the log is a courtesy */ }
       }
     }
     if (due.some(([part, why]) => told[part] !== why)) {
-      const t = await tell(`${r.text}.${waits && now - since >= DAY_MS ? ' It has waited a day.' : ''}`);
+      const t = await tell(notice);
       if (t.ok) {
         Object.assign(told, Object.fromEntries(due));
         if (due.some(([part]) => part === 'sitter') && tell.recipient) recipients = [...new Set([...recipients, tell.recipient])];
       }
     }
     if (since === null && !Object.keys(told).length) delete next[r.name];
-    else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: recipients } : {}) };
+    else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}) };
   }
   return next;
 }

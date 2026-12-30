@@ -78,6 +78,10 @@ test('redaction precedes truncation and terminal escapes cannot reveal a last-li
     `${'password'}="first line\nmade-up-password"\n`,
     `${'password'}="first line\nmade-up-password\n`,
     `${'pa'}\x00${'ssword'}=${'made-up-password'}\n`,
+    `${'password'}=first-line\nmade-up-password\n`,
+    `${'Authorization'}: Token ${'made-up-password'}\n`,
+    'ssh: Could not resolve hostname made-up-host: Name or service not known\n',
+    'identity file "/tmp/made-up folder/key" not accessible\n',
     '\x1b]0;made-up-title\x07process could not be started\n',
   ]) {
     const r = await run({ status: 42, stderr });
@@ -162,6 +166,22 @@ test('a changed recipient does not get recovery for someone else, and each succe
   assert.equal(outboxes.caretaker.length, heard);
   assert.deepEqual(state, {});
   assert.equal(outboxes.bystander.length, 2);
+  state = await tellOfUpdates([failed], {}, recipient('caretaker'));
+  state = await tellOfUpdates([await run({ status: 43, stderr: 'process could not be started' })], state, recipient('bystander'));
+  refused = true;
+  state = await tellOfUpdates([await current()], state, recipient('caretaker'));
+  const again = outboxes.caretaker.length;
+  state = await tellOfUpdates([await run({ status: 43, stderr: 'process could not be started' })], state, recipient('bystander'));
+  assert.equal(outboxes.caretaker.length, again + 1, 'a recipient who heard recovery hears a recurring failure');
+  assert.ok(state.studio.sitterRecipients.includes('caretaker'));
+});
+
+test('legacy state with no recipient never guesses who should hear recovery', async () => {
+  const tell = Object.assign(async () => assert.fail('the original recipient is unknown'), { recipient: 'bystander' });
+  const before = { studio: { told: { sitter: 'look abcdef123456' }, since: null } };
+  const log = [];
+  assert.deepEqual(await tellOfUpdates([await current()], before, tell, undefined, (s) => log.push(s)), {});
+  assert.deepEqual(log, ["studio's KVM: its sitter is up to date again with release 0.6.230."]);
 });
 
 test('unknown, absent and newer sitters are not recovery, and partial recovery keeps other failures', async () => {

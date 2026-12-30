@@ -129,8 +129,9 @@ function pendingNotice(state, scope, identity) {
   return savedNotice(file);
 }
 
-export function realTell({ state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice,
-  messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }), order = (keys) => receiptOrder(agent, keys, { home }) } = {}) {
+export function realTell(options = {}) {
+  const { state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice,
+    messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }), order = (keys) => receiptOrder(agent, keys, { home }) } = options;
   const log = (row) => {
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`); } catch { /* the log is a courtesy */ }
   };
@@ -208,7 +209,7 @@ export function realTell({ state, home = os.homedir(), agent = process.env.HOUSE
     return received;
   };
   tell.recipient = agent;
-  tell.forRecipient = (recipient) => realTell({ state, home, agent: recipient, notice, messageRun, turn });
+  tell.forRecipient = (recipient) => realTell({ ...options, state, home, agent: recipient, notice, messageRun, turn });
   return tell;
 }
 
