@@ -6,11 +6,11 @@ permissions:
   contents: read
 jobs:
   pair:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-        with: { fetch-depth: 4 }
+        with: { fetch-depth: 5 }
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - uses: actions/setup-python@v6
@@ -22,22 +22,22 @@ jobs:
       - if: always()
         run: npm test
   without-the-rule:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-        with: { fetch-depth: 4 }
+        with: { fetch-depth: 5 }
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm install --omit=dev --no-audit --no-fund
-      - run: git checkout HEAD~3 -- src/prompt-delivery.mjs && (node --test --test-reporter=spec probe/integration.test.mjs || true)
+      - run: git checkout HEAD~4 -- src/prompt-delivery.mjs && (node --test --test-reporter=spec probe/integration.test.mjs || true)
   with-the-looser-rule:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-        with: { fetch-depth: 4 }
+        with: { fetch-depth: 5 }
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm install --omit=dev --no-audit --no-fund
-      - run: git checkout HEAD~1 -- src/prompt-delivery.mjs && (node --test --test-reporter=spec probe/integration.test.mjs || true)
+      - run: git checkout HEAD~2 -- src/prompt-delivery.mjs && (node --test --test-reporter=spec probe/integration.test.mjs || true)

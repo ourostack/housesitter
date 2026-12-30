@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import * as Health from '../src/keychain-health.mjs';
 import { readPromptCauses, promptDelivery } from '../src/prompt-delivery.mjs';
 import { tellOfPrompts } from '../src/prompts.mjs';
-import { realTell } from '../src/recovery.mjs';
+import { realTell, startTurn } from '../src/recovery.mjs';
 
 const T0 = Date.parse('2026-12-29T00:00:00Z'), STEP = Health.EVERY_MS, MIN = 60000;
 const deps = { loginSession: () => 'login', words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() };
@@ -193,6 +193,7 @@ for (const [how, end] of Object.entries(ends)) for (const closed of [true, false
 for (const [how, home, turn, has] of [
   ['no agent program on the Mac', 'empty', null, () => false],
   ['the program could not be started', 'v2', async () => ({ code: 1, stderr: 'made-up', notSent: true }), () => false],
+  ['the program is really missing', 'v2', (o) => startTurn({ ...o, program: [path.join(o.state, 'missing')] }), () => false],
   ['the program ended with an error', 'v2', async () => ({ code: 1, stderr: 'made-up' }), () => false],
   ['the receipt could not be read', 'v2', async () => ({ code: 0 }), () => { throw new Error('made-up'); }],
   ['the program could not be started, but the receipt could not be read either', 'v2', async () => ({ code: 1, stderr: 'made-up', notSent: true }), () => { throw new Error('made-up'); }],
@@ -206,7 +207,7 @@ for (const [how, home, turn, has] of [
   const none = (text, o) => (o.actionable ? { ok: false, blocked: true, missingRecipient: true } : real(text, o));
   await show(r, [box(7)], naming(readPromptCauses(r.state), 7), 6, none);
   assert.equal(tried, home === 'v2' ? 1 : 0);
-  const free = how.startsWith('no agent') || how === 'the program could not be started';
+  const free = how.startsWith('no agent') || ['the program could not be started', 'the program is really missing'].includes(how);
   r.setMode('ok');
   if (free) await r.run('locked'); else await assert.rejects(r.run('locked'), /not accepted/);
   assert.deepEqual(freshKeys(r).map(phase), free ? ['incident'] : []);
