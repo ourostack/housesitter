@@ -149,7 +149,7 @@ const loader = `
       const b = JSON.parse(opts.body);
       if (b.takes) {
         if (b.asked_from) {
-          note({ probe: host, redirect: opts.redirect });
+          note({ probe: host, redirect: opts.redirect, name: b.asked_from, agent: b.agent, full: b.full });
           if (made.legacy) return Response.json({ error: 'name: the Mac needs a name' }, { status: 400 });
           if (made.noProbe) throw new Error('list check-in timed out');
           if (made.nextTick) {
@@ -244,6 +244,7 @@ function reportingMac(t) {
 
 test('the minute job refreshes requested work while windows are stuck and the full check-in fails', (t) => {
   const m = reportingMac(t);
+  m.set({ name: 'The\u00a0Studio', agent: 'Ferry\u200e', tell: 'ferry' });
   const r = m.job({ slowWindows: true, failHealth: true, peers: ['slow', 'desk', 'guest', 'invalid'] });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /health timed out/);
@@ -251,6 +252,8 @@ test('the minute job refreshes requested work while windows are stuck and the fu
   const sent = r.all.filter((x) => x.listAt);
   assert.deepEqual(sent.slice(0, 2).map((x) => x.report.asks[0].words), ['paint 1', 'paint 2']);
   assert.ok(sent.every((x) => x.listAt === 'desk' && x.report.agent === 'Ferry'));
+  const probe = r.all.find((x) => x.probe === 'desk');
+  assert.deepEqual([probe.name, probe.agent, probe.full], ['The Studio', 'Ferry', { name: 'The\u00a0Studio', agent: 'Ferry\u200e' }]);
   assert.ok(r.all.filter((x) => x.probe || x.listAt).every((x) => x.redirect === 'error'));
   assert.ok(r.all.filter((x) => x.probe === 'desk').length >= sent.length);
 });

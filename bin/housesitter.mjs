@@ -450,7 +450,7 @@ async function checkInThisMac({ opt, json, password, cfg, fleet, said, job, send
   const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[fleet.kind === 'work' ? null : pushLineProblem()].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms,
     { fetchFn: net.fetchFn, onAsked: (kvm, asked, started) => sending?.answer(kvm, asked, started, net) });
-  if (!sending && fleet.tell && !opt.uninstall) await shareAsked(fleet, path.dirname(phones))(answers, net);
+  if (!sending && fleet.tell && !opt.uninstall) await shareAsked(fleet.tell, rec.agent, path.dirname(phones))(answers, net);
   const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });

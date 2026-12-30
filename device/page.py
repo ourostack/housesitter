@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -188,7 +189,11 @@ def macs(now=None):
 
 
 def line(v, most):
-    return isinstance(v, str) and 0 < len(v) <= most and v.isprintable()
+    """Is this one line of text with something to read in it? Only what breaks a line or can't be saved is refused.
+    isprintable() also refuses every character newer than this KVM's Python, and one of those in a program's name must
+    not cost a Mac its check-in. Plain spaces alone were always taken, so a Mac on an older release may send them."""
+    kinds = {unicodedata.category(c) for c in v} if isinstance(v, str) and 0 < len(v) <= most else set()
+    return bool(kinds - {"Cf", "Zs"} or kinds and v.isprintable()) and not kinds & {"Cc", "Cs", "Zl", "Zp"}
 
 
 def plug_said(p):
@@ -254,6 +259,10 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
         return "kind: personal or work"
     if body.get("agent") is not None and not line(body["agent"], 64):
         return "agent: one line up to 64 characters"
+    # The Mac cleans both for older KVMs. The one its own KVM knows it by, so that they stay one row, is `full`.
+    full = body.get("full") if isinstance(body.get("full"), dict) else {}
+    name, agent = (full[k] if line(full.get(k), 300) else body.get(k) for k in ("name", "agent"))
+    name, agent = name if name.strip() else "A Mac with no name", agent if (agent or "").strip() else None
     problems = body.get("problems") or []
     if not isinstance(problems, list) or not all(line(p, 300) for p in problems):
         return "problems: a list of sentences, each up to 300 characters"
@@ -266,12 +275,12 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
                 if device in at:
                     del at[device]  # rejoining does not revive an earlier list
                     save("asked-at.json", at)
-                current = known.setdefault(device, {"at": 0, "since": now, "name": body["name"], "agent": body.get("agent"),
+                current = known.setdefault(device, {"at": 0, "since": now, "name": name, "agent": agent,
                                                      "for": load("config.json", {}).get("owner")})
                 current["takes"] = True
                 save("macs.json", known)
             return None
-        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
+        known[device] = {"at": now, "name": name, "kind": body.get("kind"), "agent": agent, "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
                          "for": load("config.json", {}).get("owner") if owner else None,  # the KVM can be given a new owner before this Mac is heard again
                          "since": known[device].get("since", 0) if device in known else now}  # 0: here before this was kept
         names = body.get("display_names")
@@ -1165,7 +1174,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if asking:
                     if not self.owners():
                         return self.answer(200, {"ok": True, "asked": False})
-                    body = {"name": body["asked_from"], "agent": body.get("agent"), "kind": body.get("kind"), "takes": True}
+                    body = {"name": body["asked_from"], "agent": body.get("agent"), "full": body.get("full"), "kind": body.get("kind"), "takes": True}
                 wrong = check_in(body, device, here=self.here(), owner=self.owners(), asked_only=asking)
                 if not wrong:
                     said = {"ok": True}

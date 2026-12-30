@@ -128,7 +128,7 @@ export async function tellAsked(answers, report, { fetchFn = fetch, allowed = ()
 const missed = (e) => console.error(`what the owner asked for was not sent, so the app says since when: ${e.message}`);
 
 /** One read per pass, only after the first KVM admits it. A later full check-in can admit an older KVM. */
-export function shareAsked({ tell, agent }, dir) {
+export function shareAsked(tell, agent, dir) {
   const sent = new Set();
   let report;
   return async (answers, net, allowed = () => true) => {
@@ -138,7 +138,7 @@ export function shareAsked({ tell, agent }, dir) {
       report ??= askedOf(tell, path.join(dir, 'check-in-asked.json'), { allowed });
       if (!report || !allowed()) return;
       for (const a of ready) sent.add(a.kvm);
-      for (const t of await tellAsked(ready, { ...report, agent: agent ?? tell }, { fetchFn: net.fetchFn, allowed })) {
+      for (const t of await tellAsked(ready, { ...report, agent }, { fetchFn: net.fetchFn, allowed })) {
         if (!t.ok) {
           sent.delete(t.kvm);
           console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);

@@ -1,15 +1,15 @@
 // Runs only for the lifetime of the installed check-in. The ordinary check-in and this one can finish in either order.
-import os from 'node:os';
 import path from 'node:path';
 import { parentPort, receiveMessageOnPort, workerData } from 'node:worker_threads';
 import { shareAsked } from './asked.mjs';
-import { checkIn, kvmsOf, netAgain, tailnet, TailnetUnavailable, takes } from './check-in.mjs';
+import { checkIn, checkInNames, kvmsOf, netAgain, tailnet, TailnetUnavailable, takes } from './check-in.mjs';
 import { loadConfig } from './config.mjs';
 import { readJson } from './recovery.mjs';
 
 const { fleet, dir } = workerData;
 // No `name`: older KVMs must reject this rather than overwrite a full check-in with an empty one.
-const probe = { asked_from: fleet.name || os.hostname().replace(/\.local$/, ''), kind: fleet.kind, agent: fleet.agent || fleet.tell, takes: true };
+const { name, agent, full: original } = checkInNames(fleet);
+const probe = { asked_from: name, kind: fleet.kind, agent, full: original, takes: true };
 let offer;
 
 // Both threads use the same monotonic clock. A refusal outlives the minute in which it arrived.
@@ -25,7 +25,7 @@ function allowed(kvm, started) {
 }
 
 function round() {
-  const checked = new Map(), share = shareAsked(fleet, dir);
+  const checked = new Map(), share = shareAsked(fleet.tell, agent, dir);
   return async (kvm, net, fullStart) => {
     if (!checked.has(kvm)) {
       const started = process.hrtime.bigint();
