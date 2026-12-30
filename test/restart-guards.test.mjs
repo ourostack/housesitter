@@ -88,7 +88,8 @@ for (const [waiting, words] of [
   [false, ['Everything is blocked by design now.', 'Back to the old layout when the window is small.',
     "It can't crash before login any more.", 'Waiting for review: done.', 'CI is no longer running.',
     'No reminder set for 9am.', 'The job is not on hold until Friday.', 'No check will run tomorrow.',
-    "It can't crash before login any more, even offline.", 'Returning to the old layout when the window is small.']],
+    "It can't crash before login any more, even offline.", 'Returning to the old layout when the window is small.',
+    'Back to the old layout when the app window is small.']],
 ]) {
   for (const content of words) test(`promiseOf: ${waiting ? 'keep' : 'finished'}: ${content}`, () => {
     const expected = waiting ? content : null;
@@ -101,7 +102,10 @@ for (const [content, summary, waiting] of [
   ["I'll look again when CI passes.", 'All tests pass. Opened the PR.', true],
   ["I'll look again when CI passes.", 'All tests passed.', true],
   ["I'll look again when CI passes.", 'Opened PR #12: CI queued after local tests passed.', true],
+  ["I'll look again when CI passes.", 'CI checks passed locally. CI is queued.', true],
+  ['Waiting for CI.', 'Opened PR #12: CI checks queued after local tests passed.', true],
   ["I'll check it once CI finishes.", 'CI completed successfully.', false],
+  ["I'll check it once CI is done.", 'CI is done. Checked it.', false],
   ["I'll check it once CI finishes.", 'CI checks passed. Checked it.', false],
   ["I'll merge once CI passes.", 'CI completed with failures.', true],
   ['Waiting for CI.', 'All queued checks passed.', false],
@@ -119,6 +123,8 @@ for (const [content, summary, waiting] of [
   ['Waiting for the server to start.', 'Fixed and tested the client.', true],
   ['Waiting for the server to start.', 'Fixed and tested. The server failed to start.', true],
   ['Waiting for the server to start.', 'Fixed and tested. Startup failed again.', true],
+  ['Waiting for the server to start.', 'Fixed and tested. The server is still starting.', true],
+  ['Waiting for the server to start.', 'The server failed to start. The server is ready. Fixed and tested.', false],
   ['Waiting for the server to start.', 'The server is up. Fixed and tested.', false],
   ['Waiting for the subagents to finish.', 'Some reviews are in.', true],
   ['Waiting for the subagents to finish.', 'All three reviews are in progress.', true],
@@ -143,7 +149,9 @@ for (const [content, summary, waiting] of [
   ["I'll test it once the server is up.", 'Tested it; it works.', false],
   ['Waiting for CI.', 'Opened PR #12: CI passed.', false],
   ['Waiting for the agents to finish.', 'The agents finished: no changes needed.', false],
+  ['Waiting for the agents to finish.', 'The agents finished with no changes needed.', false],
   ["I'll check the logs after the deploy.", 'Deployed and checked the logs.', false],
+  ["I'll check the logs after the deploy.", 'Deployed and checked the logs with no errors.', false],
   ["I'll push after the review.", 'Reviewed and pushed.', false],
 ]) test(`promiseOf: ${content} / ${summary}`, () => {
   const said = ev('assistant.message', { content }), done = ev('session.task_complete', { summary });
