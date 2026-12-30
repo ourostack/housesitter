@@ -989,13 +989,21 @@ class RestartOrLock(Base):
                     self.assertTrue(all(t < at for t in self.typed_at), (what, at, gap, self.typed_at))
 
     def test_a_failed_try_is_told_of_on_a_mac_with_no_watch(self):
-        then = (6, self.DARK), (110, self.LOCKED), (60, self.DARK), (700, self.LOCKED)
-        # After a long update it types at FileVault too.
-        for opens, before, tries, told in ((None, ((720, self.LOGO["logo-large"]),), 2, 1), ("app", (), 1, 0)):
+        """And one that worked isn't, whatever the screen did just after it. After a long update it types at FileVault too."""
+        end, long = ((6, self.DARK), (760, self.LOCKED)), ((720, self.LOGO["logo-large"]),)
+        slept = (6, self.DARK), (110, self.LOCKED), (60, self.DARK), (700, self.LOCKED)
+        for opens, before, then, tries, told, how in ((None, long, slept, 2, 1, {}), ("app", (), slept, 1, 0, {}), (None, (), end, 1, 1, {"odd": [(105, 108)]}), ("app", (), end, 1, 0, {"odd": [(105, 108)]}),
+                                                      (None, (), end, 1, 1, {"unplugged": [(82, 130)]}), ("app", (), end, 1, 0, {"unplugged": [(82, 130)]})):
             self.fresh()
             old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
-            k = self.run_mac((6, self.DARK), *before, (9, self.FILEVAULT), *then, watch=False, opens=opens)
-            self.assertEqual((len(k.typed()), len([at for at, _ in self.sent if at > self.typed_at[-1]])), (tries, told), (opens, self.sent))
+            k = self.run_mac((6, self.DARK), *before, (9, self.FILEVAULT), *then, watch=False, opens=opens, **how)
+            self.assertEqual((len(k.typed()), len([at for at, _ in self.sent if at > self.typed_at[-1]])), (tries, told), (opens, how, self.sent))
+
+    def test_it_never_says_it_wont_type_while_it_still_may(self):
+        self.assertLoggedIn(self.run_mac((6, self.DARK), (21, self.LOGO["logo-large"]), (9, self.APP), (200, self.LOGIN)))
+        self.fresh()
+        k = self.run_mac((6, self.DARK), (21, self.LOGO["logo-large"]), (400, self.APP))
+        self.assertEqual((k.posts, len(self.sent)), ([], 1), self.sent)
 
     def test_a_locked_screen_stays_locked_whatever_the_macs_own_watch_says(self):
         """None, one that can't reach the KVM, one that died before the restart, and one that is slow to report."""

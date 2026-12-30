@@ -3041,7 +3041,7 @@ def restart_step(r, look, began, ended=None, cfg=BOOT):
         return over
     lost = gap > cfg["restart_look_sec"]
     if r["phase"] == "typed":
-        return r if look is None and not lost else dict(r, look=began) if look == "login" and not lost else over
+        return over if lost else dict(r, look=began) if look == "login" else r  # one odd look proves nothing
     if r["phase"] != "starting" and not lost:
         if look == "start":
             return {"phase": "proved", "proof": began, "look": began}
@@ -3195,6 +3195,8 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         return bw, "steps", ("the Mac booted to the login window's list of users it was taught; it clicks the account and types at the prompt that follows" if grid else
                              "the Mac booted to the lock screen it was taught, with its password field hidden; it shows the field and types there")
     if not obs.get("prompt_visible"):
+        if phase in ("starting", "proved", "login", "typed"):
+            return bw, None, note  # it may still log in, or just has: this picture has to stay before it means anything
         bw["stuck"] = "no password prompt it was taught is on the KVM's own picture after the boot (it reads as %s); blind unlock is unsupported, so it never types" % kind
         if bw.get("blind_noted") or bw.get("unknown_noted") or bw.get("login_noted"):
             return bw, None, note
@@ -3249,11 +3251,18 @@ def quiet_restart(bw, now, watcher_at, desktop):
     return watcher_at < r if watcher_at else not desktop
 
 
-def tell_quiet(cfg, kvmd, log, now, run=subprocess.run, already_told=False):
-    """Say what is on the screen of a Mac that restarted and did not come back, and keep the picture. Types nothing."""
+def tell_quiet(cfg, kvmd, log, now, run=subprocess.run, already_told=False, login_only=False):
+    """Say what is on the screen of a Mac that restarted and did not come back, and keep the picture. Types nothing.
+    `login_only`: it was logged in and has no watch to say so, so a picture of anything but a login screen means it worked."""
     try:
         raw = frame_raw(kvmd, run=run)
-        what = classify_frame(frame_features(*raw)) if raw else "none"
+        f = frame_features(*raw) if raw else None
+        what = classify_frame(f) if f else "none"
+        if login_only and what not in ("none", "black"):
+            seen = prompt_seen(f)
+            if not (seen[0] or grid_seen(f) is not None or field_hidden(f, seen=seen)):
+                log("boot-watch: the login after the restart worked")
+                return False
     except Exception:  # noqa: BLE001
         raw, what = None, "none"
     shown = {"desktop": "a desktop", "black": "a dark screen", "prompt_like": "a password or start-up screen"}.get(what, "nothing it can read")
@@ -3353,7 +3362,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     watcher_at = (st.get("watcher") or {}).get("at")
     told = bool(b2.get("told_at")) and b2["told_at"] >= (b2.get("restart_at") or now)
     if quiet_restart(b2, now, watcher_at, act == "desktop" or (st.get("desktop_at") or 0) > (b2.get("restart_at") or now)):
-        if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at, b2.get("tried_at"))):
+        if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at, b2.get("tried_at")), login_only=bool(b2.get("tried_at")) and not watcher_at):
             b2["told_at"] = now
     st["boot"] = b2
     if act == "desktop":
