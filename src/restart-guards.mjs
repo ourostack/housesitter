@@ -93,7 +93,7 @@ const SOMEBODY = /\b(?:after|when|once|until|as soon as|for) (?:[A-Z][a-z]+\b(?!
 const AFTER = /\bafter (?!(?:that|this|these|those|\w+ing)\b)(?=.*\b(?:is|are|has|ships?|lands?|pass(?:es)?|signs?|approv\w*|reviews?|releases?|merges?|deploys?|CI|checks|tests|build)\b)/i;
 const PART = /\b(?:rest|remaining|remainder|others?|first|second|half|part|some)\b/i; // half a job done is not the job
 const STAYS = /\b(?:tell|update|message|ping|notify|keep) you\b|\blet you know\b|\bfollow(?:ing)? up\b|\b(?:come|check|report|be) back\b|\brevisit\b|\bkeep (?:an eye|watching|monitoring|checking)\b/i;
-const OPEN = /\b(?:not|never|no|none|nothing|nobody|yet|still|pending|CI (?:is )?queued|in progress|waiting|awaiting|until|once|when|before|will|to be|(?:can|could|may|might|should|must)(?: \w+)? be|is being|opened|started|created|filed)\b|n['’]t\b/i;
+const OPEN = /\b(?:not|never|no|none|nothing|nobody|yet|still|pending|CI(?: checks?)? (?:(?:is|are) )?queued|in progress|waiting|awaiting|until|once|when|before|will|to be|(?:can|could|may|might|should|must)(?: \w+)? be|is being|opened|started|created|filed)\b|n['’]t\b/i;
 const HAPPENED = /\b(?:pass(?:ed|es)?|green|clean|finished|completed?|done|succeeded|landed|out|live|ready|answered|replied|confirmed|agreed)\b/i;
 const VAGUE = /^(?:look|check|verify|test|validate|confirm|review|set|see|be|come|go|keep|have|get|do|run|tell|update|let|follow|try|wait|then|also|now|report|post|share|send)$/i;
 const PAST = { write: 'wrote|written', send: 'sent', build: 'built', make: 'made', split: 'split', cut: 'cut', set: 'set' };
@@ -101,6 +101,8 @@ const did = (verb) => new RegExp(`\\b(?:${PAST[verb] || `${verb.replace(/e$/, ''
 const RELEASED = /\b(?:released|shipped|published|deployed|live)\b/i, MERGED = /\bmerged\b/i;
 const CI_PASSED = /\bCI(?: checks?)?:? (?:is |has |have )?(?:passed|green|succeeded|completed successfully)\b/i;
 const CI_FINISHED = /\bCI(?: checks?)?:? (?:is |has |have )?(?:finished|completed?|done)\b/i;
+const STARTED = /\b(?:server|app) (?:is (?:now )?(?:ready|up)|started)\b/i;
+const NOT_STARTED = /\b(?:failed to start|startup failed|(?:server|app) (?:is (?:still )?(?:down|not up|starting)|didn['’]t start))\b/i;
 // "Reviewed the code and opened the PR" describes the author's work, not a reply from a reviewer.
 const REVIEWED = /\bapproved\b|^(?!(?:(?:I|we)(?:['’]ve| have)? )?(?:just |already )?reviewed (?!by\b)\w).*\breviewed\b/i;
 const CHECKS = [/\b(?:CI|checks?|build|tests?|lint)\b/i, [RELEASED, MERGED, /^(?!.*\blocal).*\b(?:CI|checks?|tests|build)\b.*\b(?:pass(?:ed|es)?|green|succeeded)\b/i]];
@@ -128,16 +130,21 @@ function settled(s, worked, summary, said) {
   // A bare result can refer back to the PR. A different subject ("merged the docs fix") cannot.
   const matches = (c) => refs.every((x) => new RegExp(`${x}\\b`).test(c)) ||
     (!/#\d/.test(summary) && /^(?:merged|released|approved|(?:CI|checks|tests):? (?:passed|green))$/i.test(c));
-  const good = summary.replace(/:\s*no changes needed\b/gi, '')
+  const good = summary.replace(/(?::|\bwith)\s+no changes needed\b/gi, '')
     .replace(/\b(?:(?:with )?(?:no|zero|0)|without(?: any)?) (?:failures|errors|problems|regressions|warnings|conflicts)\b/gi, '')
     .replace(/\bopened (PR #\d+:)\s*(?=CI\b)/gi, '$1 ');
-  const clauses = good.split(/[.!?;,\n]\s*|\s(?:and|but)\s|\s[-–—]\s/).filter((c) => c && !OPEN.test(c) && !reported.toLowerCase().includes(c.toLowerCase()) && matches(c));
+  const parts = good.split(/[.!?;,\n]\s*|\s(?:and|but)\s|\s[-–—]\s/).map((c) => c.trim());
+  const clauses = parts.filter((c) => c && !OPEN.test(c) && !(/\bCI\b/i.test(c) && /\blocal(?:ly)?\b/i.test(c))
+    && !reported.toLowerCase().includes(c.toLowerCase()) && matches(c));
   const reports = (re) => clauses.some((c) => news(re, c));
   const awaited = event ? s.slice(event.index) : s;
   const startupWait = /^(?:still )?waiting for (?:the )?server to start[.!]?$/i.test(s);
   const startup = /^(?:when|once|as soon as) (?:the )?(?:server|app) (?:starts|is (?:up|ready))[.!]?$/i.test(awaited);
-  if ((startupWait || startup) && /\b(?:failed to start|startup failed|(?:server|app) (?:is (?:down|not up)|didn['’]t start))\b/i.test(summary)) return false;
-  if (startupWait && reports(/^fixed$/i) && reports(/^tested$/i)) return true;
+  if (startupWait || startup) {
+    const last = parts.findLast((c) => NOT_STARTED.test(c) || STARTED.test(c));
+    if (last && NOT_STARTED.test(last)) return false;
+    if (startupWait && reports(/^fixed$/i) && reports(/^tested$/i)) return true;
+  }
   if (/\b(?:sub)?agents to finish[.!]?$/i.test(s) && reports(/\ball (?:\w+ )?reviews (?:are )?in$/i)) return true;
   // Match the action and its object. For "after", the action must follow the event, not precede it.
   if (after || (startup && step)) {
@@ -165,7 +172,7 @@ function settled(s, worked, summary, said) {
   const thing = THINGS.find(([what]) => what.test(awaited)) || (event ? THINGS.find(([what]) => what.test(s)) : undefined);
   // Tests alone can finish a test wait, but don't show that a promised CI trigger has fired.
   if (thing === CHECKS && event && /\bCI\b/i.test(awaited)) {
-    return reports(MERGED) || reports(RELEASED) || reports(CI_PASSED) || (/\b(?:finish|complete)\w*\b/i.test(awaited) && reports(CI_FINISHED));
+    return reports(MERGED) || reports(RELEASED) || reports(CI_PASSED) || (/\b(?:(?:finish|complete)\w*|done)\b/i.test(awaited) && reports(CI_FINISHED));
   }
   if (thing?.[1].some(reports)) return true;
   const named = (awaited.toLowerCase().match(/[a-z]{3,}|\bci\b/g) || []).filter((w) => !COMMON.has(w)).map((w) => w.replace(/s$/, ''));
@@ -182,7 +189,7 @@ function toCome(sentence) {
   if (WATCHING.test(s) || HELD.test(s) || (clock && (NEXT.test(s) || SCHEDULED.test(s))) || NEXT_EVENT.test(s)) return true;
   const until = HELD_BY.exec(s)?.[1];
   if (until && !/\byou (?:can|won)/i.test(s) && !(SCREEN.test(s) && !/\b(?:go out|ship|be (?:released|published|merged))\b/i.test(s)) && (OUTSIDE.test(until) || CLOCK.test(until))) return true;
-  const layout = /^\W*(?:back|returning) to (?:the )?(?:\w+ )?layout when (?:the )?(?:window|screen|page)\b/i.test(s) && !OUTSIDE.test(s);
+  const layout = /^\W*(?:back|returning) to (?:the )?(?:\w+ )?layout when (?:the )?(?:app )?(?:window|screen|page)\b/i.test(s) && !OUTSIDE.test(s);
   if ((RETURN.test(s) && (clock || (!layout && EVENT.test(s)) || /\b(?:again|later)\b/i.test(s))) || (WILL.test(s) && CLOCK.test(s.replace(/\bin (?:\d+|an?|a few) (?:milli)?seconds?\b/gi, '')))) return true;
   return [...s.matchAll(WAITS)].some((m) => {
     const before = s.slice(0, m.index), after = s.slice(m.index + m[0].length);
