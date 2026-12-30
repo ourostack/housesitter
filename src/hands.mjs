@@ -90,7 +90,8 @@ export function directTransport(client, { via = `direct ${client.base}`, shrink 
       for (let n = 0; n < count; n++) { await client.button(button, true); await client.button(button, false); }
     },
     async move({ x, y, w, h }) { const [tx, ty] = absPoint(x, y, w, h); await client.moveTo(tx, ty); },
-    async button({ button = 'left', down, timeoutMs }) { await client.button(button, down, timeoutMs); },
+    async button({ button = 'left', down, timeoutMs, until }) { await client.button(button, down, { timeoutMs, until }); },
+    async mouse() { const h = await client.hid(); return { online: h?.online === false ? false : h?.mouse?.online ?? h?.online, busy: h?.busy }; },
     async type(text) { await client.type(text); },
     async key(names) { if (names.length === 1) await client.sendKey(names[0]); else await client.shortcut(names); },
     async scroll({ x, y, w, h, dx = 0, dy = 0 }) { if (x != null) { const [tx, ty] = absPoint(x, y, w, h); await client.moveTo(tx, ty); } await client.wheel(dx, dy); },
@@ -108,10 +109,11 @@ export function outboxWaitMs(op) {
 
 // A sitter from before 0.6.140 has no observe_screen. Its screenshot reads the same picture, though it may nudge the pointer to
 // wake a still one. Its `look` is never asked for: that ran a whole pass, which can unlock the Mac or cut its power.
-export async function observeScreen(send, name, width) {
+// `passive`: never ask for that one.
+export async function observeScreen(send, name, width, passive = false) {
   const args = { ...(width ? { width } : {}), expected_mac: name };
   const r = await send('observe_screen', args);
-  return r?.code === 'action-unavailable' && /unknown op/.test(String(r.result)) ? { ...await send('screenshot', args), older: true } : r;
+  return !passive && r?.code === 'action-unavailable' && /unknown op/.test(String(r.result)) ? { ...await send('screenshot', args), older: true } : r;
 }
 
 export function passivePicture(r, name) {
@@ -268,7 +270,7 @@ registerTransport('direct', async (mac, deps) => {
     t.screenshot = async (o = {}) => {
       try { return await direct(o); } catch (e) {
         if (!/503|not a JPEG/.test(e.message)) throw e;
-        return passivePicture(await observeScreen(deps.sitter.op, mac.name, o.maxWidth || 1920), mac.name);
+        return passivePicture(await observeScreen(deps.sitter.op, mac.name, o.maxWidth || 1920, o.passive), mac.name);
       }
     };
   }

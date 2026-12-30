@@ -243,6 +243,17 @@ test('a press through the KVM counts only once the box is gone; a refusal and a 
   assert.deepEqual([byHand.sent, byHand.saved().closed], [[], undefined], 'somebody else closed it');
 });
 
+test('after an Accessibility press whose answer was lost, the KVM does not press, and the box is not called closed for certain', async () => {
+  const answers = (...list) => { const m = kvmMac(undefined, { unmarks: true }); m.deps.close = async () => { m.closing += 1; return list.shift()(m); }; return m; };
+  const m = answers(() => ({ lost: true }), () => null);
+  await m.look(0, OPTED);
+  assert.deepEqual([m.closing, m.asked], [2, []]);
+  assert.match(m.saved().boxes[0].why, /^its close button may have been pressed, .*not pressed again: whether that press arrived is not known, so the KVM was not used/);
+  const gone = answers(() => ({ lost: true }), (x) => { x.boxes = []; return { no: 'it is not there' }; });
+  await gone.look(0, OPTED);
+  assert.match(gone.sent[0], /It is gone, and Housesitter may have closed it: the script that presses its close button gave no answer\./);
+});
+
 test('an app that ended while the KVM closed the box is named, also one that started again', async () => {
   const m = kvmMac((x) => { x.boxes = []; delete x.apps.Orca; x.apps.Messages = { pid: 9, started: '2.0', turns: 1 }; return {}; });
   await m.look(0, OPTED);
@@ -490,6 +501,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     const kvm = {
       screenshot: async () => { const file = path.join(dir, 'kvm.jpg'); execFileSync('/usr/sbin/screencapture', ['-x', '-C', '-t', 'jpg', file]); const image = fs.readFileSync(file), size = imageSize(image); return { image, ...size, real: size, live: true }; },
       move: async ({ x, y }) => { aim = [x + shift, y]; input.push('move'); await hand(...aim, 5); },
+      mouse: async () => ({ online: true, busy: false }),
       button: async ({ down }) => { input.push(down ? 'down' : 'up'); await hand(...aim, down ? 1 : 2); },
     };
     const press = async (id) => { input.length = 0; const r = await pressClose({ id, state: readState, kvm, read: readPicture }); t.diagnostic(`through the stand-in KVM: ${JSON.stringify(r)} ${input}`); return r; };

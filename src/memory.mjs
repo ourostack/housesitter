@@ -155,13 +155,14 @@ async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null })
       box.tried = iso(now);
       const cleared = await deps.unmark().catch(() => false); // or macOS keeps the box while it counts an app as paused
       const from = deps.clock();
-      let r, gone, pressed = false, before = null, ended = [];
+      let r, gone, pressed = false, lost = false, before = null, ended = [];
       // The login window can take a while to see that the mark is gone, and until then it ignores its close button (#1916).
       for (let left = cleared ? PRESSES : 1; left > 0; left -= 1) {
         r = await deps.close(id).catch((e) => ({ no: `it could not be looked at: ${e.message}` }));
         if (r === null && mac?.memory_dialog_close_via_kvm === true) {
           before ??= (await deps.look(1).catch(() => null))?.apps.at(-1);
-          r = !kvm ? { no: 'this Mac has no KVM in the config' }
+          r = lost ? { no: 'whether that press arrived is not known, so the KVM was not used' }
+            : !kvm ? { no: 'this Mac has no KVM in the config' }
             : !before ? { no: 'the apps could not be read first, so whether they still run after it could not be told; no KVM input was sent' }
               : await deps.closeWithKvm(kvm, id).catch((e) => ({ why: `the KVM gave no answer: ${e.message}` }));
         }
@@ -170,17 +171,18 @@ async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null })
         gone = !!after && !after.boxes.includes(id);
         if (gone && before) ended = before.filter((x) => !same(after.apps.at(-1), x)).map((x) => x.app);
         if (gone || r === null || r.no || r.why || deps.clock() - from >= MIN) break;
-        pressed = true;
+        if (r.lost) lost = true; else pressed = true;
         if (left > 1) await deps.pause(5 * SEC);
       }
-      if (gone && r.no && !pressed) continue; // somebody else closed it
+      if (gone && r.no && !pressed && !lost) continue; // somebody else closed it
       if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
-      else if (!gone && pressed && r.no) box.why = `its close button was pressed, but it was not seen to go. It was not pressed again: ${r.no}`;
+      else if (!gone && (pressed || lost) && r.no) box.why = `its close button ${pressed ? 'was' : 'may have been'} pressed, but it was not seen to go. It was not pressed again: ${r.no}`;
       else if (!gone) box.why = r.no || r.why || (r.lost ? 'the script that presses its close button gave no answer' : 'its close button was pressed, but it was not seen to go');
       if (!gone && !cleared) box.why += '. macOS also keeps it while it counts an app as paused, and what clears that is not on this Mac: housesitter fleet check-in --install adds it, with an administrator\'s password';
       if (gone) {
+        const doubt = r.why ?? (r.no && !pressed ? 'the script that presses its close button gave no answer' : null);
         st.closed = iso(now);
-        event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. ${r.why ? `It is gone, and Housesitter may have closed it: ${r.why}.` : 'Housesitter closed it.'}${ended.length ? ` ${and(ended)} ended meanwhile.` : ''}`);
+        event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. ${doubt ? `It is gone, and Housesitter may have closed it: ${doubt}.` : 'Housesitter closed it.'}${ended.length ? ` ${and(ended)} ended meanwhile.` : ''}`);
         recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
         continue;
       }

@@ -19,7 +19,7 @@ import { sitterClient } from './sitter.mjs';
 
 const PROGRAM = fileURLToPath(import.meta.url);
 const INSET = 16; // from the box's left and top edge to the middle of its close button, in points; the button is 14 across
-const NEAR = 2, READING = 3000, PICTURE = 180000, TRIES = 3, LET_GO = 60000;
+const NEAR = 2, READING = 3000, PICTURE = 180000, TRIES = 3, LET_GO = 60000, LATE = 5000;
 const EDGE = 5, AROUND = 10; // a ring on the button and one just outside it
 const SEE_THROUGH = ['Dock', 'Notification Center'];
 
@@ -47,7 +47,6 @@ export function whyNot(s, id, before = null) {
 
 /** Whether the picture shows the memory box where the Mac says it is. Returns why not, or null. */
 export async function whyNotSeen(shot, s, box, read) {
-  if (shot.older_sitter) return "the KVM's sitter is too old to take a picture without touching the mouse";
   if (!shot.live) return 'the KVM has no live video';
   const [w, h] = s.pixels, [pw, ph] = s.points, at = target(box);
   for (const size of [shot, shot.real]) if (size?.width !== w || size?.height !== h) return `the KVM's picture is ${size?.width}x${size?.height} and this Mac's screen ${w}x${h}, so the scale is not certain`;
@@ -57,14 +56,14 @@ export async function whyNotSeen(shot, s, box, read) {
   const seen = await read(shot.image, [box.x / pw, box.y / ph, box.w / pw, box.h / ph], [[0, -AROUND - 3], ...on, ...around].map(([x, y]) => [((at.x + x) * w) / pw, ((at.y + y) * h) / ph]));
   if (!/run out of\s+application memory/i.test(seen?.words.join(' ') ?? '')) return "the KVM's picture doesn't show the memory box's words there";
   const [bar, ...c] = seen.colors, off = (x) => Math.max(...x.map((v, i) => Math.abs(v - bar[i])));
-  const round = on.length > 3 && around.length > 3 && c.slice(0, on.length).every((x) => off(x) > 0.05) && c.slice(on.length).every((x) => off(x) < 0.05);
+  const round = on.length > 3 && c.slice(0, on.length).every((x) => off(x) > 0.05) && c.slice(on.length).every((x) => off(x) < 0.05);
   return round ? null : "the KVM's picture shows no round close button there";
 }
 
 /**
  * Presses the close button of the memory box `id` once, or says why not. `{ no }`: the button was not pressed. `{}`: it was, which
  * doesn't say that the box closed. `{ why }`: it may have been, and something went wrong.
- * `kvm`: { via, screenshot({ maxWidth }), move({ x, y, w, h }), button({ button, down, timeoutMs }) }.
+ * `kvm`: { via, screenshot({ maxWidth, passive }), move({ x, y, w, h }), mouse(), button({ button, down, timeoutMs, until }) }.
  */
 export async function pressClose({ id, state, kvm, read, clock = Date.now, pause = (ms) => new Promise((r) => setTimeout(r, ms)), log = () => {} }) {
   let sent = 'no KVM input was sent';
@@ -80,8 +79,7 @@ export async function pressClose({ id, state, kvm, read, clock = Date.now, pause
       ?? ([s.points, s.pixels].join() !== [first.points, first.pixels].join() ? 'the screen changed its size while it was being checked' : null)
       ?? (clock() - asked > PICTURE ? `the KVM's picture was over ${PICTURE / 60000} minutes old by then` : null);
 
-    const shot = await kvm.screenshot({ maxWidth: first.pixels[0] }); // by default the sitter sends a smaller one
-    if (shot.older_sitter) sent = "taking the picture may have moved the pointer, and nothing was pressed";
+    const shot = await kvm.screenshot({ maxWidth: first.pixels[0], passive: true }); // by default the sitter sends a smaller one
     not = await whyNotSeen(shot, first, box, read) ?? changed(await state(id));
     if (not) return no(not);
 
@@ -96,27 +94,47 @@ export async function pressClose({ id, state, kvm, read, clock = Date.now, pause
       // These two can come right by themselves: the pointer arrives late, or this Mac was slow for a moment.
       if (Math.hypot(s.pointer[0] - at.x, s.pointer[1] - at.y) > NEAR) not = `the pointer is at ${s.pointer.map(Math.round)} on this Mac, and its close button at ${at.x},${at.y}`;
       else if (!(clock() - s.at <= READING)) not = `this Mac takes over ${READING / 1000} seconds to say where its windows are, and the box may have moved since`;
-      if (!not) break;
+      if (!not) {
+        // The KVM's queue moved a moment ago, because the pointer arrived. This also leaves a connection open for the press.
+        const mouse = await kvm.mouse();
+        if (mouse.online === false) not = 'the KVM says that its mouse is offline';
+        else if (mouse.busy === true) not = 'the KVM says that its mouse is busy';
+        else {
+          const silent = ['online', 'busy'].filter((k) => typeof mouse[k] !== 'boolean');
+          const wrong = await press(kvm, s.at + READING, { pause, clock, say: () => log('click', { ...at, button: 'left', why: 'closing the memory box', ...(silent.length ? { not_reported_by_kvm: silent } : {}) }) });
+          if (!wrong?.unsent) return wrong ? { why: wrong.message } : {};
+          log('click', { ...at, sent: false, why: wrong.message });
+          not = `the press was not sent: ${wrong.message}`;
+        }
+      }
       if (i === TRIES) return no(not);
     }
   } catch (e) { return no(`the check before the press failed: ${e.message}`); }
+}
 
+// Presses once and lets go. Returns null, or what went wrong as an error, `unsent` when the KVM was never told to press.
+async function press(kvm, until, { pause, clock, say }) {
   // Being told to stop must wait until the button is up again.
   const stay = () => {}, signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
   for (const s of signals) process.on(s, stay);
   try {
-    let why = null;
-    log('click', { ...at, button: 'left', why: 'closing the memory box' });
-    // Given up soon, because a press that arrives late finds a box nobody checked.
-    try { await kvm.button({ button: 'left', down: true, timeoutMs: READING }); } catch (e) { why = `the KVM gave no good answer to the press: ${e.message}`; }
-    // Whatever came back, the button may be down.
-    for (const from = clock(); ;) {
-      try { await kvm.button({ button: 'left', down: false }); break; } catch (e) {
-        if (clock() - from >= LET_GO) { why = `the KVM's mouse button may still be down, because letting go failed: ${e.message}`; break; }
-        await pause(2000);
-      }
+    say();
+    let wrong = null;
+    try { await kvm.button({ button: 'left', down: true, timeoutMs: READING, until }); } catch (e) {
+      if (e.unsent) return e;
+      wrong = new Error(`the KVM gave no good answer to the press: ${e.message}`);
     }
-    return why ? { why } : {};
+    // Whatever came back, the button may be down. A press without an answer can still arrive after the first letting go.
+    for (let left = wrong ? 2 : 1; left > 0; left -= 1) {
+      for (const from = clock(); ;) {
+        try { await kvm.button({ button: 'left', down: false }); break; } catch (e) {
+          if (clock() - from >= LET_GO) return new Error(`the KVM's mouse button may still be down, because letting go failed: ${e.message}`);
+          await pause(2000);
+        }
+      }
+      if (left > 1) await pause(LATE);
+    }
+    return wrong;
   } finally { for (const s of signals) process.off(s, stay); }
 }
 
