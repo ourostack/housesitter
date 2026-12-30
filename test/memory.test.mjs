@@ -304,6 +304,9 @@ test('a press whose outcome could not be read is judged at the next look, and un
     assert.doesNotMatch(await m.page(1), /not known yet|no app was quit/);
     if (ends) assert.match(await m.page(1), /Orca ended after/);
   }
+  const unread = kvmMac((x) => { x.fails = x.looks + 1; return {}; }, { unmarks: true });
+  await unread.look(0, OPTED);
+  assert.equal(unread.asked.length, 1, 'no second press before the first is judged');
   const twice = kvmMac((x) => { if (x.asked.length === 1) return {}; x.boxes = []; delete x.apps.Orca; return { no: 'it is no longer among the windows' }; }, { unmarks: true });
   await twice.look(0, OPTED);
   assert.match(twice.sent[0], /Orca ended after/, 'the first press closed it late');
@@ -342,9 +345,11 @@ test('while a press through the KVM is not over, every look lets go first: with 
   assert.deepEqual([m.letting, m.asked, m.sent.length], [2, [], 1]);
   assert.match(m.sent[0], /mouse button of this Mac's KVM may be down, or go down late: letting go failed: timeout\./);
   assert.match(await m.page(1), /mouse button may be down, or go down late.*its agent has been asked/);
+  await m.look(2 * 24 * 60, { kvm: 'fictional', mac: {} });
+  assert.equal(m.sent.length, 1, 'told once');
   m.held = null;
-  await m.look(2, { kvm: 'fictional', mac: {} });
-  assert.deepEqual([m.saved().held, await m.page(2)], [undefined, '']);
+  await m.look(2 * 24 * 60 + 1, { kvm: 'fictional', mac: {} });
+  assert.deepEqual([m.saved().held, await m.page(2 * 24 * 60 + 1)], [undefined, '']);
   const order = kvmMac(), did = [];
   order.deps.letGo = async (kvm) => { did.push(`let go ${kvm}`); return null; };
   order.deps.closeWithKvm = async () => { did.push('press'); return {}; };

@@ -18,10 +18,10 @@ function desk({ at = () => {}, scale = 1 } = {}) {
     points: [2560 / scale, 1440 / scale], pixels: [2560, 1440], picture: { width: 2560, height: 1440 }, real: { width: 2560, height: 1440 }, pointer: [900, 700],
     box: { id: 7, owner: 'loginwindow', layer: 8, alpha: 1, x: 500, y: 200, w: 392, h: 458 },
     over: [{ id: 1, owner: 'Window Server', layer: 2147483630, alpha: 1, x: 510, y: 210, w: 20, h: 20 }, { id: 2, owner: 'Dock', layer: 20, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }],
-    button: [250, 95, 87], around: [255, 255, 255], log: [], mouse: { online: true, busy: false }, down: false, downs: 40, held: null, late: [], stalled: false, allowed: true, random: 0.5,
+    button: [250, 95, 87], around: [255, 255, 255], log: [], mouse: { online: true, busy: false }, down: false, downs: 40, held: null, late: [], stalled: false, allowed: true, random: 0.5, ups: [],
   };
   m.windows = () => [...m.over, m.box, { id: 3, owner: 'Finder', layer: 0, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }].filter(Boolean).map((w) => ({ ...w }));
-  const press = ({ down, timeoutMs, until }) => { arrive(); if (down) m.limits = [timeoutMs, until - m.readAt]; m.input.push(down ? 'down' : 'up'); at(down ? 'down' : 'up', m); if (!m.stalled) m.left(down); };
+  const press = ({ down, timeoutMs, until }) => { arrive(); if (down) m.limits = [timeoutMs, until - m.readAt]; else m.ups.push([m.now, timeoutMs]); m.input.push(down ? 'down' : 'up'); at(down ? 'down' : 'up', m); if (!m.stalled) m.left(down); };
   m.left = (down) => { if (down && !m.down) m.downs += 1; m.down = down; };
   const arrive = () => { for (const l of m.late.filter((x) => x.at <= m.now)) { m.late.splice(m.late.indexOf(l), 1); m.left(l.down); } };
   m.logged = [];
@@ -195,6 +195,7 @@ test('a press that arrives long after its time ran out is let go', async () => {
   const said = await soon.go();
   assert.deepEqual([soon.downs, soon.down, soon.held], [41, false, null]);
   assert.match(said.why, /no good answer to the press: timeout$/);
+  assert.ok(soon.ups.length > 1 && soon.ups.every(([at, limit], i) => limit === 8000 && (i === 0 || at - soon.ups[i - 1][0] >= 5000)), 'each has 8 seconds, with 5 between two');
 
   const m = late(300000);
   assert.match((await m.go()).why, /no good answer.*may be down, or go down late: the press has not reached this Mac, and still can/);
@@ -311,9 +312,9 @@ test('one attempt at a time; an attempt whose process is gone, or that is too ol
   let end;
   const first = alone(() => new Promise((r) => { end = r; }), { file });
   assert.deepEqual([await alone(() => 'ran', { file, now: later() }), going({ file, now: later() })], [null, true]);
-  assert.equal(await alone(() => 'ran', { file, now: later() + 18 * 60000 }), 'ran');
-  end('done');
+  assert.equal(await alone(async () => { fs.writeFileSync(file, '1'); end('done'); await first; return fs.readFileSync(file, 'utf8'); }, { file, now: later() + 18 * 60000 }), '1', 'the old one ends, and leaves the new one its file');
   assert.equal(await first, 'done');
+  fs.rmSync(file);
   assert.equal(await alone(() => 'ran', { file }), 'ran');
   assert.equal(fs.existsSync(file), false);
   fs.writeFileSync(file, '99999999');
