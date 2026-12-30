@@ -1017,6 +1017,13 @@ class RestartOrLock(Base):
             self.fresh()
             k = self.run_mac((24, shown), (12, self.LOGO["logo-large"]), (3, self.APP), (200, self.LOCKED), user_in=0, watch="silent", dark_seen=False, fails=[(0, 3)])
             self.assertEqual(k.posts, [])
+        for watch in (False, "silent"):
+            self.fresh()
+            self.assertLeftAlone(self.run_mac((800, self.LOCKED), watch=watch, dark_seen=False, fails=[(0, 3), (100, 104)], again=(100,)), "it never restarted, so nothing says so later")
+
+    def test_stuck_video_never_undoes_a_dark_screen_that_was_seen(self):
+        k = self.run_mac((6, self.DARK), (201, self.ALONE), (9, self.LOGO["logo-large"]), (6, self.DARK), (200, self.LOGIN), watch="silent", fails=[(190, 193)], again=(200,))
+        self.assertLoggedIn(k)
 
     def test_pulling_the_kvms_power_after_stuck_video_says_nothing(self):
         failed = {"look_failed_at": W.CLOCK_SET + 86400000 - 60000, "boot": {"kvm_boot": "b0"}}

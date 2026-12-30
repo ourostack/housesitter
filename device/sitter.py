@@ -3153,7 +3153,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
             if (bw.get("restart") or {}).get("phase") in ("proved", "login"):  # a starting Mac can enumerate twice, or restart again
                 if dark:
                     bw["restart"] = dict(bw["restart"], again=up)
-            else:
+            elif dark or not (bw.get("stopped") and (bw.get("restart") or {}).get("phase") == "starting"):  # never undoes a dark screen that was seen
                 bw.update(stopped=dark and reports_stopped(bw, obs.get("heard"), now, cfg), waited=bool(bw.get("waited") and not bw.get("reported")), began_at=now, reported=None)
                 bw.update(restart={"phase": "starting", "proof": up, "look": up}, proof_at=None, typed_at=None)
             note = ("boot seen (a restart, or a wake): the screen went dark, then the Mac enumerated the KVM's keyboard again" if dark else
@@ -3417,9 +3417,11 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     if note and note != bw.get("last_note"):
         log("boot-watch: %s" % note)
         b2["last_note"] = note
-    if b2.get("boot_at") == now:
-        b2["restart_at"], b2["tried_at"] = now, None
     watcher_at = (st.get("watcher") or {}).get("at")
+    # Enumerating again behind stuck video keeps these marks. Told of already, with no report since: not another restart.
+    known = (b2.get("blind_noted") or b2.get("login_noted")) and (b2.get("told_at") or 0) >= (b2.get("restart_at") or 0) and (watcher_at or 0) < (b2.get("told_at") or 0)
+    if b2.get("boot_at") == now and not known:
+        b2["restart_at"], b2["tried_at"] = now, None
     told = bool(b2.get("told_at")) and b2["told_at"] >= (b2.get("restart_at") or now)
     if quiet_restart(b2, now, watcher_at, act == "desktop" or (st.get("desktop_at") or 0) > (b2.get("restart_at") or now)):
         if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at, b2.get("tried_at")), tried=bool(b2.get("tried_at") and b2.get("entered")) and not watcher_at, opened=bool(b2.get("opened"))):
