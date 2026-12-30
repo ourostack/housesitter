@@ -59,6 +59,7 @@ test('the check-in asks macOS once a day, and goes by its last answer when it gi
   assert.deepEqual([at(25, none), at(25.5, none), asked], [managed, managed, 3]);
   assert.deepEqual([at(26, { why: null, unsaid: false }).why, asked], [null, 4]);
   assert.match(workMacKept('work', { file }).why, /--kind work/);
+  assert.equal(workMacKept(undefined, { file: path.join(file, 'x'), ask: () => managed }), managed, 'an answer that cannot be saved still counts');
 });
 
 test('a work Mac that has the job is told to take it off, and one macOS did not answer for is told nothing', (t) => {

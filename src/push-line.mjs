@@ -51,8 +51,10 @@ export function workMacKept(kind, { ask = workMac, now = Date.now(), file = path
   const last = readJson(file);
   if (last && now < last.until) return last.said;
   const answer = ask(kind), said = answer.unsaid && last ? last.said : answer;
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, JSON.stringify({ said, until: now + (answer.unsaid ? 1 : 24) * 3600000 }));
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify({ said, until: now + (answer.unsaid ? 1 : 24) * 3600000 }));
+  } catch (e) { console.error(`housesitter: could not save whether this is a work Mac: ${e.message}. The next check-in asks macOS again.`); }
   return said;
 }
 
