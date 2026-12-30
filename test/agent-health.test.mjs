@@ -29,7 +29,7 @@ const observer = `
     process.send(stage);
     if ((await next)[0] === 'exit') process.exit(0);
   };
-  process.once('message', async ({ state, now, bad, ok = true, noBirth, stopBeforeWrite }) => {
+  process.once('message', async ({ state, now, bad, ok = true, noBirth, noSignal, stopBeforeWrite }) => {
     try {
       if (noBirth) {
         const read = fs.readFileSync, run = childProcess.spawnSync;
@@ -39,19 +39,19 @@ const observer = `
         };
         childProcess.spawnSync = (cmd, ...args) => cmd === '/usr/bin/xcode-select' ? { status: 1 } : run(cmd, ...args);
       }
+      if (noSignal) process.kill = () => { throw Object.assign(new Error('permission'), { code: 'EPERM' }); };
       if (stopBeforeWrite) {
-        const write = fs.writeFileSync;
-        fs.writeFileSync = (file, ...args) => {
-          if (typeof file === 'string' && path.basename(file).startsWith('owner-')) {
-            fs.openSync(file, 'w');
-            process.exit(0);
-          }
-          return write(file, ...args);
+        const open = fs.openSync;
+        fs.openSync = (file, ...args) => {
+          const fd = open(file, ...args);
+          if (path.basename(file).startsWith('owner-')) process.exit(0);
+          return fd;
         };
       }
       const result = await pass({
         state, now, host: 'test-host',
         check: async () => {
+          if (stopBeforeWrite) throw new Error('published before the interruption');
           await pause('checking');
           return [{ label: 'test-job', state: bad ? 'failing' : 'ok', why: bad ? 'not loaded' : 'running' }];
         },
@@ -172,11 +172,11 @@ test('a genuine live owner or uncertain liveness keeps admission, regardless of 
 });
 
 test('incomplete evidence never displaces an empty marker, and matching births always win', async (t) => {
-  for (const observation of ['unavailable', 'zero threads', 'permission', 'same birth']) {
+  for (const observation of ['unavailable', 'zero threads', 'permission', 'same birth', 'three threads']) {
     await t.test(observation, async (t) => {
       const f = staleFixture(t);
       f.put(observation === 'same birth' ? undefined : '');
-      f.threads(observation === 'zero threads' ? 0 : 1);
+      f.threads(observation === 'zero threads' ? 0 : observation === 'three threads' ? 3 : 1);
       if (observation === 'same birth') f.observe(0);
       if (observation === 'unavailable') f.unknown();
       t.mock.method(process, 'kill', () => {
@@ -186,6 +186,19 @@ test('incomplete evidence never displaces an empty marker, and matching births a
       assert.equal(fs.existsSync(f.marker), true);
     });
   }
+});
+
+test('an empty marker cannot belong to a two-thread process', async (t) => {
+  const f = staleFixture(t), told = [];
+  const options = { state: f.state, now: Date.parse('2026-12-21T12:00:00Z'),
+    check: async () => [{ label: 'test-job', state: 'failing', why: 'not loaded' }],
+    tell: async (text) => { told.push(text); return { ok: true }; } };
+  await pass(options);
+  f.put('');
+  f.threads(2);
+  t.mock.method(process, 'kill', () => {});
+  await pass({ ...options, now: options.now + EVERY_MS });
+  assert.equal(told.length, 1);
 });
 
 test('wall-clock changes cannot evict the same live owner', async (t) => {
@@ -268,7 +281,7 @@ test('three checks reclaim a crashed owner whose number is reused by a real stan
   assert.equal(healthy.checked.filter((s) => s === 'telling').length, 1);
 });
 
-test('three checks recover an empty marker when a single-threaded program has the old number', {
+for (const noBirth of [false, true]) test(`three checks recover an empty marker when a single-threaded program has the old number (birth probe: ${!noBirth})`, {
   timeout: 15000,
   skip: process.platform === 'win32' && 'requires real POSIX directory admission',
 }, async (t) => {
@@ -280,7 +293,8 @@ test('three checks recover an empty marker when a single-threaded program has th
   assert.equal(await crashed.advance({ state, now: now + EVERY_MS, bad: true }), 'checking');
   const lock = path.join(state, 'agents.lock'), [owner] = fs.readdirSync(lock);
   fs.writeFileSync(path.join(lock, owner), ''); // exact record format of the old released checker
-  assert.deepEqual((await simultaneous(t, { state, now: now + EVERY_MS, bad: true })).started, ['skipped', 'skipped', 'skipped']);
+  const due = { state, now: now + EVERY_MS, bad: true, noBirth };
+  assert.deepEqual((await simultaneous(t, due)).started, ['skipped', 'skipped', 'skipped']);
   crashed.child.kill('SIGKILL');
   await crashed.exited; // independent test evidence: the actual checker is gone
   const standIn = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
@@ -288,7 +302,7 @@ test('three checks recover an empty marker when a single-threaded program has th
   t.after(async () => { if (standIn.exitCode === null && standIn.signalCode === null) standIn.kill('SIGTERM'); await exited; });
   const marker = path.join(lock, owner.replace(/^owner-\d+-/, `owner-${standIn.pid}-`));
   fs.renameSync(path.join(lock, owner), marker);
-  const next = await simultaneous(t, { state, now: now + EVERY_MS, bad: true });
+  const next = await simultaneous(t, due);
   assert.equal(standIn.exitCode, null);
   assert.equal(next.started.filter((s) => s === 'checking').length, 1);
   assert.equal(next.checked.filter((s) => s === 'telling').length, 1);
@@ -299,7 +313,7 @@ test('without a birth probe, a live checker excludes peers and a crash with a re
 }, async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-no-birth-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
-  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true, noBirth: true };
+  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true, noBirth: true, noSignal: true };
   await simultaneous(t, args);
   args.now += EVERY_MS;
   const owner = await observe(t);
@@ -308,6 +322,9 @@ test('without a birth probe, a live checker excludes peers and a crash with a re
   owner.child.send('exit');
   await owner.finished();
   const lock = path.join(state, 'agents.lock'), [name] = fs.readdirSync(lock);
+  // The previous release must still recognize the marker and be able to retire it on ESRCH.
+  assert.match(name, /^owner-[1-9]\d*-[0-9a-f-]{36}$/);
+  assert.equal(fs.readFileSync(path.join(lock, name), 'utf8'), '');
   // A different Node process holds the same number, and neither side can read a birth.
   fs.renameSync(path.join(lock, name), path.join(lock, name.replace(/^owner-\d+-/, `owner-${process.pid}-`)));
   const next = await simultaneous(t, args);
@@ -318,12 +335,12 @@ test('without a birth probe, a live checker excludes peers and a crash with a re
   assert.match(notices[0], /test-job: not loaded/);
 });
 
-test('a stop after creating the owner file but before writing it leaves only private staging', {
+for (const noBirth of [false, true]) test(`a stop at owner creation leaves only private staging (birth probe: ${!noBirth})`, {
   timeout: 15000, skip: process.platform === 'win32' && 'requires POSIX admission',
 }, async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-staging-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
-  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true };
+  const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true, noBirth };
   const writer = await observe(t);
   writer.child.send({ ...args, stopBeforeWrite: true });
   await writer.finished();
