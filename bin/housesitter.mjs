@@ -51,7 +51,7 @@ import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shephe
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import { setMarksJob } from '../src/memory-marks.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
-import { pushLineProblem, setPushLineJob, workMac } from '../src/push-line.mjs';
+import { keptByHand, pushLineCommand, pushLineFinding, setPushLineJob, workMac } from '../src/push-line.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
 import * as Hold from '../src/hold.mjs';
@@ -394,8 +394,10 @@ async function fleetCheckIn(opt, json, password = null) {
   const marks = opt.install || opt.uninstall ? setMarksJob({ remove: !!opt.uninstall, password }) : null;
   if (marks?.changed) say(opt.uninstall ? "✓ removed the job that clears macOS's paused marks" : "✓ macOS's memory box can be closed: a job clears the paused mark that keeps it up");
   if (marks && !marks.ok) say(`✗ the job that clears macOS's paused marks was not ${opt.uninstall ? 'removed' : "installed, so macOS's memory box can stay on the screen"}: ${marks.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
-  const noLine = !!opt.uninstall || !!workMac(fleet.kind);
-  const line = opt.install || opt.uninstall ? setPushLineJob({ remove: noLine, password }) : null;
+  const mac = workMac(fleet.kind), noLine = !!opt.uninstall || !!mac.why;
+  const line = (opt.install && !mac.unsaid) || (opt.uninstall && !keptByHand(mac)) ? setPushLineJob({ remove: noLine, password }) : null;
+  if (opt.install && mac.unsaid) say(`○ macOS did not say whether an organisation manages this Mac, so nothing was changed about its line to Apple: run housesitter push-line --install if it gets texts`);
+  if (opt.uninstall && !line) say("○ the job that keeps this Mac's line to Apple open stays, because it was installed by itself: housesitter push-line --uninstall takes it off");
   if (line?.changed) say(noLine ? "✓ removed the job that keeps this Mac's line to Apple open" : "✓ a job keeps this Mac's line to Apple open, so texts don't wait when it has been quiet");
   if (line && !line.ok) say(`✗ the job that keeps this Mac's line to Apple open was not ${noLine ? 'removed' : 'installed, so texts can wait up to 10 minutes'}: ${line.why}. It needs an administrator's password: run housesitter push-line --${noLine ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   // A fleet display name alone is not a destination for private folder names.
@@ -439,7 +441,7 @@ async function fleetCheckIn(opt, json, password = null) {
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[noLine ? null : pushLineProblem()].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[opt.uninstall ? null : pushLineFinding(mac)].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
@@ -510,21 +512,14 @@ async function buildSweepCmd() {
 
 // `push-line`: the root job that keeps this Mac's line to Apple open (src/push-line.mjs), on any Mac that gets texts. It needs no KVM and no Tailscale.
 function pushLineCmd() {
-  if (process.platform !== 'darwin') throw new Refusal('action-failed', 'push-line: only a Mac has a line to Apple to keep open.');
-  if (opt.install && opt.uninstall) throw new Refusal('input-invalid', 'push-line: choose --install or --uninstall, not both.');
-  const work = opt.uninstall ? null : workMac(loadConfig().fleet?.kind);
-  if (work && opt.install) throw new Refusal('action-failed', `nothing was installed: this is a work Mac (${work}), and its security software may not like a job that sends packets of its own. Texts to it can wait up to 10 minutes`);
-  let changed = false;
-  if (opt.install || opt.uninstall) {
-    const r = setPushLineJob({ remove: !!opt.uninstall });
-    if (!r.ok) throw new Refusal('action-failed', `the job that keeps this Mac's line to Apple open was not ${opt.uninstall ? 'removed' : 'installed'}: ${r.why}. It needs an administrator's password: run this in Terminal, or with SUDO_ASKPASS set`);
-    changed = r.changed;
-  }
-  const problem = work || opt.uninstall ? null : pushLineProblem();
-  if (json) emit({ ok: !problem, changed, problem, work_mac: work });
+  const r = pushLineCommand({ install: !!opt.install, uninstall: !!opt.uninstall, kind: loadConfig().fleet?.kind });
+  if (r.refused) throw new Refusal(r.refused, r.why);
+  const { changed, problem, work_mac: work } = r;
+  if (json) emit(r);
   else if (opt.uninstall) say(changed ? "removed the job that keeps this Mac's line to Apple open; texts can wait up to 10 minutes" : 'there was no job to remove');
+  else if (problem) say(problem);
   else if (work) say(`this is a work Mac (${work}), so it doesn't get the job that keeps its line to Apple open`);
-  else say(problem ?? (changed ? "installed: texts to this Mac don't wait when its line to Apple has died, and the job starts by itself after a restart" : "working: this Mac's line to Apple is kept open"));
+  else say(changed ? "installed: texts to this Mac don't wait when its line to Apple has died, and the job starts by itself after a restart" : "working: this Mac's line to Apple is kept open");
   return problem ? 3 : 0;
 }
 
