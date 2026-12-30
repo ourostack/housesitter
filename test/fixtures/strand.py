@@ -3,7 +3,7 @@
 in one process, so stopping it is that KVM losing power. It keeps its records in <folder>, its port too, and prints its address.
     strand.py <folder> <name>
 What the agent does goes by the owner's words: "slowly" is work that never ends, "may you" asks leave first, and with
-"then the power goes" the KVM takes the message and is gone before it says so. A file called `down` in <folder> stops the agent
+"then <name> loses power" that KVM takes the message and is gone before it says so. A file called `down` in <folder> stops the agent
 alone, and one called `older` makes the page one that can't give a message back."""
 import importlib.util
 import json
@@ -79,7 +79,7 @@ say = page.say
 
 def cut(body, *more):
     said = say(body, *more)
-    if "then the power goes" in str(body.get("text")) and not page.load("cut.json", False):
+    if "then %s loses power" % name in str(body.get("text")) and not page.load("cut.json", False):
         page.save("cut.json", True)
         os._exit(1)
     return said

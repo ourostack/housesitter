@@ -110,9 +110,9 @@ import Testing
         var (talk, following) = open(a, b, store)
         await talk.send("slowly count the Macs")
         await until("it is at work") { talk.working }
-        await talk.send("hello, then the power goes")
+        await talk.send("hello, then Studio loses power")
         a.unplug()
-        await until("the other answers") { answers("hello, then the power goes", talk) == 1 }
+        await until("the other answers") { answers("hello, then Studio loses power", talk) == 1 }
         #expect(talk.said.contains { $0.from == .app && $0.text.contains("stopped answering before it finished this") }, "what the first was at work on says so")
         following.cancel()
 
@@ -121,13 +121,13 @@ import Testing
             _ = try await URLSession.shared.data(from: a.kvm.url.appending(path: "api/talk"))
             try await Task.sleep(for: .seconds(1))
         }
-        #expect(turns("hello, then the power goes", a) == 0)
+        #expect(turns("hello, then Studio loses power", a) == 0)
         (talk, following) = open(a, b, store) // the app was closed meanwhile
         defer { following.cancel() }
         await until("the first is read again") { talk.said.contains { $0.text == "It was stopped before it finished." } }
         try await Task.sleep(for: .seconds(10))
-        #expect(turns("hello, then the power goes", a, b) == 1 && answers("hello, then the power goes", talk) == 1)
-        #expect(talk.said.filter { $0.from == .me }.map(\.text) == ["slowly count the Macs", "hello, then the power goes"])
+        #expect(turns("hello, then Studio loses power", a, b) == 1 && answers("hello, then Studio loses power", talk) == 1)
+        #expect(talk.said.filter { $0.from == .me }.map(\.text) == ["slowly count the Macs", "hello, then Studio loses power"])
     }
 
     @Test func leaveGoesToTheOneThatAsked() async throws {
