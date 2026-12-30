@@ -905,10 +905,21 @@ test('low-space history gathering shares the pass deadline across sessions and p
     const complete = await run(200000);
     assert.equal(reads, 13);
     assert.deepEqual(complete.f.log.archived, [earlier, shared]);
-    changeEarlier = () => history('1', [
+    const waiting = [
       e('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'rel' } }),
       e('tool.execution_complete', { toolCallId: 'b', result: 'shellId: rel' }), e('session.task_complete'),
-    ]);
+    ];
+    const f = fake({ wts: { [shared]: {} }, used: [shared], done: [shared] });
+    f.d.sessionWaits = real.sessionWaits;
+    f.d.archiveSessions = async (d, beforeSend) => {
+      assert.ok(beforeSend('1'));
+      history('2', waiting);
+      return { ok: beforeSend('2') };
+    };
+    await pass({ t: { passDeadline: 200000 } }, f.d);
+    assert.deepEqual(f.log.removed, []);
+    history('2', [e('session.task_complete')]);
+    changeEarlier = () => history('1', waiting);
     const changing = await run(200000);
     assert.deepEqual(changing.f.log.archived, [earlier]);
     assert.deepEqual(changing.f.log.removed, [earlier]);

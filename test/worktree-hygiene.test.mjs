@@ -459,6 +459,15 @@ test('ordinary hygiene keeps shells older than the tail, then archives ended and
   const result = await hygiene(HYGIENE, f.d, { now: NOW, dry: false });
   assert.deepEqual(f.log.archived.sort(), ['ended-false', 'ended-true', 'finished-false', 'finished-true']);
   assert.equal(result.keeps['hygiene sessions']['it waits on background work'], 2);
+  const sent = [];
+  f.d.archive = async (id, beforeSend) => {
+    if (id === 'ended-false') fs.appendFileSync(path.join(copilotHome, 'session-state', id, 'events.jsonl'), shell.join('\n'));
+    if (!beforeSend()) return { ok: false };
+    sent.push(id);
+    return { ok: true };
+  };
+  await hygiene(HYGIENE, f.d, { now: NOW, dry: false });
+  assert.deepEqual(sent.sort(), ['ended-true', 'finished-false', 'finished-true']);
 });
 
 test('history gathering shares the hygiene budget, archives earlier candidates and leaves the rest unread', async (t) => {
