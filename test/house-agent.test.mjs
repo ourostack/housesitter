@@ -17,6 +17,10 @@ const loader = `
   import { syncBuiltinESMExports } from 'node:module';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
   const sent = () => fs.readFileSync(process.env.SEEN, 'utf8').split('"listAt"').length - 1;
+  const waitFor = async (event) => {
+    const limit = Date.now() + 5000;
+    while (!fs.readFileSync(process.env.SEEN, 'utf8').includes(event) && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 10));
+  };
   if (made.slowWindows) {
     for (const timer of ['setInterval', 'setTimeout']) {
       const start = globalThis[timer];
@@ -122,11 +126,16 @@ const loader = `
       if (b.takes) {
         if (b.asked_from) {
           note({ probe: host, redirect: opts.redirect });
-          if (made.legacy) return Response.json({ error: 'name required' }, { status: 400 });
-          if (host === 'slow') {
-            const limit = Date.now() + 5000;
-            while (!sent() && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 10));
+          if (made.legacy) return Response.json({ error: 'name: the Mac needs a name' }, { status: 400 });
+          if (made.revoke && host === 'desk') {
+            await waitFor('granted');
+            note({ refused: true });
+            return Response.json({ ok: true, asked: false });
           }
+          if (host === 'slow' && !made.revoke) await waitFor('listAt');
+        } else if (made.revoke) {
+          if (host === 'desk') note({ granted: true });
+          else await waitFor('refused');
         } else if (made.failHealth) throw new Error('health timed out');
         return Response.json({ ok: true, asked: host === 'invalid' ? 'true' : host === 'desk' && !made.denied });
       }
@@ -190,12 +199,18 @@ test('the minute job refreshes requested work while windows are stuck and the fu
   const r = m.job({ slowWindows: true, failHealth: true, peers: ['slow', 'desk', 'guest', 'invalid'] });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /health timed out/);
-  assert.ok(r.all.some((x) => x.listsBeforeWindows >= 2), JSON.stringify(r.all));
+  assert.ok(r.all.some((x) => x.listsBeforeWindows >= 2), r.stderr);
   const sent = r.all.filter((x) => x.listAt);
   assert.deepEqual(sent.slice(0, 2).map((x) => x.report.asks[0].words), ['paint 1', 'paint 2']);
   assert.ok(sent.every((x) => x.listAt === 'desk' && x.report.agent === 'Ferry'));
   assert.ok(r.all.filter((x) => x.probe || x.listAt).every((x) => x.redirect === 'error'));
   assert.ok(r.all.filter((x) => x.probe === 'desk').length >= sent.length);
+});
+
+test('a delayed full check-in cannot override an owner refusal from the list check-in', (t) => {
+  const r = reportingMac(t).job({ peers: ['desk', 'slow'], revoke: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.all.filter((x) => x.granted || x.refused || x.readList || x.listAt), [{ granted: true }, { refused: true }]);
 });
 
 test('saved KVM addresses still need fresh owner permission when the rest of check-in fails', (t) => {

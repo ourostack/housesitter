@@ -118,6 +118,8 @@ def sentences(problems):
 def other_macs(now):
     out = []
     for m in load("macs.json", {}).values():
+        if not m["at"]:  # only the list has checked in
+            continue
         quiet = now - m["at"] > QUIET_MS
         problems = m.get("problems") or []
         if quiet and m.get("sleeps"):
@@ -256,11 +258,17 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
     if not isinstance(problems, list) or not all(line(p, 300) for p in problems):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
-        known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        if asked_only and device in known:
-            # A list is not a fresh reading of this Mac's health or of any other KVM.
-            if not known[device].get("takes"):
-                known[device]["takes"] = True
+        known = {k: v for k, v in load("macs.json", {}).items() if now - (v["at"] or v["since"]) < GONE_MS}
+        if asked_only:
+            # A list isn't a health reading. Leave health, jobs and the watch alone even on first contact.
+            if not known.get(device, {}).get("takes"):
+                at = load("asked-at.json", {})
+                if device in at:
+                    del at[device]  # rejoining does not revive an earlier list
+                    save("asked-at.json", at)
+                current = known.setdefault(device, {"at": 0, "since": now, "name": body["name"], "agent": body.get("agent"),
+                                                     "for": load("config.json", {}).get("owner")})
+                current["takes"] = True
                 save("macs.json", known)
             return None
         known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
@@ -337,10 +345,12 @@ def asked_for(now=None):
     kept, out = load("asked.json", {}), []
     for k, mac in macs.items():
         # A Mac that joined Tailscale again has a new address, first heard after the old one's last word. Two Macs of one name were both here.
-        if any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o.get("since", 0) > mac["at"] for o in macs.values()):
-            continue
         said = kept.get(k)
-        if said and k in at and said.get("for") == owner and mac.get("takes") is True:
+        heard = said and k in at and said.get("for") == owner and mac.get("takes") is True
+        last = max(mac["at"] or mac.get("since", 0), at[k] if heard else 0)
+        if any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o.get("since", 0) > last for o in macs.values()):
+            continue
+        if heard:
             out.append(dict({f: v for f, v in said.items() if f != "for"}, mac=mac["name"], id=k, at=at[k], quiet=now - at[k] > QUIET_MS))
         elif mac.get("agent") and mac.get("for", owner) == owner:  # one last heard before `for` was kept may be the owner's
             out.append({"agent": mac["agent"], "asks": [], "leave": [], "mac": mac["name"], "id": k, "at": None, "quiet": True})
@@ -1040,7 +1050,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for m in out["macs"]:
                 if "watch" in m:
                     m["watch"]["app"] = app
-                    if type(checked) is int:
+                    if type(checked) is int and checked:
                         m["watch"]["check_in_at"] = checked
         mine = next(m for m in out["macs"] if "action" in m)
         mine["here"] = True
@@ -1169,7 +1179,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 wrong = "the body must be an object"
             elif self.path == "/api/jobs":
                 device = self.headers.get("X-Forwarded-For", "")
-                if device not in load("macs.json", {}):
+                if not load("macs.json", {}).get(device, {}).get("at"):
                     return self.answer(404, {"error": "This Mac has not checked in here."})
                 if not self.owners():
                     return self.answer(403, {"error": "Only the owner's own Macs take jobs."})
