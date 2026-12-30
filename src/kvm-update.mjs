@@ -166,12 +166,23 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     };
     for (const entry of pluginNotices) {
       const send = sender(entry.to);
-      for (const [identity, { key, parts, previous, priorPluginReceipt, primary }] of Object.entries(entry.pending)) {
-        if (!send?.received?.(key)) continue;
+      for (const [identity, pending] of Object.entries(entry.pending)) {
+        const { key, parts, previous, priorPluginReceipt, primary } = pending;
+        if (!pending.accepted && !send?.received?.(key)) continue;
+        entry.pending[identity] = { ...pending, accepted: true };
         entry.heard = true;
+        if ('sitter' in parts && !pending.sitterSettled) {
+          rememberSitterRecipient(entry.to);
+          if (r.sitter?.state === 'current' && !r.whys.sitter) {
+            told.sitter ||= parts.sitter;
+            entry.pending[identity].sitterSettled = true;
+          }
+        }
+        if (!primary && entry.to !== tell.recipient) {
+          if (entry.closed && (!('sitter' in parts) || entry.pending[identity].sitterSettled)) delete entry.pending[identity];
+          continue;
+        }
         delete entry.pending[identity];
-        if ('sitter' in parts) rememberSitterRecipient(entry.to);
-        if (!primary && entry.to !== tell.recipient) continue;
         for (const [part, why] of Object.entries(parts)) {
           if (part === 'plugin' && (entry.closed || pluginReceipt !== priorPluginReceipt)) continue;
           if (told[part] !== previous[part]) continue;
@@ -201,11 +212,11 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
       const sent = await send(notice, { inboundKey });
       if (sent.ok) {
         entry.heard = true;
-        delete entry.pending[identity];
         if (primary) {
+          delete entry.pending[identity];
           Object.assign(told, parts);
           pluginReceipt = inboundKey;
-        }
+        } else entry.pending[identity].accepted = true;
         if ('sitter' in parts) rememberSitterRecipient(recipient);
         remember();
         save(next);
@@ -260,7 +271,7 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         const inboundKey = `housesitter-plugin-recovery:${entry.id}`;
         if (send.received?.(inboundKey) || (await send(text, { inboundKey })).ok) {
           entry.recovered = true;
-          entry.pending = Object.fromEntries(Object.entries(entry.pending).filter(([, pending]) => 'sitter' in pending.parts));
+          entry.pending = Object.fromEntries(Object.entries(entry.pending).filter(([, pending]) => 'sitter' in pending.parts && !pending.sitterSettled));
           if (!Object.keys(entry.pending).length) pluginNotices = pluginNotices.filter((row) => row !== entry);
           delivered = true;
           remember();

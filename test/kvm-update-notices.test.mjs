@@ -243,11 +243,29 @@ test('a late acknowledgment follows the same recipient when they become configur
   const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
   const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
   const before = { studio: { since: null, told: { sitter: 'look prior' }, recoveredRecipients: ['caretaker'] } };
-  const state = await tellOfUpdates([both], before, route('bystander'));
+  let state = await tellOfUpdates([both], before, route('bystander'));
   receipts.set(attempts[0].inboundKey, 'caretaker');
+  state = await tellOfUpdates([both], state, route('bystander'));
   online.add('caretaker');
   await tellOfUpdates([both], state, route('caretaker'));
-  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'bystander']);
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'bystander', 'bystander']);
+});
+
+test('a late joint receipt recovers both components for a recipient who is no longer configured', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-invalid')).result;
+  const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
+  const before = { studio: { since: null, told: { sitter: 'look prior' }, recoveredRecipients: ['caretaker'] } };
+  let state = await tellOfUpdates([both], before, route('bystander'));
+  state = await tellOfUpdates([plugin], state, route('bystander'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  const good = await pluginUpdate(pluginCurrent).result;
+  await tellOfUpdates([good], state, route('bystander'));
+  const recoveries = attempts.filter(({ text }) => /up to date again/.test(text));
+  assert.deepEqual(recoveries.map(({ to }) => to), ['caretaker', 'caretaker']);
+  assert.match(recoveries[0].text, /sitter is up to date again/);
+  assert.match(recoveries[1].text, /plugin is up to date again/);
 });
 
 test('plugin recovery preserves a pending sitter receipt until the sitter is current', async () => {
