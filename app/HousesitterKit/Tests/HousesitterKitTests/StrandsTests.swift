@@ -33,7 +33,9 @@ import Testing
             self.process = nil
         }
 
-        func mark(_ name: String) throws { try Data().write(to: folder.appending(path: name)) }
+        func mark(_ name: String, _ text: String = "") throws { try Data(text.utf8).write(to: folder.appending(path: name)) }
+
+        var runs: Bool { process?.isRunning == true }
 
         /// It stands still, with everything open, as one that is badly short of memory does.
         func stall(_ still: Bool) { if let process { kill(process.processIdentifier, still ? SIGSTOP : SIGCONT) } }
@@ -112,6 +114,7 @@ import Testing
         await until("it is at work") { talk.working }
         await talk.send("hello, then Studio loses power")
         a.unplug()
+        talk.lost = [a.kvm.url]
         await until("the other answers") { answers("hello, then Studio loses power", talk) == 1 }
         #expect(talk.said.contains { $0.from == .app && $0.text.contains("stopped answering before it finished this") }, "what the first was at work on says so")
         following.cancel()
@@ -143,22 +146,139 @@ import Testing
         #expect(talk.trouble == nil && turns("may you restart it?", a) == 0)
     }
 
-    /// The first read the second message as waiting, then lost its power. No other KVM has it, so it goes ahead there.
-    @Test func whatOnlyTheFirstHasGoesAheadThere() async throws {
+    /// The phone saw the second message waiting on the first, so it goes ahead there by itself, with the chat closed and the other off for good.
+    @Test func whatThePhoneSawWaitingGoesAheadByItself() async throws {
         let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
         let (talk, following) = open(a, b, store)
-        defer { following.cancel() }
-        talk.holding = 5
         await talk.send("slowly count the Macs")
         await until("it is at work") { talk.working }
         await talk.send("and the garage")
         await until("it has both") { talk.outgoing == nil && talk.said.last?.waiting == true }
+        try await Task.sleep(for: .seconds(1))
+        following.cancel()
         a.unplug()
-        await until("it says what became of it") { talk.said.contains { $0.text.contains("before it read this") } }
+        b.unplug()
+        try await Task.sleep(for: .seconds(12)) // longer than a page can be away without holding what may have moved
         try a.plug()
-        await until("it is answered") { answers("and the garage", talk) == 1 }
-        #expect(turns("and the garage", a) == 1 && turns("and the garage", b) == 0)
-        #expect(!talk.said.contains { $0.text.contains("before it read this") })
+        await until("it is answered", for: 20) { turns("and the garage", a) == 1 }
+    }
+
+    /// The phone that sent it was closed before it heard, so another phone can't know where it went.
+    @Test func whatAnotherPhoneSentWaitsAndSaysWhy() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), sender = try #require(UserDefaults(suiteName: UUID().uuidString)), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        var (talk, following) = open(a, b, sender)
+        await talk.send("slowly count the Macs")
+        await until("it is at work") { talk.working }
+        let sending = Task { await talk.send("hello, then Studio loses power") }
+        await until("its power went") { !a.runs }
+        following.cancel()
+        await sending.value
+        b.unplug()
+        try await Task.sleep(for: .seconds(12))
+        try a.plug()
+
+        (talk, following) = open(a, b, store)
+        talk.lost = [b.kvm.url]
+        await until("it says why it waits") { talk.said.contains { $0.text.contains("came from another phone") } }
+        following.cancel()
+        try b.plug()
+        for _ in 0..<4 { // short looks count together
+            (talk, following) = open(a, b, store)
+            talk.holding = 6
+            try await Task.sleep(for: .seconds(4))
+            following.cancel()
+        }
+        await until("it is answered", for: 20) { turns("hello, then Studio loses power", a) == 1 }
+        #expect(turns("hello, then Studio loses power", b) == 0)
+    }
+
+    /// It takes what the phone sends and says nothing, which is what a phone sees of a KVM without power.
+    @Test func aMessageLeavesASilentOneWhileYouAreGone() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        a.stall(true)
+        let sending = Task { await talk.send("second") }
+        try await Task.sleep(for: .seconds(2))
+        following.cancel()
+        #expect(await talk.finish(), "within the time iOS gives")
+        #expect(turns("second", b) == 1)
+        await sending.value
+        a.stall(false)
+        try await Task.sleep(for: .seconds(8))
+        #expect(turns("second", a) == 0)
+    }
+
+    @Test func aChatOpenedMeanwhileTakesOver() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (left, leaving) = open(a, b, store)
+        await left.send("first")
+        await until("both are up") { answers("first", left) == 1 }
+        a.stall(true)
+        let sending = Task { await left.send("second") }
+        try await Task.sleep(for: .seconds(2))
+        leaving.cancel()
+        let finishing = Task { await left.finish() }
+        try await Task.sleep(for: .seconds(14)) // it is asking for the message back
+        let (talk, following) = open(a, b, store)
+        a.stall(false)
+        var failed = false
+        await until("one answer") {
+            failed = failed || talk.outgoing?.state == .failed
+            return answers("second", talk) == 1
+        }
+        #expect(!failed)
+        await until("it is settled") { talk.canSend }
+        await talk.send("slowly count")
+        #expect(await finishing.value)
+        await sending.value
+        await until("it has the next one") { turns("slowly count", a, b) == 1 }
+        following.cancel()
+        #expect(turns("second", a, b) == 1)
+    }
+
+    @Test func theOtherAnswersWhenOnlyThePageIsDown() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        try a.mark("broken")
+        await talk.send("second")
+        await until("the other answers") { answers("second", talk) == 1 }
+        #expect(turns("second", a) == 0 && talk.canSend)
+    }
+
+    @Test func whatYouSayAsItOpensReachesTheOneAtWork() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        var (talk, following) = open(a, b, store)
+        await talk.send("slowly count the Macs")
+        await until("it is at work") { talk.working }
+        following.cancel()
+        try a.mark("slow", "5")
+        (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("stop")
+        await until("the first has it") { talk.said.contains { $0.text == "stop" && $0.waiting } }
+        #expect(turns("stop", b) == 0)
+    }
+
+    @Test func aSlowOneStillAsksForLeave() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("may you restart it?")
+        await until("it asks") { talk.asks.first?.kvm == a.kvm.url }
+        try a.mark("slow", "20")
+        for _ in 0..<44 {
+            try await Task.sleep(for: .seconds(0.5))
+            if talk.asks.isEmpty { break }
+        }
+        #expect(talk.asks.first?.kvm == a.kvm.url)
+        a.stall(true)
+        talk.lost = [a.kvm.url]
+        await until("a silent one holds up nothing") { talk.canSend }
     }
 
     @Test func aStalledOneDoesNotStartLateOnWhatTheOtherAnswered() async throws {
@@ -244,10 +364,12 @@ import Testing
 
     @Test func aKVMWithoutTheTimeKeepsItsPlace() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let old = Talk.Said(from: .me, text: "hi", at: "1970-01-01T00:01:00Z", id: "x"), good = Talk.Said(from: .agent, text: "yes", at: "2026-12-29T10:00:00Z", id: "x")
-        let first = Talk.dated([old, good], was: [], now: now)
-        #expect(first.map(\.date) == [now, good.date])
-        #expect(Talk.dated([old, good], was: first, now: now + 60) == first, "as first seen")
+        let old = { (n: Int) in Talk.Said(from: .me, text: "\(n)", at: "1970-01-01T00:01:0\(n)Z", id: "\(n)") }
+        let good = { (n: Int) in Talk.Said(from: .agent, text: "good \(n)", at: (now - 9000 + Double(n)).formatted(.iso8601), id: "good \(n)") }
+        let first = Talk.dated([old(1)], was: [:], now: now)
+        #expect(first.said.map(\.date) == [now])
+        #expect(Talk.dated([old(1), old(2)], was: first.dates, now: now + 60).said.map(\.date) == [now, now + 60], "the first keeps its date")
+        #expect(Talk.dated([old(1)] + (0..<70).map(good), was: [:], now: now).said.first?.date == now - 9000, "one from long before the phone looked")
     }
 
     @Test func whatIsLeftOutOfWhatItIsToldIsNamed() {

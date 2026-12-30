@@ -10,6 +10,8 @@ public struct KVMError: Error, Equatable {
     public var slow = false
     /// The HTTP status, when the KVM answered.
     public var status: Int?
+    /// The KVM's own page answered, and not what stands in front of it while that is down.
+    var there: Bool { status.map { $0 != 502 && $0 != 504 } ?? false }
 }
 
 /// One KVM on the tailnet, asked over HTTPS. Tailscale says who is asking; the app holds no password.

@@ -820,10 +820,13 @@ def offline(run=subprocess.run):
 
 
 def go(turn):
-    """A phone looked on the other KVMs, and this message is for this one to answer."""
+    """This message is for this KVM alone to answer: the phone that sent it won't send it elsewhere, or none did. Returns whether
+    it waits here, and then no phone can take it back."""
     with TELLING:
-        waiting(lambda kept: [{k: v for k, v in w.items() if k != "held"} if w["id"] == turn else w for w in kept])
+        waiting(lambda kept: [{k: v for k, v in w.items() if k not in ("held", "moves")} if w["id"] == turn else w for w in kept])
+        has = any(w["id"] == turn for w in waiting())
     next_up()
+    return has
 
 
 def take_back(turn):
@@ -833,7 +836,7 @@ def take_back(turn):
         raise OSError("still sending one")
     try:
         w = next((w for w in waiting() if w["id"] == turn), None)
-        if turn in TALKING or w and w.get("given") in TALKING:
+        if turn in TALKING or w and (w.get("given") in TALKING or not w.get("moves")):
             return True
         try:
             with Agent() as line:
@@ -1062,8 +1065,7 @@ def say(body, left=lambda: False):
             keep_before(before, body.get("more", 0))
             return 200, {"ok": True}
         elif isinstance(body.get("go"), str):
-            go(body["go"])
-            return 200, {"ok": True}
+            return 200, {"ok": True, "has": go(body["go"])}
         elif not isinstance(turn, str) or not UUID.fullmatch(turn):
             return 400, {"error": "The message's id must be a UUID."}
         elif "cancel" in body:

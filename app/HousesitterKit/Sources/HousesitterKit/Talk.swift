@@ -8,7 +8,8 @@ import Observation
 /// One Housesitter can live on several KVMs, which can't reach each other, so the phone holds the conversation together: it
 /// shows what was said on all of them as one, sends to the first that answers, and tells that one what was said on the others.
 /// A message to a KVM that went silent goes to another. The first holds its copy when it is back, until the phone takes that
-/// back or says it is the first's to answer. Only a KVM that can hold and give back is ever moved away from.
+/// back. Once the phone has seen a message in a KVM's record it never moves it, and tells that KVM so, which then answers it
+/// even if nobody looks again. Only a KVM that can hold and give back is ever moved away from.
 @MainActor @Observable public final class Talk {
     public struct Said: Codable, Equatable, Sendable {
         public enum From: String, Codable, Sendable { case me, agent, app }
@@ -49,6 +50,10 @@ import Observation
         /// Where it was sent, and where before that. Nil from a build that knew one KVM.
         var kvm: URL?
         var tried: [URL]?
+        /// The KVM said it has it.
+        var taken: Bool?
+        /// The phone is asking for it back, so where it is missing it may have been given back.
+        var taking: Bool?
     }
 
     struct Record: Decodable, Sendable {
@@ -93,7 +98,7 @@ import Observation
     /// It has had your message for more than a minute. From a cold start an answer takes minutes.
     public private(set) var slow = false
     public private(set) var asks: [Ask] = []
-    public private(set) var outgoing: Outgoing? { didSet { store.set(try? JSONEncoder().encode(outgoing), forKey: "outgoing \(kvm.url)") } }
+    public private(set) var outgoing: Outgoing? { didSet { if owns { store.set(try? JSONEncoder().encode(outgoing), forKey: "outgoing \(kvm.url)") } } }
     public private(set) var trouble: String?
     /// Whether the record has been read since this opened.
     public private(set) var read = false
@@ -107,10 +112,15 @@ import Observation
     private let kvm: KVM
     private let store: UserDefaults
     private var posting = false
+    private var moving = false
+    private let token = UUID().uuidString
+    /// A chat you left goes on for a while (``finish(for:)``). The one opened after it takes over, and only that one keeps what is on its way.
+    private var owns: Bool { store.string(forKey: "chat").map { $0 == token } ?? true }
     /// The other KVMs this Housesitter lives on (``Fleet/strands``).
     public var others: [KVM] = [] {
         didSet {
             guard others != oldValue else { return }
+            takeOver()
             for kvm in others {
                 if records[kvm.url] == nil { records[kvm.url] = Record(said: Self.kept(kvm, store)) }
                 // What was on its way when the app last had this one first.
@@ -129,14 +139,27 @@ import Observation
     /// Since when each KVM has been asked without an answer.
     private var silent: [URL: Date] = [:]
     private var answered: Set<URL> = []
-    /// When this first saw a message held.
-    private var heldSince: [String: Date] = [:]
+    /// When this phone first saw each message held that it knows nothing of.
+    private var heldSince: [String: Date] {
+        get { store.dictionary(forKey: "held") as? [String: Date] ?? [:] }
+        set { store.set(newValue.filter { -$0.value.timeIntervalSinceNow < 30 * 86_400 }, forKey: "held") }
+    }
     /// How long another phone gets to send on what it took from a KVM.
     var holding: TimeInterval = 60
     /// The messages that went to another KVM, by the one that has yet to give them back.
     private var owed: [String: [String]] {
         get { store.dictionary(forKey: "owed") as? [String: [String]] ?? [:] }
         set { store.set(newValue, forKey: "owed") }
+    }
+    /// The messages this phone has seen in each KVM's record and hasn't yet told it are its own to answer.
+    private var theirs: [String: [String]] {
+        get { store.dictionary(forKey: "theirs") as? [String: [String]] ?? [:] }
+        set { store.set(newValue, forKey: "theirs") }
+    }
+    /// The first ID of a message that had to get another.
+    private var renamed: [String: String] {
+        get { store.dictionary(forKey: "renamed") as? [String: String] ?? [:] }
+        set { store.set(newValue, forKey: "renamed") }
     }
     /// The KVMs that can hold a message and give it back.
     private var movable: Set<String> {
@@ -168,10 +191,20 @@ import Observation
         return it
     }
 
+    private func takeOver() {
+        guard store.string(forKey: "chat") != token else { return }
+        store.set(token, forKey: "chat")
+        outgoing = Self.unsent(kvm, store)
+    }
+
     private var all: [KVM] { [kvm] + others.filter { $0 != kvm } }
     /// Once its chat has answered, only silence there counts: the list of Macs can be slow by itself.
     private func gone(_ kvm: KVM) -> Bool {
         silent[kvm.url].map { -$0.timeIntervalSinceNow >= Fleet.patience } ?? false || !answered.contains(kvm.url) && lost.contains(kvm.url)
+    }
+    /// Silent for good, as far as the phone can tell, and not only slow to read out its chat.
+    private func dead(_ kvm: KVM) -> Bool {
+        gone(kvm) && (lost.contains(kvm.url) || silent[kvm.url].map { -$0.timeIntervalSinceNow > 45 } ?? false)
     }
     private func answers(_ kvm: KVM) -> Bool { answered.contains(kvm.url) && !gone(kvm) }
     /// The KVM a new message goes to: where it is at work, so the message reaches that, or the first that answers.
@@ -208,28 +241,36 @@ import Observation
     public func drop() { if outgoing?.state == .failed { outgoing = nil } }
 
     private func post(_ text: String, _ about: String?) async {
+        takeOver()
         outgoing = Outgoing(text: text, about: about, id: UUID().uuidString.lowercased(), triedAt: .now, state: .sending, kvm: target.url)
         posting = true
-        // It may have opened a moment ago: the first KVM gets the time to answer before another is asked instead.
-        for _ in 0..<15 where all.count > 1 && !answers(kvm) && !gone(kvm) { try? await Task.sleep(for: .seconds(0.2)) }
+        // It may have opened a moment ago: the first KVM, which may be at work, gets the time to answer before another is asked instead.
+        for _ in 0..<40 where all.count > 1 && !answers(kvm) && !gone(kvm) { try? await Task.sleep(for: .seconds(0.2)) }
         let to = target
         outgoing?.kvm = to.url
         await deliver(to)
     }
 
     private func deliver(_ kvm: KVM) async {
-        guard let it = outgoing else { return }
+        guard owns, let it = outgoing else { return posting = false }
         posting = true
+        defer { posting = false }
+        silent[kvm.url] = silent[kvm.url] ?? .now
         var body: [String: any Sendable] = ["text": it.text, "id": it.id]
         body["about"] = it.about
         if all.count > 1, movable.contains(kvm.url.absoluteString) {
             body["moves"] = true
             await bring(kvm)
         }
-        do { _ = try await kvm.ask("/api/talk", body, as: Nothing.self) } catch {
+        guard owns, outgoing?.id == it.id else { return }
+        do {
+            _ = try await kvm.ask("/api/talk", body, as: Nothing.self)
+            silent[kvm.url] = nil
+            if outgoing?.id == it.id { outgoing?.taken = true }
+        } catch where outgoing?.id == it.id {
             let error = error as? KVMError
             if error?.refused == true { fail(error?.said) } else { outgoing?.state = .unsure }
-        }
+        } catch {}
         posting = false
         await read(kvm)
     }
@@ -268,6 +309,7 @@ import Observation
     }
 
     private struct Settled: Decodable, Sendable { var sent: Bool }
+    private struct Has: Decodable, Sendable { var has: Bool? }
 
     private func read(_ kvm: KVM) async {
         let url = kvm.url, asked = Date.now
@@ -280,21 +322,36 @@ import Observation
                 owed[url.absoluteString]?.removeAll { $0 == id }
             }
             var got = try await kvm.ask("/api/talk", timeout: 25, as: Record.self) // the KVM gives the agent 15
-            got.said = Self.dated(got.said, was: records[url]?.said ?? [])
+            let dates = store.dictionary(forKey: "dated \(url)") as? [String: String] ?? [:], dated = Self.dated(got.said, was: dates)
+            got.said = dated.said
+            if dated.dates != dates { store.set(dated.dates, forKey: "dated \(url)") }
             if got.said != records[url]?.said { store.set(try? JSONEncoder().encode(Array(got.said.suffix(60))), forKey: "said \(url)") }
             (records[url], silent[url], trouble, read, late) = (got, nil, nil, true, false)
             answered.insert(url)
             if movable.contains(url.absoluteString) != (got.moves == true) { if got.moves == true { movable.insert(url.absoluteString) } else { movable.remove(url.absoluteString) } }
+            let back = owed[url.absoluteString] ?? []
+            if let it = outgoing, let row = got.said.first(where: { $0.id == it.id && !($0.waiting && (moving || back.contains(it.id))) }) {
+                // A chat closed midway may still be asking for it back. The KVM settles which came first.
+                let has = try await row.waiting && it.taking == true ? kvm.ask("/api/talk", ["go": it.id], as: Has.self).has == true : true
+                if has, outgoing?.id == it.id {
+                    if row.waiting, got.moves == true { theirs[url.absoluteString, default: []].append(it.id) }
+                    outgoing = nil
+                }
+            }
+            for id in theirs[url.absoluteString] ?? [] {
+                if got.said.contains(where: { $0.id == id && $0.waiting }) { _ = try await kvm.ask("/api/talk", ["go": id], as: Nothing.self) }
+                theirs[url.absoluteString]?.removeAll { $0 == id }
+            }
             for row in got.said where row.held == true { if let id = row.id { try await settle(id, kvm) } }
-            guard let it = outgoing else { return }
-            let mine = owed[url.absoluteString] ?? []
-            if got.said.contains(where: { $0.id == it.id && !($0.waiting && mine.contains(it.id)) }) { outgoing = nil; return }
-            guard it.state != .failed, !posting, it.kvm == url || it.kvm == nil && kvm == self.kvm else { return }
-            if it.tried != nil { outgoing?.state = .unsure; return } // `move` sends it here again, with the same ID
+            guard owns, let it = outgoing, it.state != .failed, !posting, !moving, it.kvm == url || it.kvm == nil && kvm == self.kvm else { return }
+            if it.tried != nil, it.taking != true { outgoing?.state = .unsure; return } // `move` sends it here again, with the same ID
             // If it never got there, now it never will.
             let sent = try await kvm.ask("/api/talk", ["cancel": it.id], as: Settled.self).sent
             guard outgoing?.id == it.id, outgoing?.kvm == it.kvm else { return }
-            if sent { outgoing?.state = .sending } else { fail(nil) }
+            if sent { outgoing?.state = .sending } else if it.taking == true {
+                rename()
+                await deliver(kvm)
+            } else { fail(nil) }
         } catch {
             if -asked.timeIntervalSinceNow > 45 { silent[url] = .now } // the phone slept through it, which says nothing about the KVM
             guard all.allSatisfy(gone) else { return }
@@ -303,43 +360,56 @@ import Observation
         }
     }
 
+    /// A KVM never takes a message again that it gave back, so that goes to it as a new one.
+    private func rename() {
+        guard let it = outgoing else { return }
+        let id = UUID().uuidString.lowercased()
+        renamed[id] = renamed[it.id] ?? it.id
+        (outgoing?.id, outgoing?.taking) = (id, nil)
+    }
+
     /// Says what becomes of a message this KVM holds, once that is known: another has it, or none has and it goes ahead here.
+    /// This phone sent it elsewhere, or knows nothing of it.
     private func settle(_ id: String, _ kvm: KVM) async throws {
         let others = all.filter { $0 != kvm }
         if others.contains(where: { records[$0.url]?.said.contains { $0.id == id && $0.held != true } ?? false }) {
             _ = try await kvm.ask("/api/talk", ["cancel": id, "moved": true], as: Settled.self)
-        } else if outgoing?.id == id {
-            if outgoing?.kvm == kvm.url { _ = try await kvm.ask("/api/talk", ["go": id], as: Nothing.self) }
-        } else if owed[kvm.url.absoluteString]?.contains(id) != true, others.allSatisfy(answers) {
+        } else if theirs[kvm.url.absoluteString]?.contains(id) != true, foreign(id, kvm.url) {
             // Another phone may have taken it from here and not sent it on yet.
             let since = heldSince[id] ?? .now
-            heldSince[id] = since
-            if -since.timeIntervalSinceNow >= holding { _ = try await kvm.ask("/api/talk", ["go": id], as: Nothing.self) }
+            if heldSince[id] == nil { heldSince[id] = since }
+            if others.allSatisfy(answers), -since.timeIntervalSinceNow >= holding { _ = try await kvm.ask("/api/talk", ["go": id], as: Nothing.self) }
         }
     }
 
-    private enum Back { case given, kept, silence }
+    /// Whether another phone sent this message, or this one before the app was installed again.
+    private func foreign(_ id: String, _ kvm: URL) -> Bool { outgoing?.id != id && owed[kvm.absoluteString]?.contains(id) != true }
 
-    /// Asks a KVM to give a message back. One that says anything at all is there, and keeps what it can't be sure of.
-    private func takeBack(_ id: String, _ kvm: KVM, again: Bool = false) async -> Back {
+    /// `unsure`: its page is there and can't say, as when its agent went down with the message.
+    private enum Back { case given, kept, unsure, silence }
+
+    /// Asks a KVM to give a message back. It is silent only if nothing on it answers while another does: or is it the phone that has no network?
+    private func takeBack(_ id: String, _ kvm: KVM, while other: KVM) async -> Back {
+        async let up = there(kvm), online = there(other)
         for timeout in [4.0, 20] {
             do { return try await kvm.ask("/api/talk", ["cancel": id, "moved": true], timeout: timeout, as: Settled.self).sent ? .kept : .given } catch {
-                guard let error = error as? KVMError else { return .silence }
-                if error.status != nil { return .kept }
-                if again || !error.slow || timeout == 20 { return error.slow && timeout == 20 ? .kept : .silence }
-                if await !there(kvm) { return .silence }
+                guard let error = error as? KVMError, !error.there else { return .unsure }
+                if await !online { return .kept }
+                if await !up { return .silence }
             }
         }
         return .kept
     }
 
     private func there(_ kvm: KVM) async -> Bool {
-        do { _ = try await kvm.ask("/api/macs", timeout: 4, as: Nothing.self); return true } catch { return (error as? KVMError)?.status != nil }
+        do { _ = try await kvm.ask("/api/macs", timeout: 4, as: Nothing.self); return true } catch { return (error as? KVMError)?.there == true }
     }
 
     /// Sends what a silent KVM may never have got to one that answers.
     private func move() async {
-        guard let it = outgoing, it.state != .failed, !posting, moveAgain <= .now, let from = all.first(where: { $0.url == it.kvm ?? kvm.url }) else { return }
+        guard owns, !moving, let it = outgoing, it.state != .failed, !posting, moveAgain <= .now, let from = all.first(where: { $0.url == it.kvm ?? kvm.url }) else { return }
+        moving = true
+        defer { moving = false }
         if it.tried != nil, it.state == .unsure, answers(from) {
             moveAgain = .now + 5
             return await deliver(from)
@@ -349,53 +419,93 @@ import Observation
               let to = all.first(where: { !been.contains($0.url) && answers($0) }) ?? all.first(where: { $0 != from && answers($0) }) else { return }
         moveAgain = .now + 5
         let began = Date.now
-        var back = await takeBack(it.id, from)
-        if back == .silence { // or is it the phone that has no network?
-            guard await there(to) else { return }
-            back = await takeBack(it.id, from, again: true)
+        outgoing?.taking = true
+        let back = await takeBack(it.id, from, while: to)
+        guard owns, outgoing?.id == it.id, outgoing?.kvm == it.kvm, outgoing?.state != .failed, !posting else { return }
+        if back == .kept || back == .unsure { outgoing?.taking = nil }
+        if back == .unsure, it.taken == true { // its agent may have begun, so it goes nowhere else, and you can go on
+            records[from.url]?.said.append(Said(from: .me, text: it.text, at: it.triedAt.formatted(.iso8601), id: it.id, about: it.about))
+            theirs[from.url.absoluteString, default: []].append(it.id)
+            outgoing = nil
+            return show()
         }
-        guard back != .kept, !Task.isCancelled, -began.timeIntervalSinceNow < 45 else { return }
-        guard outgoing?.id == it.id, outgoing?.kvm == it.kvm, outgoing?.state != .failed, !posting else { return }
+        guard back == .given || back == .silence, !Task.isCancelled, -began.timeIntervalSinceNow < 45 else { return }
         if back == .silence { owed[from.url.absoluteString, default: []].append(it.id) }
-        if been.contains(to.url) { outgoing?.id = UUID().uuidString.lowercased() } // it gave the old one back, and never takes that again
+        if been.contains(to.url) { rename() }
         outgoing?.kvm = to.url
         outgoing?.tried = been
+        (outgoing?.taken, outgoing?.taking) = (nil, nil)
         outgoing?.state = .sending
         await deliver(to)
     }
 
-    /// Goes on for a while after you leave the chat, so a message doesn't wait on a KVM that is down. Returns whether it went.
+    /// Goes on for a while after you leave the chat, so a message doesn't wait on a KVM that is down: iOS gives about 30 seconds.
+    /// Returns whether it went, or is with the chat opened since.
     public func finish(for seconds: TimeInterval = 25) async -> Bool {
         let end = Date.now + seconds
-        while let it = outgoing, it.state != .failed, Date.now < end, !Task.isCancelled {
-            await withTaskGroup(of: Void.self) { group in for kvm in all { group.addTask { await self.read(kvm) } } }
-            await move()
-            if outgoing != nil { try? await Task.sleep(for: .seconds(1)) }
+        let going = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for kvm in all {
+                    group.addTask {
+                        while !Task.isCancelled {
+                            await self.read(kvm)
+                            try? await Task.sleep(for: .seconds(1))
+                        }
+                    }
+                }
+                group.addTask { await self.keepMoving() }
+            }
         }
-        return outgoing == nil
+        while owns, let it = outgoing, it.state != .failed, Date.now < end, !Task.isCancelled { try? await Task.sleep(for: .seconds(0.2)) }
+        going.cancel()
+        return !owns || outgoing == nil
     }
 
-    /// A KVM without the time, as after a power cut, dates what it writes long ago. That counts from when the phone first saw it.
-    nonisolated static func dated(_ said: [Said], was: [Said], now: Date = .now) -> [Said] {
-        let wrong = { (date: Date?) in date.map { $0 < Date(timeIntervalSince1970: 1_767_225_600) } ?? false } // 2026
-        return said.map { row in
-            guard wrong(row.date) else { return row }
-            var row = row
-            row.at = was.first { $0.key == row.key && !wrong($0.date) }?.at ?? now.formatted(.iso8601)
-            return row
+    private func keepMoving() async {
+        while !Task.isCancelled {
+            await move()
+            try? await Task.sleep(for: .seconds(1))
         }
+    }
+
+    /// A row by who said it, its message and its length.
+    nonisolated private static func name(_ said: Said) -> String { "\(said.from.rawValue) \(said.id ?? "") \(said.text.count)" }
+
+    /// A KVM without the time, as after a power cut, dates what it writes long ago. That counts from when the phone first saw it,
+    /// or from the next row that has a date. `was` is the dates given before, which stay.
+    nonisolated static func dated(_ said: [Said], was: [String: String], now: Date = .now) -> (said: [Said], dates: [String: String]) {
+        var rows = said, dates: [String: String] = [:], next = now
+        for i in said.indices.reversed() {
+            guard let date = said[i].date else { continue }
+            guard date < Date(timeIntervalSince1970: 1_767_225_600) else { next = min(next, date); continue } // 2026
+            let name = name(said[i]), kept = was[name].flatMap { try? Date($0, strategy: .iso8601) }
+            next = min(next, kept ?? next)
+            rows[i].at = next.formatted(.iso8601)
+            dates[name] = rows[i].at
+        }
+        return (rows, dates)
     }
 
     private var merged: [Row] {
-        let quiet = all.contains(where: answers) ? Set(all.filter(gone).map(\.url)) : []
-        return Self.merge(all.map { ($0.url, records[$0.url]?.said ?? []) }, silent: quiet)
+        let quiet = all.contains(where: answers) ? Set(all.filter(dead).map(\.url)) : [], first = renamed
+        let records = all.map { kvm in
+            (kvm.url, (records[kvm.url]?.said ?? []).map { row in
+                var row = row
+                row.id = row.id.map { first[$0] ?? $0 }
+                return row
+            })
+        }
+        let stuck = { (row: Row) in row.said.held == true && !quiet.contains(row.kvm) && self.foreign(row.said.id ?? "", row.kvm) && self.all.contains { $0.url != row.kvm && self.dead($0) } }
+        return Self.merge(records, silent: quiet).flatMap { row in
+            stuck(row) ? [row, Row(said: Said(from: .app, text: "This came from another phone, which may have sent it to another KVM too. Housesitter reads it once that phone opens this chat, or that KVM is back. Ask again if you need it now.", id: row.said.id), kvm: row.kvm)] : [row]
+        }
     }
 
     private func show() {
         let now = merged.map(\.said)
         if said != now { said = now }
         // What a silent KVM last said of its work holds up nothing while another answers.
-        let live = all.contains(where: answers) ? all.filter { !gone($0) } : all
+        let live = all.contains(where: answers) ? all.filter { !dead($0) } : all
         working = live.contains { records[$0.url]?.working == true }
         asks = live.flatMap { kvm in (records[kvm.url]?.asks ?? []).map { Ask(id: $0.id, text: $0.text, kvm: kvm.url) } }
         slow = working && asks.isEmpty && last.map { $0.from == .me && -($0.date?.timeIntervalSinceNow ?? 0) > 60 } ?? false
@@ -436,7 +546,6 @@ import Observation
 
     /// What was said on other KVMs that the one at `kvm` hasn't been told: the latest that fit, and how many don't.
     nonisolated static func before(_ kvm: URL, _ rows: [Row], told: Set<String> = []) -> (rows: [[String: String]], more: Int, keys: [String]) {
-        let name = { (said: Said) in "\(said.from.rawValue) \(said.id ?? "") \(said.text.count)" }
         let news = rows.filter { $0.kvm != kvm && $0.said.from != .app && !$0.said.waiting && !told.contains(name($0.said)) }.map(\.said)
         var out: [[String: String]] = [], room = 40_000 // bytes: the KVM takes 65,536 in all
         for row in news.reversed() {
@@ -452,17 +561,11 @@ import Observation
 
     /// Reads them again and again while someone looks, each by itself: a silent one holds up no other.
     public func follow() async {
+        takeOver()
         (silent, answered) = ([:], [])
         await withTaskGroup(of: Void.self) { group in
             for kvm in all { group.addTask { await self.follow(kvm) } }
-            if all.count > 1 {
-                group.addTask {
-                    while !Task.isCancelled {
-                        await self.move()
-                        try? await Task.sleep(for: .seconds(1))
-                    }
-                }
-            }
+            if all.count > 1 { group.addTask { await self.keepMoving() } }
         }
     }
 

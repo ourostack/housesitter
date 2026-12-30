@@ -119,7 +119,7 @@ struct TalkView: View {
             alerts.talking = false
             goOn()
         }
-        .onChange(of: here) { if !$1 { goOn() } }
+        .onChange(of: here, initial: true) { if $1 { alerts.clearUnsent() } else { goOn() } }
         .onChange(of: fleet.sitterDown, initial: true) { talk.down = $1 }
         .onChange(of: fleet.lost, initial: true) { talk.lost = $1 }
         .task(id: Following(here: here, strands: fleet.strands)) {

@@ -892,6 +892,11 @@ class Push(PageCase):
             self.assertEqual([w["id"] for w in page.waiting()], [a])
             with page.TELLING:
                 self.assertEqual(back(b)[0], 503, "one is on its way to the agent: ask again")
+            d = "e" * 32
+            self.put("waiting.json", [dict(row, id=d)])
+            self.assertEqual((page.say({"go": d}), page.say({"go": b})), ((200, {"ok": True, "has": True}), (200, {"ok": True, "has": False})))
+            self.assertEqual(back(d), (200, {"sent": True}), "its phone left it to this KVM, so no other phone moves it")
+            self.assertEqual(page.held(page.waiting()), page.waiting(), "and it answers alone after a restart")
         page.TALKING.clear()
         with patch.object(page, "Agent", side_effect=OSError("the agent is down")):
             self.put("begun.json", [c])

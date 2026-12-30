@@ -38,7 +38,10 @@ final class Notice: UNNotificationServiceExtension, @unchecked Sendable {
             var second: String?
             for await words in group {
                 if let words, words.sure { group.cancelAll(); return words.text }
-                second = second ?? words?.text
+                guard second == nil, let words else { continue }
+                second = words.text
+                // iOS shows the plain words after 30 seconds, and a KVM that is off never answers.
+                group.addTask { try? await Task.sleep(for: .seconds(5)); return Words(text: words.text, sure: true) }
             }
             return second
         }

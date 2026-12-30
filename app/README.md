@@ -27,7 +27,7 @@ Every Mac with its real screen, what Housesitter is doing there and why, what yo
 
 **Looking never touches the Mac.** The live picture is its own connection. The one that carries the pointer and keys opens when you ask for control, and closes when you stop.
 
-**A message is sent once.** It has an ID, saved with its words before the first try, and the KVM ignores a repeat. When the phone loses touch midway, the app says it may not have been sent and asks the KVM, which either has the message or makes sure it can never arrive. Only then can you send it again. If Housesitter lives on several KVMs and the one you wrote to goes silent for 15 seconds, the app takes the message back, or remembers to, and sends it to another (`Talk.swift`). Each KVM is told what was said on the others, and the chat shows it all as one. If you leave the chat first, the app goes on for as long as iOS lets it, about half a minute, and notifies you if the message still hasn’t arrived.
+**A message is sent once.** It has an ID, saved with its words before the first try, and the KVM ignores a repeat. When the phone loses touch midway, the app says it may not have been sent and asks the KVM, which either has the message or makes sure it can never arrive. Only then can you send it again. If Housesitter lives on several KVMs and the one you wrote to goes silent for 15 seconds, the app takes the message back, or remembers to, and sends it to another (`Talk.swift`). Each KVM is told what was said on the others, and the chat shows it all as one. If you leave the chat first, the app goes on for as long as iOS lets it, about half a minute, and notifies you if the message still hasn’t arrived, provided you allow its notifications.
 
 ## Run it
 

@@ -4,7 +4,8 @@ in one process, so stopping it is that KVM losing power. It keeps its records in
     strand.py <folder> <name>
 What the agent does goes by the owner's words: "slowly" is work that never ends, "may you" asks leave first, and with
 "then <name> loses power" that KVM takes the message and is gone before it says so. A file called `down` in <folder> stops the agent
-alone, and one called `older` makes the page one that can't give a message back."""
+alone, `older` makes the page one that can't give a message back, `broken` makes everything answer 502, as when only the page is
+down, and `slow` holds the number of seconds it takes to read out the conversation."""
 import importlib.util
 import json
 import os
@@ -89,6 +90,19 @@ page.say = cut
 conversation = page.conversation
 page.conversation = lambda: {k: v for k, v in conversation().items() if k != "moves" or not os.path.exists(os.path.join(home, "older"))}
 page.offline = lambda: False
+
+
+def unless_broken(answer):
+    def do(self):
+        if os.path.exists(os.path.join(home, "broken")):
+            return self.send_error(502)
+        if self.command == "GET" and self.path.startswith("/api/talk"):
+            time.sleep(page.load("slow", 0))
+        answer(self)
+    return do
+
+
+page.Handler.do_GET, page.Handler.do_POST = unless_broken(page.Handler.do_GET), unless_broken(page.Handler.do_POST)
 page.AGENT_SOCKET = os.path.join(tempfile.mkdtemp(dir="/tmp"), "agent")  # a socket's address must be short
 threading.Thread(target=Socket(page.AGENT_SOCKET, Daemon).serve_forever, daemon=True).start()
 server = page.serve(page.load("port.json", 0))
