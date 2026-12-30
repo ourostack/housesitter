@@ -72,6 +72,7 @@ function look(top, { since, until, moved = false, sockets = true, bare = false }
 // Ordering only, never permission to remove. Walk the forest breadth first, so thousands of deep empty trees do not hide
 // another root's payload. Git metadata is not useful for this estimate; checkouts still get the same full safety checks later.
 function sizeHints(roots, until, previous) {
+  const stamp = (dir) => { try { const s = fs.lstatSync(dir); return [s.dev, s.ino, s.mtimeMs, s.ctimeMs].join(':'); } catch { return null; } };
   const known = new Set(roots), continuing = Array.isArray(previous?.queue) && previous.queue.length && Array.isArray(previous.roots) && Array.isArray(previous.found);
   const all = continuing ? previous.roots.filter((d) => known.has(d)) : [], index = new Map(all.map((d, i) => [d, i]));
   const retained = ([i]) => index.has(previous.roots[i]), remap = (i) => index.get(previous.roots[i]);
@@ -80,14 +81,20 @@ function sizeHints(roots, until, previous) {
   for (const dir of roots) if (!index.has(dir)) { const i = all.push(dir) - 1; index.set(dir, i); queue.push([i, '']); }
   let at = 0;
   for (; at < queue.length && Date.now() <= until; at++) {
-    const [i, rel, from = 0] = queue[at], dir = path.join(all[i], rel), hint = found.get(i) || { bytes: 0, checkouts: [] };
+    const [i, rel, after, savedStamp, counted = 0] = queue[at], dir = path.join(all[i], rel), hint = found.get(i) || { bytes: 0, checkouts: [] };
     found.set(i, hint);
     let names; try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { hint.partial = true; continue; }
+    let from = typeof after === 'string' ? after : null, scanned = counted;
+    if (from && savedStamp !== stamp(dir)) { hint.bytes -= counted; from = null; scanned = 0; }
+    names.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     const bare = ['HEAD', 'objects', 'refs'].every((n) => names.some((e) => e.name === n));
     if ((bare || names.some((e) => e.name === '.git')) && !hint.checkouts.includes(rel)) hint.checkouts.push(rel);
-    for (let n = from; n < names.length; n++) {
-      if (Date.now() > until) { queue.push([i, rel, n]); break; }
-      const e = names[n];
+    const before = hint.bytes;
+    let last = from;
+    for (const e of names) {
+      if (from && e.name <= from) continue;
+      if (Date.now() > until) { queue.push([i, rel, last, stamp(dir), scanned + hint.bytes - before]); break; }
+      last = e.name;
       if (e.name === '.git' || (bare && ['HEAD', 'objects', 'refs'].includes(e.name))) continue;
       const p = path.join(dir, e.name);
       if (e.isFile()) { try { hint.bytes += fs.lstatSync(p).blocks * 512; } catch { hint.partial = true; } }
@@ -99,9 +106,27 @@ function sizeHints(roots, until, previous) {
   return { hints, next: { roots: all, queue: remaining, found: [...found] } };
 }
 
-export function checkoutWork(ask, own = false) {
+export function checkoutWork(ask, own = false, root = null) {
   const st = ask('status', '--porcelain', '--untracked-files=normal'), lg = ask('log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes');
-  return { why: st ? 'a git checkout in it has uncommitted or untracked changes' : lg ? 'a git checkout in it has commits that are not on a remote' : null, unknown: st == null || lg == null };
+  const why = st ? 'a git checkout in it has uncommitted or untracked changes' : lg ? 'a git checkout in it has commits that are not on a remote' : null;
+  if (why) return { why, unknown: st == null || lg == null };
+  const sl = own ? ask('stash', 'list') : '', wl = own ? ask('worktree', 'list', '--porcelain') : '';
+  if (sl) return { why: 'a git checkout in it has a stash' };
+  if ([st, lg, sl, wl].includes(null)) return { unknown: true };
+  const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  return { why: root && [...wl.matchAll(/^worktree (.+)$/gm)].some((m) => fs.existsSync(m[1]) && !under(canon(m[1]), canon(root))) ? 'a git repository in it has a worktree elsewhere' : null };
+}
+
+function packageClone(top, dir) {
+  let output = false;
+  for (let p = top; ; p = path.join(p, path.relative(p, dir).split(path.sep)[0])) {
+    const checkout = has(p, '.git') || ['HEAD', 'objects', 'refs'].every((n) => has(p, n)), kind = output || checkout ? null : outputKind(p);
+    if (kind) {
+      if ((PACKAGE_CLONES[kind] || []).some((n) => under(dir, path.join(p, n)))) return true;
+      output = true;
+    }
+    if (p === dir) return false;
+  }
 }
 
 // Files git ignores in the checkouts (`.env`, notes) exist nowhere else either; null when git did not say.
@@ -219,8 +244,16 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     // A known checkout can say no without another walk of its entire parent. A yes permits nothing: all the normal checks follow.
     for (const rel of checkouts.get(dir) || []) {
       if (Date.now() > stop) return { slow: true };
-      const work = checkoutWork((...a) => { const r = git(path.join(dir, rel), ['--no-optional-locks', ...a]); return r.status === 0 ? r.stdout.trim() : null; });
+      const repo = path.join(dir, rel);
+      if ((!has(repo, '.git') && !['HEAD', 'objects', 'refs'].every((n) => has(repo, n))) || packageClone(dir, repo)) continue;
+      const ask = (...a) => { const r = git(repo, ['--no-optional-locks', ...a]); return r.status === 0 ? r.stdout.trim() : null; };
+      const meta = ask('rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'), [gitDir, common] = meta?.split('\n') || [];
+      if (!common) return { why: 'a git checkout in it could not be read' };
+      const work = checkoutWork(ask, gitDir === common, dir);
       if (work.why || work.unknown) return { why: work.why || 'a git checkout in it could not be read' };
+      const hidden = hiddenWork({ dir: repo, gitDir, own: gitDir === common }, git);
+      if (hidden) return { why: hidden };
+      if (gitDir !== common && !under(common, dir) && has(gitDir, 'locked')) return { why: 'a git worktree in it is locked' };
     }
     const seen = look(dir, { since, until: stop, sockets: !temp });
     if (seen.why) return seen.why === NO_TIME ? { slow: true } : { why: seen.why };

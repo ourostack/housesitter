@@ -2674,12 +2674,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       for (const { dir: c, own } of gits) {
         const bad = 'a git checkout in it could not be read', ask = (...a) => { const r = git(c, ['--no-optional-locks', ...a]); return r.status !== 0 || hung.has(c) ? null : r.stdout.trim(); };
         if (own == null) return bad;
-        const work = checkoutWork(ask, own);
+        const work = checkoutWork(ask, own, d);
         if (work.why) return work.why;
-        const sl = own ? ask('stash', 'list') : '', wl = own ? ask('worktree', 'list', '--porcelain') : '';
-        if (sl) return 'a git checkout in it has a stash';
-        if (work.unknown || [sl, wl].includes(null)) return bad;
-        if ([...wl.matchAll(/^worktree (.+)$/gm)].some((m) => fs.existsSync(m[1]) && !`${canon(m[1])}/`.startsWith(`${canon(d)}/`))) return 'a git repository in it has a worktree elsewhere';
+        if (work.unknown) return bad;
       }
       return true;
     },
