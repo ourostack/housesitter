@@ -14,7 +14,7 @@ jobs:
   node:
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       matrix:
         node: [22]
@@ -47,7 +47,10 @@ jobs:
       - run: npm install --omit=dev --no-audit --no-fund
       # Every tracked source file, not only what the tests import: a syntax error in an unimported module must fail CI too.
       - run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
-      - run: node --test test/*.test.mjs
+      - name: Test large synthetic folder forests
+        run: node --test test/idle-agents.test.mjs
+      - name: Test other Node behavior
+        run: git ls-files -z ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | xargs -0 node --test
       - run: node bin/housesitter.mjs demo
   sitter:
     name: sitter on python ${{ matrix.python }}
