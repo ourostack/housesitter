@@ -4,20 +4,31 @@
 
 `<mac>` is the Mac's name in the config, its hostname or its tailnet name: `studio`, `adas-mac-studio` and `adas-mac-studio.<tailnet>.ts.net` are one Mac. The hostname is the entry's `watch.by` in the config: always the Mac's own hostname, never another Mac's.
 
-**A Mac's KVM can close macOS's box "Your system has run out of application memory".** Set `"memory_dialog_close_via_kvm": true` on that Mac's entry in its own config. It is off by default, and only `true` turns it on. The Mac's memory job uses it only where nothing may use Accessibility, and presses only that box's round close button.
+**A Mac's KVM can close macOS's box "Your system has run out of application memory".** Set `"memory_dialog_close_via_kvm": true` on that Mac's entry in its own config. It is off by default, and only `true` turns it on. The Mac's memory job uses it only where nothing may use Accessibility, only on the Mac it runs on, and presses only that box's round close button.
 
-It checks the box twice before the KVM gets any input, and again after the KVM has moved the pointer. It presses only when:
+It checks the box twice before the KVM gets any input, and again after each move of the pointer. The pointer first goes to a place in the box's title bar and then to the button, and macOS has to see it at both: that shows that this try's input reaches the Mac, also when an earlier try left the pointer on the button. It presses only when:
 
 - the login window has exactly one box open, in the same place each time, and nothing covers its close button;
 - the KVM's live picture is exactly as large as the Mac's screen, and shows the box's English words and a round button there;
 - macOS says that the pointer is on the button and that a press there reaches this box, within the last 3 seconds;
-- the KVM doesn't say that its mouse is offline or busy.
+- macOS says that the left mouse button is up, and no earlier press is still on its way;
+- the KVM doesn't say that its mouse is offline or busy;
+- the setting is still on.
 
-The press goes out once, on a connection to the KVM that is already open, and only while those 3 seconds last. When it gets no answer, Housesitter lets go of the button and presses again only after a full new check.
+The press goes out once, on a connection to the KVM that is already open, and only while those 3 seconds last. Another press needs a full new check.
 
-Otherwise the box stays, and it tries again after five minutes. The latest reason is in `boxes[].why` in `memory.json`, and the one message to the Mac's agent has the first. It counts as closed once the box is gone from the list of windows, and the message says when one of the listed apps ended meanwhile. It needs the KVM's own API (an `endpoints` entry that answers): the GitHub outbox can't move and press apart. Every move and press is in the action log, written before it is sent.
+After a press, Housesitter tells the KVM to let go of the button until macOS has counted the press and says that the button is up. It does so for two minutes, and then once at every look, about every minute, also when the box is gone, the setting is off or the job was started again. Until then it neither moves the pointer nor presses, and the Mac's agent and the fleet page are told that the button may be down.
+
+Otherwise the box stays, and it tries again after five minutes. The latest reason is in `boxes[].why` in `memory.json`, and the one message to the Mac's agent has the first. It counts as closed once the box is gone from the list of windows and those of Orca, BlueBubbles, Messages and GitHub Copilot that ran before it still run. When one of them ended after the press, the message and the fleet page name it, whether the box is gone or not, and Housesitter doesn't press that box through the KVM again. It needs the KVM's own API (an `endpoints` entry that answers): the GitHub outbox can't move and press apart. When the KVM's own picture fails with an HTTP 5xx error, as on a GL-RM1PE at 2560x1440, the picture comes from the sitter on the KVM, which has to be current. Every move and press is in the action log, written before it is sent.
 
 **A small gap remains.** A press that the KVM has accepted has no expiry. If the KVM's USB stalls at that moment, the press can reach the Mac late, at the place where the box was, whatever is there by then.
+
+The button can also stay down for a while, and then a move of the pointer drags:
+
+- A press that arrives after the first two minutes holds the button until the next look, about a minute.
+- A press that arrives more than 10 minutes after it was sent is no longer watched for, so nothing lets it go.
+- While the KVM can't be reached or its USB stalls, nothing can let go. Housesitter keeps trying.
+- Someone else's click on the Mac while a press is on its way is counted as that press, which ends the letting go early.
 
 ```text
 housesitter demo                         the real evening it was built for, replayed (no hardware)

@@ -73,7 +73,7 @@ export async function whyNotSeen(shot, s, box, read) {
  * `kvm`: { via, screenshot({ maxWidth, passive }), move({ x, y, w, h }), mouse(), button({ button, down, timeoutMs, until }) }.
  * `held`: the press that may still be on its way, { read, write, clear }. `allowed`: whether the setting is still on.
  */
-export async function pressClose({ id, state, kvm, read, held, allowed = () => true, clock = Date.now, pause = (ms) => new Promise((r) => setTimeout(r, ms)), random = Math.random, log = () => {} }) {
+export async function pressClose({ id, state, kvm, read, held, allowed, clock = Date.now, pause = (ms) => new Promise((r) => setTimeout(r, ms)), random = Math.random, log = () => {} }) {
   let sent = 'no KVM input was sent';
   const no = (why) => ({ no: `${why}; ${sent}` });
   try {

@@ -322,6 +322,18 @@ test('one attempt at a time; an attempt whose process is gone, or that is too ol
   assert.deepEqual([await alone(() => 'ran', { file }), await alone(() => 'ran', { file, now: later() })], [null, 'ran'], 'one just made has no number in it yet');
 });
 
+test('while an attempt goes on, the program neither presses nor lets go, and the watcher does not ask it to', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), config = path.join(dir, 'config.json'), log = process.env.HOUSESITTER_ACTION_LOG;
+  fs.writeFileSync(config, JSON.stringify({ macs: { studio: { watch: { by: os.hostname() }, memory_dialog_close_via_kvm: true, kvm: { endpoints: [] } } } }));
+  process.env.HOUSESITTER_ACTION_LOG = path.join(dir, 'actions.jsonl');
+  try {
+    await alone(async () => {
+      for (const args of [['studio', '7'], ['--let-go', 'studio']]) assert.equal(JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../src/memory-box-kvm.mjs', import.meta.url)), ...args], { env: { ...process.env, HOUSESITTER_CONFIG: config }, encoding: 'utf8' })).busy, true);
+      assert.equal(await letGoWithKvm(null, { read: () => ({ at: 0 }) }), undefined);
+    });
+  } finally { if (log === undefined) delete process.env.HOUSESITTER_ACTION_LOG; else process.env.HOUSESITTER_ACTION_LOG = log; }
+});
+
 test('a press on file outlives the process, also one that cannot be read', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'press.json'), held = heldOn(file);
   assert.equal(held.read(), null);
