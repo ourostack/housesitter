@@ -651,6 +651,26 @@ private extension XCUIElementQuery {
         picture("Housesitter answers about a part")
     }
 
+    /// Actual feed records keep wait reasons distinct from missing ownership and completed work.
+    func testRecordedWaitsStaySeparateFromWhoHasThePart() {
+        launch(adding: true, ["-looked", "YES"])
+        see("What you asked for", 40).tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
+        XCTAssertTrue(row.exists && row.isHittable)
+        row.tap()
+        let review = see("Waiting: a review of the invitation")
+        XCTAssertTrue(review.label.contains("Since") && !review.label.contains("Start time not recorded"), review.label)
+        _ = see("No one is listed for this")
+        _ = see("Waiting: a person to confirm the date. Start time not recorded")
+        let ready = see("Wait ended: the sample review finished")
+        for _ in 0..<4 where !ready.isHittable { app.swipeUp() }
+        XCTAssertTrue(ready.isHittable)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting: the sample review'")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'obsolete wait'")).firstMatch.exists)
+        picture("recorded waits and a completed dependency, full phone")
+    }
+
     /// The same after dark and with the largest letters.
     func testWhatYouAskedForAfterDarkInLargeType() {
         launch(adding: true, ["-looked", "YES", "-hour", "23", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])

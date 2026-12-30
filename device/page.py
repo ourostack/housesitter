@@ -290,7 +290,14 @@ def of_asked(body):
                 who = p.get("who")
                 if not text(p["text"]) or type(p["done"]) is not bool or not when(p.get("at")) or not when(p.get("by")) or who and (type(who["now"]) is not bool or not when(who["next"])):
                     return None
-                parts.append({"text": p["text"], "done": p["done"], "at": p.get("at"), "by": p.get("by"), "who": who and {"now": who["now"], "next": who["next"]}})
+                part = {"text": p["text"], "done": p["done"], "at": p.get("at"), "by": p.get("by"), "who": who and {"now": who["now"], "next": who["next"]}}
+                wait = p.get("wait")
+                if wait is not None:
+                    if not text(wait["state"], 64) or not wait["state"].strip() or not text(wait["reason"]) or not wait["reason"].strip() or not when(wait.get("since")) or wait.get("since") is not None and not 0 <= wait["since"] <= 9007199254740991:
+                        return None
+                    if not p["done"]:
+                        part["wait"] = {"state": wait["state"], "reason": wait["reason"], "since": wait.get("since")}
+                parts.append(part)
             if not line(a["id"], 100) or not text(a["words"]) or not when(a["asked"]) or not when(a["changed"]) or type(a["waits"]) is not bool:
                 return None
             asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], "parts": parts})

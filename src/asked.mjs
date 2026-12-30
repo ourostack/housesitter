@@ -12,6 +12,15 @@ const LIVE = ['active', 'running', 'watching'];
 const GUESTS = ['acquaintance', 'stranger'];
 const short = (words) => String(words ?? '').slice(0, 8000); // the most a KVM takes, and one long ask must not cost the others
 
+/** Optional producer-recorded state, never worked out from a job or from missing ownership. */
+function waitOf(wait) {
+  if (wait == null) return undefined;
+  if (typeof wait.state !== 'string' || !wait.state.trim() || wait.state.length > 64 || typeof wait.reason !== 'string' || !wait.reason.trim() || !(wait.since == null || Number.isSafeInteger(wait.since) && wait.since >= 0)) {
+    throw new Error('Invalid part wait record: expected state, reason and a recorded UTC millisecond timestamp or null');
+  }
+  return { state: wait.state, reason: short(wait.reason), since: wait.since ?? null };
+}
+
 /** The one person whose asks these are, by ouro's own rule: the only family member with an account on this Mac. */
 export function ownerOf(friends) {
   const owners = friends.filter((f) => f?.trustLevel === 'family' && f.kind === 'human' && f.externalIds?.some?.((e) => e.provider === 'local'));
@@ -89,7 +98,10 @@ export function asked({ asks, tasks, leave, machine, paused, friends }, { was = 
     const changed = Date.parse(a.updatedAt) || null, known = was?.asks?.[a.id], done = {};
     const parts = a.steps.map((s, i) => {
       const text = short(s.step) || 'A part with no words';
-      if (!s.done) return { text, done: false, ...(has.has(`${a.id}#${i + 1}`) ? { who: has.get(`${a.id}#${i + 1}`) } : {}) };
+      if (!s.done) {
+        const wait = waitOf(s.wait);
+        return { text, done: false, ...(has.has(`${a.id}#${i + 1}`) ? { who: has.get(`${a.id}#${i + 1}`) } : {}), ...(wait ? { wait } : {}) };
+      }
       done[text] = known?.[text] ?? (known && close ? { at: changed } : { by: changed });
       return { text, done: true, ...done[text] };
     });

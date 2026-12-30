@@ -52,6 +52,30 @@ test('each part says whether it is being done now, later or by no one listed', (
   assert.equal(parts(all({ tasks: [task({ machine_id: 'm2' })] }))[1].who, undefined, "another Mac's job is that Mac's to say");
 });
 
+test('a recorded wait is independent of ownership and keeps its original start across check-ins', () => {
+  const wait = { state: 'waiting', reason: 'a review', since: NOW - 120 * MIN };
+  const records = all({ asks: [ask({ steps: [{ step: 'paint it', wait }] })] });
+  const first = asked(records, { now: NOW });
+  assert.deepEqual(first.report.asks[0].parts[0], { text: 'paint it', done: false, wait });
+  assert.deepEqual(asked(records, { was: first.memory, now: NOW + MIN }).report.asks[0].parts[0].wait, wait);
+  assert.deepEqual(parts({ ...records, tasks: [task({ prompt: 'Promise-Step: a1#1' })] })[0].who, { now: true, next: null });
+  assert.equal(asked({ ...records, friends: [] }).report, null, 'a wait never grants an owner');
+});
+
+test('completed dependencies, unknown records and completed parts are not invented waits', () => {
+  const ready = { state: 'ready', reason: 'the review finished', since: NOW - MIN };
+  const unknown = { state: 'new-state', reason: 'not understood by this version', since: null };
+  const records = all({ asks: [ask({ steps: [{ step: 'paint it', wait: ready }, { step: 'check it', wait: unknown }, { step: 'old part', done: true, wait: ready }, { step: 'no record' }] })] });
+  const got = parts(records);
+  assert.deepEqual(got[0].wait, ready);
+  assert.deepEqual(got[1].wait, unknown);
+  assert.equal(got[2].wait, undefined, 'a finished part has no remaining wait');
+  assert.equal(got[3].wait, undefined, 'no recorded state stays unknown');
+  for (const wait of [{}, { ...ready, reason: '' }, { ...ready, since: 'yesterday' }, { ...ready, since: -1 }]) {
+    assert.throws(() => parts(all({ asks: [ask({ steps: [{ step: 'paint it', wait }] })] })), /wait record/i);
+  }
+});
+
 test('a part has a time only when it was seen to finish, and else the latest it can have been', () => {
   const before = all({ asks: [ask({ steps: [{ step: 'buy paint' }, { step: 'paint it' }] })] }), at = Date.parse(ask().updatedAt);
   const look = (ago) => ({ was: asked(before, { now: NOW - ago }).memory });

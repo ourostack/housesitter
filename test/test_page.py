@@ -976,6 +976,39 @@ class Asked(ServerCase):
         with patch.object(page, "may_control", lambda *a, **k: False):
             self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
 
+    def test_recorded_waits_cross_the_real_feed_allowlist_store_and_owner_read(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        report = json.loads(subprocess.check_output(["node", os.path.join(ROOT, "scripts", "asked-waits-sample.mjs")], text=True))
+        self.assertEqual(self.tell_asked(**report)[0], 200)
+        [said] = self.asked_for()[0]["asks"]
+        parts = said["parts"]
+        self.assertEqual(parts[0]["wait"]["state"], "waiting")
+        self.assertIsNone(parts[0]["who"], "a known wait does not assign anyone")
+        self.assertEqual(parts[1]["wait"]["since"], None, "no fabricated start time")
+        self.assertEqual(parts[2]["wait"]["state"], "ready")
+        self.assertFalse(parts[2]["done"], "completed dependencies do not tick the part")
+        self.assertFalse(parts[2]["who"]["now"])
+        self.assertNotIn("wait", parts[3], "older input is unknown, not waiting")
+        self.assertNotIn("wait", parts[4], "finished parts ignore obsolete waits")
+        self.assertGreater(self.asked_for()[0]["at"] - parts[0]["wait"]["since"], 119 * 60000)
+        self.assertEqual(self.tell_asked(**report)[0], 200)
+        self.assertEqual(self.asked_for()[0]["asks"][0]["parts"][0]["wait"], parts[0]["wait"], "check-in cannot reset a wait")
+        self.assertNotIn("for", self.asked_for()[0])
+        with patch.object(page, "may_control", lambda *a, **k: False):
+            self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
+        self.put("config.json", {"owner": "new@example.com"})
+        self.assertEqual(page.asked_for(), {"macs": []}, "wait words obey the existing owner boundary")
+
+    def test_wait_allowlist_keeps_unknown_states_but_refuses_malformed_records(self):
+        report = json.loads(json.dumps(self.ASKED))
+        part = report["asks"][0]["parts"][1]
+        part["wait"] = {"state": "future-state", "reason": "not checked", "since": None, "private": "must not leave"}
+        self.assertEqual(page.of_asked(report)["asks"][0]["parts"][1]["wait"], {"state": "future-state", "reason": "not checked", "since": None})
+        for wait in [{}, [], False, {"state": "waiting", "reason": "", "since": 1}, {"state": "waiting", "reason": "review", "since": True}, {"state": "waiting", "reason": "review", "since": -1}, {"state": "waiting", "reason": "review", "since": 9007199254740992}]:
+            part["wait"] = wait
+            self.assertIsNone(page.of_asked(report), wait)
+
     def test_a_mac_that_joined_tailscale_again_is_not_two_macs_but_two_of_one_name_are(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         for device in (self.MAC, self.OTHER):
