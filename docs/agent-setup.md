@@ -115,10 +115,10 @@ Before any grant, also run `housesitter doctor <mac> --json` from the controller
 
 For an explicit selection, confirm the exact existing friend ID is active family. Have the recipient's operator read its DID on its own host with `ouro a2a identity --agent <recipient-agent> --json`. Compare that DID with the selected friend record; never guess a friend, infer one from the peer link, promote trust or create an account to finish this item. An unknown friend, mismatched DID, inactive friend or invalid answer leaves this item incomplete and changes nothing.
 
-Only the owner or their authorized KVM administrator runs this, **as root on the KVM**, with the chosen ID and verified DID:
+Only the owner or their authorized KVM administrator runs this, **as root on the KVM**, with the chosen ID and verified DID. Ouro refuses the grant without `--why`: put in who asked you to make it and what they said, leaving out quotes, backticks, `$` and backslashes, which the shell would read. If nobody asked, do not run it.
 
 ```sh
-ouro a2a escalation grant --friend <chosen-friend-id> --did <verified-recipient-did> --agent <kvm-agent> --source "owner chose failure-report recipient"
+ouro a2a escalation grant --friend <chosen-friend-id> --did <verified-recipient-did> --agent <kvm-agent> --source "owner chose failure-report recipient" --why "<who asked you, and what they said>"
 ouro a2a escalation list --agent <kvm-agent>
 ```
 

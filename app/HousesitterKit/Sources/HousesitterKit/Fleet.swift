@@ -34,6 +34,12 @@ import Observation
     public private(set) var wanted: Wanted?
     private var askedWanted = Date.distantPast
     private var heardWanted = Date.distantPast
+    private let offNetwork: SealedAsked?
+    /// A configured private source failed. Its last verified reports remain, marked by their own age.
+    public private(set) var wantedTrouble: String?
+    public private(set) var hasOffNetworkReports = false
+    private var localWanted: [Wanted.Report] = []
+    private var heardLocalWanted = Date.distantPast
     /// What you started on each KVM, and when it said yes. A list asked for before then can't know of it.
     private var started: [URL: (doing: String, at: Date)] = [:]
     private var askedAt = Date.distantPast
@@ -53,8 +59,9 @@ import Observation
     }
 
     /// `find` is the KVMs that may be on the tailnet, or nil with Tailscale off. None at all: the network's name can't be learned.
-    public init(store: UserDefaults = .standard, find: (@Sendable () async -> [KVM]?)? = nil) {
+    public init(store: UserDefaults = .standard, find: (@Sendable () async -> [KVM]?)? = nil, offNetwork: SealedAsked? = nil) {
         self.store = store
+        self.offNetwork = offNetwork
         self.find = find ?? { await Tailnet.candidates() }
         added = (store.stringArray(forKey: "kvms") ?? []).compactMap { KVM($0) }
         macs = store.data(forKey: "macs").flatMap { try? JSONDecoder().decode([Mac].self, from: $0) } ?? []
@@ -135,6 +142,10 @@ import Observation
         }
         if !answers.isEmpty { unsure = unsure.filter { kvm, _ in asked.contains { $0.url == kvm } } } // while none does, one still being looked for is no less there
         settle(asked, answers, over: true)
+        if offNetwork != nil, -askedWanted.timeIntervalSinceNow > 30 {
+            askedWanted = .now
+            await refreshWanted()
+        }
         guard !answers.isEmpty else { return }
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
         store.set(strands.map(\.absoluteString), forKey: "strands")
@@ -154,7 +165,29 @@ import Observation
             for await said in group { if let said { all.append(said) } }
             return all
         }
-        if !said.isEmpty { (wanted, heardWanted) = (Wanted(said.flatMap(\.macs)), .now) } else if -heardWanted.timeIntervalSinceNow > 120 { wanted = nil }
+        var remote: [Wanted.Report] = []
+        if let offNetwork {
+            do {
+                try await offNetwork.refresh()
+                wantedTrouble = nil
+            } catch {
+                wantedTrouble = "Off-network reports couldn’t be verified. Pull to refresh."
+            }
+            do { remote = try offNetwork.reports(now: .now) }
+            catch { wantedTrouble = "Off-network reports couldn’t be verified. Pull to refresh." }
+        }
+        if !said.isEmpty { (localWanted, heardLocalWanted) = (said.flatMap(\.macs), .now) }
+        let local = offNetwork != nil && -heardLocalWanted.timeIntervalSinceNow < 120 ? localWanted : said.flatMap(\.macs)
+        hasOffNetworkReports = !remote.isEmpty
+        remote = Self.privateReports(remote, alongside: local)
+        if offNetwork != nil || !said.isEmpty || !remote.isEmpty {
+            (wanted, heardWanted) = (Wanted(local + remote), .now)
+        } else if -heardWanted.timeIntervalSinceNow > 120 { wanted = nil }
+    }
+
+    /// KVM reports are complete. A permission-filtered report must never replace one and erase an unexported ask or approval.
+    static func privateReports(_ remote: [Wanted.Report], alongside local: [Wanted.Report]) -> [Wanted.Report] {
+        remote.filter { report in !local.contains { $0.key == report.key } }
     }
 
     /// `notice`, as a notification asks: reading it like the conversation would keep the next answer from telling you.
