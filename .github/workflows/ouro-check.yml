@@ -62,7 +62,7 @@ jobs:
           if [ "${{ github.event_name }}" = workflow_dispatch ]; then
             git fetch --depth=1 origin main
             git show FETCH_HEAD:device/page/page.js > "$RUNNER_TEMP/page-before-handoff.js"
-            if ! grep -q 'Open the answering page' "$RUNNER_TEMP/page-before-handoff.js"; then
+            if ! grep -q 'const alternative = async' "$RUNNER_TEMP/page-before-handoff.js"; then
               FAILOVER_BASELINE_SOURCE="$RUNNER_TEMP/page-before-handoff.js" node --test --test-name-pattern='original failure' test/page-failover.browser.mjs
             fi
           fi

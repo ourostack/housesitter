@@ -23,8 +23,9 @@ page.save("kvms.json", {
                               "online": True, "mac": {"name": host, "word": "Awake", "tone": "good", "at": int(page.time.time() * 1000)}}
     for host in ("studio", "mini") if host != name
 })
-state = {"up": True, "posts": [], "events": [], "hold": False, "permission": False}
+state = {"up": True, "posts": [], "events": [], "hold": False, "permission": False, "notifications": []}
 lock = threading.Lock()
+page.push = lambda kind, turn=None: state["notifications"].append({"kind": kind, "turn": turn})
 
 
 class Agent:
@@ -72,7 +73,10 @@ class Handler(page.Handler):
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return
         if self.path == "/sample/state":
-            return self.answer(200, {**state, "working": bool(page.TALKING)})
+            return self.answer(200, {**state, "working": bool(page.TALKING), "read": page.READ[0]})
+        if self.path == "/sample/notify":
+            page.tell_phones(wait=0)
+            return self.answer(200, {"notifications": state["notifications"]})
         if self.path.startswith("/sample/"):
             option, _, value = self.path[len("/sample/"):].partition("/")
             if option in ("up", "hold", "permission"):

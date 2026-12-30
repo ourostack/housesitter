@@ -331,6 +331,7 @@ function talk(m) {
 
   const alternative = async () => {
     const tailnet = location.hostname.slice(location.hostname.indexOf('.') + 1);
+    let unconfirmed = null;
     for (const kvm of new Set(known.map(kvmOf).filter((k) => k != null && k !== m.kvm))) {
       const url = new URL(kvm || '/', location.href);
       if (url.protocol !== 'https:' || url.port !== '8443' || !url.hostname.endsWith(`.${tailnet}`) || url.username || url.password) continue;
@@ -338,13 +339,19 @@ function talk(m) {
         const { macs } = await ask(kvm, '/api/macs', null, 3000);
         const own = macs.find((s) => s.here);
         if (!own?.housesitter || own.housesitter !== m.housesitter) continue;
-        await ask(kvm, '/api/talk', null, 3000);
-        return { page: new URL('/#talk', url).href };
+        const next = { page: new URL('/#talk', url).href, answering: false };
+        try {
+          await ask(kvm, '/api/talk?notice', null, 3000);
+          return { ...next, answering: true };
+        } catch (e) {
+          // A peer may refuse cross-origin chat even though its own page works. Never mark its conversation read.
+          if (!e.status || e.status === 403) unconfirmed ??= next;
+        }
       } catch {
-        // A page is offered only after its owner-only conversation answers; a remembered address is not enough.
+        // A remembered address alone is not enough: this owner must still have the same Housesitter there.
       }
     }
-    return null;
+    return unconfirmed;
   };
 
   const paint = () => {
@@ -381,8 +388,8 @@ function talk(m) {
     }
     if (trouble || unsure) rows.push(el('p', unsure ? 'Checking whether this was sent. If this stays, check that Tailscale is on.' : trouble, 'ouro-message-note'));
     if (!available && elsewhere && mayLeave()) {
-      const row = el('p', "Housesitter answers on another KVM's page. Messages and drafts stay on this page. ", 'ouro-message-note');
-      const link = el('a', 'Open the answering page');
+      const row = el('p', `${elsewhere.answering ? "Housesitter answers on another KVM's page." : "Housesitter has another KVM page you can try."} Messages and drafts stay on this page. `, 'ouro-message-note');
+      const link = el('a', 'Open the other page');
       link.href = elsewhere.page;
       row.append(link);
       rows.push(row);

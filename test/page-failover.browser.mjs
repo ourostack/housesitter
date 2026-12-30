@@ -9,7 +9,7 @@ import { test } from 'node:test';
 const runtime = process.env.PLAYWRIGHT_MODULE || path.join(
   process.env.HOME, '.cache', 'ouro-check', process.env.OURO_TAG, 'node_modules', 'playwright', 'index.mjs',
 );
-const { chromium } = await import(pathToFileURL(runtime));
+const { [process.env.FAILOVER_BROWSER || 'chromium']: browserType } = await import(pathToFileURL(runtime));
 const evidence = process.env.FAILOVER_EVIDENCE;
 if (evidence) fs.mkdirSync(evidence, { recursive: true });
 const origins = Object.fromEntries(['studio', 'mini'].map((name) => [name, `https://${name}.example.ts.net:8443`]));
@@ -48,7 +48,7 @@ async function fixture(t) {
     servers[name] = String((await once(child.stdout, 'data'))[0]).trim();
   }
   const sample = async (name, action) => (await fetch(`${servers[name]}/sample/${action}`)).json();
-  const browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE && { executablePath: process.env.BROWSER_EXECUTABLE }) });
+  const browser = await browserType.launch({ headless: true, ...(process.env.BROWSER_EXECUTABLE && { executablePath: process.env.BROWSER_EXECUTABLE }) });
   t.after(() => browser.close());
   const open = async (viewport = { width: 390, height: 844 }, options = {}) => {
     const context = await browser.newContext({ viewport, reducedMotion: 'reduce', serviceWorkers: 'block' });
@@ -71,6 +71,9 @@ async function fixture(t) {
       assert.ok(name, `No external service is allowed: ${url}`);
       if (url.pathname === '/api/talk') requests.push({ name, method: request.method(), body: request.postData() });
       if (options.blockOther && name === 'mini' && request.headers().origin === origins.studio) return route.abort();
+      if (options.refuseChat && name === 'mini' && url.pathname === '/api/talk' && request.headers().origin === origins.studio) {
+        return route.fulfill({ status: 403, headers: { 'access-control-allow-origin': origins.studio }, json: { error: 'Cross-KVM chat refused' } });
+      }
       const response = await route.fetch({
         url: servers[name] + url.pathname + url.search,
         headers: {
@@ -112,7 +115,7 @@ test('a cold visitor follows one verified page link, sends once and gets one ans
   let answered = 0;
   for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1280, height: 900 }]) {
     const { page, context, requests } = await open(viewport);
-    const link = page.getByRole('link', { name: 'Open the answering page' });
+    const link = page.getByRole('link', { name: 'Open the other page' });
     await link.waitFor();
     assert.equal(await page.getByRole('button', { name: 'Send', exact: true }).isDisabled(), true);
     assert.equal(await page.locator('#said a').count(), 1);
@@ -187,7 +190,7 @@ test('the verified link stays focused during retries and fits even when the dest
   await sample('mini', 'long-name/true');
   for (const width of [320, 390]) {
     const { page, context } = await open({ width, height: 844 });
-    const link = page.getByRole('link', { name: 'Open the answering page' });
+    const link = page.getByRole('link', { name: 'Open the other page' });
     await link.waitFor();
     await link.focus();
     await page.waitForTimeout(9000);
@@ -229,4 +232,42 @@ test('known active work and permission requests never move to another page durin
     if (mode === 'permission') assert.equal(await page.getByRole('button', { name: 'Allow once', exact: true }).isDisabled(), true);
     await context.close();
   }
+});
+
+test('checking another page leaves its unread-answer notification intact', async (t) => {
+  const { sample, open } = await fixture(t);
+  await sample('studio', 'up/false');
+  const { page, requests } = await open({ width: 320, height: 568 });
+  await page.getByRole('link', { name: 'Open the other page' }).waitFor();
+  assert.equal((await sample('mini', 'state')).read, 0);
+  assert.equal((await sample('mini', 'notify')).notifications.length, 1);
+  assert.equal(requests.filter((r) => r.method === 'POST').length, 0);
+});
+
+test('a same-origin destination answers once even when cross-origin chat is refused', async (t) => {
+  const { sample, open } = await fixture(t);
+  await sample('studio', 'up/false');
+  let answered = 0;
+  for (const width of [320, 390]) {
+    const { page, context, requests } = await open({ width, height: 844 }, { refuseChat: true });
+    const link = page.getByRole('link', { name: 'Open the other page' });
+    await link.waitFor();
+    assert.match(await page.locator('#said').innerText(), /another KVM page you can try/);
+    assert.doesNotMatch(await page.locator('#said').innerText(), /answers on another/);
+    assert.equal(requests.filter((r) => r.method === 'POST').length, 0);
+    await capture(page, `${width}-cross-origin-refused`);
+    await link.click();
+    await page.waitForURL(origins.mini + '/#talk');
+    await page.waitForFunction(() => !document.querySelector('#write button').disabled);
+    await page.getByRole('textbox', { name: 'Message Housesitter' }).fill(`One same-origin synthetic question at ${width}`);
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await page.waitForFunction((count) => [...document.querySelectorAll('#said .ouro-message:not([data-from="me"])')]
+      .filter((node) => node.textContent.includes('Synthetic answer: the Macs are well.')).length === count, ++answered);
+    assert.equal(requests.filter((r) => r.method === 'POST').length, 1);
+    assert.equal(requests.find((r) => r.method === 'POST').name, 'mini');
+    await capture(page, `${width}-same-origin-answer`);
+    await context.close();
+  }
+  assert.equal((await sample('studio', 'state')).posts.length, 0);
+  assert.equal((await sample('mini', 'state')).events.filter((e) => e.type === 'assistant_delivery').length, 2);
 });
