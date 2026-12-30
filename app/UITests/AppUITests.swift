@@ -69,7 +69,7 @@ private extension XCUIElementQuery {
 
     func testLooksFirstAndControlsWhenAsked() {
         launch()
-        see("Studio").tap()
+        tapAboveTheBox(see("Studio"), in: app)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20))
         XCTAssertFalse(app.descendants(matching: .any)["Trackpad"].exists, "looking sends it nothing")
@@ -113,7 +113,7 @@ private extension XCUIElementQuery {
     func testWatchesOnTheWholePhoneAndTouchesNothing() async throws {
         defer { XCUIDevice.shared.orientation = .portrait }
         launch()
-        see("Studio").tap()
+        tapAboveTheBox(see("Studio"), in: app)
         let open = app.buttons["Full screen"].firstMatch, close = app.buttons["Close full screen"].firstMatch, control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 20))
         let before = try await timesTouched()
@@ -163,7 +163,7 @@ private extension XCUIElementQuery {
         defer { XCUIDevice.shared.orientation = .portrait }
         for (size, name) in [("UICTContentSizeCategoryL", "usual"), ("UICTContentSizeCategoryAccessibilityXXXL", "largest")] {
             launch(["-UIPreferredContentSizeCategoryName", size])
-            see("Studio").tap()
+            tapAboveTheBox(see("Studio"), in: app)
             let control = app.buttons["Control Studio"].firstMatch, key = app.buttons["Keyboard"].firstMatch, keys = app.keyboards.firstMatch
             XCTAssertTrue(control.waitForExistence(timeout: 20))
             control.tap()
@@ -197,7 +197,7 @@ private extension XCUIElementQuery {
     /// iOS 26 brings a closed keyboard's space back with the app, if you had turned the phone while it was up.
     func testNothingStaysRaisedAfterTyping() {
         launch()
-        see("Studio").tap()
+        tapAboveTheBox(see("Studio"), in: app)
         let control = app.buttons["Control Studio"].firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 20))
         sleep(2)
@@ -466,7 +466,7 @@ private extension XCUIElementQuery {
         sleep(2)
         picture("chat 4 pulled down")
         app.buttons["Close"].firstMatch.tap()
-        see("Studio").tap()
+        tapAboveTheBox(see("Studio"), in: app)
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         sleep(2)
@@ -607,7 +607,7 @@ private extension XCUIElementQuery {
         _ = see("Found out why the clock was wrong after a restart")
         picture("its own work")
         app.buttons["Close"].firstMatch.tap()
-        see("Studio").tap()
+        tapAboveTheBox(see("Studio"), in: app)
         _ = see("Runs from a smart plug")
         picture("on a plug")
     }
@@ -629,7 +629,8 @@ private extension XCUIElementQuery {
             picture(name)
         }
         let photos = app.buttons.matching(NSPredicate(format: "label CONTAINS 'photos in one album'")).firstMatch
-        for _ in 0..<8 where !(photos.exists && photos.isHittable) { app.swipeDown() }
+        let title = app.navigationBars["What you asked for"].firstMatch // a row behind it counts as hittable
+        for _ in 0..<8 where !(photos.exists && photos.isHittable && photos.frame.minY > title.frame.maxY) { app.swipeDown() }
         XCTAssertTrue(photos.label.contains("1 of 3 done") && photos.label.contains("Ada’s agent is on it, on Studio"), photos.label)
         photos.tap()
         _ = see("No one is listed for this")
@@ -641,7 +642,7 @@ private extension XCUIElementQuery {
         XCTAssertTrue(draft.hasPrefix("About “Make the album”, part of “Put last summer’s photos"), draft)
         XCTAssertTrue(app.buttons["Don’t ask about Studio"].firstMatch.exists, "it says which Mac")
         words.tap()
-        words.typeText("How far is it?")
+        words.typeText("How far is it, in full?")
         picture("asking about a part")
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
@@ -663,7 +664,7 @@ private extension XCUIElementQuery {
     /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
     func testHousesitterAnswers() async throws {
         launch()
-        see("Studio").tap()
+        tapAboveTheBox(see("Studio"), in: app)
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         let about = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "About Studio")), off = app.buttons["Don’t ask about Studio"].firstMatch
@@ -700,12 +701,14 @@ private extension XCUIElementQuery {
         words.typeText("Tidy it up")
         app.buttons["Send"].firstMatch.tap()
         _ = see("7 windows", 20)
-        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Build agent'")).firstMatch.exists, "nobody else answers here")
+        let chat = app.scrollViews.containing(NSPredicate(format: "label CONTAINS '7 windows'")).firstMatch // the Mac's page behind it says "Build agent’s Mac"
+        XCTAssertTrue(chat.exists, "the conversation")
+        XCTAssertFalse(chat.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Build agent'")).firstMatch.exists, "nobody else answers here")
         picture("answered about another Mac")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
         app.swipeDown()
-        see("Studio").tap()
+        tapAboveTheBox(see("Studio"), in: app)
 
         // Opened again while the KVM is too busy to answer: the conversation is there, and it says what is wrong.
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/busy")!)
