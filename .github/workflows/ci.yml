@@ -20,6 +20,8 @@ jobs:
         node: [22]
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
@@ -47,8 +49,82 @@ jobs:
       - run: npm install --omit=dev --no-audit --no-fund
       # Every tracked source file, not only what the tests import: a syntax error in an unimported module must fail CI too.
       - run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
-      - name: Test large synthetic folder forests
-        run: node --test test/idle-agents.test.mjs
+      - name: Test released Git installation on large synthetic folder forests
+        run: |
+          set -- 'd40ee90f68d547541aef0c1004ed9d672f4d22e6' 'v0.6.295'
+          set -euo pipefail
+
+          if [[ $# != 2 || ! $1 =~ ^[0-9a-f]{40}$ || ! $2 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "usage: installed-artifact-proof.sh <verified-release-commit> <verified-tag>" >&2
+            exit 2
+          fi
+
+          release=$1
+          tag=$2
+          workspace=${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}
+          git -C "$workspace" cat-file -e "$release^{commit}"
+          git -C "$workspace" merge-base --is-ancestor "$release" HEAD
+          tag_commit=$(git -C "$workspace" rev-parse --verify "refs/tags/$tag^{commit}")
+          if [[ $tag_commit != "$release" ]]; then
+            echo "Tag $tag does not resolve to $release; recheck the carrying release before dispatch." >&2
+            exit 1
+          fi
+
+          prefix=$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP is required}/installed-ordering.XXXXXX")
+          printf 'Disposable installed proof prefix: %s\n' "$prefix"
+          mkdir "$prefix/home" "$prefix/tmp" "$prefix/expected"
+          export HOME="$prefix/home" TMPDIR="$prefix/tmp" TMP="$prefix/tmp" TEMP="$prefix/tmp"
+          export npm_config_cache="$prefix/npm-cache"
+          install="git+file://$workspace#$release"
+          npm install -g --prefix "$prefix" --no-audit --no-fund "$install"
+          package="$(npm root -g --prefix "$prefix")/@ouro.bot/housesitter"
+
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            const [root, tag] = process.argv.slice(1);
+            const pkg = JSON.parse(fs.readFileSync(`${root}/package.json`, "utf8"));
+            assert.equal(pkg.name, "@ouro.bot/housesitter");
+            assert.equal(pkg.version, tag.slice(1));
+          ' "$package" "$tag"
+          "$prefix/bin/housesitter" --version > "$prefix/version" 2> "$prefix/version.err"
+          printf '%s\n' "${tag#v}" | diff -u - "$prefix/version"
+          test ! -s "$prefix/version.err"
+
+          git -C "$workspace" archive "$release" src | tar -xf - -C "$prefix/expected"
+          diff -r "$prefix/expected/src" "$package/src"
+          (cd "$package" && sha256sum src/disk-prune.mjs src/idle-agents.mjs)
+          if [[ -e "$package/test" ]]; then
+            echo "Unexpected test directory in installed package; inspect npm pack before running the proof." >&2
+            exit 1
+          fi
+          git -C "$workspace" archive "$release" test/idle-agents.test.mjs test/setup.mjs |
+            tar -xf - -C "$package"
+
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            import path from "node:path";
+            import { createRequire } from "node:module";
+            const [root, workspace, tag, commit, install] = process.argv.slice(1);
+            const packageRoot = fs.realpathSync(root);
+            const harness = fs.realpathSync(path.join(packageRoot, "test/idle-agents.test.mjs"));
+            const require = createRequire(harness);
+            const modules = ["../src/disk-prune.mjs", "../src/idle-agents.mjs"].map(name =>
+              fs.realpathSync(require.resolve(name)));
+            for (const module of modules) {
+              assert.ok(module.startsWith(packageRoot + path.sep), "module must come from the installed package");
+              assert.ok(!module.startsWith(fs.realpathSync(workspace) + path.sep), "module must not come from checkout");
+            }
+            console.log(JSON.stringify({ artifact: "tagged-commit Git installation", platform: process.platform,
+              tag, commit, install, packageRoot, harness, modules }));
+          ' "$package" "$workspace" "$tag" "$release" "$install"
+
+          node --test "$package/test/idle-agents.test.mjs" | tee "$prefix/installed-proof.tap"
+          grep -Eq '^ok [0-9]+ - unmeasured large temp folders get decisions within two bounded sweeps, checkouts first$' "$prefix/installed-proof.tap"
+          grep -Eq '^ok [0-9]+ - unmeasured large temp folders get decisions within two bounded sweeps, empty folders first$' "$prefix/installed-proof.tap"
+          grep -Fx '# fail 0' "$prefix/installed-proof.tap"
+          grep -Fx '# skipped 2' "$prefix/installed-proof.tap"
       - name: Test other Node behavior
         run: git ls-files -z ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | xargs -0 node --test
       - run: node bin/housesitter.mjs demo
