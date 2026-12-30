@@ -144,7 +144,7 @@ export function prFacts(prs, branch, sha, isAncestor = () => false) {
 }
 
 // Why a checkout's tip may not be let go, or null when it may. `c`: { hung, dirty, unpushed, landedBy, detached, pr: prFacts }.
-// `pr.unsure`: the repository has more PRs than its list shows, and the branch's own lookup gave no answer.
+// `pr.unsure`: the PR list was full, or missing for a detached checkout, and the branch's or commit's own lookup gave no answer.
 // Shared by the worktree and session rules.
 export function whyKeepTip(c) {
   if (!c || c.hung) return 'git did not answer';
@@ -425,25 +425,27 @@ export function realHygieneDeps(x) {
   const sqlSet = async (sql, col) => { const r = await q(sql); return r ? new Set(r.map((x) => x[col]).filter(Boolean)) : null; };
   let usersRows = null, branchNames = null, poolSet, settings = HYGIENE;
 
-  const branchPrs = (repo, branch, t = HYGIENE) => {
-    const key = `${repo}\0${branch}`;
+  const lookUp = (repo, kind, name, args, t) => {
+    const key = kind === 'branches' ? `${repo}\0${name}` : `${repo}\0${kind}\0${name}`;
     if (branchPrCache.has(key)) return branchPrCache.get(key);
-    const c = readCache()[repo]?.branches?.[branch];
+    const c = readCache()[repo]?.[kind]?.[name];
     if (c && Date.now() - c.at < t.prCacheMs) { branchPrCache.set(key, c.prs); return c.prs; }
     if (branchGhCalls >= Math.min(share, t.branchGhLookups)) return null;
     branchGhCalls++;
-    const r = sh(ghBin, ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '100', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 30000 });
+    const r = sh(ghBin, args, { cwd: repo, timeout: 30000 });
     let prs = null;
-    try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
+    try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.merged_at ? 'MERGED' : p.state.toUpperCase(), headRefName: p.headRefName ?? p.head?.ref, headRefOid: p.headRefOid ?? p.head?.sha })); } catch { /* unknown */ }
     branchPrCache.set(key, prs);
     try {
       const all = readCache();
-      all[repo] = { ...(all[repo] || {}), branches: { ...(all[repo]?.branches || {}), [branch]: { at: Date.now(), prs } } };
+      all[repo] = { ...(all[repo] || {}), [kind]: { ...(all[repo]?.[kind] || {}), [name]: { at: Date.now(), prs } } };
       fs.mkdirSync(state, { recursive: true });
       fs.writeFileSync(cacheFile, JSON.stringify(all));
     } catch { /* a courtesy */ }
     return prs;
   };
+  const branchPrs = (repo, branch, t = HYGIENE) => lookUp(repo, 'branches', branch, ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '100', '--json', 'number,state,headRefName,headRefOid'], t);
+  const commitPrs = (repo, sha, t = HYGIENE) => lookUp(repo, 'commits', sha, ['api', `repos/{owner}/{repo}/commits/${sha}/pulls?per_page=100`], t);
   // What a branch's PRs say. A list at its limit can miss an open one, also when it shows an ended one, so unless it shows an open
   // PR the branch is looked up on its own. No answer leaves it unsure.
   const ownPr = (repo, branch, sha, list) => {
@@ -452,6 +454,14 @@ export function realHygieneDeps(x) {
     if (!branch || !Array.isArray(list) || list.length < prListLimit || pr.open) return pr;
     const extra = branchPrs(repo, branch, settings);
     return extra ? say([...list, ...extra]) : { ...pr, known: false, unsure: true };
+  };
+  // The same for a detached checkout, by its commit. It may go with no PR at all, so a list that couldn't be read leaves it unsure too.
+  const detachedPr = (repo, sha, list) => {
+    const say = (l) => prFacts(l, null, sha, (a, b) => isAncestor(repo, a, b));
+    const pr = say(list);
+    if (pr.open || (Array.isArray(list) && list.length < prListLimit)) return pr;
+    const extra = commitPrs(repo, sha, settings);
+    return extra ? say([...(list || []), ...extra]) : { ...pr, known: false, unsure: true };
   };
 
   const api = {
@@ -509,7 +519,10 @@ export function realHygieneDeps(x) {
       const facts = { hung: hung.has(where) || !ok(un), dirty: isDirty, unpushed: Boolean(un.stdout.trim()), detached: Boolean(detached), landedBy: null, pr: null };
       if (facts.hung || facts.dirty) return facts;
       facts.landedBy = landed(repo, sha);
-      facts.pr = ownPr(repo, branch, sha, typeof prs === 'function' ? prs() : prs);
+      const list = typeof prs === 'function' ? prs() : prs;
+      facts.pr = ownPr(repo, branch, sha, list);
+      // No lookup for a commit no remote has (it is kept anyway) or one on the default branch (git's proof is enough, also without gh).
+      if (detached && !branch && !(facts.unpushed && !facts.pr.savedBy) && !facts.landedBy?.startsWith('in ')) facts.pr = detachedPr(repo, sha, list);
       facts.hung = hung.has(where) || hung.has(repo);
       return facts;
     },

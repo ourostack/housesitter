@@ -356,6 +356,42 @@ test('sessions: one whose branch is gone here stays while the branch may have an
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('hygiene: a detached worktree stays while its commit may be the head of an open PR, with a full list and with none', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-detached-')));
+  try {
+    const repo = path.join(root, 'code', 'r'), D = 'd'.repeat(40), at = (n) => path.join(root, 'wt', n), heads = { open: A, free: B, landed: C, local: D };
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const listing = [`worktree ${repo}\nHEAD ${'e'.repeat(40)}\nbranch refs/heads/main`, ...Object.entries(heads).map(([n, sha]) => `worktree ${at(n)}\nHEAD ${sha}\ndetached`)].join('\n\n');
+    const git = (_, args) => {
+      if (args[0] === 'merge-base') return { status: args[1] === '--is-ancestor' && args[2] === C ? 0 : 1, stdout: '' };
+      return { status: 0, stdout: { worktree: listing, 'symbolic-ref': 'refs/remotes/origin/main', 'rev-list': args.includes(D) ? D : '' }[args[0]] || '' };
+    };
+    const gh = path.join(root, 'gh'), calls = path.join(root, 'calls'), all = path.join(root, 'all'), down = path.join(root, 'down');
+    fs.writeFileSync(path.join(root, A), JSON.stringify([{ number: 3, state: 'open', merged_at: null, head: { ref: 'f', sha: A } }]));
+    fs.writeFileSync(path.join(root, B), JSON.stringify([{ number: 4, state: 'closed', merged_at: '2026-01-01T00:00:00Z', head: { ref: 'g', sha: B } }]));
+    fs.writeFileSync(gh, `#!/bin/sh\n[ "$1" = api ] || exec cat "${all}"\nc=\${2#*commits/}; c=\${c%%/*}\necho "$c" >> "${calls}"\n[ -f "${down}" ] && exit 1\nexec cat "${root}/$c"\n`, { mode: 0o755 });
+    const run = async (list) => {
+      fs.rmSync(all, { force: true }); fs.rmSync(calls, { force: true });
+      if (list) fs.writeFileSync(all, JSON.stringify(list));
+      for (const n of Object.keys(heads)) fs.mkdirSync(at(n), { recursive: true });
+      const removed = [];
+      const d = realHygieneDeps({
+        home: root, copilotHome: path.join(root, '.copilot'), state: fs.mkdtempSync(path.join(root, 'state-')), git, hung: new Set(), gitCommon: (p) => path.join(p, '.git'), fetch: () => {}, ghBin: gh, prListLimit: 2, canon: (p) => p,
+        q: async () => [], open: () => false, quietSince: () => true, dirty: () => false, protectedDirect: () => null, size: () => 0, removalLog: () => {}, drains: () => new Set(),
+        remove: (_, dir) => { removed.push(path.basename(dir)); return true; },
+      });
+      Object.assign(d, { cwdHeld: () => false });
+      await hygiene(HYGIENE, d, { now: NOW, dry: false });
+      return { removed: removed.sort(), looked: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').sort() : [] };
+    };
+    const other = (number, headRefOid = 'f'.repeat(40)) => ({ number, state: 'MERGED', headRefName: `o${number}`, headRefOid });
+    assert.deepEqual(await run([other(8)]), { removed: ['free', 'landed', 'open'], looked: [] }, 'a complete list with no open PR is enough');
+    for (const list of [[other(8), other(9)], null]) assert.deepEqual(await run(list), { removed: ['free', 'landed'], looked: [A, B] });
+    fs.writeFileSync(down, '');
+    for (const list of [[other(8), other(9)], null]) assert.deepEqual((await run(list)).removed, ['landed'], 'no answer keeps it');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 for (const repos of [['q', 'r'], ['q', 'r', 's', 't', 'u', 'v']]) test(`hygiene: ${repos.length} repositories that share the lookups all get to their last worktree`, async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-two-repos-')));
   try {
