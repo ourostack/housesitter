@@ -367,9 +367,9 @@ test('hygiene: a detached worktree stays while its commit may be the head of an 
       return { status: 0, stdout: { worktree: listing, 'symbolic-ref': 'refs/remotes/origin/main', 'rev-list': args.includes(D) ? D : '' }[args[0]] || '' };
     };
     const gh = path.join(root, 'gh'), calls = path.join(root, 'calls'), all = path.join(root, 'all'), down = path.join(root, 'down');
-    fs.writeFileSync(path.join(root, A), JSON.stringify([{ number: 3, state: 'open', merged_at: null, head: { ref: 'f', sha: A } }]));
-    fs.writeFileSync(path.join(root, B), JSON.stringify([{ number: 4, state: 'closed', merged_at: '2026-01-01T00:00:00Z', head: { ref: 'g', sha: B } }]));
-    fs.writeFileSync(gh, `#!/bin/sh\n[ "$1" = api ] || exec cat "${all}"\nc=\${2#*commits/}; c=\${c%%/*}\necho "$c" >> "${calls}"\n[ -f "${down}" ] && exit 1\nexec cat "${root}/$c"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(root, A), JSON.stringify([{ number: 3, state: 'OPEN', headRefName: 'f', headRefOid: A }]));
+    fs.writeFileSync(path.join(root, B), JSON.stringify([{ number: 4, state: 'MERGED', headRefName: 'g', headRefOid: B }]));
+    fs.writeFileSync(gh, `#!/bin/sh\n[ "$3" = --search ] || exec cat "${all}"\necho "$4" >> "${calls}"\n[ -f "${down}" ] && exit 1\nexec cat "${root}/$4"\n`, { mode: 0o755 });
     const run = async (list) => {
       fs.rmSync(all, { force: true }); fs.rmSync(calls, { force: true });
       if (list) fs.writeFileSync(all, JSON.stringify(list));

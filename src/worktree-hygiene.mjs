@@ -425,16 +425,16 @@ export function realHygieneDeps(x) {
   const sqlSet = async (sql, col) => { const r = await q(sql); return r ? new Set(r.map((x) => x[col]).filter(Boolean)) : null; };
   let usersRows = null, branchNames = null, poolSet, settings = HYGIENE;
 
-  const lookUp = (repo, kind, name, args, t) => {
+  const lookUp = (repo, kind, name, by, t) => {
     const key = kind === 'branches' ? `${repo}\0${name}` : `${repo}\0${kind}\0${name}`;
     if (branchPrCache.has(key)) return branchPrCache.get(key);
     const c = readCache()[repo]?.[kind]?.[name];
     if (c && Date.now() - c.at < t.prCacheMs) { branchPrCache.set(key, c.prs); return c.prs; }
     if (branchGhCalls >= Math.min(share, t.branchGhLookups)) return null;
     branchGhCalls++;
-    const r = sh(ghBin, args, { cwd: repo, timeout: 30000 });
+    const r = sh(ghBin, ['pr', 'list', by, name, '--state', 'all', '--limit', '100', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 30000 });
     let prs = null;
-    try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.merged_at ? 'MERGED' : p.state.toUpperCase(), headRefName: p.headRefName ?? p.head?.ref, headRefOid: p.headRefOid ?? p.head?.sha })); } catch { /* unknown */ }
+    try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
     branchPrCache.set(key, prs);
     try {
       const all = readCache();
@@ -444,8 +444,9 @@ export function realHygieneDeps(x) {
     } catch { /* a courtesy */ }
     return prs;
   };
-  const branchPrs = (repo, branch, t = HYGIENE) => lookUp(repo, 'branches', branch, ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '100', '--json', 'number,state,headRefName,headRefOid'], t);
-  const commitPrs = (repo, sha, t = HYGIENE) => lookUp(repo, 'commits', sha, ['api', `repos/{owner}/{repo}/commits/${sha}/pulls?per_page=100`], t);
+  const branchPrs = (repo, branch, t = HYGIENE) => lookUp(repo, 'branches', branch, '--head', t);
+  // A search, because GitHub's own list of a commit's PRs leaves out open ones from forks.
+  const commitPrs = (repo, sha, t = HYGIENE) => lookUp(repo, 'commits', sha, '--search', t);
   // What a branch's PRs say. A list at its limit can miss an open one, also when it shows an ended one, so unless it shows an open
   // PR the branch is looked up on its own. No answer leaves it unsure.
   const ownPr = (repo, branch, sha, list) => {
