@@ -63,7 +63,8 @@ jobs:
           tag=$2
           workspace=${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}
           git -C "$workspace" cat-file -e "$release^{commit}"
-          git -C "$workspace" merge-base --is-ancestor "$release" HEAD
+          # Release tags are version-only children of tested main, not commits on main.
+          git -C "$workspace" merge-base --is-ancestor "$release^" HEAD
           tag_commit=$(git -C "$workspace" rev-parse --verify "refs/tags/$tag^{commit}")
           if [[ $tag_commit != "$release" ]]; then
             echo "Tag $tag does not resolve to $release; recheck the carrying release before dispatch." >&2
