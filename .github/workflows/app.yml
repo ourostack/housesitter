@@ -29,6 +29,7 @@ jobs:
           UI_APP_RESULT: ${{ needs.app.result }}
           UI_DUO_RESULT: ${{ needs.duo.result }}
           UI_FEEL_RESULT: ${{ needs.feel.result }}
+          UI_FEEL_EVIDENCE: ${{ needs.feel.outputs.passed }}
         run: node scripts/app-ci.mjs ui
   app:
     runs-on: macos-26

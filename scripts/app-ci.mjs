@@ -3,12 +3,13 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const inputs = new Set([
-  'device/page.py', 'scripts/page-sample.py',
+  'device/page.py', 'scripts/page-sample.py', 'scripts/off-network-sample.mjs',
   '.github/workflows/app.yml', '.github/workflows/ci.yml',
   'scripts/app-ci.mjs', 'test/app-ci.test.mjs',
   'test/screen.h264', 'test/fixtures/existing-macs.mjs',
   'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs',
   'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs',
+  'src/asked.mjs', 'src/sealed-asked.mjs',
 ]);
 
 export const affectsApp = (paths) => paths.some((path) => path.startsWith('app/') || inputs.has(path));
@@ -46,10 +47,11 @@ export function appChanged(eventName, event, cwd) {
   return paths === null || affectsApp(paths);
 }
 
-export function requireUIEvidence(app, duo, feel) {
+export function requireUIEvidence(app, duo, feel, feelEvidence) {
   for (const [job, result] of Object.entries({ app, duo, feel })) {
     if (result !== 'success') throw new Error(`The ${job} UI job is ${result || 'missing'}; every UI job must pass`);
   }
+  if (feelEvidence !== 'true') throw new Error('The Feel workflow has no passing native phone evidence');
 }
 
 export function requireAppEvidence(changes, required, result, ui) {
@@ -75,7 +77,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(requireAppEvidence(process.env.APP_CHANGES_RESULT, process.env.APP_REQUIRED, process.env.APP_RESULT, process.env.APP_UI_EVIDENCE));
     requireCheckInEvidence(process.env.CHECK_IN_REQUIRED, process.env.CHECK_IN_RESULT);
   } else if (process.argv[2] === 'ui') {
-    requireUIEvidence(process.env.UI_APP_RESULT, process.env.UI_DUO_RESULT, process.env.UI_FEEL_RESULT);
+    requireUIEvidence(process.env.UI_APP_RESULT, process.env.UI_DUO_RESULT, process.env.UI_FEEL_RESULT, process.env.UI_FEEL_EVIDENCE);
     appendFileSync(process.env.GITHUB_OUTPUT, 'passed=true\n');
     console.log('The native app, Duo and Feel UI jobs all passed.');
   } else {

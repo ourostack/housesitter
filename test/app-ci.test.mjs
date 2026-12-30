@@ -12,6 +12,9 @@ test('all app and simulator inputs require evidence; unrelated sources do not', 
   for (const path of ['app/Housesitter/TalkView.swift', 'app/UITests/AppUITests.swift', 'device/page.py', 'scripts/page-sample.py', '.github/workflows/app.yml', '.github/workflows/ci.yml', 'scripts/app-ci.mjs', 'test/app-ci.test.mjs', 'test/screen.h264', 'test/fixtures/existing-macs.mjs', 'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs', 'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs']) {
     assert.equal(affectsApp([path]), true, path);
   }
+  for (const path of ['scripts/off-network-sample.mjs', 'src/asked.mjs', 'src/sealed-asked.mjs']) {
+    assert.equal(affectsApp([path]), true, path);
+  }
   assert.equal(affectsApp(['README.md', 'src/watchdog.mjs', 'device/sitter.py']), false);
 });
 
@@ -74,11 +77,24 @@ test('the executable required gate rejects cancelled, failed, skipped and missin
 });
 
 test('successful siblings cannot hide cancelled, skipped or missing native UI evidence', () => {
-  requireUIEvidence('success', 'success', 'success');
+  requireUIEvidence('success', 'success', 'success', 'true');
   for (const result of ['failure', 'cancelled', 'skipped', '', undefined]) {
-    assert.throws(() => requireUIEvidence(result, 'success', 'success'), /app UI job/);
-    assert.throws(() => requireUIEvidence('success', result, 'success'), /duo UI job/);
-    assert.throws(() => requireUIEvidence('success', 'success', result), /feel UI job/);
+    assert.throws(() => requireUIEvidence(result, 'success', 'success', 'true'), /app UI job/);
+    assert.throws(() => requireUIEvidence('success', result, 'success', 'true'), /duo UI job/);
+    assert.throws(() => requireUIEvidence('success', 'success', result, 'true'), /feel UI job/);
+  }
+});
+
+test('Feel aggregate success without native phone evidence cannot admit the app', () => {
+  const script = fileURLToPath(new URL('../scripts/app-ci.mjs', import.meta.url));
+  for (const evidence of ['false', '', undefined]) {
+    assert.throws(() => requireUIEvidence('success', 'success', 'success', evidence), /no passing native phone evidence/);
+    const run = spawnSync(process.execPath, [script, 'ui'], {
+      encoding: 'utf8',
+      env: { ...process.env, UI_APP_RESULT: 'success', UI_DUO_RESULT: 'success', UI_FEEL_RESULT: 'success', UI_FEEL_EVIDENCE: evidence },
+    });
+    assert.notEqual(run.status, 0, evidence || 'missing');
+    assert.match(run.stderr, /no passing native phone evidence/);
   }
 });
 
@@ -114,6 +130,7 @@ test('required ci includes the whole App workflow without a second PR or main ru
   assert.match(app, /value: \$\{\{ jobs\.evidence\.outputs\.passed \}\}/);
   assert.match(app, /evidence:\s+if: always\(\)\s+needs: \[app, duo, feel\]/);
   for (const job of ['app', 'duo', 'feel']) assert.match(app, new RegExp(`UI_${job.toUpperCase()}_RESULT: \\$\\{\\{ needs\\.${job}\\.result \\}\\}`));
+  assert.match(app, /UI_FEEL_EVIDENCE: \$\{\{ needs\.feel\.outputs\.passed \}\}/);
   assert.match(app, /run: node scripts\/app-ci\.mjs ui/);
   assert.doesNotMatch(app, /^  (push|pull_request):/m);
   assert.match(app, /group: app-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}/);
