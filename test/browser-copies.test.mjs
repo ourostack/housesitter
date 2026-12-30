@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { buildSweep, buildSweepSummary, realDiskDeps } from '../src/disk-prune.mjs';
 
@@ -134,7 +135,8 @@ test('real APFS browser clones report disk gain, including the last owner, with 
   const copy = (name, source) => {
     const dir = path.join(parent, `code_sign_clone.${name}`);
     fs.mkdirSync(dir);
-    fs.copyFileSync(source, path.join(dir, 'binary'), fs.constants.COPYFILE_FICLONE_FORCE);
+    // Node refuses COPYFILE_FICLONE_FORCE on macOS (ENOSYS); cloneCost below catches cp falling back to a full copy.
+    execFileSync('/bin/cp', ['-c', source, path.join(dir, 'binary')]);
     fs.utimesSync(dir, old, old);
     return dir;
   };
