@@ -382,6 +382,19 @@ test('cached checkouts preserve package-clone exemptions and do not outlive a re
   } finally { m.done(); }
 });
 
+test('early checkout decisions start no further git queries after the deadline', (t) => {
+  const m = mac(), dir = path.join(m.home, 'shared', 'repo'), calls = [], real = m.deps.idle();
+  try {
+    m.clone(dir); write(path.join(dir, 'out', 'payload.bin'), Buffer.alloc(SAVE.file + 1)); age(dir);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const idle = { ...real, folders: () => [dir], processes: () => [], git: (d, a) => { calls.push(a); t.mock.timers.tick(100); return real.git(d, a); } };
+    const nextSize = { roots: [dir], queue: [[0, 'not-there']], found: [[0, { bytes: SAVE.worth, checkouts: [''] }]] };
+    const r = sweepIdleScratch({ deps: { ...m.deps, idle, openSnapshot: () => () => false }, now: m.now, quiet: 24 * HOUR, dry: true, temp: true, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 30, nextSize });
+    assert.equal(calls.length, 1, 'only the already-running metadata query may finish after the deadline');
+    assert.deepEqual(r.removed, []); assert.ok(fs.existsSync(dir));
+  } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
+});
+
 test('more idle scratch than one run can check has all been checked after a few runs with the same short limit', async () => {
   const m = mac(), names = Array.from({ length: 12 }, (_, i) => `s${String(i).padStart(2, '0')}`), runs = [], WHY = 'a git checkout in it has commits that are not on a remote';
   const idle = () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: (d) => { runs.at(-1).push(path.basename(d)); slowly(700); return d.endsWith('s11') || WHY; } });

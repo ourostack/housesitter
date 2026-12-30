@@ -117,9 +117,10 @@ export function checkoutWork(ask, own = false, root = null) {
   return { why: root && [...wl.matchAll(/^worktree (.+)$/gm)].some((m) => fs.existsSync(m[1]) && !under(canon(m[1]), canon(root))) ? 'a git repository in it has a worktree elsewhere' : null };
 }
 
-function packageClone(top, dir) {
+function packageClone(top, dir, until) {
   let output = false;
   for (let p = top; ; p = path.join(p, path.relative(p, dir).split(path.sep)[0])) {
+    if (Date.now() > until) return null;
     const checkout = has(p, '.git') || ['HEAD', 'objects', 'refs'].every((n) => has(p, n)), kind = output || checkout ? null : outputKind(p);
     if (kind) {
       if ((PACKAGE_CLONES[kind] || []).some((n) => under(dir, path.join(p, n)))) return true;
@@ -245,13 +246,21 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     for (const rel of checkouts.get(dir) || []) {
       if (Date.now() > stop) return { slow: true };
       const repo = path.join(dir, rel);
-      if ((!has(repo, '.git') && !['HEAD', 'objects', 'refs'].every((n) => has(repo, n))) || packageClone(dir, repo)) continue;
-      const ask = (...a) => { const r = git(repo, ['--no-optional-locks', ...a]); return r.status === 0 ? r.stdout.trim() : null; };
+      if (!has(repo, '.git') && !['HEAD', 'objects', 'refs'].every((n) => has(repo, n))) continue;
+      const cached = packageClone(dir, repo, stop);
+      if (cached == null) return { slow: true };
+      if (cached) continue;
+      let timed = false;
+      const read = (d, a) => { if (Date.now() > stop) { timed = true; return { status: 1, stdout: '' }; } return git(d, a); };
+      const ask = (...a) => { const r = read(repo, ['--no-optional-locks', ...a]); return r.status === 0 ? r.stdout.trim() : null; };
       const meta = ask('rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'), [gitDir, common] = meta?.split('\n') || [];
+      if (timed) return { slow: true };
       if (!common) return { why: 'a git checkout in it could not be read' };
       const work = checkoutWork(ask, gitDir === common, dir);
+      if (timed) return { slow: true };
       if (work.why || work.unknown) return { why: work.why || 'a git checkout in it could not be read' };
-      const hidden = hiddenWork({ dir: repo, gitDir, own: gitDir === common }, git);
+      const hidden = hiddenWork({ dir: repo, gitDir, own: gitDir === common }, read);
+      if (timed) return { slow: true };
       if (hidden) return { why: hidden };
       if (gitDir !== common && !under(common, dir) && has(gitDir, 'locked')) return { why: 'a git worktree in it is locked' };
     }
