@@ -101,7 +101,13 @@ test('an interrupted update is still read again, and only a confirmed answer rep
   assert.equal(replies.length, 0);
   assert.equal(r.ok, true, r.text);
   assert.doesNotMatch(r.text, /SSH|could not/);
-  for (const reply of [{ status: 255, stderr: 'connection lost' }, { status: 0, stdout: 'unreadable' }]) {
+  for (const reply of [
+    { status: 255, stderr: 'connection lost' },
+    { status: 0, stdout: 'unreadable' },
+    { status: 0, stdout: '{"state":"behind","changed":["sitter.py"]}' },
+    { status: 0, stdout: '{"state":"behind","changed":["sitter.py"],"failed":true}' },
+    { status: 0, stdout: '{"state":"missing"}' },
+  ]) {
     const replies = [
       { status: 0, stdout: '{"state":"behind","changed":["sitter.py"]}' },
       { status: 42, stderr: 'process could not be started' },
@@ -176,6 +182,26 @@ test('a changed recipient does not get recovery for someone else, and each succe
   assert.ok(state.studio.sitterRecipients.includes('caretaker'));
 });
 
+test('a recurring changed failure is sent once when the configured recipient already heard recovery', async () => {
+  const outboxes = { caretaker: [], bystander: [] };
+  let refuseRecovery = false;
+  const recipient = (name) => Object.assign(async (text) => {
+    if (name === 'bystander' && refuseRecovery) return { ok: false };
+    outboxes[name].push(text);
+    return { ok: true };
+  }, { recipient: name, forRecipient: recipient });
+  let state = await tellOfUpdates([await run({ status: 42, stderr: 'process could not be started' })], {}, recipient('caretaker'));
+  state = await tellOfUpdates([await run({ status: 43, stderr: 'process could not be started' })], state, recipient('bystander'));
+  refuseRecovery = true;
+  state = await tellOfUpdates([await current()], state, recipient('caretaker'));
+  const heard = outboxes.caretaker.length;
+  const failed = await run({ status: 44, stderr: 'process could not be started' });
+  state = await tellOfUpdates([failed], state, recipient('caretaker'));
+  assert.deepEqual(outboxes.caretaker.slice(heard), [`${failed.text}.`]);
+  assert.deepEqual(state.studio.sitterRecipients.sort(), ['bystander', 'caretaker']);
+  assert.equal(state.studio.recoveredRecipients, undefined);
+});
+
 test('legacy state with no recipient never guesses who should hear recovery', async () => {
   const tell = Object.assign(async () => assert.fail('the original recipient is unknown'), { recipient: 'bystander' });
   const before = { studio: { told: { sitter: 'look abcdef123456' }, since: null } };
@@ -205,7 +231,7 @@ test('the isolated quiet deploy CLI logs failure and recovery, without breaking 
   const cli = (reply, flags = []) => {
     const r = spawnSync(process.execPath, ['--import', './test/fixtures/kvm-plugin-cli.mjs', 'bin/housesitter.mjs', 'update-kvm', 'studio', '--quiet', ...flags], {
       cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', env: {
-        ...process.env, HOME: home, HOUSESITTER_CONFIG: config, HOUSESITTER_JOB: 'deploy', NO_COLOR: '1',
+        ...process.env, HOME: home, USERPROFILE: home, HOUSESITTER_CONFIG: config, HOUSESITTER_JOB: 'deploy', NO_COLOR: '1',
         FAKE_PLUGIN: path.join(home, 'plugins/housesitter'), FAKE_UPDATE_NOTICES: notices, FAKE_UPDATE_REPLY: JSON.stringify(reply),
       },
     });

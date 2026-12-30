@@ -99,7 +99,11 @@ export async function updateKvm({ name, ssh, dryRun = false, retry = true, home 
     sitter = asked;
     if (asked.state === 'unknown' && !asked.problem) {
       const read = await ask(ssh, call(home, b.want));
-      if (read.state !== 'unknown') sitter = read;
+      if (read.state !== 'unknown') {
+        sitter = ['current', 'newer'].includes(read.state) ? read : {
+          ...read, error: asked.error, ...('sshStatus' in asked ? { sshStatus: asked.sshStatus } : {}),
+        };
+      }
     }
   }
   const reached = !sitter.unreached && sitter.state !== 'missing';
@@ -111,11 +115,12 @@ export async function updateKvm({ name, ssh, dryRun = false, retry = true, home 
 // `whys` has a reason for each part that isn't up to date, so news about one never repeats the other's.
 function said({ name, sitter: s, tools, dryRun, release }) {
   if (s.unreached) return { ok: false, later: true, whys: { sitter: 'unreached' }, text: `${name}'s KVM did not answer over SSH, so it was not updated${s.error ? ` (${s.error})` : ''}. To try again: housesitter update-kvm ${name}` };
-  if (s.state === 'missing') return { ok: false, later: false, whys: { sitter: 'missing' }, text: `${name}'s KVM has no sitter. Run housesitter adopt ${name}` };
+  if (s.state === 'missing') return { ok: false, later: false, whys: { sitter: 'missing' }, text: `${name}'s KVM has no sitter${s.error ? ` (${s.error})` : ''}. Run housesitter adopt ${name}` };
   const L = [];
   release = s.failed_release || release;
   const whys = {}, again = `. To try again: housesitter update-kvm ${name}`;
-  if (s.problem === 'look') { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look after its restart, so the old one was put back${s.back ? ' and is looking again' : `, but its look could not be confirmed. Check it now: housesitter doctor ${name}`}${again}`); }
+  if (s.error) { whys.sitter = 'sshStatus' in s ? `failed SSH ${s.sshStatus}` : 'failed answer'; L.push(`its sitter could not be updated (${s.error})${again}`); }
+  else if (s.problem === 'look') { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look after its restart, so the old one was put back${s.back ? ' and is looking again' : `, but its look could not be confirmed. Check it now: housesitter doctor ${name}`}${again}`); }
   else if (s.rollback) { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look; waiting to put the old one back: ${s.waiting || 'the rollback was interrupted'}${again}`); }
   else if (s.waiting) { whys.sitter = 'waiting'; L.push(`its sitter was not updated yet: ${s.waiting}${again}`); }
   else if (s.problem === 'restart' || (s.failed && s.state === 'behind' && !s.changed.length && !dryRun)) { whys.sitter = 'look'; L.push(`release ${release}'s sitter is on it, but took no look after a restart. Check it now: housesitter doctor ${name}${again}`); }
@@ -124,7 +129,7 @@ function said({ name, sitter: s, tools, dryRun, release }) {
   else if (s.state === 'current') L.push(`its sitter is up to date with release ${release}`);
   else if (s.state === 'newer') L.push(`its sitter is newer than this Mac's release ${release}, so it stays`);
   else if (s.state === 'behind' && dryRun) L.push(`its sitter and page would be updated to release ${release} (${s.changed.join(', ') || 'a restart'})`);
-  else { whys.sitter = `failed ${s.problem || (s.error ? 'sshStatus' in s ? `SSH ${s.sshStatus}` : 'answer' : '')}`; L.push(`its sitter could not be updated${s.error || s.problem ? ` (${s.error || s.problem})` : ''}${again}`); }
+  else { whys.sitter = `failed ${s.problem || ''}`; L.push(`its sitter could not be updated${s.problem ? ` (${s.problem})` : ''}${again}`); }
   if (s.adopt && s.state !== 'newer') { whys.adopt = s.adopt.join(' '); L.push(`its ${parts(s.adopt)} older than release ${release}, and only adopt replaces that: housesitter adopt ${name}`); }
   const p = tools?.plugin;
   if (p && p.state !== 'missing') {
@@ -147,11 +152,12 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
     const told = Object.fromEntries(Object.entries(was.told || {}).filter(([part]) => part === 'sitter' || part in r.whys || r.sitter?.state === 'unknown' || r.whys.sitter === 'unreached'));
     let recipients = [...(was.sitterRecipients || [])];
     let recovered = [...(was.recoveredRecipients || [])];
+    const notified = new Set();
     const notice = `${r.text}.${waits && now - since >= DAY_MS ? ' It has waited a day.' : ''}`;
     if (due.some(([part]) => part === 'sitter')) {
       const pending = [];
       for (const recipient of recovered) {
-        if ((await tell.forRecipient(recipient)(notice)).ok) recipients.push(recipient);
+        if ((await tell.forRecipient(recipient)(notice)).ok) { recipients.push(recipient); notified.add(recipient); }
         else pending.push(recipient);
       }
       recovered = pending;
@@ -173,10 +179,13 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
       }
     }
     if (due.some(([part, why]) => told[part] !== why)) {
-      const t = await tell(notice);
+      const t = tell.recipient && notified.has(tell.recipient) ? { ok: true } : await tell(notice);
       if (t.ok) {
         Object.assign(told, Object.fromEntries(due));
-        if (due.some(([part]) => part === 'sitter') && tell.recipient) recipients = [...new Set([...recipients, tell.recipient])];
+        if (due.some(([part]) => part === 'sitter') && tell.recipient) {
+          recipients = [...new Set([...recipients, tell.recipient])];
+          recovered = recovered.filter((recipient) => recipient !== tell.recipient);
+        }
       }
     }
     if (since === null && !Object.keys(told).length) delete next[r.name];

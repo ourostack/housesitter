@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
+import path from 'node:path';
 import { defaultRefs, fakeDeps } from '../../src/adopt.mjs';
 import { PLUGIN_COMMAND } from '../../src/kvm-plugin.mjs';
 import { UPDATE_COMMAND } from '../../src/kvm-update.mjs';
@@ -20,7 +21,7 @@ const denied = () => { throw new Error('unexpected host operation'); };
 os.hostname = () => 'controller.local';
 https.request = () => { throw new Error('offline'); };
 fs.existsSync = (file) => {
-  if (String(file).endsWith('/housesitter-studio-ecdsa')) return true;
+  if (path.basename(String(file)) === 'housesitter-studio-ecdsa') return true;
   if (String(file).endsWith('/tailscale')) return file === '/usr/local/bin/tailscale';
   return exists(file);
 };
@@ -55,7 +56,7 @@ child.spawnSync = (file, args, opts) => {
   if (!args.includes('StrictHostKeyChecking=yes')) return denied();
   if (process.env.FAKE_NO_ADMIN) return { status: 255, stderr: 'no admin route' };
   if (args.at(-1) === 'true') return { status: 0, stdout: '' };
-  if (args.at(-1) === PLUGIN_COMMAND) return device(opts.input);
+  if (args.at(-1) === PLUGIN_COMMAND) return process.env.FAKE_UPDATE_NOTICES ? { status: 0, stdout: '{"state":"missing"}' } : device(opts.input);
   if (args.at(-1) === UPDATE_COMMAND) return process.env.FAKE_UPDATE_REPLY ? JSON.parse(process.env.FAKE_UPDATE_REPLY) : { status: 0, stdout: '{"state":"current","version":"0.3.33"}' };
   return denied();
 };
