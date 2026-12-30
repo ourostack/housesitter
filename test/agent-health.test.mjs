@@ -1,14 +1,19 @@
 // Do Housesitter's own launchd jobs run? Judged from launchd's record alone, with a fake launchctl and a temp home.
 import './setup.mjs';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { checkAgents, EVERY_MS, FLEET_LIMIT_MS, judgeAgent, parseAgent, pass, renderAgents } from '../src/agent-health.mjs';
-import { agentPlist } from '../src/recovery.mjs';
+const source = process.env.AGENT_HEALTH_PACKAGE
+  ? pathToFileURL(path.join(process.env.AGENT_HEALTH_PACKAGE, 'src', 'agent-health.mjs'))
+  : new URL('../src/agent-health.mjs', import.meta.url);
+const { checkAgents, EVERY_MS, FLEET_LIMIT_MS, judgeAgent, parseAgent, pass, renderAgents } = await import(source);
+const { agentPlist } = await import(new URL('recovery.mjs', source));
 
 const print = ({ state = 'not running', runs = 3, exit = '0', pid = null }) => `gui/501/x = {\n\tstate = ${state}\n\truns = ${runs}\n${pid ? `\tpid = ${pid}\n` : ''}${exit == null ? '\tlast terminating signal = Killed: 9\n' : `\tlast exit code = ${exit}\n`}\tspawn = {\n\t\tstate = running\n\t}\n}`;
 const judge = (p, more = {}) => judgeAgent({ label: 'x', a: parseAgent(print(p)), ...more });
@@ -17,7 +22,7 @@ const observer = `
   import fs from 'node:fs';
   import path from 'node:path';
   import { once } from 'node:events';
-  import { pass } from ${JSON.stringify(new URL('../src/agent-health.mjs', import.meta.url).href)};
+  import { pass } from ${JSON.stringify(source.href)};
   const pause = async (stage) => {
     const next = once(process, 'message');
     process.send(stage);
@@ -74,6 +79,140 @@ async function simultaneous(t, args) {
   await Promise.all(workers.map((w) => w.finished()));
   return { started, checked, finished };
 }
+
+function staleFixture(t) {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-reused-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const lock = path.join(state, 'agents.lock');
+  const marker = path.join(lock, 'owner-123-00000000-0000-0000-0000-000000000001');
+  const boot = '00000000-0000-0000-0000-000000000003';
+  const born = BigInt(Date.parse('2026-01-01T00:00:00Z') / 1000);
+  let observed = 1, uncertain = false;
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === '/proc/sys/kernel/random/boot_id') return boot;
+    if (file === '/proc/123/stat') {
+      if (uncertain) throw Object.assign(new Error('unavailable'), { code: 'EACCES' });
+      return `123 (test program with spaces) S ${Array(18).fill('0').join(' ')} ${100 + observed}`;
+    }
+    return read(file, ...args);
+  });
+  t.mock.method(childProcess, 'spawnSync', (_cmd, args) => {
+    if (uncertain) return { error: Object.assign(new Error('unavailable'), { code: 'EACCES' }), status: null, stdout: Buffer.alloc(0) };
+    const pid = Number(args[1].split('.').at(-1));
+    const data = Buffer.alloc(44);
+    data.writeBigInt64LE(born, 0);
+    data.writeInt32LE(100 + (pid === 123 ? observed : 0), 8);
+    data.writeInt32LE(pid, 40);
+    return { status: 0, stdout: data };
+  });
+  // Windows cannot replace an occupied directory; these deterministic cases model POSIX admission.
+  if (process.platform === 'win32') {
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === lock && fs.existsSync(to) && fs.readdirSync(to).length) throw Object.assign(new Error('occupied'), { code: 'EEXIST' });
+      return rename(from, to);
+    });
+  }
+  const put = (identity = process.platform === 'linux' ? `linux:${boot}:100` : `darwin:${born}:100`) => {
+    fs.mkdirSync(lock);
+    fs.writeFileSync(marker, identity);
+    fs.utimesSync(marker, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
+  };
+  return { state, lock, marker, put, observe: (value) => { observed = value; }, unknown: () => { uncertain = true; } };
+}
+
+test('a reused live process number cannot silence the next due failure notice', async (t) => {
+  const f = staleFixture(t), told = [];
+  const options = { state: f.state, now: Date.parse('2026-12-21T12:00:00Z'), host: 'test-host',
+    check: async () => [{ label: 'test-job', state: 'failing', why: 'not loaded' }],
+    tell: async (text) => { told.push(text); return { ok: true }; } };
+  await pass(options);
+  f.put();
+  t.mock.method(process, 'kill', (pid, signal) => { assert.equal(pid, 123); assert.equal(signal, 0); });
+  assert.ok(await pass({ ...options, now: options.now + EVERY_MS }));
+  assert.equal(told.length, 1, 'the first due check after the crash reports the already observed failure');
+  assert.match(told[0], /test-job: not loaded/);
+  assert.equal(fs.existsSync(f.lock), false);
+});
+
+test('a genuine live owner or uncertain liveness keeps admission, regardless of lock age', async (t) => {
+  for (const observation of ['same birth', 'unavailable', 'empty output', 'failed sysctl', 'permission', 'legacy marker']) {
+    await t.test(observation, async (t) => {
+      const f = staleFixture(t); f.put(observation === 'legacy marker' ? '' : undefined);
+      if (observation === 'same birth') f.observe(0);
+      if (['unavailable', 'empty output', 'failed sysctl'].includes(observation)) f.unknown();
+      t.mock.method(process, 'kill', () => {
+        if (observation === 'permission') throw Object.assign(new Error('permission'), { code: 'EPERM' });
+      });
+      if (observation === 'empty output' || observation === 'failed sysctl') t.mock.method(childProcess, 'spawnSync', () => ({ status: observation === 'failed sysctl' ? 1 : 0, stdout: Buffer.alloc(0) }));
+      assert.equal(await pass({ state: f.state, check: async () => { assert.fail('another owner must exclude the check'); } }), null);
+      assert.equal(fs.existsSync(f.marker), true);
+    });
+  }
+});
+
+test('wall-clock changes cannot evict the same live owner', async (t) => {
+  const f = staleFixture(t); f.put(); f.observe(0);
+  t.mock.method(process, 'kill', () => {});
+  // The wall clock used to stamp the marker may have moved backwards after its owner started.
+  fs.utimesSync(f.marker, new Date('2025-01-01T00:00:00Z'), new Date('2025-01-01T00:00:00Z'));
+  if (process.platform === 'linux') {
+    // Linux ps lstart may move forwards with a clock adjustment; kernel start ticks do not.
+    t.mock.method(childProcess, 'spawnSync', () => ({ status: 0, stdout: 'Thu Jan  1 00:00:05 2026\n' }));
+  }
+  assert.equal(await pass({ state: f.state, check: async () => { assert.fail('the same owner still excludes peers'); } }), null);
+  assert.equal(fs.existsSync(f.marker), true);
+});
+
+test('invalid owner records and unexpected liveness errors stay explicit without removing the owner', async (t) => {
+  for (const kind of ['name', 'identity', 'liveness']) await t.test(kind, async (t) => {
+    const f = staleFixture(t); f.put(kind === 'identity' ? 'invalid identity' : undefined);
+    const marker = kind === 'name' ? path.join(f.lock, 'unexpected-owner') : f.marker;
+    if (kind === 'name') fs.renameSync(f.marker, marker);
+    t.mock.method(process, 'kill', () => { throw Object.assign(new Error('unexpected liveness error'), { code: 'EIO' }); });
+    await assert.rejects(pass({ state: f.state, check: async () => { assert.fail('invalid evidence must not admit'); } }), /Unrecognized agent-health lock|unexpected liveness error/);
+    assert.equal(fs.existsSync(marker), true);
+  });
+});
+
+test('a stale-owner retirement cannot remove the racing successor or admit a second checker', async (t) => {
+  const f = staleFixture(t); f.put();
+  const successor = path.join(f.lock, 'owner-124-00000000-0000-0000-0000-000000000002');
+  t.mock.method(process, 'kill', () => {});
+  const unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', (file) => {
+    unlink(file);
+    if (file === f.marker) fs.writeFileSync(successor, '');
+  });
+  assert.equal(await pass({ state: f.state, check: async () => { assert.fail('the successor owns admission'); } }), null);
+  assert.deepEqual(fs.readdirSync(f.lock), [path.basename(successor)]);
+});
+
+test('three checks reclaim a crashed owner whose number is reused by a real stand-in, and send once', { timeout: 15000, skip: process.platform === 'win32' && 'requires real POSIX ps and directory admission; covered on hosted Mac and Linux' }, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-reused-native-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  await simultaneous(t, { state, now, bad: true });
+  const crashed = await observe(t);
+  assert.equal(await crashed.advance({ state, now: now + EVERY_MS, bad: true }), 'checking');
+  crashed.child.kill('SIGKILL');
+  await crashed.exited;
+  const standIn = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
+  const exited = once(standIn, 'exit');
+  t.after(async () => { if (standIn.exitCode === null && standIn.signalCode === null) standIn.kill('SIGTERM'); await exited; });
+  const lock = path.join(state, 'agents.lock');
+  const [owner] = fs.readdirSync(lock);
+  fs.renameSync(path.join(lock, owner), path.join(lock, owner.replace(/^owner-\d+-/, `owner-${standIn.pid}-`)));
+  const recovered = await simultaneous(t, { state, now: now + EVERY_MS, bad: true });
+  assert.equal(recovered.started.filter((s) => s === 'checking').length, 1);
+  assert.equal(recovered.checked.filter((s) => s === 'telling').length, 1);
+  assert.equal(standIn.exitCode, null, 'recovery neither waits for nor stops the unrelated program');
+  assert.equal(fs.readFileSync(path.join(state, 'notices.jsonl'), 'utf8').trim().split('\n').length, 1);
+  assert.equal((await simultaneous(t, { state, now: now + 2 * EVERY_MS, bad: true })).checked.includes('telling'), false);
+  const healthy = await simultaneous(t, { state, now: now + 3 * EVERY_MS, bad: false });
+  assert.equal(healthy.checked.filter((s) => s === 'telling').length, 1);
+});
 
 test('three simultaneous observers send one notice per failure and recovery, including later cycles and failed sends', { timeout: 15000, skip: process.platform === 'win32' && 'launchd uses POSIX directory replacement; covered by Linux CI' }, async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-concurrent-'));

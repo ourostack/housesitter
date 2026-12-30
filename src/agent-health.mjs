@@ -3,6 +3,7 @@
 // one of them wrote. The heartbeat, the OS-update job and the KVM watch each ask, so each is checked by the others. All of
 // them run from one release: if that cannot load at all, the deploy says so, and after a restart the KVM's sitter does.
 import fs from 'node:fs';
+import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,6 +77,27 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
   return out;
 }
 
+function processIdentity(pid) {
+  if (process.platform === 'linux') {
+    try {
+      const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const start = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[19];
+      return /^[0-9a-f-]{36}$/.test(boot) && /^\d+$/.test(start) ? `linux:${boot}:${start}` : null;
+    } catch (e) {
+      if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(e.code)) return null;
+      throw e;
+    }
+  }
+  if (!['arm64', 'x64'].includes(process.arch)) return null;
+  const record = childProcess.spawnSync('/usr/sbin/sysctl', ['-b', `kern.proc.pid.${pid}`], { timeout: 5000 });
+  const data = record.stdout;
+  // Darwin's LP64 kinfo_proc starts with extern_proc: timeval at 0, PID at 40 (bsd/sys/proc.h).
+  if (record.error || record.status !== 0 || !Buffer.isBuffer(data) || data.length < 44 || data.readInt32LE(40) !== Number(pid)) return null;
+  const seconds = data.readBigInt64LE(0), micros = data.readInt32LE(8);
+  return seconds > 0n && micros >= 0 && micros < 1000000 ? `darwin:${seconds}:${micros}` : null;
+}
+
 function lockPass(state) {
   fs.mkdirSync(state, { recursive: true });
   const lock = path.join(state, 'agents.lock');
@@ -90,7 +112,7 @@ function lockPass(state) {
   fs.mkdirSync(staging);
   let held = false;
   try {
-    fs.writeFileSync(path.join(staging, owner), '');
+    fs.writeFileSync(path.join(staging, owner), processIdentity(process.pid) || '');
     // Publish the owner and directory together: there is never an ownerless live lock.
     held = publish();
     if (!held) {
@@ -99,9 +121,19 @@ function lockPass(state) {
       for (const name of owners) {
         const pid = name.match(/^owner-([1-9]\d*)-[0-9a-f-]{36}$/)?.[1];
         if (!pid) throw new Error(`Unrecognized agent-health lock owner: ${name}`);
-        try { process.kill(Number(pid), 0); return null; }
-        catch (e) { if (e.code === 'EPERM') return null; if (e.code !== 'ESRCH') throw e; }
-        // Retire only this dead owner's unique marker. A delayed or crashed observer
+        let identity;
+        try { identity = fs.readFileSync(path.join(lock, name), 'utf8'); }
+        catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+        if (identity && !/^(linux:[0-9a-f-]{36}:\d+|darwin:\d+:\d+)$/.test(identity)) throw new Error(`Unrecognized agent-health lock identity: ${name}`);
+        let dead = false;
+        try { process.kill(Number(pid), 0); }
+        catch (e) { if (e.code === 'EPERM') return null; if (e.code !== 'ESRCH') throw e; dead = true; }
+        if (!dead) {
+          const current = processIdentity(pid);
+          // Legacy markers and unreadable or equal birth identities cannot prove that the owner is gone.
+          if (!identity || !current || identity === current) return null;
+        }
+        // Retire only this stale owner's unique marker. A delayed or crashed observer
         // cannot unlink a successor's marker, and rmdir cannot remove its nonempty lock.
         unlink(path.join(lock, name));
       }
