@@ -205,8 +205,9 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
       if (guard && guard(ledger) !== true) return false;
       const episode = ledger.episodes.find((e) => e.inboundKey === inboundKey), route = ledger.routes.find((r) => r.inboundKey === inboundKey);
       if (episode?.status === 'recovered' || (episode?.informationalAttemptedAt !== undefined && episode.outcome === 'informational-sent')) { refused('settled'); return false; }
-      // Tried is not told: this one may go only if every try is known to have failed. Any other may have arrived, so it waits alone.
-      if (episode?.informationalAttemptedAt !== undefined && (episode.outcome !== 'informational-failed' || episode.informationalTimeouts)) { refused('heldAlone'); return false; }
+      // Tried is not told: an incident may go if no try was ever sent. Any other may have arrived, so it waits alone.
+      if (episode?.informationalAttemptedAt !== undefined
+        && !(episode.identity.startsWith('["cause",') && episode.outcome === 'informational-failed' && episode.informationalUnsent === true)) { refused('heldAlone'); return false; }
       if (route && route.fingerprint !== fingerprint) { refused('heldAlone'); return false; }
       if (!route) ledger.routes.push({ inboundKey, fingerprint });
       if (episode) delete episode.informationalAttemptedAt; // Or its prompt would send the failed information again beside this.
@@ -304,6 +305,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
           const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
           if (e.informationalAttemptedAt === now) {
             const timedOut = notice.ok === false && notice.timedOut === true;
+            e.informationalUnsent = notice.notSent === true && (!informational || e.informationalUnsent === true);
             if (timedOut) e.informationalTimeouts = (e.informationalTimeouts ?? 0) + 1;
             e.outcome = notice.ok === true ? 'informational-sent' : timedOut ? 'informational-timed-out'
               : notice.ok === false && notice.uncertain !== true ? 'informational-failed' : 'informational-unconfirmed';

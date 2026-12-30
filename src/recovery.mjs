@@ -74,12 +74,12 @@ export function startTurn({ agent, text, state, notice = NOTICE, home = os.homed
     finally { if (fd !== null) fs.closeSync(fd); }
     const said = () => (quiet ? '' : fs.readFileSync(log).subarray(from).toString().trim());
     let over = false;
-    function done(code, stderr = '', timedOut = false) {
+    function done(code, stderr = '', timedOut = false, notSent = false) {
       over = true;
       clearTimeout(timer);
       clearInterval(look);
       child.unref();
-      res({ code, stderr, ...(timedOut ? { timedOut } : {}) });
+      res({ code, stderr, ...(timedOut ? { timedOut } : {}), ...(notSent ? { notSent } : {}) });
     }
     const look = accepted ? setInterval(() => { if (accepted()) done(0); }, 500) : null;
     const timer = setTimeout(() => {
@@ -87,7 +87,7 @@ export function startTurn({ agent, text, state, notice = NOTICE, home = os.homed
       else if (accepted()) done(0);
       else done(1, inboundKey ? 'no receipt from ouro-v2' : 'ouro-v2 has not taken it yet', true);
     }, waitMs);
-    child.on('error', (e) => done(1, e.message));
+    child.on('error', (e) => done(1, e.message, false, child.pid === undefined));
     child.on('exit', (code) => (over ? null : accepted?.() ? done(0) : done(code ?? 1, code === 0 ? '' : said() || `ouro-v2 run-turn exited ${code}`)));
   });
 }
@@ -161,7 +161,7 @@ export function realTell(options = {}) {
       inboundKey = inboundKey && `housesitter-prompt-information:${noticeHash(inboundKey)}`;
     }
     const ouro = findOuro(home);
-    let r = { code: 1, stderr: 'the ouro CLI was not found' };
+    let r = { code: 1, stderr: 'the ouro CLI was not found', notSent: true };
     let deliveryKey;
     // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.
     const v2 = localV2(agent, home);
@@ -182,7 +182,7 @@ export function realTell(options = {}) {
         if (accepted()) {
           r = { code: 0 };
           pending?.received();
-        } else r = { ...r, code: r.code || 1, stderr: unreadable ? 'could not read the notice receipt' : r.stderr || 'no receipt from ouro-v2' };
+        } else r = { ...r, code: r.code || 1, stderr: unreadable ? 'could not read the notice receipt' : r.stderr || 'no receipt from ouro-v2', ...(unreadable ? { notSent: false } : {}) };
       } catch {
         // Receipt and filesystem failures can contain private paths or message text.
         r = { code: 1, stderr: 'could not confirm the notice receipt; check ouro-v2 status --agent <agent> --json' };
@@ -193,7 +193,8 @@ export function realTell(options = {}) {
     const detail = String(r.stderr || '').trim().slice(0, 200) || (usingV2 ? 'no receipt from ouro-v2' : `ouro msg exited ${r.code}`);
     const error = r.code === 0 ? null : detail;
     log({ ok: r.code === 0, text: logged, ...(deliveryKey ? { inboundKey: deliveryKey } : {}), note: r.code === 0 && r.stderr ? detail : undefined, error: error ?? undefined });
-    return { ok: r.code === 0, error, ...(informational && r.code !== 0 && r.timedOut ? { timedOut: true } : {}) };
+    return { ok: r.code === 0, error, ...(informational && r.code !== 0 && r.timedOut ? { timedOut: true } : {}),
+      ...(informational && r.code !== 0 && r.notSent === true ? { notSent: true } : {}) }; // Any other failure may have arrived.
   };
   // A retired failure can be accepted late. Observe it without sending obsolete news again.
   tell.received = (inboundKey) => {

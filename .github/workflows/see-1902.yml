@@ -10,9 +10,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-        with: { fetch-depth: 3 }
+        with: { fetch-depth: 4 }
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
       - run: npm install --omit=dev --no-audit --no-fund
       - run: node --test --test-reporter=spec probe/integration.test.mjs
       - if: always()
@@ -24,8 +26,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-        with: { fetch-depth: 3 }
+        with: { fetch-depth: 4 }
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm install --omit=dev --no-audit --no-fund
-      - run: git checkout HEAD~2 -- src/prompt-delivery.mjs && (node --test --test-reporter=spec probe/integration.test.mjs || true)
+      - run: git checkout HEAD~3 -- src/prompt-delivery.mjs && (node --test --test-reporter=spec probe/integration.test.mjs || true)
+  with-the-looser-rule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 4 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm install --omit=dev --no-audit --no-fund
+      - run: git checkout HEAD~1 -- src/prompt-delivery.mjs && (node --test --test-reporter=spec probe/integration.test.mjs || true)

@@ -159,7 +159,7 @@ test('queue: a lock notice held for an absent recipient is kept while the lock l
 });
 
 // ---- tried is not told: what became of the information notice decides whether the incident may still go ----
-const ends = { sent: () => ({ ok: true }), failed: () => ({ ok: false }), 'timed out': () => ({ ok: false, timedOut: true }), unconfirmed: () => ({ ok: false, uncertain: true }), 'cut off': () => { throw new Error('made-up crash'); } };
+const ends = { sent: () => ({ ok: true }), 'never sent': () => ({ ok: false, notSent: true }), failed: () => ({ ok: false }), 'timed out': () => ({ ok: false, timedOut: true }), unconfirmed: () => ({ ok: false, uncertain: true }), 'cut off': () => { throw new Error('made-up crash'); } };
 for (const [how, end] of Object.entries(ends)) for (const closed of [true, false]) test(`told: information ${how}, prompt ${closed ? 'closed' : 'still open'} before the recipient is set up`, async (t) => {
   const r = rig(t), heard = [];
   let informed = 0;
@@ -176,15 +176,54 @@ for (const [how, end] of Object.entries(ends)) for (const closed of [true, false
   const error = await r.run('locked').then(() => null, (e) => e.message);
   const pending = () => Health.readHealth(r.state).pending.map((p) => p.phase);
   const first = { pending: pending(), heard: [...heard, ...freshKeys(r).map(phase)] };
-  if (!closed) await show(r, [box(7)], named(), 90, async (text, o) => { if (!o.informational) return r.tell(text, o); heard.push('information again'); return { ok: false }; }).catch(() => {});
+  if (!closed) await show(r, [box(7)], named(), 90, async (text, o) => { if (!o.informational) return r.tell(text, o); heard.push('information again'); return { ok: false, notSent: true }; }).catch(() => {});
   const before = [...heard, ...freshKeys(r).map(phase)];
   const later = [];
   for (const s of ['unlocked', 'locked', 'unlocked']) later.push(await r.run(s).then(() => null, (e) => e.message));
   console.log(`RESULT told how="${how}" closed=${closed} first=${JSON.stringify(first)} beforeRecovery=${before} end=${freshKeys(r).map(phase)} pending=${pending().length}`);
   if (how === 'sent') { assert.deepEqual(first, { pending: [], heard: ['information'] }); assert.equal(error, null); }
-  else if (how === 'failed') { assert.deepEqual(first, { pending: [], heard: ['incident'] }); assert.equal(error, null); }
+  else if (how === 'never sent') { assert.deepEqual(first, { pending: [], heard: ['incident'] }); assert.equal(error, null); }
   else { assert.deepEqual(first, { pending: ['incident'], heard: [] }); assert.match(error, /not accepted/); }
   assert.ok(before.length <= 1, `one notice at most before recovery: ${before}`);
   assert.deepEqual(later, [null, null, null]); assert.deepEqual(pending(), []);
-  assert.deepEqual(freshKeys(r).map(phase).slice(how === 'failed' ? 1 : 0), ['recovery', 'incident', 'recovery']);
+  assert.deepEqual(freshKeys(r).map(phase).slice(how === 'never sent' ? 1 : 0), ['recovery', 'incident', 'recovery']);
+});
+
+// The same through the real sender, with made-up programs: only a turn that never started leaves the incident free to go.
+for (const [how, home, turn, has] of [
+  ['no agent program on the Mac', 'empty', null, () => false],
+  ['the program could not be started', 'v2', async () => ({ code: 1, stderr: 'made-up', notSent: true }), () => false],
+  ['the program ended with an error', 'v2', async () => ({ code: 1, stderr: 'made-up' }), () => false],
+  ['the receipt could not be read', 'v2', async () => ({ code: 0 }), () => { throw new Error('made-up'); }],
+  ['the program could not be started, but the receipt could not be read either', 'v2', async () => ({ code: 1, stderr: 'made-up', notSent: true }), () => { throw new Error('made-up'); }],
+]) test(`told by the real sender: ${how}`, async (t) => {
+  const r = rig(t), dir = path.join(r.state, 'home'), bin = path.join(dir, '.local', 'bin', 'ouro-v2');
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  if (home === 'v2') { fs.writeFileSync(bin, '#!/bin/sh\nexit 1\n', { mode: 0o755 }); fs.mkdirSync(path.join(dir, 'AgentBundles', 'made-up.ouro', 'state'), { recursive: true }); fs.writeFileSync(path.join(dir, 'AgentBundles', 'made-up.ouro', 'state', 'ouro.db'), ''); }
+  let tried = 0;
+  const real = realTell({ state: r.state, home: dir, agent: 'made-up', recipient: null, has, turn: (o) => { tried++; return turn(o); } });
+  r.setMode('cannot'); await assert.rejects(r.run('locked'));
+  const none = (text, o) => (o.actionable ? { ok: false, blocked: true, missingRecipient: true } : real(text, o));
+  await show(r, [box(7)], naming(readPromptCauses(r.state), 7), 6, none);
+  assert.equal(tried, home === 'v2' ? 1 : 0);
+  const free = how.startsWith('no agent') || how === 'the program could not be started';
+  r.setMode('ok');
+  if (free) await r.run('locked'); else await assert.rejects(r.run('locked'), /not accepted/);
+  assert.deepEqual(freshKeys(r).map(phase), free ? ['incident'] : []);
+  await r.run('unlocked');
+  assert.deepEqual(freshKeys(r).map(phase), free ? ['incident', 'recovery'] : ['recovery']);
+  assert.deepEqual(Health.readHealth(r.state).pending, []);
+});
+for (const m of ['refuse', 'lost']) test(`after a notice that was never sent, a recipient that answers "${m}" first is still told once`, async (t) => {
+  const r = rig(t); r.setMode('cannot'); await assert.rejects(r.run('locked'));
+  const named = naming(readPromptCauses(r.state), 7);
+  await show(r, [box(7)], named, 6, async (_, o) => (o.actionable ? { ok: false, blocked: true, missingRecipient: true } : { ok: false, notSent: true }));
+  r.setMode(m); await assert.rejects(r.run('locked'));
+  r.setMode('ok'); await r.run('locked'); await show(r, [box(7)], named, 90);
+  assert.deepEqual(freshKeys(r).map(phase), ['incident']);
+});
+test('an ordinary prompt whose information was never sent keeps to that route', async (t) => {
+  const r = rig(t), keys = [];
+  await show(r, [box(7)], [], 6, async (_, o) => { if (o.actionable) { keys.push(o.inboundKey); return { ok: false, blocked: true, missingRecipient: true }; } return { ok: false, notSent: true }; });
+  assert.equal(promptDelivery({ state: r.state, causes: [] }).commitRoute(keys[0], 'a'.repeat(64)), false);
 });
