@@ -149,18 +149,22 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
 // A KVM refuses a whole check-in over a line break or a line that is too long, and a program, a window or a Mac can have any
-// name. One on an older release also refuses every invisible character, and every space but the plain one.
+// name. One on an older release also refuses every invisible character, every space but the plain one, and any character
+// newer than its Python (a new emoji), which this Mac can't tell: that one waits until the KVM has updated.
 const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
 
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
 export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, cleaner = null, prompts = [], run = spawnSync }) {
   // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
-  const names = !fleet.name && fleet.agent && !gone ? goodNames(fleet.agent, run) : [];
-  const agent = fleet.agent || fleet.tell;
+  const names = !fleet.name && printable(fleet.agent ?? '', 64) && !gone ? goodNames(fleet.agent, run) : [];
+  const raw = { name: fleet.name || hostname.replace(/\.local$/, ''), agent: [fleet.agent, fleet.tell].find((a) => printable(a ?? '', 64)) };
+  const agent = raw.agent ? printable(raw.agent, 64) : null;
   const said = [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])];
-  const name = [fleet.name, hostname.replace(/\.local$/, ''), agent && `${printable(agent, 58)}'s Mac`].map((n) => printable(n ?? '', 64)).find(Boolean) || 'A Mac with no name';
-  return { name, ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
-    agent: agent ? printable(agent, 64) || null : null, sleeps, gone, problems: said.map((p) => printable(p, 300)).filter(Boolean) };
+  const name = [fleet.name, hostname.replace(/\.local$/, ''), agent && `${agent.slice(0, 58)}'s Mac`].map((n) => printable(n ?? '', 64)).find(Boolean) || 'A Mac with no name';
+  // What the KVM may already know it by, where cleaning changed it.
+  const full = Object.fromEntries(Object.entries(raw).filter(([k, v]) => v && v !== { name, agent }[k] && printable(v, 1)));
+  return { name, ...(Object.keys(full).length ? { full } : {}), ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
+    agent, sleeps, gone, problems: said.map((p) => printable(p, 300)).filter(Boolean) };
 }
 
 /** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,

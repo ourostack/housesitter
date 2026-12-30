@@ -69,9 +69,13 @@ test('no name of a program, a window or a Mac makes a KVM refuse a check-in', ()
   assert.deepEqual(said.at(-1).problems, [], 'nothing is left of it to say');
   said.push(record({ fleet: { name: 'The\u00a0Workshop', agent: '\u200eBirch' }, freeGb: 200 }), record({ fleet: { agent: 'Birch' }, hostname: 'x', freeGb: 200, run: mac('The\u00a0Work shop', 'Mac mini') }));
   assert.deepEqual([said.at(-2).name, said.at(-2).agent, said.at(-1).display_names[0]], ['The Workshop', 'Birch', 'The Work shop']);
+  assert.deepEqual([said.at(-2).full, said.at(-1).full], [{ name: 'The\u00a0Workshop', agent: '\u200eBirch' }, undefined], 'what its own KVM may know it by');
   const nameless = [{ name: '\u200b' }, { name: ' ', agent: 'Birch' }].flatMap((fleet) => ['oak-mini.local', '\u200b.local'].map((hostname) => record({ fleet, hostname, freeGb: 200, run: mac('', 'Mac mini') })));
   assert.deepEqual(nameless.map((r) => r.name), ['oak-mini', 'A Mac with no name', 'oak-mini', "Birch's Mac"]);
   said.push(...nameless);
+  const teller = ['birch', '\u200b'].map((tell) => record({ fleet: { agent: '\u200b', tell }, hostname: '\u200b', freeGb: 200, run: mac('', 'Mac mini') }));
+  assert.deepEqual(teller.map((r) => [r.name, r.agent, r.display_names]), [["birch's Mac", 'birch', undefined], ['A Mac with no name', null, undefined]]);
+  said.push(...teller);
   assert.deepEqual(['The\u00a0Workshop', 'The\u3000Workshop', 'birch-mini', 'Mac\u00a0mini'].map((own) => goodName('Birch', mac(own, 'Mac mini'))), ['The Workshop', 'The Workshop', "Birch's Mac mini", "Birch's Mac mini"]);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-names-'));
   const r = spawnSync('python3', ['-c', 'import json, sys; sys.path.insert(0, "device"); import page; page.HOME = sys.argv[1]; print(json.dumps([page.check_in(b, "100.64.0.1") for b in json.load(sys.stdin)]))', home],

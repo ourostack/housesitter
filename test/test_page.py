@@ -121,13 +121,15 @@ class CheckIn(PageCase):
         for c in ("\n", "\u2028", "\x1b", "\ud83d"):
             self.assertIsNotNone(page.check_in({"name": "Studio", "problems": ["two" + c + "lines"]}, "s", NOW), ascii(c))
 
-    def test_a_mac_and_its_kvm_with_the_name_spaced_differently_are_one_row(self):
-        self.put("config.json", {"name": "mini", "about": {"name": "The Work\u00a0shop\u200e", "kind": "work", "agent": "Birch\u200e"}})
-        page.check_in({"name": "The Work shop", "agent": "Birch", "display_names": ["Shop"], "problems": ["disk 3 GB free"]}, "m", NOW)
-        page.check_in({"name": "The Workshop"}, "n", NOW)
-        self.assertEqual([(m["word"], m.get("display_names")) for m in page.macs(NOW)], [("Needs a look", ["Shop"]), ("Awake", None)])
-        page.hear([{"kvm": "b.tail.ts.net", "online": True, "mac": page.own_mac(NOW)}], "a.tail.ts.net", NOW)
-        self.assertEqual(page.load("kvms.json", {})["b.tail.ts.net"]["mac"]["name"], "The Work\u00a0shop\u200e")
+    def test_a_mac_whose_name_was_cleaned_for_older_kvms_is_one_row_with_its_kvm(self):
+        for own, clean in (("The Work\u00a0shop\u200e", "The Work shop"), ("\u0378 Studio", "Studio"), ("\uf8ff Studio", "Studio"), ("x" * 75, "x" * 64)):
+            self.put("config.json", {"name": "mini", "about": {"name": own, "kind": "work", "agent": "Birch\u200e"}})
+            page.check_in({"name": clean, "full": {"name": own, "agent": "Birch\u200e"}, "agent": "Birch", "display_names": ["Shop"], "problems": ["disk 3 GB free"]}, "m", NOW)
+            page.check_in({"name": clean, "full": {"name": "two\nlines"}}, "n", NOW)
+            self.assertEqual([(m["name"], m["word"], m.get("display_names")) for m in page.macs(NOW)], [(own, "Needs a look", ["Shop"]), (clean, "Awake", None)])
+
+    def test_a_line_with_nothing_to_read_in_it_is_not_one(self):
+        self.assertEqual([page.line(v, 64) for v in ("\u200b", " ", "\u00a0\u200e", "\u200bx", "\uf8ff")], [False, False, False, True, True])
 
     def test_memory_usage_stays_visible_without_replacing_the_kvms_status(self):
         problems = ["macOS's box saying that memory ran out is open on its screen", "most memory now: copilot 24.0 GB, claude 6.0 GB"]

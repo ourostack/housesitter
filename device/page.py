@@ -168,12 +168,12 @@ def macs(now=None):
     checked = other_macs(now)
     for m in checked:
         problems = m.pop("problems")
-        same = [k for k in seen if as_read(k["name"]) == as_read(m["name"])]
+        same = [k for k in seen if k["name"] == m["name"]]
         kvm = same[0] if len(same) == 1 else None
         if not kvm:
             out.append(m)
             continue
-        if "display_names" in m and (not kvm.get("agent") or as_read(kvm["agent"]) == as_read(m.get("agent"))) and sum(as_read(c["name"]) == as_read(m["name"]) for c in checked) == 1:
+        if "display_names" in m and (not kvm.get("agent") or kvm["agent"] == m.get("agent")) and sum(c["name"] == m["name"] for c in checked) == 1:
             kvm["display_names"] = m["display_names"]
         if kvm.get("silent"):
             kvm["silent"]["checked_in"] = m["at"]
@@ -187,15 +187,11 @@ def macs(now=None):
 
 
 def line(v, most):
-    """Is this one line of text? Only what breaks a line or can't be saved is refused. isprintable() also refuses every
-    character newer than this KVM's Python, and one of those in a program's name must not cost a Mac its check-in."""
-    return isinstance(v, str) and 0 < len(v) <= most and not any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in v)
-
-
-def as_read(name):
-    """A name as a person reads it. Its Mac and its KVM can have it with different spaces or invisible marks."""
-    kinds = [(c, unicodedata.category(c)) for c in name or ""]
-    return " ".join("".join(" " if k in ("Cc", "Co", "Cs", "Zl", "Zp", "Zs") else c for c, k in kinds if k != "Cf").split())
+    """Is this one line of text with something to read in it? Only what breaks a line or can't be saved is refused.
+    isprintable() also refuses every character newer than this KVM's Python, and one of those in a program's name must
+    not cost a Mac its check-in."""
+    kinds = {unicodedata.category(c) for c in v} if isinstance(v, str) and 0 < len(v) <= most else set()
+    return bool(kinds - {"Cf", "Zs"}) and not kinds & {"Cc", "Cs", "Zl", "Zp"}
 
 
 def plug_said(p):
@@ -261,12 +257,15 @@ def check_in(body, device, now=None, here="", owner=False):
         return "kind: personal or work"
     if body.get("agent") is not None and not line(body["agent"], 64):
         return "agent: one line up to 64 characters"
+    # The Mac cleans both for older KVMs. The one its own KVM knows it by, so that they stay one row, is `full`.
+    full = body.get("full") if isinstance(body.get("full"), dict) else {}
+    name, agent = (full[k] if line(full.get(k), 300) else body.get(k) for k in ("name", "agent"))
     problems = body.get("problems") or []
     if not isinstance(problems, list) or not all(line(p, 300) for p in problems):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
         known = {k: v for k, v in load("macs.json", {}).items() if now - v["at"] < GONE_MS}
-        known[device] = {"at": now, "name": body["name"], "kind": body.get("kind"), "agent": body.get("agent"), "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
+        known[device] = {"at": now, "name": name, "kind": body.get("kind"), "agent": agent, "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
                          "for": load("config.json", {}).get("owner") if owner else None,  # the KVM can be given a new owner before this Mac is heard again
                          "since": known[device].get("since", 0) if device in known else now}  # 0: here before this was kept
         names = body.get("display_names")
