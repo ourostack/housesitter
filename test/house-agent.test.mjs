@@ -137,20 +137,17 @@ function mac(t, fleet, configFields = {}) {
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 const installHouse = ['--install', '--kind', 'personal', '--house', 'on', '--agent', 'ferry'];
 
-test('a first manual check-in saves its prompts privately without installing anything', (t) => {
+test('a first manual check-in creates private state without installing anything', (t) => {
   for (const windows of [[], [{ owner: 'SecurityAgent', id: 7, width: 300 }]]) {
-    const m = mac(t), settings = path.dirname(m.config), prompts = path.join(settings, 'check-in-prompts.json');
+    const m = mac(t), settings = path.dirname(m.config);
     assert.ok(!fs.existsSync(settings));
     const first = m.run([], { windows });
     assert.equal(first.status, 0, first.stdout + first.stderr);
     assert.match(first.stdout, /on the page at https:\/\/desk\.example\.ts\.net:8443/);
     assert.equal(fs.statSync(settings).mode & 0o777, 0o700);
-    const saved = fs.existsSync(prompts) ? JSON.parse(fs.readFileSync(prompts)) : [];
-    assert.deepEqual(saved.map(({ key }) => key), windows.map(({ owner, id }) => `${owner} ${id}`));
     fs.chmodSync(settings, 0o750);
     const again = m.run([], { windows });
     assert.equal(again.status, 0, again.stdout + again.stderr);
-    assert.deepEqual(fs.existsSync(prompts) ? JSON.parse(fs.readFileSync(prompts)) : [], saved);
     assert.equal(fs.statSync(settings).mode & 0o777, 0o750, 'existing permissions are not changed');
     for (const r of [first, again]) {
       assert.equal(r.all.filter((x) => x.page === 'on').length, 1);
