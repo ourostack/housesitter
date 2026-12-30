@@ -864,12 +864,12 @@ class RestartOrLock(Base):
     def setUp(self):
         self.fresh()
 
-    def run_mac(self, *scenes, opens="desktop", cfg=None, secret=PW, fails=(), busy=(), between=None, kvm_up=40000, enumerates=True, user_in=None, watch=True, state=None, odd=(), report_after=5, elsewhere=None, break_print=False, unplugged=(), slow=None, clock_set=None, again=()):
+    def run_mac(self, *scenes, opens="desktop", cfg=None, secret=PW, fails=(), busy=(), between=None, kvm_up=40000, enumerates=True, user_in=None, watch=True, state=None, odd=(), report_after=5, elsewhere=None, break_print=False, unplugged=(), slow=None, clock_set=None, again=(), dark_seen=True):
         """`scenes`: (seconds, picture) in order, after a dark screen and the keyboard enumerating again, which a restart
         and a wake both do. In the first scene that is a login screen, a click on the list of users brings its password
         field and the password brings `opens`; later ones only show what they say. `fails` and `busy`: (from, to) seconds
         with no picture, or with a sitter that doesn't look; `odd`: with one it doesn't know; `unplugged`: with no signal.
-        `again`: the seconds at which the keyboard enumerates once more. `clock_set`: the second the KVM's clock is set; until then it says 1970.
+        `dark_seen`: False when HDMI had a signal all along, as with stuck video. `again`: the seconds at which the keyboard enumerates once more. `clock_set`: the second the KVM's clock is set; until then it says 1970.
         `slow`: (second, seconds) for the first look from then on, which takes that long and shows its end. `user_in`: the second
         somebody logs in; `report_after` that, or after the sitter's own login, the Mac's own watch (`watch`) reports every
         minute, whatever is on the screen; "silent" is one that stops with the restart for good, False none at all. `elsewhere`: the second from which another computer does. Time passes while it acts."""
@@ -942,7 +942,7 @@ class RestartOrLock(Base):
             now[0] += int(s * 1000)
             mac_reports()
         with patch.multiple(W, prompt_seen=once(W.prompt_seen), grid_seen=once(W.grid_seen), field_hidden=once(W.field_hidden),
-                            usb_last_enum=lambda **kw: 900.0 + (enumerates and now[0] >= start) + sum(sec() >= t for t in again), hdmi_mode=lambda **kw: None if now[0] < start or within(unplugged) else (2560, 1440),
+                            usb_last_enum=lambda **kw: 900.0 + (enumerates and now[0] >= start) + sum(sec() >= t for t in again), hdmi_mode=lambda **kw: None if (now[0] < start and dark_seen) or within(unplugged) else (2560, 1440),
                             frame_raw=frame_raw, frame_features=frame, SLEEP=sleep,
                             startup_logo=lambda f, bar=True: any(f is v for v in self.LOGO.values()) if bar else f is self.ALONE,
                             kvm_uptime_s=lambda: kvm_up + sec(), kvm_boot_id=lambda: "b1",
@@ -990,6 +990,51 @@ class RestartOrLock(Base):
                 self.fresh()
                 self.assertLeftAlone(self.run_mac((6, self.DARK), (400, screen), user_in=user_in))
                 self.assertIn("If you locked it, there is nothing to do", self.sent[0][1])
+
+    STUCK = {"dark_seen": False, "busy": [(-3, 48), (51, 78), (81, 108)], "fails": [(48, 108)]}  # #2023's log: a revive, then looks that time out
+
+    def test_a_crash_behind_stuck_video_is_seen_as_a_restart(self):
+        k = self.run_mac((400, self.LOGIN), user_in=None, watch="silent", **self.STUCK)
+        self.assertLeftAlone(k)
+        self.fresh()
+        old_lesson(W, [v for n, v in sorted(FV.items()) if n.startswith("filevault")][:3], "filevault", kind="boot")
+        self.assertEqual(set(self.run_mac((160, self.FILEVAULT), (60, self.DARK), **self.STUCK).typed()), {b"correct horse"})
+        self.fresh()
+        self.assertLeftAlone(self.run_mac((63, self.DARK), (9, self.LOGO["logo-large"]), (6, self.DARK), (300, self.LOGIN), dark_seen=False, busy=[(-3, 48)], fails=[(48, 54)]), "a virtual machine shows the logo too")
+        self.fresh()
+        self.run_mac((760, self.APP), watch="silent", **self.STUCK)
+        self.assertEqual(len(self.sent), 1, "no screen it knows: its owner still hears")
+        self.fresh()  # it was one of the rules' looks that failed, and the picture is back when the keyboard is
+        self.assertLeftAlone(self.run_mac((400, self.LOGIN), watch="silent", dark_seen=False, busy=[(-3, 48)], state={"look_failed_at": W.CLOCK_SET + 86400000 - 30000}))
+
+    def test_a_wake_or_a_cable_behind_stuck_video_never_opens_a_locked_screen(self):
+        for how in (self.STUCK, {"dark_seen": False, "fails": [(0, 3)]}, {"dark_seen": False, "fails": [(0, 3), (100, 104), (200, 204)], "again": (100, 200)}):
+            for screen in (self.LOCKED, self.LOGIN):
+                for user_in in (None, 0):  # None: a watch that has stopped reporting
+                    self.fresh()
+                    self.assertLeftAlone(self.run_mac((500, screen), user_in=user_in, **how), (how, user_in))
+        for shown in (self.TERMINAL, self.DARK):  # at work, a virtual machine starts, and the Mac is locked; its own watch is dead
+            self.fresh()
+            k = self.run_mac((24, shown), (12, self.LOGO["logo-large"]), (3, self.APP), (200, self.LOCKED), user_in=0, watch="silent", dark_seen=False, fails=[(0, 3)])
+            self.assertEqual(k.posts, [])
+        for watch in (False, "silent"):
+            self.fresh()
+            self.assertLeftAlone(self.run_mac((800, self.LOCKED), watch=watch, dark_seen=False, fails=[(0, 3), (100, 104)], again=(100,)), "it never restarted, so nothing says so later")
+
+    def test_stuck_video_never_undoes_a_dark_screen_that_was_seen(self):
+        k = self.run_mac((6, self.DARK), (201, self.ALONE), (9, self.LOGO["logo-large"]), (6, self.DARK), (200, self.LOGIN), watch="silent", fails=[(190, 193)], again=(200,))
+        self.assertLoggedIn(k)
+
+    def test_pulling_the_kvms_power_after_stuck_video_says_nothing(self):
+        failed = {"look_failed_at": W.CLOCK_SET + 86400000 - 60000, "boot": {"kvm_boot": "b0"}}
+        self.assertEqual((self.run_mac((400, self.LOCKED), user_in=0, enumerates=False, kvm_up=40, state=failed).posts, self.sent), ([], []))
+
+    def test_a_pause_with_good_video_is_not_stuck_video(self):
+        self.run_mac((300, self.APP), user_in=0, dark_seen=False, busy=[(-3, 15)])
+        self.assertEqual(self.sent, [])
+
+    def test_a_cable_with_the_screen_in_sight_is_still_no_restart(self):
+        self.assertEqual((self.run_mac((400, self.LOCKED), dark_seen=False).posts, self.sent), ([], []))
 
     def test_a_mac_locked_after_its_restart_is_left_alone_however_little_was_seen(self):
         """Somebody logs in at `at` and locks it `gap` seconds later: automatic login, FileVault, or by hand while it waits.
