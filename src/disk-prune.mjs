@@ -520,7 +520,7 @@ export async function pass(opts, deps, say = () => {}) {
     const ms = Date.now() - started;
     // What the pass removed and why it kept the rest, so the log alone answers "what went, and what stayed".
     const gt = deps.gitTimeouts?.() || [];
-    const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes ? deps.usage().free : before.free), ms, phases,
+    const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes || res.reclaimed?.browserClones ? deps.usage().free : before.free), ms, phases,
       reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {}, ...(spotlight.length ? { spotlightJournals: spotlight } : {}),
       ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, promised: hyg.promised, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
       ...(shared ? { sharedFiles: shared } : {}),
@@ -788,19 +788,19 @@ export async function pass(opts, deps, say = () => {}) {
     });
   }
   if (before.free >= floor && !opts.force) {
-    if (retentionDue) await retain();
     // Within `margin` above the floor the next busy hour can cross it, and lane worktrees add about 1 GiB each: release landed ones after an hour.
     if (retentionDue && before.free < floor + margin) {
       await timed('lane build output (near floor)', async () => { await deps.load?.(); reclaimLane(); reclaimLaneCheckouts(t.nearQuiet); });
       await timed('landed worktrees (near floor)', async () => { reclaimLanded(t.nearQuiet, '1 hour'); });
     }
+    if (retentionDue) await retain();
     await finishRetention();
-    return await record({ action: 'ok', free: retained.gitPacks ? deps.usage().free : before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes, keeps });
+    return await record({ action: 'ok', free: retained.gitPacks || reclaimed.browserClones ? deps.usage().free : before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes + reclaimed.browserClones, keeps });
   }
   if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes)) {
     if (retentionDue) await retain();
     await finishRetention();
-    return await record({ action: 'resting', free: retained.gitPacks ? deps.usage().free : before.free, keeps, ...(retained.gitPacks ? { reclaimed, reclaimedBytes: retainedTotal } : {}) });
+    return await record({ action: 'resting', free: retained.gitPacks || reclaimed.browserClones ? deps.usage().free : before.free, keeps, ...(retained.gitPacks || reclaimed.browserClones ? { reclaimed, reclaimedBytes: retainedTotal + reclaimed.browserClones } : {}) });
   }
 
   await timed('load app state', async () => deps.load?.());
@@ -1368,11 +1368,11 @@ export async function buildSweep(opts, deps, say = () => {}) {
     { name: 'session_images', label: 'disk image', on: t.sessionImages, has: given.sessionImages, run: (until, say, kept) => sweepSessionImages({ deps: { processes: given.idle().processes, ...given.sessionImages }, now, quiet: t.sessionImageQuiet, dry, held: (p) => HELD.test(p), late, until, keep: counter(kept), out: say }) },
   ].filter((s) => s.has && (s.on || dry)).sort((a, b) => Number(b.on) - Number(a.on)); // a preview does what is on first: nobody waits for the rest to see it
   // Every stage leaves the ones after it their share, and has its own from when it starts, however long a slow call before it took.
-  const end = Date.now() + t.buildOutputBudget, share = Math.min(t.buildSweepStage, t.buildOutputBudget / (stages.length + 2));
+  const end = Date.now() + t.buildOutputBudget, share = Math.min(t.buildSweepStage, t.buildOutputBudget / (stages.length + 1));
   const until = (after) => Math.max(end - after * share, Date.now() + share);
-  const r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length + 1), turn: turns('') });
+  const r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length), turn: turns('') });
   for (const [i, s] of stages.entries()) {
-    const kept = {}, x = { kept, ...s.run(until(stages.length - i), s.on ? out : (m) => out(`with disk_prune.${s.name} on: ${m}`), kept) };
+    const kept = {}, x = { kept, ...s.run(until(stages.length - 1 - i), s.on ? out : (m) => out(`with disk_prune.${s.name} on: ${m}`), kept) };
     if (!s.on) {
       const p = preview[s.name] ??= { ...x, removed: [], bytes: 0, kept: {} };
       p.removed.push(...x.removed); p.bytes += x.bytes; if (x.hollow) p.hollow = x.hollow;
@@ -1383,7 +1383,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
     for (const [k, v] of Object.entries(x.kept)) keeps[`${s.label}: ${k}`] = v;
   }
   // These copies often share almost every block. They still go, but never ahead of the substantive candidates.
-  const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: until(0), keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
+  const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: end, keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
   r.removed.push(...browsers.removed); r.bytes += browsers.bytes;
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, ...(r.hollow ? { removed_without_files: r.hollow } : {}), kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
