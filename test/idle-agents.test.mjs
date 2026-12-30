@@ -339,22 +339,32 @@ test('a partial size survey continues inside a directory, drops vanished roots a
   } finally { t.mock.restoreAll(); t.mock.timers.reset(); m.done(); }
 });
 
-test('a changed partial directory is surveyed again, including a new payload before its cursor', (t) => {
+for (const during of [false, true]) test(`a directory changed ${during ? 'during' : 'between'} partial surveys includes a new payload before its cursor`, (t) => {
   const m = mac(), dir = path.join(m.home, 'shared', 'changing');
   try {
     for (const n of ['a', 'b', 'c']) write(path.join(dir, n));
     write(path.join(dir, 'z-payload'), Buffer.alloc(2 * 1048576));
+    let changed = false;
+    const change = () => {
+      changed = true; fs.unlinkSync(path.join(dir, 'a')); fs.unlinkSync(path.join(dir, 'b'));
+      write(path.join(dir, 'a-new-payload'), Buffer.alloc(SAVE.file + 1));
+    };
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     for (const name of ['lstatSync', 'readdirSync']) {
       const read = fs[name];
-      t.mock.method(fs, name, (...args) => { t.mock.timers.tick(name === 'lstatSync' ? 7 : 1); return read(...args); });
+      t.mock.method(fs, name, (...args) => {
+        t.mock.timers.tick(name === 'lstatSync' ? 7 : 1);
+        const result = read(...args);
+        if (during && !changed && name === 'lstatSync' && args[0] === path.join(dir, 'c')) change();
+        return result;
+      });
     }
     const idle = { ...m.deps.idle(), folders: () => [dir], processes: () => [], locked: () => false, saved: () => true, gitsIn: () => [] };
     const run = (nextSize) => sweepIdleScratch({ deps: { ...m.deps, idle, openSnapshot: () => () => false }, now: m.now, quiet: 24 * HOUR, dry: true, temp: true, held: () => null, keep: () => {}, out: () => {}, until: Date.now() + 30, nextSize });
     const first = run().nextSize;
     assert.ok(first.queue.length && first.found[0][1].bytes < 1048576);
-    fs.unlinkSync(path.join(dir, 'a')); fs.unlinkSync(path.join(dir, 'b'));
-    write(path.join(dir, 'a-new-payload'), Buffer.alloc(SAVE.file + 1));
+    if (during) assert.ok(changed, 'the filesystem changed while the old listing was being assessed');
+    else change();
     const second = run(first).nextSize;
     assert.ok(second.found[0][1].bytes >= SAVE.file, 'the new payload preceding the old cursor was actually measured');
     assert.deepEqual(files(dir), ['a-new-payload', 'c', 'z-payload']);
@@ -367,18 +377,22 @@ test('cached checkouts preserve package-clone exemptions and do not outlive a re
     write(path.join(at('swift'), 'Package.swift'));
     write(path.join(at('swift'), '.build', 'output.bin'), Buffer.alloc(SAVE.file + 1));
     xcode(at('xcode')); write(path.join(at('xcode'), 'Build', 'output.bin'), Buffer.alloc(SAVE.file + 1));
-    for (const [n, rel] of [['swift', '.build/checkouts/dep'], ['xcode', 'SourcePackages/checkouts/dep']]) {
+    xcode(at('mixed')); write(path.join(at('mixed'), 'Build', 'output.bin'), Buffer.alloc(SAVE.file + 1));
+    write(path.join(at('mixed'), 'project', 'Package.swift'));
+    write(path.join(at('mixed'), 'project', '.build', 'output.bin'), Buffer.alloc(SAVE.file + 1));
+    for (const [n, rel] of [['swift', '.build/checkouts/dep'], ['xcode', 'SourcePackages/checkouts/dep'], ['mixed', 'project/.build/checkouts/dep']]) {
       m.clone(path.join(at(n), rel)); write(path.join(at(n), rel, 'work.txt'), 'reproducible dependency');
     }
     write(path.join(at('vanished'), 'output.bin'), Buffer.alloc(SAVE.file + 1));
     age(root);
     m.deps.writeSweep({ next: { temp_size: {
-      roots: [at('swift'), at('xcode'), at('vanished')], queue: [[0, 'not-there']],
-      found: [[0, { bytes: SAVE.worth, checkouts: ['.build/checkouts/dep'] }], [1, { bytes: SAVE.worth, checkouts: ['SourcePackages/checkouts/dep'] }], [2, { bytes: SAVE.worth, checkouts: ['a-oldrepo'] }]],
+      roots: [at('swift'), at('xcode'), at('vanished'), at('mixed')], queue: [[0, 'not-there']],
+      found: [[0, { bytes: SAVE.worth, checkouts: ['.build/checkouts/dep'] }], [1, { bytes: SAVE.worth, checkouts: ['SourcePackages/checkouts/dep'] }], [2, { bytes: SAVE.worth, checkouts: ['a-oldrepo'] }], [3, { bytes: SAVE.worth, checkouts: ['project/.build/checkouts/dep'] }]],
     } } });
     const r = await m.sweep(ON, {}, { idle: () => ({ ...m.deps.idle(), processes: () => [], locked: () => false }), openSnapshot: () => () => false });
-    assert.deepEqual(r.removed.map((x) => path.basename(x.dir)).sort(), ['swift', 'vanished', 'xcode']);
+    assert.deepEqual(r.removed.map((x) => path.basename(x.dir)).sort(), ['mixed', 'swift', 'vanished', 'xcode']);
     assert.deepEqual(files(path.join(r.removed.find((x) => x.dir === at('swift')).saved, 'files')), ['Package.swift']);
+    assert.deepEqual(files(path.join(r.removed.find((x) => x.dir === at('mixed')).saved, 'files')), ['project/Package.swift']);
   } finally { m.done(); }
 });
 

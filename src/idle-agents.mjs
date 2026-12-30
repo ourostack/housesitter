@@ -4,6 +4,7 @@
 // logs are copied out first. The session's own records (its history, `tasks`, `images`) and files lying loose in the scratchpad stay.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 // A folder being removed is renamed first, so nothing can start using it meanwhile: to ASIDE for the last checks and the copies, which
 // a later run undoes, then to EMPTYING, which a later run finishes, so a half-empty folder never gets its own name back.
@@ -72,7 +73,8 @@ function look(top, { since, until, moved = false, sockets = true, bare = false }
 // Ordering only, never permission to remove. Walk the forest breadth first, so thousands of deep empty trees do not hide
 // another root's payload. Git metadata is not useful for this estimate; checkouts still get the same full safety checks later.
 function sizeHints(roots, until, previous) {
-  const stamp = (dir) => { try { const s = fs.lstatSync(dir); return [s.dev, s.ino, s.mtimeMs, s.ctimeMs].join(':'); } catch { return null; } };
+  // A later directory timestamp could belong to changes made while this older listing was being scanned.
+  const listingKey = (names) => createHash('sha256').update(names.map((e) => e.name).join('\0')).digest('hex');
   const known = new Set(roots), continuing = Array.isArray(previous?.queue) && previous.queue.length && Array.isArray(previous.roots) && Array.isArray(previous.found);
   const all = continuing ? previous.roots.filter((d) => known.has(d)) : [], index = new Map(all.map((d, i) => [d, i]));
   const retained = ([i]) => index.has(previous.roots[i]), remap = (i) => index.get(previous.roots[i]);
@@ -81,19 +83,19 @@ function sizeHints(roots, until, previous) {
   for (const dir of roots) if (!index.has(dir)) { const i = all.push(dir) - 1; index.set(dir, i); queue.push([i, '']); }
   let at = 0;
   for (; at < queue.length && Date.now() <= until; at++) {
-    const [i, rel, after, savedStamp, counted = 0] = queue[at], dir = path.join(all[i], rel), hint = found.get(i) || { bytes: 0, checkouts: [] };
+    const [i, rel, after, savedListing, counted = 0] = queue[at], dir = path.join(all[i], rel), hint = found.get(i) || { bytes: 0, checkouts: [] };
     found.set(i, hint);
     let names; try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { hint.partial = true; continue; }
     let from = typeof after === 'string' ? after : null, scanned = counted;
-    if (from && savedStamp !== stamp(dir)) { hint.bytes -= counted; from = null; scanned = 0; }
     names.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    if (from && savedListing !== listingKey(names)) { hint.bytes -= counted; from = null; scanned = 0; }
     const bare = ['HEAD', 'objects', 'refs'].every((n) => names.some((e) => e.name === n));
     if ((bare || names.some((e) => e.name === '.git')) && !hint.checkouts.includes(rel)) hint.checkouts.push(rel);
     const before = hint.bytes;
     let last = from;
     for (const e of names) {
       if (from && e.name <= from) continue;
-      if (Date.now() > until) { queue.push([i, rel, last, stamp(dir), scanned + hint.bytes - before]); break; }
+      if (Date.now() > until) { queue.push([i, rel, last, listingKey(names), scanned + hint.bytes - before]); break; }
       last = e.name;
       if (e.name === '.git' || (bare && ['HEAD', 'objects', 'refs'].includes(e.name))) continue;
       const p = path.join(dir, e.name);
@@ -117,16 +119,19 @@ export function checkoutWork(ask, own = false, root = null) {
   return { why: root && [...wl.matchAll(/^worktree (.+)$/gm)].some((m) => fs.existsSync(m[1]) && !under(canon(m[1]), canon(root))) ? 'a git repository in it has a worktree elsewhere' : null };
 }
 
+// Follow only this path, with the full walk's per-entry output boundaries.
 function packageClone(top, dir, until) {
   let output = false;
-  for (let p = top; ; p = path.join(p, path.relative(p, dir).split(path.sep)[0])) {
+  for (let p = top; ;) {
     if (Date.now() > until) return null;
     const checkout = has(p, '.git') || ['HEAD', 'objects', 'refs'].every((n) => has(p, n)), kind = output || checkout ? null : outputKind(p);
     if (kind) {
       if ((PACKAGE_CLONES[kind] || []).some((n) => under(dir, path.join(p, n)))) return true;
-      output = true;
     }
     if (p === dir) return false;
+    const child = path.relative(p, dir).split(path.sep)[0];
+    output ||= madeEntry(kind, p, child);
+    p = path.join(p, child);
   }
 }
 
