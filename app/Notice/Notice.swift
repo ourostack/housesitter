@@ -5,7 +5,7 @@ import UserNotifications
 final class Notice: UNNotificationServiceExtension, @unchecked Sendable {
     private struct Record: Decodable {
         struct Said: Decodable { var from: String, text: String, id: String? }
-        struct Ask: Decodable { var text: String }
+        struct Ask: Decodable { var text: String, turn: String? }
         var said: [Said], asks: [Ask]
     }
     private var show: ((UNNotificationContent) -> Void)?, plain = UNNotificationContent()
@@ -32,19 +32,31 @@ final class Notice: UNNotificationServiceExtension, @unchecked Sendable {
     private func words(_ kind: String, _ turn: String?) async -> String? {
         let kvms = Told.kvms
         guard !kvms.isEmpty, kind != "mac" else { return nil }
-        return await withTaskGroup(of: String?.self) { group in
+        return await withTaskGroup(of: Words?.self) { group in
             for kvm in kvms { group.addTask { await Self.words(kind, turn, kvm) } }
-            for await words in group { if let words { group.cancelAll(); return words } }
-            return nil
+            // One KVM can say a message was stopped, or ask about another, while the next one has the answer.
+            var second: String?
+            for await words in group {
+                if let words, words.sure { group.cancelAll(); return words.text }
+                second = second ?? words?.text
+            }
+            return second
         }
     }
 
-    private static func words(_ kind: String, _ turn: String?, _ kvm: URL) async -> String? {
+    private struct Words: Sendable { var text: String, sure: Bool }
+
+    private static func words(_ kind: String, _ turn: String?, _ kvm: URL) async -> Words? {
         guard let url = URL(string: "/api/talk?notice", relativeTo: kvm) else { return nil }
         let until = Date.now + 20
         while Date.now < until, !Task.isCancelled {
             if let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)), let record = try? JSONDecoder().decode(Record.self, from: data) {
-                return kind == "leave" ? record.asks.first?.text : record.said.last { $0.from != "me" && (turn == nil || $0.id == turn) }.map { String(plainWords($0.text).prefix(600)) }
+                if kind == "leave" {
+                    let ask = record.asks.first { $0.turn == turn } ?? record.asks.first
+                    return ask.map { Words(text: $0.text, sure: $0.turn == turn) }
+                }
+                let said = record.said.filter { $0.from != "me" && (turn == nil || $0.id == turn) }
+                return (said.last { $0.from != "app" } ?? said.last).map { Words(text: String(plainWords($0.text).prefix(600)), sure: $0.from != "app") }
             }
             try? await Task.sleep(for: .seconds(1))
         }

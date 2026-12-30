@@ -4,7 +4,7 @@ import UserNotifications
 
 // Compile the extension's Notice.swift and Words.swift with a synthetic address instead of the shared keychain.
 enum Told {
-    static let kvm = URL(string: "notice-test://kvm")
+    static let kvms = [URL(string: "notice-test://kvm")!, URL(string: "notice-test://other")!]
 }
 
 private struct Answer {
@@ -34,8 +34,12 @@ private final class Answers: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.scheme == "notice-test" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let said = Answer.cases.map { ["from": "house", "id": $0.id, "text": $0.markdown] }
-        let data = try! JSONSerialization.data(withJSONObject: ["said": said, "asks": []])
+        // The other KVM was stopped at each, waits for leave to do something else, and is the first to say so.
+        let other = request.url?.host() == "other"
+        let said = Answer.cases.map { ["from": other ? "app" : "agent", "id": $0.id, "text": other ? "It was stopped before it finished." : $0.markdown] }
+        let asks = [["id": "1", "text": other ? "Open the garage" : "Restart the Mac", "turn": other ? "b" : "a"]]
+        if !other { Thread.sleep(forTimeInterval: 0.05) }
+        let data = try! JSONSerialization.data(withJSONObject: ["said": said, "asks": asks])
         client?.urlProtocol(self, didReceive: URLResponse(url: request.url!, mimeType: "application/json", expectedContentLength: data.count, textEncodingName: nil), cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
@@ -46,15 +50,15 @@ private final class Answers: URLProtocol {
 @Test @MainActor func anAnswerNotificationReadsAsPlainWords() async throws {
     try #require(URLProtocol.registerClass(Answers.self))
     defer { URLProtocol.unregisterClass(Answers.self) }
-    for answer in Answer.cases {
+    for (kind, turn, expected) in Answer.cases.map({ ("answer", $0.id, $0.expected) }) + [("leave", "a", "Restart the Mac")] {
         let content = UNMutableNotificationContent()
         content.body = "Answered you."
-        content.userInfo = ["kind": "answer", "turn": answer.id]
-        let request = UNNotificationRequest(identifier: answer.id, content: content, trigger: nil)
+        content.userInfo = ["kind": kind, "turn": turn]
+        let request = UNNotificationRequest(identifier: turn, content: content, trigger: nil)
         let notice = Notice()
         let body: String = await withCheckedContinuation { continuation in
             notice.didReceive(request) { continuation.resume(returning: $0.body) }
         }
-        #expect(body == answer.expected, "\(answer.id)")
+        #expect(body == expected, "\(turn)")
     }
 }

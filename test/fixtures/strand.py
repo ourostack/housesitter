@@ -3,7 +3,8 @@
 in one process, so stopping it is that KVM losing power. It keeps its records in <folder>, its port too, and prints its address.
     strand.py <folder> <name>
 What the agent does goes by the owner's words: "slowly" is work that never ends, "may you" asks leave first, and with
-"then the power goes" the KVM takes the message and is gone before it says so."""
+"then the power goes" the KVM takes the message and is gone before it says so. A file called `down` in <folder> stops the agent
+alone, and one called `older` makes the page one that can't give a message back."""
 import importlib.util
 import json
 import os
@@ -29,7 +30,6 @@ with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f
     json.dump({"enabled": True}, f)
 page.save("config.json", {"name": name, "about": {"name": name}})
 page.save("status.json", {"state": "healthy", "at": int(time.time() * 1000), "obs": {}})
-page.save("kvms.json", {"another.example.ts.net": {"read": 0, "mac": None, "listed": int(time.time() * 1000), "online": True}})
 JOURNAL, WRITING, LEAVE = page.load("journal.json", []), threading.Lock(), {}
 
 
@@ -44,6 +44,8 @@ class Daemon(socketserver.StreamRequestHandler):
         self.out(event=kind.replace("_", "."), turnId=turn, **data)
 
     def handle(self):
+        if os.path.exists(os.path.join(home, "down")):
+            return
         for raw in self.rfile:
             q = json.loads(raw)
             p, result = q["params"], {}
@@ -52,6 +54,8 @@ class Daemon(socketserver.StreamRequestHandler):
                           "pendingPermissions": [{"requestId": k, "title": "Restart it"} for k, v in LEAVE.items() if not v.is_set()]}
             if q["method"] == "permission.resolve":
                 LEAVE[p["requestId"]].set()
+            if q["method"] == "turn.say":
+                result = {"accepted": True}
             self.out(id=q["id"], ok=True, result=result)
             if q["method"] == "turn.start":
                 self.note("user_message", p["turnId"], text=p["message"])
@@ -73,8 +77,8 @@ class Socket(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 say = page.say
 
 
-def cut(body):
-    said = say(body)
+def cut(body, *more):
+    said = say(body, *more)
     if "then the power goes" in str(body.get("text")) and not page.load("cut.json", False):
         page.save("cut.json", True)
         os._exit(1)
@@ -82,6 +86,9 @@ def cut(body):
 
 
 page.say = cut
+conversation = page.conversation
+page.conversation = lambda: {k: v for k, v in conversation().items() if k != "moves" or not os.path.exists(os.path.join(home, "older"))}
+page.offline = lambda: False
 page.AGENT_SOCKET = os.path.join(tempfile.mkdtemp(dir="/tmp"), "agent")  # a socket's address must be short
 threading.Thread(target=Socket(page.AGENT_SOCKET, Daemon).serve_forever, daemon=True).start()
 server = page.serve(page.load("port.json", 0))

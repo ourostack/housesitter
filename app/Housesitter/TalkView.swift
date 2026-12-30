@@ -117,12 +117,26 @@ struct TalkView: View {
         }
         .onDisappear {
             alerts.talking = false
+            goOn()
         }
+        .onChange(of: here) { if !$1 { goOn() } }
         .onChange(of: fleet.sitterDown, initial: true) { talk.down = $1 }
         .onChange(of: fleet.lost, initial: true) { talk.lost = $1 }
         .task(id: Following(here: here, strands: fleet.strands)) {
             talk.others = fleet.strands.filter { $0 != sitter.kvm }.compactMap { KVM($0.absoluteString) }
             if here { await talk.follow() }
+        }
+    }
+
+    /// A message on its way when you leave goes on for as long as iOS allows. If it hasn't gone by then, you are told.
+    private func goOn() {
+        guard !talk.others.isEmpty, let sent = talk.outgoing, sent.state != .failed else { return }
+        let talk = talk, alerts = alerts, app = UIApplication.shared
+        var work: Task<Void, Never>?
+        let time = app.beginBackgroundTask { work?.cancel() }
+        work = Task {
+            if await !talk.finish(), app.applicationState != .active || !alerts.talking { await alerts.unsent() }
+            app.endBackgroundTask(time)
         }
     }
 

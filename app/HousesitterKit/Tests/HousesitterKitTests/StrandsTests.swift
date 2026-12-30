@@ -33,6 +33,11 @@ import Testing
             self.process = nil
         }
 
+        func mark(_ name: String) throws { try Data().write(to: folder.appending(path: name)) }
+
+        /// It stands still, with everything open, as one that is badly short of memory does.
+        func stall(_ still: Bool) { if let process { kill(process.processIdentifier, still ? SIGSTOP : SIGCONT) } }
+
         /// What the agent itself was sent, each a turn it took.
         var heard: [String] {
             struct Event: Decodable { struct Told: Decodable { var text: String? }; var type: String, data: Told }
@@ -111,8 +116,11 @@ import Testing
         #expect(talk.said.contains { $0.from == .app && $0.text.contains("stopped answering before it finished this") }, "what the first was at work on says so")
         following.cancel()
 
-        try a.plug() // nobody looks: it can't know the other answered, so it waits
-        try await Task.sleep(for: .seconds(8))
+        try a.plug() // it can't know the other answered, so it waits, whoever else reads there
+        for _ in 0..<8 {
+            _ = try await URLSession.shared.data(from: a.kvm.url.appending(path: "api/talk"))
+            try await Task.sleep(for: .seconds(1))
+        }
         #expect(turns("hello, then the power goes", a) == 0)
         (talk, following) = open(a, b, store) // the app was closed meanwhile
         defer { following.cancel() }
@@ -126,13 +134,128 @@ import Testing
         let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
         let (talk, following) = open(a, b, store)
         defer { following.cancel() }
-        talk.lost = [a.kvm.url]
+        a.unplug()
         await talk.send("may you restart it?")
         await until("it asks") { talk.asks.first?.kvm == b.kvm.url }
-        talk.lost = []
+        try a.plug()
         await talk.answer(try #require(talk.asks.first), allow: true)
         await until("and goes on") { answers("may you restart it?", talk) == 1 }
         #expect(talk.trouble == nil && turns("may you restart it?", a) == 0)
+    }
+
+    /// The first read the second message as waiting, then lost its power. No other KVM has it, so it goes ahead there.
+    @Test func whatOnlyTheFirstHasGoesAheadThere() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        talk.holding = 5
+        await talk.send("slowly count the Macs")
+        await until("it is at work") { talk.working }
+        await talk.send("and the garage")
+        await until("it has both") { talk.outgoing == nil && talk.said.last?.waiting == true }
+        a.unplug()
+        await until("it says what became of it") { talk.said.contains { $0.text.contains("before it read this") } }
+        try a.plug()
+        await until("it is answered") { answers("and the garage", talk) == 1 }
+        #expect(turns("and the garage", a) == 1 && turns("and the garage", b) == 0)
+        #expect(!talk.said.contains { $0.text.contains("before it read this") })
+    }
+
+    @Test func aStalledOneDoesNotStartLateOnWhatTheOtherAnswered() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await until("both answer") { talk.read }
+        try await Task.sleep(for: .seconds(2))
+        a.stall(true)
+        await talk.send("hello")
+        await until("the other answers") { answers("hello", talk) == 1 }
+        a.stall(false)
+        try await Task.sleep(for: .seconds(12))
+        #expect(turns("hello", a, b) == 1 && answers("hello", talk) == 1)
+    }
+
+    @Test func theOtherAnswersWhenOnlyTheAgentIsDown() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        try a.mark("down")
+        await talk.send("second")
+        await until("the other answers") { answers("second", talk) == 1 }
+        #expect(turns("second", a) == 0)
+    }
+
+    @Test func oneThatCannotGiveAMessageBackKeepsIt() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        try a.mark("older")
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        await talk.send("slowly count, then the power goes")
+        try await Task.sleep(for: .seconds(25))
+        #expect(turns("slowly count, then the power goes", b) == 0)
+    }
+
+    /// Another KVM comes first now, and it still knows what was on its way and who has yet to give it back.
+    @Test func whatWasOnItsWaySurvivesAChangeOfTheFirst() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        var (talk, following) = open(a, b, store)
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        a.unplug()
+        b.unplug()
+        await talk.send("second")
+        following.cancel()
+        try b.plug()
+        (talk, following) = open(b, a, store)
+        defer { following.cancel() }
+        await until("the one that is up answers") { answers("second", talk) == 1 }
+        try a.plug()
+        try await Task.sleep(for: .seconds(12))
+        #expect(turns("second", a, b) == 1 && talk.outgoing == nil)
+    }
+
+    @Test func aMessageGoesOnAfterYouLeave() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        a.unplug()
+        await talk.send("second")
+        following.cancel()
+        #expect(await talk.finish() && turns("second", b) == 1)
+    }
+
+    /// The list of Macs can be slow while the chat there is fine.
+    @Test func oneWhoseChatAnswersIsNotLost() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        talk.lost = [a.kvm.url]
+        await until("it is read") { talk.read }
+        try await Task.sleep(for: .seconds(2))
+        await talk.send("may you restart it?")
+        await until("it asks") { talk.asks.first?.kvm == a.kvm.url }
+        #expect(turns("may you restart it?", b) == 0)
+    }
+
+    @Test func aKVMWithoutTheTimeKeepsItsPlace() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = Talk.Said(from: .me, text: "hi", at: "1970-01-01T00:01:00Z", id: "x"), good = Talk.Said(from: .agent, text: "yes", at: "2026-12-29T10:00:00Z", id: "x")
+        let first = Talk.dated([old, good], was: [], now: now)
+        #expect(first.map(\.date) == [now, good.date])
+        #expect(Talk.dated([old, good], was: first, now: now + 60) == first, "as first seen")
+    }
+
+    @Test func whatIsLeftOutOfWhatItIsToldIsNamed() {
+        let a = URL(string: "https://a.example:8443")!, b = URL(string: "https://b.example:8443")!
+        let rows = (0..<100).map { Talk.Row(said: .init(from: .agent, text: "\($0) " + String(repeating: "é", count: $0 == 99 ? 5000 : 10), id: "\($0)"), kvm: a) }
+        let first = Talk.before(b, rows)
+        #expect(first.rows.count == 60 && first.more == 40 && first.rows.last?["text"]?.hasSuffix("(1003 more characters are left out)") == true)
+        #expect(Talk.before(b, rows, told: Set(first.keys)).rows.isEmpty && Talk.before(a, rows).rows.isEmpty)
     }
 
     @Test func aMessageThatReachedTwoIsShownOnceWithItsAnswer() {

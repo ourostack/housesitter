@@ -271,7 +271,7 @@ import Observation
     /// Only the same Housesitter: another agent on a KVM is somebody else. What a KVM doesn't answer changes nothing.
     static func strands(_ sitter: Sitter?, _ macs: [Mac], was: [URL]) -> [URL] {
         guard let sitter else { return [] }
-        let here = macs.filter(\.reached), agent = here.first { $0.kvm == sitter.kvm }?.housesitter ?? sitter.agent
+        let here = macs.filter(\.reached), agent = here.first { $0.kvm == sitter.kvm }?.housesitter ?? sitter.agent ?? macs.first { $0.kvm == sitter.kvm }?.housesitter
         let known = was.filter { kvm in !here.contains { $0.kvm == kvm } }
         let have = here.filter { agent != nil && $0.housesitter == agent }.compactMap(\.kvm)
         return ([sitter.kvm] + (known + have).sorted { $0.absoluteString < $1.absoluteString }).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
