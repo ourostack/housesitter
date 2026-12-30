@@ -121,6 +121,16 @@ test('browser-copy age, open-file, margin and deadline gates still prevent remov
   assert.deepEqual(expired.removed, []);
 });
 
+test('browser copies still have their share of time when build output used the whole budget', async () => {
+  const f = fixture(), remove = f.deps.remove;
+  let clock = NOW;
+  f.deps.remove = (dir) => { remove(dir); if (dir === '/build/target') clock += 2000; };
+  const original = Date.now;
+  Date.now = () => clock;
+  try { await f.run({ t: { buildOutputBudget: 1000 } }); } finally { Date.now = original; }
+  assert.deepEqual(f.removed, ['/build/target', '/X/browser.code_sign_clone/code_sign_clone.old']);
+});
+
 test('real APFS browser clones report disk gain, including the last owner, with independent controls', { skip: process.platform !== 'darwin', timeout: 90000 }, async (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-browser-copies-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

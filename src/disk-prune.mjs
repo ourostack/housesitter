@@ -665,39 +665,39 @@ export async function pass(opts, deps, say = () => {}) {
       retainedTotal += retained.spotlight;
     });
 
-    const browserCopies = async () => {
-      const leaked = [];
-      let cloneOpen = null, cloneOpenAt = 0;
-      for (const dir of deps.leakedClones?.() || []) {
-        if (late()) break;
-        if (now - (deps.mtimeOf?.(dir) ?? deps.changedAt(dir)) < t.leakedCloneQuiet) { keep('browser clones', 'changed within 1 h'); continue; }
-        let open;
-        if (deps.cloneOpenSnapshot) {
-          if (!cloneOpen || Date.now() - cloneOpenAt > t.openSnapshotFresh) { cloneOpen = deps.cloneOpenSnapshot(); cloneOpenAt = Date.now(); }
-          open = cloneOpen(dir);
-        } else {
-          open = isOpen(dir);
-        }
-        if (open) { keep('browser clones', 'a browser has it open'); continue; }
-        let x;
-        try { x = removeBrowserCopy(deps, dir, opts.dry_run, out); } catch (e) { out(`could not remove browser clone ${dir}: ${e.message}; try housesitter build-sweep --dry-run`); continue; }
-        leaked.push(dir); reclaimed.browserClones += x.bytes;
-      }
-      if (leaked.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${leaked.length} leaked browser code-sign clone(s): ${opts.dry_run ? 'reclaimable space unknown (APFS blocks may be shared)' : `${gib(reclaimed.browserClones)} observed disk gain (other disk activity can affect this)`}`);
-    };
-
     // Idle build output (`sweepBuildOutput`): safe mode included, since every entry is regenerable and gated on open files,
     // running builds, protected paths and quiet time.
     await timed('idle build output', async () => {
       const r = sweepBuildOutput({ t, deps, dry: opts.dry_run, out, keep, isOpen, late });
       reclaimed.buildOutput.push(...r.removed); retained.buildOutput += r.bytes; retainedTotal += r.bytes;
     });
-    await timed('browser clones', browserCopies);
 
     // Where the bytes are, daily; last, so the slowest measurement never delays a reclaim.
     if (!opts.dry_run && !bdRan && !(now - (st0.breakdown?.at || 0) < t.breakdownEvery)) await runBreakdown('daily');
     stamp({ retentionAt: now, ...(retainedTotal ? { retention: { at: iso(now), reclaimedBytes: retainedTotal, ...retained } } : {}) });
   };
+
+  // After every other stage that removes something: these copies share almost all their blocks, so they return the least.
+  const browserCopies = () => timed('browser clones', async () => {
+    const leaked = [];
+    let cloneOpen = null, cloneOpenAt = 0;
+    for (const dir of deps.leakedClones?.() || []) {
+      if (late()) break;
+      if (now - (deps.mtimeOf?.(dir) ?? deps.changedAt(dir)) < t.leakedCloneQuiet) { keep('browser clones', 'changed within 1 h'); continue; }
+      let open;
+      if (deps.cloneOpenSnapshot) {
+        if (!cloneOpen || Date.now() - cloneOpenAt > t.openSnapshotFresh) { cloneOpen = deps.cloneOpenSnapshot(); cloneOpenAt = Date.now(); }
+        open = cloneOpen(dir);
+      } else {
+        open = isOpen(dir);
+      }
+      if (open) { keep('browser clones', 'a browser has it open'); continue; }
+      let x;
+      try { x = removeBrowserCopy(deps, dir, opts.dry_run, out); } catch (e) { out(`could not remove browser clone ${dir}: ${e.message}; try housesitter build-sweep --dry-run`); continue; }
+      leaked.push(dir); reclaimed.browserClones += x.bytes;
+    }
+    if (leaked.length) out(`${opts.dry_run ? 'would remove' : 'removed'} ${leaked.length} leaked browser code-sign clone(s): ${opts.dry_run ? 'reclaimable space unknown (APFS blocks may be shared)' : `${gib(reclaimed.browserClones)} observed disk gain (other disk activity can affect this)`}`);
+  });
 
   const expired = () => Date.now() - started > t.passDeadline;
   // Every stage loop asks this to stop; past the deadline the pass records what it finished and ends.
@@ -788,17 +788,18 @@ export async function pass(opts, deps, say = () => {}) {
     });
   }
   if (before.free >= floor && !opts.force) {
+    if (retentionDue) await retain();
     // Within `margin` above the floor the next busy hour can cross it, and lane worktrees add about 1 GiB each: release landed ones after an hour.
     if (retentionDue && before.free < floor + margin) {
       await timed('lane build output (near floor)', async () => { await deps.load?.(); reclaimLane(); reclaimLaneCheckouts(t.nearQuiet); });
       await timed('landed worktrees (near floor)', async () => { reclaimLanded(t.nearQuiet, '1 hour'); });
     }
-    if (retentionDue) await retain();
+    if (retentionDue) await browserCopies();
     await finishRetention();
     return await record({ action: 'ok', free: retained.gitPacks || reclaimed.browserClones ? deps.usage().free : before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes + reclaimed.browserClones, keeps });
   }
   if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes)) {
-    if (retentionDue) await retain();
+    if (retentionDue) { await retain(); await browserCopies(); }
     await finishRetention();
     return await record({ action: 'resting', free: retained.gitPacks || reclaimed.browserClones ? deps.usage().free : before.free, keeps, ...(retained.gitPacks || reclaimed.browserClones ? { reclaimed, reclaimedBytes: retainedTotal + reclaimed.browserClones } : {}) });
   }
@@ -1013,7 +1014,7 @@ export async function pass(opts, deps, say = () => {}) {
   }
 
   lap('unlisted histories');
-  if (retentionDue) await retain();
+  if (retentionDue) { await retain(); await browserCopies(); }
   await finishRetention();
   const after = deps.usage();
   const total = retainedTotal + reclaimed.scratch + reclaimed.browserClones + reclaimed.junked + reclaimed.landedBytes + reclaimed.laneBytes + reclaimed.idled + reclaimed.cloned + reclaimed.caches + reclaimed.histories + reclaimed.sessions + reclaimed.thinned.length;
@@ -1383,7 +1384,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
     for (const [k, v] of Object.entries(x.kept)) keeps[`${s.label}: ${k}`] = v;
   }
   // These copies often share almost every block. They still go, but never ahead of the substantive candidates.
-  const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: end, keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
+  const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: until(0), keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
   r.removed.push(...browsers.removed); r.bytes += browsers.bytes;
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, ...(r.hollow ? { removed_without_files: r.hollow } : {}), kept: keeps, open: r.open, scratch_kept: r.scratchKept };
   if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {

@@ -537,6 +537,13 @@ test('near-floor lane output is reclaimed before a zero-return browser copy can 
   } finally { Date.now = original; }
 });
 
+test('near the floor, old session files go before landed worktrees, which stay when that frees enough', async () => {
+  const f = fake({ freeGib: 45, archived: ['old'], scratchOf: { old: { id: 'old', dir: '/s/old', files: '/s/old/files' } }, landed: { '/w/landed': {} } });
+  await pass({ t: { floor: 40 * GIB, margin: 10 * GIB } }, f.d);
+  assert.deepEqual(f.log.cache, ['/s/old/files']);
+  assert.equal(f.log.landed, undefined);
+});
+
 test('Spotlight journals older than 3 days go every pass, safe mode included, each one logged, hard links counted once', async () => {
   const P = '/L/PipelineStorage';
   const j = (name, ageDays, ino, size = GIB) => ({ path: `${P}/${name}`, mtime: NOW - ageDays * DAY, size, ino });
