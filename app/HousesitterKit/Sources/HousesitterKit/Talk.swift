@@ -358,7 +358,9 @@ import Observation
         guard outgoing?.id == it.id, outgoing?.kvm == it.kvm, outgoing?.state != .failed, !posting else { return }
         if back == .silence { owed[from.url.absoluteString, default: []].append(it.id) }
         if been.contains(to.url) { outgoing?.id = UUID().uuidString.lowercased() } // it gave the old one back, and never takes that again
-        (outgoing?.kvm, outgoing?.tried, outgoing?.state) = (to.url, been, .sending)
+        outgoing?.kvm = to.url
+        outgoing?.tried = been
+        outgoing?.state = .sending
         await deliver(to)
     }
 
