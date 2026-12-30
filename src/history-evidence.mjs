@@ -26,9 +26,9 @@ function largeRecord(background) {
           const array = containers.at(-1);
           if (array != null && (byte === 44 || byte === 93) && bytes.length - array > 65536) {
             // At an element boundary a complete prefix can be checked independently.
-            JSON.parse(`${Buffer.from(bytes.slice(array)).toString('utf8')}]`);
+            const prefix = JSON.parse(`${Buffer.from(bytes.slice(array)).toString('utf8')}]`);
             bytes.length = array + 1;
-            put(48);
+            if (prefix.length) put(48);
             elided = true;
           }
           if (byte === 91 || byte === 123) containers.push(byte === 91 ? bytes.length : null);
@@ -128,8 +128,10 @@ function backgroundEvidence(deadline) {
             // A diagnostic in stdout such as "file not found" says nothing about the shell.
             const out = resultText(d.result).trimEnd();
             const status = out.slice(out.lastIndexOf('\n') + 1).trim();
-            const terminal = /(?:completed with exit code -?\d+|has completed)[.>]?$/i.test(status) ||
-              /^(?:no (?:such )?shell\b.*|(?:<?shell(?:Id)?:? [^ ]+ (?:was )?)?(?:not found|stopped))[.>]?$/i.test(status);
+            const id = start.data.arguments.shellId;
+            const report = [`<shellId: ${id} `, `shellId: ${id} `, `Shell ${id} `].find((prefix) => status.startsWith(prefix));
+            const terminal = /^(?:completed with exit code -?\d+|has completed|no (?:such )?shell|(?:was )?(?:not found|stopped))[.>]?$/i.test(report ? status.slice(report.length) : status) ||
+              status === `No such shell: ${id}`;
             text = JSON.stringify({ type: event.type, data: { toolCallId: d.toolCallId, result: terminal ? status : '' } });
           }
           add({ name: `shell "${start.data.arguments.description}"`, lines: [line, text ?? JSON.stringify(event)] }, start, d.result);

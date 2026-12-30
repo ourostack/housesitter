@@ -93,6 +93,7 @@ for (const compressed of [false, true]) {
     assert.deepEqual(await check([...lines, event('session.shutdown')]), [null, null]);
     assert.deepEqual(await check(read(`${'x'.repeat(5 * 1024 * 1024)} file not found\n<shellId: build still running>`)), running);
     assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\nfile not found`)), running);
+    assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\nno shell profile: file not found`)), running);
     assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\n<shellId: build completed with exit code 0>`)), [null, null]);
     for (const result of [Array(5120).fill('x'.repeat(1024)), Array(36864).fill('x'.repeat(253)), Array(9216).fill({ text: 'x'.repeat(1024) })]) {
       const structured = [
@@ -102,6 +103,10 @@ for (const compressed of [false, true]) {
       assert.deepEqual(await check(structured), [null, null]);
       assert.deepEqual(await check([...start, ...structured]), running);
       assert.deepEqual(await check([...start, ...structured, event('session.shutdown')]), [null, null]);
+      if (structured[1].length > 8 * 1024 * 1024) {
+        const bad = structured[1].replace('"result":[', `"result":[${' '.repeat(65536)},`);
+        assert.deepEqual(await check([structured[0], bad]), ['its history could not be read', 'its history could not be read']);
+      }
     }
   });
 }
