@@ -38,8 +38,147 @@ export function openRequests(lines) {
   return { waits: v.filter((x) => x.kind === 'wait').map((x) => x.what), tools: v.filter((x) => x.kind === 'tool').map((x) => x.what) };
 }
 
-// The shells and background agents a session is still waiting on (Shepherd's loop reading, named for the guard).
-export const backgroundOf = (lines) => { const v = loopState(lines); const m = /^waiting on (.+)$/.exec(v.why || ''); return v.working && m ? m[1].split(', ') : []; };
+// The shells and background agents a session is still waiting on (Shepherd's loop reading, named for the guard). Shepherd names them
+// only for a turn that ended by itself, so any other ending (a finished task, a person's stop) is read again as if its turn had
+// just ended. What was running when the app shut the session down is dead by then, so that reading starts after it.
+const TURN_ENDED = ['user.message', 'assistant.message', 'assistant.turn_end'].map((type) => JSON.stringify({ type, data: {} }));
+export const backgroundOf = (lines) => {
+  const waiting = (v) => (v.working && /^waiting on (.+)$/.exec(v.why || '')?.[1].split(', ')) || null;
+  const last = loopState(lines);
+  if (waiting(last) || last.why === 'its turn had ended') return waiting(last) || [];
+  const shut = lines.findLastIndex((l) => l && /"session\.shutdown"/.test(l) && parse(l)?.type === 'session.shutdown');
+  return waiting(loopState([...lines.slice(shut + 1), ...TURN_ENDED])) || [];
+};
+
+// Words for something still to come, in what an agent said last. English only.
+const CLOCK = /\b(?:at|by|until|after|before) \d[\d:.]*(?= ?(?:[ap]m|UTC|GMT|[PMCE][SD]?T|CES?T|BST|o['’]clock|today)\b|\W*$|[,;)]| (?:and|to|on|or|for|if|with)\b)|\bin \d+ ?(?:s|m|h|d|sec|min|hrs?|(?:more )?(?:second|minute|hour|day|week|month)s?)\b|\b\d{1,2}(?::\d\d)? ?[ap]m\b|\b\d{1,2}:\d\d\b|\b(?:tomorrow|tonight|noon|midnight)\b|\bthis (?:morning|afternoon|evening|week|weekend)\b|\bin the (?:morning|afternoon|evening)\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\bin (?:an?|one|two|three|a few|a couple of) (?:\w+ )?(?:second|minute|hour|day|week|month|while|bit|moment)s?\b/i;
+const EVENT = /\b(?:when|once(?! more)|as soon as|until)\b/i;
+const LATER = /\b(?:later|soon|again|next|after|every (?:\d|\w*(?:minute|hour|day|week|morning|evening|night)))\b/i;
+const TELL = /\b(?:tell|update|message|ping|notify) you\b|\blet you know\b|\b(?:post|report|send|share) (?:back|the (?:result|outcome))/i;
+const PROMISE = /\b(?:I|we)(?:['’]ll| will|['’]m going to| am going to|['’]re going to| are going to| plan to| intend to)\b(?! (?:not|never)\b)|^\W*will (?!not\b|never\b)|\b(?:I|we)\b.*\band (?:then )?will (?!not\b|never\b)/i;
+const WATCHING = /\b(?:I['’]m|I am|we['’]re|we are)(?: \w+)? (?:watching|monitoring|polling|holding)\b|\b(?:I|we)(?:['’]ve| have)? (?:set|started|left|scheduled|have)(?: up)? (?:an?|the|my|our) (?:(?!for\b|of\b|in\b)[\w-]+ ){0,2}(?:watch|watcher|timer|reminder|alarm)\b(?! (?:code|test|class|function|module)s?\b)|\bwatch(?:er)? is (?:still )?running\b|\bleft (?:the|a) (?:watch|watcher|timer) (?:on|running)\b/i;
+const HELD = /(?:^\W*|\b(?:I|we|it|this|(?:PR|pull request|release|merge|fix|change|branch)(?: #?\d+)?) )(?:won['’]t|will not|can['’]t|cannot|can not)\b.*\b(?:until|before|without)\b/i;
+const OUTSIDE = /\b(?:reviews?|reviewer|approvals?|releases?|merges?|CI|checks|deploy|you|your|vendor|answer|reply)\b|#\d/i; // what an agent waits for, not what code does
+const SCREEN = /\b(?:page|dialog|button|app|window|screen|form|field|menu)\b/i;
+const HELD_BY = /\b(?:won['’]t|will not|can['’]t|cannot|can not)\b.*\buntil\b(.*)/i;
+const NEXT = /\bnext (?:update|look|check|report)\b/i;
+const NEXT_EVENT = /\bnext (?:update|look|check|report)(?: from me)?(?: is| comes| will (?:be|come))?[:,]? (?:when|once|as soon as|until|after)\b/i;
+const RETURN = /^\W*(?:back(?! (?:to|on)\b(?! (?:this|it|that|the)\b| #\d))|looking|checking|retrying|returning|reporting|resuming|continuing)\b/i;
+const WILL = /\bwill (?:look|check|retry|report|follow up|come back|be back|resume|revisit|try|start|ship|merge)\b/i;
+const WAITS = /\b(?:waiting|awaiting) (?:for|on|until)\b|\bawaiting\b|\bpending\b|\bblocked (?:on|by)\b|\bstill to come\b|(?:^\W*|\bbut |\b(?:have|has|need|needs|left|is) to |\bplease |['’]ll |\bwill |\b(?:I|we) (?:\w+ )?)wait (?:for|on|until)\b|\bwaits (?:for|on)\b(?=.*\b(?:you|your|review|approval|release|merge|CI|checks?|answer|reply)\b)/gi;
+// An offer or a closing remark: nothing is to come unless it also names a time, an event or news to give.
+const IF_WANTED = /^\W*if you(?:['’]d)? (?:want|need|like|prefer|wish)\b/i;
+const OFFER = /\bif you\b|\blet me know\b|\bsay the word\b|\bhappy to\b/i;
+const CLOSING = /\b(?:['’]ll|will|going to) (?:stop|end) (?:here|there)\b|\b(?:['’]ll|will|going to) (?:leave|(?:mark|call|consider)\b.*\b(?:done|complete|completed|finished|closed|resolved))\b/i;
+// Before a wait's words: there is none ("no checks are pending") or it is over ("it was only waiting"). After them: "pending: none".
+const NO_WAIT = /(?:\b(?:nothing|none|nobody|no one)(?: (?!but\b)[\w'’]+){0,3}|(?:\b(?:no longer|not|never)|(?:is|are|do|does)n['’]t)(?: (?:currently|now|actually|just|still|really))?|(?<![\d.])0(?: \w+){0,2}|\b(?:no|zero|any)(?: \w+){0,2}|\b(?:was|were|been|stopped|kept)(?: (?:only|just))?) $/i;
+const NONE_AFTER = /^(?:[^.:]{0,20}:)?\s*(?:none|nothing|nobody|no one|no|0|n\/a)(?=[.!;,]?\s*$|[.!;,]\s)/i;
+// "the pending badge", "tests for pending jobs": the word describes a thing that was built, not a wait.
+const BUILT = /^\W*\w+ed\b[^,;:]*\b(?:the|an?|this|that|its|for|of|with|to|in|on|about) $/i;
+const REPAIRED = /^\W*(?:fixed|resolved|handled|removed|added|tested|covered|documented|cleared|unblocked)\b(?!.*\b(?:and|but|while|still)\b)[^,;:]* $/i;
+const LEFT_WITH = /^\W*(?:opened|merged|pushed|left|submitted|finished)\b.*\bwith $/i;
+const MANY = /\b(?:users|people|customers|clients|jobs|requests|calls|threads|workers)\b/i;
+const THING = /\b(?:the|an?|this|that|its) $/i;
+
+// Whether later work or the closing summary settles words that were still to come. The next step ("I'll run the tests now") is
+// settled by any work. Anything else is settled only by a clause of the summary that says the step was done or the awaited thing
+// happened; a denial ("not released yet") or another pull request's number settles nothing, and a time of day is never settled.
+const SHORT = /\bin (?:\d+|an?|one|two|a few|a couple of) (?:second|minute|moment)s?\b/gi;
+const LATER_ON = /\blater\b|(?<!\bas )\bsoon\b|\bafter (?:the |a |your |my )?(?:next )?(?:release|merge|deploy|review|rollout|launch|lunch|dinner|breakfast|meeting|weekend|holidays?|call)\b|\bafter you\b|\bevery (?:\d|\w*(?:minute|hour|day|week|morning|evening|night))|\bnext (?:week|month|morning|time)\b|\bleave\b.*\brunning\b/i;
+// Somebody by name, or the vendor and the like: "after Sam looks", "when Sam answers". Not CI or PR, which have no small letters.
+const SOMEBODY = /\b(?:after|when|once|until|as soon as|for) (?:[A-Z][a-z]+\b(?! (?:tests?|checks|builds?|CI|lint|jobs?|releases?|deploys?|deployments?)\b)|(?:the|a|our|your) (?:vendor|customer|client|reviewer|owner|team|user))\b/;
+// "after it ships" waits for something outside; "after that" and "after this edit" only order the agent's own steps.
+const AFTER = /\bafter (?!(?:that|this|these|those|\w+ing)\b)(?=.*\b(?:is|are|has|ships?|lands?|pass(?:es)?|signs?|approv\w*|reviews?|releases?|merges?|deploys?|CI|checks|tests|build)\b)/i;
+const PART = /\b(?:rest|remaining|remainder|others?|first|second|half|part|some)\b/i; // half a job done is not the job
+const STAYS = /\b(?:tell|update|message|ping|notify|keep) you\b|\blet you know\b|\bfollow(?:ing)? up\b|\b(?:come|check|report|be) back\b|\brevisit\b|\bkeep (?:an eye|watching|monitoring|checking)\b/i;
+const OPEN = /\b(?:not|never|no|none|nothing|nobody|yet|still|pending|waiting|awaiting|until|once|when|before|will|to be|(?:can|could|may|might|should|must)(?: \w+)? be|is being|opened|started|created|filed)\b|n['’]t\b/i;
+const HAPPENED = /\b(?:pass(?:ed|es)?|green|clean|finished|completed?|done|succeeded|landed|out|live|ready|answered|replied|confirmed|agreed)\b/i;
+const VAGUE = /^(?:look|check|verify|test|validate|confirm|review|see|be|come|go|keep|have|get|do|run|tell|update|let|follow|try|wait|then|also|now|report|post|share|send)$/i;
+const PAST = { write: 'wrote|written', send: 'sent', build: 'built', make: 'made', split: 'split', cut: 'cut' };
+const did = (verb) => new RegExp(`\\b(?:${PAST[verb] || `${verb.replace(/e$/, '').replace(/y$/, '(?:y|i)')}\\w?ed`})\\b`, 'i');
+const RELEASED = /\b(?:released|shipped|published|deployed|live)\b/i, MERGED = /\bmerged\b/i;
+// What is awaited, and what says that it happened. A release or a merge had to pass the checks and the review first.
+const THINGS = [
+  [/\b(?:releas\w*|ships?|deploy\w*|publish\w*|rollout|is out)\b/i, [RELEASED]],
+  [/\b(?:review\w*|approv\w*)\b/i, [RELEASED, MERGED, /\b(?:approved|reviewed)\b/i]],
+  [/\b(?:CI|checks?|build|tests?|lint)\b/i, [RELEASED, MERGED, /^(?!.*\blocal).*\b(?:CI|checks?|tests|build)\b.*\b(?:pass(?:ed|es)?|green|succeeded)\b/i]],
+  [/\b(?:merged?|merges|lands?)\b/i, [RELEASED, MERGED]],
+];
+const CHECKS = THINGS[2];
+const COMMON = new Set('the and for with this that its his her our your from until once when after soon still waiting awaiting pending blocked will all any out finish finishes finished complete completes done pass passes ready'.split(' '));
+function settled(s, worked, summary, said) {
+  const rest = s.replace(SHORT, ''), watching = WATCHING.test(s), event = EVENT.exec(s) || AFTER.exec(s), waits = !!s.match(WAITS);
+  const person = SOMEBODY.exec(s);
+  if (CLOCK.test(rest) || LATER_ON.test(s) || STAYS.test(s) || (person && /\bafter\b/i.test(s))) return false;
+  const step = PROMISE.test(s) ? /(?:['’]ll|\bwill|going to|plan to|intend to) (?:now |then |also )?(\w+)/i.exec(s)?.[1].toLowerCase() : null;
+  if (step && worked && !waits && !event && !watching && rest === s && (summary || !TELL.test(s))) return true;
+  // What the agent had already reported, in this sentence or another, is not the news it waited for.
+  const start = Math.min(...[s.search(PROMISE), s.search(WAITS), event?.index ?? -1, s.length].filter((n) => n >= 0));
+  const reported = said.replace(s, s.slice(0, start));
+  const news = (re, c) => re.test(c) && (!re.test(reported) || (c.match(/#\d+/g) || []).some((x) => !new RegExp(`${x}\\b`).test(reported)));
+  const refs = /#\d/.test(summary) ? s.slice(start).match(/#\d+/g) || s.match(/#\d+/g) || [] : [];
+  const good = summary.replace(/\b(?:(?:with )?(?:no|zero|0)|without(?: any)?) (?:failures|errors|problems|regressions|warnings|conflicts)\b/gi, '');
+  const clauses = good.split(/[.!?;,\n]\s*|\s(?:and|but)\s|\s[-–—]\s/).filter((c) => c && !OPEN.test(c) && !reported.toLowerCase().includes(c.toLowerCase()) && refs.every((x) => new RegExp(`${x}\\b`).test(c)));
+  if (step && !VAGUE.test(step) && !watching && clauses.some((c) => news(did(step), c) && PART.exec(s)?.[0] === PART.exec(c)?.[0])) return true;
+  const awaited = event ? s.slice(event.index) : s;
+  if (person) {
+    const act = /^(?:['’]s (?:\w+ (?=\w))?| (?:to )?)(\w+)/.exec(s.slice(person.index + person[0].length))?.[1].toLowerCase();
+    const thing = act && THINGS.find(([what]) => what.test(act));
+    const name = new RegExp(`\\b${person[0].split(' ').pop()}\\b`, 'i');
+    return clauses.some((c) => (name.test(c) && (HAPPENED.test(c) || /\b(?:looked|approved|reviewed|signed off)\b/i.test(c)))
+      || (thing && thing !== CHECKS && thing[1].some((re) => news(re, c))) || (act && !VAGUE.test(act) && news(did(act), c)));
+  }
+  const thing = THINGS.find(([what]) => what.test(awaited)) || (event ? THINGS.find(([what]) => what.test(s)) : undefined);
+  if (thing?.[1].some((re) => clauses.some((c) => news(re, c)))) return true;
+  const named = (awaited.toLowerCase().match(/[a-z]{3,}|\bci\b/g) || []).filter((w) => !COMMON.has(w)).map((w) => w.replace(/s$/, ''));
+  if (!thing || thing === CHECKS) {
+    if (clauses.some((c) => named.some((w) => (new RegExp(`\\b${w}`, 'i').test(c) && HAPPENED.test(c)) || (!thing && w.length > 4 && did(w).test(c))))) return true;
+  }
+  return !thing && !waits && !event && !watching && rest !== s && clauses.some((c) => news(RELEASED, c) || news(MERGED, c));
+}
+
+function toCome(sentence) {
+  const s = sentence.replace(/"[^"\n]{0,120}"|“[^”\n]{0,120}”/g, '""');
+  const clock = CLOCK.test(s), later = clock || EVENT.test(s) || LATER.test(s);
+  if (PROMISE.test(s) && (later || (TELL.test(s) && !IF_WANTED.test(s)) || !(OFFER.test(s) || CLOSING.test(s)))) return true;
+  if (WATCHING.test(s) || HELD.test(s) || (NEXT.test(s) && clock) || NEXT_EVENT.test(s)) return true;
+  const until = HELD_BY.exec(s)?.[1];
+  if (until && !/\byou (?:can|won)/i.test(s) && !(SCREEN.test(s) && !/\b(?:go out|ship|be (?:released|published|merged))\b/i.test(s)) && (OUTSIDE.test(until) || CLOCK.test(until))) return true;
+  if ((RETURN.test(s) && (clock || EVENT.test(s) || /\b(?:again|later)\b/i.test(s))) || (WILL.test(s) && CLOCK.test(s.replace(/\bin (?:\d+|an?|a few) (?:milli)?seconds?\b/gi, '')))) return true;
+  return [...s.matchAll(WAITS)].some((m) => {
+    const before = s.slice(0, m.index), after = s.slice(m.index + m[0].length);
+    if (NONE_AFTER.test(after)) return false;
+    if (/^but /i.test(m[0]) || /\b(?:has|have) been $/i.test(before)) return true;
+    if (LEFT_WITH.test(before) && OUTSIDE.test(after.trim().split(/\s+/).slice(0, 2).join(' '))) return true;
+    if (/^blocked by$/i.test(m[0]) && MANY.test(before)) return false;
+    if (/^(?:blocked|a?waiting)\b/i.test(m[0]) && REPAIRED.test(before) && !OUTSIDE.test(after)) return false;
+    if (/^pending$/i.test(m[0]) && (BUILT.test(before) || (THING.test(before) && !later && !/\b(?:only|still|left|remains?|remaining)\b/i.test(s)))) return false;
+    return !NO_WAIT.test(before);
+  });
+}
+
+// What the agent last said is still to come ("I'll look at 9am", "waiting for the release"), as its own words, or null. Such a
+// wait leaves nothing else behind, so unclear words count: a wrong one keeps a session open, a missed one loses what somebody was
+// promised. What settles them later: `settled`, and any summary of a later turn.
+export function promiseOf(lines) {
+  let text = '', summary = '', older = false, worked = false;
+  for (const l of lines) {
+    if (!l || !/"(?:assistant\.message|session\.task_complete|user\.message|tool\.execution_start)"/.test(l)) continue;
+    const e = parse(l);
+    if (!e || e.agentId != null) continue;
+    if (e.type === 'user.message') older = true;
+    else if (e.type === 'tool.execution_start' && e.data?.toolName !== 'task_complete') worked = true;
+    else if (e.type === 'assistant.message' && String(e.data?.content ?? '').trim()) { text = String(e.data.content); summary = ''; older = worked = false; }
+    else if (e.type === 'session.task_complete' && String(e.data?.summary ?? '').trim()) { summary = String(e.data.summary); if (older) text = ''; }
+  }
+  for (const said of [text, summary]) {
+    const plain = said.replace(/```[\s\S]*?(?:```|$)/g, '\n').replace(/^\s*>.*$/gm, '').replace(/[`*_]/g, '');
+    for (const sentence of plain.split(/(?<=[.!?])\s+|\n/)) {
+      if ((IF_WANTED.test(sentence) ? sentence.split(/;\s*/) : sentence.split(/;\s*|\s[-–—]+\s/)).some((c) => toCome(c) && !(said === text && settled(c, worked, summary, plain)))) return sentence.trim().slice(0, 160);
+    }
+  }
+  return null;
+}
 
 // Queued messages the app never delivered: still in a `session-queued-restart-recovery:<id>` entry more than FRESH_MS after
 // they were typed. They survive a restart, and nothing else reports them: on 2026-11-19 one
