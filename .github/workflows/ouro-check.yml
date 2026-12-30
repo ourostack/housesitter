@@ -57,6 +57,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           FAILOVER_EVIDENCE: ${{ runner.temp }}/browser-handoff-${{ github.run_id }}
+          OURO_FEEL_PROBE: .ouro-ui/registry/ouro/feel/ouro-feel-probe.js
         run: |
           if [ "${{ github.event_name }}" = workflow_dispatch ]; then
             git fetch --depth=1 origin main

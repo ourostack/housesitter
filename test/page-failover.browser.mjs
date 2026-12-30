@@ -14,6 +14,20 @@ const evidence = process.env.FAILOVER_EVIDENCE;
 if (evidence) fs.mkdirSync(evidence, { recursive: true });
 const origins = Object.fromEntries(['studio', 'mini'].map((name) => [name, `https://${name}.example.ts.net:8443`]));
 
+async function capture(page, label) {
+  if (process.env.OURO_FEEL_PROBE) {
+    const report = await page.evaluate(() => ({
+      layout: window.handoffLayout.stop(),
+      feel: window.ouroFeel.stop(true),
+    }));
+    if (evidence) fs.writeFileSync(path.join(evidence, `${label}-feel.json`), JSON.stringify(report, null, 2));
+    assert.equal(report.feel.measures.opaqueScrollShelf, 0, JSON.stringify(report.feel.evidence.opaqueScrollShelf));
+    assert.ok(report.layout.measures.textOverSkeleton === 0 || report.layout.unmeasured?.textOverSkeleton,
+      JSON.stringify(report.layout));
+  }
+  if (evidence) await page.screenshot({ path: path.join(evidence, `${label}.png`), fullPage: true });
+}
+
 async function fixture(t) {
   const servers = {};
   for (const name of Object.keys(origins)) {
@@ -39,6 +53,16 @@ async function fixture(t) {
   const open = async (viewport = { width: 390, height: 844 }, options = {}) => {
     const context = await browser.newContext({ viewport, reducedMotion: 'reduce', serviceWorkers: 'block' });
     t.after(() => context.close());
+    if (process.env.OURO_FEEL_PROBE) {
+      await context.addInitScript({
+        content: fs.readFileSync(process.env.OURO_FEEL_PROBE, 'utf8') + `
+          window.handoffLayout = window.ouroFeel.layoutStability();
+          addEventListener('DOMContentLoaded', () => window.ouroFeel.watch({
+            case: 'browser-handoff', scroller: '#talk .ouro-messages', rows: '.ouro-message, .ouro-message-note'
+          }), { once: true });
+        `,
+      });
+    }
     const requests = [];
     await context.route('**/*', async (route) => {
       const request = route.request();
@@ -79,12 +103,13 @@ test('original failure: an unavailable local agent leaves a cold visitor without
   await page.waitForTimeout(500);
   assert.equal(await page.locator('#said a').count(), 0);
   assert.equal(requests.filter((r) => r.method === 'POST').length, 0);
-  if (evidence) await page.screenshot({ path: path.join(evidence, '320-original-failure.png'), fullPage: true });
+  await capture(page, '320-original-failure');
 });
 
 test('a cold visitor follows one verified page link, sends once and gets one answer, phone first', async (t) => {
   const { sample, open } = await fixture(t);
   await sample('studio', 'up/false');
+  let answered = 0;
   for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1280, height: 900 }]) {
     const { page, context, requests } = await open(viewport);
     const link = page.getByRole('link', { name: 'Open the answering page' });
@@ -95,7 +120,7 @@ test('a cold visitor follows one verified page link, sends once and gets one ans
     assert.match(await page.locator('#said').innerText(), /Messages and drafts stay on this page/);
     const bounds = await link.boundingBox();
     assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width + 1);
-    if (evidence) await page.screenshot({ path: path.join(evidence, `${viewport.width}-handoff.png`), fullPage: true });
+    await capture(page, `${viewport.width}-handoff`);
     await link.click();
     await page.waitForURL(origins.mini + '/#talk');
     const send = page.getByRole('button', { name: 'Send', exact: true });
@@ -103,11 +128,12 @@ test('a cold visitor follows one verified page link, sends once and gets one ans
     assert.equal(await page.getByRole('textbox', { name: 'Message Housesitter' }).inputValue(), '');
     await page.getByRole('textbox', { name: 'Message Housesitter' }).fill(`Are the synthetic Macs well at ${viewport.width}?`);
     await send.click();
-    await page.getByText('Synthetic answer: the Macs are well.', { exact: false }).last().waitFor();
+    await page.waitForFunction((count) => [...document.querySelectorAll('#said .ouro-message:not([data-from="me"])')]
+      .filter((node) => node.textContent.includes('Synthetic answer: the Macs are well.')).length === count, ++answered);
     assert.equal(requests.filter((r) => r.method === 'POST').length, 1);
     assert.equal(requests.find((r) => r.method === 'POST').name, 'mini');
     assert.equal(requests.filter((r) => r.name === 'studio' && r.method === 'POST').length, 0);
-    if (evidence) await page.screenshot({ path: path.join(evidence, `${viewport.width}-answer.png`), fullPage: true });
+    await capture(page, `${viewport.width}-answer`);
     await page.goto(origins.studio + '/#talk');
     await link.waitFor();
     assert.equal(await page.getByRole('textbox', { name: 'Message Housesitter' }).inputValue(), 'A draft left here');
