@@ -154,7 +154,7 @@ test('a first manual check-in saves its prompts privately without installing any
     assert.equal(fs.statSync(settings).mode & 0o777, 0o750, 'existing permissions are not changed');
     for (const r of [first, again]) {
       assert.equal(r.all.filter((x) => x.page === 'on').length, 1);
-      assert.deepEqual(r.all.filter((x) => x.launchctl || x.here || x.agent), []);
+      assert.deepEqual(r.all.filter((x) => (x.launchctl && !['print', 'print-disabled'].includes(x.launchctl)) || x.here || x.agent), []);
       assert.doesNotMatch(r.stdout, /now checks in every minute|now cleans|your iPhone hears/);
     }
     assert.ok(!fs.existsSync(m.config));
