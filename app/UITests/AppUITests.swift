@@ -13,7 +13,17 @@ private extension XCUIElementQuery {
     private let sample = "http://127.0.0.1:4173"
     private let app = XCUIApplication()
 
-    override func setUp() async throws { continueAfterFailure = false }
+    override func setUp() async throws {
+        continueAfterFailure = false
+        // A late permission prompt must not be accepted by XCTest's default interruption handler.
+        addUIInterruptionMonitor(withDescription: "Decline the sample app's notifications") { alert in
+            let no = alert.buttons["Don’t Allow"].firstMatch
+            guard alert.label.contains("Housesitter"), alert.label.contains("Would Like to Send You Notifications"), no.exists else { return false }
+            self.picture("declining a late notification prompt")
+            no.tap()
+            return true
+        }
+    }
 
     private func launch(adding: Bool = true, _ more: [String] = []) {
         app.launchArguments = ["-fresh", "YES"] + more + (adding ? ["-kvms", "(\"\(sample)\")"] : [])
