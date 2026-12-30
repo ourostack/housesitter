@@ -892,8 +892,16 @@ class Push(PageCase):
             self.assertEqual([w["id"] for w in page.waiting()], [a])
             with patch.object(page, "Agent", side_effect=AssertionError("it has said so already")):
                 self.assertEqual(back(b), (200, {"sent": False}))
-            with page.TELLING:
-                self.assertEqual(back(b)[0], 503, "one is on its way to the agent: ask again")
+            with page.TELLING:  # the agent is slow to take another
+                self.assertEqual(back("9" * 32), (200, {"sent": False}), "it was never told this one")
+                page.claim("8" * 32)
+                self.assertEqual(back("8" * 32)[0], 503, "one is on its way to the agent: ask again")
+            self.assertFalse(page.claim("9" * 32), "and it never will be")
+            for at, sent in (("2020-01-01T00:00:00Z", False), ("2999-01-01T00:00:00Z", True)):
+                page.claim("7" * 32)
+                with patch.object(page, "recent", lambda line: {"events": [{"occurredAt": at, "turnId": "x"}]}):
+                    self.assertEqual(back("7" * 32), (200, {"sent": sent}), "it isn't in the record" if not sent else "the record starts after it")
+                page.save("cancelled.json", [])
             d = "e" * 32
             self.put("waiting.json", [dict(row, id=d)])
             self.assertEqual((page.say({"go": d}), page.say({"go": b})), ((200, {"ok": True, "has": True}), (200, {"ok": True, "has": False})))
@@ -901,8 +909,25 @@ class Push(PageCase):
             self.assertEqual(page.held(page.waiting()), page.waiting(), "and it answers alone after a restart")
         page.TALKING.clear()
         with patch.object(page, "Agent", side_effect=OSError("the agent is down")):
-            self.put("begun.json", [c])
+            self.put("begun.json", {c: "2026-12-28T10:00:00Z"})
             self.assertEqual((back(c), back("d" * 32)), ((200, {"sent": True}), (200, {"sent": False})), "it may have acted on the one it began")
+
+    def test_a_message_given_back_while_the_agent_was_asked_about_it_never_starts(self):
+        turn, line = "a" * 32, MagicMock()
+
+        def ask(method, **more):
+            if method == "session.load":
+                self.assertEqual(page.say({"cancel": turn, "moved": True}), (200, {"sent": False}))
+                return {"events": [], "lastSequence": 0}
+            self.assertNotIn(method, ("turn.start", "turn.say"))
+        line.ask, line.__enter__.return_value = ask, line
+        self.addCleanup(page.TALKING.clear)
+        with patch.object(page, "Agent", lambda: line), patch.object(page, "next_up", lambda: None):
+            self.assertEqual(page.say({"text": "hi", "id": turn, "moves": True})[0], 410)
+            page.save("cancelled.json", [])
+            page.TALKING.add("b" * 32)
+            self.assertEqual(page.say({"text": "hi", "id": turn, "moves": True})[0], 410)
+        self.assertEqual(page.waiting(), [])
 
     def test_a_message_that_was_stuck_here_does_not_start_after_the_phone_gave_up(self):
         with patch.object(page, "AWAY", -1), patch.object(page, "Agent", MagicMock()), patch.object(page, "begin") as begin:
@@ -952,6 +977,10 @@ class Push(PageCase):
             self.assertEqual([("Yes." in x, "3 earlier messages are left out" in x, '"text": "new"' in x) for x in sent], [(True, True, False), (False, False, True), (False, False, False)])
             self.assertEqual([page.about_and_words(x) for x in sent], [("Mac mini", "and now?")] * 3)
             self.assertEqual(len(page.unheard()[0]), 1, "kept until the turn has read it, in case that is cut off")
+        open_one = page.of_before([{"from": "me", "text": "restart it", "unanswered": "yes"}])
+        self.assertIn("don't say it was done", page.asked("and now?", None, open_one))
+        self.assertIn('"unanswered": true', page.asked("and now?", None, open_one))
+        self.assertNotIn("unanswered", sent[0])
         page.keep_before([{"from": "me", "text": str(i)} for i in range(50)])
         page.keep_before([{"from": "me", "text": str(i)} for i in range(50, 100)])
         rows, more = page.unheard()

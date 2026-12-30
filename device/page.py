@@ -574,6 +574,10 @@ def housesitter():
     return None
 
 
+class Refused(ValueError):
+    """The agent's daemon said no, so it did nothing."""
+
+
 class Agent:
     """A line to the agent's daemon on this KVM: one JSON object each way."""
     def __init__(self):
@@ -604,7 +608,7 @@ class Agent:
             if got.get("id") == method:
                 if got.get("ok"):
                     return got["result"]
-                raise ValueError((got.get("error") or {}).get("message"))
+                raise Refused((got.get("error") or {}).get("message"))
         raise OSError("the agent's daemon hung up")
 
     def __iter__(self):
@@ -612,7 +616,8 @@ class Agent:
 
 
 TALKING = set()  # the turns under way
-TELLING = threading.Lock()
+TELLING = threading.Lock()  # held while the agent is told something, which can take as long as it takes to answer
+BOOKS = threading.RLock()  # held only to change what is written here of each message
 READ = [0.0]  # when the owner's app last read the conversation
 APP = "housesitter-push.mendelow-studio.workers.dev"  # the iPhone app's: push/worker.mjs
 PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com|%s)/[!-~]{1,1000}" % re.escape(APP))
@@ -716,11 +721,35 @@ def answered(line, message):
 
 def waiting(change=None):
     """What the owner sent while the agent worked and it hasn't read yet, oldest first. Kept on disk, so a restart loses none."""
-    kept = load("waiting.json", [])
-    if change is not None:
-        kept = change(kept)
-        save("waiting.json", kept)
-    return kept
+    with BOOKS:
+        kept = load("waiting.json", [])
+        if change is not None:
+            kept = change(kept)
+            save("waiting.json", kept)
+        return kept
+
+
+def refuse(turn):
+    """This message never starts here, however late it comes."""
+    with BOOKS:
+        save("cancelled.json", ([t for t in load("cancelled.json", []) if t != turn] + [turn])[-200:])
+        waiting(lambda kept: [w for w in kept if w["id"] != turn])
+
+
+def claim(turn):
+    """Note that the agent may have this message from now on. Returns False for one that was given back."""
+    with BOOKS:
+        if turn in load("cancelled.json", []):
+            return False
+        begun = {t: at for t, at in load("begun.json", {}).items() if t != turn}
+        save("begun.json", dict(list(begun.items())[-199:] + [(turn, stamp())]))
+        return True
+
+
+def unclaim(turn):
+    """The agent said it didn't take it."""
+    with BOOKS:
+        save("begun.json", {t: at for t, at in load("begun.json", {}).items() if t != turn})
 
 
 def job_for(device, wait=25, look=0.5):
@@ -838,7 +867,7 @@ def offline(run=subprocess.run):
 def go(turn):
     """This message is for this KVM alone to answer: the phone that sent it won't send it elsewhere, or none did. Returns whether
     it waits here, and then no phone can take it back."""
-    with TELLING:
+    with BOOKS:
         waiting(lambda kept: [{k: v for k, v in w.items() if k not in ("held", "moves")} if w["id"] == turn else w for w in kept])
         has = any(w["id"] == turn for w in waiting())
     next_up()
@@ -847,24 +876,36 @@ def go(turn):
 
 def take_back(turn):
     """The phone wants to send this message to Housesitter on another KVM, so it must not start here. Returns whether this one
-    keeps it, because the agent has it, or may. Raises while it is still finding out."""
+    keeps it, because the agent has it, or may. Raises while it is still finding out. One the agent was never told goes back at
+    once, so an agent that has frozen holds up nothing it doesn't have."""
+    def ours():
+        w = next((w for w in waiting() if w["id"] == turn), None)
+        return w, turn in TALKING or bool(w) and (w.get("given") in TALKING or not w.get("moves"))
+    with BOOKS:
+        if turn in load("cancelled.json", []):
+            return False  # it said so before, to a phone that had stopped listening
+        if ours()[1]:
+            return True
+        if turn not in load("begun.json", {}):
+            refuse(turn)
+            return False
     if not TELLING.acquire(timeout=3):
         raise OSError("still sending one")
     try:
-        w = next((w for w in waiting() if w["id"] == turn), None)
-        if turn in TALKING or w and (w.get("given") in TALKING or not w.get("moves")):
+        w, keep = ours()
+        if keep:
             return True
-        if not w and turn in load("cancelled.json", []):
-            return False  # it said so before, to a phone that had stopped listening
+        at = load("begun.json", {}).get(turn)
         try:
             with Agent() as line:
                 if (answered if w else told)(line, turn):
                     return True
+                seen = recent(line)["events"]
         except (OSError, ValueError, KeyError):
-            if w and w.get("given") or turn in load("begun.json", []):
-                return True
-        save("cancelled.json", (load("cancelled.json", []) + [turn])[-200:])
-        waiting(lambda kept: [w for w in kept if w["id"] != turn])
+            return True
+        if at and not w and seen and seen[0]["occurredAt"] > at:
+            return True  # what was read of the record starts after it, so it may have been answered
+        refuse(turn)
         return False
     finally:
         TELLING.release()
@@ -878,7 +919,7 @@ def cancel(turn):
         with Agent() as line:
             if told(line, turn):
                 return True
-        save("cancelled.json", (load("cancelled.json", []) + [turn])[-200:])
+        refuse(turn)
         return False
 
 
@@ -925,7 +966,7 @@ def of_before(rows):
         if not isinstance(row, dict) or row.get("from") not in ("me", "agent") or not isinstance(row.get("text"), str) or len(row["text"]) > 8000 \
                 or any(row.get(k) is not None and not line(row[k], 64) for k in ("id", "at", "about")):
             return None
-    return [{k: row[k] for k in ("from", "id", "at", "about", "text") if row.get(k) is not None} for row in rows]
+    return [dict({k: row[k] for k in ("from", "id", "at", "about", "text") if row.get(k) is not None}, **({"unanswered": True} if row.get("unanswered") else {})) for row in rows]
 
 
 def asked(text, about, before=(), more=0):
@@ -935,9 +976,10 @@ def asked(text, about, before=(), more=0):
     only = "You look after every Mac of the owner's, and this is for you alone to answer. The screen, keyboard and power your tools reach are %s's." % own
     if about not in (None, own):
         only = "That is another Mac than the one on your cables. macs says how it is. Work on that one with mac_run, and do nothing to yours for this. " + only
-    earlier = "".join(json.dumps(dict({k: row[k] for k in ("at", "about") if k in row}, said_by="owner" if row["from"] == "me" else "you", text=row["text"])) + "\n" for row in before)
+    earlier = "".join(json.dumps(dict({k: row[k] for k in ("at", "about", "unanswered") if k in row}, said_by="owner" if row["from"] == "me" else "you", text=row["text"])) + "\n" for row in before)
     if earlier:
-        earlier = "[Said with your owner through another of your KVMs, in this same conversation. It has been dealt with there: know it, and answer only what comes after.%s]\n%s\n" % (" %d earlier messages are left out." % more if more else "", earlier)
+        some = " What says unanswered may not have been done there: don't do it, and don't say it was done." if any(row.get("unanswered") for row in before) else ""
+        earlier = "[Said with your owner through another of your KVMs, in this same conversation. It has been dealt with there: know it, and answer only what comes after.%s%s]\n%s\n" % (some, " %d earlier messages are left out." % more if more else "", earlier)
     return "%s[Asked in the app%s. %s]\n\n%s" % (earlier, ", about “%s”" % about if about else "", only, text)
 
 
@@ -969,12 +1011,14 @@ def tell(text, turn, about=None, moves=False, left=lambda: False):
         if moves and (left() or time.monotonic() - came > AWAY):
             raise Untaken("the phone has stopped waiting, and may have sent it elsewhere")
         if not TALKING and all(w.get("held") for w in waiting()):
-            begin(text, turn, about)
-            return True
+            return begin(text, turn, about) is not False
         with Agent() as line:
             if not told(line, turn):
                 w = dict({"id": turn, "text": text, "about": about, "at": stamp()}, **({"moves": True} if moves else {}))
-                waiting(lambda kept: kept + [w])
+                with BOOKS:
+                    if turn in load("cancelled.json", []):
+                        return False  # the phone took it back meanwhile
+                    waiting(lambda kept: kept + [w])
                 add(line, w)
     next_up()
     return True
@@ -984,10 +1028,16 @@ def add(line, w):
     with_others = {k for other in waiting() if other.get("given") in TALKING for k in other["told"]}
     rows, more = unheard()
     rows = [row for row in rows if key(row) not in with_others]
+    if not claim(w["id"]):
+        return
     try:
         turn = next(iter(TALKING))
         if line.ask("turn.say", turnId=turn, messageId=w["id"], message=asked(w["text"], w["about"], rows, more)).get("accepted"):
             waiting(lambda kept: [dict(k, given=turn, told=[key(row) for row in rows]) if k["id"] == w["id"] else k for k in kept])
+        else:
+            unclaim(w["id"])
+    except Refused:
+        unclaim(w["id"])
     except (OSError, ValueError, StopIteration, AttributeError):
         pass  # an older agent, or the turn just ended: it waits for `next_up`
 
@@ -1022,7 +1072,7 @@ def catch_up(wait=5):
 
 def begin(text, turn, about, had=told):
     """Start a turn. The daemon drops it when the line that started it closes, so this holds the line until the turn ends,
-    whoever is still looking."""
+    whoever is still looking. Returns False for a message that was given back."""
     line = Agent()
     try:
         if had(line, turn):
@@ -1031,8 +1081,14 @@ def begin(text, turn, about, had=told):
         line.ask("session.subscribe")
         began = int(time.time() * 1000)
         rows, more = unheard()
-        save("begun.json", (load("begun.json", []) + [turn])[-200:])
-        line.ask("turn.start", turnId=turn, channel="cli", message=asked(text, about, rows, more))
+        if not claim(turn):
+            line.__exit__()
+            return False
+        try:
+            line.ask("turn.start", turnId=turn, channel="cli", message=asked(text, about, rows, more))
+        except Refused:
+            unclaim(turn)
+            raise
         note_heard([key(row) for row in rows])
     except (OSError, ValueError, KeyError):
         line.__exit__()

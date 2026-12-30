@@ -81,6 +81,7 @@ import Testing
         await until("an answer in under a minute") { answers("second", talk) == 1 }
         #expect(talk.outgoing == nil && talk.trouble == nil)
         #expect(b.heard.last?.contains(#""text": "Studio answers: first""#) == true, "the other knows what was said on the first")
+        #expect(b.heard.last?.contains("unanswered") == false)
 
         try a.plug()
         await until("it is back") { talk.said.map(\.text) == ["first", "Studio answers: first", "second", "Garage answers: second"] }
@@ -310,6 +311,7 @@ import Testing
         #expect(talk.said.contains { $0.text == words })
         await talk.send("third")
         await until("the other answers that") { answers("third", talk) == 1 }
+        #expect(b.heard.last?.contains(#""unanswered": true"#) == true, "it isn't told that this was done")
         try FileManager.default.removeItem(at: a.folder.appending(path: "down"))
         await until("it never arrived, so you can send it again") { talk.outgoing?.text == words && talk.outgoing?.state == .failed }
         #expect(turns(words, a, b) == 0)
@@ -360,6 +362,50 @@ import Testing
         #expect(turns("hello", a, b) == 1 && answers("hello", talk) == 1)
     }
 
+    @Test(arguments: [0, 20]) func youAreToldOfWhatTheAgentDiedOnAfterYouLeave(_ seconds: Int) async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        await talk.send("first")
+        await until("both are up") { answers("first", talk) == 1 }
+        await talk.send("restart it, then the agent dies")
+        try await Task.sleep(for: .seconds(seconds))
+        following.cancel()
+        #expect(talk.unfinished)
+        #expect(await !talk.finish())
+        #expect(turns("restart it, then the agent dies", b) == 0)
+    }
+
+    @Test func aFrozenAgentHoldsUpNothingItWasNeverTold() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("slowly count the Macs")
+        await until("it is at work") { talk.working }
+        await talk.send("older")
+        await until("it waits there") { talk.canSend && talk.said.contains { $0.text == "older" && $0.waiting } }
+        a.unplug()
+        try a.mark("frozen")
+        try a.plug()
+        await talk.send("newer")
+        await until("the other answers") { answers("newer", talk) == 1 && talk.canSend }
+        #expect(turns("newer", a, b) == 1 && turns("older", b) == 0)
+    }
+
+    @Test func whatIsMeantForAJobReachesItAfterAHiccup() async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let (talk, following) = open(a, b, store)
+        defer { following.cancel() }
+        await talk.send("slowly count the Macs")
+        await until("it is at work") { talk.working }
+        try a.mark("slow", "3")
+        try a.mark("unknown")
+        await talk.send("stop")
+        try await Task.sleep(for: .seconds(1))
+        try FileManager.default.removeItem(at: a.folder.appending(path: "unknown"))
+        await until("it is with the job") { talk.canSend && talk.said.contains { $0.text == "stop" && $0.waiting } }
+        #expect(turns("stop", b) == 0)
+    }
+
     @Test func theOtherAnswersWhenOnlyTheAgentIsDown() async throws {
         let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
         let (talk, following) = open(a, b, store)
@@ -380,7 +426,12 @@ import Testing
         await talk.send("first")
         await until("both are up") { answers("first", talk) == 1 }
         await talk.send("slowly count, then Studio loses power")
-        try await Task.sleep(for: .seconds(25))
+        await until("you can go on") { talk.canSend }
+        await talk.send("next")
+        await until("the other answers that") { answers("next", talk) == 1 }
+        #expect(talk.said.contains { $0.from == .app && $0.text.contains("stopped answering before it finished this") })
+        try a.plug()
+        await until("it is settled") { !talk.unfinished && talk.canSend && talk.said.contains { $0.text == "It was stopped before it finished." } }
         #expect(turns("slowly count, then Studio loses power", b) == 0)
     }
 

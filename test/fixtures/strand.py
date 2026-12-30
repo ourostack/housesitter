@@ -6,7 +6,7 @@ What the agent does goes by the owner's words: "slowly" is work that never ends,
 "then <name> loses power" that KVM takes the message and is gone before it says so. A file called `down` in <folder> stops the agent
 alone, `older` makes the page one that can't give a message back, `broken` makes everything answer 502, as when only the page is
 down, `unknown` makes it unable to tell who asks, `slow` holds the number of seconds it takes to read out the conversation, and `heavy`
-how many the agent takes to look something up, when it takes nothing into its job either. "then the agent dies" stops the agent as it is told."""
+how many the agent takes to look something up, when it takes nothing into its job either. With `frozen` the agent takes what it is asked and never replies. "then the agent dies" stops the agent as it is told."""
 import importlib.util
 import json
 import os
@@ -49,6 +49,8 @@ class Daemon(socketserver.StreamRequestHandler):
     def handle(self):
         if os.path.exists(os.path.join(home, "down")):
             return
+        if os.path.exists(os.path.join(home, "frozen")):
+            threading.Event().wait()
         for raw in self.rfile:
             q = json.loads(raw)
             p, result = q["params"], {}

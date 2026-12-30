@@ -104,7 +104,7 @@ extension Alerts {
     public func unsent() async {
         let words = UNMutableNotificationContent()
         words.title = "Housesitter"
-        words.body = "Your last message hasn’t arrived yet. Open the chat to send it."
+        words.body = "Your last message may not have arrived. Open the chat to check."
         words.userInfo = ["kind": Kind.answer.rawValue]
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "unsent", content: words, trigger: nil))
     }
