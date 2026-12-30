@@ -433,14 +433,18 @@ async function fleetCheckIn(opt, json, password = null) {
   }
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
   fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
-  const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
+  // Prompts that cannot be saved look new at every check, so the page would never name one: a second place to save them.
+  const promptFiles = [path.dirname(silentKvmsPath()), Copilot.stateDir()].map((d) => path.join(d, 'check-in-prompts.json'));
+  const { file: saveTo, refused } = opt.uninstall ? { file: promptFiles[0], refused: [] } : Prompts.whereToSave(promptFiles);
+  if (refused.length) console.error(`Open prompts cannot be saved: ${refused.join('; ')}. ${saveTo ? `They are saved in ${saveTo} for now` : 'The page cannot say which are waiting'}. Make the file writable for this user`);
+  const promptsFile = saveTo ?? promptFiles[0], seen = Prompts.savedPrompts(promptsFile);
   // Only the worker below reads words, since each read may open a tab in Orca. A box it has not read yet counts as waiting.
   const { say: prompts } = opt.uninstall ? { say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), words: async () => null, loginSession: undefined, looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { say: [] }; });
   // Only --install and the job add a cleaner: a check-in by hand never installs one.
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[fleet.kind === 'work' ? null : pushLineProblem()].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...(saveTo ? [] : ['it cannot save which prompts are open, so one may be waiting on its screen']), ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[fleet.kind === 'work' ? null : pushLineProblem()].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
   const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
@@ -488,7 +492,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
   // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
   if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
-  return told.every((t) => t.ok) && spotlight?.ok !== false && marks?.ok !== false && line?.ok !== false ? 0 : 1;
+  return told.every((t) => t.ok) && saveTo && spotlight?.ok !== false && marks?.ok !== false && line?.ok !== false ? 0 : 1;
 }
 
 // build-sweep's launchd job, which `build-sweep --install` and a check-in both add.

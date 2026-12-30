@@ -16,14 +16,10 @@ const loader = `
   import path from 'node:path';
   import { syncBuiltinESMExports } from 'node:module';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
-  const mkdir = fs.mkdirSync, write = fs.writeFileSync;
+  const mkdir = fs.mkdirSync;
   fs.mkdirSync = (p, opts) => {
     if (made.denySettings && p === path.join(process.env.HOME, '.config', 'housesitter')) throw Object.assign(new Error('settings directory refused'), { code: 'EACCES' });
     return mkdir(p, opts);
-  };
-  fs.writeFileSync = (p, ...args) => {
-    if (made.failPrompts && String(p).endsWith('check-in-prompts.json')) throw Object.assign(new Error('prompt state write failed'), { code: 'EIO' });
-    return write(p, ...args);
   };
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'getuid', { value: () => 501 });
@@ -328,13 +324,32 @@ test('a manual check-in stops at a refused settings directory', (t) => {
   assert.ok(!fs.existsSync(m.plist));
 });
 
-test('a manual check-in still reaches the page when its worker cannot save the prompts, and the worker says so', (t) => {
-  const m = mac(t), r = m.run([], { failPrompts: true, windows: [{ owner: 'SecurityAgent', id: 7, width: 300 }] });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.all.filter((x) => x.page === 'on').length, 1);
-  assert.match(r.stderr, /Could not observe prompts: prompt state write failed; the next check will try again/);
-  assert.ok(!fs.existsSync(m.config));
-  assert.ok(!fs.existsSync(m.plist));
+test('a prompt that cannot be saved in its usual file still reaches the page, by hand and from the minute job', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
+  const waiting = 'a password or keychain prompt is waiting on its screen', unsaved = /cannot save which prompts are open/;
+  for (const byHand of [true, false]) {
+    const m = byHand ? mac(t) : mac(t, { ...on, tell: 'ferry' });
+    const usual = path.join(path.dirname(m.config), 'check-in-prompts.json');
+    const spare = path.join(m.dir, 'Library', 'Caches', 'housesitter', 'restart-copilot', 'check-in-prompts.json');
+    const look = (minute) => {
+      const made = { minute, promptCase: 'live' }, r = byHand ? m.run([], made) : m.job(made);
+      const { problems } = r.all.find((x) => x.page === 'on').record;
+      return { status: r.status, stderr: r.stderr, waiting: problems.includes(waiting), unsaved: problems.some((x) => unsaved.test(x)) };
+    };
+    fs.mkdirSync(path.dirname(usual), { recursive: true });
+    fs.writeFileSync(usual, '[]', { mode: 0o400 });
+    for (const [minute, isWaiting] of [[0, false], [1, true], [2, true]]) {
+      const r = look(minute);
+      assert.deepEqual([r.status, r.waiting, r.unsaved], [0, isWaiting, false], r.stderr);
+      assert.match(r.stderr, /Open prompts cannot be saved: EACCES.*They are saved in .*restart-copilot/);
+    }
+    fs.chmodSync(spare, 0o400);
+    const neither = look(3);
+    // A launchd job exits 0 for trouble it has told: here, the page.
+    assert.deepEqual([neither.status, neither.unsaved], [byHand ? 1 : 0, true], neither.stderr);
+    fs.chmodSync(usual, 0o600);
+    assert.deepEqual(((r) => [r.status, r.unsaved, /cannot be saved/.test(r.stderr)])(look(4)), [0, false, false]);
+    assert.equal(look(5).waiting, true, 'back in the usual file, it is reported as usual');
+  }
 });
 
 test('on a new Mac the minute job is installed before the iPhone is promised an alert', (t) => {

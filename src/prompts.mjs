@@ -217,6 +217,21 @@ export function savedPrompts(file) {
   return readJson(file, []).map((w) => (typeof w === 'string' ? { key: w, owner: w.replace(/ \d+$/, ''), at: iso(fs.statSync(file).mtimeMs), earlier: true } : w));
 }
 
+/** The first of these files that can be saved to, or null, and what kept each one before it from being used. Nothing is
+ *  written: the worker may be saving the same file. */
+export function whereToSave(files) {
+  const refused = [];
+  for (const file of files) {
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      try { fs.closeSync(fs.openSync(file, 'r+')); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; fs.accessSync(path.dirname(file), fs.constants.W_OK); }
+      return { file, refused };
+    } catch (e) { refused.push(e.message); }
+  }
+  return { file: null, refused };
+}
+
 const sent = ({ told, tried_at, ...w }) => w;
 
 /** Tells this Mac's agent about each prompt that has stayed up for five minutes, once. `up` is what openPrompts gave, and
