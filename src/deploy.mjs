@@ -18,7 +18,7 @@ import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { WATCH as MEMORY } from './memory.mjs';
 import { HANDS } from './mac-jobs.mjs';
-import { CLEANERS, KEEP_AWAKE } from './recovery.mjs';
+import { CLEANERS, KEEP_AWAKE, SWEEP } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;
@@ -227,7 +227,7 @@ function planJob({ label, text, cur, bin, liveBinPath, stopped = false }) {
     const next = text.replace(/(<key>ProgramArguments<\/key>\s*<array>)[\s\S]*?(\s*<\/array>)/, (m, open, close) => `${open}${KEEP_AWAKE.program.map((a) => `\n    <string>${esc(a)}</string>`).join('')}${close}`);
     return { label, rewrite: true, next, scripts: [], runsLive: false, keepAlive: true };
   }
-  const next = rewriteArgs(text, pick);
+  let next = rewriteArgs(text, pick);
   const scripts = [];
   let runsLive = args.some((a) => pick(a).startsWith(cur + path.sep));
   const scriptRe = toolPathRe(bin);
@@ -242,6 +242,8 @@ function planJob({ label, text, cur, bin, liveBinPath, stopped = false }) {
     if (out !== body) scripts.push({ file: a, next: out });
     runsLive ||= out.includes(liveBinPath);
   }
+  // A sweep's job from before it was Interactive gets hardly any time on a busy Mac.
+  if (label === SWEEP && runsLive && !next.includes('<key>ProcessType</key>')) next = next.replace(/\s*<\/dict>\s*<\/plist>\s*$/, '\n  <key>ProcessType</key><string>Interactive</string>\n</dict>\n</plist>\n');
   // Keep-awake names no copy of this tool, but a deploy that took it out and was stopped still has to put it back.
   if (next === text && !scripts.length && !runsLive && !(stopped && label === KEEP_AWAKE.label)) return { label, action: 'left' };
   return { label, rewrite: next !== text, next, scripts, runsLive, keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text) };
@@ -458,14 +460,14 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     const out = !loaded && CLEANERS.includes(label);
     if (out && !dry) fs.rmSync(note, { force: true });
     const noted = !out && (noteText !== null || mine.has(label));
-    const reload = (loaded && plan.rewrite) || (noted && (!loaded || !argsLive(launchctl, uid, label, liveBinPath, plan)));
+    const reload = (loaded && plan.rewrite) || (noted && (!loaded || !argsLive(launchctl, uid, label, liveBinPath, plan) || !typeLive(launchctl, uid, label, plan)));
     const kick = !reload && loaded && (plan.scripts.length > 0 || (plan.keepAlive && plan.runsLive && noted));
     if (noted && !dry) toRun.push({ label, keepAlive: plan.keepAlive, noteText });
     if (reload) {
-      if (dry) jobs.push({ label, action: 'would-reload', detail: 'its bin path is rewritten, then it is reloaded' });
+      if (dry) jobs.push({ label, action: 'would-reload', detail: 'its launchd job is rewritten, then it is reloaded' });
       else {
         const r = reloadJob({ label, file, uid, launchctl, sleep });
-        if (r.ok) jobs.push({ label, action: 'reloaded', detail: `its bin path now runs the live release (${r.attempts} bootstrap ${r.attempts === 1 ? 'try' : 'tries'})` });
+        if (r.ok) jobs.push({ label, action: 'reloaded', detail: `its launchd job was rewritten, and now runs the live release (${r.attempts} bootstrap ${r.attempts === 1 ? 'try' : 'tries'})` });
         else { unloaded.push({ label, command: `launchctl bootstrap gui/${uid} ${file}` }); jobs.push({ label, action: 'reload-failed', detail: r.error }); }
       }
     } else if (kick) {
@@ -544,6 +546,12 @@ function runOnce({ label, uid, launchctl, sleep, runWait }) {
 function argsLive(launchctl, uid, label, liveBinPath, plan) {
   const m = String(launchctl(['print', `gui/${uid}/${label}`]).stdout || '').match(/^\targuments = \{([\s\S]*?)^\t\}/m);
   return !m || m[1].includes(liveBinPath) || !programArgs(plan.next).includes(liveBinPath);
+}
+
+// Whether launchd loaded the job as Interactive when its plist says so: a deploy stopped before the reload leaves the old one loaded.
+function typeLive(launchctl, uid, label, plan) {
+  const type = String(launchctl(['print', `gui/${uid}/${label}`]).stdout || '').match(/^\tspawn type = (\w+)/m)?.[1];
+  return !type || type === 'interactive' || !/<key>ProcessType<\/key>\s*<string>Interactive</.test(plan.next);
 }
 
 // A job that always runs must still be the same process a few seconds later: one that cannot start is running for a moment too.

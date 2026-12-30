@@ -493,7 +493,7 @@ async function checkInThisMac({ opt, json, password, cfg, fleet, said, job, send
 }
 
 // build-sweep's launchd job, which `build-sweep --install` and a check-in both add.
-const sweepJob = () => ({ label: Rec.SWEEP, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'build-sweep', '--if-due', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 600, logName: 'housesitter-build-sweep.launchd.log' });
+const sweepJob = () => ({ label: Rec.SWEEP, program: [Watch.stableNode(process.execPath), Deploy.liveBin(fileURLToPath(import.meta.url)), 'build-sweep', '--if-due', '--quiet'], env: { PATH: '/usr/bin:/bin:/usr/sbin', HOME: os.homedir() }, every: 600, interactive: true, logName: 'housesitter-build-sweep.launchd.log' });
 
 // `build-sweep`: only disk-prune's build-output stage (src/disk-prune.mjs `buildSweep`), over the worktrees of every repository
 // under `disk_prune.repo_roots`. --install writes its launchd job, which runs it with --if-due every ten minutes.
@@ -507,7 +507,10 @@ async function buildSweepCmd() {
   if (!opt.now && !opt['if-due'] && !opt['dry-run']) throw new Refusal('input-invalid', 'build-sweep removes files, so say when: --now runs it now, --dry-run lists what it would remove, --install runs it daily, and every 10 min under the disk floor (disk_prune.floor_gib).');
   const hostDisk = loadConfig().disk_prune || {};
   const dd = Disk.realDiskDeps({ state: Copilot.stateDir(), ...Disk.repoRootsOf(hostDisk) });
-  const r = await Disk.buildSweep({ dry_run: !!opt['dry-run'], if_due: !!opt['if-due'], t: Disk.diskPruneSettings(hostDisk) }, dd, (l) => { if (!json && !opt.quiet) console.log(l); });
+  let stop = null; // started with the first stage, so a check that finds nothing due starts none
+  const onStage = opt['dry-run'] ? undefined : (name) => { stop ??= Disk.sweepHardStop(); stop.stage(name); };
+  const r = await Disk.buildSweep({ dry_run: !!opt['dry-run'], if_due: !!opt['if-due'], onStage, t: Disk.diskPruneSettings(hostDisk) }, dd, (l) => { if (!json && !opt.quiet) console.log(l); });
+  await stop?.done();
   if (json) emit(r);
   else if (!opt.quiet || r.removed?.length) say(Disk.buildSweepSummary(r));
   return 0;

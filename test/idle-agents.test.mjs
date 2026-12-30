@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp } from '../src/disk-prune.mjs';
+import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp, sweepHardStop } from '../src/disk-prune.mjs';
 import { ASIDE, EMPTYING, SAVE, isXcodeOutput, sweepIdleScratch } from '../src/idle-agents.mjs';
 
 const GIB = 1073741824, HOUR = 3600000, ON = diskPruneSettings({ idle_agents: true });
@@ -445,6 +445,74 @@ test('listing the temp folders takes longer than a run has, and every one still 
     assert.deepEqual(fs.readdirSync(root).sort(), ['a-small', ...names.slice(0, -1)]);
     assert.deepEqual([...new Set(checked)].sort(), names);
   } finally { m.done(); }
+});
+
+test('a git that never answers cannot carry a run past its time, and the folder it was asked about stays', async () => {
+  const m = mac(), root = path.join(m.home, 'shared'), slow = path.join(m.home, 'slow-git');
+  try {
+    fs.writeFileSync(slow, '#!/bin/sh\nexec sleep 300\n', { mode: 0o755 });
+    m.clone(path.join(root, 'checkout')); write(path.join(root, 'checkout', 'node_modules', 'big.bin'), Buffer.alloc(SAVE.file + 1)); age(root);
+    const real = realDiskDeps({ home: m.home, state: path.join(m.home, 'st'), sharedTmp: path.join(m.home, 'tmp'), claudeTmp: path.join(m.home, 'tmp'), userTmp: path.join(m.home, 'user', 'T'), tempRoots: [root], repoRoots: [path.join(m.home, 'code')], laneRoots: [], gitPath: slow });
+    const more = { ...real, now: m.deps.now, usage: m.deps.usage, sweepLog: m.deps.sweepLog, endBy: (at) => real.endBy(at - 60000), idle() { return { ...real.idle.call(this), processes: () => [], locked: () => false }; }, openSnapshot: () => () => false }; // no minute's grace
+    const began = Date.now();
+    await m.sweep(SHORT, {}, more);
+    assert.ok(Date.now() - began < 40000, `it took ${Date.now() - began} ms`);
+    assert.ok(fs.existsSync(path.join(root, 'checkout', '.git')));
+    // Past the end nothing answers as if it had looked.
+    write(path.join(root, 'old', 'f')); age(path.join(root, 'old'));
+    const old = path.join(root, 'old');
+    assert.ok(m.deps.quietSince(old, HOUR)); m.deps.endBy(Date.now() - HOUR);
+    assert.equal(m.deps.quietSince(old, HOUR), false); assert.equal(m.deps.openSnapshot()(old), true); assert.equal(m.deps.buildCommands(), null); assert.equal(m.deps.idle().processes(), null); assert.equal(m.deps.idle().locked(old), true); assert.notEqual(m.deps.scratchSaved(old), true);
+    // A folder already being removed is still finished.
+    m.deps.remove(old); assert.ok(!fs.existsSync(old));
+  } finally { m.done(); }
+});
+
+test('a run cut short keeps the place of the stages it finished, and does not count as a whole run', async () => {
+  const m = mac(), file = path.join(m.home, 'st', 'build-sweep.json'), stages = [];
+  try {
+    write(file, JSON.stringify({ at: 5, next: { builds: '/an/old/place' } }));
+    const idle = () => ({ ...m.deps.idle(), tempFolders: () => { throw new Error('stopped'); } });
+    await assert.rejects(m.sweep(ON, { onStage: (s) => stages.push(s) }, { idle }), /stopped/);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(saved.at, 5); assert.equal(saved.next.builds, null, 'the builds were gone through');
+    assert.equal(stages[0], 'build output'); assert.ok(stages.length > 1, stages.join());
+  } finally { m.done(); }
+});
+
+test("another user's temp folders are left alone and not measured", async (t) => {
+  const m = mac(), root = path.join(m.home, 'shared'), uid = process.getuid(), measured = [];
+  const more = { idle: () => ({ ...m.deps.idle(), processes: () => [], locked: () => false }), openSnapshot: () => () => false, size: (d, o) => { measured.push(d); return m.deps.size(d, o); } };
+  try {
+    for (const n of ['one', `two${EMPTYING}`]) write(path.join(root, n, 'big.bin'), Buffer.alloc(SAVE.file + 1));
+    age(root);
+    const mine = t.mock.method(process, 'getuid', () => uid + 1);
+    const r = await m.sweep(ON, {}, more);
+    assert.deepEqual(fs.readdirSync(root).sort(), ['one', `two${EMPTYING}`]);
+    assert.equal(Object.entries(r.kept).find(([k]) => /another user owns it/.test(k))?.[1], 1, JSON.stringify(r.kept));
+    assert.ok(!measured.some((d) => d.startsWith(root)), measured.join());
+    mine.mock.restore();
+    await m.sweep(ON, {}, { ...more, idle: () => ({ ...more.idle(), saved: () => true }) });
+    assert.deepEqual(fs.readdirSync(root), []);
+  } finally { m.done(); }
+});
+
+test('a sweep stuck in a call that never returns is ended, and its log names the stage', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-')), state = path.join(home, 'st');
+  try {
+    write(path.join(state, 'build-sweep.json'), JSON.stringify({ at: 5, next: { builds: '/a' } }));
+    const code = `const { sweepHardStop } = await import(${JSON.stringify(new URL('../src/disk-prune.mjs', import.meta.url).href)});
+      const s = sweepHardStop({ ms: 500, home: ${JSON.stringify(home)}, state: ${JSON.stringify(state)} }); s.stage('temp folder');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);`;
+    const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'inherit' });
+    assert.equal(await new Promise((ok) => p.on('exit', (_, signal) => ok(signal))), 'SIGKILL');
+    const log = fs.readFileSync(path.join(home, 'Library', 'Logs', 'housesitter', 'build-sweep.jsonl'), 'utf8'), row = JSON.parse(log);
+    assert.ok(log.endsWith('}\n')); assert.equal(row.action, 'hung'); assert.equal(row.stage, 'temp folder');
+    const saved = JSON.parse(fs.readFileSync(path.join(state, 'build-sweep.json'), 'utf8'));
+    assert.ok(saved.at > 5, 'the same run does not start again ten minutes later'); assert.deepEqual(saved.next, { builds: '/a' });
+    // One that ends in time is not touched.
+    const s = sweepHardStop({ ms: 300, home, state }); await s.done(); await new Promise((ok) => setTimeout(ok, 500));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test('a run that ends while it clears folders gives none of them a new change time, and every folder goes in the end', async () => {
