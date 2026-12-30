@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { memoryProblems, memoryUsers, tellAgent } from '../../src/memory.mjs';
+import { lookAtTable, memoryProblems, memoryUsers, tellAgent } from '../../src/memory.mjs';
 import { record } from '../../src/check-in.mjs';
 
 export const TOP = 'PID MEM COMMAND\n11 16384M copilot\n12 8192M+ copilot\n13 6144M claude\n14 20M Playwright\n15 80M Chrome for Testing';
@@ -16,6 +16,10 @@ export async function memoryReport(state, mode = 'open', now = Date.now()) {
     ...(closed ? { closed: at } : {}),
     events: [{ key: closed ? 'closed' : 'box 7', at, times: 1, line: closed ? 'The memory box is no longer on the screen.' : "macOS's memory box is open." }],
   }));
+  if (mode === 'table') {
+    fs.rmSync(path.join(state, 'memory.json'));
+    await lookAtTable({ state, now, deps: { table: async () => ({ used: 820, limit: 1000 }), clock: () => now }, st: { at, boxes: [], events: [], paused: {}, marked: {} } });
+  }
   const users = async () => {
     if (mode === 'unavailable') throw new Error('fictional top timed out');
     return memoryUsers(TOP);
