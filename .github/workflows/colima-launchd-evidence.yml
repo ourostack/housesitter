@@ -1,0 +1,182 @@
+name: Colima launchd evidence (diagnostic only)
+on:
+  push:
+    branches: [lane/colima-complete-evidence-1524]
+    paths: [.github/workflows/colima-launchd-evidence.yml]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Observe installed jobs and compare synthetic controls
+        shell: bash
+        run: |
+          sw_vers
+          printf 'Image: %s %s\n' "$ImageOS" "$ImageVersion"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { spawnSync } from 'node:child_process';
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import { colimaJobProtection } from './src/colima-disks.mjs';
+
+          const dirs = [path.join(os.homedir(), 'Library/LaunchAgents'), '/Library/LaunchAgents',
+            '/Library/LaunchDaemons', '/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'];
+          function inventory() {
+            const hash = createHash('sha256');
+            const issues = [];
+            for (const [index, dir] of dirs.entries()) {
+              let names;
+              try {
+                let parent = '/';
+                for (const component of dir.split('/').filter(Boolean)) {
+                  parent = path.join(parent, component);
+                  if (!fs.lstatSync(parent).isDirectory()) throw Object.assign(new Error('Not a directory'), { code: 'ENOTDIR' });
+                }
+                names = fs.readdirSync(dir).filter((name) => name.endsWith('.plist')).sort();
+              }
+              catch (error) {
+                issues.push([index, error.code]);
+                continue;
+              }
+              hash.update(JSON.stringify([dir, names]));
+              for (const name of names) {
+                const file = path.join(dir, name);
+                try {
+                  const st = fs.lstatSync(file, { bigint: true });
+                  hash.update(JSON.stringify([name, ...['dev', 'ino', 'ctimeNs', 'mtimeNs', 'size', 'mode'].map((k) => String(st[k])),
+                    st.isSymbolicLink() ? fs.readlinkSync(file) : null]));
+                }
+                catch (error) {
+                  // Don't publish user job names or read file contents during the inventory.
+                  issues.push([index, createHash('sha256').update(name).digest('hex'), error.code]);
+                }
+              }
+            }
+            return { digest: hash.digest('hex'), issues };
+          }
+          const before = inventory();
+          console.log(JSON.stringify({ metadataBefore: before }));
+          const diagnostic = '/Library/LaunchDaemons/SessionManagerPlugin.plist';
+          const label = 'session-manager-plugin';
+          const labelOnly = (job) => job?.Label === label && Object.keys(job).length === 1;
+          function sourceShape() {
+            let fd;
+            try {
+              if (!fs.lstatSync('/Library').isDirectory() || !fs.lstatSync(path.dirname(diagnostic)).isDirectory()) return 'unsafe-parent';
+              fd = fs.openSync(diagnostic, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+              const st = fs.fstatSync(fd);
+              if (!st.isFile() || st.size > 65536) return 'not-small-regular';
+              const bytes = Buffer.alloc(st.size + 1);
+              const size = fs.readSync(fd, bytes);
+              if (size !== st.size) return 'unstable';
+              const input = bytes.subarray(0, size);
+              const parsed = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '-'], {
+                input, encoding: 'utf8', timeout: 5000,
+              });
+              if (parsed.error || parsed.status !== 0) return parsed.error?.code ?? 'invalid-plist';
+              const job = JSON.parse(parsed.stdout);
+              return labelOnly(job) ? `label-only:${createHash('sha256').update(input).digest('hex')}` : 'changed';
+            } catch (error) {
+              if (error instanceof SyntaxError) return 'invalid-json';
+              if (error.code) return error.code;
+              throw error;
+            } finally {
+              if (fd !== undefined) fs.closeSync(fd);
+            }
+          }
+          const shape = sourceShape();
+          console.log(JSON.stringify({ diagnostic, shape }));
+
+          function classify({ status, error, signal, stdout, stderr }, source) {
+            if (error) return { outcome: error.code };
+            if (signal) return { outcome: 'signal', signal };
+            if (status !== 0) {
+              const outcome = /could not find domain/i.test(stderr) ? 'no-domain' :
+                /permission denied|not permitted|not privileged|access denied/i.test(stderr) ? 'denied' :
+                /could not find service/i.test(stderr) ? 'no-service' : 'unclassified';
+              return { outcome, status };
+            }
+            const fields = (key) => stdout.split('\n').filter((line) => line.startsWith(`\t${key} =`))
+              .map((line) => line.slice(key.length + 3).trim());
+            const paths = fields('path');
+            const programs = fields('program');
+            const plist = paths.length === 1 ? paths[0] : null;
+            const program = programs.length === 1 && path.isAbsolute(programs[0]) ? programs[0] : null;
+            const attribution = !source ? 'unverified' : !plist ? 'unreported' : plist === source ? 'path-match' : 'different-path';
+            return { outcome: 'found', attribution, executable: attribution === 'path-match' ? program : null };
+          }
+          const success = (plist, program) => ({ status: 0, stdout: `\tpath = ${plist}\n${program ? `\tprogram = ${program}\n` : ''}` });
+          for (const executable of ['/usr/bin/true', '/usr/bin/false']) {
+            assert.deepEqual(classify(success(diagnostic, executable), diagnostic),
+              { outcome: 'found', attribution: 'path-match', executable });
+          }
+          assert.equal(classify(success('/elsewhere.plist', '/usr/bin/true'), diagnostic).attribution, 'different-path');
+          assert.equal(classify(success(diagnostic, '/usr/bin/true')).attribution, 'unverified');
+          assert.equal(classify(success(diagnostic), diagnostic).executable, null);
+          const output = success(diagnostic, '/usr/bin/true').stdout;
+          assert.equal(classify({ status: 0, stdout: output + '\tprogram = relative\n' }, diagnostic).executable, null);
+          assert.equal(classify({ status: 0, stdout: output + '\tpath =\n' }, diagnostic).attribution, 'unreported');
+          assert.equal(classify({
+            status: 0, stdout: `\tpath = ${diagnostic}\n\targuments = {\n\t\tprogram = /usr/bin/false\n\t}\n`,
+          }, diagnostic).executable, null);
+          assert.equal(classify({
+            status: 0, stdout: `\targuments = {\n\t\tpath = ${diagnostic}\n\t}\n\tprogram = /usr/bin/false\n`,
+          }, diagnostic).attribution, 'unreported');
+          assert.equal(classify({ ...success(diagnostic, '/usr/bin/true'), status: 1, stderr: 'Permission denied' }, diagnostic).outcome, 'denied');
+          assert.equal(classify({ error: { code: 'ETIMEDOUT' } }, diagnostic).outcome, 'ETIMEDOUT');
+          function service(target, source) {
+            return classify(spawnSync('/bin/launchctl', ['print', target], { encoding: 'utf8', timeout: 5000 }), source);
+          }
+          const known = service('system/com.apple.logd', '/System/Library/LaunchDaemons/com.apple.logd.plist');
+          const missing = service('system/org.ourostack.colima-evidence-no-such-fixture');
+          console.log(JSON.stringify({ known, missing }));
+          for (const domain of ['system', `user/${process.getuid()}`, `gui/${process.getuid()}`]) {
+            const scope = domain.split('/')[0];
+            console.log(JSON.stringify({ scope, label, observationOnly: true,
+              ...service(`${domain}/${label}`, shape.startsWith('label-only:') ? diagnostic : undefined) }));
+          }
+          const shapeAfter = sourceShape();
+          const after = inventory();
+          console.log(JSON.stringify({ shapeAfter, metadataAfter: after }));
+
+          const home = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'colima-evidence-'));
+          const agents = path.join(home, 'LaunchDaemons');
+          fs.mkdirSync(agents);
+          const file = path.join(agents, 'fixture.plist');
+          const observe = (jobDirs, reader) => {
+            const result = colimaJobProtection({
+              home, root: path.join(home, '.colima'), dirs: jobDirs, readJob: reader,
+              stat: (f) => fs.lstatSync(f, { bigint: true, throwIfNoEntry: false }), until: Date.now() + 90_000,
+            });
+            assert.ok(result, 'job scan timed out');
+            return { incomplete: result.incomplete, evidence: Boolean(result.evidence) };
+          };
+          fs.writeFileSync(file, '');
+          const withoutProgram = observe([agents], () => ({ Label: label }));
+          const withProgram = observe([agents], () => ({ Label: label, Program: '/usr/bin/true' }));
+          const unreadable = observe([agents], () => null);
+          const missingDir = observe([path.join(home, 'missing')], () => assert.fail('Read job in missing directory'));
+          assert.deepEqual(withoutProgram, { incomplete: true, evidence: false });
+          assert.deepEqual(withProgram, { incomplete: false, evidence: true });
+          assert.deepEqual(unreadable, withoutProgram);
+          assert.deepEqual(missingDir, withoutProgram);
+          console.log(JSON.stringify({ withoutProgram, withProgram, unreadable, missingDir }));
+
+          assert.equal(known.outcome, 'found');
+          assert.equal(known.attribution, 'path-match');
+          assert.ok(known.executable);
+          assert.equal(missing.outcome, 'no-service');
+          assert.match(shape, /^label-only:[0-9a-f]{64}$/);
+          assert.equal(shapeAfter, shape);
+          assert.deepEqual(after, before);
+          assert.ok(after.issues.every(([index, code]) => index === 0 && code === 'ENOENT'));
+          JS
