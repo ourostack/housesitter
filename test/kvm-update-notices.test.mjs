@@ -159,6 +159,38 @@ test('a late combined receipt covers both failures and routes both recoveries', 
   assert.match(attempts[2].text, /plugin is up to date again/);
 });
 
+test('a combined alert checkpoint retains both recipients after an interruption', async () => {
+  const { attempts, online, route } = pluginOutbox();
+  const plugin = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const both = { ...plugin, whys: { ...plugin.whys, sitter: 'look' } };
+  online.add('caretaker');
+  let saved;
+  await assert.rejects(tellOfUpdates([both], {}, route('caretaker'), undefined, undefined, (next) => {
+    saved = JSON.parse(JSON.stringify(next));
+    if (attempts.length) throw new Error('test interruption');
+  }), /test interruption/);
+  const good = await pluginUpdate(pluginCurrent).result;
+  assert.deepEqual(await tellOfUpdates([good], saved, route('bystander')), {});
+  assert.deepEqual(attempts.map(({ to }) => to), ['caretaker', 'caretaker', 'caretaker']);
+  assert.match(attempts[1].text, /sitter is up to date again/);
+  assert.match(attempts[2].text, /plugin is up to date again/);
+});
+
+test('a late receipt from before confirmed recovery does not hide a new episode', async () => {
+  const { attempts, receipts, online, route } = pluginOutbox();
+  const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;
+  const good = await pluginUpdate(pluginCurrent).result;
+  let state = await tellOfUpdates([missing], {}, route('caretaker'));
+  state = await tellOfUpdates([good], state, route('caretaker'));
+  receipts.set(attempts[0].inboundKey, 'caretaker');
+  online.add('caretaker');
+  state = await tellOfUpdates([missing], state, route('caretaker'));
+  assert.equal(attempts.length, 2);
+  assert.match(attempts[1].text, /manifest is missing/);
+  assert.notEqual(attempts[1].inboundKey, attempts[0].inboundKey);
+  assert.deepEqual(await tellOfUpdates([good], state, route('caretaker')), {});
+});
+
 test('an older plugin receipt cannot hide a diagnosis that recurs after a different alert', async () => {
   const { attempts, receipts, online, route } = pluginOutbox();
   const missing = await pluginUpdate(pluginUnknown('manifest-missing')).result;

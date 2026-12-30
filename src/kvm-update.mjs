@@ -159,23 +159,26 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
       else next[r.name] = { told, since, ...(recipients.length ? { sitterRecipients: [...new Set(recipients)] } : {}), ...(recovered.length ? { recoveredRecipients: [...new Set(recovered)] } : {}), ...(pluginNotices.length ? { pluginNotices } : {}) };
     };
     const sender = (to) => to === tell.recipient ? tell : tell.forRecipient?.(to);
+    const rememberSitterRecipient = (to) => {
+      if (!recipients.includes(to)) recipients.push(to);
+      recovered = recovered.filter((recipient) => recipient !== to);
+    };
     for (const entry of pluginNotices) {
       const send = sender(entry.to);
       for (const [identity, { key, parts, previous }] of Object.entries(entry.pending)) {
         if (!send?.received?.(key)) continue;
         entry.heard = true;
         delete entry.pending[identity];
-        if ('sitter' in parts && !recipients.includes(entry.to)) {
-          recipients.push(entry.to);
-          recovered = recovered.filter((recipient) => recipient !== entry.to);
-        }
+        if ('sitter' in parts) rememberSitterRecipient(entry.to);
         for (const [part, why] of Object.entries(parts)) {
+          if (part === 'plugin' && entry.closed) continue;
           if (told[part] !== previous[part]) continue;
           if (due.some(([current, reason]) => current === part && reason === why)
               || (part === 'sitter' && r.sitter?.state === 'current')) told[part] = why;
         }
       }
     }
+    const needsNotice = due.some(([part, why]) => told[part] !== why);
     const sendFailure = async (send, recipient) => {
       if (!r.whys.plugin || !recipient) return send(notice);
       let entry = pluginNotices.find((row) => row.to === recipient && !row.closed);
@@ -183,7 +186,6 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         entry = { to: recipient, id: randomUUID(), pending: {} };
         pluginNotices.push(entry);
       }
-      const why = r.whys.plugin;
       const parts = Object.fromEntries(due);
       const previous = Object.fromEntries(due.map(([part]) => [part, told[part]]));
       const identity = JSON.stringify([parts, previous]);
@@ -194,7 +196,8 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
       if (sent.ok) {
         entry.heard = true;
         delete entry.pending[identity];
-        told.plugin = why;
+        Object.assign(told, parts);
+        if ('sitter' in parts) rememberSitterRecipient(recipient);
         remember();
         save(next);
       }
@@ -252,13 +255,12 @@ export async function tellOfUpdates(results, before, tell, now = Date.now(), log
         try { log(text); } catch { /* the log is a courtesy */ }
       }
     }
-    if (due.some(([part, why]) => told[part] !== why)) {
+    if (needsNotice) {
       const t = tell.recipient && notified.has(tell.recipient) ? { ok: true } : await sendFailure(tell, tell.recipient);
       if (t.ok) {
         Object.assign(told, Object.fromEntries(due));
         if (due.some(([part]) => part === 'sitter') && tell.recipient) {
-          recipients = [...new Set([...recipients, tell.recipient])];
-          recovered = recovered.filter((recipient) => recipient !== tell.recipient);
+          rememberSitterRecipient(tell.recipient);
         }
       }
     }
