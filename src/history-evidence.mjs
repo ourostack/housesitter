@@ -15,6 +15,7 @@ const BACKGROUND = new Set([
 // escapes and the surrounding JSON, even when collapsing large arrays of output.
 function largeRecord(background) {
   const bytes = [], containers = [];
+  const footerBytes = background.footerBytes();
   let string = false, escape = 0, keptEscape = false, count = 0, elided = false;
   let previous = [], suffix = [];
   const put = (byte) => { bytes.push(byte); if (bytes.length > TAIL) throw new Error('history structure exceeds its read budget'); };
@@ -58,7 +59,7 @@ function largeRecord(background) {
           if (keep) put(byte);
           else {
             elided = true;
-            if (suffix.length >= 256) { previous = suffix; suffix = []; }
+            if (suffix.length >= footerBytes) { previous = suffix; suffix = []; }
             suffix.push(byte);
           }
           if (byte === 92) { escape = -1; keptEscape = keep; }
@@ -107,6 +108,15 @@ function backgroundEvidence(deadline) {
     if (open) records.push(record);
   };
   return {
+    footerBytes() {
+      // A JSON escape can take six bytes per code unit of the echoed ID.
+      let length = 0;
+      for (const line of starts.values()) {
+        const { toolName, arguments: args } = JSON.parse(line).data;
+        if (toolName === 'read_bash') length = Math.max(length, String(args.shellId ?? '').length);
+      }
+      return Math.min(TAIL, 256 + 6 * length);
+    },
     observe(event, text) {
       const d = event.data || {};
       if (event.type === 'session.shutdown' || event.type === 'session.start' || event.type === 'session.resume') {

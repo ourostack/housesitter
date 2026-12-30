@@ -76,13 +76,14 @@ for (const compressed of [false, true]) {
   test(`${format}: long read results still allow a later end, and structured output can finish`, async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'history-read-'));
     const finish = event('session.task_complete');
-    const start = [
-      event('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'build' } }),
+    const launch = (shellId) => [
+      event('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId } }),
       event('tool.execution_complete', { toolCallId: 'b', result: 'Started' }),
     ];
-    const read = (content) => [
-      ...start,
-      event('tool.execution_start', { toolCallId: 'r', toolName: 'read_bash', arguments: { shellId: 'build' } }),
+    const start = launch('build');
+    const read = (content, shellId = 'build') => [
+      ...launch(shellId),
+      event('tool.execution_start', { toolCallId: 'r', toolName: 'read_bash', arguments: { shellId } }),
       event('tool.execution_complete', { toolCallId: 'r', result: { content } }),
     ];
     const check = (events) => decisions(home, 'fixture', [...events, finish].join('\n'), compressed);
@@ -93,8 +94,10 @@ for (const compressed of [false, true]) {
     assert.deepEqual(await check([...lines, event('session.shutdown')]), [null, null]);
     assert.deepEqual(await check(read(`${'x'.repeat(5 * 1024 * 1024)} file not found\n<shellId: build still running>`)), running);
     assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\nfile not found`)), running);
-    assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\nno shell profile: file not found`)), running);
-    assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\n<shellId: build completed with exit code 0>`)), [null, null]);
+    for (const id of ['build', 'w'.repeat(512)]) {
+      assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\nno shell profile: file not found`, id)), running);
+      assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\n<shellId: ${id} completed with exit code 0>`, id)), [null, null]);
+    }
     for (const result of [Array(5120).fill('x'.repeat(1024)), Array(36864).fill('x'.repeat(253)), Array(9216).fill({ text: 'x'.repeat(1024) })]) {
       const structured = [
         event('tool.execution_start', { toolCallId: 'v', toolName: 'view' }),
