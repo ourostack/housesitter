@@ -30,7 +30,10 @@ struct AskedView: View {
     }
 
     @ViewBuilder private var list: some View {
-        if fleet.reachedAny == false {
+        if let trouble = fleet.wantedTrouble {
+            Entry(text: "Can’t read off-network reports", why: trouble, alarm: true)
+        }
+        if fleet.reachedAny == false, !fleet.hasOffNetworkReports {
             Unreachable()
         } else if let wanted = fleet.wanted, !wanted.told {
             Text("None of your Macs say what they were asked yet. They do once Housesitter on them is up to date.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
@@ -123,7 +126,10 @@ private struct ThingView: View {
         let house = Paint(scheme)
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if fleet.reachedAny == false {
+                if let trouble = fleet.wantedTrouble {
+                    Entry(text: "Can’t read off-network reports", why: trouble, alarm: true)
+                }
+                if fleet.reachedAny == false, !fleet.hasOffNetworkReports {
                     AskedView.Unreachable()
                 } else if fleet.wanted == nil {
                     Text("Asking your Macs…")
