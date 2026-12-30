@@ -59,19 +59,20 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 export const NOTICE = 'This is a notice: reply in one line, take no action.';
 
 export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000,
-  session = 'housesitter', program = null, accepted = null, inboundKey, why, quiet = false, spawn = spawnChild }) {
+  session = 'housesitter', program = null, accepted = null, inboundKey, why, quiet = false, replyFile = null, spawn = spawnChild }) {
   return new Promise((res) => {
     const log = path.join(state, 'told-replies.log');
     fs.mkdirSync(state, { recursive: true });
-    const fd = quiet ? null : fs.openSync(log, 'a');
-    const from = quiet ? 0 : fs.fstatSync(fd).size;
+    const fd = replyFile ? fs.openSync(replyFile, 'wx', 0o600) : quiet ? null : fs.openSync(log, 'a');
+    const from = quiet || replyFile ? 0 : fs.fstatSync(fd).size;
     const [cmd, ...args] = program ?? [bin, 'run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', session, '--message', notice ? `${text}\n\n${notice}` : text];
     if (inboundKey) args.push('--inbound-key', inboundKey);
     if (why) args.push('--why', why);
+    if (replyFile) args.push('--json');
     let child;
-    try { child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd ?? 'ignore', fd ?? 'ignore'] }); }
+    try { child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd ?? 'ignore', replyFile ? 'ignore' : fd ?? 'ignore'] }); }
     finally { if (fd !== null) fs.closeSync(fd); }
-    const said = () => (quiet ? '' : fs.readFileSync(log).subarray(from).toString().trim());
+    const said = () => (quiet || replyFile ? '' : fs.readFileSync(log).subarray(from).toString().trim());
     let over = false;
     function done(code, stderr = '', timedOut = false) {
       over = true;

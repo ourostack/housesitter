@@ -6,6 +6,11 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+    inputs:
+      peer-proof:
+        description: Run the isolated Mac peer proof against the head commit or a published v0.x.y tag
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -146,6 +151,67 @@ jobs:
             echo '| --- | --- |'
             awk '/^# (tests|pass|fail|skipped) / {printf "| %s | %s |\n", $2, $3}' "$RUNNER_TEMP/recipient-proof.tap"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+  peer-reply:
+    name: original peer reply on an isolated Mac
+    if: inputs.peer-proof != ''
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Install exact Housesitter and Ouro builds in a temporary prefix
+        env:
+          PROOF_REF: ${{ inputs.peer-proof }}
+          OURO_TAG: v2-2.0.8
+        shell: bash
+        run: |
+          prefix="$RUNNER_TEMP/peer-proof"
+          mkdir -p "$prefix/native"
+          if [[ "$PROOF_REF" == head ]]; then
+            package="git+file://$GITHUB_WORKSPACE#$GITHUB_SHA"
+            proof_sha="$GITHUB_SHA"
+          elif [[ "$PROOF_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            package="github:ourostack/housesitter#$PROOF_REF"
+            proof_sha=$(git ls-remote https://github.com/ourostack/housesitter.git "refs/tags/$PROOF_REF^{}" | cut -f1)
+            if [[ -z "$proof_sha" ]]; then
+              proof_sha=$(git ls-remote https://github.com/ourostack/housesitter.git "refs/tags/$PROOF_REF" | cut -f1)
+            fi
+            test -n "$proof_sha"
+          else
+            echo 'Use head or a published v0.x.y tag for the Mac peer proof' >&2
+            exit 2
+          fi
+          npm install --prefix "$prefix" --no-audit --no-fund "$package"
+          target="$(uname -m | sed 's/^arm64$/aarch64/')-apple-darwin"
+          archive="ouro-v2-$OURO_TAG-$target.tar.gz"
+          source="https://github.com/ourostack/ouroboros/releases/download/$OURO_TAG"
+          curl --fail --silent --show-error --location "$source/$archive" --output "$prefix/$archive"
+          curl --fail --silent --show-error --location "$source/SHA256SUMS.txt" --output "$prefix/SHA256SUMS.txt"
+          (cd "$prefix"; grep -F " $archive" SHA256SUMS.txt | shasum -c)
+          tar -xf "$prefix/$archive" -C "$prefix/native" --strip-components=1
+          {
+            echo "Housesitter source: $proof_sha"
+            node "$prefix/node_modules/@ouro.bot/housesitter/bin/housesitter.mjs" --version
+            "$prefix/native/ouro-v2" --version
+          } | tee "$prefix/versions.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prove the original turn answers, retries do not duplicate, and silence stays silent
+        shell: bash
+        run: |
+          prefix="$RUNNER_TEMP/peer-proof"
+          # A short pathname leaves room for Ouro's Unix-domain socket inside the test bundle.
+          export TMPDIR="$(mktemp -d /tmp/peer.XXXXXX)"
+          trap 'rmdir "$TMPDIR"' EXIT
+          PEER_PROOF_PACKAGE="$prefix/node_modules/@ouro.bot/housesitter" PEER_PROOF_OURO="$prefix/native/ouro-v2" \
+            node --test --test-name-pattern='native peer proof|late keyed peer answer' test/peer.test.mjs | tee "$prefix/result.tap"
+          grep -E '^# (Hosted peer proof:|tests |pass |fail )' "$prefix/result.tap" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-mac-peer-reply
+          path: |
+            ${{ runner.temp }}/peer-proof/versions.txt
+            ${{ runner.temp }}/peer-proof/result.tap
   ci:
     name: ci
     if: always()

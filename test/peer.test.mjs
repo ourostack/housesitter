@@ -2,15 +2,18 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { setTimeout as pause } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { peer, stamp, fileTime, O_TO_H, H_TO_O, OWNER } from '../src/peer.mjs';
 import { ghCliToken } from '../src/outbox.mjs';
 import { peerWatch } from '../src/peer-watch.mjs';
+import { startTurn } from '../src/recovery.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url));
 const scratchRoot = process.env.TMPDIR; // the sandbox setup.mjs removes
@@ -59,6 +62,244 @@ const setup = async (extraEnv = {}) => {
   const log = () => fs.readFileSync(path.join(dir, 'peer-log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   return { gists, gh, dir, env, time, make, patches, queue, log, p: make() };
 };
+
+test('the original own-trust peer turn returns its final answer, or intentionally stays silent', async (t) => {
+  const { gists, gh, dir, time, make, patches } = await setup();
+  t.after(() => gh.close());
+  const receipts = new Set(), turns = [];
+  const reply = (id, text) => {
+    gists[H_TO_O][`${stamp(time.now)}-${id}.json`] = JSON.stringify({ id, at: new Date(time.now).toISOString(), text });
+  };
+  const watch = () => peerWatch({
+    p: make(), dir, home: dir, agent: 'ada', ouro: '/bin/ouro', bin: 'hs', clock: () => time.now,
+    probe: async () => true, has: (key) => receipts.has(key),
+    exec: async () => ({ code: 1, stderr: 'ada runs on ouro-v2' }),
+    turn: (opts) => startTurn({ ...opts, spawn: (_, argv, { stdio }) => {
+      const key = argv[argv.indexOf('--inbound-key') + 1];
+      receipts.add(key);
+      turns.push(argv);
+      const child = Object.assign(new EventEmitter(), { unref() {} });
+      const text = turns.length === 1 ? 'NO_REPLY is the marker. The fixture is ready.' : 'no_reply';
+      fs.writeSync(stdio[1], JSON.stringify({ ax: 'outcome/1', state: 'done', data: { status: 'completed', text } }));
+      queueMicrotask(() => child.emit('exit', 0));
+      return child;
+    } }),
+  });
+
+  reply('000000a1', 'Is the fixture ready?');
+  await watch().tick();
+  const answers = () => Object.values(gists[O_TO_H]).map(JSON.parse);
+  assert.deepEqual(answers().map(({ re, text }) => [re, text]), [['000000a1', 'NO_REPLY is the marker. The fixture is ready.']]);
+  assert.equal(turns.length, 1, 'no later turn passes the answer on');
+  assert.equal(turns[0].includes('--trust'), false, 'Ouro still decides trust exactly as before');
+  const prompt = turns[0][turns[0].indexOf('--message') + 1];
+  assert.match(prompt, /final answer.*reply.*NO_REPLY/s);
+  assert.doesNotMatch(prompt, /peer send/);
+
+  reply('000000a2', 'Thanks, no answer needed.');
+  await watch().tick();
+  await watch().tick();
+  assert.equal(turns.length, 2);
+  assert.equal(patches().length, 1, 'neither silence nor another tick sends a reply');
+});
+
+test('a late keyed peer answer survives watcher restart and reuses its file after an interrupted send', async (t) => {
+  const { gists, gh, dir, time, make, patches } = await setup();
+  t.after(() => gh.close());
+  gists[H_TO_O]['20261109T120000Z-000000a1.json'] = JSON.stringify({ id: 'a1', at: new Date(time.now).toISOString(), text: 'Is it ready?' });
+  const attempts = [];
+  let accepted = false, lost = true;
+  const watch = () => {
+    const p = make(), send = p.send;
+    p.send = async (...args) => {
+      const sent = await send(...args);
+      if (lost) { lost = false; throw new Error('watcher stopped just after sending'); }
+      return sent;
+    };
+    return peerWatch({
+      p, dir, home: dir, agent: 'ada', ouro: '/bin/ouro', bin: 'hs', clock: () => time.now,
+      probe: async () => true, has: () => accepted, exec: async () => ({ code: 1, stderr: 'ada runs on ouro-v2' }),
+      turn: async ({ inboundKey, replyFile }) => {
+        attempts.push({ inboundKey, replyFile });
+        if (attempts.length === 2) {
+          accepted = true;
+          fs.writeFileSync(replyFile, JSON.stringify({ ax: 'outcome/1', state: 'done', data: { status: 'duplicate', text: 'already handled' } }));
+        }
+        return { code: 0 };
+      },
+    });
+  };
+  await watch().tick();
+  time.now += 60e3;
+  await watch().tick();
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].inboundKey, attempts[1].inboundKey);
+  assert.equal(patches().length, 0, 'a duplicate receipt is not a reply');
+  fs.writeFileSync(attempts[0].replyFile, JSON.stringify({ ax: 'outcome/1', state: 'done', data: { status: 'completed', text: 'Yes, it is ready.' } }));
+  await assert.rejects(watch().tick(), /stopped just after sending/);
+  time.now += 30e3;
+  await watch().tick();
+  await watch().tick();
+  assert.equal(attempts.length, 2, 'retrying the send never starts a new turn');
+  assert.equal(patches().length, 2, 'the interrupted write was retried once');
+  assert.deepEqual(patches()[0].body, patches()[1].body, 'both writes refer to the identical gist file and message');
+  assert.deepEqual(Object.values(gists[O_TO_H]).map((s) => JSON.parse(s).text), ['Yes, it is ready.']);
+});
+
+const nativeOuro = process.env.PEER_PROOF_OURO;
+const installed = process.env.PEER_PROOF_PACKAGE;
+const proofModule = (name) => installed ? import(pathToFileURL(path.join(installed, 'src', `${name}.mjs`))) : import(`../src/${name}.mjs`);
+
+test('native peer proof: the original own-trust turn answers over the link once', { skip: !nativeOuro, timeout: 60000 }, async (t) => {
+  const { peer: installedPeer } = await proofModule('peer');
+  const { peerWatch: installedWatch } = await proofModule('peer-watch');
+  const { startTurn: installedTurn } = await proofModule('recovery');
+  const { hasIt } = await proofModule('check-in');
+  const { DatabaseSync } = await import('node:sqlite');
+  const home = fs.mkdtempSync(path.join(scratchRoot, 'native-'));
+  const bundle = path.join(home, 'AgentBundles', 'ada.ouro');
+  const dir = path.join(home, 'peer');
+  const lane = { provider: 'github-copilot', model: 'synthetic-peer' };
+  fs.mkdirSync(path.join(bundle, 'psyche'), { recursive: true });
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(bundle, 'agent.json'), JSON.stringify({ name: 'ada', outward: lane, inner: lane, senses: {}, desk: false, autoUpdate: false }));
+  fs.writeFileSync(path.join(bundle, 'psyche', 'SOUL.md'), 'You are a synthetic peer in a disposable test.');
+
+  const requests = [];
+  const modelPaths = [];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const model = http.createServer(async (req, res) => {
+    modelPaths.push(`${req.method} ${req.url}`);
+    if (req.method === 'GET' && req.url.endsWith('/models')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        object: 'list',
+        data: [{ id: lane.model, object: 'model', supported_endpoints: ['/chat/completions'], capabilities: {
+          family: 'synthetic', type: 'chat', supports: { streaming: true, tool_calls: true },
+          limits: { max_context_window_tokens: 128000, max_output_tokens: 4096 },
+        } }],
+      }));
+      return;
+    }
+    if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) { res.writeHead(404).end(); return; }
+    const body = JSON.parse((await req.toArray()).join(''));
+    requests.push(body);
+    const text = requests.length === 1 ? 'The synthetic fixture is ready.' : 'NO_REPLY';
+    if (requests.length === 1) await held;
+    const base = { id: 'synthetic-completion', object: 'chat.completion.chunk', model: lane.model };
+    const chunks = [
+      { ...base, choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] },
+      { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+      { ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
+    ];
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(chunks.map((o) => `data: ${JSON.stringify(o)}\n\n`).join('') + 'data: [DONE]\n\n');
+  });
+  await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { release(); model.closeAllConnections(); await new Promise((resolve) => model.close(resolve)); });
+  const credentials = path.join(home, 'fixture-credential.json');
+  fs.writeFileSync(credentials, JSON.stringify({ token: 'synthetic-not-a-credential', base_url: `http://127.0.0.1:${model.address().port}` }), { mode: 0o600 });
+  const env = {
+    HOME: home, USERPROFILE: home, TMPDIR: home, TMP: home, TEMP: home, PATH: process.env.PATH,
+    ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
+  };
+  const ready = path.join(bundle, 'state', 'daemon.json');
+  const children = new Set();
+  const launch = (file, args, opts) => {
+    const child = spawn(file, args, { ...opts, cwd: home, env });
+    const done = once(child, 'close');
+    children.add(child);
+    void done.then(() => children.delete(child), () => children.delete(child));
+    return { child, done };
+  };
+  t.after(async () => {
+    await Promise.all([...children].map(async (child) => {
+      const done = once(child, 'close');
+      child.kill();
+      await done;
+    }));
+    assert.equal(children.size, 0);
+  });
+  const daemon = launch(nativeOuro, ['up', '--foreground', '--bundle', bundle, '--addr', '127.0.0.1:0', '--credential-file', credentials], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let daemonError = '';
+  let turnError = '';
+  daemon.child.stderr.setEncoding('utf8').on('data', (text) => { daemonError += text; });
+  const until = async (label, check) => {
+    const end = Date.now() + 15000;
+    while (Date.now() < end) {
+      if (await check()) return;
+      assert.equal(daemon.child.exitCode, null, `the disposable daemon exited: ${daemonError}`);
+      await pause(100);
+    }
+    const replyDir = path.join(dir, 'peer-replies');
+    const results = fs.existsSync(replyDir) ? fs.readdirSync(replyDir).map((file) => fs.readFileSync(path.join(replyDir, file), 'utf8')) : [];
+    assert.fail(`${label} (${modelPaths.join(', ')}): ${turnError || daemonError || results.join('\n') || 'no result'}`);
+  };
+  await until('daemon ready', () => fs.existsSync(ready));
+  const gists = { in: {}, out: {} };
+  const gh = await fakeGists(gists);
+  t.after(() => gh.close());
+  const insert = (id, text) => {
+    const at = Date.now();
+    gists.in[`${stamp(at)}-${id}.json`] = JSON.stringify({ id, at: new Date(at).toISOString(), text });
+  };
+  const attempts = [];
+  const pending = () => Object.values(JSON.parse(fs.readFileSync(path.join(dir, 'peer-watch.json'), 'utf8')).replies);
+  const journal = () => {
+    const db = new DatabaseSync(path.join(bundle, 'state', 'ouro.db'), { readOnly: true });
+    try { return db.prepare("SELECT idempotency_key, payload FROM inbound_journal WHERE idempotency_key LIKE 'housesitter-peer:%'").all(); }
+    finally { db.close(); }
+  };
+  const received = (key) => process.platform === 'win32' ? journal().some((row) => row.idempotency_key === key) : hasIt('ada', key, { home });
+  const watch = () => installedWatch({
+    p: installedPeer({ dir, from: 'fixture@mac', token: 'synthetic-gist-token', env: { HOUSESITTER_GITHUB_API: gh.url, HOUSESITTER_PEER_IN: 'in', HOUSESITTER_PEER_OUT: 'out' } }),
+    dir, home, agent: 'ada', bin: 'housesitter', probe: async () => true,
+    has: received,
+    turn: (opts) => installedTurn({ ...opts, bin: nativeOuro, waitMs: 5000, spawn: (file, args, options) => {
+      assert.equal(args.includes('--trust'), false);
+      attempts.push(args);
+      const { child } = launch(file, args, { ...options, stdio: [options.stdio[0], options.stdio[1], 'pipe'] });
+      child.stderr.setEncoding('utf8').on('data', (text) => { turnError += text; });
+      return child;
+    } }),
+  });
+
+  insert('000000a1', 'Is the synthetic fixture ready?');
+  await watch().tick();
+  await until('the original turn reaches the model', () => requests.length === 1);
+  const key = attempts[0][attempts[0].indexOf('--inbound-key') + 1];
+  assert.equal(received(key), true);
+  assert.deepEqual(journal().map((row) => row.idempotency_key), [key]);
+  assert.equal(JSON.parse(journal()[0].payload).trust, 'own');
+  assert.deepEqual(gists.out, {}, 'the held turn has not answered yet');
+  await watch().tick();
+  assert.equal(attempts.length, 1);
+  release();
+  await until('the original completed answer reaches the other peer', async () => {
+    await watch().tick();
+    return Object.keys(gists.out).length === 1;
+  });
+  assert.deepEqual(Object.values(gists.out).map((value) => {
+    const { re, text, to, op } = JSON.parse(value);
+    return { re, text, to, op };
+  }), [{ re: '000000a1', text: 'The synthetic fixture is ready.', to: 'housesitter', op: undefined }]);
+  assert.equal(requests.length, 1, 'one original model turn; there is no later turn to relay its reply');
+
+  const replay = launch(nativeOuro, attempts[0], { stdio: 'ignore' });
+  assert.equal((await replay.done)[0], 0);
+  await watch().tick();
+  assert.equal(requests.length, 1, 'the same inbound key does not start another model turn');
+  assert.deepEqual(journal().map((row) => row.idempotency_key), [key]);
+  assert.equal(Object.keys(gists.out).length, 1);
+
+  insert('000000a2', 'Thanks; no reply needed.');
+  await watch().tick();
+  await until('intentional silence settles', async () => { await watch().tick(); return pending().length === 0; });
+  assert.equal(attempts.length, 2);
+  assert.equal(requests.length, 2);
+  assert.equal(gh.requests.filter((r) => r.method === 'PATCH').length, 1, 'only the one correlated answer was sent');
+  assert.match(fs.readFileSync(path.join(dir, 'peer-watch.log'), 'utf8'), /no peer reply needed for 000000a2/);
+  console.log('Hosted peer proof: one original keyed answer, one gist write, no new model call after replay, intentional silence.');
+});
 
 test('peer send: the first goes at once, one immutable file in the Ouroboros-to-Housesitter gist; files over a day old go in the same PATCH', async () => {
   const { gists, gh, p, time, patches, queue, log } = await setup();
@@ -213,6 +454,7 @@ test('housesitter peer send, flush and inbox from the shell; the queue outlives 
   assert.equal((await cli(['peer', 'shout'], e)).status, 2);
   const help = (await cli(['help', 'peer', 'send'], e)).stdout;
   assert.match(help, /housesitter peer send <text>/);
+  assert.match(help, /housesitter peer send <text> --why "the person asked"/);
   assert.match((await cli(['help', 'peer', 'flush'], e)).stdout, /housesitter peer flush/);
   await gh.close();
 });
@@ -233,7 +475,7 @@ test('peer watch wakes the agent once per new message, marks nothing read and ne
   await w.tick();
   assert.equal(x.calls.length, 1);
   assert.deepEqual(x.calls[0].slice(0, 4), ['/bin/ouro', 'msg', '--to', 'ouroboros']);
-  assert.match(x.calls[0][6], /^1 new message from Housesitter on the peer link:\n\n\[2026-11-09T11:59:00Z, id a1\] the Mac is at the login window\n\nTo answer: '\/n\/node' '\/h\/bin\/housesitter\.mjs' peer send/);
+  assert.match(x.calls[0][6], /^1 new message from Housesitter on the peer link:\n\n\[2026-11-09T11:59:00Z, id a1\] the Mac is at the login window\n\nTo answer: '\/n\/node' '\/h\/bin\/housesitter\.mjs' peer send <text> --why/);
   assert.equal(x.calls[0][4], '--why');
   assert.match(x.calls[0][5], /relays what Housesitter/, 'the reason says why the wake comes');
   await w.tick();
@@ -499,7 +741,7 @@ test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlo
   assert.equal(turns.length, 2, 'one turn for all three');
   assert.match(turns[1].text, new RegExp(`^3 new messages [^]*id c1\\] note c1\\n[^]*id c3\\] note c3\\n[^]*had been failing since ${dead}Z.*in your own time`));
   assert.equal(turns[1].notice, null, 'a wake may be acted on');
-  assert.equal(turns[1].session, 'housesitter');
+  assert.match(turns[1].session, /^peer-[0-9a-f]{64}$/);
   time.now += 60e3;
   const [f4, c4] = hmsg('c4', '2026-11-09T14:01:00Z', 'fresh'); gists[H_TO_O][f4] = c4;
   await w.tick();
@@ -519,7 +761,7 @@ test('peer watch wakes an agent on ouro-v2 with a turn: one for the whole backlo
   for (let i = 10; i < 22; i++) { const [f, c] = hmsg(`d${i}`, `2026-11-12T15:${i}:00Z`, i === 21 ? 'y'.repeat(3000) : `n${i}`); gists[H_TO_O][f] = c; }
   time.now += 60e3;
   await w.tick();
-  assert.match(turns.at(-1).text, /^12 new messages [^]*id d12\] n12\n[^]*y{2000}… \(cut; [^]*\n\n2 older not shown: '[^']+' 'hs' peer inbox\. To answer: /);
+  assert.match(turns.at(-1).text, /^12 new messages [^]*id d12\] n12\n[^]*y{2000}… \(cut; [^]*\n\n2 older not shown; they are still in peer inbox\. Write your reply to Housesitter as your final answer/);
   assert.doesNotMatch(turns.at(-1).text, /id d11\]/);
 });
 
@@ -598,7 +840,7 @@ test('housesitter peer watch --once from the shell', async () => {
   const r = await cli(['peer', 'watch', 'studio', '--once', '--agent', 'ouroboros', '--ouro', ouro, '--why', 'the person asked'], { ...env, HOUSESITTER_CONFIG: path.join(dir, 'config.json') });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /woke ouroboros for c9/);
-  assert.match(fs.readFileSync(calls, 'utf8'), /^msg\|--to\|ouroboros\|--why\|Housesitter's peer watch on this Mac relays what Housesitter.*\|1 new message from Housesitter [^]*id c9\] up again\n[^]*bin\/housesitter\.mjs' peer send/);
+  assert.match(fs.readFileSync(calls, 'utf8'), /^msg\|--to\|ouroboros\|--why\|Housesitter's peer watch on this Mac relays what Housesitter.*\|1 new message from Housesitter [^]*id c9\] up again\n[^]*bin\/housesitter\.mjs' peer send <text> --why/);
   await gh.close();
 });
 
